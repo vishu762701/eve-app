@@ -1,21 +1,34 @@
 package org.telegram.ui.eve.admin;
 
+import static org.telegram.messenger.AndroidUtilities.dp;
+
 import android.app.Activity;
 import android.content.Context;
+import android.content.SharedPreferences;
+import android.text.Editable;
 import android.text.TextUtils;
+import android.text.TextWatcher;
+import android.util.TypedValue;
+import android.view.Gravity;
 import android.view.View;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.ActionBar;
-import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
-import org.telegram.ui.Cells.TextCheckCell;
+import org.telegram.ui.ActionBar.BottomSheet;
+import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.BulletinFactory;
+import org.telegram.ui.Components.EditTextBoldCursor;
 import org.telegram.ui.Components.IconBackgroundColors;
+import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
@@ -31,42 +44,107 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * EVE Admin Control Center organized cleanly with a compact Owner Status card,
- * direct Maintenance quick toggle, and strictly alphabetical (A -> Z) Admin Modules.
+ * EVE Admin Control Center organized cleanly into a compact Status card with a
+ * read-only Maintenance indicator chip and 5 grouped Telegram Settings cards:
+ * Content, People, Revenue, Quality, and System.
+ *
+ * <p>Scope note: Authoritative Android admin workflows live natively here.
+ * The Cloudflare Worker Telegram Mini App ({@code /admin-miniapp}) stays
+ * intentionally scoped to quick Owner emergency/status actions inside Telegram.
  */
 public class EveAdminControlCenterActivity extends BaseFragment {
+
+    private static final String PREFS_ADMIN_UI = "eve_admin_ui";
+    private static final String KEY_LAST_PROMPT_EXAM_ID = "last_ai_prompt_exam_id";
+    private static final String KEY_LAST_QUESTIONS_EXAM_ID = "last_questions_exam_id";
 
     private static final int ID_ADMIN_REFRESH = 1001;
     private static final int ID_ADMIN_SIGN_IN = 1002;
     private static final int ID_OWNER_STATUS_CARD = 1003;
+    private static final int ID_STATUS_CHIP_ROW = 1004;
 
-    private static final int ID_MOD_ADMINS = 1801;
-    private static final int ID_MOD_INSIGHTS_SYSTEM = 1405;
-    private static final int ID_MOD_ANNOUNCEMENTS_QUIZZES = 1102;
-    private static final int ID_MOD_APP_CONFIG = 1404;
-    private static final int ID_MOD_AUDIT = 1802;
+    // 1. Content
     private static final int ID_MOD_EXAMS = 1101;
-    private static final int ID_MOD_BANNERS = 1103;
-    private static final int ID_MOD_CONTENT_COMMS = 1601;
-    private static final int ID_MOD_PREMIUM_HUB = 1501;
-    private static final int ID_MOD_STUDENTS = 1301;
+    private static final int ID_MOD_GENERATED_TESTS = 1102;
+    private static final int ID_MOD_QUESTIONS = 1103;
+    private static final int ID_MOD_BANNERS = 1104;
+    private static final int ID_MOD_ANNOUNCEMENTS_QUIZZES = 1105;
+    private static final int ID_MOD_AI_PROMPT_STUDIO = 1106;
 
-    private static final int ID_MAINTENANCE_SWITCH = 1400;
+    // 2. People
+    private static final int ID_MOD_STUDENTS = 1301;
+    private static final int ID_MOD_ADMINS = 1302;
+
+    // 3. Revenue
+    private static final int ID_MOD_PREMIUM_HUB = 1501;
+
+    // 4. Quality
+    private static final int ID_MOD_REPORTS = 1601;
+    private static final int ID_MOD_FEEDBACK = 1602;
+    private static final int ID_MOD_CRASHES = 1603;
+
+    // 5. System
+    private static final int ID_MOD_INSIGHTS_SYSTEM = 1701;
+    private static final int ID_MOD_API_USAGE = 1702;
+    private static final int ID_MOD_APP_CONFIG = 1703;
+    private static final int ID_MOD_AUDIT = 1704;
+
+    @NonNull
+    public static List<String> getGroupedCategoryTitles() {
+        return Arrays.asList("Content", "People", "Revenue", "Quality", "System");
+    }
 
     @NonNull
     public static List<String> getOrderedModuleTitles() {
         return Arrays.asList(
-                "Admin Roles",
-                "Analytics & Health",
-                "Announcements & Quizzes",
-                "App & AI Settings",
-                "Audit Log",
                 "Exams",
+                "Generated Tests",
+                "Questions",
                 "Home Banners",
-                "Moderation & Legal",
+                "Announcements & Quizzes",
+                "AI Prompt Studio",
+                "Students",
+                "Admin Roles",
                 "Premium & Payments",
-                "Students"
+                "Moderation & Reports",
+                "Feedback",
+                "Crash Reports",
+                "Analytics & Health",
+                "API Usage",
+                "App & AI Settings",
+                "Audit Log"
         );
+    }
+
+    @NonNull
+    public static List<EveAdminModels.AdminExamItem> sortAndFilterPromptExams(
+            @Nullable List<EveAdminModels.AdminExamItem> exams,
+            @Nullable String query,
+            @Nullable String lastExamId) {
+        List<EveAdminModels.AdminExamItem> matches = new ArrayList<>();
+        if (exams == null || exams.isEmpty()) {
+            return matches;
+        }
+        String q = query != null ? query.trim().toLowerCase(Locale.US) : "";
+        String preferredId = lastExamId != null ? lastExamId.trim() : "";
+        EveAdminModels.AdminExamItem preferredItem = null;
+        for (EveAdminModels.AdminExamItem item : exams) {
+            if (item == null) continue;
+            String plainName = EveAnimatedEmojiHelper.stripMarkupToPlainText(item.examName).toLowerCase(Locale.US);
+            String category = item.category != null ? item.category.toLowerCase(Locale.US) : "";
+            if (!q.isEmpty() && !plainName.contains(q) && !category.contains(q) && !item.id.toLowerCase(Locale.US).contains(q)) {
+                continue;
+            }
+            if (!preferredId.isEmpty() && preferredId.equals(item.id)) {
+                preferredItem = item;
+            } else {
+                matches.add(item);
+            }
+        }
+        if (preferredItem != null) {
+            matches.add(0, preferredItem);
+        }
+        return matches;
     }
 
     private UniversalRecyclerView listView;
@@ -338,18 +416,28 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                         EveAdminUiChrome.AvatarRowCell.BADGE_BLUE)));
         items.add(UItem.asShadow(null));
 
-        // Card 2: Quick Control Card (Direct 1-tap Maintenance Mode switch)
-        boolean canConfig = !hasSnapshot || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_CONFIG);
-        boolean maintenanceActive = appConfig != null && appConfig.maintenanceMode;
-        if (canConfig) {
-            items.add(UItem.asHeader("Quick Control"));
-            items.add(UItem.asCheck(ID_MAINTENANCE_SWITCH, "Maintenance Mode").setChecked(maintenanceActive));
-            items.add(UItem.asShadow(maintenanceActive
-                    ? "Maintenance Mode is ON. Tap switch to restore student access."
-                    : "Tap switch to pause student access during maintenance."));
+        // Read-only Status Chip Row (Maintenance & Version visibility; tapping opens single editor)
+        EveAdminModels.AppConfigModel effectiveCfg = appConfig != null ? appConfig : repo.getCachedAppConfig();
+        boolean maintenanceActive = effectiveCfg != null && effectiveCfg.maintenanceMode;
+        int minVer = effectiveCfg != null ? Math.max(1, effectiveCfg.minSupportedVersionCode) : 1;
+        Activity statusAct = getParentActivity();
+        Context statusCtx = statusAct != null ? statusAct : (listView != null ? listView.getContext() : null);
+        if (statusCtx != null) {
+            MaintenanceStatusChipView chipView = new MaintenanceStatusChipView(
+                    statusCtx,
+                    getResourceProvider(),
+                    maintenanceActive,
+                    minVer,
+                    hasSnapshot ? snapshot.pendingReports : 0,
+                    hasSnapshot ? snapshot.pendingTransactions : 0);
+            boolean canOpenConfig = !hasSnapshot || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_CONFIG);
+            if (canOpenConfig) {
+                chipView.setOnClickListener(v -> openMaintenanceEditor());
+            }
+            items.add(UItem.asCustom(ID_STATUS_CHIP_ROW, chipView));
         }
+        items.add(UItem.asShadow(null));
 
-        // Card 3: Admin Modules Card — Strictly Alphabetical (A -> Z), zero duplicates
         boolean canAdmins = !hasSnapshot || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_ADMINS_RIGHTS);
         boolean canAnalytics = !hasSnapshot || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_VIEW_ANALYTICS_LOGS);
         boolean canAnnouncements = !hasSnapshot
@@ -360,133 +448,191 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                 || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_SYLLABUS)
                 || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_GENERATED_TESTS)
                 || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_QUESTIONS);
+        boolean canGeneratedTests = !hasSnapshot || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_GENERATED_TESTS);
+        boolean canQuestions = !hasSnapshot || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_QUESTIONS);
         boolean canBanners = !hasSnapshot || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_CONTENT);
-        boolean canModeration = !hasSnapshot
-                || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MODERATE_FEEDBACK)
-                || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_CONTENT);
+        boolean canModeration = !hasSnapshot || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MODERATE_FEEDBACK);
         boolean canPremium = !hasSnapshot || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_PREMIUM);
         boolean canStudents = !hasSnapshot || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_USERS);
+        boolean canConfig = !hasSnapshot || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_CONFIG);
 
-        items.add(UItem.asHeader("Admin Modules"));
-
-        // 1. Admin Roles
-        if (canAdmins) {
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_MOD_ADMINS,
-                    IconBackgroundColors.BLUE_DEEP.top, IconBackgroundColors.BLUE_DEEP.bottom,
-                    R.drawable.settings_privacy,
-                    "Admin Roles",
-                    "Delegate granular team rights & permissions",
-                    null));
+        // Card 1: Content
+        if (canExams || canGeneratedTests || canQuestions || canAnnouncements || canBanners) {
+            items.add(UItem.asHeader("Content"));
+            if (canExams) {
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        ID_MOD_EXAMS,
+                        IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
+                        R.drawable.msg_folders,
+                        "Exams",
+                        hasSnapshot
+                                ? (snapshot.publishedExams + " live \u2022 " + snapshot.draftExams + " paused \u2022 Sub-Exams & Bank")
+                                : "Sub-Exams, Cutoffs, Schedule & Syllabus PDF",
+                        hasSnapshot ? String.valueOf(snapshot.totalExams) : null));
+            }
+            if (canGeneratedTests) {
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        ID_MOD_GENERATED_TESTS,
+                        IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
+                        R.drawable.msg_list,
+                        "Generated Tests",
+                        hasSnapshot
+                                ? (snapshot.liveTests + " live \u2022 " + snapshot.draftTests + " draft")
+                                : "Publish, preview, assemble & schedule mock tests",
+                        hasSnapshot ? String.valueOf(snapshot.totalTests) : null));
+            }
+            if (canQuestions) {
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        ID_MOD_QUESTIONS,
+                        IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
+                        R.drawable.msg_info,
+                        "Questions",
+                        "Searchable exam picker, question bank & bulk CSV/JSON import",
+                        null));
+            }
+            if (canBanners) {
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        ID_MOD_BANNERS,
+                        IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
+                        R.drawable.msg_photos,
+                        "Home Banners",
+                        "Video & image carousel links, ordering & media",
+                        null));
+            }
+            if (canAnnouncements) {
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        ID_MOD_ANNOUNCEMENTS_QUIZZES,
+                        IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
+                        R.drawable.msg_send,
+                        "Announcements & Quizzes",
+                        "Broadcast channel, stickers, emojis & student quizzes",
+                        null));
+            }
+            if (canExams) {
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        ID_MOD_AI_PROMPT_STUDIO,
+                        IconBackgroundColors.BLUE_ALT.top, IconBackgroundColors.BLUE_ALT.bottom,
+                        R.drawable.msg_edit,
+                        "AI Prompt Studio",
+                        "Searchable exam picker & AI mock test prompt templates",
+                        null));
+            }
+            items.add(UItem.asShadow(null));
         }
 
-        // 2. Analytics & Health
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_MOD_INSIGHTS_SYSTEM,
-                IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
-                R.drawable.msg_stats,
-                "Analytics & Health",
-                hasSnapshot
-                        ? (snapshot.completedAttempts + " attempts \u2022 Avg " + String.format(Locale.US, "%.1f", snapshot.averageScorePct) + " \u2022 Crashes & Jobs")
-                        : "Exam analytics, crashes, AI cost & D1/KV health",
-                hasSnapshot ? String.valueOf(snapshot.completedAttempts) : null));
-
-        // 3. Announcements & Quizzes
-        if (canAnnouncements) {
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_MOD_ANNOUNCEMENTS_QUIZZES,
-                    IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
-                    R.drawable.msg_send,
-                    "Announcements & Quizzes",
-                    "Broadcast channel, stickers, emojis & student quizzes",
-                    null));
+        // Card 2: People
+        if (canStudents || canAdmins) {
+            items.add(UItem.asHeader("People"));
+            if (canStudents) {
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        ID_MOD_STUDENTS,
+                        IconBackgroundColors.BLUE_LIGHT.top, IconBackgroundColors.BLUE_LIGHT.bottom,
+                        R.drawable.settings_account,
+                        "Students",
+                        hasSnapshot
+                                ? (snapshot.activeStudents + " active now \u2022 Directory & performance")
+                                : "Overview stats, quick filters, search & performance",
+                        hasSnapshot ? String.valueOf(snapshot.totalStudents) : null));
+            }
+            if (canAdmins) {
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        ID_MOD_ADMINS,
+                        IconBackgroundColors.BLUE_DEEP.top, IconBackgroundColors.BLUE_DEEP.bottom,
+                        R.drawable.settings_privacy,
+                        "Admin Roles",
+                        "Delegate granular team rights & permissions",
+                        null));
+            }
+            items.add(UItem.asShadow(null));
         }
 
-        // 4. App & AI Settings
-        if (canConfig) {
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_MOD_APP_CONFIG,
-                    IconBackgroundColors.BLUE_ALT.top, IconBackgroundColors.BLUE_ALT.bottom,
-                    R.drawable.msg_settings,
-                    "App & AI Settings",
-                    "Min supported version, AI prompts & system config",
-                    null));
-        }
-
-        // 5. Audit Log
-        if (canAnalytics) {
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_MOD_AUDIT,
-                    IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
-                    R.drawable.msg_log,
-                    "Audit Log",
-                    "Categorized admin action history",
-                    null));
-        }
-
-        // 6. Exams
-        if (canExams) {
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_MOD_EXAMS,
-                    IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
-                    R.drawable.msg_folders,
-                    "Exams",
-                    hasSnapshot
-                            ? (snapshot.publishedExams + " live \u2022 " + snapshot.draftExams + " paused \u2022 Sub-Exams & Bank")
-                            : "Sub-Exams, Mock Tests, Question Bank, Cutoffs & PDF",
-                    hasSnapshot ? String.valueOf(snapshot.totalExams) : null));
-        }
-
-        // 7. Home Banners
-        if (canBanners) {
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_MOD_BANNERS,
-                    IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                    R.drawable.msg_photos,
-                    "Home Banners",
-                    "Video & image carousel links, ordering & media",
-                    null));
-        }
-
-        // 8. Moderation & Legal
-        if (canModeration) {
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_MOD_CONTENT_COMMS,
-                    IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
-                    R.drawable.settings_sounds,
-                    "Moderation & Legal",
-                    "Flagged questions fixer, feedback & legal pages",
-                    hasSnapshot && snapshot.pendingReports > 0 ? String.valueOf(snapshot.pendingReports) : null));
-        }
-
-        // 9. Premium & Payments
+        // Card 3: Revenue
         if (canPremium) {
-            String premSub = hasSnapshot
-                    ? ("\u20B9" + snapshot.totalRevenueInr + " earned \u2022 " + snapshot.activePremiumUsers + " active \u2022 " + snapshot.pendingTransactions + " pending")
-                    : "Plans & UPI QR, Payment Orders & Active Subscribers";
+            items.add(UItem.asHeader("Revenue"));
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_MOD_PREMIUM_HUB,
                     0xFFB659FF, 0xFF617CFF,
                     R.drawable.settings_premium,
                     "Premium & Payments",
-                    premSub,
-                    hasSnapshot && snapshot.pendingTransactions > 0 ? String.valueOf(snapshot.pendingTransactions) : null));
-        }
-
-        // 10. Students
-        if (canStudents) {
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_MOD_STUDENTS,
-                    IconBackgroundColors.BLUE_LIGHT.top, IconBackgroundColors.BLUE_LIGHT.bottom,
-                    R.drawable.settings_account,
-                    "Students",
                     hasSnapshot
-                            ? (snapshot.activeStudents + " active now \u2022 Directory & performance")
-                            : "Overview stats, quick filters, search & performance",
-                    hasSnapshot ? String.valueOf(snapshot.totalStudents) : null));
+                            ? ("\u20B9" + snapshot.totalRevenueInr + " earned \u2022 " + snapshot.activePremiumUsers + " active \u2022 " + snapshot.pendingTransactions + " pending")
+                            : "Plans & UPI QR, Subscribers & Payment Orders",
+                    hasSnapshot && snapshot.pendingTransactions > 0 ? String.valueOf(snapshot.pendingTransactions) : null));
+            items.add(UItem.asShadow(null));
         }
 
-        items.add(UItem.asShadow(null));
+        // Card 4: Quality
+        if (canModeration || canAnalytics) {
+            items.add(UItem.asHeader("Quality"));
+            if (canModeration) {
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        ID_MOD_REPORTS,
+                        IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
+                        R.drawable.msg_report,
+                        "Moderation & Reports",
+                        "Flagged questions fixer & pending student reports",
+                        hasSnapshot && snapshot.pendingReports > 0 ? String.valueOf(snapshot.pendingReports) : null));
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        ID_MOD_FEEDBACK,
+                        IconBackgroundColors.BLUE_LIGHT.top, IconBackgroundColors.BLUE_LIGHT.bottom,
+                        R.drawable.settings_ask,
+                        "Feedback",
+                        "Student feedback messages, replies & topic posts",
+                        null));
+            }
+            if (canAnalytics) {
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        ID_MOD_CRASHES,
+                        IconBackgroundColors.ORANGE_DEEP.top, IconBackgroundColors.ORANGE_DEEP.bottom,
+                        R.drawable.settings_sounds,
+                        "Crash Reports",
+                        "Aggregated crash signatures, top frames & incidents",
+                        null));
+            }
+            items.add(UItem.asShadow(null));
+        }
+
+        // Card 5: System
+        if (canConfig || canAnalytics) {
+            items.add(UItem.asHeader("System"));
+            if (canAnalytics) {
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        ID_MOD_INSIGHTS_SYSTEM,
+                        IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
+                        R.drawable.msg_stats,
+                        "Analytics & Health",
+                        hasSnapshot
+                                ? (snapshot.completedAttempts + " attempts \u2022 Avg " + String.format(Locale.US, "%.1f", snapshot.averageScorePct) + " \u2022 D1/KV & Jobs")
+                                : "Exam analytics, leaderboard, D1/KV health & generation jobs",
+                        hasSnapshot ? String.valueOf(snapshot.completedAttempts) : null));
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        ID_MOD_API_USAGE,
+                        IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
+                        R.drawable.msg_recent,
+                        "API Usage",
+                        "Monthly AI calls, creations & cost telemetry",
+                        null));
+            }
+            if (canConfig) {
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        ID_MOD_APP_CONFIG,
+                        IconBackgroundColors.BLUE_ALT.top, IconBackgroundColors.BLUE_ALT.bottom,
+                        R.drawable.msg_settings,
+                        "App & AI Settings",
+                        "Maintenance Mode editor, min version, AI provider & legal copy",
+                        maintenanceActive ? "Maint ON" : "Online"));
+            }
+            if (canAnalytics) {
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        ID_MOD_AUDIT,
+                        IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
+                        R.drawable.msg_log,
+                        "Audit Log",
+                        "Categorized admin action history",
+                        null));
+            }
+            items.add(UItem.asShadow("Telegram Mini App (/admin-miniapp) stays scoped to quick Owner checks inside Telegram; full admin workflows run natively here."));
+        }
     }
 
     private void onClick(UItem item, View view, int position, float x, float y) {
@@ -502,35 +648,53 @@ public class EveAdminControlCenterActivity extends BaseFragment {
             case ID_ADMIN_SIGN_IN:
                 startAdminSignIn();
                 break;
+            case ID_STATUS_CHIP_ROW:
+                openMaintenanceEditor();
+                break;
             case ID_MOD_EXAMS:
                 presentFragment(new EveAdminExamsFragment());
                 break;
-            case ID_MOD_ANNOUNCEMENTS_QUIZZES:
-                presentFragment(new EveAdminBroadcastsFragment());
+            case ID_MOD_GENERATED_TESTS:
+                presentFragment(new EveAdminGeneratedTestsFragment());
+                break;
+            case ID_MOD_QUESTIONS:
+                openQuestionsPicker();
                 break;
             case ID_MOD_BANNERS:
                 presentFragment(new EveAdminBannersFragment());
                 break;
-            case ID_MOD_CONTENT_COMMS:
-                presentFragment(new EveAdminContentAndCommsFragment(profile, true));
+            case ID_MOD_ANNOUNCEMENTS_QUIZZES:
+                presentFragment(new EveAdminBroadcastsFragment());
+                break;
+            case ID_MOD_AI_PROMPT_STUDIO:
+                openAiPromptStudio();
                 break;
             case ID_MOD_STUDENTS:
                 presentFragment(new EveAdminStudentsFragment());
                 break;
+            case ID_MOD_ADMINS:
+                presentFragment(new EveAdminRolesFragment());
+                break;
             case ID_MOD_PREMIUM_HUB:
                 presentFragment(new EveAdminPremiumHubFragment());
                 break;
-            case ID_MAINTENANCE_SWITCH:
-                confirmAndToggleMaintenance(view);
+            case ID_MOD_REPORTS:
+                presentFragment(new EveAdminFlaggedReportsFragment());
                 break;
-            case ID_MOD_APP_CONFIG:
-                openAppAndAiSettingsMenu();
+            case ID_MOD_FEEDBACK:
+                presentFragment(new EveAdminFeedbackFragment());
+                break;
+            case ID_MOD_CRASHES:
+                presentFragment(new EveAdminCrashReportsFragment(profile));
                 break;
             case ID_MOD_INSIGHTS_SYSTEM:
                 presentFragment(new EveAdminInsightsAndSystemFragment(profile));
                 break;
-            case ID_MOD_ADMINS:
-                presentFragment(new EveAdminRolesFragment());
+            case ID_MOD_API_USAGE:
+                presentFragment(new EveAdminApiUsageFragment());
+                break;
+            case ID_MOD_APP_CONFIG:
+                openMaintenanceEditor();
                 break;
             case ID_MOD_AUDIT:
                 presentFragment(new EveAdminAuditLogFragment());
@@ -538,88 +702,33 @@ public class EveAdminControlCenterActivity extends BaseFragment {
         }
     }
 
-    private void confirmAndToggleMaintenance(View view) {
-        Activity activity = getParentActivity();
-        if (activity == null) return;
-        EveAdminModels.AppConfigModel currentCfg = appConfig != null ? appConfig : repo.getCachedAppConfig();
-        boolean currentState = currentCfg != null && currentCfg.maintenanceMode;
-        boolean nextState = !currentState;
-
-        AlertDialog.Builder builder = new AlertDialog.Builder(activity, getResourceProvider());
-        builder.setTitle(nextState ? "Enable Maintenance Mode?" : "Disable Maintenance Mode?");
-        builder.setMessage(nextState
-                ? "Students will immediately see the maintenance screen until you turn it back off."
-                : "Students will regain normal access to exams and mock tests.");
-        builder.setPositiveButton(nextState ? "Enable Now" : "Disable Now", (d, w) -> {
-            if (view instanceof TextCheckCell) {
-                ((TextCheckCell) view).setChecked(nextState);
-            }
-            EveAdminRepository.ResultCallback<EveAdminModels.AppConfigModel> cb = new EveAdminRepository.ResultCallback<EveAdminModels.AppConfigModel>() {
-                @Override
-                public void onSuccess(EveAdminModels.AppConfigModel updated) {
-                    if (destroyed) return;
-                    if (updated != null) {
-                        appConfig = updated;
-                    }
-                    BulletinFactory.of(EveAdminControlCenterActivity.this)
-                            .createSuccessBulletin(updated != null && updated.maintenanceMode ? "Maintenance Mode enabled" : "Maintenance Mode disabled").show();
-                    if (listView != null && listView.adapter != null) {
-                        listView.adapter.update(true);
-                    }
-                    refreshDashboard();
-                }
-
-                @Override
-                public void onError(String message, int httpStatus) {
-                    if (destroyed) return;
-                    BulletinFactory.of(EveAdminControlCenterActivity.this)
-                            .createErrorBulletin(!TextUtils.isEmpty(message) ? message : "Failed to update Maintenance Mode.").show();
-                    if (listView != null && listView.adapter != null) {
-                        listView.adapter.update(true);
-                    }
-                }
-            };
-            repo.runWithAdminToken(cb, token -> {
-                EveAdminModels.AppConfigModel latest = currentCfg != null ? currentCfg : repo.fetchAppConfig(token);
-                int minVer = latest != null ? Math.max(1, latest.minSupportedVersionCode) : 1;
-                String msg = latest != null && !TextUtils.isEmpty(latest.maintenanceMessage)
-                        ? latest.maintenanceMessage
-                        : "EVE is under scheduled maintenance. Please check back shortly.";
-                String defMode = latest != null && !TextUtils.isEmpty(latest.defaultPublishMode)
-                        ? latest.defaultPublishMode
-                        : "paused";
-                EveAdminModels.AppConfigModel res = repo.updateAppConfig(token, minVer, nextState, msg, defMode);
-                repo.postSuccess(cb, res);
-            });
-        });
-        builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
-        showDialog(builder.create());
-    }
-
-    private void openAppAndAiSettingsMenu() {
-        Activity activity = getParentActivity();
-        if (activity == null) return;
-        new AlertDialog.Builder(activity, getResourceProvider())
-                .setTitle("App & AI Settings")
-                .setItems(new String[] {
-                        "App Configuration & Defaults",
-                        "AI Prompt Studio"
-                }, (d, which) -> {
-                    if (which == 0) {
-                        presentFragment(new EveAdminMaintenanceConfigFragment(appConfig, () -> {
-                            appConfig = repo.getCachedAppConfig();
-                            loadLiveAppConfig();
-                            refreshDashboard();
-                        }));
-                    } else {
-                        openAiPromptStudio();
-                    }
-                })
-                .setNegativeButton("Cancel", null)
-                .show();
+    private void openMaintenanceEditor() {
+        presentFragment(new EveAdminMaintenanceConfigFragment(appConfig, () -> {
+            appConfig = repo.getCachedAppConfig();
+            loadLiveAppConfig();
+            refreshDashboard();
+        }));
     }
 
     private void openAiPromptStudio() {
+        openExamPicker(
+                "AI Prompt Studio — Pick Exam",
+                KEY_LAST_PROMPT_EXAM_ID,
+                (examItem, allExams) -> presentFragment(new EveAdminExamPromptFragment(examItem, allExams, this::refreshDashboard)));
+    }
+
+    private void openQuestionsPicker() {
+        openExamPicker(
+                "Question Bank — Pick Exam",
+                KEY_LAST_QUESTIONS_EXAM_ID,
+                (examItem, allExams) -> presentFragment(new EveAdminQuestionsFragment(examItem)));
+    }
+
+    private interface ExamPickerCallback {
+        void onPicked(EveAdminModels.AdminExamItem exam, List<EveAdminModels.AdminExamItem> allExams);
+    }
+
+    private void openExamPicker(String title, String prefKey, ExamPickerCallback onPicked) {
         List<EveAdminModels.AdminExamItem> examList = snapshot != null && !snapshot.exams.isEmpty()
                 ? snapshot.exams
                 : null;
@@ -634,7 +743,145 @@ public class EveAdminControlCenterActivity extends BaseFragment {
             presentFragment(new EveAdminExamsFragment());
             return;
         }
-        presentFragment(new EveAdminExamPromptFragment(examList.get(0), examList, this::refreshDashboard));
+
+        Activity activity = getParentActivity();
+        if (activity == null) {
+            onPicked.onPicked(examList.get(0), examList);
+            return;
+        }
+
+        final List<EveAdminModels.AdminExamItem> allExams = examList;
+        final SharedPreferences prefs = activity.getSharedPreferences(PREFS_ADMIN_UI, Context.MODE_PRIVATE);
+        final String lastExamId = prefs.getString(prefKey, "");
+        final Theme.ResourcesProvider rp = getResourceProvider();
+
+        BottomSheet sheet = new BottomSheet(activity, true, rp);
+        sheet.setApplyTopPadding(false);
+        sheet.setApplyBottomPadding(false);
+
+        LinearLayout root = new LinearLayout(activity);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(Theme.getColor(Theme.key_dialogBackground, rp));
+        root.setPadding(dp(20), dp(16), dp(20), dp(16));
+
+        TextView titleView = new TextView(activity);
+        titleView.setText(title);
+        titleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18);
+        titleView.setTypeface(AndroidUtilities.bold());
+        titleView.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, rp));
+        root.addView(titleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 10));
+
+        EditTextBoldCursor searchBox = new EditTextBoldCursor(activity);
+        searchBox.setHint("Search exam name or category");
+        searchBox.setSingleLine(true);
+        searchBox.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
+        searchBox.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, rp));
+        searchBox.setHintTextColor(Theme.getColor(Theme.key_dialogTextHint, rp));
+        searchBox.setCursorColor(Theme.getColor(Theme.key_dialogTextLink, rp));
+        searchBox.setBackground(Theme.createRoundRectDrawable(dp(10), Theme.getColor(Theme.key_windowBackgroundGray, rp)));
+        searchBox.setPadding(dp(12), dp(10), dp(12), dp(10));
+        root.addView(searchBox, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 10));
+
+        ScrollView scrollView = new ScrollView(activity);
+        LinearLayout rowsContainer = new LinearLayout(activity);
+        rowsContainer.setOrientation(LinearLayout.VERTICAL);
+        scrollView.addView(rowsContainer, LayoutHelper.createScroll(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP));
+        root.addView(scrollView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, dp(320)));
+
+        Runnable[] renderRows = new Runnable[1];
+        renderRows[0] = () -> {
+            rowsContainer.removeAllViews();
+            String q = searchBox.getText() != null ? searchBox.getText().toString() : "";
+            List<EveAdminModels.AdminExamItem> visible = sortAndFilterPromptExams(allExams, q, lastExamId);
+            if (visible.isEmpty()) {
+                TextView empty = new TextView(activity);
+                empty.setText("No exams matching \"" + q.trim() + "\"");
+                empty.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
+                empty.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp));
+                empty.setPadding(dp(8), dp(20), dp(8), dp(20));
+                rowsContainer.addView(empty);
+                return;
+            }
+            for (EveAdminModels.AdminExamItem examItem : visible) {
+                boolean isLastUsed = !TextUtils.isEmpty(lastExamId) && lastExamId.equals(examItem.id);
+                LinearLayout row = new LinearLayout(activity);
+                row.setOrientation(LinearLayout.VERTICAL);
+                row.setPadding(dp(12), dp(10), dp(12), dp(10));
+                row.setBackground(Theme.createSelectorDrawable(Theme.getColor(Theme.key_listSelector, rp), 2));
+
+                TextView nameTv = new TextView(activity);
+                nameTv.setText(EveAnimatedEmojiHelper.decode(examItem.examName, nameTv.getPaint().getFontMetricsInt()));
+                nameTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15.5f);
+                nameTv.setTypeface(AndroidUtilities.bold());
+                nameTv.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, rp));
+                row.addView(nameTv);
+
+                String meta = examItem.category + " \u2022 " + examItem.questionCount + " Qs \u2022 " + examItem.timeLimitMinutes + "m"
+                        + (isLastUsed ? " \u2022 Last used" : "");
+                TextView subTv = new TextView(activity);
+                subTv.setText(meta);
+                subTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+                subTv.setTextColor(Theme.getColor(isLastUsed ? Theme.key_dialogTextLink : Theme.key_windowBackgroundWhiteGrayText, rp));
+                row.addView(subTv);
+
+                row.setOnClickListener(v -> {
+                    prefs.edit().putString(prefKey, examItem.id).apply();
+                    sheet.dismiss();
+                    onPicked.onPicked(examItem, allExams);
+                });
+                rowsContainer.addView(row, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+            }
+        };
+
+        searchBox.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override
+            public void afterTextChanged(Editable s) {
+                renderRows[0].run();
+            }
+        });
+        renderRows[0].run();
+
+        sheet.setCustomView(root);
+        showDialog(sheet);
+    }
+
+    private static final class MaintenanceStatusChipView extends LinearLayout {
+        MaintenanceStatusChipView(
+                Context context,
+                @Nullable Theme.ResourcesProvider rp,
+                boolean maintenanceActive,
+                int minVersionCode,
+                int pendingReports,
+                int pendingOrders) {
+            super(context);
+            setOrientation(HORIZONTAL);
+            setPadding(dp(16), dp(6), dp(16), dp(6));
+
+            addChip(context, rp,
+                    maintenanceActive ? "Maintenance Mode ON" : "System Online",
+                    maintenanceActive ? Theme.key_text_RedRegular : Theme.key_windowBackgroundWhiteGreenText);
+            addChip(context, rp, "Min v" + minVersionCode, Theme.key_windowBackgroundWhiteBlueText);
+            if (pendingReports > 0) {
+                addChip(context, rp, pendingReports + " Flags", Theme.key_text_RedRegular);
+            }
+            if (pendingOrders > 0) {
+                addChip(context, rp, pendingOrders + " Orders", Theme.key_windowBackgroundWhiteBlueText);
+            }
+        }
+
+        private void addChip(Context context, @Nullable Theme.ResourcesProvider rp, String text, int colorKey) {
+            int fg = Theme.getColor(colorKey, rp);
+            TextView chip = new TextView(context);
+            chip.setText(text);
+            chip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
+            chip.setTypeface(AndroidUtilities.bold());
+            chip.setTextColor(fg);
+            chip.setBackground(Theme.createRoundRectDrawable(dp(12), Theme.multAlpha(fg, 0.13f)));
+            chip.setPadding(dp(10), dp(5), dp(10), dp(5));
+            addView(chip, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 8, 0));
+        }
     }
 
     private void startAdminSignIn() {

@@ -1,0 +1,330 @@
+package org.telegram.ui.eve.admin;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.os.Handler;
+import android.os.Looper;
+
+import com.google.firebase.FirebaseApp;
+import com.google.firebase.auth.FirebaseAuth;
+import com.google.firebase.auth.FirebaseUser;
+
+import org.json.JSONException;
+import org.json.JSONObject;
+import org.telegram.messenger.ApplicationLoader;
+import org.telegram.ui.eve.auth.EveAuthManager;
+import org.telegram.ui.eve.auth.EveBackendClient;
+import org.telegram.ui.eve.auth.EveLocalDiskCache;
+import org.telegram.ui.eve.auth.EveUserProfile;
+
+import java.io.UnsupportedEncodingException;
+import java.net.URLEncoder;
+import java.util.Locale;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * Shared transport, SWR cache, token acquisition, and invalidation core
+ * used by EVE Admin domain repositories.
+ */
+final class EveAdminRepoCore {
+
+    static final String PREFS_DASHBOARD_CACHE = "eve_admin_dashboard_cache";
+    static final String PREFS_ADMIN_SWR = "eve_admin_swr_cache";
+    static final String KEY_SNAPSHOT_PREFIX = "dashboard_snapshot_v2_";
+    static final long DASHBOARD_STALE_AFTER_MS = 60_000L;
+
+    final EveBackendClient client;
+    final ExecutorService executor = Executors.newFixedThreadPool(6);
+    final Handler mainHandler = new Handler(Looper.getMainLooper());
+    final ConcurrentHashMap<String, String> swrMemory = new ConcurrentHashMap<>();
+    volatile EveAdminModels.DashboardSnapshot cachedSnapshot;
+    volatile long cachedSnapshotAtMs;
+
+    EveAdminRepoCore(EveBackendClient client) {
+        this.client = client != null ? client : new EveBackendClient();
+    }
+
+    void putSwrJson(String key, String raw) {
+        if (key == null || raw == null) return;
+        swrMemory.put(key, raw);
+        try {
+            EveLocalDiskCache.getInstance().put("admin_" + key, raw);
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAdminRepository", "putSwrJson failed for " + key, t);
+        }
+    }
+
+    String getSwrJson(String key) {
+        if (key == null) return "";
+        String mem = swrMemory.get(key);
+        if (mem != null && !mem.isEmpty()) return mem;
+        try {
+            String disk = EveLocalDiskCache.getInstance().get("admin_" + key);
+            if (disk != null && !disk.isEmpty()) {
+                swrMemory.put(key, disk);
+                return disk;
+            }
+            Context ctx = ApplicationLoader.applicationContext;
+            if (ctx == null) return "";
+            String legacy = ctx.getSharedPreferences(PREFS_ADMIN_SWR, Context.MODE_PRIVATE).getString(key, "");
+            if (legacy != null && !legacy.isEmpty()) {
+                swrMemory.put(key, legacy);
+                EveLocalDiskCache.getInstance().put("admin_" + key, legacy);
+                return legacy;
+            }
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAdminRepository", "getSwrJson failed for " + key, t);
+        }
+        return "";
+    }
+
+    void invalidateSwrKey(String key) {
+        if (key == null) return;
+        swrMemory.remove(key);
+        try {
+            EveLocalDiskCache.getInstance().invalidate("admin_" + key);
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAdminRepository", "invalidateSwrKey failed for " + key, t);
+        }
+    }
+
+    void invalidateSwrPrefix(String prefix) {
+        if (prefix == null) return;
+        for (String k : swrMemory.keySet()) {
+            if (k.startsWith(prefix)) {
+                swrMemory.remove(k);
+            }
+        }
+        try {
+            EveLocalDiskCache.getInstance().invalidatePrefix("admin_" + prefix);
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAdminRepository", "invalidateSwrPrefix failed for " + prefix, t);
+        }
+    }
+
+    void invalidateExamAndTestCaches(String examId) {
+        cachedSnapshot = null;
+        cachedSnapshotAtMs = 0L;
+        invalidateSwrKey("catalog_exams");
+        invalidateSwrKey("catalog_tests");
+        invalidateSwrKey("exam_analytics");
+        invalidateSwrKey("audit_log");
+        if (examId != null && !examId.trim().isEmpty()) {
+            invalidateSwrKey("tests_" + examId.trim());
+            EveLocalDiskCache.getInstance().invalidate("student_exam_tests_" + examId.trim());
+        } else {
+            invalidateSwrPrefix("tests_");
+            EveLocalDiskCache.getInstance().invalidatePrefix("student_exam_tests_");
+        }
+        EveLocalDiskCache.getInstance().invalidate("student_catalog_v1");
+        EveLocalDiskCache.getInstance().invalidatePrefix("admin_dashboard_");
+        try {
+            org.telegram.ui.eve.exams.EveExamRepository.getInstance().invalidateMemoryCachesOnAdminMutation(false);
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAdminRepository", "invalidateExamAndTestCaches cross-repo clear failed", t);
+        }
+    }
+
+    void invalidateStudentDirectoryCaches() {
+        cachedSnapshot = null;
+        cachedSnapshotAtMs = 0L;
+        invalidateSwrKey("students_all_p1");
+        invalidateSwrKey("audit_log");
+        EveLocalDiskCache.getInstance().invalidatePrefix("admin_dashboard_");
+    }
+
+    void invalidateContentCaches() {
+        cachedSnapshot = null;
+        cachedSnapshotAtMs = 0L;
+        invalidateSwrKey("banners");
+        invalidateSwrKey("polls");
+        invalidateSwrKey("broadcasts");
+        invalidateSwrPrefix("reports_");
+        invalidateSwrKey("audit_log");
+        EveLocalDiskCache.getInstance().invalidate("student_banners_home");
+        EveLocalDiskCache.getInstance().invalidate("student_polls_active");
+        EveLocalDiskCache.getInstance().invalidate("student_broadcasts_all");
+        EveLocalDiskCache.getInstance().invalidatePrefix("admin_dashboard_");
+    }
+
+    void invalidateConfigCaches() {
+        cachedSnapshot = null;
+        cachedSnapshotAtMs = 0L;
+        invalidateSwrKey("app_config");
+        invalidateSwrKey("audit_log");
+        EveLocalDiskCache.getInstance().invalidate("student_app_config");
+        EveLocalDiskCache.getInstance().invalidatePrefix("admin_dashboard_");
+        try {
+            org.telegram.ui.eve.exams.EveExamRepository.getInstance().invalidateMemoryCachesOnAdminMutation(true);
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAdminRepository", "invalidateConfigCaches cross-repo clear failed", t);
+        }
+    }
+
+    void clearAllCaches() {
+        cachedSnapshot = null;
+        cachedSnapshotAtMs = 0L;
+        swrMemory.clear();
+        clearPersistedSnapshot();
+        try {
+            EveLocalDiskCache.getInstance().invalidatePrefix("admin_");
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAdminRepository", "invalidateCache disk clear failed", t);
+        }
+    }
+
+    static SharedPreferences getCachePrefs() {
+        try {
+            Context ctx = ApplicationLoader.applicationContext;
+            if (ctx == null) {
+                return null;
+            }
+            return ctx.getSharedPreferences(PREFS_DASHBOARD_CACHE, Context.MODE_PRIVATE);
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAdminRepository", "getCachePrefs failed", t);
+            return null;
+        }
+    }
+
+    static String resolveCurrentEmailScope() {
+        try {
+            EveUserProfile profile = EveAuthManager.getInstance().getCachedProfile();
+            if (profile != null && profile.email != null && !profile.email.trim().isEmpty()) {
+                return profile.email.trim().toLowerCase(Locale.US);
+            }
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAdminRepository", "resolveCurrentEmailScope failed", t);
+        }
+        return "";
+    }
+
+    static void clearPersistedSnapshot() {
+        try {
+            EveLocalDiskCache.getInstance().invalidatePrefix("admin_dashboard_");
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAdminRepository", "clearPersistedSnapshot failed", t);
+        }
+        SharedPreferences prefs = getCachePrefs();
+        if (prefs == null) {
+            return;
+        }
+        prefs.edit().clear().apply();
+    }
+
+    static EveBackendClient.BackendException unwrapBackendException(Throwable t, String fallbackEndpoint) {
+        Throwable cur = t;
+        while (cur != null) {
+            if (cur instanceof EveBackendClient.BackendException) {
+                return (EveBackendClient.BackendException) cur;
+            }
+            cur = cur.getCause();
+        }
+        return new EveBackendClient.BackendException(
+                500,
+                fallbackEndpoint,
+                "ADMIN_LOAD_FAILED",
+                EveBackendClient.ErrorKind.D1_OR_SERVER_ERROR,
+                t != null && t.getMessage() != null ? t.getMessage() : "Unable to load admin data."
+        );
+    }
+
+    void withAdminToken(EveAdminRepository.ResultCallback<?> callback, EveAdminRepository.TokenWork work) {
+        withAdminTokenInternal(callback, work, true);
+    }
+
+    private void withAdminTokenInternal(EveAdminRepository.ResultCallback<?> callback, EveAdminRepository.TokenWork work, boolean allowRetryOn401) {
+        executor.execute(() -> {
+            FirebaseUser user = resolveFirebaseUser();
+            if (user == null || user.isAnonymous()) {
+                postError(callback, "Sign in with a verified EVE administrator account to access the Admin Control Center.", 401);
+                return;
+            }
+            user.getIdToken(!allowRetryOn401).addOnCompleteListener(task -> {
+                if (!task.isSuccessful() || task.getResult() == null || task.getResult().getToken() == null) {
+                    if (allowRetryOn401) {
+                        withAdminTokenInternal(callback, work, false);
+                        return;
+                    }
+                    postError(callback, "Unable to refresh Firebase admin credentials. Sign in again.", 401);
+                    return;
+                }
+                final String token = task.getResult().getToken();
+                executor.execute(() -> {
+                    try {
+                        work.run(token);
+                    } catch (EveBackendClient.BackendException e) {
+                        if (e.unauthorized && allowRetryOn401) {
+                            withAdminTokenInternal(callback, work, false);
+                            return;
+                        }
+                        postError(callback, e.getMessage() != null ? e.getMessage() : "Admin operation failed.", e.httpStatus);
+                    }
+                });
+            });
+        });
+    }
+
+    <T> void postSuccess(EveAdminRepository.ResultCallback<T> callback, T value) {
+        if (callback != null) {
+            mainHandler.post(() -> callback.onSuccess(value));
+        }
+    }
+
+    void postError(EveAdminRepository.ResultCallback<?> callback, String message, int httpStatus) {
+        String safeMessage = message != null ? message : "Admin error";
+        EveErrorReporter.reportAsyncFailure("EveAdminRepository", "repoRequest", safeMessage, httpStatus);
+        if (callback != null) {
+            mainHandler.post(() -> callback.onError(safeMessage, httpStatus));
+        }
+    }
+
+    private static FirebaseUser resolveFirebaseUser() {
+        try {
+            if (FirebaseApp.getApps(ApplicationLoader.applicationContext).isEmpty()) {
+                return null;
+            }
+            return FirebaseAuth.getInstance().getCurrentUser();
+        } catch (Throwable ignored) {
+            // FirebaseApp may not be initialized yet in JVM unit tests or early process startup.
+            return null;
+        }
+    }
+
+    static JSONObject buildQuestionPayload(
+            String examId,
+            String questionText,
+            String optionA,
+            String optionB,
+            String optionC,
+            String optionD,
+            String correctAnswer,
+            String explanation,
+            String topic) {
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("examId", examId);
+            payload.put("questionText", questionText);
+            payload.put("optionA", optionA);
+            payload.put("optionB", optionB);
+            payload.put("optionC", optionC);
+            payload.put("optionD", optionD);
+            payload.put("correctAnswer", correctAnswer != null ? correctAnswer.trim().toUpperCase(Locale.US) : "A");
+            payload.put("explanation", explanation != null ? explanation : "");
+            payload.put("topic", topic != null ? topic : "");
+        } catch (JSONException ignored) {
+            // Literal JSON keys with primitive/String/JSONObject values cannot throw JSONException.
+        }
+        return payload;
+    }
+
+    static String encode(String value) {
+        try {
+            return URLEncoder.encode(value != null ? value : "", "UTF-8");
+        } catch (UnsupportedEncodingException ignored) {
+            // UTF-8 charset is guaranteed present on all Android and JVM runtimes.
+            return value != null ? value : "";
+        }
+    }
+}

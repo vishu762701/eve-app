@@ -32,11 +32,7 @@ public class EveAdminInsightsAndSystemFragment extends BaseFragment {
 
     private static final int ID_EXAM_ANALYTICS = 101;
     private static final int ID_LEADERBOARD = 102;
-    private static final int ID_CRASH_REPORTS = 103;
-    private static final int ID_API_USAGE = 104;
     private static final int ID_EXPORT_EXAMS = 105;
-
-    private static final int ID_APP_CONFIG = 201;
 
     private static final int ID_SERVICE_HEALTH = 301;
     private static final int ID_AI_HEALTH = 302;
@@ -179,20 +175,6 @@ public class EveAdminInsightsAndSystemFragment extends BaseFragment {
                     "Exam & Score Analytics",
                     "Attempts, average and highest scores per exam",
                     null));
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_CRASH_REPORTS,
-                    IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
-                    R.drawable.msg_report,
-                    "Crash Reports",
-                    "Aggregated crash signatures & top stack frames",
-                    null));
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_API_USAGE,
-                    IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                    R.drawable.msg_recent,
-                    "API Usage & AI Cost Monitor",
-                    "Monthly AI calls, creations & submissions",
-                    null));
         }
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_LEADERBOARD,
@@ -247,17 +229,8 @@ public class EveAdminInsightsAndSystemFragment extends BaseFragment {
             case ID_LEADERBOARD:
                 presentFragment(new EveLeaderboardFragment("", "Overall Leaderboard", true));
                 break;
-            case ID_CRASH_REPORTS:
-                presentFragment(new EveAdminCrashReportsFragment(profile));
-                break;
-            case ID_API_USAGE:
-                presentFragment(new EveAdminApiUsageFragment());
-                break;
             case ID_EXPORT_EXAMS:
                 exportExams();
-                break;
-            case ID_APP_CONFIG:
-                presentFragment(new EveAdminMaintenanceConfigFragment(appConfig, this::loadLiveHealth));
                 break;
             case ID_SERVICE_HEALTH:
                 presentFragment(new EveAdminSystemHealthFragment(serviceStatuses));

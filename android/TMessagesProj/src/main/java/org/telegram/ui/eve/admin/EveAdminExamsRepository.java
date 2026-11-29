@@ -1,0 +1,455 @@
+package org.telegram.ui.eve.admin;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+import org.telegram.ui.eve.auth.EveBackendClient;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.Future;
+
+/**
+ * Domain repository for Exams, Sub-Exams, Generated Tests, Questions, Syllabus PDFs,
+ * Cutoffs, AI Prompt settings, and Exam/Test avatars.
+ */
+public final class EveAdminExamsRepository {
+
+    private final EveAdminRepoCore core;
+
+    EveAdminExamsRepository(EveAdminRepoCore core) {
+        this.core = core;
+    }
+
+    public EveAdminRepository.ExamsCatalogData getCachedExamsCatalog() {
+        String exRaw = core.getSwrJson("catalog_exams");
+        String tsRaw = core.getSwrJson("catalog_tests");
+        if (exRaw.isEmpty()) return null;
+        try {
+            List<EveAdminModels.AdminExamItem> ex = EveAdminModels.AdminExamItem.parseList(new JSONArray(exRaw));
+            List<EveAdminModels.AdminGeneratedTestItem> ts = tsRaw.isEmpty()
+                    ? Collections.emptyList()
+                    : EveAdminModels.AdminGeneratedTestItem.parseList(new JSONArray(tsRaw));
+            return new EveAdminRepository.ExamsCatalogData(ex, ts);
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAdminExamsRepository", "getCachedExamsCatalog parse failed", t);
+            return null;
+        }
+    }
+
+    public List<EveAdminModels.AdminGeneratedTestItem> getCachedGeneratedTests(String examId) {
+        String key = examId != null && !examId.trim().isEmpty()
+                ? "tests_" + examId.trim() : "catalog_tests";
+        String raw = core.getSwrJson(key);
+        if (raw.isEmpty() && !"catalog_tests".equals(key)) {
+            String allRaw = core.getSwrJson("catalog_tests");
+            if (!allRaw.isEmpty()) {
+                try {
+                    List<EveAdminModels.AdminGeneratedTestItem> out = new ArrayList<>();
+                    for (EveAdminModels.AdminGeneratedTestItem t : EveAdminModels.AdminGeneratedTestItem.parseList(new JSONArray(allRaw))) {
+                        if (examId.trim().equals(t.examId)) out.add(t);
+                    }
+                    return out;
+                } catch (Throwable t) {
+                    EveErrorReporter.report("EveAdminExamsRepository", "getCachedGeneratedTests fallback parse failed", t);
+                }
+            }
+            return Collections.emptyList();
+        }
+        if (raw.isEmpty()) return Collections.emptyList();
+        try {
+            return EveAdminModels.AdminGeneratedTestItem.parseList(new JSONArray(raw));
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAdminExamsRepository", "getCachedGeneratedTests parse failed", t);
+            return Collections.emptyList();
+        }
+    }
+
+    public void loadExamsCatalogAsync(EveAdminRepository.ResultCallback<EveAdminRepository.ExamsCatalogData> callback) {
+        core.withAdminToken(callback, token -> {
+            Future<JSONArray> examsArrFuture = core.executor.submit(() -> core.client.fetchExamsJson(token));
+            Future<JSONArray> testsArrFuture = core.executor.submit(() -> core.client.fetchGeneratedTestsJson(token, null));
+            try {
+                JSONArray exArr = examsArrFuture.get();
+                JSONArray tsArr = testsArrFuture.get();
+                if (exArr != null) core.putSwrJson("catalog_exams", exArr.toString());
+                if (tsArr != null) core.putSwrJson("catalog_tests", tsArr.toString());
+                EveAdminRepository.ExamsCatalogData result = new EveAdminRepository.ExamsCatalogData(
+                        EveAdminModels.AdminExamItem.parseList(exArr),
+                        EveAdminModels.AdminGeneratedTestItem.parseList(tsArr));
+                core.postSuccess(callback, result);
+            } catch (Exception ex) {
+                throw EveAdminRepoCore.unwrapBackendException(ex, "/api/exams");
+            }
+        });
+    }
+
+    public List<EveAdminModels.AdminGeneratedTestItem> fetchGeneratedTests(String token, String examId) throws EveBackendClient.BackendException {
+        JSONArray arr = core.client.fetchGeneratedTestsJson(token, examId);
+        if (arr != null) {
+            String key = examId != null && !examId.trim().isEmpty()
+                    ? "tests_" + examId.trim() : "catalog_tests";
+            core.putSwrJson(key, arr.toString());
+        }
+        return EveAdminModels.AdminGeneratedTestItem.parseList(arr);
+    }
+
+    public String createExamWithParent(
+            String token,
+            String examName,
+            String category,
+            int timeLimitMinutes,
+            int questionCount,
+            String testNumber,
+            String negativeMarkingText,
+            String publishMode,
+            String generationPrompt,
+            String parentExamId) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("examName", examName);
+            payload.put("category", category);
+            payload.put("timeLimitMinutes", timeLimitMinutes);
+            payload.put("questionCount", questionCount);
+            payload.put("testNumber", testNumber);
+            payload.put("negativeMarkingText", negativeMarkingText);
+            payload.put("publishMode", publishMode);
+            payload.put("generationPrompt", generationPrompt != null ? generationPrompt : "");
+            if (parentExamId != null && !parentExamId.trim().isEmpty()) {
+                payload.put("parentExamId", parentExamId.trim());
+            }
+        } catch (JSONException ignored) {
+            // Literal JSON keys with primitive/String values cannot throw JSONException.
+        }
+        JSONObject root = core.client.postJsonRoot("/api/exams", token, payload);
+        core.invalidateExamAndTestCaches(null);
+        JSONObject data = root != null ? root.optJSONObject("data") : null;
+        return data != null ? data.optString("id", "") : "";
+    }
+
+    public void updateExamSettings(
+            String token,
+            String examId,
+            String examName,
+            String category,
+            int timeLimitMinutes,
+            int questionCount,
+            String negativeMarkingText,
+            String publishMode,
+            Map<String, Double> cutoffs,
+            Boolean autoGenEnabled,
+            String autoGenTime) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("examName", examName);
+            payload.put("category", category);
+            payload.put("timeLimitMinutes", timeLimitMinutes);
+            payload.put("questionCount", questionCount);
+            payload.put("negativeMarkingText", negativeMarkingText);
+            payload.put("publishMode", publishMode);
+            if (cutoffs != null) {
+                JSONObject cutoffsObj = new JSONObject();
+                for (Map.Entry<String, Double> e : cutoffs.entrySet()) {
+                    if (e.getValue() != null && e.getValue() >= 0.0) {
+                        cutoffsObj.put(e.getKey(), e.getValue());
+                    }
+                }
+                payload.put("cutoffs", cutoffsObj);
+            }
+            if (autoGenEnabled != null) {
+                payload.put("autoGenEnabled", autoGenEnabled);
+            }
+            if (autoGenTime != null && !autoGenTime.trim().isEmpty()) {
+                payload.put("autoGenTime", autoGenTime.trim());
+            }
+        } catch (JSONException ignored) {
+            // Literal JSON keys with primitive/String/JSONObject values cannot throw JSONException.
+        }
+        core.client.putJsonRoot("/api/exams/" + EveAdminRepoCore.encode(examId), token, payload);
+        core.invalidateExamAndTestCaches(examId);
+    }
+
+    public JSONObject generateTestNow(
+            String token,
+            String examId,
+            int questionCount,
+            String testNumber,
+            String customPromptNotes,
+            String aiLanguage,
+            String aiDifficulty) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("examId", examId);
+            payload.put("questionCount", questionCount);
+            payload.put("testNumber", testNumber);
+            payload.put("customPromptNotes", customPromptNotes != null ? customPromptNotes : "");
+            if (customPromptNotes != null) {
+                payload.put("aiPrompt", customPromptNotes);
+            }
+            if (aiLanguage != null && !aiLanguage.trim().isEmpty()) {
+                payload.put("aiLanguage", aiLanguage.trim().toLowerCase(Locale.US));
+            }
+            if (aiDifficulty != null && !aiDifficulty.trim().isEmpty()) {
+                payload.put("aiDifficulty", aiDifficulty.trim().toLowerCase(Locale.US));
+            }
+        } catch (JSONException ignored) {
+            // Literal JSON keys with primitive/String values cannot throw JSONException.
+        }
+        JSONObject res = core.client.postJsonRoot("/api/generated-tests/generate-now", token, payload);
+        core.invalidateExamAndTestCaches(examId);
+        return res;
+    }
+
+    public JSONObject assembleTestFromBank(
+            String token,
+            String examId,
+            int questionCount,
+            String testNumber) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("examId", examId);
+            if (questionCount > 0) {
+                payload.put("questionCount", questionCount);
+            }
+            if (testNumber != null && !testNumber.trim().isEmpty()) {
+                payload.put("testNumber", testNumber.trim());
+            }
+        } catch (JSONException ignored) {
+            // Literal JSON keys with primitive/String values cannot throw JSONException.
+        }
+        JSONObject res = core.client.postJsonRoot("/api/generated-tests/assemble-from-bank", token, payload);
+        core.invalidateExamAndTestCaches(examId);
+        return res;
+    }
+
+    public void saveExamAiSettings(
+            String token,
+            String examId,
+            String aiPrompt,
+            String aiLanguage,
+            String aiDifficulty) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            String cleanPrompt = aiPrompt != null ? aiPrompt.trim() : "";
+            payload.put("aiPrompt", cleanPrompt);
+            payload.put("generationPrompt", cleanPrompt);
+            if (aiLanguage != null && !aiLanguage.trim().isEmpty()) {
+                payload.put("aiLanguage", aiLanguage.trim().toLowerCase(Locale.US));
+            }
+            if (aiDifficulty != null && !aiDifficulty.trim().isEmpty()) {
+                payload.put("aiDifficulty", aiDifficulty.trim().toLowerCase(Locale.US));
+            }
+        } catch (JSONException ignored) {
+            // Literal JSON keys with primitive/String values cannot throw JSONException.
+        }
+        core.client.putJsonRoot("/api/exams/" + EveAdminRepoCore.encode(examId), token, payload);
+        core.invalidateExamAndTestCaches(examId);
+    }
+
+    public JSONObject uploadGeneratedTestAvatarImage(String token, String testId, byte[] imageBytes, String mimeType, String avatarEmojiDescriptor) throws EveBackendClient.BackendException {
+        if (imageBytes == null || imageBytes.length == 0) {
+            throw new IllegalArgumentException("Avatar image is empty");
+        }
+        String effectiveMime = mimeType != null && !mimeType.trim().isEmpty() ? mimeType.trim() : "image/jpeg";
+        Map<String, String> headers = null;
+        if (avatarEmojiDescriptor != null && !avatarEmojiDescriptor.trim().isEmpty()) {
+            headers = Collections.singletonMap("X-Eve-Avatar-Emoji", avatarEmojiDescriptor.trim());
+        }
+        JSONObject root = core.client.postBinaryRoot("/api/generated-tests/" + EveAdminRepoCore.encode(testId) + "/avatar", token, effectiveMime, imageBytes, headers);
+        core.invalidateExamAndTestCaches(null);
+        return root != null ? root.optJSONObject("data") : null;
+    }
+
+    public JSONObject deleteGeneratedTestAvatar(String token, String testId) throws EveBackendClient.BackendException {
+        JSONObject root = core.client.deleteJsonRoot("/api/generated-tests/" + EveAdminRepoCore.encode(testId) + "/avatar", token);
+        core.invalidateExamAndTestCaches(null);
+        return root != null ? root.optJSONObject("data") : null;
+    }
+
+    public void updateGeneratedTestStatus(String token, String testId, String status) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("status", status);
+        } catch (JSONException ignored) {
+            // Literal JSON keys with primitive/String values cannot throw JSONException.
+        }
+        core.client.putJsonRoot("/api/generated-tests/" + EveAdminRepoCore.encode(testId) + "/status", token, payload);
+        core.invalidateExamAndTestCaches(null);
+    }
+
+    public void deleteGeneratedTest(String token, String testId) throws EveBackendClient.BackendException {
+        core.client.deleteJsonRoot("/api/generated-tests/" + EveAdminRepoCore.encode(testId), token);
+        core.invalidateExamAndTestCaches(null);
+    }
+
+    public List<EveAdminModels.AdminQuestionItem> fetchQuestions(String token, String examId) throws EveBackendClient.BackendException {
+        JSONObject root = core.client.getJsonRoot("/api/questions/exam/" + EveAdminRepoCore.encode(examId), token);
+        return EveAdminModels.AdminQuestionItem.parseList(root.optJSONArray("data"));
+    }
+
+    public String createQuestion(
+            String token,
+            String examId,
+            String questionText,
+            String optionA,
+            String optionB,
+            String optionC,
+            String optionD,
+            String correctAnswer,
+            String explanation,
+            String topic) throws EveBackendClient.BackendException {
+        JSONObject payload = EveAdminRepoCore.buildQuestionPayload(examId, questionText, optionA, optionB, optionC, optionD, correctAnswer, explanation, topic);
+        JSONObject root = core.client.postJsonRoot("/api/questions", token, payload);
+        core.invalidateExamAndTestCaches(examId);
+        JSONObject data = root.optJSONObject("data");
+        return data != null ? data.optString("id", "") : "";
+    }
+
+    public void unpublishExamTests(String token, String examId) throws EveBackendClient.BackendException {
+        core.client.postJsonRoot("/api/exams/" + EveAdminRepoCore.encode(examId) + "/unpublish-tests", token, new JSONObject());
+        core.invalidateExamAndTestCaches(examId);
+    }
+
+    public void scheduleGeneratedTest(String token, String testId, long availableFromMs) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("availableFrom", Math.max(0L, availableFromMs));
+        } catch (JSONException ignored) {
+            // Literal JSON keys with primitive/String values cannot throw JSONException.
+        }
+        core.client.putJsonRoot("/api/generated-tests/" + EveAdminRepoCore.encode(testId) + "/schedule", token, payload);
+        core.invalidateExamAndTestCaches(null);
+    }
+
+    public List<EveAdminModels.AdminQuestionItem> fetchGeneratedTestQuestions(String token, String testId) throws EveBackendClient.BackendException {
+        JSONObject root = core.client.getJsonRoot("/api/generated-tests/" + EveAdminRepoCore.encode(testId), token);
+        JSONObject data = root.optJSONObject("data");
+        return EveAdminModels.AdminQuestionItem.parseList(data != null ? data.optJSONArray("questions") : null);
+    }
+
+    public int batchImportQuestions(String token, JSONArray questionsArray) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("questions", questionsArray != null ? questionsArray : new JSONArray());
+        } catch (JSONException ignored) {
+            // Literal JSON keys with JSONArray values cannot throw JSONException.
+        }
+        JSONObject root = core.client.postJsonRoot("/api/questions/batch", token, payload);
+        core.invalidateExamAndTestCaches(null);
+        return root.optInt("count", questionsArray != null ? questionsArray.length() : 0);
+    }
+
+    public void updateQuestion(
+            String token,
+            String questionId,
+            String examId,
+            String questionText,
+            String optionA,
+            String optionB,
+            String optionC,
+            String optionD,
+            String correctAnswer,
+            String explanation,
+            String topic) throws EveBackendClient.BackendException {
+        JSONObject payload = EveAdminRepoCore.buildQuestionPayload(examId, questionText, optionA, optionB, optionC, optionD, correctAnswer, explanation, topic);
+        core.client.putJsonRoot("/api/questions/" + EveAdminRepoCore.encode(questionId), token, payload);
+        core.invalidateExamAndTestCaches(examId);
+    }
+
+    public void deleteQuestion(String token, String questionId) throws EveBackendClient.BackendException {
+        core.client.deleteJsonRoot("/api/questions/" + EveAdminRepoCore.encode(questionId), token);
+        core.invalidateExamAndTestCaches(null);
+    }
+
+    public JSONObject fetchExamDeletionInfo(String token, String examId) throws EveBackendClient.BackendException {
+        return core.client.getJsonRoot("/api/exams/" + EveAdminRepoCore.encode(examId) + "/deletion-info", token).optJSONObject("data");
+    }
+
+    public void deleteExam(String token, String examId) throws EveBackendClient.BackendException {
+        core.client.deleteJsonRoot("/api/exams/" + EveAdminRepoCore.encode(examId), token);
+        core.invalidateExamAndTestCaches(examId);
+    }
+
+    public JSONObject uploadExamAvatarImage(String token, String examId, byte[] imageBytes, String mimeType, String avatarEmojiDescriptor) throws EveBackendClient.BackendException {
+        if (imageBytes == null || imageBytes.length == 0) {
+            throw new IllegalArgumentException("Avatar image is empty");
+        }
+        String effectiveMime = mimeType != null && !mimeType.trim().isEmpty() ? mimeType.trim() : "image/jpeg";
+        Map<String, String> headers = null;
+        if (avatarEmojiDescriptor != null && !avatarEmojiDescriptor.trim().isEmpty()) {
+            headers = Collections.singletonMap("X-Eve-Avatar-Emoji", avatarEmojiDescriptor.trim());
+        }
+        JSONObject root = core.client.postBinaryRoot("/api/exams/" + EveAdminRepoCore.encode(examId) + "/avatar", token, effectiveMime, imageBytes, headers);
+        core.invalidateExamAndTestCaches(examId);
+        return root != null ? root.optJSONObject("data") : null;
+    }
+
+    public JSONObject setExamAvatarEmoji(String token, String examId, String emoji, Integer colorIndex) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("avatarEmoji", emoji != null ? emoji.trim() : "");
+            if (colorIndex != null && colorIndex >= 0) {
+                payload.put("avatarColor", colorIndex.intValue());
+            } else {
+                payload.put("avatarColor", JSONObject.NULL);
+            }
+        } catch (JSONException ignored) {
+            // Literal JSON keys with primitive/String/JSONObject values cannot throw JSONException.
+        }
+        JSONObject root = core.client.postJsonRoot("/api/exams/" + EveAdminRepoCore.encode(examId) + "/avatar", token, payload);
+        core.invalidateExamAndTestCaches(examId);
+        return root != null ? root.optJSONObject("data") : null;
+    }
+
+    public JSONObject deleteExamAvatar(String token, String examId) throws EveBackendClient.BackendException {
+        JSONObject root = core.client.deleteJsonRoot("/api/exams/" + EveAdminRepoCore.encode(examId) + "/avatar", token);
+        core.invalidateExamAndTestCaches(examId);
+        return root != null ? root.optJSONObject("data") : null;
+    }
+
+    public JSONObject uploadExamSyllabusPdf(String token, String examId, String fileName, byte[] pdfBytes) throws EveBackendClient.BackendException {
+        if (pdfBytes == null || pdfBytes.length == 0) {
+            throw new IllegalArgumentException("Syllabus PDF is empty");
+        }
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("fileName", fileName != null && !fileName.trim().isEmpty() ? fileName.trim() : "syllabus.pdf");
+            payload.put("base64", android.util.Base64.encodeToString(pdfBytes, android.util.Base64.NO_WRAP));
+        } catch (JSONException ignored) {
+            // Literal JSON keys with String values cannot throw JSONException.
+        }
+        JSONObject root = core.client.postJsonRoot("/api/exams/" + EveAdminRepoCore.encode(examId) + "/syllabus", token, payload);
+        core.invalidateExamAndTestCaches(examId);
+        return root != null ? root.optJSONObject("data") : null;
+    }
+
+    public void removeSyllabus(String token, String examId) throws EveBackendClient.BackendException {
+        core.client.deleteJsonRoot("/api/exams/" + EveAdminRepoCore.encode(examId) + "/syllabus", token);
+        core.invalidateExamAndTestCaches(examId);
+    }
+
+    public void reassignSyllabus(
+            String token,
+            String sourceExamId,
+            String targetExamId,
+            String expectedSyllabusUrl,
+            String expectedSyllabusFileName) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("targetExamId", targetExamId);
+            if (expectedSyllabusUrl != null && !expectedSyllabusUrl.trim().isEmpty()) {
+                payload.put("expectedSyllabusUrl", expectedSyllabusUrl.trim());
+            }
+            if (expectedSyllabusFileName != null && !expectedSyllabusFileName.trim().isEmpty()) {
+                payload.put("expectedSyllabusFileName", expectedSyllabusFileName.trim());
+            }
+        } catch (JSONException ignored) {
+            // Literal JSON keys with String values cannot throw JSONException.
+        }
+        core.client.postJsonRoot("/api/exams/" + EveAdminRepoCore.encode(sourceExamId) + "/syllabus/reassign", token, payload);
+        core.invalidateExamAndTestCaches(null);
+    }
+}

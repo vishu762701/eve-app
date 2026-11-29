@@ -1,0 +1,84 @@
+package org.telegram.ui.eve.admin;
+
+import org.json.JSONException;
+import org.json.JSONObject;
+import org.telegram.ui.eve.auth.EveBackendClient;
+
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * Domain repository for Premium Config, Subscribers, and Payment Orders.
+ */
+public final class EveAdminRevenueRepository {
+
+    private final EveAdminRepoCore core;
+
+    EveAdminRevenueRepository(EveAdminRepoCore core) {
+        this.core = core;
+    }
+
+    public void grantPremium(String token, String userIdOrEmail, String planName, int durationDays, boolean isLifetime) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("userIdOrEmail", userIdOrEmail);
+            payload.put("planName", planName);
+            payload.put("isLifetime", isLifetime);
+            if (isLifetime) {
+                payload.put("confirmLifetime", true);
+            } else {
+                payload.put("durationDays", durationDays);
+            }
+        } catch (JSONException ignored) {
+            // Literal JSON keys with primitive/String values cannot throw JSONException.
+        }
+        core.client.postJsonRoot("/api/admin/premium/users/grant", token, payload);
+        core.invalidateStudentDirectoryCaches();
+    }
+
+    public void extendPremium(String token, String userId, int additionalDays) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("userId", userId);
+            payload.put("additionalDays", additionalDays);
+        } catch (JSONException ignored) {
+            // Literal JSON keys with primitive/String values cannot throw JSONException.
+        }
+        core.client.postJsonRoot("/api/admin/premium/users/extend", token, payload);
+        core.invalidateStudentDirectoryCaches();
+    }
+
+    public void revokePremium(String token, String userId) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("userId", userId);
+        } catch (JSONException ignored) {
+            // Literal JSON keys with String values cannot throw JSONException.
+        }
+        core.client.postJsonRoot("/api/admin/premium/users/revoke", token, payload);
+        core.invalidateStudentDirectoryCaches();
+    }
+
+    public EveAdminModels.PremiumConfigModel fetchPremiumConfig(String token) throws EveBackendClient.BackendException {
+        JSONObject root = core.client.getJsonRoot("/api/admin/premium/config", token);
+        return EveAdminModels.PremiumConfigModel.fromJson(root.optJSONObject("data"));
+    }
+
+    public void updatePremiumConfig(String token, EveAdminModels.PremiumConfigModel config) throws EveBackendClient.BackendException {
+        core.client.putJsonRoot("/api/admin/premium/config", token, config.toPutJson());
+    }
+
+    public List<EveAdminModels.PaymentTransactionItem> fetchTransactions(String token, int limit, String statusFilter) throws EveBackendClient.BackendException {
+        String path = "/api/admin/premium/transactions?limit=" + Math.max(1, Math.min(limit, 200));
+        if (statusFilter != null && !statusFilter.trim().isEmpty()) {
+            path += "&status=" + EveAdminRepoCore.encode(statusFilter.trim().toUpperCase(Locale.US));
+        }
+        JSONObject root = core.client.getJsonRoot(path, token);
+        return EveAdminModels.PaymentTransactionItem.parseList(root.optJSONArray("data"));
+    }
+
+    public List<EveAdminModels.PremiumUserItem> fetchPremiumUsers(String token) throws EveBackendClient.BackendException {
+        JSONObject root = core.client.getJsonRoot("/api/admin/premium/users", token);
+        return EveAdminModels.PremiumUserItem.parseList(root.optJSONArray("data"));
+    }
+}

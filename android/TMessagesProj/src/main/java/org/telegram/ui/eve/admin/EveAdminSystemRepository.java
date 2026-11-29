@@ -1,0 +1,549 @@
+package org.telegram.ui.eve.admin;
+
+import android.content.SharedPreferences;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+import org.telegram.ui.eve.auth.EveBackendClient;
+import org.telegram.ui.eve.auth.EveLocalDiskCache;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.Future;
+
+/**
+ * Domain repository for Dashboard aggregation, App Config, Analytics, Audit Log,
+ * Crash Signatures, Security Events, API Usage, System Health, and Generation Jobs.
+ */
+public final class EveAdminSystemRepository {
+
+    private final EveAdminRepoCore core;
+    private final EveAdminStudentsRepository studentsRepo;
+    private final EveAdminRevenueRepository revenueRepo;
+    private final EveAdminContentRepository contentRepo;
+
+    EveAdminSystemRepository(
+            EveAdminRepoCore core,
+            EveAdminStudentsRepository studentsRepo,
+            EveAdminRevenueRepository revenueRepo,
+            EveAdminContentRepository contentRepo) {
+        this.core = core;
+        this.studentsRepo = studentsRepo;
+        this.revenueRepo = revenueRepo;
+        this.contentRepo = contentRepo;
+    }
+
+    public EveAdminModels.DashboardSnapshot getCachedSnapshot() {
+        EveAdminModels.DashboardSnapshot memory = core.cachedSnapshot;
+        if (memory != null) {
+            boolean stale = (System.currentTimeMillis() - core.cachedSnapshotAtMs) > EveAdminRepoCore.DASHBOARD_STALE_AFTER_MS;
+            return stale != memory.isStale || !memory.isFromCache ? memory.asCacheCopy(stale) : memory;
+        }
+        EveAdminModels.DashboardSnapshot disk = readPersistedSnapshot();
+        if (disk != null) {
+            core.cachedSnapshot = disk;
+            core.cachedSnapshotAtMs = disk.loadedAtMs;
+        }
+        return disk;
+    }
+
+    public EveAdminModels.DashboardSnapshot loadDashboardSnapshot(String token) throws EveBackendClient.BackendException {
+        long startNs = System.nanoTime();
+        try {
+            JSONObject root = core.client.getJsonRoot("/api/admin/dashboard", token);
+            JSONObject data = root != null ? root.optJSONObject("data") : null;
+            if (data != null && data.optJSONObject("adminProfile") != null) {
+                long elapsedMs = Math.max(1L, (System.nanoTime() - startNs) / 1_000_000L);
+                EveAdminModels.DashboardSnapshot unified = EveAdminModels.DashboardSnapshot.fromDashboardJson(data, elapsedMs);
+                if (unified != null) {
+                    return unified;
+                }
+            }
+        } catch (EveBackendClient.BackendException e) {
+            // Propagate auth failures immediately; fall back only if aggregated route is unavailable on an older deployment.
+            if (e.httpStatus != 404 && e.httpStatus != 405 && e.httpStatus != 501) {
+                throw e;
+            }
+        }
+        return loadDashboardLegacyParallel(token, startNs);
+    }
+
+    private EveAdminModels.DashboardSnapshot loadDashboardLegacyParallel(String token, long startNs) throws EveBackendClient.BackendException {
+        Future<EveAdminModels.AdminProfile> meFuture = core.executor.submit(() -> studentsRepo.fetchAdminMe(token));
+        Future<List<EveAdminModels.AdminExamItem>> examsFuture = core.executor.submit(() ->
+                EveAdminModels.AdminExamItem.parseList(core.client.fetchExamsJson(token)));
+        Future<List<EveAdminModels.AdminGeneratedTestItem>> testsFuture = core.executor.submit(() ->
+                EveAdminModels.AdminGeneratedTestItem.parseList(core.client.fetchGeneratedTestsJson(token, null)));
+
+        final EveAdminModels.AdminProfile profile;
+        try {
+            profile = meFuture.get();
+        } catch (Exception ex) {
+            throw EveAdminRepoCore.unwrapBackendException(ex, "/api/admin/me");
+        }
+
+        final List<String> partialWarnings = new ArrayList<>();
+        List<EveAdminModels.AdminExamItem> exams = Collections.emptyList();
+        List<EveAdminModels.AdminGeneratedTestItem> tests = Collections.emptyList();
+        try {
+            exams = examsFuture.get();
+        } catch (Exception ex) {
+            EveErrorReporter.report("EveAdminSystemRepository.dashboard", "Exams summary query failed", ex);
+            partialWarnings.add("Exams summary unavailable");
+        }
+        try {
+            tests = testsFuture.get();
+        } catch (Exception ex) {
+            EveErrorReporter.report("EveAdminSystemRepository.dashboard", "Generated tests query failed", ex);
+            partialWarnings.add("Generated tests count unavailable");
+        }
+
+        int publishedExams = 0;
+        int draftExams = 0;
+        for (EveAdminModels.AdminExamItem exam : exams) {
+            if (exam.isPaused()) draftExams++; else publishedExams++;
+        }
+
+        int liveTests = 0;
+        int draftTests = 0;
+        for (EveAdminModels.AdminGeneratedTestItem test : tests) {
+            if (test.isLive()) liveTests++; else draftTests++;
+        }
+
+        Future<JSONObject> userStatsFuture = core.executor.submit(() -> {
+            if (!EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_USERS)) return null;
+            return core.client.getJsonRoot("/api/admin/stats/users", token).optJSONObject("data");
+        });
+        Future<JSONArray> examAnalyticsFuture = core.executor.submit(() -> {
+            if (!EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_VIEW_ANALYTICS_LOGS)) return null;
+            return core.client.getJsonRoot("/api/admin/analytics/exams", token).optJSONArray("data");
+        });
+        Future<List<EveAdminModels.AuditLogEntry>> logsFuture = core.executor.submit(() -> {
+            if (!EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_VIEW_ANALYTICS_LOGS)) return new ArrayList<>();
+            JSONArray logs = core.client.getJsonRoot("/api/admin/audit-log?limit=5", token).optJSONArray("data");
+            return EveAdminModels.AuditLogEntry.parseList(logs);
+        });
+        Future<List<EveAdminModels.PaymentTransactionItem>> txFuture = core.executor.submit(() -> {
+            if (!EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_PREMIUM)) return Collections.emptyList();
+            return revenueRepo.fetchTransactions(token, 100, "");
+        });
+        Future<Integer> premiumCountFuture = core.executor.submit(() -> {
+            if (!EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_PREMIUM)) return 0;
+            return revenueRepo.fetchPremiumUsers(token).size();
+        });
+        Future<Integer> pendingReportsFuture = core.executor.submit(() -> {
+            if (!EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MODERATE_FEEDBACK)) return 0;
+            int count = 0;
+            for (EveAdminModels.QuestionReportItem r : contentRepo.fetchReports(token, null)) {
+                if ("pending".equalsIgnoreCase(r.status)) count++;
+            }
+            return count;
+        });
+
+        int totalStudents = 0;
+        int activeStudents = 0;
+        int totalAttempts = 0;
+        double scoreSum = 0.0;
+        int scoreCount = 0;
+        List<EveAdminModels.AuditLogEntry> recentActions = new ArrayList<>();
+        int totalTransactions = 0;
+        int paidTransactions = 0;
+        int pendingTransactions = 0;
+        long totalRevenueInr = 0;
+        int activePremiumUsers = 0;
+        int pendingReports = 0;
+
+        try {
+            JSONObject userStats = userStatsFuture.get();
+            if (userStats != null) {
+                totalStudents = userStats.optInt("totalUsers", 0);
+                activeStudents = userStats.optInt("onlineUsers", 0);
+            }
+        } catch (Exception ex) {
+            EveErrorReporter.report("EveAdminSystemRepository.dashboard", "Student counts query failed", ex);
+            partialWarnings.add("Student counts unavailable");
+        }
+        try {
+            JSONArray examAnalytics = examAnalyticsFuture.get();
+            if (examAnalytics != null) {
+                for (int i = 0; i < examAnalytics.length(); i++) {
+                    JSONObject row = examAnalytics.optJSONObject(i);
+                    if (row != null) {
+                        int count = row.optInt("attemptCount", 0);
+                        totalAttempts += count;
+                        if (count > 0 && row.has("averageScore")) {
+                            scoreSum += row.optDouble("averageScore", 0.0) * count;
+                            scoreCount += count;
+                        }
+                    }
+                }
+            }
+        } catch (Exception ex) {
+            EveErrorReporter.report("EveAdminSystemRepository.dashboard", "Exam analytics query failed", ex);
+            partialWarnings.add("Exam analytics unavailable");
+        }
+        try {
+            recentActions = logsFuture.get();
+        } catch (Exception ex) {
+            EveErrorReporter.report("EveAdminSystemRepository.dashboard", "Audit log preview query failed", ex);
+            partialWarnings.add("Audit log preview unavailable");
+        }
+        try {
+            List<EveAdminModels.PaymentTransactionItem> txList = txFuture.get();
+            totalTransactions = txList.size();
+            for (EveAdminModels.PaymentTransactionItem tx : txList) {
+                if ("PAID".equalsIgnoreCase(tx.status)) {
+                    paidTransactions++;
+                    totalRevenueInr += tx.amount;
+                } else if ("PENDING".equalsIgnoreCase(tx.status)) {
+                    pendingTransactions++;
+                }
+            }
+        } catch (Exception ex) {
+            EveErrorReporter.report("EveAdminSystemRepository.dashboard", "Payment summary query failed", ex);
+            partialWarnings.add("Payment summary unavailable");
+        }
+        try {
+            activePremiumUsers = premiumCountFuture.get();
+        } catch (Exception ex) {
+            EveErrorReporter.report("EveAdminSystemRepository.dashboard", "Premium count query failed", ex);
+            partialWarnings.add("Premium subscriber count unavailable");
+        }
+        try {
+            pendingReports = pendingReportsFuture.get();
+        } catch (Exception ex) {
+            EveErrorReporter.report("EveAdminSystemRepository.dashboard", "Moderation count query failed", ex);
+            partialWarnings.add("Moderation count unavailable");
+        }
+
+        double averageScorePct = scoreCount > 0 ? (scoreSum / scoreCount) : 0.0;
+        long elapsedMs = Math.max(1L, (System.nanoTime() - startNs) / 1_000_000L);
+
+        return new EveAdminModels.DashboardSnapshot(
+                profile,
+                totalStudents,
+                activeStudents,
+                exams.size(),
+                publishedExams,
+                draftExams,
+                tests.size(),
+                liveTests,
+                draftTests,
+                totalAttempts,
+                totalAttempts,
+                totalTransactions,
+                paidTransactions,
+                totalRevenueInr,
+                pendingTransactions,
+                activePremiumUsers,
+                pendingReports,
+                averageScorePct,
+                exams,
+                tests,
+                recentActions,
+                false,
+                false,
+                partialWarnings,
+                System.currentTimeMillis(),
+                elapsedMs
+        );
+    }
+
+    void persistSnapshot(EveAdminModels.DashboardSnapshot snapshot) {
+        if (snapshot == null || snapshot.adminProfile == null) return;
+        String email = snapshot.adminProfile.email != null ? snapshot.adminProfile.email.trim().toLowerCase(Locale.US) : "";
+        if (email.isEmpty()) return;
+        String serialized = snapshot.toCacheJson().toString();
+        try {
+            EveLocalDiskCache.getInstance().put("admin_dashboard_" + email, serialized);
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAdminSystemRepository", "persistSnapshot failed", t);
+        }
+        SharedPreferences prefs = EveAdminRepoCore.getCachePrefs();
+        if (prefs != null) {
+            prefs.edit().putString(EveAdminRepoCore.KEY_SNAPSHOT_PREFIX + email, serialized).apply();
+        }
+    }
+
+    private EveAdminModels.DashboardSnapshot readPersistedSnapshot() {
+        String email = EveAdminRepoCore.resolveCurrentEmailScope();
+        if (email.isEmpty()) return null;
+        String raw = "";
+        try {
+            raw = EveLocalDiskCache.getInstance().get("admin_dashboard_" + email);
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAdminSystemRepository", "readPersistedSnapshot cache read failed", t);
+        }
+        if (raw == null || raw.isEmpty()) {
+            SharedPreferences prefs = EveAdminRepoCore.getCachePrefs();
+            if (prefs != null) {
+                raw = prefs.getString(EveAdminRepoCore.KEY_SNAPSHOT_PREFIX + email, null);
+                if (raw != null && !raw.isEmpty()) {
+                    try {
+                        EveLocalDiskCache.getInstance().put("admin_dashboard_" + email, raw);
+                    } catch (Throwable t) {
+                        EveErrorReporter.report("EveAdminSystemRepository", "readPersistedSnapshot cache migrate failed", t);
+                    }
+                }
+            }
+        }
+        if (raw == null || raw.isEmpty()) return null;
+        try {
+            JSONObject json = new JSONObject(raw);
+            EveAdminModels.DashboardSnapshot restored = EveAdminModels.DashboardSnapshot.fromDashboardJson(json, json.optLong("durationMs", 0L));
+            if (restored == null) return null;
+            boolean stale = (System.currentTimeMillis() - restored.loadedAtMs) > EveAdminRepoCore.DASHBOARD_STALE_AFTER_MS;
+            return restored.asCacheCopy(stale);
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAdminSystemRepository", "readPersistedSnapshot JSON parse failed", t);
+            return null;
+        }
+    }
+
+    public void loadInsightsOverviewAsync(EveAdminModels.AdminProfile profile, EveAdminRepository.ResultCallback<EveAdminRepository.InsightsBundle> callback) {
+        core.withAdminToken(callback, token -> {
+            Future<EveAdminModels.AppConfigModel> cfgFuture = core.executor.submit(() -> {
+                try {
+                    return fetchAppConfig(token);
+                } catch (Throwable t) {
+                    EveErrorReporter.report("EveAdminSystemRepository", "loadInsightsOverview appConfig failed", t);
+                    return null;
+                }
+            });
+            Future<List<EveAdminModels.SystemServiceStatus>> healthFuture = core.executor.submit(() -> {
+                if (!EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_VIEW_ANALYTICS_LOGS)) {
+                    return Collections.emptyList();
+                }
+                try {
+                    return fetchSystemHealth(token);
+                } catch (Throwable t) {
+                    EveErrorReporter.report("EveAdminSystemRepository", "loadInsightsOverview systemHealth failed", t);
+                    return Collections.emptyList();
+                }
+            });
+            Future<List<EveAdminModels.GenerationJobItem>> jobsFuture = core.executor.submit(() -> {
+                if (!EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_VIEW_ANALYTICS_LOGS)) {
+                    return Collections.emptyList();
+                }
+                try {
+                    return fetchFailedJobs(token);
+                } catch (Throwable t) {
+                    EveErrorReporter.report("EveAdminSystemRepository", "loadInsightsOverview failedJobs failed", t);
+                    return Collections.emptyList();
+                }
+            });
+            try {
+                core.postSuccess(callback, new EveAdminRepository.InsightsBundle(cfgFuture.get(), healthFuture.get(), jobsFuture.get()));
+            } catch (Exception ex) {
+                throw EveAdminRepoCore.unwrapBackendException(ex, "/api/admin/system/health");
+            }
+        });
+    }
+
+    public EveAdminModels.AppConfigModel getCachedAppConfig() {
+        String raw = core.getSwrJson("app_config");
+        if (raw.isEmpty()) return null;
+        try {
+            return EveAdminModels.AppConfigModel.fromJson(new JSONObject(raw));
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAdminSystemRepository", "getCachedAppConfig parse failed", t);
+            return null;
+        }
+    }
+
+    public EveAdminModels.AppConfigModel fetchAppConfig(String token) throws EveBackendClient.BackendException {
+        JSONObject root = core.client.getJsonRoot("/api/app-config", token);
+        JSONObject data = root.optJSONObject("data");
+        if (data != null) core.putSwrJson("app_config", data.toString());
+        return EveAdminModels.AppConfigModel.fromJson(data);
+    }
+
+    public EveAdminModels.AppConfigModel updateAppConfig(
+            String token,
+            int minVersionCode,
+            boolean maintenanceMode,
+            String maintenanceMessage,
+            String defaultPublishMode,
+            String officialTelegramChannelUsername,
+            String officialTelegramSupportUsername,
+            String aiProvider,
+            String aiModel) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("minimum_supported_version_code", Math.max(1, minVersionCode));
+            payload.put("maintenance_mode", maintenanceMode);
+            payload.put("maintenance_message", maintenanceMessage != null ? maintenanceMessage : "");
+            payload.put("default_publish_mode", defaultPublishMode != null ? defaultPublishMode : "paused");
+            if (officialTelegramChannelUsername != null) {
+                payload.put("officialTelegramChannelUsername", officialTelegramChannelUsername.trim());
+            }
+            if (officialTelegramSupportUsername != null) {
+                payload.put("officialTelegramSupportUsername", officialTelegramSupportUsername.trim());
+            }
+            if (aiProvider != null) {
+                payload.put("aiProvider", aiProvider.trim());
+            }
+            if (aiModel != null) {
+                payload.put("aiModel", aiModel.trim());
+            }
+        } catch (JSONException ignored) {
+            // Literal JSON keys with primitive/String values cannot throw JSONException.
+        }
+        JSONObject root = core.client.putJsonRoot("/api/admin/config", token, payload);
+        JSONObject data = root.optJSONObject("data");
+        core.invalidateConfigCaches();
+        if (data != null) {
+            core.putSwrJson("app_config", data.toString());
+            org.telegram.ui.eve.exams.EveExamRepository.getInstance().updateCachedAppConfig(data);
+        }
+        return EveAdminModels.AppConfigModel.fromJson(data);
+    }
+
+    public List<EveAdminModels.AuditLogEntry> getCachedAuditLogs() {
+        String raw = core.getSwrJson("audit_log");
+        if (raw.isEmpty()) return Collections.emptyList();
+        try {
+            return EveAdminModels.AuditLogEntry.parseList(new JSONArray(raw));
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAdminSystemRepository", "getCachedAuditLogs parse failed", t);
+            return Collections.emptyList();
+        }
+    }
+
+    public List<EveAdminModels.AuditLogEntry> fetchAuditLogs(String token, int limit) throws EveBackendClient.BackendException {
+        JSONObject root = core.client.getJsonRoot("/api/admin/audit-log?limit=" + Math.max(1, Math.min(limit, 100)), token);
+        JSONArray arr = root.optJSONArray("data");
+        if (arr != null) core.putSwrJson("audit_log", arr.toString());
+        return EveAdminModels.AuditLogEntry.parseList(arr);
+    }
+
+    public int deleteAuditLogs(String token, String category) throws EveBackendClient.BackendException {
+        String path = "/api/admin/audit-log";
+        if (category != null && !category.trim().isEmpty() && !"all".equalsIgnoreCase(category.trim())) {
+            path += "?category=" + EveAdminRepoCore.encode(category.trim().toLowerCase(Locale.US));
+        }
+        JSONObject root = core.client.deleteJsonRoot(path, token);
+        core.invalidateSwrKey("audit_log");
+        return root != null ? root.optInt("deletedCount", 0) : 0;
+    }
+
+    public List<EveAdminModels.ExamAnalyticsItem> getCachedExamAnalytics() {
+        String raw = core.getSwrJson("exam_analytics");
+        if (raw.isEmpty()) return Collections.emptyList();
+        try {
+            return EveAdminModels.ExamAnalyticsItem.parseList(new JSONArray(raw));
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAdminSystemRepository", "getCachedExamAnalytics parse failed", t);
+            return Collections.emptyList();
+        }
+    }
+
+    public List<EveAdminModels.ExamAnalyticsItem> fetchExamAnalytics(String token, int days) throws EveBackendClient.BackendException {
+        String path = "/api/admin/analytics/exams" + (days > 0 ? ("?days=" + days) : "");
+        JSONObject root = core.client.getJsonRoot(path, token);
+        JSONArray arr = root.optJSONArray("data");
+        if (days <= 0 && arr != null) {
+            core.putSwrJson("exam_analytics", arr.toString());
+        }
+        return EveAdminModels.ExamAnalyticsItem.parseList(arr);
+    }
+
+    public List<EveAdminModels.QuestionAnalyticsItem> fetchQuestionAnalytics(String token, String examId) throws EveBackendClient.BackendException {
+        String path = "/api/admin/analytics/questions" + (examId != null && !examId.trim().isEmpty() ? ("?examId=" + EveAdminRepoCore.encode(examId.trim())) : "");
+        JSONObject root = core.client.getJsonRoot(path, token);
+        JSONArray arr = root != null ? root.optJSONArray("data") : null;
+        return EveAdminModels.QuestionAnalyticsItem.parseList(arr);
+    }
+
+    public List<EveAdminModels.CrashSignatureItem> fetchCrashSignatures(String token, String status) throws EveBackendClient.BackendException {
+        String st = status != null && !status.trim().isEmpty() ? status.trim().toLowerCase(Locale.US) : "open";
+        JSONObject root = core.client.getJsonRoot("/api/admin/system/crashes?status=" + EveAdminRepoCore.encode(st), token);
+        return EveAdminModels.CrashSignatureItem.parseList(root.optJSONArray("data"));
+    }
+
+    public EveAdminModels.CrashDetailBundle fetchCrashDetail(String token, String signature) throws EveBackendClient.BackendException {
+        JSONObject root = core.client.getJsonRoot("/api/admin/system/crashes/" + EveAdminRepoCore.encode(signature), token);
+        JSONObject data = root != null ? root.optJSONObject("data") : null;
+        if (data == null) {
+            return new EveAdminModels.CrashDetailBundle(null, Collections.emptyList());
+        }
+        EveAdminModels.CrashSignatureItem sig = EveAdminModels.CrashSignatureItem.fromJson(data.optJSONObject("signature"));
+        List<EveAdminModels.CrashIncidentItem> incidents = EveAdminModels.CrashIncidentItem.parseList(data.optJSONArray("incidents"));
+        return new EveAdminModels.CrashDetailBundle(sig, incidents);
+    }
+
+    public void resolveCrashSignature(String token, String signature) throws EveBackendClient.BackendException {
+        core.client.postJsonRoot("/api/admin/system/crashes/" + EveAdminRepoCore.encode(signature) + "/resolve", token, new JSONObject());
+    }
+
+    public void deleteCrashSignature(String token, String signature) throws EveBackendClient.BackendException {
+        core.client.deleteJsonRoot("/api/admin/system/crashes/" + EveAdminRepoCore.encode(signature), token);
+    }
+
+    public EveAdminModels.SecurityEventsBundle fetchSecurityEvents(String token) throws EveBackendClient.BackendException {
+        JSONObject root = core.client.getJsonRoot("/api/admin/system/security-events", token);
+        JSONObject data = root != null ? root.optJSONObject("data") : null;
+        if (data == null) {
+            return new EveAdminModels.SecurityEventsBundle(Collections.emptyList(), 0, 0);
+        }
+        List<EveAdminModels.SecurityEventItem> events = EveAdminModels.SecurityEventItem.parseList(data.optJSONArray("events"));
+        return new EveAdminModels.SecurityEventsBundle(
+                events,
+                data.optInt("securityCount", 0),
+                data.optInt("errorCount", 0)
+        );
+    }
+
+    public JSONObject fetchApiUsage(String token) throws EveBackendClient.BackendException {
+        return core.client.getJsonRoot("/api/admin/api-usage", token).optJSONObject("data");
+    }
+
+    public JSONObject exportExams(String token) throws EveBackendClient.BackendException {
+        return core.client.getJsonRoot("/api/admin/export/exams?limit=50&offset=0", token).optJSONObject("data");
+    }
+
+    public List<EveAdminModels.SystemServiceStatus> fetchSystemHealth(String token) throws EveBackendClient.BackendException {
+        JSONObject data = core.client.getJsonRoot("/api/admin/system/health", token).optJSONObject("data");
+        List<EveAdminModels.SystemServiceStatus> list = new ArrayList<>();
+        if (data != null) {
+            Iterator<String> keys = data.keys();
+            while (keys.hasNext()) {
+                String k = keys.next();
+                JSONObject item = data.optJSONObject(k);
+                if (item != null) {
+                    list.add(new EveAdminModels.SystemServiceStatus(k, item.optString("status", "unknown"), item.optString("detail", "")));
+                }
+            }
+        }
+        return list;
+    }
+
+    public List<EveAdminModels.GenerationJobItem> fetchFailedJobs(String token) throws EveBackendClient.BackendException {
+        JSONObject data = core.client.getJsonRoot("/api/admin/system/operations?offset=0", token).optJSONObject("data");
+        return EveAdminModels.GenerationJobItem.parseList(data != null ? data.optJSONArray("jobs") : null);
+    }
+
+    public void retryGenerationJob(String token, String jobId) throws EveBackendClient.BackendException {
+        core.client.postJsonRoot("/api/admin/system/jobs/" + EveAdminRepoCore.encode(jobId) + "/retry", token, new JSONObject());
+    }
+
+    public JSONObject checkAiHealth(String token) throws EveBackendClient.BackendException {
+        return core.client.postJsonRoot("/api/admin/ai-health", token, new JSONObject()).optJSONObject("data");
+    }
+
+    public String reformatExplanation(String token, String questionText, String explanation) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("questionText", questionText);
+            payload.put("explanation", explanation);
+        } catch (JSONException ignored) {
+            // Literal JSON keys with String values cannot throw JSONException.
+        }
+        JSONObject data = core.client.postJsonRoot("/api/admin/questions/reformat-explanation", token, payload).optJSONObject("data");
+        return data != null ? data.optString("explanation", explanation) : explanation;
+    }
+}

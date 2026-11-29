@@ -56,6 +56,9 @@ public class EveAdminMaintenanceConfigFragment extends BaseFragment {
     private static final int ID_AI_MODEL_INPUT = 425;
     private static final int ID_TG_CHANNEL_INPUT = 451;
     private static final int ID_TG_SUPPORT_INPUT = 452;
+    private static final int ID_LEGAL_ABOUT = 461;
+    private static final int ID_LEGAL_PRIVACY = 462;
+    private static final int ID_LEGAL_TERMS = 463;
     private static final int ID_SAVE_BUTTON = 501;
 
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
@@ -444,6 +447,12 @@ public class EveAdminMaintenanceConfigFragment extends BaseFragment {
         saveBtn.enabled = !saving;
         items.add(saveBtn);
         items.add(UItem.asShadow(null));
+
+        items.add(UItem.asHeader("Legal & App Copy"));
+        items.add(UItem.asButton(ID_LEGAL_ABOUT, R.drawable.msg_info, "Edit About EVE"));
+        items.add(UItem.asButton(ID_LEGAL_PRIVACY, R.drawable.settings_privacy, "Edit Privacy Policy"));
+        items.add(UItem.asButton(ID_LEGAL_TERMS, R.drawable.settings_policy, "Edit Terms of Service"));
+        items.add(UItem.asShadow("Student-facing About, Privacy Policy, and Terms pages served from the backend."));
     }
 
     private void onClick(UItem item, View view, int position, float x, float y) {
@@ -486,6 +495,15 @@ public class EveAdminMaintenanceConfigFragment extends BaseFragment {
             case ID_AI_GEMINI:
                 aiProvider = "gemini";
                 updateList();
+                break;
+            case ID_LEGAL_ABOUT:
+                presentFragment(new EveAdminContentEditorFragment(EveAdminContentEditorFragment.MODE_ABOUT, "About EVE"));
+                break;
+            case ID_LEGAL_PRIVACY:
+                presentFragment(new EveAdminContentEditorFragment(EveAdminContentEditorFragment.MODE_PRIVACY, "Privacy Policy"));
+                break;
+            case ID_LEGAL_TERMS:
+                presentFragment(new EveAdminContentEditorFragment(EveAdminContentEditorFragment.MODE_TERMS, "Terms of Service"));
                 break;
             case ID_SAVE_BUTTON:
                 saveConfig();

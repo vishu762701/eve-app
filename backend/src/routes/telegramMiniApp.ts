@@ -1,5 +1,6 @@
 // ============================================================================
-// Telegram Mini App Full Admin Panel
+// Telegram Mini App Secondary Owner Quick-Ops Panel
+// Authoritative full admin suite lives in the native Android Admin Control Center.
 // GET /admin-miniapp (Telegram-Native 3-Card Hub UI, Cache-Control max-age=300)
 // /api/telegram/miniapp/* (HMAC-SHA256 Verified Owner APIs, D1 Read Replication)
 // ============================================================================

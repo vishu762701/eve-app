@@ -1,0 +1,333 @@
+package org.telegram.ui.eve.admin;
+
+import static org.telegram.messenger.AndroidUtilities.dp;
+
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.text.TextUtils;
+import android.util.LruCache;
+import android.view.View;
+
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+
+import org.telegram.messenger.AndroidUtilities;
+import org.telegram.messenger.ImageLocation;
+import org.telegram.messenger.ImageReceiver;
+import org.telegram.tgnet.TLRPC;
+import org.telegram.ui.ActionBar.Theme;
+import org.telegram.ui.Components.AvatarDrawable;
+import org.telegram.ui.Components.BackupImageView;
+import org.telegram.ui.Components.VectorAvatarThumbDrawable;
+import org.telegram.ui.eve.auth.EveBackendClient;
+
+import java.io.File;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.Locale;
+import java.util.Objects;
+import java.util.WeakHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.function.BooleanSupplier;
+
+/**
+ * Domain-split avatar loading, animated emoji/sticker VectorAvatarThumbDrawable binding,
+ * blank-white bitmap fallback guard, and verified badge rendering for EVE Admin screens.
+ */
+public final class EveAdminAvatarChrome {
+
+    private static final LruCache<String, Bitmap> AVATAR_CACHE = new LruCache<>(64);
+    private static final ExecutorService AVATAR_EXECUTOR = Executors.newFixedThreadPool(2);
+    private static final WeakHashMap<BackupImageView, View.OnAttachStateChangeListener> EXAM_AVATAR_ATTACH_LISTENERS =
+            new WeakHashMap<>();
+
+    private EveAdminAvatarChrome() {
+    }
+
+    public static void bindStudentAvatar(
+            @NonNull BackupImageView avatarView,
+            @NonNull AvatarDrawable avatarDrawable,
+            @NonNull EveAdminModels.AdminStudentItem student,
+            int sizeDp) {
+        bindAvatar(avatarView, avatarDrawable, student.id, student.displayName, student.photoUrl, sizeDp);
+    }
+
+    private static boolean isLoadableAvatarUrl(@Nullable String url) {
+        if (url == null || url.trim().isEmpty()) {
+            return false;
+        }
+        String lower = url.trim().toLowerCase(Locale.US);
+        if (lower.startsWith("https://") || lower.startsWith("http://")) {
+            return true;
+        }
+        try {
+            File f = new File(url.trim());
+            return f.exists() && f.length() > 0;
+        } catch (Throwable ignored) {
+            // Invalid local file URI syntax safely treats avatar path as unrenderable.
+            return false;
+        }
+    }
+
+    public static boolean isBlankWhiteBitmap(@Nullable Bitmap bmp) {
+        if (bmp == null || bmp.isRecycled() || bmp.getWidth() <= 1 || bmp.getHeight() <= 1) {
+            return true;
+        }
+        int w = bmp.getWidth();
+        int h = bmp.getHeight();
+        int steps = 5;
+        for (int yi = 0; yi < steps; yi++) {
+            int y = Math.min(h - 1, Math.max(0, (h * (yi * 2 + 1)) / (steps * 2)));
+            for (int xi = 0; xi < steps; xi++) {
+                int x = Math.min(w - 1, Math.max(0, (w * (xi * 2 + 1)) / (steps * 2)));
+                int px = bmp.getPixel(x, y);
+                int a = (px >>> 24) & 0xFF;
+                int r = (px >>> 16) & 0xFF;
+                int g = (px >>> 8) & 0xFF;
+                int b = px & 0xFF;
+                if (a < 245 || r < 248 || g < 248 || b < 248) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    public static void installAvatarFallbackDelegate(
+            @NonNull ImageReceiver imageReceiver,
+            @NonNull AvatarDrawable fallbackDrawable,
+            @NonNull BooleanSupplier stillValid) {
+        imageReceiver.setDelegate((ir, set, thumb, memCache) -> {
+            if (thumb) {
+                return;
+            }
+            if (!stillValid.getAsBoolean()) {
+                return;
+            }
+            Bitmap bmp = ir.getBitmap();
+            boolean shouldFallback = !set || isBlankWhiteBitmap(bmp);
+            if (shouldFallback) {
+                AndroidUtilities.runOnUIThread(() -> {
+                    if (!stillValid.getAsBoolean()) {
+                        return;
+                    }
+                    ir.setDelegate(null);
+                    fallbackDrawable.setAlpha(255);
+                    ir.setImageBitmap(fallbackDrawable);
+                    ir.invalidate();
+                });
+            }
+        });
+    }
+
+    public static void bindExamAvatar(
+            @NonNull BackupImageView avatarView,
+            @NonNull AvatarDrawable avatarDrawable,
+            @Nullable String examId,
+            @Nullable String examName,
+            @Nullable String avatarUrl,
+            @Nullable String avatarEmoji,
+            int avatarColor,
+            int sizeDp,
+            @Nullable Theme.ResourcesProvider resourcesProvider) {
+        String name = !TextUtils.isEmpty(examName) ? EveAnimatedEmojiHelper.stripMarkupToPlainText(examName.trim()) : "Exam";
+        if (name.trim().isEmpty()) {
+            name = "Exam";
+        }
+        String effectiveSeed = !TextUtils.isEmpty(examId) ? examId : name;
+        long seedHash = effectiveSeed.hashCode();
+        String emoji = avatarEmoji != null ? avatarEmoji.trim() : "";
+        int roundRadiusPx = dp(sizeDp / 2f);
+        avatarView.setRoundRadius(roundRadiusPx);
+        avatarView.getImageReceiver().setInvalidateAll(true);
+        avatarView.getImageReceiver().setUseRoundForThumbDrawable(true);
+        avatarView.getImageReceiver().setDelegate(null);
+        String resolvedUrl = EveBackendClient.resolveMediaUrl(avatarUrl);
+        final String tag = effectiveSeed + "|" + resolvedUrl + "|" + emoji + "|" + avatarColor;
+        avatarView.setTag(tag);
+
+        View.OnAttachStateChangeListener prevListener = EXAM_AVATAR_ATTACH_LISTENERS.remove(avatarView);
+        if (prevListener != null) {
+            avatarView.removeOnAttachStateChangeListener(prevListener);
+        }
+
+        EveAnimatedEmojiHelper.AnimatedAvatarSpec animSpec = EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(emoji);
+        TLRPC.VideoSize animMarkup = EveAnimatedEmojiHelper.toVideoSizeMarkup(animSpec);
+        if (animMarkup != null && EveAnimatedEmojiHelper.isMtprotoAvailable()) {
+            VectorAvatarThumbDrawable vectorDrawable = new VectorAvatarThumbDrawable(animMarkup, true, VectorAvatarThumbDrawable.TYPE_PROFILE);
+            vectorDrawable.setRoundRadius(roundRadiusPx);
+            avatarView.getImageReceiver().setAllowStartAnimation(true);
+            avatarView.getImageReceiver().setAllowStartLottieAnimation(true);
+            avatarView.getImageReceiver().setAutoRepeat(1);
+            vectorDrawable.setParent(avatarView.getImageReceiver());
+            avatarView.setImageDrawable(vectorDrawable);
+            android.graphics.drawable.Drawable activeThumb = avatarView.getImageReceiver().getStaticThumb();
+            VectorAvatarThumbDrawable activeVector = activeThumb instanceof VectorAvatarThumbDrawable
+                    ? (VectorAvatarThumbDrawable) activeThumb
+                    : vectorDrawable;
+            activeVector.setParent(avatarView.getImageReceiver());
+            View.OnAttachStateChangeListener attachListener = new View.OnAttachStateChangeListener() {
+                @Override
+                public void onViewAttachedToWindow(@NonNull View v) {
+                    activeVector.setParent(avatarView.getImageReceiver());
+                    avatarView.getImageReceiver().onAttachedToWindow();
+                    activeVector.onAttachedToWindow(avatarView.getImageReceiver());
+                    avatarView.invalidate();
+                }
+
+                @Override
+                public void onViewDetachedFromWindow(@NonNull View v) {
+                    activeVector.onDetachedFromWindow(avatarView.getImageReceiver());
+                }
+            };
+            EXAM_AVATAR_ATTACH_LISTENERS.put(avatarView, attachListener);
+            avatarView.addOnAttachStateChangeListener(attachListener);
+            if (avatarView.isAttachedToWindow()) {
+                avatarView.getImageReceiver().onAttachedToWindow();
+                activeVector.onAttachedToWindow(avatarView.getImageReceiver());
+                avatarView.invalidate();
+            }
+            return;
+        }
+
+        avatarDrawable.setAlpha(255);
+        if (!emoji.isEmpty() && animMarkup == null) {
+            avatarDrawable.setInfo(seedHash, name, null, emoji);
+        } else {
+            String[] parts = name.split("\\s+", 2);
+            String first = parts.length > 0 && !parts[0].isEmpty() ? parts[0] : "E";
+            String last = parts.length > 1 ? parts[1] : "";
+            avatarDrawable.setInfo(seedHash, first, last);
+        }
+        if (avatarColor >= 0 && avatarColor < Theme.keys_avatar_background.length) {
+            avatarDrawable.setColor(
+                    Theme.getColor(Theme.keys_avatar_background[avatarColor], resourcesProvider),
+                    Theme.getColor(Theme.keys_avatar_background2[avatarColor], resourcesProvider)
+            );
+        }
+        if (isLoadableAvatarUrl(resolvedUrl)) {
+            installAvatarFallbackDelegate(avatarView.getImageReceiver(), avatarDrawable, () -> Objects.equals(avatarView.getTag(), tag));
+            avatarView.setImage(ImageLocation.getForPath(resolvedUrl), "100_100", avatarDrawable, null);
+        } else {
+            avatarView.setImageDrawable(avatarDrawable);
+        }
+    }
+
+    public static void bindAvatar(
+            @NonNull BackupImageView avatarView,
+            @NonNull AvatarDrawable avatarDrawable,
+            @Nullable String seedKey,
+            @Nullable String displayName,
+            @Nullable String photoUrl,
+            int sizeDp) {
+        String name = !TextUtils.isEmpty(displayName) ? displayName : "User";
+        String[] parts = name.trim().split("\\s+", 2);
+        String first = parts.length > 0 ? parts[0] : "U";
+        String last = parts.length > 1 ? parts[1] : "";
+        String effectiveSeed = !TextUtils.isEmpty(seedKey) ? seedKey : name;
+        long colorSeed = effectiveSeed.hashCode();
+        avatarDrawable.setInfo(colorSeed, first, last);
+        avatarView.setRoundRadius(dp(sizeDp / 2f));
+        avatarView.setImageDrawable(avatarDrawable);
+
+        String url = photoUrl != null ? photoUrl.trim() : "";
+        String tag = effectiveSeed + "|" + url;
+        avatarView.setTag(tag);
+
+        if (!(url.startsWith("https://") || url.startsWith("http://"))) {
+            return;
+        }
+        Bitmap cached = AVATAR_CACHE.get(url);
+        if (cached != null && !cached.isRecycled()) {
+            avatarView.setImageBitmap(cached);
+            return;
+        }
+        AVATAR_EXECUTOR.execute(() -> {
+            Bitmap loaded = fetchBitmap(url);
+            if (loaded != null && !isBlankWhiteBitmap(loaded)) {
+                AVATAR_CACHE.put(url, loaded);
+                AndroidUtilities.runOnUIThread(() -> {
+                    if (Objects.equals(avatarView.getTag(), tag)) {
+                        avatarView.setImageBitmap(loaded);
+                    }
+                });
+            }
+        });
+    }
+
+    @Nullable
+    private static Bitmap fetchBitmap(String rawUrl) {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(rawUrl).openConnection();
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(5000);
+            conn.setInstanceFollowRedirects(true);
+            if (conn.getResponseCode() >= 200 && conn.getResponseCode() < 300) {
+                try (InputStream is = conn.getInputStream()) {
+                    return BitmapFactory.decodeStream(is);
+                }
+            }
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAdminAvatarChrome", "fetchBitmap avatar decode failed", t);
+        } finally {
+            if (conn != null) {
+                conn.disconnect();
+            }
+        }
+        return null;
+    }
+
+    public static View createVerifiedBadgeView(@NonNull Context context, @Nullable Theme.ResourcesProvider rp) {
+        return new View(context) {
+            private final Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            private final Paint checkPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+            {
+                checkPaint.setStyle(Paint.Style.STROKE);
+                checkPaint.setStrokeCap(Paint.Cap.ROUND);
+                checkPaint.setStrokeJoin(Paint.Join.ROUND);
+            }
+
+            @Override
+            protected void onDraw(@NonNull Canvas canvas) {
+                int w = getWidth();
+                int h = getHeight();
+                if (w <= 0 || h <= 0) {
+                    return;
+                }
+                if (Theme.dialogs_verifiedDrawable != null && Theme.dialogs_verifiedCheckDrawable != null) {
+                    int dw = Theme.dialogs_verifiedDrawable.getIntrinsicWidth();
+                    int dh = Theme.dialogs_verifiedDrawable.getIntrinsicHeight();
+                    if (dw > 0 && dh > 0) {
+                        int left = (w - dw) / 2;
+                        int top = (h - dh) / 2;
+                        Theme.dialogs_verifiedDrawable.setBounds(left, top, left + dw, top + dh);
+                        Theme.dialogs_verifiedDrawable.draw(canvas);
+                        Theme.dialogs_verifiedCheckDrawable.setBounds(left, top, left + dw, top + dh);
+                        Theme.dialogs_verifiedCheckDrawable.draw(canvas);
+                        return;
+                    }
+                }
+                int badgeBg = Theme.getColor(Theme.key_chats_verifiedBackground, rp);
+                int badgeFg = Theme.getColor(Theme.key_chats_verifiedCheck, rp);
+                if (badgeBg == 0) badgeBg = 0xFF3390EC;
+                if (badgeFg == 0) badgeFg = 0xFFFFFFFF;
+                bgPaint.setColor(badgeBg);
+                checkPaint.setColor(badgeFg);
+                checkPaint.setStrokeWidth(dp(1.6f));
+                float cx = w / 2f;
+                float cy = h / 2f;
+                float r = Math.min(cx, cy) - dp(0.5f);
+                canvas.drawCircle(cx, cy, r, bgPaint);
+                canvas.drawLine(cx - r * 0.40f, cy + r * 0.04f, cx - r * 0.08f, cy + r * 0.36f, checkPaint);
+                canvas.drawLine(cx - r * 0.08f, cy + r * 0.36f, cx + r * 0.42f, cy - r * 0.28f, checkPaint);
+            }
+        };
+    }
+}

@@ -64,25 +64,7 @@ public final class EveAdminModels {
         }
 
         public static AdminProfile fromJson(JSONObject data) {
-            if (data == null) {
-                return new AdminProfile("", false, "Admin", Collections.emptySet());
-            }
-            Set<String> rightsSet = new HashSet<>();
-            JSONArray arr = data.optJSONArray("rights");
-            if (arr != null) {
-                for (int i = 0; i < arr.length(); i++) {
-                    String r = arr.optString(i, "").trim();
-                    if (!r.isEmpty()) {
-                        rightsSet.add(r);
-                    }
-                }
-            }
-            return new AdminProfile(
-                    clean(data, "email", ""),
-                    data.optBoolean("isOwner", false),
-                    clean(data, "customTitle", ""),
-                    rightsSet
-            );
+            return EveAdminUserModels.parseAdminProfile(data);
         }
     }
 
@@ -336,60 +318,7 @@ public final class EveAdminModels {
         }
 
         public static List<AdminExamItem> parseList(JSONArray arr) {
-            List<AdminExamItem> out = new ArrayList<>();
-            if (arr == null) return out;
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject o = arr.optJSONObject(i);
-                if (o == null) continue;
-                String imgUrl = clean(o, "imageUrl", "");
-                String avUrl = clean(o, "avatarUrl", imgUrl);
-                String avEmoji = clean(o, "avatarEmoji", "");
-                int avColor = o.isNull("avatarColor") ? -1 : o.optInt("avatarColor", -1);
-                String genPrompt = clean(o, "generationPrompt", "");
-                String aiPromptVal = clean(o, "aiPrompt", genPrompt);
-                Map<String, Double> parsedCutoffs = new LinkedHashMap<>();
-                JSONObject cObj = o.optJSONObject("cutoffs");
-                if (cObj != null) {
-                    String[] keys = new String[] { "General", "OBC", "SC", "ST", "EWS" };
-                    for (String k : keys) {
-                        if (cObj.has(k) && !cObj.isNull(k)) {
-                            double v = cObj.optDouble(k, Double.NaN);
-                            if (!Double.isNaN(v) && !Double.isInfinite(v) && v >= 0.0) {
-                                parsedCutoffs.put(k, v);
-                            }
-                        }
-                    }
-                }
-                out.add(new AdminExamItem(
-                        clean(o, "id", ""),
-                        clean(o, "examName", "Untitled Exam"),
-                        clean(o, "category", "General"),
-                        o.optInt("timeLimitMinutes", 30),
-                        o.optInt("questionCount", 20),
-                        clean(o, "testNumber", "Test 1"),
-                        clean(o, "negativeMarkingText", "0"),
-                        clean(o, "publishMode", "inherit"),
-                        genPrompt,
-                        clean(o, "parentExamId", ""),
-                        clean(o, "syllabusFileName", ""),
-                        clean(o, "syllabusUrl", ""),
-                        imgUrl,
-                        avUrl,
-                        avEmoji,
-                        avColor,
-                        aiPromptVal,
-                        clean(o, "aiLanguage", "english"),
-                        clean(o, "aiDifficulty", "mixed"),
-                        parsedCutoffs,
-                        o.optBoolean("autoGenerationEnabled", false),
-                        clean(o, "autoGenTime", "00:00"),
-                        clean(o, "lastGeneratedDate", ""),
-                        clean(o, "lastGenerationStatus", "idle"),
-                        clean(o, "lastGenerationError", ""),
-                        o.optLong("lastGenerationTime", 0L)
-                ));
-            }
-            return out;
+            return EveAdminExamModels.parseExamList(arr);
         }
     }
 
@@ -462,27 +391,7 @@ public final class EveAdminModels {
         }
 
         public static List<AdminGeneratedTestItem> parseList(JSONArray arr) {
-            List<AdminGeneratedTestItem> out = new ArrayList<>();
-            if (arr == null) return out;
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject o = arr.optJSONObject(i);
-                if (o == null) continue;
-                out.add(new AdminGeneratedTestItem(
-                        clean(o, "id", ""),
-                        clean(o, "examId", ""),
-                        clean(o, "examName", ""),
-                        clean(o, "testNumber", ""),
-                        clean(o, "title", ""),
-                        clean(o, "status", "draft"),
-                        o.optInt("questionCount", 0),
-                        o.optLong("generatedAt", 0L),
-                        clean(o, "validationError", ""),
-                        clean(o, "avatarUrl", ""),
-                        clean(o, "avatarEmoji", ""),
-                        o.isNull("avatarColor") ? -1 : o.optInt("avatarColor", -1)
-                ));
-            }
-            return out;
+            return EveAdminExamModels.parseGeneratedTestList(arr);
         }
     }
 
@@ -522,25 +431,7 @@ public final class EveAdminModels {
         }
 
         public static List<AdminQuestionItem> parseList(JSONArray arr) {
-            List<AdminQuestionItem> out = new ArrayList<>();
-            if (arr == null) return out;
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject o = arr.optJSONObject(i);
-                if (o == null) continue;
-                out.add(new AdminQuestionItem(
-                        clean(o, "id", ""),
-                        clean(o, "examId", ""),
-                        clean(o, "questionText", ""),
-                        clean(o, "optionA", ""),
-                        clean(o, "optionB", ""),
-                        clean(o, "optionC", ""),
-                        clean(o, "optionD", ""),
-                        clean(o, "correctAnswer", ""),
-                        clean(o, "explanation", ""),
-                        clean(o, "topic", "")
-                ));
-            }
-            return out;
+            return EveAdminExamModels.parseQuestionList(arr);
         }
     }
 
@@ -631,33 +522,7 @@ public final class EveAdminModels {
         }
 
         public static List<AdminStudentItem> parseList(JSONArray arr) {
-            List<AdminStudentItem> out = new ArrayList<>();
-            if (arr == null) return out;
-            long nowMs = System.currentTimeMillis();
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject o = arr.optJSONObject(i);
-                if (o == null) continue;
-                long lastAct = o.optLong("lastActive", 0L);
-                boolean onlineDefault = lastAct > 0L && (nowMs - lastAct) <= 5 * 60 * 1000L;
-                out.add(new AdminStudentItem(
-                        clean(o, "id", ""),
-                        clean(o, "eveId", ""),
-                        clean(o, "email", ""),
-                        clean(o, "displayName", "Student"),
-                        clean(o, "category", "General"),
-                        lastAct,
-                        o.optBoolean("disabled", false),
-                        clean(o, "username", ""),
-                        clean(o, "phone", ""),
-                        clean(o, "bio", ""),
-                        clean(o, "photoUrl", clean(o, "avatarUrl", "")),
-                        clean(o, "dob", ""),
-                        o.optLong("createdAt", 0L),
-                        o.optBoolean("isPremium", false),
-                        o.optBoolean("isOnline", onlineDefault)
-                ));
-            }
-            return out;
+            return EveAdminUserModels.parseStudentList(arr);
         }
     }
 
@@ -681,22 +546,7 @@ public final class EveAdminModels {
         }
 
         public static List<StudentAttemptItem> parseList(JSONArray arr) {
-            List<StudentAttemptItem> out = new ArrayList<>();
-            if (arr == null) return out;
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject o = arr.optJSONObject(i);
-                if (o == null) continue;
-                out.add(new StudentAttemptItem(
-                        clean(o, "id", ""),
-                        clean(o, "examName", "Mock Test"),
-                        o.optDouble("score", 0.0),
-                        o.optInt("total", 0),
-                        o.optInt("correct", 0),
-                        o.optInt("wrong", 0),
-                        o.optLong("timestamp", 0L)
-                ));
-            }
-            return out;
+            return EveAdminUserModels.parseStudentAttemptList(arr);
         }
     }
 
@@ -745,66 +595,11 @@ public final class EveAdminModels {
         }
 
         public JSONObject toPutJson() {
-            JSONObject obj = new JSONObject();
-            try {
-                obj.put("isEnabled", isEnabled);
-                obj.put("planName", planName);
-                obj.put("priceInr", priceInr);
-                obj.put("currency", "INR");
-                obj.put("durationDays", durationDays);
-                obj.put("isLifetime", isLifetime);
-                obj.put("description", description);
-                JSONArray b = new JSONArray();
-                if (benefits.isEmpty()) {
-                    b.put("Access to eligible mock tests");
-                } else {
-                    for (String item : benefits) {
-                        if (item != null && !item.trim().isEmpty()) {
-                            b.put(item.trim());
-                        }
-                    }
-                }
-                obj.put("benefits", b);
-                obj.put("qrEnabled", qrEnabled);
-                obj.put("upiEnabled", upiEnabled);
-                obj.put("sessionExpiryMinutes", sessionExpiryMinutes);
-                obj.put("merchantVpa", merchantVpa);
-                obj.put("merchantName", merchantName);
-            } catch (Exception ignored) {
-                // Literal JSON keys with primitive/String values cannot throw JSONException.
-            }
-            return obj;
+            return EveAdminRevenueModels.premiumConfigToPutJson(this);
         }
 
         public static PremiumConfigModel fromJson(JSONObject data) {
-            if (data == null) {
-                return new PremiumConfigModel(true, "EVE Premium", 99, "INR", 30, false,
-                        "Unlock all eligible tests", Collections.singletonList("Unlimited eligible reattempts"),
-                        true, true, 10, "evemocktest@upi", "EVE");
-            }
-            List<String> benefitList = new ArrayList<>();
-            JSONArray arr = data.optJSONArray("benefits");
-            if (arr != null) {
-                for (int i = 0; i < arr.length(); i++) {
-                    String s = arr.optString(i, "").trim();
-                    if (!s.isEmpty()) benefitList.add(s);
-                }
-            }
-            return new PremiumConfigModel(
-                    data.optBoolean("isEnabled", data.optInt("is_enabled", 1) == 1),
-                    clean(data, "planName", clean(data, "plan_name", "EVE Premium")),
-                    data.optInt("priceInr", data.optInt("price_inr", 99)),
-                    clean(data, "currency", "INR"),
-                    data.optInt("durationDays", data.optInt("duration_days", 30)),
-                    data.optBoolean("isLifetime", data.optInt("is_lifetime", 0) == 1),
-                    clean(data, "description", "Unlock all eligible tests"),
-                    benefitList,
-                    data.optBoolean("qrEnabled", data.optInt("qr_enabled", 1) == 1),
-                    data.optBoolean("upiEnabled", data.optInt("upi_enabled", 1) == 1),
-                    data.optInt("sessionExpiryMinutes", data.optInt("session_expiry_minutes", 10)),
-                    clean(data, "merchantVpa", clean(data, "merchant_vpa", "evemocktest@upi")),
-                    clean(data, "merchantName", clean(data, "merchant_name", "EVE"))
-            );
+            return EveAdminRevenueModels.parsePremiumConfig(data);
         }
     }
 
@@ -838,23 +633,7 @@ public final class EveAdminModels {
         }
 
         public static List<PaymentTransactionItem> parseList(JSONArray arr) {
-            List<PaymentTransactionItem> out = new ArrayList<>();
-            if (arr == null) return out;
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject o = arr.optJSONObject(i);
-                if (o == null) continue;
-                out.add(new PaymentTransactionItem(
-                        clean(o, "orderId", ""),
-                        clean(o, "userEmail", ""),
-                        clean(o, "planName", ""),
-                        o.optInt("amount", 0),
-                        clean(o, "currency", "INR"),
-                        clean(o, "paymentMethod", "UPI"),
-                        clean(o, "status", "PENDING"),
-                        o.optLong("createdAt", 0L)
-                ));
-            }
-            return out;
+            return EveAdminRevenueModels.parsePaymentTransactionList(arr);
         }
     }
 
@@ -874,20 +653,7 @@ public final class EveAdminModels {
         }
 
         public static List<AuditLogEntry> parseList(JSONArray arr) {
-            List<AuditLogEntry> out = new ArrayList<>();
-            if (arr == null) return out;
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject o = arr.optJSONObject(i);
-                if (o == null) continue;
-                out.add(new AuditLogEntry(
-                        clean(o, "id", ""),
-                        clean(o, "actionType", "ACTION"),
-                        clean(o, "description", ""),
-                        clean(o, "adminEmail", ""),
-                        o.optLong("timestamp", 0L)
-                ));
-            }
-            return out;
+            return EveAdminSystemModels.parseAuditLogList(arr);
         }
     }
 
@@ -905,27 +671,7 @@ public final class EveAdminModels {
         }
 
         public static List<AdminMemberItem> parseList(JSONArray arr) {
-            List<AdminMemberItem> out = new ArrayList<>();
-            if (arr == null) return out;
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject o = arr.optJSONObject(i);
-                if (o == null) continue;
-                Set<String> rightsSet = new HashSet<>();
-                JSONArray rArr = o.optJSONArray("rights");
-                if (rArr != null) {
-                    for (int j = 0; j < rArr.length(); j++) {
-                        String right = rArr.optString(j, "").trim();
-                        if (!right.isEmpty()) rightsSet.add(right);
-                    }
-                }
-                out.add(new AdminMemberItem(
-                        clean(o, "email", ""),
-                        o.optBoolean("isOwner", false),
-                        clean(o, "customTitle", "Admin"),
-                        rightsSet
-                ));
-            }
-            return out;
+            return EveAdminUserModels.parseAdminMemberList(arr);
         }
     }
 
@@ -1079,148 +825,11 @@ public final class EveAdminModels {
         }
 
         public static DashboardSnapshot fromDashboardJson(JSONObject data, long fallbackDurationMs) {
-            if (data == null) {
-                return null;
-            }
-            JSONObject profileJson = data.optJSONObject("adminProfile");
-            if (profileJson == null) {
-                return null;
-            }
-            AdminProfile profile = AdminProfile.fromJson(profileJson);
-            JSONObject metrics = data.optJSONObject("metrics");
-            if (metrics == null) {
-                metrics = new JSONObject();
-            }
-            List<AdminExamItem> exams = AdminExamItem.parseList(data.optJSONArray("exams"));
-            List<AdminGeneratedTestItem> tests = AdminGeneratedTestItem.parseList(data.optJSONArray("generatedTests"));
-            List<AuditLogEntry> recent = AuditLogEntry.parseList(data.optJSONArray("recentActions"));
-            List<String> warnings = new ArrayList<>();
-            JSONArray warnArr = data.optJSONArray("partialErrors");
-            if (warnArr != null) {
-                for (int i = 0; i < warnArr.length(); i++) {
-                    String w = warnArr.optString(i, "").trim();
-                    if (!w.isEmpty()) {
-                        warnings.add(w);
-                    }
-                }
-            }
-            int totalExams = metrics.has("totalExams") ? metrics.optInt("totalExams", exams.size()) : exams.size();
-            int publishedExams = metrics.optInt("publishedExams", 0);
-            int draftExams = metrics.optInt("draftExams", Math.max(0, totalExams - publishedExams));
-            int totalTests = metrics.optInt("totalTests", tests.size());
-            int liveTests = metrics.optInt("liveTests", 0);
-            int draftTests = metrics.optInt("draftTests", Math.max(0, totalTests - liveTests));
-            int totalAttempts = metrics.optInt("totalAttempts", 0);
-            int completedAttempts = metrics.optInt("completedAttempts", totalAttempts);
-            long loadedAt = data.optLong("loadedAt", System.currentTimeMillis());
-            long durationMs = fallbackDurationMs > 0 ? fallbackDurationMs : data.optLong("durationMs", 0L);
-
-            return new DashboardSnapshot(
-                    profile,
-                    metrics.optInt("totalStudents", 0),
-                    metrics.optInt("activeStudents", 0),
-                    totalExams,
-                    publishedExams,
-                    draftExams,
-                    totalTests,
-                    liveTests,
-                    draftTests,
-                    totalAttempts,
-                    completedAttempts,
-                    metrics.optInt("totalTransactions", 0),
-                    metrics.optInt("paidTransactions", 0),
-                    metrics.optLong("totalRevenueInr", 0L),
-                    metrics.optInt("pendingTransactions", 0),
-                    metrics.optInt("activePremiumUsers", 0),
-                    metrics.optInt("pendingReports", 0),
-                    metrics.optDouble("averageScorePct", 0.0),
-                    exams,
-                    tests,
-                    recent,
-                    false,
-                    false,
-                    warnings,
-                    loadedAt,
-                    durationMs
-            );
+            return EveAdminSystemModels.parseDashboardSnapshot(data, fallbackDurationMs);
         }
 
         public JSONObject toCacheJson() {
-            JSONObject root = new JSONObject();
-            try {
-                if (adminProfile != null) {
-                    JSONObject p = new JSONObject();
-                    p.put("email", adminProfile.email);
-                    p.put("isOwner", adminProfile.isOwner);
-                    p.put("customTitle", adminProfile.customTitle);
-                    JSONArray rArr = new JSONArray();
-                    for (String r : adminProfile.rights) {
-                        rArr.put(r);
-                    }
-                    p.put("rights", rArr);
-                    root.put("adminProfile", p);
-                }
-                JSONObject m = new JSONObject();
-                m.put("totalStudents", totalStudents);
-                m.put("activeStudents", activeStudents);
-                m.put("totalExams", totalExams);
-                m.put("publishedExams", publishedExams);
-                m.put("draftExams", draftExams);
-                m.put("totalTests", totalTests);
-                m.put("liveTests", liveTests);
-                m.put("draftTests", draftTests);
-                m.put("totalAttempts", totalAttempts);
-                m.put("completedAttempts", completedAttempts);
-                m.put("totalTransactions", totalTransactions);
-                m.put("paidTransactions", paidTransactions);
-                m.put("totalRevenueInr", totalRevenueInr);
-                m.put("pendingTransactions", pendingTransactions);
-                m.put("activePremiumUsers", activePremiumUsers);
-                m.put("pendingReports", pendingReports);
-                m.put("averageScorePct", averageScorePct);
-                root.put("metrics", m);
-
-                JSONArray exArr = new JSONArray();
-                for (AdminExamItem ex : exams) {
-                    JSONObject o = new JSONObject();
-                    o.put("id", ex.id);
-                    o.put("examName", ex.examName);
-                    o.put("category", ex.category);
-                    o.put("timeLimitMinutes", ex.timeLimitMinutes);
-                    o.put("questionCount", ex.questionCount);
-                    o.put("testNumber", ex.testNumber);
-                    o.put("negativeMarkingText", ex.negativeMarkingText);
-                    o.put("publishMode", ex.publishMode);
-                    o.put("parentExamId", ex.parentExamId);
-                    o.put("syllabusFileName", ex.syllabusFileName);
-                    o.put("syllabusUrl", ex.syllabusUrl);
-                    o.put("imageUrl", ex.imageUrl);
-                    exArr.put(o);
-                }
-                root.put("exams", exArr);
-
-                JSONArray actArr = new JSONArray();
-                for (AuditLogEntry entry : recentActions) {
-                    JSONObject o = new JSONObject();
-                    o.put("id", entry.id);
-                    o.put("actionType", entry.actionType);
-                    o.put("description", entry.description);
-                    o.put("adminEmail", entry.adminEmail);
-                    o.put("timestamp", entry.timestamp);
-                    actArr.put(o);
-                }
-                root.put("recentActions", actArr);
-                JSONArray warnArr = new JSONArray();
-                for (String w : partialWarnings) {
-                    warnArr.put(w);
-                }
-                root.put("partialErrors", warnArr);
-                root.put("loadedAt", loadedAtMs);
-                root.put("durationMs", loadDurationMs);
-            } catch (Exception ignored) {
-                // Literal JSON keys with primitive/String values cannot throw JSONException.
-            }
-            return root;
+            return EveAdminSystemModels.dashboardSnapshotToCacheJson(this);
         }
     }
 
@@ -1270,26 +879,7 @@ public final class EveAdminModels {
         }
 
         public static List<BannerItem> parseList(JSONArray arr) {
-            List<BannerItem> out = new ArrayList<>();
-            if (arr == null) return out;
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject o = arr.optJSONObject(i);
-                if (o == null) continue;
-                String url = clean(o, "imageUrl", clean(o, "image_url", ""));
-                String sp = clean(o, "storagePath", clean(o, "storage_path", ""));
-                String mType = clean(o, "mediaType", clean(o, "media_type", ""));
-                out.add(new BannerItem(
-                        clean(o, "id", ""),
-                        url,
-                        clean(o, "linkUrl", clean(o, "link_url", "")),
-                        clean(o, "linkLabel", clean(o, "link_label", "")),
-                        o.optInt("order", o.optInt("sortOrder", o.optInt("sort_order", i))),
-                        inferMediaType(mType, url + " " + sp),
-                        o.optBoolean("active", true),
-                        sp
-                ));
-            }
-            return out;
+            return EveAdminContentModels.parseBannerList(arr);
         }
     }
 
@@ -1359,52 +949,7 @@ public final class EveAdminModels {
         }
 
         public static List<PollItem> parseList(JSONArray arr) {
-            List<PollItem> out = new ArrayList<>();
-            if (arr == null) return out;
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject o = arr.optJSONObject(i);
-                if (o == null) continue;
-                List<String> opts = new ArrayList<>();
-                JSONArray oArr = o.optJSONArray("options");
-                if (oArr != null) {
-                    for (int j = 0; j < oArr.length(); j++) {
-                        String s = oArr.optString(j, "").trim();
-                        if (!s.isEmpty()) opts.add(s);
-                    }
-                }
-                java.util.Map<Integer, Integer> countsMap = new java.util.HashMap<>();
-                int sumVotes = 0;
-                JSONObject vc = o.optJSONObject("voteCounts");
-                if (vc != null) {
-                    for (int j = 0; j < opts.size(); j++) {
-                        int count = Math.max(0, vc.optInt(String.valueOf(j), 0));
-                        countsMap.put(j, count);
-                        sumVotes += count;
-                    }
-                } else {
-                    sumVotes = Math.max(0, o.optInt("totalVotes", 0));
-                }
-                int total = o.has("totalVotes") && vc == null ? Math.max(0, o.optInt("totalVotes", sumVotes)) : sumVotes;
-                boolean isQuiz = o.optBoolean("isQuiz", o.optInt("is_quiz", 1) == 1);
-                int correctIdx = (o.has("correctOptionIndex") && !o.isNull("correctOptionIndex"))
-                        ? o.optInt("correctOptionIndex", -1)
-                        : (o.has("correct_option_index") && !o.isNull("correct_option_index") ? o.optInt("correct_option_index", -1) : -1);
-                out.add(new PollItem(
-                        clean(o, "id", ""),
-                        clean(o, "question", ""),
-                        opts,
-                        o.optBoolean("active", o.optBoolean("isActive", o.optInt("is_active", 1) == 1)),
-                        total,
-                        countsMap,
-                        o.optLong("createdAt", o.optLong("created_at", 0L)),
-                        o.optLong("endsAt", o.optLong("ends_at", 0L)),
-                        clean(o, "createdBy", clean(o, "created_by", "")),
-                        isQuiz,
-                        correctIdx,
-                        clean(o, "explanation", "")
-                ));
-            }
-            return out;
+            return EveAdminContentModels.parsePollList(arr);
         }
     }
 
@@ -1445,24 +990,7 @@ public final class EveAdminModels {
         }
 
         public static List<BroadcastItem> parseList(JSONArray arr) {
-            List<BroadcastItem> out = new ArrayList<>();
-            if (arr == null) return out;
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject o = arr.optJSONObject(i);
-                if (o == null) continue;
-                out.add(new BroadcastItem(
-                        clean(o, "id", ""),
-                        clean(o, "title", ""),
-                        clean(o, "message", ""),
-                        o.optLong("sentAt", o.optLong("sent_at", 0L)),
-                        clean(o, "sentBy", clean(o, "sent_by", "")),
-                        clean(o, "stickerDocId", clean(o, "sticker_doc_id", "")),
-                        clean(o, "stickerAccessHash", clean(o, "sticker_access_hash", "")),
-                        o.optInt("stickerDcId", o.optInt("sticker_dc_id", 0)),
-                        clean(o, "stickerEmoji", clean(o, "sticker_emoji", ""))
-                ));
-            }
-            return out;
+            return EveAdminContentModels.parseBroadcastList(arr);
         }
     }
 
@@ -1494,24 +1022,7 @@ public final class EveAdminModels {
         }
 
         public static List<QuestionReportItem> parseList(JSONArray arr) {
-            List<QuestionReportItem> out = new ArrayList<>();
-            if (arr == null) return out;
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject o = arr.optJSONObject(i);
-                if (o == null) continue;
-                out.add(new QuestionReportItem(
-                        clean(o, "id", ""),
-                        clean(o, "questionId", clean(o, "question_id", "")),
-                        clean(o, "examName", ""),
-                        clean(o, "questionText", ""),
-                        clean(o, "reason", ""),
-                        clean(o, "comment", ""),
-                        clean(o, "studentEmail", ""),
-                        clean(o, "status", "pending"),
-                        o.optLong("timestamp", 0L)
-                ));
-            }
-            return out;
+            return EveAdminContentModels.parseQuestionReportList(arr);
         }
     }
 
@@ -1533,21 +1044,7 @@ public final class EveAdminModels {
         }
 
         public static List<FeedbackMessageItem> parseList(JSONArray arr) {
-            List<FeedbackMessageItem> out = new ArrayList<>();
-            if (arr == null) return out;
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject o = arr.optJSONObject(i);
-                if (o == null) continue;
-                out.add(new FeedbackMessageItem(
-                        clean(o, "id", ""),
-                        clean(o, "userEmail", clean(o, "email", "")),
-                        clean(o, "message", ""),
-                        clean(o, "adminReply", clean(o, "reply", "")),
-                        o.optBoolean("isRead", o.optInt("is_read", 0) == 1),
-                        o.optLong("timestamp", o.optLong("createdAt", 0L))
-                ));
-            }
-            return out;
+            return EveAdminContentModels.parseFeedbackMessageList(arr);
         }
     }
 
@@ -1565,19 +1062,7 @@ public final class EveAdminModels {
         }
 
         public static List<FeedbackPostItem> parseList(JSONArray arr) {
-            List<FeedbackPostItem> out = new ArrayList<>();
-            if (arr == null) return out;
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject o = arr.optJSONObject(i);
-                if (o == null) continue;
-                out.add(new FeedbackPostItem(
-                        clean(o, "id", ""),
-                        clean(o, "title", ""),
-                        clean(o, "body", clean(o, "message", "")),
-                        o.optLong("createdAt", o.optLong("timestamp", 0L))
-                ));
-            }
-            return out;
+            return EveAdminContentModels.parseFeedbackPostList(arr);
         }
     }
 
@@ -1603,21 +1088,7 @@ public final class EveAdminModels {
         }
 
         public static List<ExamAnalyticsItem> parseList(JSONArray arr) {
-            List<ExamAnalyticsItem> out = new ArrayList<>();
-            if (arr == null) return out;
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject o = arr.optJSONObject(i);
-                if (o == null) continue;
-                out.add(new ExamAnalyticsItem(
-                        clean(o, "examId", ""),
-                        clean(o, "examName", ""),
-                        clean(o, "category", "General"),
-                        o.optInt("attemptCount", 0),
-                        o.optDouble("averageScore", 0.0),
-                        o.optDouble("highestScore", 0.0)
-                ));
-            }
-            return out;
+            return EveAdminSystemModels.parseExamAnalyticsList(arr);
         }
     }
 
@@ -1666,28 +1137,7 @@ public final class EveAdminModels {
         }
 
         public static List<QuestionAnalyticsItem> parseList(JSONArray arr) {
-            List<QuestionAnalyticsItem> out = new ArrayList<>();
-            if (arr == null) return out;
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject o = arr.optJSONObject(i);
-                if (o == null) continue;
-                out.add(new QuestionAnalyticsItem(
-                        clean(o, "id", ""),
-                        clean(o, "examId", ""),
-                        clean(o, "examName", ""),
-                        clean(o, "questionId", ""),
-                        o.optInt("questionNumber", i + 1),
-                        clean(o, "questionText", ""),
-                        clean(o, "topic", ""),
-                        o.optInt("attempts", 0),
-                        o.optInt("correct", 0),
-                        o.optInt("wrong", 0),
-                        o.optInt("unattempted", 0),
-                        o.optDouble("wrongRate", 0.0),
-                        o.optDouble("accuracy", 0.0)
-                ));
-            }
-            return out;
+            return EveAdminSystemModels.parseQuestionAnalyticsList(arr);
         }
     }
 
@@ -1738,32 +1188,11 @@ public final class EveAdminModels {
         }
 
         public static CrashSignatureItem fromJson(JSONObject o) {
-            if (o == null) return null;
-            return new CrashSignatureItem(
-                    clean(o, "signature", ""),
-                    clean(o, "exception_class", clean(o, "exceptionClass", "")),
-                    clean(o, "top_frame", clean(o, "topFrame", "")),
-                    clean(o, "sanitized_message", clean(o, "sanitizedMessage", "")),
-                    o.optInt("occurrence_count", o.optInt("occurrenceCount", 1)),
-                    clean(o, "status", "open"),
-                    clean(o, "suggested_cause", clean(o, "suggestedCause", "")),
-                    o.optLong("first_seen", o.optLong("firstSeen", 0L)),
-                    o.optLong("last_seen", o.optLong("lastSeen", 0L)),
-                    clean(o, "plainEnglishSummary", clean(o, "plain_english_summary", "")),
-                    clean(o, "whereItHappened", clean(o, "where_it_happened", ""))
-            );
+            return EveAdminSystemModels.parseCrashSignature(o);
         }
 
         public static List<CrashSignatureItem> parseList(JSONArray arr) {
-            List<CrashSignatureItem> out = new ArrayList<>();
-            if (arr == null) return out;
-            for (int i = 0; i < arr.length(); i++) {
-                CrashSignatureItem parsed = fromJson(arr.optJSONObject(i));
-                if (parsed != null) {
-                    out.add(parsed);
-                }
-            }
-            return out;
+            return EveAdminSystemModels.parseCrashSignatureList(arr);
         }
     }
 
@@ -1800,24 +1229,7 @@ public final class EveAdminModels {
         }
 
         public static List<CrashIncidentItem> parseList(JSONArray arr) {
-            List<CrashIncidentItem> out = new ArrayList<>();
-            if (arr == null) return out;
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject o = arr.optJSONObject(i);
-                if (o == null) continue;
-                out.add(new CrashIncidentItem(
-                        clean(o, "id", ""),
-                        clean(o, "app_version_name", clean(o, "appVersionName", "")),
-                        o.optInt("app_version_code", o.optInt("appVersionCode", 0)),
-                        o.optInt("android_sdk", o.optInt("androidSdk", 0)),
-                        clean(o, "device_model", clean(o, "deviceModel", "")),
-                        clean(o, "anr_or_exit_reason", clean(o, "anrOrExitReason", "")),
-                        clean(o, "sanitized_frames_json", clean(o, "sanitizedFramesJson", "")),
-                        o.optLong("timestamp", 0L),
-                        o.optInt("is_synthetic", 0) == 1 || o.optBoolean("isSynthetic", false)
-                ));
-            }
-            return out;
+            return EveAdminSystemModels.parseCrashIncidentList(arr);
         }
     }
 
@@ -1874,26 +1286,7 @@ public final class EveAdminModels {
         }
 
         public static List<SecurityEventItem> parseList(JSONArray arr) {
-            List<SecurityEventItem> out = new ArrayList<>();
-            if (arr == null) return out;
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject o = arr.optJSONObject(i);
-                if (o == null) continue;
-                out.add(new SecurityEventItem(
-                        clean(o, "id", ""),
-                        clean(o, "kind", "app_error"),
-                        clean(o, "severity", "low"),
-                        clean(o, "operation", ""),
-                        clean(o, "category", ""),
-                        o.optInt("status", 500),
-                        o.optBoolean("retryable", false),
-                        clean(o, "correlationId", ""),
-                        clean(o, "plainEnglishTitle", ""),
-                        clean(o, "plainEnglishDetail", ""),
-                        o.optLong("timestamp", 0L)
-                ));
-            }
-            return out;
+            return EveAdminSystemModels.parseSecurityEventList(arr);
         }
     }
 
@@ -1995,25 +1388,7 @@ public final class EveAdminModels {
         }
 
         public static AppConfigModel fromJson(JSONObject data) {
-            if (data == null) {
-                return new AppConfigModel(1, false, "", "paused", "Announcements", "", "", "", "auto", "", "");
-            }
-            int minVer = data.has("minSupportedVersionCode")
-                    ? data.optInt("minSupportedVersionCode", 1)
-                    : data.optInt("minimum_supported_version_code", 1);
-            boolean maint = data.has("maintenanceMode")
-                    ? data.optBoolean("maintenanceMode", false)
-                    : data.optBoolean("maintenance_mode", false);
-            String msg = clean(data, "maintenanceMessage", clean(data, "maintenance_message", ""));
-            String pub = clean(data, "defaultPublishMode", clean(data, "default_publish_mode", "paused"));
-            String chName = clean(data, "announcementChannelName", clean(data, "announcement_channel_name", "Announcements"));
-            String chAvatar = clean(data, "announcementChannelAvatarUrl", clean(data, "announcement_channel_avatar_url", ""));
-            String chAvatarEmoji = clean(data, "announcementChannelAvatarEmoji", clean(data, "announcement_channel_avatar_emoji", ""));
-            String tgChannel = clean(data, "officialTelegramChannelUsername", clean(data, "official_telegram_channel_username", ""));
-            String tgSupport = clean(data, "officialTelegramSupportUsername", clean(data, "official_telegram_support_username", ""));
-            String aiProvider = clean(data, "aiProvider", clean(data, "ai_provider", "auto"));
-            String aiModel = clean(data, "aiModel", clean(data, "ai_model", ""));
-            return new AppConfigModel(minVer, maint, msg, pub, chName, chAvatar, tgChannel, tgSupport, aiProvider, aiModel, chAvatarEmoji);
+            return EveAdminSystemModels.parseAppConfig(data);
         }
     }
 
@@ -2035,21 +1410,7 @@ public final class EveAdminModels {
         }
 
         public static List<PremiumUserItem> parseList(JSONArray arr) {
-            List<PremiumUserItem> out = new ArrayList<>();
-            if (arr == null) return out;
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject o = arr.optJSONObject(i);
-                if (o == null) continue;
-                out.add(new PremiumUserItem(
-                        clean(o, "userId", clean(o, "id", "")),
-                        clean(o, "email", ""),
-                        clean(o, "displayName", "Student"),
-                        clean(o, "planName", "EVE Premium"),
-                        o.optLong("expiresAt", 0L),
-                        o.optBoolean("isPremium", o.optBoolean("active", true))
-                ));
-            }
-            return out;
+            return EveAdminRevenueModels.parsePremiumUserList(arr);
         }
     }
 
@@ -2083,29 +1444,7 @@ public final class EveAdminModels {
         }
 
         public static List<GenerationJobItem> parseList(JSONArray arr) {
-            List<GenerationJobItem> out = new ArrayList<>();
-            if (arr == null) return out;
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject o = arr.optJSONObject(i);
-                if (o == null) continue;
-                out.add(new GenerationJobItem(
-                        clean(o, "id", ""),
-                        clean(o, "exam_id", clean(o, "examId", "")),
-                        clean(o, "status", ""),
-                        o.optInt("retryable", 0) == 1 || o.optBoolean("retryable", false),
-                        clean(o, "error_category", clean(o, "errorCategory", "")),
-                        o.optLong("started_at", o.optLong("startedAt", 0L))
-                ));
-            }
-            return out;
+            return EveAdminSystemModels.parseGenerationJobList(arr);
         }
-    }
-
-    private static String clean(JSONObject o, String key, String fallback) {
-        if (o == null || o.isNull(key)) {
-            return fallback;
-        }
-        String value = o.optString(key, fallback);
-        return (value == null || "null".equalsIgnoreCase(value.trim())) ? fallback : value;
     }
 }

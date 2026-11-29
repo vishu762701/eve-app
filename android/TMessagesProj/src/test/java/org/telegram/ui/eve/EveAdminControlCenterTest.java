@@ -735,14 +735,52 @@ public class EveAdminControlCenterTest {
         assertEquals(Boolean.FALSE, postVoteQuiz.isCorrect);
         assertEquals("Tokyo is the capital.", postVoteQuiz.explanation);
 
-        // 5. Strict Alphabetical (A -> Z) Admin Dashboard modules with zero duplicates
+        // 5. T4 Grouped Admin Dashboard modules (5 clean categories, zero duplicates) + AI Prompt Studio picker
+        java.util.List<String> categoryTitles = EveAdminControlCenterActivity.getGroupedCategoryTitles();
+        assertEquals(Arrays.asList("Content", "People", "Revenue", "Quality", "System"), categoryTitles);
+
         java.util.List<String> moduleTitles = EveAdminControlCenterActivity.getOrderedModuleTitles();
-        assertEquals(10, moduleTitles.size());
-        java.util.List<String> sortedTitles = new java.util.ArrayList<>(moduleTitles);
-        java.util.Collections.sort(sortedTitles, String::compareToIgnoreCase);
-        assertEquals(sortedTitles, moduleTitles);
-        assertEquals(10, new java.util.HashSet<>(moduleTitles).size());
-        assertEquals("Admin Roles", moduleTitles.get(0));
-        assertEquals("Students", moduleTitles.get(moduleTitles.size() - 1));
+        assertEquals(16, moduleTitles.size());
+        assertEquals(16, new java.util.HashSet<>(moduleTitles).size());
+        assertEquals("Exams", moduleTitles.get(0));
+        assertTrue(moduleTitles.contains("Generated Tests"));
+        assertTrue(moduleTitles.contains("Questions"));
+        assertTrue(moduleTitles.contains("Premium & Payments"));
+        assertTrue(moduleTitles.contains("Moderation & Reports"));
+        assertTrue(moduleTitles.contains("Feedback"));
+        assertTrue(moduleTitles.contains("Crash Reports"));
+        assertTrue(moduleTitles.contains("API Usage"));
+        assertEquals("Audit Log", moduleTitles.get(moduleTitles.size() - 1));
+
+        java.util.List<EveAdminModels.AdminExamItem> pickerInput = Arrays.asList(
+                new EveAdminModels.AdminExamItem("ex-1", "SSC CGL", "SSC", 60, 100, "Test 1", "0", "live", ""),
+                new EveAdminModels.AdminExamItem("ex-2", "UPSC Prelims", "UPSC", 120, 100, "Test 1", "0", "live", "")
+        );
+        java.util.List<EveAdminModels.AdminExamItem> picked = EveAdminControlCenterActivity.sortAndFilterPromptExams(pickerInput, "", "ex-2");
+        assertEquals(2, picked.size());
+        assertEquals("ex-2", picked.get(0).id);
+        java.util.List<EveAdminModels.AdminExamItem> filteredPicker = EveAdminControlCenterActivity.sortAndFilterPromptExams(pickerInput, "ssc", "ex-2");
+        assertEquals(1, filteredPicker.size());
+        assertEquals("ex-1", filteredPicker.get(0).id);
+
+        for (String splitCls : new String[] {
+                "org.telegram.ui.eve.admin.EveAdminExamDialogs",
+                "org.telegram.ui.eve.admin.EveAdminQuestionDialogs",
+                "org.telegram.ui.eve.admin.EveAdminOperationsDialogs",
+                "org.telegram.ui.eve.admin.EveAdminFormatting",
+                "org.telegram.ui.eve.admin.EveAdminAvatarChrome",
+                "org.telegram.ui.eve.admin.EveAdminExamModels",
+                "org.telegram.ui.eve.admin.EveAdminUserModels",
+                "org.telegram.ui.eve.admin.EveAdminRevenueModels",
+                "org.telegram.ui.eve.admin.EveAdminContentModels",
+                "org.telegram.ui.eve.admin.EveAdminSystemModels",
+                "org.telegram.ui.eve.admin.EveAdminExamsRepository",
+                "org.telegram.ui.eve.admin.EveAdminStudentsRepository",
+                "org.telegram.ui.eve.admin.EveAdminRevenueRepository",
+                "org.telegram.ui.eve.admin.EveAdminContentRepository",
+                "org.telegram.ui.eve.admin.EveAdminSystemRepository"
+        }) {
+            assertNotNull(Class.forName(splitCls, false, cl));
+        }
     }
 }

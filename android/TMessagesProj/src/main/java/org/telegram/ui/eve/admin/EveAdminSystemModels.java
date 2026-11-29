@@ -1,0 +1,342 @@
+package org.telegram.ui.eve.admin;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Domain JSON parsers and serializers for Dashboard, Audit Log, Analytics, Crashes, Security, and System Config.
+ */
+public final class EveAdminSystemModels {
+
+    private EveAdminSystemModels() {
+    }
+
+    static String clean(JSONObject o, String key, String fallback) {
+        if (o == null || o.isNull(key)) {
+            return fallback;
+        }
+        String value = o.optString(key, fallback);
+        return (value == null || "null".equalsIgnoreCase(value.trim())) ? fallback : value;
+    }
+
+    public static List<EveAdminModels.AuditLogEntry> parseAuditLogList(JSONArray arr) {
+        List<EveAdminModels.AuditLogEntry> out = new ArrayList<>();
+        if (arr == null) return out;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            out.add(new EveAdminModels.AuditLogEntry(
+                    clean(o, "id", ""),
+                    clean(o, "actionType", "ACTION"),
+                    clean(o, "description", ""),
+                    clean(o, "adminEmail", ""),
+                    o.optLong("timestamp", 0L)
+            ));
+        }
+        return out;
+    }
+
+    public static EveAdminModels.DashboardSnapshot parseDashboardSnapshot(JSONObject data, long fallbackDurationMs) {
+        if (data == null) {
+            return null;
+        }
+        JSONObject profileJson = data.optJSONObject("adminProfile");
+        if (profileJson == null) {
+            return null;
+        }
+        EveAdminModels.AdminProfile profile = EveAdminModels.AdminProfile.fromJson(profileJson);
+        JSONObject metrics = data.optJSONObject("metrics");
+        if (metrics == null) {
+            metrics = new JSONObject();
+        }
+        List<EveAdminModels.AdminExamItem> exams = EveAdminModels.AdminExamItem.parseList(data.optJSONArray("exams"));
+        List<EveAdminModels.AdminGeneratedTestItem> tests = EveAdminModels.AdminGeneratedTestItem.parseList(data.optJSONArray("generatedTests"));
+        List<EveAdminModels.AuditLogEntry> recent = EveAdminModels.AuditLogEntry.parseList(data.optJSONArray("recentActions"));
+        List<String> warnings = new ArrayList<>();
+        JSONArray warnArr = data.optJSONArray("partialErrors");
+        if (warnArr != null) {
+            for (int i = 0; i < warnArr.length(); i++) {
+                String w = warnArr.optString(i, "").trim();
+                if (!w.isEmpty()) {
+                    warnings.add(w);
+                }
+            }
+        }
+        int totalExams = metrics.has("totalExams") ? metrics.optInt("totalExams", exams.size()) : exams.size();
+        int publishedExams = metrics.optInt("publishedExams", 0);
+        int draftExams = metrics.optInt("draftExams", Math.max(0, totalExams - publishedExams));
+        int totalTests = metrics.optInt("totalTests", tests.size());
+        int liveTests = metrics.optInt("liveTests", 0);
+        int draftTests = metrics.optInt("draftTests", Math.max(0, totalTests - liveTests));
+        int totalAttempts = metrics.optInt("totalAttempts", 0);
+        int completedAttempts = metrics.optInt("completedAttempts", totalAttempts);
+        long loadedAt = data.optLong("loadedAt", System.currentTimeMillis());
+        long durationMs = fallbackDurationMs > 0 ? fallbackDurationMs : data.optLong("durationMs", 0L);
+
+        return new EveAdminModels.DashboardSnapshot(
+                profile,
+                metrics.optInt("totalStudents", 0),
+                metrics.optInt("activeStudents", 0),
+                totalExams,
+                publishedExams,
+                draftExams,
+                totalTests,
+                liveTests,
+                draftTests,
+                totalAttempts,
+                completedAttempts,
+                metrics.optInt("totalTransactions", 0),
+                metrics.optInt("paidTransactions", 0),
+                metrics.optLong("totalRevenueInr", 0L),
+                metrics.optInt("pendingTransactions", 0),
+                metrics.optInt("activePremiumUsers", 0),
+                metrics.optInt("pendingReports", 0),
+                metrics.optDouble("averageScorePct", 0.0),
+                exams,
+                tests,
+                recent,
+                false,
+                false,
+                warnings,
+                loadedAt,
+                durationMs
+        );
+    }
+
+    public static JSONObject dashboardSnapshotToCacheJson(EveAdminModels.DashboardSnapshot s) {
+        JSONObject root = new JSONObject();
+        try {
+            if (s.adminProfile != null) {
+                JSONObject p = new JSONObject();
+                p.put("email", s.adminProfile.email);
+                p.put("isOwner", s.adminProfile.isOwner);
+                p.put("customTitle", s.adminProfile.customTitle);
+                JSONArray rArr = new JSONArray();
+                for (String r : s.adminProfile.rights) {
+                    rArr.put(r);
+                }
+                p.put("rights", rArr);
+                root.put("adminProfile", p);
+            }
+            JSONObject m = new JSONObject();
+            m.put("totalStudents", s.totalStudents);
+            m.put("activeStudents", s.activeStudents);
+            m.put("totalExams", s.totalExams);
+            m.put("publishedExams", s.publishedExams);
+            m.put("draftExams", s.draftExams);
+            m.put("totalTests", s.totalTests);
+            m.put("liveTests", s.liveTests);
+            m.put("draftTests", s.draftTests);
+            m.put("totalAttempts", s.totalAttempts);
+            m.put("completedAttempts", s.completedAttempts);
+            m.put("totalTransactions", s.totalTransactions);
+            m.put("paidTransactions", s.paidTransactions);
+            m.put("totalRevenueInr", s.totalRevenueInr);
+            m.put("pendingTransactions", s.pendingTransactions);
+            m.put("activePremiumUsers", s.activePremiumUsers);
+            m.put("pendingReports", s.pendingReports);
+            m.put("averageScorePct", s.averageScorePct);
+            root.put("metrics", m);
+
+            JSONArray exArr = new JSONArray();
+            for (EveAdminModels.AdminExamItem ex : s.exams) {
+                JSONObject o = new JSONObject();
+                o.put("id", ex.id);
+                o.put("examName", ex.examName);
+                o.put("category", ex.category);
+                o.put("timeLimitMinutes", ex.timeLimitMinutes);
+                o.put("questionCount", ex.questionCount);
+                o.put("testNumber", ex.testNumber);
+                o.put("negativeMarkingText", ex.negativeMarkingText);
+                o.put("publishMode", ex.publishMode);
+                o.put("parentExamId", ex.parentExamId);
+                o.put("syllabusFileName", ex.syllabusFileName);
+                o.put("syllabusUrl", ex.syllabusUrl);
+                o.put("imageUrl", ex.imageUrl);
+                exArr.put(o);
+            }
+            root.put("exams", exArr);
+
+            JSONArray actArr = new JSONArray();
+            for (EveAdminModels.AuditLogEntry entry : s.recentActions) {
+                JSONObject o = new JSONObject();
+                o.put("id", entry.id);
+                o.put("actionType", entry.actionType);
+                o.put("description", entry.description);
+                o.put("adminEmail", entry.adminEmail);
+                o.put("timestamp", entry.timestamp);
+                actArr.put(o);
+            }
+            root.put("recentActions", actArr);
+            JSONArray warnArr = new JSONArray();
+            for (String w : s.partialWarnings) {
+                warnArr.put(w);
+            }
+            root.put("partialErrors", warnArr);
+            root.put("loadedAt", s.loadedAtMs);
+            root.put("durationMs", s.loadDurationMs);
+        } catch (Exception ignored) {
+            // Literal JSON keys with primitive/String values cannot throw JSONException.
+        }
+        return root;
+    }
+
+    public static List<EveAdminModels.ExamAnalyticsItem> parseExamAnalyticsList(JSONArray arr) {
+        List<EveAdminModels.ExamAnalyticsItem> out = new ArrayList<>();
+        if (arr == null) return out;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            out.add(new EveAdminModels.ExamAnalyticsItem(
+                    clean(o, "examId", ""),
+                    clean(o, "examName", ""),
+                    clean(o, "category", "General"),
+                    o.optInt("attemptCount", 0),
+                    o.optDouble("averageScore", 0.0),
+                    o.optDouble("highestScore", 0.0)
+            ));
+        }
+        return out;
+    }
+
+    public static List<EveAdminModels.QuestionAnalyticsItem> parseQuestionAnalyticsList(JSONArray arr) {
+        List<EveAdminModels.QuestionAnalyticsItem> out = new ArrayList<>();
+        if (arr == null) return out;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            out.add(new EveAdminModels.QuestionAnalyticsItem(
+                    clean(o, "id", ""),
+                    clean(o, "examId", ""),
+                    clean(o, "examName", ""),
+                    clean(o, "questionId", ""),
+                    o.optInt("questionNumber", i + 1),
+                    clean(o, "questionText", ""),
+                    clean(o, "topic", ""),
+                    o.optInt("attempts", 0),
+                    o.optInt("correct", 0),
+                    o.optInt("wrong", 0),
+                    o.optInt("unattempted", 0),
+                    o.optDouble("wrongRate", 0.0),
+                    o.optDouble("accuracy", 0.0)
+            ));
+        }
+        return out;
+    }
+
+    public static EveAdminModels.CrashSignatureItem parseCrashSignature(JSONObject o) {
+        if (o == null) return null;
+        return new EveAdminModels.CrashSignatureItem(
+                clean(o, "signature", ""),
+                clean(o, "exception_class", clean(o, "exceptionClass", "")),
+                clean(o, "top_frame", clean(o, "topFrame", "")),
+                clean(o, "sanitized_message", clean(o, "sanitizedMessage", "")),
+                o.optInt("occurrence_count", o.optInt("occurrenceCount", 1)),
+                clean(o, "status", "open"),
+                clean(o, "suggested_cause", clean(o, "suggestedCause", "")),
+                o.optLong("first_seen", o.optLong("firstSeen", 0L)),
+                o.optLong("last_seen", o.optLong("lastSeen", 0L)),
+                clean(o, "plainEnglishSummary", clean(o, "plain_english_summary", "")),
+                clean(o, "whereItHappened", clean(o, "where_it_happened", ""))
+        );
+    }
+
+    public static List<EveAdminModels.CrashSignatureItem> parseCrashSignatureList(JSONArray arr) {
+        List<EveAdminModels.CrashSignatureItem> out = new ArrayList<>();
+        if (arr == null) return out;
+        for (int i = 0; i < arr.length(); i++) {
+            EveAdminModels.CrashSignatureItem parsed = parseCrashSignature(arr.optJSONObject(i));
+            if (parsed != null) {
+                out.add(parsed);
+            }
+        }
+        return out;
+    }
+
+    public static List<EveAdminModels.CrashIncidentItem> parseCrashIncidentList(JSONArray arr) {
+        List<EveAdminModels.CrashIncidentItem> out = new ArrayList<>();
+        if (arr == null) return out;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            out.add(new EveAdminModels.CrashIncidentItem(
+                    clean(o, "id", ""),
+                    clean(o, "app_version_name", clean(o, "appVersionName", "")),
+                    o.optInt("app_version_code", o.optInt("appVersionCode", 0)),
+                    o.optInt("android_sdk", o.optInt("androidSdk", 0)),
+                    clean(o, "device_model", clean(o, "deviceModel", "")),
+                    clean(o, "anr_or_exit_reason", clean(o, "anrOrExitReason", "")),
+                    clean(o, "sanitized_frames_json", clean(o, "sanitizedFramesJson", "")),
+                    o.optLong("timestamp", 0L),
+                    o.optInt("is_synthetic", 0) == 1 || o.optBoolean("isSynthetic", false)
+            ));
+        }
+        return out;
+    }
+
+    public static List<EveAdminModels.SecurityEventItem> parseSecurityEventList(JSONArray arr) {
+        List<EveAdminModels.SecurityEventItem> out = new ArrayList<>();
+        if (arr == null) return out;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            out.add(new EveAdminModels.SecurityEventItem(
+                    clean(o, "id", ""),
+                    clean(o, "kind", "app_error"),
+                    clean(o, "severity", "low"),
+                    clean(o, "operation", ""),
+                    clean(o, "category", ""),
+                    o.optInt("status", 500),
+                    o.optBoolean("retryable", false),
+                    clean(o, "correlationId", ""),
+                    clean(o, "plainEnglishTitle", ""),
+                    clean(o, "plainEnglishDetail", ""),
+                    o.optLong("timestamp", 0L)
+            ));
+        }
+        return out;
+    }
+
+    public static EveAdminModels.AppConfigModel parseAppConfig(JSONObject data) {
+        if (data == null) {
+            return new EveAdminModels.AppConfigModel(1, false, "", "paused", "Announcements", "", "", "", "auto", "", "");
+        }
+        int minVer = data.has("minSupportedVersionCode")
+                ? data.optInt("minSupportedVersionCode", 1)
+                : data.optInt("minimum_supported_version_code", 1);
+        boolean maint = data.has("maintenanceMode")
+                ? data.optBoolean("maintenanceMode", false)
+                : data.optBoolean("maintenance_mode", false);
+        String msg = clean(data, "maintenanceMessage", clean(data, "maintenance_message", ""));
+        String pub = clean(data, "defaultPublishMode", clean(data, "default_publish_mode", "paused"));
+        String chName = clean(data, "announcementChannelName", clean(data, "announcement_channel_name", "Announcements"));
+        String chAvatar = clean(data, "announcementChannelAvatarUrl", clean(data, "announcement_channel_avatar_url", ""));
+        String chAvatarEmoji = clean(data, "announcementChannelAvatarEmoji", clean(data, "announcement_channel_avatar_emoji", ""));
+        String tgChannel = clean(data, "officialTelegramChannelUsername", clean(data, "official_telegram_channel_username", ""));
+        String tgSupport = clean(data, "officialTelegramSupportUsername", clean(data, "official_telegram_support_username", ""));
+        String aiProvider = clean(data, "aiProvider", clean(data, "ai_provider", "auto"));
+        String aiModel = clean(data, "aiModel", clean(data, "ai_model", ""));
+        return new EveAdminModels.AppConfigModel(minVer, maint, msg, pub, chName, chAvatar, tgChannel, tgSupport, aiProvider, aiModel, chAvatarEmoji);
+    }
+
+    public static List<EveAdminModels.GenerationJobItem> parseGenerationJobList(JSONArray arr) {
+        List<EveAdminModels.GenerationJobItem> out = new ArrayList<>();
+        if (arr == null) return out;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            out.add(new EveAdminModels.GenerationJobItem(
+                    clean(o, "id", ""),
+                    clean(o, "exam_id", clean(o, "examId", "")),
+                    clean(o, "status", ""),
+                    o.optInt("retryable", 0) == 1 || o.optBoolean("retryable", false),
+                    clean(o, "error_category", clean(o, "errorCategory", "")),
+                    o.optLong("started_at", o.optLong("startedAt", 0L))
+            ));
+        }
+        return out;
+    }
+}
