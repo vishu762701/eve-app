@@ -248,15 +248,6 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
     }
 
     @Override
-    public boolean onBackPressed(boolean invoked) {
-        if (simpleActionBar != null && simpleActionBar.isSearchFieldVisible()) {
-            if (invoked) simpleActionBar.closeSearchField();
-            return false;
-        }
-        return super.onBackPressed(invoked);
-    }
-
-    @Override
     public void onResume() {
         super.onResume();
         if (channelAvatarPicker != null) {

@@ -977,7 +977,10 @@ public class EveAdminControlCenterActivity extends BaseFragment {
         } else if (id >= BASE_SEARCH_EXAM_ID && id < BASE_SEARCH_TEST_ID) {
             int idx = id - BASE_SEARCH_EXAM_ID;
             if (idx >= 0 && idx < globalSearchResult.exams.size()) {
-                presentFragment(new EveAdminExamDetailFragment(globalSearchResult.exams.get(idx), this::refreshDashboard));
+                presentFragment(new EveAdminExamDetailFragment(
+                        globalSearchResult.exams.get(idx),
+                        snapshot != null ? snapshot.generatedTests : null,
+                        this::refreshDashboard));
             }
         } else if (id >= BASE_SEARCH_TEST_ID && id < BASE_SEARCH_QUESTION_ID) {
             int idx = id - BASE_SEARCH_TEST_ID;
