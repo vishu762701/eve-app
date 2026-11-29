@@ -304,7 +304,7 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                         updateList();
                         if (chrome != null) {
                             if (!loading && broadcasts.isEmpty() && appConfig == null && !errorText.isEmpty()) {
-                                chrome.showErrorState("Couldn't Load Broadcasts", errorText, this::reload);
+                                chrome.showErrorState("Couldn't Load Broadcasts", errorText, EveAdminBroadcastsFragment.this::reload);
                             } else {
                                 chrome.hideEmptyState();
                             }

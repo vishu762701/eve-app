@@ -7,6 +7,11 @@ import android.text.TextUtils;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.google.android.gms.tasks.Task;
+import com.google.android.gms.tasks.Tasks;
+import com.google.firebase.auth.FirebaseUser;
+import com.google.firebase.auth.GetTokenResult;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.telegram.messenger.ApplicationLoader;
@@ -21,6 +26,7 @@ import java.util.Locale;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
 
@@ -100,9 +106,9 @@ public final class EveErrorReporter {
 
         Transport transport = customTransport;
         if (transport != null) {
-            dispatchAsync(transport, resolveTokenQuietly(), payload);
+            dispatchAsync(transport, true, payload);
         } else {
-            dispatchAsync(DEFAULT_TRANSPORT, resolveTokenQuietly(), payload);
+            dispatchAsync(DEFAULT_TRANSPORT, false, payload);
         }
     }
 
@@ -159,10 +165,11 @@ public final class EveErrorReporter {
         return SESSION_REPORT_COUNT.get();
     }
 
-    private static void dispatchAsync(@NonNull Transport transport, @Nullable String token, @NonNull String payload) {
+    private static void dispatchAsync(@NonNull Transport transport, boolean skipAuthLookup, @NonNull String payload) {
         try {
             EXECUTOR.execute(() -> {
                 try {
+                    String token = skipAuthLookup ? null : resolveTokenQuietly();
                     transport.send(token, payload);
                 } catch (Throwable sendErr) {
                     // Never escalate telemetry upload failure into a secondary error loop.
@@ -181,9 +188,15 @@ public final class EveErrorReporter {
             if (ctx == null) {
                 return null;
             }
-            return EveAuthManager.getInstance().getCachedIdToken();
+            FirebaseUser user = EveAuthManager.getInstance().getCurrentUser();
+            if (user == null) {
+                return null;
+            }
+            Task<GetTokenResult> task = user.getIdToken(false);
+            GetTokenResult res = Tasks.await(task, 3, TimeUnit.SECONDS);
+            return res != null ? res.getToken() : null;
         } catch (Throwable ignored) {
-            // Uninitialized ApplicationLoader in JVM unit tests has no live Auth session.
+            // Uninitialized ApplicationLoader or missing Firebase session has no token to attach.
             return null;
         }
     }
