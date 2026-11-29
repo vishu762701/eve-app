@@ -368,6 +368,10 @@ public class EveAdminMaintenanceConfigFragment extends BaseFragment {
 
                     @Override
                     public void onError(String message, int httpStatus) {
+                        if (destroyed) return;
+                        String err = message != null && !message.trim().isEmpty() ? message : "Unable to refresh settings.";
+                        EveErrorReporter.reportAsyncFailure("EveAdminMaintenanceConfigFragment", "fetchAppConfig", err, httpStatus);
+                        BulletinFactory.of(EveAdminMaintenanceConfigFragment.this).createErrorBulletin(err).show();
                     }
                 };
         repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.fetchAppConfig(token)));
@@ -496,6 +500,7 @@ public class EveAdminMaintenanceConfigFragment extends BaseFragment {
             try {
                 minVer = Math.max(1, Integer.parseInt(minVersionInput.getText().toString().trim()));
             } catch (Throwable ignored) {
+                // Invalid numeric input is immediately surfaced to the admin via BulletinFactory below.
                 BulletinFactory.of(this).createErrorBulletin("Enter a valid minimum version code.").show();
                 return;
             }
@@ -543,7 +548,9 @@ public class EveAdminMaintenanceConfigFragment extends BaseFragment {
                         if (destroyed) return;
                         saving = false;
                         updateList();
-                        BulletinFactory.of(EveAdminMaintenanceConfigFragment.this).createErrorBulletin(message).show();
+                        String err = message != null && !message.trim().isEmpty() ? message : "Unable to save configuration.";
+                        EveErrorReporter.reportAsyncFailure("EveAdminMaintenanceConfigFragment", "saveConfig", err, httpStatus);
+                        BulletinFactory.of(EveAdminMaintenanceConfigFragment.this).createErrorBulletin(err).show();
                     }
                 };
         repo.runWithAdminToken(cb, token -> {

@@ -25,6 +25,7 @@ import org.telegram.ui.ActionBar.SimpleActionBarMenu;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.AvatarDrawable;
 import org.telegram.ui.Components.BackupImageView;
+import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.IconBackgroundColors;
 import org.telegram.ui.Components.LayoutHelper;
@@ -60,6 +61,7 @@ public class EveAdminStudentsFragment extends BaseFragment {
 
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
     private UniversalRecyclerView listView;
+    private EveAdminUiChrome.Chrome chrome;
     private ActionBarMenuItem searchItem;
     private StudentsOverviewView overviewHeader;
 
@@ -153,7 +155,7 @@ public class EveAdminStudentsFragment extends BaseFragment {
         });
         overviewHeader.bind(summaryTotal, summaryPremium, summaryOnline, summaryBanned, currentFilter);
 
-        EveAdminUiChrome.Chrome chrome = EveAdminUiChrome.setup(
+        chrome = EveAdminUiChrome.setup(
                 this,
                 context,
                 simpleActionBar,
@@ -301,6 +303,10 @@ public class EveAdminStudentsFragment extends BaseFragment {
                         loadingMore = false;
                         autoSync.markSynced();
                         errorText = message != null ? message : "Unable to load students.";
+                        EveErrorReporter.reportAsyncFailure("EveAdminStudentsFragment", "searchStudents", errorText, httpStatus);
+                        if (!students.isEmpty()) {
+                            BulletinFactory.of(EveAdminStudentsFragment.this).createErrorBulletin(errorText).show();
+                        }
                         updateHeaderSubtitle();
                         updateList();
                     }
@@ -325,6 +331,13 @@ public class EveAdminStudentsFragment extends BaseFragment {
     private void updateList() {
         if (listView != null && listView.adapter != null) {
             listView.adapter.update(true);
+        }
+        if (chrome != null) {
+            if (!loading && students.isEmpty() && !errorText.isEmpty() && currentQuery.isEmpty() && FILTER_ALL.equals(currentFilter)) {
+                chrome.showErrorState("Couldn't Load Students", errorText, this::reload);
+            } else {
+                chrome.hideEmptyState();
+            }
         }
     }
 

@@ -188,6 +188,7 @@ public class EveAdminFlaggedQuestionFixFragment extends BaseFragment {
                         loadError = message != null && !message.isEmpty()
                                 ? message
                                 : "Unable to load source question (" + report.questionId + ").";
+                        EveErrorReporter.reportAsyncFailure("EveAdminFlaggedQuestionFixFragment", "loadQuestion", loadError, httpStatus);
                         updateList();
                     }
                 };

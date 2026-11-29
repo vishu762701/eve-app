@@ -42,6 +42,7 @@ public class EveAdminApiUsageFragment extends BaseFragment {
     private JSONObject usageObj;
     private List<EveAdminModels.GenerationJobItem> generationJobs = Collections.emptyList();
     private boolean loading = true;
+    private EveAdminUiChrome.Chrome chrome;
     private boolean destroyed = false;
     private String errorText = "";
     private final EveAdminUiChrome.AutoSyncController autoSync = new EveAdminUiChrome.AutoSyncController(this::reload);
@@ -82,7 +83,7 @@ public class EveAdminApiUsageFragment extends BaseFragment {
         destroyed = false;
         setHasOwnBackground(true);
 
-        EveAdminUiChrome.Chrome chrome = EveAdminUiChrome.setup(
+        chrome = EveAdminUiChrome.setup(
                 this,
                 context,
                 simpleActionBar,
@@ -157,6 +158,10 @@ public class EveAdminApiUsageFragment extends BaseFragment {
                 loading = false;
                 autoSync.markSynced();
                 errorText = message != null ? message : "Unable to load API usage.";
+                EveErrorReporter.reportAsyncFailure("EveAdminApiUsageFragment", "loadApiUsage", errorText, httpStatus);
+                if (usageObj != null) {
+                    BulletinFactory.of(EveAdminApiUsageFragment.this).createErrorBulletin(errorText).show();
+                }
                 updateList();
             }
         };
@@ -165,7 +170,8 @@ public class EveAdminApiUsageFragment extends BaseFragment {
             List<EveAdminModels.GenerationJobItem> jobs = Collections.emptyList();
             try {
                 jobs = repo.fetchFailedJobs(token);
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                EveErrorReporter.report("EveAdminApiUsageFragment", "fetchFailedJobs partial failure", t);
             }
             generationJobs = jobs != null ? jobs : Collections.emptyList();
             repo.postSuccess(cb, usage);
@@ -175,6 +181,13 @@ public class EveAdminApiUsageFragment extends BaseFragment {
     private void updateList() {
         if (listView != null && listView.adapter != null) {
             listView.adapter.update(true);
+        }
+        if (chrome != null) {
+            if (!loading && usageObj == null && !errorText.isEmpty()) {
+                chrome.showErrorState("Couldn't Load API Usage", errorText, this::reload);
+            } else {
+                chrome.hideEmptyState();
+            }
         }
     }
 

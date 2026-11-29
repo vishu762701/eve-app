@@ -124,6 +124,7 @@ public final class EveAnimatedEmojiHelper {
             try {
                 docId = Long.parseLong(matcher.group(1));
             } catch (Throwable ignored) {
+                // Malformed emoji document ID falls back to static emoji glyph below.
             }
             String fallback = matcher.group(2);
             if (TextUtils.isEmpty(fallback)) {
@@ -181,6 +182,7 @@ public final class EveAnimatedEmojiHelper {
             try {
                 docId = Long.parseLong(idStr);
             } catch (Throwable ignored) {
+                // Malformed emoji document ID falls back to static emoji glyph below.
             }
             SpannableStringBuilder replacement = new SpannableStringBuilder();
             if (useAnimatedSpans && docId != 0L) {
@@ -210,7 +212,8 @@ public final class EveAnimatedEmojiHelper {
         Paint.FontMetricsInt fm = textView.getPaint() != null ? textView.getPaint().getFontMetricsInt() : null;
         try {
             textView.setText(decode(rawMarkup, fm));
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAnimatedEmojiHelper", "bindText emoji decode failed", t);
             textView.setText(stripMarkupToPlainText(rawMarkup));
         }
     }
@@ -410,6 +413,7 @@ public final class EveAnimatedEmojiHelper {
                 accessHash = Long.parseLong(parts[1].trim());
                 stickerId = Long.parseLong(parts[2].trim());
             } catch (Throwable ignored) {
+                // Invalid numeric descriptor tokens safely yield null animated avatar spec.
                 return null;
             }
             if (stickerId == 0L) {
@@ -429,6 +433,7 @@ public final class EveAnimatedEmojiHelper {
         try {
             docId = Long.parseLong(idPart.trim());
         } catch (Throwable ignored) {
+            // Invalid numeric emoji avatar ID safely yields null spec.
             return null;
         }
         if (docId == 0L) {
@@ -452,6 +457,7 @@ public final class EveAnimatedEmojiHelper {
                     }
                     colors.add((int) parsed);
                 } catch (Throwable ignored) {
+                    // Skip invalid hex color channel token and keep valid entries/defaults.
                 }
             }
         }
@@ -644,6 +650,7 @@ public final class EveAnimatedEmojiHelper {
                 }
                 return Math.max(0, measureKeyboardHeight());
             } catch (Throwable ignored) {
+                // Window attachment metrics may be absent in detached views or unit tests.
                 return 0;
             }
         }
@@ -802,6 +809,7 @@ public final class EveAnimatedEmojiHelper {
             try {
                 notifyHeightChanged();
             } catch (Throwable ignored) {
+                // Safe guard when keyboard listener runs before view is attached to a parent window.
             }
         }
 
@@ -916,6 +924,7 @@ public final class EveAnimatedEmojiHelper {
                 }
             }
         } catch (Throwable ignored) {
+            // UserConfig native globals are uninitialized in pure JVM tests.
         }
         return UserConfig.selectedAccount;
     }
@@ -925,6 +934,7 @@ public final class EveAnimatedEmojiHelper {
             int account = resolveActiveMtprotoAccount();
             return account >= 0 && account < UserConfig.MAX_ACCOUNT_COUNT && UserConfig.getInstance(account).isClientActivated();
         } catch (Throwable ignored) {
+            // UserConfig native globals are uninitialized in pure JVM tests.
             return false;
         }
     }
@@ -940,6 +950,7 @@ public final class EveAnimatedEmojiHelper {
             CharSequence replaced = Emoji.replaceEmoji(chunk, fontMetrics, false);
             target.append(replaced != null ? replaced : chunk);
         } catch (Throwable ignored) {
+            // Emoji bitmap tables may be unavailable in headless JVM tests; append raw chunk safely.
             target.append(chunk);
         }
     }

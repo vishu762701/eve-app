@@ -16,6 +16,7 @@ import org.json.JSONObject;
 import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.FileLog;
 import org.telegram.ui.eve.admin.EveAdminModels;
+import org.telegram.ui.eve.admin.EveErrorReporter;
 import org.telegram.ui.eve.auth.EveAuthManager;
 import org.telegram.ui.eve.auth.EveBackendClient;
 import org.telegram.ui.eve.auth.EveLocalDiskCache;
@@ -136,7 +137,8 @@ public final class EveExamRepository {
         swrMemoryCache.put(key, raw);
         try {
             EveLocalDiskCache.getInstance().put("student_" + key, raw);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveExamRepository", "putSwrJson failed for " + key, t);
         }
     }
 
@@ -158,7 +160,8 @@ public final class EveExamRepository {
                 EveLocalDiskCache.getInstance().put("student_" + key, legacy);
                 return legacy;
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveExamRepository", "getSwrJson failed for " + key, t);
         }
         return "";
     }
@@ -168,7 +171,8 @@ public final class EveExamRepository {
         swrMemoryCache.remove(key);
         try {
             EveLocalDiskCache.getInstance().invalidate("student_" + key);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveExamRepository", "invalidateSwrKey failed for " + key, t);
         }
     }
 
@@ -204,7 +208,8 @@ public final class EveExamRepository {
                 ctx.getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE).edit().clear().apply();
                 ctx.getSharedPreferences(PREFS_SWR, Context.MODE_PRIVATE).edit().clear().apply();
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveExamRepository", "invalidateAllCaches clear failed", t);
         }
     }
 
@@ -221,14 +226,16 @@ public final class EveExamRepository {
                     cachedBanners = Collections.unmodifiableList(activeBanners);
                 }
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveExamRepository", "hydrateFromDiskCache banners failed", t);
         }
         try {
             String cfgRaw = getSwrJson("app_config");
             if (!cfgRaw.isEmpty()) {
                 cachedAppConfig = EveBackendClient.AppConfigResult.fromJson(new JSONObject(cfgRaw));
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveExamRepository", "hydrateFromDiskCache appConfig failed", t);
         }
         try {
             String catalogRaw = EveLocalDiskCache.getInstance().get("student_catalog_v1");
@@ -266,7 +273,8 @@ public final class EveExamRepository {
             if (!parsed.isEmpty()) {
                 currentResult = new EveExamModels.ExamCatalogResult(EveExamModels.LoadState.LOADED, parsed, "");
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveExamRepository", "hydrateFromDiskCache catalog failed", t);
         }
     }
 
@@ -290,7 +298,8 @@ public final class EveExamRepository {
                 editor.putString(KEY_PINS_JSON, new JSONArray(pins).toString());
             }
             editor.apply();
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveExamRepository", "saveDiskCache failed", t);
         }
     }
 
@@ -308,7 +317,8 @@ public final class EveExamRepository {
                     .edit()
                     .putString(KEY_PINS_JSON, new JSONArray(pins != null ? pins : Collections.emptySet()).toString())
                     .apply();
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveExamRepository", "savePinnedIdsCache failed", t);
         }
     }
 
@@ -423,14 +433,16 @@ public final class EveExamRepository {
                             Future<JSONArray> testsFuture = ioExecutor.submit(() -> {
                                 try {
                                     return backendClient.fetchGeneratedTestsJson(token, null);
-                                } catch (Exception ignored) {
+                                } catch (Exception e) {
+                                    EveErrorReporter.report("EveExamRepository", "fetchGeneratedTestsJson failed", e);
                                     return null;
                                 }
                             });
                             Future<Set<String>> pinsFuture = ioExecutor.submit(() -> {
                                 try {
                                     return parsePinnedIds(backendClient.fetchPinnedExamIdsJson(token));
-                                } catch (Exception ignored) {
+                                } catch (Exception e) {
+                                    EveErrorReporter.report("EveExamRepository", "fetchPinnedExamIdsJson failed", e);
                                     return null;
                                 }
                             });
@@ -438,12 +450,14 @@ public final class EveExamRepository {
                             JSONArray testsJson = null;
                             try {
                                 testsJson = testsFuture.get();
-                            } catch (Exception ignored) {
+                            } catch (Exception e) {
+                                EveErrorReporter.report("EveExamRepository", "testsFuture.get failed", e);
                             }
                             Set<String> fetchedPins = null;
                             try {
                                 fetchedPins = pinsFuture.get();
-                            } catch (Exception ignored) {
+                            } catch (Exception e) {
+                                EveErrorReporter.report("EveExamRepository", "pinsFuture.get failed", e);
                             }
                             if (fetchedPins != null) {
                                 pinnedExamIds = fetchedPins;
@@ -500,7 +514,8 @@ public final class EveExamRepository {
         }
         try {
             return parseGeneratedTests(new JSONArray(raw));
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveExamRepository", "getCachedTestsForExam parse failed", t);
             return Collections.emptyList();
         }
     }
@@ -601,7 +616,8 @@ public final class EveExamRepository {
                     JSONObject payload = new JSONObject();
                     payload.put("examId", attemptKey);
                     backendClient.postJsonRoot("/api/attempts/pause", token, payload);
-                } catch (Throwable ignored) {
+                } catch (Throwable t) {
+                    EveErrorReporter.report("EveExamRepository", "pauseAttempt failed", t);
                 }
             });
         });
@@ -668,7 +684,8 @@ public final class EveExamRepository {
         if (!raw.isEmpty()) {
             try {
                 cached = parseAttemptHistory(new JSONArray(raw));
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                EveErrorReporter.report("EveExamRepository", "getCachedAttemptHistory parse failed", t);
             }
         }
         return mergeRecentAttempts(cached);
@@ -761,7 +778,8 @@ public final class EveExamRepository {
                 }
             }
             return new EveExamModels.LeaderboardBundle(entries, stats);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveExamRepository", "getCachedLeaderboard parse failed", t);
             return null;
         }
     }
@@ -798,14 +816,16 @@ public final class EveExamRepository {
                                 null
                         );
                     }
-                } catch (Exception ignored) {
+                } catch (Exception e) {
+                    EveErrorReporter.report("EveExamRepository", "loadLeaderboard overall rank failed", e);
                 }
             } else {
                 try {
                     JSONObject statsRoot = backendClient.getJsonRoot("/api/leaderboard/stats?examId=" + encoded, token);
                     rawStatsObj = statsRoot.optJSONObject("data");
                     stats = parseLeaderboardStats(rawStatsObj);
-                } catch (Exception ignored) {
+                } catch (Exception e) {
+                    EveErrorReporter.report("EveExamRepository", "loadLeaderboard exam stats failed", e);
                 }
             }
             try {
@@ -815,7 +835,8 @@ public final class EveExamRepository {
                     cacheObj.put("stats", rawStatsObj);
                 }
                 putSwrJson("leaderboard_" + target, cacheObj.toString());
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                EveErrorReporter.report("EveExamRepository", "loadLeaderboard cache write failed", t);
             }
             postComplete(callback, new EveExamModels.LeaderboardBundle(entries, stats), "");
         });
@@ -869,7 +890,8 @@ public final class EveExamRepository {
         if (raw.isEmpty()) return Collections.emptyList();
         try {
             return parseBroadcastsArray(new JSONArray(raw));
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveExamRepository", "getCachedBroadcasts parse failed", t);
             return Collections.emptyList();
         }
     }
@@ -953,7 +975,8 @@ public final class EveExamRepository {
         if (raw.isEmpty()) return Collections.emptyList();
         try {
             return parsePollsFromArray(new JSONArray(raw), null);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveExamRepository", "getCachedActivePolls parse failed", t);
             return Collections.emptyList();
         }
     }
@@ -1036,7 +1059,8 @@ public final class EveExamRepository {
                         JSONObject voteRoot = backendClient.getJsonRoot("/api/polls/" + urlEncode(pid) + "/vote", optionalTokenForLegacyFallback);
                         JSONObject voteData = voteRoot.optJSONObject("data");
                         return (voteData != null && !voteData.isNull("optionIndex")) ? voteData.optInt("optionIndex") : null;
-                    } catch (Exception ignored) {
+                    } catch (Exception e) {
+                        EveErrorReporter.report("EveExamRepository", "legacy poll vote fetch failed for " + pid, e);
                         return null;
                     }
                 }));
@@ -1050,7 +1074,8 @@ public final class EveExamRepository {
                                 prev.id, prev.question, prev.options, prev.voteCounts, prev.totalVotes,
                                 prev.active, prev.createdAt, prev.endsAt, prev.createdBy, v));
                     }
-                } catch (Exception ignored) {
+                } catch (Exception e) {
+                    EveErrorReporter.report("EveExamRepository", "legacy poll vote future failed", e);
                 }
             }
         }
@@ -1081,7 +1106,8 @@ public final class EveExamRepository {
             EveBackendClient.AppConfigResult parsed = EveBackendClient.AppConfigResult.fromJson(rawConfigJson);
             cachedAppConfig = parsed;
             putSwrJson("app_config", parsed.toJson().toString());
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveExamRepository", "updateCachedAppConfig failed", t);
         }
     }
 
@@ -1105,7 +1131,8 @@ public final class EveExamRepository {
             Context ctx = ApplicationLoader.applicationContext;
             if (ctx == null) return 0L;
             return ctx.getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE).getLong(KEY_LAST_SEEN_ANNOUNCEMENT_MS, 0L);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveExamRepository", "getLastSeenAnnouncementMs failed", t);
             return 0L;
         }
     }
@@ -1118,7 +1145,8 @@ public final class EveExamRepository {
                 ctx.getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE).edit()
                         .putLong(KEY_LAST_SEEN_ANNOUNCEMENT_MS, ts).apply();
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveExamRepository", "markAllAnnouncementsSeen failed", t);
         }
         AnnouncementChannelSummary prev = cachedChannelSummary;
         if (prev != null) {
@@ -1156,7 +1184,8 @@ public final class EveExamRepository {
                     cachedAppConfig = cfg;
                     if (cfg != null) putSwrJson("app_config", cfg.toJson().toString());
                     return cfg;
-                } catch (Throwable ignored) {
+                } catch (Throwable t) {
+                    EveErrorReporter.report("EveExamRepository", "loadAnnouncementsSummary appConfig failed", t);
                     return cachedAppConfig;
                 }
             });
@@ -1168,7 +1197,8 @@ public final class EveExamRepository {
                     if (t.isSuccessful() && t.getResult() != null) {
                         token = t.getResult().getToken();
                     }
-                } catch (Throwable ignored) {
+                } catch (Throwable t) {
+                    EveErrorReporter.report("EveExamRepository", "loadAnnouncementsSummary token lookup failed", t);
                 }
             }
             final String authToken = token;
@@ -1179,7 +1209,8 @@ public final class EveExamRepository {
                     JSONArray arr = root.optJSONArray("data");
                     if (arr != null) putSwrJson("broadcasts_all", arr.toString());
                     return parseBroadcastsArray(arr);
-                } catch (Throwable ignored) {
+                } catch (Throwable t) {
+                    EveErrorReporter.report("EveExamRepository", "loadAnnouncementsSummary broadcasts failed", t);
                     return getCachedBroadcasts();
                 }
             });
@@ -1190,7 +1221,8 @@ public final class EveExamRepository {
                     JSONArray arr = root.optJSONArray("data");
                     if (arr != null) putSwrJson("polls_active", arr.toString());
                     return parsePollsFromArray(arr, authToken);
-                } catch (Throwable ignored) {
+                } catch (Throwable t) {
+                    EveErrorReporter.report("EveExamRepository", "loadAnnouncementsSummary polls failed", t);
                     return getCachedActivePolls();
                 }
             });

@@ -38,6 +38,7 @@ public class EveAdminSystemHealthFragment extends BaseFragment {
 
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
     private UniversalRecyclerView listView;
+    private EveAdminUiChrome.Chrome chrome;
     private List<EveAdminModels.SystemServiceStatus> serviceStatuses;
     private boolean loading;
     private boolean probingAi;
@@ -86,7 +87,7 @@ public class EveAdminSystemHealthFragment extends BaseFragment {
         destroyed = false;
         setHasOwnBackground(true);
 
-        EveAdminUiChrome.Chrome chrome = EveAdminUiChrome.setup(
+        chrome = EveAdminUiChrome.setup(
                 this,
                 context,
                 simpleActionBar,
@@ -182,6 +183,10 @@ public class EveAdminSystemHealthFragment extends BaseFragment {
                         loading = false;
                         autoSync.markSynced();
                         errorText = message != null ? message : "Unable to load service health.";
+                        EveErrorReporter.reportAsyncFailure("EveAdminSystemHealthFragment", "loadSystemHealth", errorText, httpStatus);
+                        if (!serviceStatuses.isEmpty()) {
+                            BulletinFactory.of(EveAdminSystemHealthFragment.this).createErrorBulletin(errorText).show();
+                        }
                         updateList();
                     }
                 };
@@ -191,6 +196,13 @@ public class EveAdminSystemHealthFragment extends BaseFragment {
     private void updateList() {
         if (listView != null && listView.adapter != null) {
             listView.adapter.update(true);
+        }
+        if (chrome != null) {
+            if (!loading && serviceStatuses.isEmpty() && !errorText.isEmpty()) {
+                chrome.showErrorState("Couldn't Load Service Health", errorText, this::reload);
+            } else {
+                chrome.hideEmptyState();
+            }
         }
     }
 

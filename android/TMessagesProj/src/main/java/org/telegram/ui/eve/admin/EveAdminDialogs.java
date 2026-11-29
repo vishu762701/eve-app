@@ -197,6 +197,7 @@ public final class EveAdminDialogs {
                     min = Math.max(0, Math.min(59, Integer.parseInt(parts[1].trim())));
                 }
             } catch (Throwable ignored) {
+                // Malformed HH:mm value safely falls back to 06:00 default in TimePickerDialog.
             }
             new android.app.TimePickerDialog(activity, (view, h, m) -> {
                 selectedTime[0] = String.format(Locale.US, "%02d:%02d", h, m);
@@ -239,6 +240,7 @@ public final class EveAdminDialogs {
                             cutoffsMap.put(cutoffCats[i], val);
                         }
                     } catch (NumberFormatException ignored) {
+                        // Non-numeric optional cutoff input is ignored cleanly.
                     }
                 }
             }
@@ -642,6 +644,7 @@ public final class EveAdminDialogs {
                 obj.put("topic", topic);
                 out.put(obj);
             } catch (Exception ignored) {
+                // Literal JSON keys with trimmed String values cannot throw JSONException.
             }
         }
         return new BulkImportParseResult(out, errors, "CSV");
@@ -1318,6 +1321,7 @@ public final class EveAdminDialogs {
             int val = Integer.parseInt(text(et));
             return Math.max(min, Math.min(max, val));
         } catch (Exception ignored) {
+            // Non-numeric EditText input safely falls back to the provided default value.
             return fallback;
         }
     }

@@ -57,6 +57,7 @@ public class EveAdminCrashReportsFragment extends BaseFragment {
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
     private final EveAdminModels.AdminProfile profile;
     private UniversalRecyclerView listView;
+    private EveAdminUiChrome.Chrome chrome;
     private LinearLayout tabsContainer;
     private final TextView[] tabViews = new TextView[3];
 
@@ -113,7 +114,7 @@ public class EveAdminCrashReportsFragment extends BaseFragment {
         setHasOwnBackground(true);
         buildTabsView(context);
 
-        EveAdminUiChrome.Chrome chrome = EveAdminUiChrome.setup(
+        chrome = EveAdminUiChrome.setup(
                 this,
                 context,
                 simpleActionBar,
@@ -223,6 +224,10 @@ public class EveAdminCrashReportsFragment extends BaseFragment {
                 loading = false;
                 autoSync.markSynced();
                 errorText = message != null ? message : "Unable to load monitoring telemetry.";
+                EveErrorReporter.reportAsyncFailure("EveAdminCrashReportsFragment", "loadMonitoringTelemetry", errorText, httpStatus);
+                if (!crashes.isEmpty() || !allEvents.isEmpty()) {
+                    BulletinFactory.of(EveAdminCrashReportsFragment.this).createErrorBulletin(errorText).show();
+                }
                 updateSubtitle();
                 updateList();
             }
@@ -272,6 +277,13 @@ public class EveAdminCrashReportsFragment extends BaseFragment {
     private void updateList() {
         if (listView != null && listView.adapter != null) {
             listView.adapter.update(true);
+        }
+        if (chrome != null) {
+            if (!loading && crashes.isEmpty() && allEvents.isEmpty() && !errorText.isEmpty()) {
+                chrome.showErrorState("Couldn't Load Monitoring Data", errorText, this::reload);
+            } else {
+                chrome.hideEmptyState();
+            }
         }
     }
 
@@ -510,9 +522,11 @@ public class EveAdminCrashReportsFragment extends BaseFragment {
 
                     @Override
                     public void onError(String message, int httpStatus) {
+                        EveErrorReporter.reportAsyncFailure("EveAdminCrashReportsFragment", "fetchCrashDetail", message, httpStatus);
                         if (!destroyed) {
                             deviceInfoView.setText(crash.occurrenceCount + " occurrences • Last seen "
-                                    + EveAdminUiChrome.formatDateTime(crash.lastSeen));
+                                    + EveAdminUiChrome.formatDateTime(crash.lastSeen)
+                                    + "\nDetail load failed: " + (message != null ? message : "Unknown error"));
                         }
                     }
                 };
@@ -648,6 +662,7 @@ public class EveAdminCrashReportsFragment extends BaseFragment {
             }
             return sb.toString();
         } catch (Throwable ignored) {
+            // Raw text stacktrace fallback is expected when stored frames are not a JSON array.
             return json;
         }
     }

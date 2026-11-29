@@ -771,6 +771,7 @@ public final class EveAdminModels {
                 obj.put("merchantVpa", merchantVpa);
                 obj.put("merchantName", merchantName);
             } catch (Exception ignored) {
+                // Literal JSON keys with primitive/String values cannot throw JSONException.
             }
             return obj;
         }
@@ -1217,6 +1218,7 @@ public final class EveAdminModels {
                 root.put("loadedAt", loadedAtMs);
                 root.put("durationMs", loadDurationMs);
             } catch (Exception ignored) {
+                // Literal JSON keys with primitive/String values cannot throw JSONException.
             }
             return root;
         }

@@ -51,6 +51,7 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
 
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
     private UniversalRecyclerView listView;
+    private EveAdminUiChrome.Chrome chrome;
     private List<EveAdminModels.ExamAnalyticsItem> analytics = Collections.emptyList();
     private List<EveAdminModels.QuestionAnalyticsItem> questionAnalytics = Collections.emptyList();
     private int selectedDays = 0;
@@ -111,7 +112,7 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
             loading = false;
         }
 
-        EveAdminUiChrome.Chrome chrome = EveAdminUiChrome.setup(
+        chrome = EveAdminUiChrome.setup(
                 this,
                 context,
                 simpleActionBar,
@@ -227,6 +228,10 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
                         loading = false;
                         autoSync.markSynced();
                         errorText = message != null ? message : "Unable to load exam analytics.";
+                        EveErrorReporter.reportAsyncFailure("EveAdminExamAnalyticsFragment", "loadAnalytics", errorText, httpStatus);
+                        if (!analytics.isEmpty()) {
+                            BulletinFactory.of(EveAdminExamAnalyticsFragment.this).createErrorBulletin(errorText).show();
+                        }
                         if (simpleActionBar != null && analytics.isEmpty()) {
                             simpleActionBar.setSubtitle("Unable to load");
                         }
@@ -238,7 +243,8 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
             List<EveAdminModels.QuestionAnalyticsItem> qList;
             try {
                 qList = repo.fetchQuestionAnalytics(token, null);
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                EveErrorReporter.report("EveAdminExamAnalyticsFragment", "fetchQuestionAnalytics partial failure", t);
                 qList = Collections.emptyList();
             }
             repo.postSuccess(cb, new AnalyticsBundle(examList, qList));
@@ -248,6 +254,13 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
     private void updateList() {
         if (listView != null && listView.adapter != null) {
             listView.adapter.update(true);
+        }
+        if (chrome != null) {
+            if (!loading && analytics.isEmpty() && !errorText.isEmpty()) {
+                chrome.showErrorState("Couldn't Load Exam Analytics", errorText, this::reload);
+            } else {
+                chrome.hideEmptyState();
+            }
         }
     }
 

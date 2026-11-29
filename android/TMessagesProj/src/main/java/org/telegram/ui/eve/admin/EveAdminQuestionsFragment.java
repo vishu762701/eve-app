@@ -23,6 +23,7 @@ import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
 import org.telegram.ui.ActionBar.SimpleActionBarMenuItem;
 import org.telegram.ui.ActionBar.Theme;
+import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.IconBackgroundColors;
 import org.telegram.ui.Components.LayoutHelper;
@@ -56,6 +57,7 @@ public class EveAdminQuestionsFragment extends BaseFragment {
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
     private final EveAdminModels.AdminExamItem exam;
     private UniversalRecyclerView listView;
+    private EveAdminUiChrome.Chrome chrome;
     private ActionBarMenuItem searchItem;
 
     private boolean loading = true;
@@ -117,7 +119,7 @@ public class EveAdminQuestionsFragment extends BaseFragment {
         destroyed = false;
         setHasOwnBackground(true);
 
-        EveAdminUiChrome.Chrome chrome = EveAdminUiChrome.setup(
+        chrome = EveAdminUiChrome.setup(
                 this,
                 context,
                 simpleActionBar,
@@ -220,7 +222,8 @@ public class EveAdminQuestionsFragment extends BaseFragment {
                         openBulkImportDialog(content);
                         return;
                     }
-                } catch (Throwable ignored) {
+                } catch (Throwable t) {
+                    EveErrorReporter.report("EveAdminQuestionsFragment", "bulk file read failed", t);
                 }
             }
         }
@@ -274,6 +277,10 @@ public class EveAdminQuestionsFragment extends BaseFragment {
                         loading = false;
                         autoSync.markSynced();
                         errorText = message != null ? message : "Unable to load questions.";
+                        EveErrorReporter.reportAsyncFailure("EveAdminQuestionsFragment", "loadQuestions", errorText, httpStatus);
+                        if (!allQuestions.isEmpty()) {
+                            BulletinFactory.of(EveAdminQuestionsFragment.this).createErrorBulletin(errorText).show();
+                        }
                         updateList();
                     }
                 };
@@ -299,6 +306,13 @@ public class EveAdminQuestionsFragment extends BaseFragment {
     private void updateList() {
         if (listView != null && listView.adapter != null) {
             listView.adapter.update(true);
+        }
+        if (chrome != null) {
+            if (!loading && allQuestions.isEmpty() && !errorText.isEmpty()) {
+                chrome.showErrorState("Couldn't Load Question Bank", errorText, this::reload);
+            } else {
+                chrome.hideEmptyState();
+            }
         }
     }
 

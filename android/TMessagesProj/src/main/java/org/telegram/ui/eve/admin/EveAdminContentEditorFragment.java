@@ -56,6 +56,7 @@ public class EveAdminContentEditorFragment extends BaseFragment {
     private final String screenLabel;
 
     private UniversalRecyclerView listView;
+    private EveAdminUiChrome.Chrome chrome;
     private EditTextBoldCursor titleInput;
     private EditTextBoldCursor bodyInput;
     private EditTextBoldCursor linkInput;
@@ -64,6 +65,7 @@ public class EveAdminContentEditorFragment extends BaseFragment {
     private LinearLayout linkContainer;
 
     private boolean loading = true;
+    private boolean hasLoadedOnce = false;
     private boolean saving = false;
     private boolean destroyed = false;
     private String errorText = "";
@@ -125,7 +127,7 @@ public class EveAdminContentEditorFragment extends BaseFragment {
             bodyContainer.addView(bodyInput, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
         }
 
-        EveAdminUiChrome.Chrome chrome = EveAdminUiChrome.setup(
+        chrome = EveAdminUiChrome.setup(
                 this,
                 context,
                 simpleActionBar,
@@ -208,6 +210,7 @@ public class EveAdminContentEditorFragment extends BaseFragment {
                 public void onSuccess(String urlText) {
                     if (destroyed) return;
                     loading = false;
+                    hasLoadedOnce = true;
                     errorText = "";
                     if (linkInput != null) {
                         linkInput.setText(urlText != null ? urlText : "");
@@ -220,6 +223,10 @@ public class EveAdminContentEditorFragment extends BaseFragment {
                     if (destroyed) return;
                     loading = false;
                     errorText = message != null ? message : "Unable to load floating link.";
+                    EveErrorReporter.reportAsyncFailure("EveAdminContentEditorFragment", "loadFloatingLink", errorText, httpStatus);
+                    if (hasLoadedOnce) {
+                        BulletinFactory.of(EveAdminContentEditorFragment.this).createErrorBulletin(errorText).show();
+                    }
                     updateList();
                 }
             };
@@ -234,6 +241,7 @@ public class EveAdminContentEditorFragment extends BaseFragment {
                 public void onSuccess(JSONObject obj) {
                     if (destroyed) return;
                     loading = false;
+                    hasLoadedOnce = true;
                     errorText = "";
                     if (titleInput != null) {
                         titleInput.setText(obj != null ? obj.optString("title", screenLabel) : screenLabel);
@@ -249,6 +257,10 @@ public class EveAdminContentEditorFragment extends BaseFragment {
                     if (destroyed) return;
                     loading = false;
                     errorText = message != null ? message : "Unable to load content.";
+                    EveErrorReporter.reportAsyncFailure("EveAdminContentEditorFragment", "loadAppContent", errorText, httpStatus);
+                    if (hasLoadedOnce) {
+                        BulletinFactory.of(EveAdminContentEditorFragment.this).createErrorBulletin(errorText).show();
+                    }
                     updateList();
                 }
             };
@@ -259,6 +271,13 @@ public class EveAdminContentEditorFragment extends BaseFragment {
     private void updateList() {
         if (listView != null && listView.adapter != null) {
             listView.adapter.update(true);
+        }
+        if (chrome != null) {
+            if (!loading && !hasLoadedOnce && !errorText.isEmpty()) {
+                chrome.showErrorState("Couldn't Load Content", errorText, this::reload);
+            } else {
+                chrome.hideEmptyState();
+            }
         }
     }
 

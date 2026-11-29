@@ -59,7 +59,8 @@ public final class EveAdminConfig {
     public static boolean isServerAdminSession() {
         try {
             return isServerAdminProfile(EveAuthManager.getInstance().getCachedProfile());
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAdminConfig", "isServerAdminSession lookup failed", t);
             return false;
         }
     }
@@ -123,7 +124,8 @@ public final class EveAdminConfig {
             boolean unlocked = p.getBoolean(KEY_PORTAL_UNLOCKED, false);
             String scopedAccount = p.getString(KEY_PORTAL_UNLOCKED_ACCOUNT, "");
             return isAdminPortalUnlockedForAccount(profile, unlocked, scopedAccount);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAdminConfig", "isAdminPortalUnlocked check failed", t);
             return false;
         }
     }
@@ -156,7 +158,8 @@ public final class EveAdminConfig {
                         .remove(KEY_PORTAL_UNLOCKED_ACCOUNT)
                         .apply();
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAdminConfig", "clearAdminPortalUnlocked failed", t);
         }
     }
 

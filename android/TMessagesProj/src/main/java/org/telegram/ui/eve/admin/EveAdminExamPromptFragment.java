@@ -505,7 +505,8 @@ public class EveAdminExamPromptFragment extends BaseFragment {
                     }
                 }
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAdminExamPromptFragment", "resolveFileName failed", t);
         }
         return name;
     }
@@ -705,6 +706,7 @@ public class EveAdminExamPromptFragment extends BaseFragment {
                 int val = Integer.parseInt(raw);
                 return Math.max(1, Math.min(200, val));
             } catch (Throwable ignored) {
+                // Invalid integer in EditText safely falls back to the clamped default count.
                 return Math.max(1, Math.min(200, fallback));
             }
         }

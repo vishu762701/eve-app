@@ -48,6 +48,7 @@ public class EveAdminPremiumUsersFragment extends BaseFragment {
 
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
     private UniversalRecyclerView listView;
+    private EveAdminUiChrome.Chrome chrome;
     private ActionBarMenuItem searchItem;
     private boolean loading = true;
     private boolean destroyed = false;
@@ -104,7 +105,7 @@ public class EveAdminPremiumUsersFragment extends BaseFragment {
         destroyed = false;
         setHasOwnBackground(true);
 
-        EveAdminUiChrome.Chrome chrome = EveAdminUiChrome.setup(
+        chrome = EveAdminUiChrome.setup(
                 this,
                 context,
                 simpleActionBar,
@@ -201,6 +202,10 @@ public class EveAdminPremiumUsersFragment extends BaseFragment {
                         loading = false;
                         autoSync.markSynced();
                         errorText = message != null ? message : "Unable to load subscribers.";
+                        EveErrorReporter.reportAsyncFailure("EveAdminPremiumUsersFragment", "loadPremiumUsers", errorText, httpStatus);
+                        if (!users.isEmpty()) {
+                            BulletinFactory.of(EveAdminPremiumUsersFragment.this).createErrorBulletin(errorText).show();
+                        }
                         updateSubtitle();
                         updateList();
                     }
@@ -238,6 +243,13 @@ public class EveAdminPremiumUsersFragment extends BaseFragment {
     private void updateList() {
         if (listView != null && listView.adapter != null) {
             listView.adapter.update(true);
+        }
+        if (chrome != null) {
+            if (!loading && users.isEmpty() && !errorText.isEmpty()) {
+                chrome.showErrorState("Couldn't Load Subscribers", errorText, this::reload);
+            } else {
+                chrome.hideEmptyState();
+            }
         }
     }
 
@@ -363,6 +375,7 @@ public class EveAdminPremiumUsersFragment extends BaseFragment {
             try {
                 days = Integer.parseInt(daysInput.getText().toString().trim());
             } catch (Exception ignored) {
+                // Invalid numeric input leaves fallback 30 or triggers validation if invalid.
             }
             if (days <= 0) {
                 BulletinFactory.of(this).createErrorBulletin("Enter a positive day count.").show();

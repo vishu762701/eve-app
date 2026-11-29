@@ -48,6 +48,7 @@ public class EveAdminFeedbackFragment extends BaseFragment {
 
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
     private UniversalRecyclerView listView;
+    private EveAdminUiChrome.Chrome chrome;
     private List<EveAdminModels.FeedbackMessageItem> messages = Collections.emptyList();
     private List<EveAdminModels.FeedbackPostItem> posts = Collections.emptyList();
     private boolean loading = true;
@@ -91,7 +92,7 @@ public class EveAdminFeedbackFragment extends BaseFragment {
         destroyed = false;
         setHasOwnBackground(true);
 
-        EveAdminUiChrome.Chrome chrome = EveAdminUiChrome.setup(
+        chrome = EveAdminUiChrome.setup(
                 this,
                 context,
                 simpleActionBar,
@@ -171,6 +172,10 @@ public class EveAdminFeedbackFragment extends BaseFragment {
                         loading = false;
                         autoSync.markSynced();
                         errorText = message != null ? message : "Unable to load feedback.";
+                        EveErrorReporter.reportAsyncFailure("EveAdminFeedbackFragment", "loadFeedback", errorText, httpStatus);
+                        if (!messages.isEmpty() || !posts.isEmpty()) {
+                            BulletinFactory.of(EveAdminFeedbackFragment.this).createErrorBulletin(errorText).show();
+                        }
                         updateSubtitle();
                         updateList();
                     }
@@ -181,7 +186,8 @@ public class EveAdminFeedbackFragment extends BaseFragment {
             List<EveAdminModels.FeedbackPostItem> fetchedPosts = Collections.emptyList();
             try {
                 fetchedPosts = repo.fetchFeedbackPosts(token);
-            } catch (Exception ignored) {
+            } catch (Exception e) {
+                EveErrorReporter.report("EveAdminFeedbackFragment", "fetchFeedbackPosts partial failure", e);
             }
             final List<EveAdminModels.FeedbackPostItem> finalPosts = fetchedPosts;
             AndroidUtilities.runOnUIThread(() -> {
@@ -205,6 +211,13 @@ public class EveAdminFeedbackFragment extends BaseFragment {
     private void updateList() {
         if (listView != null && listView.adapter != null) {
             listView.adapter.update(true);
+        }
+        if (chrome != null) {
+            if (!loading && messages.isEmpty() && posts.isEmpty() && !errorText.isEmpty()) {
+                chrome.showErrorState("Couldn't Load Feedback", errorText, this::reload);
+            } else {
+                chrome.hideEmptyState();
+            }
         }
     }
 

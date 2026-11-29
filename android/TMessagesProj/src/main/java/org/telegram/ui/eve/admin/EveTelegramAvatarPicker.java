@@ -215,7 +215,8 @@ public final class EveTelegramAvatarPicker {
             if (preview == null && bytes != null && bytes.length > 0) {
                 try {
                     preview = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
-                } catch (Throwable ignored) {
+                } catch (Throwable t) {
+                    EveErrorReporter.report("EveTelegramAvatarPicker", "BitmapFactory decodeByteArray failed", t);
                 }
             }
 
@@ -261,14 +262,16 @@ public final class EveTelegramAvatarPicker {
             if (f != null && f.exists()) {
                 return f;
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveTelegramAvatarPicker", "getPathToAttach cache lookup failed", t);
         }
         try {
             File dir = FileLoader.getDirectory(FileLoader.MEDIA_DIR_CACHE);
             if (dir != null) {
                 return new File(dir, size.location.volume_id + "_" + size.location.local_id + ".jpg");
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveTelegramAvatarPicker", "MEDIA_DIR_CACHE fallback lookup failed", t);
         }
         return null;
     }

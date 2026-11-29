@@ -64,7 +64,8 @@ public final class EveAdminRepository {
         swrMemory.put(key, raw);
         try {
             EveLocalDiskCache.getInstance().put("admin_" + key, raw);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAdminRepository", "putSwrJson failed for " + key, t);
         }
     }
 
@@ -86,7 +87,8 @@ public final class EveAdminRepository {
                 EveLocalDiskCache.getInstance().put("admin_" + key, legacy);
                 return legacy;
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAdminRepository", "getSwrJson failed for " + key, t);
         }
         return "";
     }
@@ -96,7 +98,8 @@ public final class EveAdminRepository {
         swrMemory.remove(key);
         try {
             EveLocalDiskCache.getInstance().invalidate("admin_" + key);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAdminRepository", "invalidateSwrKey failed for " + key, t);
         }
     }
 
@@ -109,7 +112,8 @@ public final class EveAdminRepository {
         }
         try {
             EveLocalDiskCache.getInstance().invalidatePrefix("admin_" + prefix);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAdminRepository", "invalidateSwrPrefix failed for " + prefix, t);
         }
     }
 
@@ -131,7 +135,8 @@ public final class EveAdminRepository {
         EveLocalDiskCache.getInstance().invalidatePrefix("admin_dashboard_");
         try {
             org.telegram.ui.eve.exams.EveExamRepository.getInstance().invalidateMemoryCachesOnAdminMutation(false);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAdminRepository", "invalidateExamAndTestCaches cross-repo clear failed", t);
         }
     }
 
@@ -166,7 +171,8 @@ public final class EveAdminRepository {
         EveLocalDiskCache.getInstance().invalidatePrefix("admin_dashboard_");
         try {
             org.telegram.ui.eve.exams.EveExamRepository.getInstance().invalidateMemoryCachesOnAdminMutation(true);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAdminRepository", "invalidateConfigCaches cross-repo clear failed", t);
         }
     }
 
@@ -213,7 +219,8 @@ public final class EveAdminRepository {
         clearPersistedSnapshot();
         try {
             EveLocalDiskCache.getInstance().invalidatePrefix("admin_");
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAdminRepository", "invalidateCache disk clear failed", t);
         }
     }
 
@@ -261,7 +268,8 @@ public final class EveAdminRepository {
                     ? Collections.emptyList()
                     : EveAdminModels.AdminGeneratedTestItem.parseList(new JSONArray(tsRaw));
             return new ExamsCatalogData(ex, ts);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAdminRepository", "getCachedExamsCatalog parse failed", t);
             return null;
         }
     }
@@ -279,14 +287,17 @@ public final class EveAdminRepository {
                         if (examId.trim().equals(t.examId)) out.add(t);
                     }
                     return out;
-                } catch (Throwable ignored) {}
+                } catch (Throwable t) {
+                    EveErrorReporter.report("EveAdminRepository", "getCachedGeneratedTests fallback parse failed", t);
+                }
             }
             return Collections.emptyList();
         }
         if (raw.isEmpty()) return Collections.emptyList();
         try {
             return EveAdminModels.AdminGeneratedTestItem.parseList(new JSONArray(raw));
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAdminRepository", "getCachedGeneratedTests parse failed", t);
             return Collections.emptyList();
         }
     }
@@ -325,7 +336,8 @@ public final class EveAdminRepository {
             Future<EveAdminModels.AppConfigModel> cfgFuture = executor.submit(() -> {
                 try {
                     return fetchAppConfig(token);
-                } catch (Throwable ignored) {
+                } catch (Throwable t) {
+                    EveErrorReporter.report("EveAdminRepository", "loadInsightsOverview appConfig failed", t);
                     return null;
                 }
             });
@@ -335,7 +347,8 @@ public final class EveAdminRepository {
                 }
                 try {
                     return fetchSystemHealth(token);
-                } catch (Throwable ignored) {
+                } catch (Throwable t) {
+                    EveErrorReporter.report("EveAdminRepository", "loadInsightsOverview systemHealth failed", t);
                     return Collections.emptyList();
                 }
             });
@@ -345,7 +358,8 @@ public final class EveAdminRepository {
                 }
                 try {
                     return fetchFailedJobs(token);
-                } catch (Throwable ignored) {
+                } catch (Throwable t) {
+                    EveErrorReporter.report("EveAdminRepository", "loadInsightsOverview failedJobs failed", t);
                     return Collections.emptyList();
                 }
             });
@@ -548,7 +562,8 @@ public final class EveAdminRepository {
                 totalStudents = userStats.optInt("totalUsers", 0);
                 activeStudents = userStats.optInt("onlineUsers", 0);
             }
-        } catch (Exception ignored) {
+        } catch (Exception ex) {
+            EveErrorReporter.report("EveAdminRepository.dashboard", "Student counts query failed", ex);
             partialWarnings.add("Student counts unavailable");
         }
         try {
@@ -566,12 +581,14 @@ public final class EveAdminRepository {
                     }
                 }
             }
-        } catch (Exception ignored) {
+        } catch (Exception ex) {
+            EveErrorReporter.report("EveAdminRepository.dashboard", "Exam analytics query failed", ex);
             partialWarnings.add("Exam analytics unavailable");
         }
         try {
             recentActions = logsFuture.get();
-        } catch (Exception ignored) {
+        } catch (Exception ex) {
+            EveErrorReporter.report("EveAdminRepository.dashboard", "Audit log preview query failed", ex);
             partialWarnings.add("Audit log preview unavailable");
         }
         try {
@@ -585,17 +602,20 @@ public final class EveAdminRepository {
                     pendingTransactions++;
                 }
             }
-        } catch (Exception ignored) {
+        } catch (Exception ex) {
+            EveErrorReporter.report("EveAdminRepository.dashboard", "Payment summary query failed", ex);
             partialWarnings.add("Payment summary unavailable");
         }
         try {
             activePremiumUsers = premiumCountFuture.get();
-        } catch (Exception ignored) {
+        } catch (Exception ex) {
+            EveErrorReporter.report("EveAdminRepository.dashboard", "Premium count query failed", ex);
             partialWarnings.add("Premium subscriber count unavailable");
         }
         try {
             pendingReports = pendingReportsFuture.get();
-        } catch (Exception ignored) {
+        } catch (Exception ex) {
+            EveErrorReporter.report("EveAdminRepository.dashboard", "Moderation count query failed", ex);
             partialWarnings.add("Moderation count unavailable");
         }
 
@@ -639,7 +659,8 @@ public final class EveAdminRepository {
                 return null;
             }
             return ctx.getSharedPreferences(PREFS_DASHBOARD_CACHE, Context.MODE_PRIVATE);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAdminRepository", "getCachePrefs failed", t);
             return null;
         }
     }
@@ -650,7 +671,8 @@ public final class EveAdminRepository {
             if (profile != null && profile.email != null && !profile.email.trim().isEmpty()) {
                 return profile.email.trim().toLowerCase(Locale.US);
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAdminRepository", "resolveCurrentEmailScope failed", t);
         }
         return "";
     }
@@ -666,7 +688,8 @@ public final class EveAdminRepository {
         String serialized = snapshot.toCacheJson().toString();
         try {
             EveLocalDiskCache.getInstance().put("admin_dashboard_" + email, serialized);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAdminRepository", "persistSnapshot failed", t);
         }
         SharedPreferences prefs = getCachePrefs();
         if (prefs != null) {
@@ -682,7 +705,8 @@ public final class EveAdminRepository {
         String raw = "";
         try {
             raw = EveLocalDiskCache.getInstance().get("admin_dashboard_" + email);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAdminRepository", "readPersistedSnapshot cache read failed", t);
         }
         if (raw == null || raw.isEmpty()) {
             SharedPreferences prefs = getCachePrefs();
@@ -691,7 +715,8 @@ public final class EveAdminRepository {
                 if (raw != null && !raw.isEmpty()) {
                     try {
                         EveLocalDiskCache.getInstance().put("admin_dashboard_" + email, raw);
-                    } catch (Throwable ignored) {
+                    } catch (Throwable t) {
+                        EveErrorReporter.report("EveAdminRepository", "readPersistedSnapshot cache migrate failed", t);
                     }
                 }
             }
@@ -707,7 +732,8 @@ public final class EveAdminRepository {
             }
             boolean stale = (System.currentTimeMillis() - restored.loadedAtMs) > DASHBOARD_STALE_AFTER_MS;
             return restored.asCacheCopy(stale);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAdminRepository", "readPersistedSnapshot JSON parse failed", t);
             return null;
         }
     }
@@ -715,7 +741,8 @@ public final class EveAdminRepository {
     private static void clearPersistedSnapshot() {
         try {
             EveLocalDiskCache.getInstance().invalidatePrefix("admin_dashboard_");
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAdminRepository", "clearPersistedSnapshot failed", t);
         }
         SharedPreferences prefs = getCachePrefs();
         if (prefs == null) {
@@ -766,6 +793,7 @@ public final class EveAdminRepository {
                 payload.put("parentExamId", parentExamId.trim());
             }
         } catch (JSONException ignored) {
+            // Literal JSON keys with primitive/String/JSONObject values cannot throw JSONException.
         }
         JSONObject root = client.postJsonRoot("/api/exams", token, payload);
         invalidateExamAndTestCaches(null);
@@ -794,6 +822,7 @@ public final class EveAdminRepository {
             payload.put("publishMode", publishMode);
             payload.put("generationPrompt", generationPrompt != null ? generationPrompt : "");
         } catch (JSONException ignored) {
+            // Literal JSON keys with primitive/String/JSONObject values cannot throw JSONException.
         }
         JSONObject root = client.postJsonRoot("/api/exams", token, payload);
         invalidateExamAndTestCaches(null);
@@ -849,6 +878,7 @@ public final class EveAdminRepository {
                 payload.put("autoGenTime", autoGenTime.trim());
             }
         } catch (JSONException ignored) {
+            // Literal JSON keys with primitive/String/JSONObject values cannot throw JSONException.
         }
         client.putJsonRoot("/api/exams/" + encode(examId), token, payload);
         invalidateExamAndTestCaches(examId);
@@ -887,6 +917,7 @@ public final class EveAdminRepository {
                 payload.put("aiDifficulty", aiDifficulty.trim().toLowerCase(Locale.US));
             }
         } catch (JSONException ignored) {
+            // Literal JSON keys with primitive/String/JSONObject values cannot throw JSONException.
         }
         JSONObject res = client.postJsonRoot("/api/generated-tests/generate-now", token, payload);
         invalidateExamAndTestCaches(examId);
@@ -908,6 +939,7 @@ public final class EveAdminRepository {
                 payload.put("testNumber", testNumber.trim());
             }
         } catch (JSONException ignored) {
+            // Literal JSON keys with primitive/String/JSONObject values cannot throw JSONException.
         }
         JSONObject res = client.postJsonRoot("/api/generated-tests/assemble-from-bank", token, payload);
         invalidateExamAndTestCaches(examId);
@@ -932,6 +964,7 @@ public final class EveAdminRepository {
                 payload.put("aiDifficulty", aiDifficulty.trim().toLowerCase(Locale.US));
             }
         } catch (JSONException ignored) {
+            // Literal JSON keys with primitive/String/JSONObject values cannot throw JSONException.
         }
         client.putJsonRoot("/api/exams/" + encode(examId), token, payload);
         invalidateExamAndTestCaches(examId);
@@ -966,6 +999,7 @@ public final class EveAdminRepository {
         try {
             payload.put("status", status);
         } catch (JSONException ignored) {
+            // Literal JSON keys with primitive/String/JSONObject values cannot throw JSONException.
         }
         client.putJsonRoot("/api/generated-tests/" + encode(testId) + "/status", token, payload);
         invalidateExamAndTestCaches(null);
@@ -1009,6 +1043,7 @@ public final class EveAdminRepository {
         try {
             payload.put("availableFrom", Math.max(0L, availableFromMs));
         } catch (JSONException ignored) {
+            // Literal JSON keys with primitive/String/JSONObject values cannot throw JSONException.
         }
         client.putJsonRoot("/api/generated-tests/" + encode(testId) + "/schedule", token, payload);
         invalidateExamAndTestCaches(null);
@@ -1025,6 +1060,7 @@ public final class EveAdminRepository {
         try {
             payload.put("questions", questionsArray != null ? questionsArray : new JSONArray());
         } catch (JSONException ignored) {
+            // Literal JSON keys with primitive/String/JSONObject values cannot throw JSONException.
         }
         JSONObject root = client.postJsonRoot("/api/questions/batch", token, payload);
         invalidateExamAndTestCaches(null);
@@ -1080,7 +1116,8 @@ public final class EveAdminRepository {
         try {
             JSONObject root = new JSONObject(raw);
             return parseStudentsPageResult(root);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAdminRepository", "getCachedStudentsDefault parse failed", t);
             return null;
         }
     }
@@ -1130,6 +1167,7 @@ public final class EveAdminRepository {
         try {
             payload.put("disabled", disabled);
         } catch (JSONException ignored) {
+            // Literal JSON keys with primitive/String/JSONObject values cannot throw JSONException.
         }
         client.postJsonRoot("/api/admin/users/" + encode(userId) + "/status", token, payload);
         invalidateStudentDirectoryCaches();
@@ -1152,6 +1190,7 @@ public final class EveAdminRepository {
                 payload.put("durationDays", durationDays);
             }
         } catch (JSONException ignored) {
+            // Literal JSON keys with primitive/String/JSONObject values cannot throw JSONException.
         }
         client.postJsonRoot("/api/admin/premium/users/grant", token, payload);
         invalidateStudentDirectoryCaches();
@@ -1163,6 +1202,7 @@ public final class EveAdminRepository {
             payload.put("userId", userId);
             payload.put("additionalDays", additionalDays);
         } catch (JSONException ignored) {
+            // Literal JSON keys with primitive/String/JSONObject values cannot throw JSONException.
         }
         client.postJsonRoot("/api/admin/premium/users/extend", token, payload);
         invalidateStudentDirectoryCaches();
@@ -1173,6 +1213,7 @@ public final class EveAdminRepository {
         try {
             payload.put("userId", userId);
         } catch (JSONException ignored) {
+            // Literal JSON keys with primitive/String/JSONObject values cannot throw JSONException.
         }
         client.postJsonRoot("/api/admin/premium/users/revoke", token, payload);
         invalidateStudentDirectoryCaches();
@@ -1216,6 +1257,7 @@ public final class EveAdminRepository {
             }
             payload.put("rights", arr);
         } catch (JSONException ignored) {
+            // Literal JSON keys with primitive/String/JSONObject values cannot throw JSONException.
         }
         client.postJsonRoot("/api/admin/admins", token, payload);
     }
@@ -1232,6 +1274,7 @@ public final class EveAdminRepository {
             }
             payload.put("rights", arr);
         } catch (JSONException ignored) {
+            // Literal JSON keys with primitive/String/JSONObject values cannot throw JSONException.
         }
         client.putJsonRoot("/api/admin/admins/" + encode(email.trim().toLowerCase(Locale.US)) + "/rights", token, payload);
     }
@@ -1245,7 +1288,8 @@ public final class EveAdminRepository {
         if (raw.isEmpty()) return Collections.emptyList();
         try {
             return EveAdminModels.AuditLogEntry.parseList(new JSONArray(raw));
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAdminRepository", "getCachedAuditLogs parse failed", t);
             return Collections.emptyList();
         }
     }
@@ -1346,6 +1390,7 @@ public final class EveAdminRepository {
                 payload.put("avatarColor", JSONObject.NULL);
             }
         } catch (JSONException ignored) {
+            // Literal JSON keys with primitive/String/JSONObject values cannot throw JSONException.
         }
         JSONObject root = client.postJsonRoot("/api/exams/" + encode(examId) + "/avatar", token, payload);
         invalidateExamAndTestCaches(examId);
@@ -1367,6 +1412,7 @@ public final class EveAdminRepository {
             payload.put("fileName", fileName != null && !fileName.trim().isEmpty() ? fileName.trim() : "syllabus.pdf");
             payload.put("base64", android.util.Base64.encodeToString(pdfBytes, android.util.Base64.NO_WRAP));
         } catch (JSONException ignored) {
+            // Literal JSON keys with primitive/String/JSONObject values cannot throw JSONException.
         }
         JSONObject root = client.postJsonRoot("/api/exams/" + encode(examId) + "/syllabus", token, payload);
         invalidateExamAndTestCaches(examId);
@@ -1398,6 +1444,7 @@ public final class EveAdminRepository {
                 payload.put("expectedSyllabusFileName", expectedSyllabusFileName.trim());
             }
         } catch (JSONException ignored) {
+            // Literal JSON keys with primitive/String/JSONObject values cannot throw JSONException.
         }
         client.postJsonRoot("/api/exams/" + encode(sourceExamId) + "/syllabus/reassign", token, payload);
         invalidateExamAndTestCaches(null);
@@ -1413,7 +1460,8 @@ public final class EveAdminRepository {
         if (raw.isEmpty()) return Collections.emptyList();
         try {
             return EveAdminModels.BannerItem.parseList(new JSONArray(raw));
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAdminRepository", "getCachedBanners parse failed", t);
             return Collections.emptyList();
         }
     }
@@ -1472,6 +1520,7 @@ public final class EveAdminRepository {
         try {
             payload.put("active", active);
         } catch (JSONException ignored) {
+            // Literal JSON keys with primitive/String/JSONObject values cannot throw JSONException.
         }
         client.putJsonRoot("/api/banners/" + encode(bannerId) + "/status", token, payload);
         invalidateContentCaches();
@@ -1483,6 +1532,7 @@ public final class EveAdminRepository {
             payload.put("linkUrl", linkUrl != null ? linkUrl : "");
             payload.put("linkLabel", linkLabel != null ? linkLabel : "");
         } catch (JSONException ignored) {
+            // Literal JSON keys with primitive/String/JSONObject values cannot throw JSONException.
         }
         client.putJsonRoot("/api/banners/" + encode(bannerId) + "/link", token, payload);
         invalidateContentCaches();
@@ -1493,6 +1543,7 @@ public final class EveAdminRepository {
         try {
             payload.put("moveUp", moveUp);
         } catch (JSONException ignored) {
+            // Literal JSON keys with primitive/String/JSONObject values cannot throw JSONException.
         }
         client.putJsonRoot("/api/banners/" + encode(bannerId) + "/reorder", token, payload);
         invalidateContentCaches();
@@ -1512,6 +1563,7 @@ public final class EveAdminRepository {
         try {
             payload.put("url", url != null ? url.trim() : "");
         } catch (JSONException ignored) {
+            // Literal JSON keys with primitive/String/JSONObject values cannot throw JSONException.
         }
         client.putJsonRoot("/api/admin/floating-link", token, payload);
     }
@@ -1521,7 +1573,8 @@ public final class EveAdminRepository {
         if (raw.isEmpty()) return Collections.emptyList();
         try {
             return EveAdminModels.PollItem.parseList(new JSONArray(raw));
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAdminRepository", "getCachedPolls parse failed", t);
             return Collections.emptyList();
         }
     }
@@ -1568,6 +1621,7 @@ public final class EveAdminRepository {
                 payload.put("explanation", explanation.trim());
             }
         } catch (JSONException ignored) {
+            // Literal JSON keys with primitive/String/JSONObject values cannot throw JSONException.
         }
         client.postJsonRoot("/api/polls", token, payload);
         invalidateContentCaches();
@@ -1578,6 +1632,7 @@ public final class EveAdminRepository {
         try {
             payload.put("active", active);
         } catch (JSONException ignored) {
+            // Literal JSON keys with primitive/String/JSONObject values cannot throw JSONException.
         }
         client.putJsonRoot("/api/polls/" + encode(pollId) + "/status", token, payload);
         invalidateContentCaches();
@@ -1593,7 +1648,8 @@ public final class EveAdminRepository {
         if (raw.isEmpty()) return Collections.emptyList();
         try {
             return EveAdminModels.BroadcastItem.parseList(new JSONArray(raw));
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAdminRepository", "getCachedBroadcasts parse failed", t);
             return Collections.emptyList();
         }
     }
@@ -1628,6 +1684,7 @@ public final class EveAdminRepository {
                 payload.put("stickerEmoji", stickerEmoji != null ? stickerEmoji.trim() : "");
             }
         } catch (JSONException ignored) {
+            // Literal JSON keys with primitive/String/JSONObject values cannot throw JSONException.
         }
         client.postJsonRoot("/api/broadcasts", token, payload);
         invalidateContentCaches();
@@ -1643,7 +1700,8 @@ public final class EveAdminRepository {
         if (raw.isEmpty()) return Collections.emptyList();
         try {
             return EveAdminModels.QuestionReportItem.parseList(new JSONArray(raw));
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAdminRepository", "getCachedReports parse failed", t);
             return Collections.emptyList();
         }
     }
@@ -1704,6 +1762,7 @@ public final class EveAdminRepository {
         try {
             payload.put("announcementChannelName", channelName != null ? channelName.trim() : "Announcements");
         } catch (JSONException ignored) {
+            // Literal JSON keys with primitive/String/JSONObject values cannot throw JSONException.
         }
         JSONObject root = client.putJsonRoot("/api/admin/announcement-channel", token, payload);
         JSONObject data = root != null ? root.optJSONObject("data") : null;
@@ -1750,6 +1809,7 @@ public final class EveAdminRepository {
         try {
             payload.put("reply", reply);
         } catch (JSONException ignored) {
+            // Literal JSON keys with primitive/String/JSONObject values cannot throw JSONException.
         }
         client.postJsonRoot("/api/feedback/messages/" + encode(id) + "/reply", token, payload);
     }
@@ -1773,6 +1833,7 @@ public final class EveAdminRepository {
             payload.put("title", title);
             payload.put("body", message);
         } catch (JSONException ignored) {
+            // Literal JSON keys with primitive/String/JSONObject values cannot throw JSONException.
         }
         client.postJsonRoot("/api/feedback/posts", token, payload);
     }
@@ -1791,6 +1852,7 @@ public final class EveAdminRepository {
             payload.put("title", title);
             payload.put("body", body);
         } catch (JSONException ignored) {
+            // Literal JSON keys with primitive/String/JSONObject values cannot throw JSONException.
         }
         client.putJsonRoot("/api/app-content/" + encode(type), token, payload);
     }
@@ -1800,7 +1862,8 @@ public final class EveAdminRepository {
         if (raw.isEmpty()) return null;
         try {
             return EveAdminModels.AppConfigModel.fromJson(new JSONObject(raw));
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAdminRepository", "getCachedAppConfig parse failed", t);
             return null;
         }
     }
@@ -1870,6 +1933,7 @@ public final class EveAdminRepository {
                 payload.put("aiModel", aiModel.trim());
             }
         } catch (JSONException ignored) {
+            // Literal JSON keys with primitive/String/JSONObject values cannot throw JSONException.
         }
         JSONObject root = client.putJsonRoot("/api/admin/config", token, payload);
         JSONObject data = root.optJSONObject("data");
@@ -1886,7 +1950,8 @@ public final class EveAdminRepository {
         if (raw.isEmpty()) return Collections.emptyList();
         try {
             return EveAdminModels.ExamAnalyticsItem.parseList(new JSONArray(raw));
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAdminRepository", "getCachedExamAnalytics parse failed", t);
             return Collections.emptyList();
         }
     }
@@ -1998,6 +2063,7 @@ public final class EveAdminRepository {
             payload.put("questionText", questionText);
             payload.put("explanation", explanation);
         } catch (JSONException ignored) {
+            // Literal JSON keys with primitive/String/JSONObject values cannot throw JSONException.
         }
         JSONObject data = client.postJsonRoot("/api/admin/questions/reformat-explanation", token, payload).optJSONObject("data");
         return data != null ? data.optString("explanation", explanation) : explanation;
@@ -2054,8 +2120,10 @@ public final class EveAdminRepository {
     }
 
     public void postError(ResultCallback<?> callback, String message, int httpStatus) {
+        String safeMessage = message != null ? message : "Admin error";
+        EveErrorReporter.reportAsyncFailure("EveAdminRepository", "repoRequest", safeMessage, httpStatus);
         if (callback != null) {
-            mainHandler.post(() -> callback.onError(message != null ? message : "Admin error", httpStatus));
+            mainHandler.post(() -> callback.onError(safeMessage, httpStatus));
         }
     }
 
@@ -2066,6 +2134,7 @@ public final class EveAdminRepository {
             }
             return FirebaseAuth.getInstance().getCurrentUser();
         } catch (Throwable ignored) {
+            // FirebaseApp may not be initialized yet in JVM unit tests or early process startup.
             return null;
         }
     }
@@ -2092,6 +2161,7 @@ public final class EveAdminRepository {
             payload.put("explanation", explanation != null ? explanation : "");
             payload.put("topic", topic != null ? topic : "");
         } catch (JSONException ignored) {
+            // Literal JSON keys with primitive/String/JSONObject values cannot throw JSONException.
         }
         return payload;
     }
@@ -2100,6 +2170,7 @@ public final class EveAdminRepository {
         try {
             return URLEncoder.encode(value != null ? value : "", "UTF-8");
         } catch (UnsupportedEncodingException ignored) {
+            // UTF-8 charset is guaranteed present on all Android and JVM runtimes.
             return value != null ? value : "";
         }
     }

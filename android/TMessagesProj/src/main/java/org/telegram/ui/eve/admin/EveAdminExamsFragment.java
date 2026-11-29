@@ -11,6 +11,7 @@ import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.ActionBarMenuItem;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
+import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.IconBackgroundColors;
 import org.telegram.ui.Components.RecyclerListView;
@@ -38,6 +39,7 @@ public class EveAdminExamsFragment extends BaseFragment {
 
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
     private UniversalRecyclerView listView;
+    private EveAdminUiChrome.Chrome chrome;
     private ActionBarMenuItem searchItem;
     private boolean loading = true;
     private boolean destroyed = false;
@@ -108,7 +110,7 @@ public class EveAdminExamsFragment extends BaseFragment {
         }
         loading = exams.isEmpty();
 
-        EveAdminUiChrome.Chrome chrome = EveAdminUiChrome.setup(
+        chrome = EveAdminUiChrome.setup(
                 this,
                 context,
                 simpleActionBar,
@@ -213,6 +215,10 @@ public class EveAdminExamsFragment extends BaseFragment {
                 loading = false;
                 autoSync.markSynced();
                 errorText = message != null ? message : "Failed to load exams.";
+                EveErrorReporter.reportAsyncFailure("EveAdminExamsFragment", "loadExamsCatalog", errorText, httpStatus);
+                if (!exams.isEmpty()) {
+                    BulletinFactory.of(EveAdminExamsFragment.this).createErrorBulletin(errorText).show();
+                }
                 updateList();
             }
         });
@@ -253,6 +259,13 @@ public class EveAdminExamsFragment extends BaseFragment {
     private void updateList() {
         if (listView != null && listView.adapter != null) {
             listView.adapter.update(true);
+        }
+        if (chrome != null) {
+            if (!loading && exams.isEmpty() && !errorText.isEmpty()) {
+                chrome.showErrorState("Couldn't Load Exams", errorText, this::reload);
+            } else {
+                chrome.hideEmptyState();
+            }
         }
     }
 

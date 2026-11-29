@@ -41,6 +41,7 @@ public class EveAdminPollsFragment extends BaseFragment {
 
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
     private UniversalRecyclerView listView;
+    private EveAdminUiChrome.Chrome chrome;
     private List<EveAdminModels.PollItem> polls = Collections.emptyList();
     private boolean loading = true;
     private boolean destroyed = false;
@@ -89,7 +90,7 @@ public class EveAdminPollsFragment extends BaseFragment {
             loading = false;
         }
 
-        EveAdminUiChrome.Chrome chrome = EveAdminUiChrome.setup(
+        chrome = EveAdminUiChrome.setup(
                 this,
                 context,
                 simpleActionBar,
@@ -170,6 +171,10 @@ public class EveAdminPollsFragment extends BaseFragment {
                         loading = false;
                         autoSync.markSynced();
                         errorText = message != null ? message : "Unable to load polls.";
+                        EveErrorReporter.reportAsyncFailure("EveAdminPollsFragment", "loadPolls", errorText, httpStatus);
+                        if (!polls.isEmpty()) {
+                            BulletinFactory.of(EveAdminPollsFragment.this).createErrorBulletin(errorText).show();
+                        }
                         updateSubtitle();
                         updateList();
                     }
@@ -189,6 +194,13 @@ public class EveAdminPollsFragment extends BaseFragment {
     private void updateList() {
         if (listView != null && listView.adapter != null) {
             listView.adapter.update(true);
+        }
+        if (chrome != null) {
+            if (!loading && polls.isEmpty() && !errorText.isEmpty()) {
+                chrome.showErrorState("Couldn't Load Student Quizzes", errorText, this::reload);
+            } else {
+                chrome.hideEmptyState();
+            }
         }
     }
 

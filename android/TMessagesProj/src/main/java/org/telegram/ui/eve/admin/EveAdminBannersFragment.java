@@ -56,6 +56,7 @@ public class EveAdminBannersFragment extends BaseFragment {
 
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
     private UniversalRecyclerView listView;
+    private EveAdminUiChrome.Chrome chrome;
     private List<EveAdminModels.BannerItem> banners = Collections.emptyList();
     private boolean loading = true;
     private boolean destroyed = false;
@@ -104,7 +105,7 @@ public class EveAdminBannersFragment extends BaseFragment {
             loading = false;
         }
 
-        EveAdminUiChrome.Chrome chrome = EveAdminUiChrome.setup(
+        chrome = EveAdminUiChrome.setup(
                 this,
                 context,
                 simpleActionBar,
@@ -190,6 +191,10 @@ public class EveAdminBannersFragment extends BaseFragment {
                         loading = false;
                         autoSync.markSynced();
                         errorText = message != null ? message : "Unable to load banners.";
+                        EveErrorReporter.reportAsyncFailure("EveAdminBannersFragment", "loadBanners", errorText, httpStatus);
+                        if (!banners.isEmpty()) {
+                            BulletinFactory.of(EveAdminBannersFragment.this).createErrorBulletin(errorText).show();
+                        }
                         updateSubtitle();
                         updateList();
                     }
@@ -213,6 +218,13 @@ public class EveAdminBannersFragment extends BaseFragment {
     private void updateList() {
         if (listView != null && listView.adapter != null) {
             listView.adapter.update(true);
+        }
+        if (chrome != null) {
+            if (!loading && banners.isEmpty() && !errorText.isEmpty()) {
+                chrome.showErrorState("Couldn't Load Banners", errorText, this::reload);
+            } else {
+                chrome.hideEmptyState();
+            }
         }
     }
 

@@ -9,6 +9,7 @@ import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
+import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.IconBackgroundColors;
 import org.telegram.ui.Components.RecyclerListView;
@@ -34,6 +35,7 @@ public class EveAdminRolesFragment extends BaseFragment {
 
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
     private UniversalRecyclerView listView;
+    private EveAdminUiChrome.Chrome chrome;
     private boolean loading = true;
     private boolean destroyed = false;
     private String errorText = "";
@@ -76,7 +78,7 @@ public class EveAdminRolesFragment extends BaseFragment {
         destroyed = false;
         setHasOwnBackground(true);
 
-        EveAdminUiChrome.Chrome chrome = EveAdminUiChrome.setup(
+        chrome = EveAdminUiChrome.setup(
                 this,
                 context,
                 simpleActionBar,
@@ -158,6 +160,10 @@ public class EveAdminRolesFragment extends BaseFragment {
                         loading = false;
                         autoSync.markSynced();
                         errorText = message != null ? message : "Unable to load admin roles.";
+                        EveErrorReporter.reportAsyncFailure("EveAdminRolesFragment", "loadAdminRoles", errorText, httpStatus);
+                        if (!admins.isEmpty()) {
+                            BulletinFactory.of(EveAdminRolesFragment.this).createErrorBulletin(errorText).show();
+                        }
                         updateSubtitle();
                         updateList();
                     }
@@ -177,6 +183,13 @@ public class EveAdminRolesFragment extends BaseFragment {
     private void updateList() {
         if (listView != null && listView.adapter != null) {
             listView.adapter.update(true);
+        }
+        if (chrome != null) {
+            if (!loading && admins.isEmpty() && !errorText.isEmpty()) {
+                chrome.showErrorState("Couldn't Load Admin Roles", errorText, this::reload);
+            } else {
+                chrome.hideEmptyState();
+            }
         }
     }
 

@@ -54,6 +54,7 @@ import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.SizeNotifierFrameLayout;
+import org.telegram.ui.Components.StickerEmptyView;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalRecyclerView;
@@ -91,12 +92,89 @@ public final class EveAdminUiChrome {
         public final SizeNotifierFrameLayout rootView;
         public final UniversalRecyclerView listView;
         public final View actionBarFadeView;
+        private final Theme.ResourcesProvider resourcesProvider;
+        private StickerEmptyView emptyView;
+        private int topInset;
         private int navigationBarHeight;
 
-        private Chrome(SizeNotifierFrameLayout rootView, UniversalRecyclerView listView, View actionBarFadeView) {
+        private Chrome(
+                SizeNotifierFrameLayout rootView,
+                UniversalRecyclerView listView,
+                View actionBarFadeView,
+                Theme.ResourcesProvider resourcesProvider) {
             this.rootView = rootView;
             this.listView = listView;
             this.actionBarFadeView = actionBarFadeView;
+            this.resourcesProvider = resourcesProvider;
+        }
+
+        private StickerEmptyView ensureEmptyView(int stickerType) {
+            if (emptyView == null) {
+                emptyView = new StickerEmptyView(rootView.getContext(), null, stickerType, resourcesProvider);
+                emptyView.setVisibility(View.GONE);
+                emptyView.setPadding(0, topInset + ActionBar.getCurrentActionBarHeight(), 0, navigationBarHeight);
+                int insertIdx = rootView.indexOfChild(listView) + 1;
+                if (insertIdx < 0 || insertIdx > rootView.getChildCount()) {
+                    insertIdx = rootView.getChildCount();
+                }
+                rootView.addView(emptyView, insertIdx, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.FILL));
+            }
+            return emptyView;
+        }
+
+        public void showErrorState(@NonNull String titleText, @Nullable String errorMessage, @Nullable Runnable onRetry) {
+            String message = !TextUtils.isEmpty(errorMessage)
+                    ? errorMessage
+                    : "Unable to load data. Check your connection and try again.";
+            showEmptyState(
+                    titleText,
+                    message,
+                    StickerEmptyView.STICKER_TYPE_NO_CONTACTS,
+                    onRetry != null ? "Retry" : null,
+                    onRetry);
+        }
+
+        public void showEmptyState(
+                @NonNull String titleText,
+                @NonNull String subtitleText,
+                int stickerType,
+                @Nullable String buttonText,
+                @Nullable Runnable onAction) {
+            StickerEmptyView view = ensureEmptyView(stickerType);
+            view.title.setText(titleText);
+            view.subtitle.setText(subtitleText);
+            if (!TextUtils.isEmpty(buttonText) && onAction != null) {
+                view.button.setText(buttonText, false);
+                view.button.setVisibility(View.VISIBLE);
+                view.button.setOnClickListener(v -> onAction.run());
+            } else {
+                view.button.setVisibility(View.GONE);
+                view.button.setOnClickListener(null);
+            }
+            view.showProgress(false, false);
+            if (view.getVisibility() != View.VISIBLE) {
+                view.setVisibility(View.VISIBLE, false);
+            }
+            if (listView.getVisibility() != View.GONE) {
+                listView.setVisibility(View.GONE);
+            }
+        }
+
+        public void hideEmptyState() {
+            if (emptyView != null && emptyView.getVisibility() != View.GONE) {
+                emptyView.setVisibility(View.GONE, false);
+            }
+            if (listView.getVisibility() != View.VISIBLE) {
+                listView.setVisibility(View.VISIBLE);
+            }
+        }
+
+        public void syncInsets(int top, int bottom) {
+            this.topInset = top;
+            this.navigationBarHeight = bottom;
+            if (emptyView != null) {
+                emptyView.setPadding(0, top + ActionBar.getCurrentActionBarHeight(), 0, bottom);
+            }
         }
     }
 
@@ -250,13 +328,13 @@ public final class EveAdminUiChrome {
             contentView.addView(simpleActionBar, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.FILL_HORIZONTAL | Gravity.TOP));
         }
 
-        final Chrome chrome = new Chrome(contentView, listView, actionBarFadeView);
+        final Chrome chrome = new Chrome(contentView, listView, actionBarFadeView, resourcesProvider);
         holder[0] = chrome;
 
         updateActionBarFadeHeight(actionBarFadeView, AndroidUtilities.statusBarHeight);
         ViewCompat.setOnApplyWindowInsetsListener(contentView, (v, insets) -> {
             final Insets systemInsets = AndroidUtilities.getDefaultWindowInsets(insets, false);
-            chrome.navigationBarHeight = systemInsets.bottom;
+            chrome.syncInsets(systemInsets.top, systemInsets.bottom);
             updateActionBarFadeHeight(actionBarFadeView, systemInsets.top);
             BaseFragmentSimpleGlass.setListViewParams(listView, systemInsets.top, systemInsets.bottom, horizontalPadTop, 0);
             return WindowInsetsCompat.CONSUMED;
@@ -724,6 +802,7 @@ public final class EveAdminUiChrome {
             java.io.File f = new java.io.File(url.trim());
             return f.exists() && f.length() > 0;
         } catch (Throwable ignored) {
+            // Invalid local file URI syntax safely treats avatar path as unrenderable.
             return false;
         }
     }
@@ -927,7 +1006,8 @@ public final class EveAdminUiChrome {
                     return BitmapFactory.decodeStream(is);
                 }
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAdminUiChrome", "fetchBitmap avatar decode failed", t);
         } finally {
             if (conn != null) {
                 conn.disconnect();

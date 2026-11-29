@@ -68,7 +68,9 @@ public class EveAdminPremiumConfigFragment extends BaseFragment {
 
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
     private UniversalRecyclerView listView;
+    private EveAdminUiChrome.Chrome chrome;
     private boolean loading = true;
+    private boolean hasLoadedOnce = false;
     private boolean saving = false;
     private boolean dirty = false;
     private boolean destroyed = false;
@@ -123,7 +125,7 @@ public class EveAdminPremiumConfigFragment extends BaseFragment {
         destroyed = false;
         setHasOwnBackground(true);
 
-        EveAdminUiChrome.Chrome chrome = EveAdminUiChrome.setup(
+        chrome = EveAdminUiChrome.setup(
                 this,
                 context,
                 simpleActionBar,
@@ -177,6 +179,7 @@ public class EveAdminPremiumConfigFragment extends BaseFragment {
                     public void onSuccess(EveAdminModels.PremiumConfigModel cfg) {
                         if (destroyed) return;
                         loading = false;
+                        hasLoadedOnce = true;
                         errorText = "";
                         applyModel(cfg);
                         dirty = false;
@@ -189,6 +192,10 @@ public class EveAdminPremiumConfigFragment extends BaseFragment {
                         if (destroyed) return;
                         loading = false;
                         errorText = message != null ? message : "Unable to load premium configuration.";
+                        EveErrorReporter.reportAsyncFailure("EveAdminPremiumConfigFragment", "loadPremiumConfig", errorText, httpStatus);
+                        if (hasLoadedOnce) {
+                            BulletinFactory.of(EveAdminPremiumConfigFragment.this).createErrorBulletin(errorText).show();
+                        }
                         updateList();
                     }
                 };
@@ -243,6 +250,13 @@ public class EveAdminPremiumConfigFragment extends BaseFragment {
     private void updateList() {
         if (listView != null && listView.adapter != null) {
             listView.adapter.update(true);
+        }
+        if (chrome != null) {
+            if (!loading && !hasLoadedOnce && !errorText.isEmpty()) {
+                chrome.showErrorState("Couldn't Load Premium Config", errorText, this::reload);
+            } else {
+                chrome.hideEmptyState();
+            }
         }
     }
 

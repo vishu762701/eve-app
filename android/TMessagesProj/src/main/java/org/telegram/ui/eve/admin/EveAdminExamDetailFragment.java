@@ -292,6 +292,11 @@ public class EveAdminExamDetailFragment extends BaseFragment {
 
             @Override
             public void onError(String message, int httpStatus) {
+                if (destroyed) return;
+                autoSync.markSynced();
+                String err = message != null && !message.trim().isEmpty() ? message : "Unable to refresh exam details.";
+                EveErrorReporter.reportAsyncFailure("EveAdminExamDetailFragment", "reloadCatalog", err, httpStatus);
+                BulletinFactory.of(EveAdminExamDetailFragment.this).createErrorBulletin(err).show();
             }
         });
     }
@@ -667,6 +672,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 min = Math.max(0, Math.min(59, Integer.parseInt(parts[1].trim())));
             }
         } catch (Throwable ignored) {
+            // Malformed HH:mm schedule string safely falls back to 06:00 default in TimePickerDialog.
         }
         new android.app.TimePickerDialog(act, (view, h, m) -> {
             String formatted = String.format(Locale.US, "%02d:%02d", h, m);
@@ -828,6 +834,10 @@ public class EveAdminExamDetailFragment extends BaseFragment {
 
             @Override
             public void onError(String message, int httpStatus) {
+                EveErrorReporter.reportAsyncFailure("EveAdminExamDetailFragment", "fetchExamDeletionInfo", message, httpStatus);
+                if (!destroyed && message != null && !message.trim().isEmpty()) {
+                    BulletinFactory.of(EveAdminExamDetailFragment.this).createErrorBulletin(message).show();
+                }
                 showDeleteExamConfirmDialog(0, 0, 0, childSubExams != null ? childSubExams.size() : 0,
                         !exam.isPaused() && !exam.isArchived());
             }

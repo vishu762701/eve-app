@@ -160,7 +160,9 @@ public class EveAdminInsightsAndSystemFragment extends BaseFragment {
             public void onError(String message, int httpStatus) {
                 if (destroyed) return;
                 autoSync.markSynced();
-                BulletinFactory.of(EveAdminInsightsAndSystemFragment.this).createErrorBulletin(message).show();
+                String err = message != null && !message.trim().isEmpty() ? message : "Unable to load insights.";
+                EveErrorReporter.reportAsyncFailure("EveAdminInsightsAndSystemFragment", "loadLiveHealth", err, httpStatus);
+                BulletinFactory.of(EveAdminInsightsAndSystemFragment.this).createErrorBulletin(err).show();
             }
         });
     }
@@ -282,7 +284,9 @@ public class EveAdminInsightsAndSystemFragment extends BaseFragment {
                     AndroidUtilities.addToClipboard(obj != null ? obj.toString() : "{}");
                     showAlert("Exported Exam JSON (Copied)", preview);
                 }
-                @Override public void onError(String message, int httpStatus) {}
+                @Override public void onError(String message, int httpStatus) {
+                    errCb().onError(message, httpStatus);
+                }
             }, data);
         });
     }
@@ -295,7 +299,9 @@ public class EveAdminInsightsAndSystemFragment extends BaseFragment {
                 public void onSuccess(JSONObject obj) {
                     showAlert("AI Health Probe", obj != null ? obj.toString() : "OK");
                 }
-                @Override public void onError(String message, int httpStatus) {}
+                @Override public void onError(String message, int httpStatus) {
+                    errCb().onError(message, httpStatus);
+                }
             }, res);
         });
     }
@@ -314,7 +320,9 @@ public class EveAdminInsightsAndSystemFragment extends BaseFragment {
         return new EveAdminRepository.ResultCallback<T>() {
             @Override public void onSuccess(T data) {}
             @Override public void onError(String message, int httpStatus) {
-                BulletinFactory.of(EveAdminInsightsAndSystemFragment.this).createErrorBulletin(message).show();
+                String err = message != null && !message.trim().isEmpty() ? message : "Action failed.";
+                EveErrorReporter.reportAsyncFailure("EveAdminInsightsAndSystemFragment", "actionRequest", err, httpStatus);
+                BulletinFactory.of(EveAdminInsightsAndSystemFragment.this).createErrorBulletin(err).show();
             }
         };
     }

@@ -70,6 +70,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
     }
 
     private UniversalRecyclerView listView;
+    private EveAdminUiChrome.Chrome chrome;
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
 
     private boolean destroyed;
@@ -126,7 +127,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                 ? snapshot.adminProfile.customTitle + " • " + snapshot.adminProfile.email
                 : "Admin Dashboard";
 
-        EveAdminUiChrome.Chrome chrome = EveAdminUiChrome.setup(
+        chrome = EveAdminUiChrome.setup(
                 this,
                 context,
                 simpleActionBar,
@@ -186,6 +187,8 @@ public class EveAdminControlCenterActivity extends BaseFragment {
 
                     @Override
                     public void onError(String message, int httpStatus) {
+                        if (destroyed) return;
+                        EveErrorReporter.reportAsyncFailure("EveAdminControlCenterActivity", "loadLiveAppConfig", message, httpStatus);
                     }
                 };
         repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.fetchAppConfig(token)));
@@ -247,6 +250,10 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                         loadError = message != null ? message : "Unable to load admin dashboard.";
                         lastHttpStatus = httpStatus;
                         autoSync.markSynced();
+                        EveErrorReporter.reportAsyncFailure("EveAdminControlCenterActivity", "loadDashboard", loadError, httpStatus);
+                        if (snapshot != null) {
+                            BulletinFactory.of(EveAdminControlCenterActivity.this).createErrorBulletin(loadError).show();
+                        }
                         updateList();
                     }
                 };
@@ -257,6 +264,14 @@ public class EveAdminControlCenterActivity extends BaseFragment {
     private void updateList() {
         if (listView != null && listView.adapter != null) {
             listView.adapter.update(true);
+        }
+        if (chrome != null) {
+            boolean authBlocked = lastHttpStatus == 401 || lastHttpStatus == 403;
+            if (snapshot == null && !loadError.isEmpty() && !authBlocked) {
+                chrome.showErrorState("Couldn't Load Admin Dashboard", loadError, this::refreshDashboard);
+            } else {
+                chrome.hideEmptyState();
+            }
         }
     }
 

@@ -65,6 +65,7 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
     private final boolean openComposerOnStart;
     private UniversalRecyclerView listView;
+    private EveAdminUiChrome.Chrome chrome;
     private EveTelegramAvatarPicker channelAvatarPicker;
     private EveAdminModels.AppConfigModel appConfig;
     private List<EveAdminModels.BroadcastItem> broadcasts = Collections.emptyList();
@@ -165,7 +166,7 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
             }
         });
 
-        EveAdminUiChrome.Chrome chrome = EveAdminUiChrome.setup(
+        chrome = EveAdminUiChrome.setup(
                 this,
                 context,
                 simpleActionBar,
@@ -295,8 +296,19 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                         loading = false;
                         autoSync.markSynced();
                         errorText = message != null ? message : "Unable to load broadcasts.";
+                        EveErrorReporter.reportAsyncFailure("EveAdminBroadcastsFragment", "loadBroadcasts", errorText, httpStatus);
+                        if (!broadcasts.isEmpty() || appConfig != null) {
+                            BulletinFactory.of(EveAdminBroadcastsFragment.this).createErrorBulletin(errorText).show();
+                        }
                         updateSubtitle();
                         updateList();
+                        if (chrome != null) {
+                            if (!loading && broadcasts.isEmpty() && appConfig == null && !errorText.isEmpty()) {
+                                chrome.showErrorState("Couldn't Load Broadcasts", errorText, this::reload);
+                            } else {
+                                chrome.hideEmptyState();
+                            }
+                        }
                     }
                 };
         repo.runWithAdminToken(cb, token -> {
@@ -304,7 +316,8 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
             EveAdminModels.AppConfigModel cfg = null;
             try {
                 cfg = repo.fetchAppConfig(token);
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                EveErrorReporter.report("EveAdminBroadcastsFragment", "fetchAppConfig partial failure", t);
             }
             repo.postSuccess(cb, new BroadcastsBundle(bc, cfg));
         });
@@ -326,6 +339,11 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
     }
 
     private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
+        if (!loading && broadcasts.isEmpty() && appConfig == null && !errorText.isEmpty() && chrome != null) {
+            chrome.showErrorState("Couldn't Load Broadcasts", errorText, this::reload);
+        } else if (chrome != null) {
+            chrome.hideEmptyState();
+        }
         EveAdminUiChrome.addTopSpace(items);
 
         items.add(UItem.asHeader("Official Telegram Channel & Quizzes"));
@@ -726,7 +744,8 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                             "44_44",
                             DocumentObject.getSvgThumb(doc, Theme.key_windowBackgroundGray, 0.25f),
                             null);
-                } catch (Throwable ignored) {
+                } catch (Throwable t) {
+                    EveErrorReporter.report("EveAdminBroadcastsFragment", "stickerPreview image bind failed", t);
                 }
             };
 
@@ -861,6 +880,7 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                 try {
                     emojiView.onDestroy();
                 } catch (Throwable ignored) {
+                    // Sheet teardown cleanup must not interfere with dialog dismissal.
                 }
             });
         } catch (Throwable t) {

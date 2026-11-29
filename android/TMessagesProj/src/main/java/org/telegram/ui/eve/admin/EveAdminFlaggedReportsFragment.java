@@ -40,6 +40,7 @@ public class EveAdminFlaggedReportsFragment extends BaseFragment {
 
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
     private UniversalRecyclerView listView;
+    private EveAdminUiChrome.Chrome chrome;
     private List<EveAdminModels.QuestionReportItem> reports = Collections.emptyList();
     private final List<EveAdminModels.QuestionReportItem> filteredReports = new ArrayList<>();
     private String statusFilter = "ALL";
@@ -84,7 +85,7 @@ public class EveAdminFlaggedReportsFragment extends BaseFragment {
         destroyed = false;
         setHasOwnBackground(true);
 
-        EveAdminUiChrome.Chrome chrome = EveAdminUiChrome.setup(
+        chrome = EveAdminUiChrome.setup(
                 this,
                 context,
                 simpleActionBar,
@@ -164,6 +165,10 @@ public class EveAdminFlaggedReportsFragment extends BaseFragment {
                         loading = false;
                         autoSync.markSynced();
                         errorText = message != null ? message : "Unable to load flagged reports.";
+                        EveErrorReporter.reportAsyncFailure("EveAdminFlaggedReportsFragment", "loadReports", errorText, httpStatus);
+                        if (!reports.isEmpty()) {
+                            BulletinFactory.of(EveAdminFlaggedReportsFragment.this).createErrorBulletin(errorText).show();
+                        }
                         updateSubtitle();
                         updateList();
                     }
@@ -199,6 +204,13 @@ public class EveAdminFlaggedReportsFragment extends BaseFragment {
     private void updateList() {
         if (listView != null && listView.adapter != null) {
             listView.adapter.update(true);
+        }
+        if (chrome != null) {
+            if (!loading && reports.isEmpty() && !errorText.isEmpty()) {
+                chrome.showErrorState("Couldn't Load Flagged Questions", errorText, this::reload);
+            } else {
+                chrome.hideEmptyState();
+            }
         }
     }
 

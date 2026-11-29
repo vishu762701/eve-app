@@ -56,6 +56,7 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
     @Nullable
     private final EveAdminModels.AdminExamItem scopedExam;
     private UniversalRecyclerView listView;
+    private EveAdminUiChrome.Chrome chrome;
     private ActionBarMenuItem searchItem;
     private EveTelegramAvatarPicker testAvatarPicker;
     @Nullable
@@ -191,7 +192,7 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
             }
         });
 
-        EveAdminUiChrome.Chrome chrome = EveAdminUiChrome.setup(
+        chrome = EveAdminUiChrome.setup(
                 this,
                 context,
                 simpleActionBar,
@@ -334,7 +335,12 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
                     return;
                 }
                 loading = false;
+                autoSync.markSynced();
                 errorText = message != null ? message : "Unable to load mock tests.";
+                EveErrorReporter.reportAsyncFailure("EveAdminGeneratedTestsFragment", "loadGeneratedTests", errorText, httpStatus);
+                if (!allTests.isEmpty()) {
+                    BulletinFactory.of(EveAdminGeneratedTestsFragment.this).createErrorBulletin(errorText).show();
+                }
                 updateList();
             }
         });
@@ -367,6 +373,13 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
     private void updateList() {
         if (listView != null && listView.adapter != null) {
             listView.adapter.update(true);
+        }
+        if (chrome != null) {
+            if (!loading && allTests.isEmpty() && !errorText.isEmpty()) {
+                chrome.showErrorState("Couldn't Load Mock Tests", errorText, this::reload);
+            } else {
+                chrome.hideEmptyState();
+            }
         }
     }
 
@@ -582,6 +595,7 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
                     try {
                         hrs = Math.max(0, Math.min(720, Integer.parseInt(hoursInput.getText().toString().trim())));
                     } catch (Throwable ignored) {
+                        // Empty or non-numeric hours input safely defaults schedule delay to 0 hours.
                     }
                     final int finalHrs = hrs;
                     final long availableFrom = finalHrs == 0 ? 0L : System.currentTimeMillis() + finalHrs * 3_600_000L;

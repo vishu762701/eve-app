@@ -172,6 +172,7 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
 
                 @Override
                 public void onError(String message, int httpStatus) {
+                    EveErrorReporter.reportAsyncFailure("EveAdminStudentDetailFragment", "loadDashboardPermissions", message, httpStatus);
                 }
             });
         }
@@ -228,6 +229,8 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
                         loadingAttempts = false;
                         autoSync.markSynced();
                         attemptsError = message != null ? message : "Unable to load test attempts.";
+                        EveErrorReporter.reportAsyncFailure("EveAdminStudentDetailFragment", "loadAttempts", attemptsError, httpStatus);
+                        BulletinFactory.of(EveAdminStudentDetailFragment.this).createErrorBulletin(attemptsError).show();
                         updateList();
                     }
                 };

@@ -59,6 +59,7 @@ public class EveAdminAuditLogFragment extends BaseFragment {
 
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
     private UniversalRecyclerView listView;
+    private EveAdminUiChrome.Chrome chrome;
     private ActionBarMenuItem searchItem;
     private SimpleActionBarMenuItem clearItem;
     private boolean loading = true;
@@ -139,7 +140,7 @@ public class EveAdminAuditLogFragment extends BaseFragment {
             loading = false;
         }
 
-        EveAdminUiChrome.Chrome chrome = EveAdminUiChrome.setup(
+        chrome = EveAdminUiChrome.setup(
                 this,
                 context,
                 simpleActionBar,
@@ -252,6 +253,10 @@ public class EveAdminAuditLogFragment extends BaseFragment {
                         loading = false;
                         autoSync.markSynced();
                         errorText = message != null ? message : "Unable to load audit log.";
+                        EveErrorReporter.reportAsyncFailure("EveAdminAuditLogFragment", "loadAuditLogs", errorText, httpStatus);
+                        if (!entries.isEmpty()) {
+                            BulletinFactory.of(EveAdminAuditLogFragment.this).createErrorBulletin(errorText).show();
+                        }
                         updateHeader();
                         updateList();
                     }
@@ -263,7 +268,8 @@ public class EveAdminAuditLogFragment extends BaseFragment {
                     if (me != null) {
                         isOwner = me.isOwner;
                     }
-                } catch (Throwable ignored) {
+                } catch (Throwable t) {
+                    EveErrorReporter.report("EveAdminAuditLogFragment", "fetchAdminMe partial failure", t);
                 }
             }
             repo.postSuccess(cb, repo.fetchAuditLogs(token, 100));
@@ -312,6 +318,13 @@ public class EveAdminAuditLogFragment extends BaseFragment {
     private void updateList() {
         if (listView != null && listView.adapter != null) {
             listView.adapter.update(true);
+        }
+        if (chrome != null) {
+            if (!loading && entries.isEmpty() && !errorText.isEmpty()) {
+                chrome.showErrorState("Couldn't Load Audit Log", errorText, this::reload);
+            } else {
+                chrome.hideEmptyState();
+            }
         }
     }
 
