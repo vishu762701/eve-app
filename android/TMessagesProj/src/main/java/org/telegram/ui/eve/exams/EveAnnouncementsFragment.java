@@ -475,6 +475,9 @@ public class EveAnnouncementsFragment extends BaseFragment {
     }
 
     private void applyChatTheme() {
+        if (chatRoot == null && listView == null) {
+            return;
+        }
         int bgColor = Theme.getColor(Theme.key_windowBackgroundWhite, getResourceProvider());
         if (chatRoot != null) {
             chatRoot.setBackgroundColor(bgColor);

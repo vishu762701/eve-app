@@ -226,6 +226,9 @@ public class EveSubExamsFragment extends BaseFragment {
     }
 
     private void applyCleanTheme() {
+        if (chatRoot == null && listView == null) {
+            return;
+        }
         int bgColor = Theme.getColor(Theme.key_windowBackgroundWhite, getResourceProvider());
         if (chatRoot != null) {
             chatRoot.setBackgroundColor(bgColor);
