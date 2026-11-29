@@ -1,6 +1,6 @@
 # AGENTS.md — the only rulebook for Eve
 
-Eve: free mock test / exam prep Android app (Indian govt & entrance exams). Android (Java Telegram UI + Kotlin glue), Firebase Auth/Firestore, Cloudflare Worker + D1 backend. App UI language is English only.
+Eve: free mock test / exam prep Android app (Indian govt & entrance exams). Authoritative Android client under `android/` (Java Telegram UI components), Firebase Auth/FCM, Cloudflare Worker + D1 backend (`backend/`). App UI language is English only.
 
 ## Scope
 1. The owner's latest message defines the task. Do exactly that and nothing else: no extra redesign, refactor or cleanup.
@@ -20,8 +20,8 @@ Eve: free mock test / exam prep Android app (Indian govt & entrance exams). Andr
 
 ## Repo hygiene
 11. Delete only files proven obsolete for the screen you just finished (grep shows 0 callers). List them in the commit message.
-12. `EVE_PROJECT_STATE.md` is the permanent mission, evidence and crash record. Append completed history; do not erase or relabel historical results. Keep individual screen evidence identifiable.
-13. Synchronize `HANDOFF.md` (at most 30 lines) with the state file after meaningful milestones. Before editing, read both, this file, `BUILD_FAILURE_RULES.md` and `PORT_MANIFEST.json`; continue from NEXT ACTION.
+12. `EVE_PROJECT_STATE.md` stays concise (< 300 lines) with `NEXT ACTION` near the top. Archive completed history older than the latest completed mission into `docs/archive/EVE_PROJECT_STATE_ARCHIVE.md` without erasing or relabeling historical results; keep individual screen evidence identifiable.
+13. Synchronize `HANDOFF.md` (at most 30 lines) with the state file after meaningful milestones. Before editing, read both, `docs/archive/EVE_PROJECT_STATE_ARCHIVE.md` when historical context is needed, this file, `BUILD_FAILURE_RULES.md` and `PORT_MANIFEST.json`; continue from NEXT ACTION.
 14. Work directly on `main` only. No alternate branch or PR, no force push, no history rewrite. Respect branch protection. Test writes for byte integrity before changing code; read back remote bytes by immutable SHA. Verify the pushed SHA and its Actions result.
 
 ## Security (never weaken)

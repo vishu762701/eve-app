@@ -3,13 +3,11 @@
 Eve is a free mock test and exam prep Android app for Indian government and entrance exams.
 
 ## Repository Layout
-- **app/**: Android application (official Telegram Java UI components + Kotlin glue).
+- **android/**: Authoritative Android application (`android/TMessagesProj` + `android/TMessagesProj_App`, official Telegram Java UI components + EVE modules).
 - **backend/**: Cloudflare Worker API and D1 database service.
-- **functions/**: Firebase Functions and server-side validation.
-- **firestore.rules**, **storage.rules**: Firebase security rules and configuration.
 
 ## CI Build
-GitHub Actions compiles the debug APK on pushes to main via Gradle (:app:assembleDebug) and publishes the verified artifact.
+GitHub Actions validates backend tests (`backend/`), Telegram port integrity (`.github/scripts/verify_telegram_port.py`), Android JVM unit tests (`:TMessagesProj:testDebugUnitTest`), and compiles the debug APK (`:TMessagesProj_App:assembleAfatDebug` under `android/`), publishing the verified `Eve-debug-apk` artifact.
 
 ## Rules & Guidelines
 See [AGENTS.md](AGENTS.md) first. It is the only rulebook for Eve development.

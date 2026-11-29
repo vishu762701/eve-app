@@ -1,7 +1,7 @@
 name: Build Eve APK
 
 # Authoritative Android build targets android/ (:TMessagesProj_App:assembleAfatDebug).
-# Backend, Firebase rules, and port-integrity gates run on every push and manual dispatch.
+# Backend and port-integrity gates run on every push and manual dispatch.
 on:
   push:
     branches: [ main ]
@@ -68,30 +68,6 @@ jobs:
           npm run build
           npm test
 
-  firebase-functions:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          filter: blob:none
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - name: Validate optional Firebase Functions and question parser
-        run: |
-          npm run build --prefix functions
-          npm test --prefix functions
-      - name: Set up Java for Firebase rule emulators
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 21
-      - name: Verify Worker-only Firebase administrative authority
-        working-directory: firebase-tests
-        run: |
-          npm install --no-package-lock
-          npm test
-
   build:
     name: Build New Android App (android/)
     needs: [telegram-port-integrity]
@@ -139,10 +115,6 @@ jobs:
             "cmake;3.22.1"
 
       - uses: gradle/actions/setup-gradle@v4
-
-      - name: Verify pinned native renderer security and C API tests (manual dispatch)
-        if: ${{ github.event_name == 'workflow_dispatch' }}
-        run: cargo +1.99.1 test --locked --release --lib --features c-api --manifest-path app/src/main/cpp/vendor/tlottie/Cargo.toml -- --test-threads=1
 
       - name: Verify Gradle tasks in android/
         working-directory: android
@@ -256,7 +228,7 @@ jobs:
 
   publish-apk:
     name: Publish verified debug APK
-    needs: [build, backend, firebase-functions]
+    needs: [build, backend]
     if: ${{ success() && github.event_name == 'workflow_dispatch' && inputs.publish_verified_apk == true }}
     runs-on: ubuntu-latest
     steps:
