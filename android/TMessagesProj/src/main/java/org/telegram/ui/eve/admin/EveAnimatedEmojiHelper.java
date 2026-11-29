@@ -236,11 +236,24 @@ public final class EveAnimatedEmojiHelper {
             @Nullable String initialMarkup,
             boolean multiLine,
             @Nullable Theme.ResourcesProvider rp) {
+        return createEditTextEmoji(context, emojiParent, fragment, hint, initialMarkup, multiLine, EditTextEmoji.STYLE_FRAGMENT, rp);
+    }
+
+    @NonNull
+    public static EditTextEmoji createEditTextEmoji(
+            @NonNull Context context,
+            @NonNull SizeNotifierFrameLayout emojiParent,
+            @Nullable BaseFragment fragment,
+            @NonNull String hint,
+            @Nullable String initialMarkup,
+            boolean multiLine,
+            int style,
+            @Nullable Theme.ResourcesProvider rp) {
         EditTextEmoji field = new EditTextEmoji(
                 context,
                 emojiParent,
                 fragment,
-                EditTextEmoji.STYLE_FRAGMENT,
+                style,
                 true,
                 rp
         );
@@ -252,8 +265,9 @@ public final class EveAnimatedEmojiHelper {
         if (field.getEditText() != null) {
             field.getEditText().setHint(hint);
             field.getEditText().setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15.5f);
-            field.getEditText().setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
-            field.getEditText().setHintTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteHintText, rp));
+            boolean isDialog = style == EditTextEmoji.STYLE_DIALOG;
+            field.getEditText().setTextColor(Theme.getColor(isDialog ? Theme.key_dialogTextBlack : Theme.key_windowBackgroundWhiteBlackText, rp));
+            field.getEditText().setHintTextColor(Theme.getColor(isDialog ? Theme.key_dialogTextHint : Theme.key_windowBackgroundWhiteHintText, rp));
             field.getEditText().setSingleLine(!multiLine);
             if (multiLine) {
                 field.getEditText().setMaxLines(5);
@@ -890,10 +904,26 @@ public final class EveAnimatedEmojiHelper {
         return sb.toString();
     }
 
+    public static int resolveActiveMtprotoAccount() {
+        try {
+            int selected = UserConfig.selectedAccount;
+            if (selected >= 0 && selected < UserConfig.MAX_ACCOUNT_COUNT && UserConfig.getInstance(selected).isClientActivated()) {
+                return selected;
+            }
+            for (int i = 0; i < UserConfig.MAX_ACCOUNT_COUNT; i++) {
+                if (UserConfig.getInstance(i).isClientActivated()) {
+                    return i;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return UserConfig.selectedAccount;
+    }
+
     public static boolean isMtprotoAvailable() {
         try {
-            int account = UserConfig.selectedAccount;
-            return UserConfig.getInstance(account).isClientActivated();
+            int account = resolveActiveMtprotoAccount();
+            return account >= 0 && account < UserConfig.MAX_ACCOUNT_COUNT && UserConfig.getInstance(account).isClientActivated();
         } catch (Throwable ignored) {
             return false;
         }

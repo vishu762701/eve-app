@@ -548,7 +548,7 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
 
             EveAnimatedEmojiHelper.SheetHost host = new EveAnimatedEmojiHelper.SheetHost(activity, "Edit Channel Name", rp);
             EditTextEmoji input = EveAnimatedEmojiHelper.createEditTextEmoji(
-                    activity, host.root, this, "Channel display name", currentName, false, rp);
+                    activity, host.root, this, "Channel display name", currentName, false, EditTextEmoji.STYLE_DIALOG, rp);
             host.formColumn.addView(input, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 14));
 
             LinearLayout actions = new LinearLayout(activity);
@@ -559,13 +559,19 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
             actions.addView(saveBtn, LayoutHelper.createLinear(0, 42, 1f, 8, 0, 0, 0));
             host.formColumn.addView(actions, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
-            cancelBtn.setOnClickListener(v -> host.sheet.dismiss());
+            cancelBtn.setOnClickListener(v -> {
+                input.hidePopup(false);
+                input.closeKeyboard();
+                host.sheet.dismiss();
+            });
             saveBtn.setOnClickListener(v -> {
                 String nextName = EveAnimatedEmojiHelper.encode(input.getText()).trim();
                 if (nextName.isEmpty()) {
-                    BulletinFactory.of(this).createErrorBulletin("Channel name cannot be empty.").show();
+                    BulletinFactory.of(host.root, rp).createErrorBulletin("Channel name cannot be empty.").show();
                     return;
                 }
+                input.hidePopup(false);
+                input.closeKeyboard();
                 host.sheet.dismiss();
                 EveAdminRepository.ResultCallback<EveAdminModels.AppConfigModel> cb =
                         new EveAdminRepository.ResultCallback<EveAdminModels.AppConfigModel>() {
@@ -654,11 +660,11 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
             EveAnimatedEmojiHelper.SheetHost host = new EveAnimatedEmojiHelper.SheetHost(activity, "Send Broadcast Notification", rp);
 
             EditTextEmoji titleInput = EveAnimatedEmojiHelper.createEditTextEmoji(
-                    activity, host.root, this, "Broadcast Title (Optional)", "", false, rp);
+                    activity, host.root, this, "Optional heading", "", false, EditTextEmoji.STYLE_DIALOG, rp);
             host.formColumn.addView(titleInput, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 10));
 
             EditTextEmoji msgInput = EveAnimatedEmojiHelper.createEditTextEmoji(
-                    activity, host.root, this, "Message, emoji, or pick a sticker", "", true, rp);
+                    activity, host.root, this, "Message, emoji, or pick a sticker", "", true, EditTextEmoji.STYLE_DIALOG, rp);
             msgInput.setAllowStickers(true);
             msgInput.setAllowSearch(true);
             host.formColumn.addView(msgInput, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 12));
@@ -741,12 +747,18 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
             actions.addView(sendBtn, LayoutHelper.createLinear(0, 42, 1f, 8, 0, 0, 0));
             host.formColumn.addView(actions, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
-            cancelBtn.setOnClickListener(v -> host.sheet.dismiss());
+            cancelBtn.setOnClickListener(v -> {
+                titleInput.hidePopup(false);
+                msgInput.hidePopup(false);
+                titleInput.closeKeyboard();
+                msgInput.closeKeyboard();
+                host.sheet.dismiss();
+            });
             sendBtn.setOnClickListener(v -> {
                 String title = EveAnimatedEmojiHelper.encode(titleInput.getText()).trim();
                 String msg = EveAnimatedEmojiHelper.encode(msgInput.getText()).trim();
                 if (title.isEmpty() && msg.isEmpty() && pickedSticker[0] == null) {
-                    BulletinFactory.of(this).createErrorBulletin("Enter a title, message, or sticker.").show();
+                    BulletinFactory.of(host.root, rp).createErrorBulletin("Enter a message, emoji, or pick a sticker.").show();
                     return;
                 }
                 TLRPC.Document doc = pickedSticker[0];
@@ -754,6 +766,10 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                 String accessHash = doc != null ? String.valueOf(doc.access_hash) : "";
                 int dcId = doc != null ? Math.max(0, doc.dc_id) : 0;
                 String stEmoji = pickedStickerEmoji[0];
+                titleInput.hidePopup(false);
+                msgInput.hidePopup(false);
+                titleInput.closeKeyboard();
+                msgInput.closeKeyboard();
                 host.sheet.dismiss();
 
                 EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {

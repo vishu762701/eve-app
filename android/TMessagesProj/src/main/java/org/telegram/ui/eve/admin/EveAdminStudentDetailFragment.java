@@ -47,7 +47,6 @@ import java.util.Locale;
 public class EveAdminStudentDetailFragment extends BaseFragment {
 
     private static final int ID_INFO_EMAIL = 101;
-    private static final int ID_INFO_EVE_ID = 102;
     private static final int ID_INFO_USERNAME = 103;
     private static final int ID_INFO_PHONE = 104;
     private static final int ID_INFO_CATEGORY = 105;
@@ -256,9 +255,6 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
         items.add(TextDetailCell.Factory.of(ID_INFO_EMAIL,
                 !student.email.isEmpty() ? student.email : "Not set",
                 "Email (tap to copy)"));
-        items.add(TextDetailCell.Factory.of(ID_INFO_EVE_ID,
-                !student.eveId.isEmpty() ? student.eveId : "Not assigned",
-                "EVE ID (tap to copy)"));
         items.add(TextDetailCell.Factory.of(ID_INFO_USERNAME,
                 !student.username.isEmpty() ? "@" + student.username : "Not set",
                 student.username.isEmpty() ? "Telegram @username" : "Telegram @username (tap to copy)"));
@@ -375,9 +371,6 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
         switch (item.id) {
             case ID_INFO_EMAIL:
                 copyField("Email", student.email);
-                break;
-            case ID_INFO_EVE_ID:
-                copyField("EVE ID", student.eveId);
                 break;
             case ID_INFO_USERNAME:
                 if (!student.username.isEmpty()) {

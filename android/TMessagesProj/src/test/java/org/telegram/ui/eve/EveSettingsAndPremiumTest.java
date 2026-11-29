@@ -147,4 +147,32 @@ public class EveSettingsAndPremiumTest {
                 org.telegram.ui.eve.admin.EveHiddenAdminPortalFragment.ACCESS_DENIED_MESSAGE);
         assertFalse(new org.telegram.ui.eve.admin.EveHiddenAdminPortalFragment().onFragmentCreate());
     }
+
+    @Test
+    public void premiumSnapshotCacheUpdatesImmediately() {
+        EvePremiumRepository repo = EvePremiumRepository.getInstance();
+        org.telegram.ui.eve.admin.EveAdminModels.PremiumConfigModel cfg =
+                new org.telegram.ui.eve.admin.EveAdminModels.PremiumConfigModel(
+                        true,
+                        "EVE Pro Annual",
+                        499,
+                        "INR",
+                        365,
+                        false,
+                        "All India Test Series",
+                        java.util.Arrays.asList("Unlimited Mock Tests", "Detailed Analytics"),
+                        true,
+                        true,
+                        15,
+                        "eve@upi",
+                        "EVE Exams");
+        repo.cachePlanFromAdminConfig(cfg);
+        EvePremiumRepository.PremiumSnapshot snap = repo.getCachedSnapshot();
+        assertNotNull(snap);
+        assertNotNull(snap.plan);
+        assertEquals("EVE Pro Annual", snap.plan.planName);
+        assertEquals(499, snap.plan.priceInr);
+        assertEquals(365, snap.plan.durationDays);
+        assertEquals(2, snap.plan.benefits.size());
+    }
 }

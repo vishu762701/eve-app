@@ -80,6 +80,7 @@ public class EditTextEmoji extends FrameLayout implements NotificationCenter.Not
     private boolean allowAnimatedEmoji;
     private boolean allowStickers;
     private boolean allowSearchEnabled;
+    private boolean emojiButtonOnLeft;
     private StickerSelectedListener stickerSelectedListener;
     public boolean includeNavigationBar;
     AdjustPanLayoutHelper adjustPanLayoutHelper;
@@ -100,6 +101,44 @@ public class EditTextEmoji extends FrameLayout implements NotificationCenter.Not
 
     public void setStickerSelectedListener(StickerSelectedListener listener) {
         this.stickerSelectedListener = listener;
+    }
+
+    public void setEmojiButtonOnLeft(boolean onLeft) {
+        if (this.emojiButtonOnLeft == onLeft) {
+            return;
+        }
+        this.emojiButtonOnLeft = onLeft;
+        if (emojiButton != null) {
+            int gravity = Gravity.BOTTOM | (LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT);
+            if (!onLeft && currentStyle == STYLE_FRAGMENT) {
+                emojiButton.setLayoutParams(LayoutHelper.createFrame(48, 48, Gravity.CENTER_VERTICAL | (LocaleController.isRTL ? Gravity.LEFT : Gravity.RIGHT), 0, 0, 0, 5));
+            } else {
+                emojiButton.setLayoutParams(LayoutHelper.createFrame(44, 48, onLeft ? gravity : (Gravity.BOTTOM | Gravity.LEFT), 0, 0, 0, 0));
+            }
+        }
+        if (editText != null) {
+            if (onLeft) {
+                editText.setPadding(0, dp(10), 0, dp(10));
+                editText.setLayoutParams(LayoutHelper.createFrame(
+                        LayoutHelper.MATCH_PARENT,
+                        LayoutHelper.WRAP_CONTENT,
+                        Gravity.CENTER_VERTICAL | (LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT),
+                        LocaleController.isRTL ? 4 : 44,
+                        0,
+                        LocaleController.isRTL ? 44 : 4,
+                        0));
+            } else if (currentStyle == STYLE_FRAGMENT) {
+                editText.setPadding(LocaleController.isRTL ? dp(40) : 0, 0, LocaleController.isRTL ? 0 : dp(40), dp(11));
+                editText.setLayoutParams(LayoutHelper.createFrame(
+                        LayoutHelper.MATCH_PARENT,
+                        LayoutHelper.WRAP_CONTENT,
+                        Gravity.LEFT | Gravity.CENTER_VERTICAL,
+                        LocaleController.isRTL ? 11 : 0,
+                        1,
+                        LocaleController.isRTL ? 0 : 11,
+                        0));
+            }
+        }
     }
 
     private int currentStyle;
@@ -446,6 +485,10 @@ public class EditTextEmoji extends FrameLayout implements NotificationCenter.Not
     public void setEnabled(boolean enabled) {
         editText.setEnabled(enabled);
         emojiButton.setVisibility(enabled ? VISIBLE : GONE);
+        if (emojiButtonOnLeft) {
+            editText.setPadding(0, dp(10), 0, dp(10));
+            return;
+        }
         int bottomPadding = dp(currentStyle == STYLE_FRAGMENT ? 11 : 8);
         if (enabled) {
             editText.setPadding(LocaleController.isRTL ? dp(40) : 0, 0, LocaleController.isRTL ? 0 : dp(40), bottomPadding);
@@ -598,9 +641,12 @@ public class EditTextEmoji extends FrameLayout implements NotificationCenter.Not
                 emojiViewAlpha = 1.0f;
                 ValueAnimator animator = ValueAnimator.ofFloat(0, finalHeight);
                 animator.addUpdateListener(animation -> {
+                    if (destroyed || emojiView == null) {
+                        return;
+                    }
                     float v = (float) animation.getAnimatedValue();
                     emojiView.setTranslationY(v);
-                    emojiViewAlpha = 1f - v / (float) finalHeight;
+                    emojiViewAlpha = finalHeight > 0 ? (1f - v / (float) finalHeight) : 0f;
                     if (finalHeight > 0 && (currentStyle == STYLE_STORY || currentStyle == STYLE_PHOTOVIEWER)) {
                         emojiView.setAlpha(emojiViewAlpha);
                     }
@@ -611,6 +657,9 @@ public class EditTextEmoji extends FrameLayout implements NotificationCenter.Not
                     @Override
                     public void onAnimationEnd(Animator animation) {
                         isAnimatePopupClosing = false;
+                        if (destroyed || emojiView == null) {
+                            return;
+                        }
                         emojiView.setTranslationY(0);
                         emojiView.setAlpha(0);
                         bottomPanelTranslationY(0);
@@ -1034,8 +1083,11 @@ public class EditTextEmoji extends FrameLayout implements NotificationCenter.Not
             }
 
             FrameLayout.LayoutParams layoutParams = (FrameLayout.LayoutParams) emojiView.getLayoutParams();
-            if (layoutParams.width != AndroidUtilities.displaySize.x || layoutParams.height != newHeight) {
-                layoutParams.width = AndroidUtilities.displaySize.x;
+            int targetWidth = (currentStyle == STYLE_DIALOG && sizeNotifierLayout != null && sizeNotifierLayout.getWidth() > 0)
+                    ? sizeNotifierLayout.getWidth()
+                    : AndroidUtilities.displaySize.x;
+            if (layoutParams.width != targetWidth || layoutParams.height != newHeight) {
+                layoutParams.width = targetWidth;
                 layoutParams.height = newHeight;
                 emojiView.setLayoutParams(layoutParams);
                 if (sizeNotifierLayout != null) {

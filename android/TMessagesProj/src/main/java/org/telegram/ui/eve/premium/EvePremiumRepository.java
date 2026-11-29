@@ -162,13 +162,16 @@ public final class EvePremiumRepository {
         void onResult(T data, String error);
     }
 
+    private static final String CACHE_KEY_SNAPSHOT = "eve_premium_snapshot_v1";
     private static volatile EvePremiumRepository instance;
 
     private final EveBackendClient client = new EveBackendClient();
     private final ExecutorService executor = Executors.newCachedThreadPool();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private volatile PremiumSnapshot cachedSnapshot;
 
     private EvePremiumRepository() {
+        hydrateFromDiskCache();
     }
 
     public static EvePremiumRepository getInstance() {
@@ -183,6 +186,103 @@ public final class EvePremiumRepository {
             }
         }
         return local;
+    }
+
+    public PremiumSnapshot getCachedSnapshot() {
+        if (cachedSnapshot == null) {
+            hydrateFromDiskCache();
+        }
+        return cachedSnapshot;
+    }
+
+    public void cachePlanFromAdminConfig(org.telegram.ui.eve.admin.EveAdminModels.PremiumConfigModel cfg) {
+        if (cfg == null) {
+            return;
+        }
+        PlanDetails plan = new PlanDetails(
+                cfg.isEnabled,
+                "default",
+                cfg.planName,
+                cfg.priceInr,
+                cfg.currency,
+                cfg.durationDays,
+                cfg.isLifetime,
+                cfg.description,
+                cfg.benefits,
+                cfg.qrEnabled,
+                cfg.upiEnabled,
+                cfg.sessionExpiryMinutes
+        );
+        PremiumSnapshot prev = getCachedSnapshot();
+        EntitlementStatus status = prev != null
+                ? prev.status
+                : resolveEffectiveEntitlement(null, isOwnerOrAdminUnlocked());
+        cacheSnapshot(new PremiumSnapshot(plan, status));
+    }
+
+    private void hydrateFromDiskCache() {
+        try {
+            String raw = org.telegram.ui.eve.auth.EveLocalDiskCache.getInstance().get(CACHE_KEY_SNAPSHOT);
+            if (raw != null && !raw.trim().isEmpty()) {
+                JSONObject root = new JSONObject(raw);
+                PlanDetails plan = parsePlan(root.optJSONObject("plan"));
+                EntitlementStatus status = resolveEffectiveEntitlement(
+                        parseStatus(root.optJSONObject("status")),
+                        isOwnerOrAdminUnlocked());
+                cachedSnapshot = new PremiumSnapshot(plan, status);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void cacheSnapshot(PremiumSnapshot snapshot) {
+        if (snapshot == null || snapshot.plan == null) {
+            return;
+        }
+        cachedSnapshot = snapshot;
+        try {
+            JSONObject root = new JSONObject();
+            JSONObject planObj = new JSONObject();
+            planObj.put("isEnabled", snapshot.plan.isEnabled);
+            planObj.put("planId", snapshot.plan.planId);
+            planObj.put("planName", snapshot.plan.planName);
+            planObj.put("priceInr", snapshot.plan.priceInr);
+            planObj.put("currency", snapshot.plan.currency);
+            planObj.put("durationDays", snapshot.plan.durationDays);
+            planObj.put("isLifetime", snapshot.plan.isLifetime);
+            planObj.put("description", snapshot.plan.description);
+            JSONArray benefitsArr = new JSONArray();
+            if (snapshot.plan.benefits != null) {
+                for (String b : snapshot.plan.benefits) {
+                    if (b != null && !b.trim().isEmpty()) {
+                        benefitsArr.put(b.trim());
+                    }
+                }
+            }
+            planObj.put("benefits", benefitsArr);
+            planObj.put("qrEnabled", snapshot.plan.qrEnabled);
+            planObj.put("upiEnabled", snapshot.plan.upiEnabled);
+            planObj.put("sessionExpiryMinutes", snapshot.plan.sessionExpiryMinutes);
+            root.put("plan", planObj);
+
+            JSONObject statusObj = new JSONObject();
+            if (snapshot.status != null) {
+                statusObj.put("isPremium", snapshot.status.isPremium);
+                statusObj.put("status", snapshot.status.status);
+                statusObj.put("planName", snapshot.status.planName);
+                statusObj.put("activatedAt", snapshot.status.activatedAt);
+                if (snapshot.status.expiresAt != null) {
+                    statusObj.put("expiresAt", snapshot.status.expiresAt.longValue());
+                } else {
+                    statusObj.put("expiresAt", JSONObject.NULL);
+                }
+                statusObj.put("isLifetime", snapshot.status.isLifetime);
+                statusObj.put("source", snapshot.status.source);
+            }
+            root.put("status", statusObj);
+            org.telegram.ui.eve.auth.EveLocalDiskCache.getInstance().put(CACHE_KEY_SNAPSHOT, root.toString());
+        } catch (Throwable ignored) {
+        }
     }
 
     public boolean isOwnerOrAdminUnlocked() {
@@ -219,7 +319,9 @@ public final class EvePremiumRepository {
                     PlanDetails plan = parsePlan(client.getJsonRoot("/api/premium/plan", token).optJSONObject("data"));
                     EntitlementStatus serverStatus = parseStatus(client.getJsonRoot("/api/premium/status", token).optJSONObject("data"));
                     EntitlementStatus effective = resolveEffectiveEntitlement(serverStatus, isOwnerOrAdminUnlocked());
-                    post(callback, new PremiumSnapshot(plan, effective), null);
+                    PremiumSnapshot snapshot = new PremiumSnapshot(plan, effective);
+                    cacheSnapshot(snapshot);
+                    post(callback, snapshot, null);
                 } catch (Throwable t) {
                     FileLog.e("EvePremiumRepository: loadSnapshot failed", t);
                     if (isOwnerOrAdminUnlocked()) {

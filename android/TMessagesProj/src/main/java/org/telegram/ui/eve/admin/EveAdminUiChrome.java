@@ -709,6 +709,25 @@ public final class EveAdminUiChrome {
         bindAvatar(avatarView, avatarDrawable, student.id, student.displayName, student.photoUrl, sizeDp);
     }
 
+    private static final java.util.WeakHashMap<BackupImageView, View.OnAttachStateChangeListener> EXAM_AVATAR_ATTACH_LISTENERS =
+            new java.util.WeakHashMap<>();
+
+    private static boolean isLoadableAvatarUrl(@Nullable String url) {
+        if (url == null || url.trim().isEmpty()) {
+            return false;
+        }
+        String lower = url.trim().toLowerCase(java.util.Locale.US);
+        if (lower.startsWith("https://") || lower.startsWith("http://")) {
+            return true;
+        }
+        try {
+            java.io.File f = new java.io.File(url.trim());
+            return f.exists() && f.length() > 0;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     public static void bindExamAvatar(
             @NonNull BackupImageView avatarView,
             @NonNull AvatarDrawable avatarDrawable,
@@ -720,23 +739,55 @@ public final class EveAdminUiChrome {
             int sizeDp,
             @Nullable Theme.ResourcesProvider resourcesProvider) {
         String name = !TextUtils.isEmpty(examName) ? EveAnimatedEmojiHelper.stripMarkupToPlainText(examName.trim()) : "Exam";
+        if (name.trim().isEmpty()) {
+            name = "Exam";
+        }
         String effectiveSeed = !TextUtils.isEmpty(examId) ? examId : name;
         long seedHash = effectiveSeed.hashCode();
         String emoji = avatarEmoji != null ? avatarEmoji.trim() : "";
-        avatarView.setRoundRadius(dp(sizeDp / 2f));
+        int roundRadiusPx = dp(sizeDp / 2f);
+        avatarView.setRoundRadius(roundRadiusPx);
+        avatarView.getImageReceiver().setInvalidateAll(true);
+        avatarView.getImageReceiver().setUseRoundForThumbDrawable(true);
         String resolvedUrl = EveBackendClient.resolveMediaUrl(avatarUrl);
         avatarView.setTag(effectiveSeed + "|" + resolvedUrl + "|" + emoji + "|" + avatarColor);
+
+        View.OnAttachStateChangeListener prevListener = EXAM_AVATAR_ATTACH_LISTENERS.remove(avatarView);
+        if (prevListener != null) {
+            avatarView.removeOnAttachStateChangeListener(prevListener);
+        }
 
         EveAnimatedEmojiHelper.AnimatedAvatarSpec animSpec = EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(emoji);
         TLRPC.VideoSize animMarkup = EveAnimatedEmojiHelper.toVideoSizeMarkup(animSpec);
         if (animMarkup != null && EveAnimatedEmojiHelper.isMtprotoAvailable()) {
             VectorAvatarThumbDrawable vectorDrawable = new VectorAvatarThumbDrawable(animMarkup, true, VectorAvatarThumbDrawable.TYPE_PROFILE);
-            vectorDrawable.setRoundRadius(dp(sizeDp / 2f));
+            vectorDrawable.setRoundRadius(roundRadiusPx);
             vectorDrawable.setParent(avatarView.getImageReceiver());
             avatarView.getImageReceiver().setAllowStartAnimation(true);
             avatarView.getImageReceiver().setAllowStartLottieAnimation(true);
             avatarView.getImageReceiver().setAutoRepeat(1);
             avatarView.setImageDrawable(vectorDrawable);
+            View.OnAttachStateChangeListener attachListener = new View.OnAttachStateChangeListener() {
+                @Override
+                public void onViewAttachedToWindow(@NonNull View v) {
+                    vectorDrawable.setParent(avatarView.getImageReceiver());
+                    avatarView.getImageReceiver().onAttachedToWindow();
+                    vectorDrawable.onAttachedToWindow(avatarView.getImageReceiver());
+                    avatarView.invalidate();
+                }
+
+                @Override
+                public void onViewDetachedFromWindow(@NonNull View v) {
+                    vectorDrawable.onDetachedFromWindow(avatarView.getImageReceiver());
+                }
+            };
+            EXAM_AVATAR_ATTACH_LISTENERS.put(avatarView, attachListener);
+            avatarView.addOnAttachStateChangeListener(attachListener);
+            if (avatarView.isAttachedToWindow()) {
+                avatarView.getImageReceiver().onAttachedToWindow();
+                vectorDrawable.onAttachedToWindow(avatarView.getImageReceiver());
+                avatarView.invalidate();
+            }
             return;
         }
 
@@ -754,10 +805,9 @@ public final class EveAdminUiChrome {
                     Theme.getColor(Theme.keys_avatar_background2[avatarColor], resourcesProvider)
             );
         }
-        if (!resolvedUrl.isEmpty()) {
+        if (isLoadableAvatarUrl(resolvedUrl)) {
             avatarView.setImage(ImageLocation.getForPath(resolvedUrl), "100_100", avatarDrawable, null);
         } else {
-            avatarView.setImage(null, "50_50", avatarDrawable, null);
             avatarView.setImageDrawable(avatarDrawable);
         }
     }

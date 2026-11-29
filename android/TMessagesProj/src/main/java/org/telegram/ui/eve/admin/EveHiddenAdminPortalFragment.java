@@ -221,7 +221,7 @@ public class EveHiddenAdminPortalFragment extends BaseFragment {
         EveAuthManager auth = EveAuthManager.getInstance();
         EveUserProfile profile = auth.getCachedProfile();
         String cloudSubtitle = (auth.isSignedInAccount() && profile != null && !profile.email.isEmpty())
-                ? (profile.email + (!profile.eveId.isEmpty() ? " • " + profile.eveId : ""))
+                ? profile.email
                 : "Switch or refresh Admin Gmail account";
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_EVE_CLOUD_ACCOUNT,
@@ -267,9 +267,6 @@ public class EveHiddenAdminPortalFragment extends BaseFragment {
         StringBuilder details = new StringBuilder();
         if (profile != null && !profile.email.isEmpty()) {
             details.append("Email: ").append(profile.email).append("\n");
-        }
-        if (profile != null && !profile.eveId.isEmpty()) {
-            details.append("EVE ID: ").append(profile.eveId).append("\n");
         }
         details.append("Role: ").append(EveAdminConfig.isServerAdminProfile(profile) ? "EVE Administrator" : "Student");
 

@@ -284,6 +284,34 @@ public class EmojiView extends FrameLayout implements
     private boolean firstTabUpdate;
     private ChooseStickerActionTracker chooseStickerActionTracker;
 
+    private int getTabTypeAt(int position) {
+        if (position >= 0 && position < currentTabs.size()) {
+            return currentTabs.get(position).type;
+        }
+        return TAB_EMOJI;
+    }
+
+    private int findTabPosition(int tabType) {
+        for (int i = 0; i < currentTabs.size(); i++) {
+            if (currentTabs.get(i).type == tabType) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    @Nullable
+    private SearchField getSearchFieldForTabType(int tabType) {
+        if (tabType == TAB_EMOJI) {
+            return emojiSearchField;
+        } else if (tabType == TAB_GIFS) {
+            return gifSearchField;
+        } else if (tabType == TAB_STICKERS) {
+            return stickersSearchField;
+        }
+        return null;
+    }
+
     public void setAllow(boolean allowStickers, boolean allowGifs, boolean animated) {
         setAllow(true, allowStickers, allowGifs, animated);
     }
@@ -874,10 +902,12 @@ public class EmojiView extends FrameLayout implements
                         return super.onTouchEvent(event);
                     }
                     if (event.getAction() == MotionEvent.ACTION_DOWN) {
-                        if (!delegate.isSearchOpened()) {
+                        if (delegate == null || !delegate.isSearchOpened()) {
                             openSearch(SearchField.this);
                         }
-                        delegate.onSearchOpenClose(type == 1 ? 2 : 1);
+                        if (delegate != null) {
+                            delegate.onSearchOpenClose(type == 1 ? 2 : 1);
+                        }
                         searchEditText.requestFocus();
                         AndroidUtilities.showKeyboard(searchEditText);
                     }
@@ -1006,13 +1036,21 @@ public class EmojiView extends FrameLayout implements
                     if (category == recent) {
                         showInputBoxGradient(false);
                         categoriesListView.selectCategory(recent);
-                        gifSearchField.searchEditText.setText("");
-                        gifLayoutManager.scrollToPositionWithOffset(0, 0);
+                        if (gifSearchField != null && gifSearchField.searchEditText != null) {
+                            gifSearchField.searchEditText.setText("");
+                        }
+                        if (gifLayoutManager != null) {
+                            gifLayoutManager.scrollToPositionWithOffset(0, 0);
+                        }
                         return;
                     } else if (category == trending) {
                         showInputBoxGradient(false);
-                        gifSearchField.searchEditText.setText("");
-                        gifLayoutManager.scrollToPositionWithOffset(gifAdapter.trendingSectionItem, -dp(4));
+                        if (gifSearchField != null && gifSearchField.searchEditText != null) {
+                            gifSearchField.searchEditText.setText("");
+                        }
+                        if (gifLayoutManager != null && gifAdapter != null) {
+                            gifLayoutManager.scrollToPositionWithOffset(gifAdapter.trendingSectionItem, -dp(4));
+                        }
                         categoriesListView.selectCategory(trending);
                         final ArrayList<String> gifSearchEmojies = MessagesController.getInstance(currentAccount).gifSearchEmojies;
                         if (!gifSearchEmojies.isEmpty()) {
@@ -1678,7 +1716,7 @@ public class EmojiView extends FrameLayout implements
 
                 if (viewEmoji.isRecent) {
                     RecyclerListView.ViewHolder holder = emojiGridView.findContainingViewHolder(view);
-                    if (holder != null && holder.getAdapterPosition() <= getRecentEmoji().size()) {
+                    if (holder != null && holder.getAdapterPosition() <= getRecentEmoji().size() && delegate != null) {
                         delegate.onClearEmojiRecent();
                     }
                     emojiGridView.clearTouchesFor(view);
@@ -2355,7 +2393,9 @@ public class EmojiView extends FrameLayout implements
                     return;
                 }
                 cell.disable();
-                delegate.onStickerSelected(cell, cell.getSticker(), query, cell.getParentObject(), cell.getSendAnimationData(), true, 0, 0);
+                if (delegate != null) {
+                    delegate.onStickerSelected(cell, cell.getSticker(), query, cell.getParentObject(), cell.getSendAnimationData(), true, 0, 0);
+                }
             };
             stickersGridView.setOnItemClickListener(stickersOnItemClickListener);
             ThemeBind.listGlowColor(stickersGridView, Theme.key_chat_emojiPanelBackground, resourcesProvider);
@@ -2483,7 +2523,7 @@ public class EmojiView extends FrameLayout implements
                     Paint paint = new Paint();
                     @Override
                     protected void dispatchDraw(Canvas canvas) {
-                        float searchProgress = delegate.getProgressToSearchOpened();
+                        float searchProgress = delegate != null ? delegate.getProgressToSearchOpened() : 0f;
                         float searchProgressOffset = AndroidUtilities.dp(50) * searchProgress;
                         if (searchProgressOffset > getMeasuredHeight()) {
                             return;
@@ -2599,9 +2639,10 @@ public class EmojiView extends FrameLayout implements
 
             @Override
             public void setCurrentItem(int item, boolean smoothScroll) {
-                startStopVisibleGifs(item == 1);
+                int targetType = getTabTypeAt(item);
+                startStopVisibleGifs(targetType == TAB_GIFS);
                 if (item == getCurrentItem()) {
-                    if (item == 0) {
+                    if (targetType == TAB_EMOJI) {
                         tabsMinusDy[Type.EMOJIS] = 0;
                         ObjectAnimator animator = ObjectAnimator.ofFloat(emojiTabs, TRANSLATION_Y, 0);
                         animator.setDuration(150);
@@ -2611,9 +2652,9 @@ public class EmojiView extends FrameLayout implements
                         if (emojiTabs != null) {
                             emojiTabs.select(0);
                         }
-                    } else if (item == 1) {
+                    } else if (targetType == TAB_GIFS && gifGridView != null) {
                         gifGridView.smoothScrollToPosition(0);
-                    } else {
+                    } else if (targetType == TAB_STICKERS && stickersGridView != null) {
                         stickersGridView.smoothScrollToPosition(1);
                     }
                     return;
@@ -2709,53 +2750,41 @@ public class EmojiView extends FrameLayout implements
                     checkGridVisibility(position, positionOffset);
                     EmojiView.this.onPageScrolled(position, getMeasuredWidth() - getPaddingLeft() - getPaddingRight(), positionOffsetPixels);
                     showBottomTab(true, true);
-                    SearchField currentField;
-                    int p = pager.getCurrentItem();
-                    if (p == 0) {
-                        currentField = emojiSearchField;
-                    } else if (p == 1) {
-                        currentField = gifSearchField;
-                    } else {
-                        currentField = stickersSearchField;
-                    }
-                    String currentFieldText = currentField.searchEditText.getText().toString();
-                    for (int a = 0; a < 3; a++) {
-                        SearchField field;
-                        if (a == 0) {
-                            field = emojiSearchField;
-                        } else if (a == 1) {
-                            field = gifSearchField;
-                        } else {
-                            field = stickersSearchField;
+                    SearchField currentField = getSearchFieldForTabType(getTabTypeAt(pager.getCurrentItem()));
+                    if (currentField != null && currentField.searchEditText != null) {
+                        String currentFieldText = currentField.searchEditText.getText().toString();
+                        for (int a = 0; a < 3; a++) {
+                            SearchField field;
+                            if (a == 0) {
+                                field = emojiSearchField;
+                            } else if (a == 1) {
+                                field = gifSearchField;
+                            } else {
+                                field = stickersSearchField;
+                            }
+                            if (field == null || field == currentField || field.searchEditText == null || field.searchEditText.getText().toString().equals(currentFieldText)) {
+                                continue;
+                            }
+                            field.searchEditText.setText(currentFieldText);
+                            field.searchEditText.setSelection(currentFieldText.length());
                         }
-                        if (field == null || field == currentField || field.searchEditText == null || field.searchEditText.getText().toString().equals(currentFieldText)) {
-                            continue;
-                        }
-                        field.searchEditText.setText(currentFieldText);
-                        field.searchEditText.setSelection(currentFieldText.length());
                     }
-                    startStopVisibleGifs((position == 0 && positionOffset > 0) || position == 1);
+                    int tabType = getTabTypeAt(position);
+                    int nextTabType = getTabTypeAt(position + 1);
+                    startStopVisibleGifs((positionOffset > 0 && nextTabType == TAB_GIFS) || tabType == TAB_GIFS);
                     updateStickerTabsPosition();
                 }
 
                 @Override
                 public void onPageSelected(int position) {
                     saveNewPage();
-                    showBackspaceButton(position == 0, true);
-                    showStickerSettingsButton(position == 2 && (shouldDrawBackground || shouldDrawStickerSettings), true);
-                    if (delegate.isSearchOpened()) {
-                        if (position == 0) {
-                            if (emojiSearchField != null) {
-                                emojiSearchField.searchEditText.requestFocus();
-                            }
-                        } else if (position == 1) {
-                            if (gifSearchField != null) {
-                                gifSearchField.searchEditText.requestFocus();
-                            }
-                        } else {
-                            if (stickersSearchField != null) {
-                                stickersSearchField.searchEditText.requestFocus();
-                            }
+                    int tabType = getTabTypeAt(position);
+                    showBackspaceButton(tabType == TAB_EMOJI, true);
+                    showStickerSettingsButton(tabType == TAB_STICKERS && (shouldDrawBackground || shouldDrawStickerSettings), true);
+                    if (delegate != null && delegate.isSearchOpened()) {
+                        SearchField field = getSearchFieldForTabType(tabType);
+                        if (field != null && field.searchEditText != null) {
+                            field.searchEditText.requestFocus();
                         }
                     }
                 }
@@ -2775,16 +2804,8 @@ public class EmojiView extends FrameLayout implements
             searchButton.setVisibility(View.GONE);
             bottomTabContainer.addView(searchButton, LayoutHelper.createFrame(48, 48, Gravity.BOTTOM | Gravity.LEFT, 2, 0, 2, 0));
             searchButton.setOnClickListener(v -> {
-                SearchField currentField;
-                int currentItem = pager.getCurrentItem();
-                if (currentItem == 0) {
-                    currentField = emojiSearchField;
-                } else if (currentItem == 1) {
-                    currentField = gifSearchField;
-                } else {
-                    currentField = stickersSearchField;
-                }
-                if (currentField == null) {
+                SearchField currentField = getSearchFieldForTabType(getTabTypeAt(pager.getCurrentItem()));
+                if (currentField == null || currentField.searchEditText == null) {
                     return;
                 }
                 currentField.searchEditText.requestFocus();
@@ -3819,33 +3840,25 @@ public class EmojiView extends FrameLayout implements
     }
 
     private void checkGridVisibility(int position, float positionOffset) {
-        if (stickersContainer == null || gifContainer == null) {
-            return;
+        int tabType = getTabTypeAt(position);
+        int nextTabType = positionOffset != 0 && (position + 1) < currentTabs.size() ? getTabTypeAt(position + 1) : -1;
+        boolean showEmoji = tabType == TAB_EMOJI || nextTabType == TAB_EMOJI;
+        boolean showGifsTab = tabType == TAB_GIFS || nextTabType == TAB_GIFS;
+        boolean showStickers = tabType == TAB_STICKERS || nextTabType == TAB_STICKERS;
+        if (emojiGridView != null) {
+            emojiGridView.setVisibility(showEmoji ? View.VISIBLE : View.GONE);
         }
-        if (position == 0) {
-            emojiGridView.setVisibility(View.VISIBLE);
-            gifGridView.setVisibility(positionOffset == 0 ? View.GONE : View.VISIBLE);
-            gifTabs.setVisibility(positionOffset == 0 ? View.GONE : View.VISIBLE);
-            stickersGridView.setVisibility(View.GONE);
-            if (stickersTabContainer != null) {
-                stickersTabContainer.setVisibility(View.GONE);
-            }
-        } else if (position == 1) {
-            emojiGridView.setVisibility(View.GONE);
-            gifGridView.setVisibility(View.VISIBLE);
-            gifTabs.setVisibility(View.VISIBLE);
-            stickersGridView.setVisibility(positionOffset == 0 ? View.GONE : View.VISIBLE);
-            if (stickersTabContainer != null) {
-                stickersTabContainer.setVisibility(positionOffset == 0 ? View.GONE : View.VISIBLE);
-            }
-        } else if (position == 2) {
-            emojiGridView.setVisibility(View.GONE);
-            gifGridView.setVisibility(View.GONE);
-            gifTabs.setVisibility(View.GONE);
-            stickersGridView.setVisibility(View.VISIBLE);
-            if (stickersTabContainer != null) {
-                stickersTabContainer.setVisibility(View.VISIBLE);
-            }
+        if (gifGridView != null) {
+            gifGridView.setVisibility(showGifsTab ? View.VISIBLE : View.GONE);
+        }
+        if (gifTabs != null) {
+            gifTabs.setVisibility(showGifsTab ? View.VISIBLE : View.GONE);
+        }
+        if (stickersGridView != null) {
+            stickersGridView.setVisibility(showStickers ? View.VISIBLE : View.GONE);
+        }
+        if (stickersTabContainer != null) {
+            stickersTabContainer.setVisibility(showStickers ? View.VISIBLE : View.GONE);
         }
     }
 
@@ -4996,9 +5009,10 @@ public class EmojiView extends FrameLayout implements
         }
 
         int currentItem = pager.getCurrentItem();
-        if (currentItem == 2 && scrollToSet != -1) {
+        int currentTabType = getTabTypeAt(currentItem);
+        if (currentTabType == TAB_STICKERS && scrollToSet != -1) {
             TLRPC.TL_messages_stickerSet set = MediaDataController.getInstance(currentAccount).getStickerSetById(scrollToSet);
-            if (set != null) {
+            if (set != null && stickersGridAdapter != null) {
                 int pos = stickersGridAdapter.getPositionForPack(set);
                 if (pos >= 0 && pos < stickersGridAdapter.getItemCount()) {
                     scrollStickersToPosition(pos, AndroidUtilities.dp(36 + 12));
@@ -5011,6 +5025,7 @@ public class EmojiView extends FrameLayout implements
         }
 
         for (int a = 0; a < 3; a++) {
+            int fieldTabType = a == 0 ? TAB_EMOJI : (a == 1 ? TAB_GIFS : TAB_STICKERS);
             SearchField currentField;
             RecyclerListView gridView;
             GridLayoutManager layoutManager;
@@ -5037,13 +5052,15 @@ public class EmojiView extends FrameLayout implements
                 continue;
             }
 
-            currentField.searchEditText.setText("");
+            if (currentField.searchEditText != null) {
+                currentField.searchEditText.setText("");
+            }
             if (currentField.categoriesListView != null) {
                 currentField.categoriesListView.selectCategory(null);
                 currentField.categoriesListView.scrollToStart();
             }
 
-            if (a == currentItem && animated) {
+            if (fieldTabType == currentTabType && animated && gridView != null && layoutManager != null) {
                 searchAnimation = new AnimatorSet();
                 if (tabStrip != null && a != 1) {
                     searchAnimation.playTogether(
@@ -5103,7 +5120,7 @@ public class EmojiView extends FrameLayout implements
                 layoutManager.scrollToPositionWithOffset(0, 0);
             }
         }
-        if (!animated) {
+        if (!animated && delegate != null) {
             delegate.onSearchOpenClose(0);
         }
     }
@@ -5575,10 +5592,10 @@ public class EmojiView extends FrameLayout implements
             return;
         }
         int newPage;
-        int currentItem = pager.getCurrentItem();
-        if (currentItem == 2) {
+        int currentType = getTabTypeAt(pager.getCurrentItem());
+        if (currentType == TAB_STICKERS) {
             newPage = 1;
-        } else if (currentItem == 1) {
+        } else if (currentType == TAB_GIFS) {
             newPage = 2;
         } else {
             newPage = 0;
@@ -5598,9 +5615,10 @@ public class EmojiView extends FrameLayout implements
         if (delegate == null) {
             return;
         }
-        if (position == 1) {
+        int tabType = getTabTypeAt(position);
+        if (tabType == TAB_GIFS) {
             delegate.onTabOpened(positionOffsetPixels != 0 ? 2 : 0);
-        } else if (position == 2) {
+        } else if (tabType == TAB_STICKERS) {
             delegate.onTabOpened(3);
         } else {
             delegate.onTabOpened(0);
@@ -6197,7 +6215,14 @@ public class EmojiView extends FrameLayout implements
         if (currentPage == 0 && emojiBanned) {
             currentPage = 1;
         }
-        if (currentPage == 0 || forceEmoji || currentTabs.size() == 1) {
+        int targetType = TAB_EMOJI;
+        if (currentPage == 1) {
+            targetType = TAB_STICKERS;
+        } else if (currentPage == 2) {
+            targetType = TAB_GIFS;
+        }
+        int targetPos = findTabPosition(targetType);
+        if (forceEmoji || currentTabs.size() <= 1 || targetPos < 0 || targetType == TAB_EMOJI) {
             showBackspaceButton(true, false);
             showStickerSettingsButton(false, false);
             if (pager.getCurrentItem() != 0) {
@@ -6218,11 +6243,11 @@ public class EmojiView extends FrameLayout implements
                     }
                 }, 350);
             }
-        } else if (currentPage == 1) {
+        } else if (targetType == TAB_STICKERS) {
             showBackspaceButton(false, false);
             showStickerSettingsButton(shouldDrawBackground || shouldDrawStickerSettings, false);
-            if (pager.getCurrentItem() != 2) {
-                pager.setCurrentItem(2, false);
+            if (pager.getCurrentItem() != targetPos) {
+                pager.setCurrentItem(targetPos, false);
             }
             if (stickersTab != null) {
                 firstTabUpdate = true;
@@ -6234,13 +6259,15 @@ public class EmojiView extends FrameLayout implements
                     stickersTab.selectTab(stickersTabOffset);
                 }
                 firstTabUpdate = false;
-                stickersLayoutManager.scrollToPositionWithOffset(0, 0);
+                if (stickersLayoutManager != null) {
+                    stickersLayoutManager.scrollToPositionWithOffset(0, 0);
+                }
             }
-        } else if (currentPage == 2) {
+        } else if (targetType == TAB_GIFS) {
             showBackspaceButton(false, false);
             showStickerSettingsButton(false, false);
-            if (pager.getCurrentItem() != 1) {
-                pager.setCurrentItem(1, false);
+            if (pager.getCurrentItem() != targetPos) {
+                pager.setCurrentItem(targetPos, false);
             }
             if (gifTabs != null) {
                 gifTabs.selectTab(0);
@@ -6419,7 +6446,8 @@ public class EmojiView extends FrameLayout implements
         } else {
             currentChatId = 0;
         }
-        View view = typeTabs.getTab(stickersBanned ? 2 : 0);
+        int tabIdx = findTabPosition(stickersBanned ? TAB_STICKERS : TAB_EMOJI);
+        View view = tabIdx >= 0 ? typeTabs.getTab(tabIdx) : null;
         if (view != null) {
             view.setAlpha(currentChatId != 0 ? 0.15f : 1.0f);
             if (stickersBanned) {
@@ -6429,10 +6457,11 @@ public class EmojiView extends FrameLayout implements
                     pager.setCurrentItem(0, false);
                 }
             } else {
-                if (currentChatId != 0 && pager.getCurrentItem() != 1) {
+                int gifPos = findTabPosition(TAB_GIFS);
+                if (currentChatId != 0 && gifPos >= 0 && pager.getCurrentItem() != gifPos) {
                     showBackspaceButton(false, true);
                     showStickerSettingsButton(false, true);
-                    pager.setCurrentItem(1, false);
+                    pager.setCurrentItem(gifPos, false);
                 }
             }
         }
@@ -8711,12 +8740,12 @@ public class EmojiView extends FrameLayout implements
         }
 
         public CharSequence getPageTitle(int position) {
-            switch (position) {
-                case 0:
+            switch (getTabTypeAt(position)) {
+                case TAB_EMOJI:
                     return getString(R.string.Emoji);
-                case 1:
+                case TAB_GIFS:
                     return getString(R.string.AccDescrGIFs);
-                case 2:
+                case TAB_STICKERS:
                     return getString(R.string.AccDescrStickers);
             }
             return null;
@@ -8724,7 +8753,7 @@ public class EmojiView extends FrameLayout implements
 
         @Override
         public int getTabPadding(int position) {
-            return AndroidUtilities.dp(position == 1 ? 12 : 18);
+            return AndroidUtilities.dp(getTabTypeAt(position) == TAB_GIFS ? 12 : 18);
         }
 
         @Override

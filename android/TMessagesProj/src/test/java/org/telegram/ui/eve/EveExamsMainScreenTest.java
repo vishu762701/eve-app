@@ -84,7 +84,7 @@ public class EveExamsMainScreenTest {
         assertTrue(dialog.message.contains("60 min"));
         assertTrue(dialog.message.contains("100 Qs"));
         assertTrue(dialog.message.contains("Full Mock 2"));
-        assertTrue(dialog.verified);
+        assertFalse(dialog.verified);
 
         List<EveExamModels.ExamSummary> filtered = EveExamDialogsMapper.filterExams(parsed, "upsc");
         assertEquals(1, filtered.size());

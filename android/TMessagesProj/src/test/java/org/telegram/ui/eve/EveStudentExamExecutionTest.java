@@ -469,13 +469,11 @@ public class EveStudentExamExecutionTest {
         assertEquals(EveHomeBannerCarouselView.computeBannerHeightPx() + org.telegram.messenger.AndroidUtilities.dp(24),
                 EveHomeBannerCarouselView.computeTotalHeightPx(3));
 
-        // 12. Task 3: Exam Tabs (EveSubExamsFragment & EveExamTestsFragment) Telegram Channel/Group UI & user exam details
+        // 12. Phase 3: Clean Telegram Chat-List UI (EveSubExamsFragment & EveExamTestsFragment using EveExamChatRowCell)
+        assertNotNull(Class.forName("org.telegram.ui.eve.exams.EveExamChatRowCell"));
+        assertNotNull(Class.forName("org.telegram.ui.eve.exams.EveExamChatRowCell$Payload"));
+        assertNotNull(Class.forName("org.telegram.ui.eve.exams.EveExamChatRowCell$Factory"));
         assertNotNull(Class.forName("org.telegram.ui.eve.exams.EveExamChannelUi"));
-        assertNotNull(Class.forName("org.telegram.ui.eve.exams.EveExamChannelUi$ChannelPillCell"));
-        assertNotNull(Class.forName("org.telegram.ui.eve.exams.EveExamChannelUi$PinnedExamInfoBubbleCell"));
-        assertNotNull(Class.forName("org.telegram.ui.eve.exams.EveExamChannelUi$SubExamChannelBubbleCell"));
-        assertNotNull(Class.forName("org.telegram.ui.eve.exams.EveExamChannelUi$MockTestChannelBubbleCell"));
-        assertNotNull(Class.forName("org.telegram.ui.eve.exams.EveExamChannelUi$ChannelBottomActionBar"));
 
         java.util.Map<String, Double> cutoffs = new java.util.HashMap<>();
         cutoffs.put("General", 15.0);
@@ -488,54 +486,19 @@ public class EveStudentExamExecutionTest {
                 "sub-quant", "Quant Speed Drill", 25, "SSC", 20, "Drill 1", "0.25",
                 "ex-ch", "live", 1700000000000L, 3, "Drill 1", 1700000);
 
-        org.telegram.ui.eve.auth.EveUserProfile obcStudent = new org.telegram.ui.eve.auth.EveUserProfile(
-                "u-1", "EVE0101", "Aarav", "aarav@example.com", "", "google.com",
-                true, org.telegram.ui.eve.auth.EveUserProfile.STATUS_ACTIVE, false,
-                "aarav", "OBC", "", 1L, 1L, 1L, true);
-
-        java.util.List<EveExamModels.GeneratedTestSummary> channelTests = java.util.Arrays.asList(
-                launchTest,
-                new EveExamModels.GeneratedTestSummary("gt-2", "ex-ch", "SSC", "Mock 2", "Mock 2", 2000L, "live", 20, 0L)
-        );
-        EveExamModels.AttemptResult subAttempt = new EveExamModels.AttemptResult(
-                "att-sub-1", "sub-quant__d1", "Quant Speed Drill", "SSC", "Aarav",
-                16.0, 20, 16, 4, 0, 9000L, 420, 1, java.util.Collections.emptyList());
-        EveExamModels.AttemptResult mainAttempt = new EveExamModels.AttemptResult(
-                "att-main-1", "ex-ch__gt-1", "SSC CGL Tier 1", "SSC", "Aarav",
-                14.0, 20, 15, 4, 1, 8000L, 540, 1, java.util.Collections.emptyList());
-        java.util.List<EveExamModels.AttemptResult> history = java.util.Arrays.asList(mainAttempt, subAttempt);
-
-        org.telegram.ui.eve.exams.EveExamChannelUi.UserExamOverview mainOverview =
-                org.telegram.ui.eve.exams.EveExamChannelUi.computeUserExamOverview(
-                        channelExam, null, channelTests, history, obcStudent);
-        assertEquals("Aarav", mainOverview.studentName);
-        assertEquals("OBC", mainOverview.studentCategory);
-        assertEquals(Double.valueOf(13.5), mainOverview.categoryCutoff);
-        assertEquals(1, mainOverview.uniqueTestsAttempted);
-        assertEquals(2, mainOverview.totalLiveTests);
-        assertEquals(70, mainOverview.bestPercent);
-        assertTrue(mainOverview.userHeaderLine.contains("Aarav"));
-        assertTrue(mainOverview.userHeaderLine.contains("OBC"));
-        assertTrue(mainOverview.userHeaderLine.contains("13.5"));
-        assertTrue(mainOverview.progressLine.contains("1/2 tests attempted"));
-        assertTrue(mainOverview.progressLine.contains("Best 70%"));
-
-        org.telegram.ui.eve.exams.EveExamChannelUi.UserExamOverview parentOverviewWithSubs =
-                org.telegram.ui.eve.exams.EveExamChannelUi.computeUserExamOverview(
-                        channelExam, java.util.Collections.singletonList(childSubExam), null, history, obcStudent);
-        assertEquals(2, parentOverviewWithSubs.totalAttempts);
-        assertEquals(80, parentOverviewWithSubs.bestPercent);
-
-        org.telegram.ui.eve.exams.EveExamChannelUi.SubExamProgress subProg =
-                org.telegram.ui.eve.exams.EveExamChannelUi.computeSubExamProgress("sub-quant", history);
-        assertEquals(1, subProg.attemptedTests);
-        assertEquals(80, subProg.bestPercent);
-        assertEquals("16/20", subProg.bestScoreLabel);
-
-        assertEquals("Mock Tests", org.telegram.ui.eve.exams.EveExamChannelUi.formatDayDividerLabel(0L, "Mock Tests"));
-        assertEquals("Today", org.telegram.ui.eve.exams.EveExamChannelUi.formatDayDividerLabel(System.currentTimeMillis(), "Mock Tests"));
-        assertEquals("No Negative Marking", org.telegram.ui.eve.exams.EveExamChannelUi.formatNegativeMarking("0"));
-        assertEquals("Negative -0.25", org.telegram.ui.eve.exams.EveExamChannelUi.formatNegativeMarking("0.25"));
+        org.telegram.ui.eve.exams.EveExamChatRowCell.Payload subRowPayload =
+                new org.telegram.ui.eve.exams.EveExamChatRowCell.Payload(
+                        childSubExam.id,
+                        childSubExam.examName,
+                        org.telegram.ui.eve.exams.EveExamDialogsMapper.buildExamSubtitle(childSubExam),
+                        childSubExam.avatarUrl,
+                        childSubExam.avatarEmoji,
+                        childSubExam.avatarColor,
+                        String.valueOf(childSubExam.liveTestCount),
+                        org.telegram.ui.eve.exams.EveExamChatRowCell.BADGE_SOLID_COUNTER);
+        assertEquals("Quant Speed Drill", subRowPayload.title);
+        assertEquals("3", subRowPayload.badge);
+        assertEquals(org.telegram.ui.eve.exams.EveExamChatRowCell.BADGE_SOLID_COUNTER, subRowPayload.badgeStyle);
 
         org.telegram.ui.eve.exams.EveSubExamsFragment subFrag =
                 new org.telegram.ui.eve.exams.EveSubExamsFragment(channelExam);

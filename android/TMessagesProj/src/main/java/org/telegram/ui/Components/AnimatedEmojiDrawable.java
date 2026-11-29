@@ -464,6 +464,7 @@ public class AnimatedEmojiDrawable extends Drawable {
         this.currentAccount = currentAccount;
         this.cacheType = cacheType;
         updateSize();
+        updateLiteModeValues();
         this.documentId = documentId;
         getDocumentFetcher(currentAccount).fetchDocument(documentId, document -> {
             this.document = document;
@@ -475,6 +476,7 @@ public class AnimatedEmojiDrawable extends Drawable {
         this.currentAccount = currentAccount;
         this.cacheType = cacheType;
         updateSize();
+        updateLiteModeValues();
         this.documentId = documentId;
         this.absolutePath = absolutePath;
         getDocumentFetcher(currentAccount).fetchDocument(documentId, document -> {
@@ -668,7 +670,7 @@ public class AnimatedEmojiDrawable extends Drawable {
         } else if (cacheType == STANDARD_LOTTIE_FRAME) {
             imageReceiver.setImage(null, null, mediaLocation, mediaFilter, null, null, thumbDrawable, document.size, null, document, 1);
         } else {
-            if (onlyStaticPreview || (!liteModeKeyboard && cacheType != CACHE_TYPE_AVATAR_CONSTRUCTOR_PREVIEW)) {
+            if (onlyStaticPreview || (!liteModeKeyboard && cacheType != CACHE_TYPE_AVATAR_CONSTRUCTOR_PREVIEW && cacheType != CACHE_TYPE_AVATAR_CONSTRUCTOR_PREVIEW2)) {
                 ImageLocation thumbLocation = null;
                 if (cacheType == CACHE_TYPE_ALERT_PREVIEW_STATIC_WITH_THUMB) {
                     thumbLocation = ImageLocation.getForDocument(thumb, document);

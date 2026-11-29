@@ -896,7 +896,7 @@ public final class EveAdminDialogs {
         Activity activity = fragment.getParentActivity();
         if (activity == null) return;
         LinearLayout container = makeFormContainer(activity);
-        EditText queryInput = addField(activity, container, "Search by name, email, or EVE ID (blank = latest)", "", InputType.TYPE_CLASS_TEXT);
+        EditText queryInput = addField(activity, container, "Search by name, @username, phone, or email (blank = latest)", "", InputType.TYPE_CLASS_TEXT);
         new AlertDialog.Builder(activity)
                 .setTitle("Student Management")
                 .setView(wrapScroll(activity, container))
@@ -940,8 +940,11 @@ public final class EveAdminDialogs {
                 "Grant EVE Premium (30 Days)",
                 "Revoke EVE Premium"
         };
+        String identitySuffix = !student.username.isEmpty()
+                ? ("@" + student.username)
+                : (!student.phone.isEmpty() ? student.phone : student.email);
         new AlertDialog.Builder(activity)
-                .setTitle(student.displayName + " (" + student.eveId + ")")
+                .setTitle(!TextUtils.isEmpty(identitySuffix) ? (student.displayName + " (" + identitySuffix + ")") : student.displayName)
                 .setItems(actions, (d, which) -> {
                     if (which == 0) {
                         EveAdminRepository.ResultCallback<List<EveAdminModels.StudentAttemptItem>> acb = callback(fragment, attempts -> {

@@ -103,7 +103,7 @@ public final class EveExamDialogsMapper {
         custom.unread_count = exam.liveTestCount;
         custom.date = exam.latestTestTimestampSec;
         custom.type = 1;
-        custom.verified = exam.liveTestCount > 0;
+        custom.verified = false;
         custom.pinned = exam.isPinned;
         custom.muted = false;
         custom.isMedia = false;

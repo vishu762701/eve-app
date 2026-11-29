@@ -787,7 +787,6 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
         }
     }
 
-    private ArrayList<Integer> accountNumbers = new ArrayList<>();
     private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
         if (searchItem.isSearchFieldVisible2()) {
             items.add(UItem.asSpace(ActionBar.getCurrentActionBarHeight()));
@@ -796,24 +795,6 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
         }
 
         items.add(UItem.asCustomShadow(topView, 200 - 12));
-
-        accountNumbers.clear();
-        int freeAccountSlot = -1;
-        for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
-            UserConfig uc = UserConfig.getInstance(a);
-            boolean isRealTg = uc.isClientActivated()
-                    && org.telegram.ui.eve.auth.EveTelegramSessionManager.getInstance().isRealMtprotoSession(a);
-            if (isRealTg) {
-                if (a != currentAccount) {
-                    accountNumbers.add(a);
-                }
-            } else if (freeAccountSlot < 0) {
-                freeAccountSlot = a;
-            }
-        }
-        Collections.sort(accountNumbers, (o1, o2) -> Long.compare(
-                UserConfig.getInstance(o1).loginTime,
-                UserConfig.getInstance(o2).loginTime));
 
         final Set<String> suggestions = getMessagesController().pendingSuggestions;
         if (suggestions.contains("PREMIUM_GRACE")) {
@@ -841,22 +822,6 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
                     getMessagesController().removeSuggestion(0, "VALIDATE_PASSWORD");
                 }
             ));
-            items.add(UItem.asShadow(null));
-        }
-
-        if (!accountNumbers.isEmpty() || freeAccountSlot >= 0) {
-            items.add(UItem.asHeader(getString(R.string.SettingsAccounts)));
-            if (freeAccountSlot >= 0) {
-                items.add(UserInfoActivity.InfoCell.Factory.of(
-                        EVE_SETTINGS_ITEM_ADD_ACCOUNT,
-                        R.drawable.outline_add_account,
-                        getString(R.string.AddAccount),
-                        null,
-                        0).accent());
-            }
-            for (int i = 0; i < accountNumbers.size(); ++i) {
-                items.add(AccountCell.Factory.of(i, accountNumbers.get(i)));
-            }
             items.add(UItem.asShadow(null));
         }
 
@@ -1185,9 +1150,6 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
         if (auth.isSignedInAccount() && profile != null && !profile.email.isEmpty()) {
             StringBuilder details = new StringBuilder();
             details.append("Email: ").append(profile.email).append("\n");
-            if (!profile.eveId.isEmpty()) {
-                details.append("EVE ID: ").append(profile.eveId).append("\n");
-            }
             details.append("Role: ").append(org.telegram.ui.eve.admin.EveAdminConfig.isServerAdminProfile(profile) ? "EVE Administrator" : "Student");
             showDialog(new AlertDialog.Builder(activity, resourceProvider)
                     .setTitle(getString(R.string.EveCloudAccount))

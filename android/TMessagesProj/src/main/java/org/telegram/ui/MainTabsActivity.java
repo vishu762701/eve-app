@@ -633,10 +633,83 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
     }
 
     public boolean openAccountSelector(View button) {
-        // EVE-PATCH: Telegram multi-account switcher disabled; EVE uses a single independent Google/Firebase session.
-        if (button != null) {
-            selectTab(POSITION_PROFILE, true);
+        final ArrayList<Integer> accountNumbers = new ArrayList<>();
+        int freeAccountSlot = -1;
+        for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+            UserConfig uc = UserConfig.getInstance(a);
+            boolean isRealTg = uc.isClientActivated()
+                    && org.telegram.ui.eve.auth.EveTelegramSessionManager.getInstance().isRealMtprotoSession(a);
+            if (isRealTg) {
+                accountNumbers.add(a);
+            } else if (freeAccountSlot < 0) {
+                freeAccountSlot = a;
+            }
         }
+        Collections.sort(accountNumbers, (o1, o2) -> Long.compare(
+                UserConfig.getInstance(o1).loginTime,
+                UserConfig.getInstance(o2).loginTime));
+
+        ItemOptions o = ItemOptions.makeOptions(this, button);
+        if (freeAccountSlot >= 0 || accountNumbers.size() < UserConfig.MAX_ACCOUNT_COUNT) {
+            o.add(R.drawable.msg_addbot, getString(R.string.AddAccount), () -> {
+                Integer availableAccount = null;
+                for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+                    UserConfig uc = UserConfig.getInstance(a);
+                    if (!uc.isClientActivated()
+                            || !org.telegram.ui.eve.auth.EveTelegramSessionManager.getInstance().isRealMtprotoSession(a)) {
+                        availableAccount = a;
+                        break;
+                    }
+                }
+                if (availableAccount != null) {
+                    try {
+                        org.telegram.tgnet.ConnectionsManager cm = org.telegram.tgnet.ConnectionsManager.getInstance(availableAccount);
+                        if (cm != null && cm.isTestBackend()) {
+                            cm.switchBackend(false);
+                        }
+                        UserConfig uc = UserConfig.getInstance(availableAccount);
+                        if (uc.isClientActivated()
+                                && !org.telegram.ui.eve.auth.EveTelegramSessionManager.getInstance().isRealMtprotoSession(availableAccount)) {
+                            uc.clearConfig();
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    presentFragment(createAddAccountLoginFragment(availableAccount));
+                } else if (!UserConfig.hasPremiumOnAccounts()) {
+                    showDialog(new LimitReachedBottomSheet(this, getContext(), TYPE_ACCOUNTS, currentAccount, null));
+                }
+            });
+        }
+
+        if (BuildConfig.DEBUG_PRIVATE_VERSION) {
+            o.add(R.drawable.menu_download_round, "Dump Canvas", () -> AndroidUtilities.runOnUIThread(this::dumpCanvas, 1000));
+        }
+
+        if (!accountNumbers.isEmpty()) {
+            if (o.getItemsCount() > 0) o.addGap();
+            for (int acc : accountNumbers) {
+                final int account = acc;
+                final View btn = accountView(acc, currentAccount == acc);
+                btn.setOnClickListener(v -> {
+                    if (currentAccount == account) return;
+                    o.dismiss();
+                    if (LaunchActivity.instance != null) {
+                        LaunchActivity.instance.switchToAccount(account, true);
+                    }
+                });
+                o.addView(btn, LayoutHelper.createLinear(230, 48));
+            }
+        }
+
+        o.setBlur(true);
+        o.translate(0, -dp(4));
+        final ShapeDrawable bg = Theme.createRoundRectDrawable(dp(28), getThemedColor(Theme.key_windowBackgroundWhite));
+        bg.getPaint().setShadowLayer(dp(6), 0, dp(1), Theme.multAlpha(0xFF000000, 0.15f));
+        o.setScrimViewBackground(bg);
+        o.show();
+
+        HintsController.Hint.AccountSwitchHint.doNotShowAgain();
+
         return true;
     }
 

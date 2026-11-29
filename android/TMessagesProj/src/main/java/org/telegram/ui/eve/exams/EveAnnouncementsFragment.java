@@ -10,6 +10,8 @@ import android.graphics.Paint;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
 import android.graphics.RectF;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
 import android.text.TextUtils;
 import android.text.util.Linkify;
 import android.util.TypedValue;
@@ -98,7 +100,7 @@ public class EveAnnouncementsFragment extends BaseFragment {
     @Nullable
     private LinearLayout composerBar;
     @Nullable
-    private View composerDivider;
+    private LinearLayout composerPill;
     @Nullable
     private EditTextEmoji composerInput;
     @Nullable
@@ -223,7 +225,6 @@ public class EveAnnouncementsFragment extends BaseFragment {
         listView = chrome.listView;
         chatRoot = (EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout) chrome.rootView;
         actionBarFadeViewRef = chrome.actionBarFadeView;
-        EveExamChannelUi.configureChatSurface(chatRoot, listView, getResourceProvider());
 
         avatarHeader = EveAdminUiChrome.attachAvatarActionBarHeader(
                 context,
@@ -236,6 +237,8 @@ public class EveAnnouncementsFragment extends BaseFragment {
 
         if (isChannelAdmin()) {
             attachChannelComposer(context);
+        } else {
+            attachBaseInsetsListener();
         }
 
         if (EveAdminConfig.isAdminAvailable() && EveAdminRepository.getInstance().getCachedSnapshot() == null) {
@@ -266,24 +269,46 @@ public class EveAnnouncementsFragment extends BaseFragment {
         return chrome.rootView;
     }
 
+    private void attachBaseInsetsListener() {
+        if (chatRoot == null) {
+            return;
+        }
+        ViewCompat.setOnApplyWindowInsetsListener(chatRoot, (v, insets) -> {
+            final Insets systemInsets = AndroidUtilities.getDefaultWindowInsets(insets, false);
+            topInsetPx = systemInsets.top;
+            bottomInsetPx = systemInsets.bottom;
+            EveAdminUiChrome.updateActionBarFadeHeight(actionBarFadeViewRef, topInsetPx);
+            if (composerBar != null) {
+                composerBar.setPadding(dp(10), dp(4), dp(10), bottomInsetPx + dp(8));
+            }
+            applyListPaddingForComposer();
+            return WindowInsetsCompat.CONSUMED;
+        });
+    }
+
     private void attachChannelComposer(@NonNull Context context) {
         if (chatRoot == null || composerBar != null) {
             return;
         }
         Theme.ResourcesProvider rp = getResourceProvider();
         composerBar = new LinearLayout(context);
-        composerBar.setOrientation(LinearLayout.VERTICAL);
+        composerBar.setOrientation(LinearLayout.HORIZONTAL);
+        composerBar.setGravity(Gravity.BOTTOM);
+        composerBar.setClipToPadding(false);
+        composerBar.setClipChildren(false);
+        composerBar.setPadding(dp(10), dp(4), dp(10), bottomInsetPx + dp(8));
 
-        composerDivider = new View(context);
-        composerBar.addView(composerDivider, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 1));
-
-        LinearLayout row = new LinearLayout(context);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(8), dp(6), dp(8), dp(6));
+        composerPill = new LinearLayout(context);
+        composerPill.setOrientation(LinearLayout.HORIZONTAL);
+        composerPill.setGravity(Gravity.CENTER_VERTICAL);
+        composerPill.setMinimumHeight(dp(48));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            composerPill.setElevation(dp(2));
+        }
 
         composerInput = EveAnimatedEmojiHelper.createEditTextEmoji(
-                context, chatRoot, this, "Message", "", true, rp);
+                context, chatRoot, this, "Broadcast", "", true, EditTextEmoji.STYLE_FRAGMENT, rp);
+        composerInput.setEmojiButtonOnLeft(true);
         composerInput.setAllowStickers(true);
         composerInput.setAllowSearch(true);
         composerInput.setStickerSelectedListener((sticker, query) -> sendStickerPost(sticker));
@@ -292,59 +317,56 @@ public class EveAnnouncementsFragment extends BaseFragment {
             composerInput.getEditText().setMinLines(1);
         }
         composerInput.setBackground(null);
-        composerInput.setPadding(0, 0, dp(4), 0);
-        row.addView(composerInput, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, Gravity.CENTER_VERTICAL));
+        composerInput.setPadding(0, 0, 0, 0);
+        composerPill.addView(composerInput, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, Gravity.CENTER_VERTICAL));
 
         quizBtn = new ImageView(context);
         quizBtn.setScaleType(ImageView.ScaleType.CENTER);
         quizBtn.setImageResource(R.drawable.msg_stats);
         quizBtn.setContentDescription("Create Quiz");
         quizBtn.setOnClickListener(v -> presentFragment(new EveAdminPollCreateFragment(this::reload)));
-        row.addView(quizBtn, LayoutHelper.createLinear(40, 40, Gravity.CENTER_VERTICAL, 2, 0, 2, 0));
+        composerPill.addView(quizBtn, LayoutHelper.createLinear(40, 40, Gravity.BOTTOM | Gravity.RIGHT, 0, 0, 4, 4));
+
+        composerBar.addView(composerPill, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, Gravity.BOTTOM));
 
         sendBtn = new ImageView(context);
         sendBtn.setScaleType(ImageView.ScaleType.CENTER);
         sendBtn.setImageResource(R.drawable.ic_send);
         sendBtn.setContentDescription("Send");
         sendBtn.setOnClickListener(v -> sendComposerPost());
-        row.addView(sendBtn, LayoutHelper.createLinear(38, 38, Gravity.CENTER_VERTICAL, 4, 0, 2, 0));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            sendBtn.setElevation(dp(2));
+        }
+        composerBar.addView(sendBtn, LayoutHelper.createLinear(48, 48, Gravity.BOTTOM, 8, 0, 0, 0));
 
-        composerBar.addView(row, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
         chatRoot.addView(composerBar, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.BOTTOM));
-
-        ViewCompat.setOnApplyWindowInsetsListener(chatRoot, (v, insets) -> {
-            final Insets systemInsets = AndroidUtilities.getDefaultWindowInsets(insets, false);
-            topInsetPx = systemInsets.top;
-            bottomInsetPx = systemInsets.bottom;
-            EveAdminUiChrome.updateActionBarFadeHeight(actionBarFadeViewRef, topInsetPx);
-            if (composerBar != null) {
-                composerBar.setPadding(0, 0, 0, bottomInsetPx);
-            }
-            applyListPaddingForComposer();
-            return WindowInsetsCompat.CONSUMED;
-        });
-
+        attachBaseInsetsListener();
         applyComposerThemeColors();
         applyListPaddingForComposer();
     }
 
     private void applyListPaddingForComposer() {
         if (listView == null) return;
-        int extraBottom = composerBar != null ? dp(58) : 0;
+        int extraBottom = composerBar != null ? dp(66) : 0;
         BaseFragmentSimpleGlass.setListViewParams(listView, topInsetPx, bottomInsetPx + extraBottom, 0, 0);
     }
 
     private void applyComposerThemeColors() {
         Theme.ResourcesProvider rp = getResourceProvider();
         if (composerBar != null) {
+            composerBar.setBackgroundColor(Color.TRANSPARENT);
+        }
+        if (composerPill != null) {
             int panelBg = EveExamChannelUi.resolveColor(Theme.key_chat_messagePanelBackground, rp, 0);
             if (panelBg == 0) {
                 panelBg = EveExamChannelUi.resolveColor(Theme.key_windowBackgroundWhite, rp, 0xFFFFFFFF);
             }
-            composerBar.setBackgroundColor(panelBg);
-        }
-        if (composerDivider != null) {
-            composerDivider.setBackgroundColor(Theme.getColor(Theme.key_divider, rp));
+            GradientDrawable pillBg = new GradientDrawable();
+            pillBg.setCornerRadius(dp(24));
+            pillBg.setColor(panelBg);
+            int strokeColor = Theme.multAlpha(Theme.getColor(Theme.key_divider, rp), 0.7f);
+            pillBg.setStroke(Math.max(1, dp(0.75f)), strokeColor);
+            composerPill.setBackground(pillBg);
         }
         if (quizBtn != null) {
             quizBtn.setColorFilter(new PorterDuffColorFilter(
@@ -355,7 +377,7 @@ public class EveAnnouncementsFragment extends BaseFragment {
         if (sendBtn != null) {
             int blue = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
             int white = Theme.getColor(Theme.key_featuredStickers_buttonText, rp);
-            sendBtn.setBackground(Theme.createSimpleSelectorCircleDrawable(dp(38), blue, Theme.multAlpha(blue, 0.85f)));
+            sendBtn.setBackground(Theme.createSimpleSelectorCircleDrawable(dp(48), blue, Theme.multAlpha(blue, 0.85f)));
             sendBtn.setColorFilter(new PorterDuffColorFilter(white, PorterDuff.Mode.MULTIPLY));
         }
     }
@@ -453,9 +475,12 @@ public class EveAnnouncementsFragment extends BaseFragment {
     }
 
     private void applyChatTheme() {
-        EveExamChannelUi.applyChatWallpaper(chatRoot, getResourceProvider());
+        int bgColor = Theme.getColor(Theme.key_windowBackgroundWhite, getResourceProvider());
+        if (chatRoot != null) {
+            chatRoot.setBackgroundColor(bgColor);
+        }
         if (listView != null) {
-            listView.setBackgroundColor(Color.TRANSPARENT);
+            listView.setBackgroundColor(bgColor);
         }
         if (avatarHeader != null) {
             avatarHeader.updateColors();
@@ -466,7 +491,7 @@ public class EveAnnouncementsFragment extends BaseFragment {
     @Override
     public void onResume() {
         super.onResume();
-        EveExamChannelUi.applyChatWallpaper(chatRoot, getResourceProvider());
+        applyChatTheme();
         if (composerInput != null) {
             composerInput.onResume();
         }

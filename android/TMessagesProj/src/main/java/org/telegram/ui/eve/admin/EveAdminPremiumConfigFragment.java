@@ -518,6 +518,7 @@ public class EveAdminPremiumConfigFragment extends BaseFragment {
                 saving = false;
                 dirty = false;
                 repo.invalidateCache();
+                org.telegram.ui.eve.premium.EvePremiumRepository.getInstance().cachePlanFromAdminConfig(model);
                 updateSubtitle();
                 updateList();
                 BulletinFactory.of(EveAdminPremiumConfigFragment.this)

@@ -3298,7 +3298,11 @@ public class DialogCell extends BaseCell implements Theme.Colorable {
                 );
             }
             String resolvedAvatarUrl = org.telegram.ui.eve.auth.EveBackendClient.resolveMediaUrl(customDialog.avatarUrl);
+            String resolvedLower = resolvedAvatarUrl.toLowerCase(java.util.Locale.US);
+            boolean hasValidAvatarUrl = resolvedLower.startsWith("https://") || resolvedLower.startsWith("http://");
             int avatarRadiusPx = dp(resolveCustomDialogAvatarRoundRadiusDp(useForceThreeLines || SharedConfig.useThreeLinesLayout));
+            avatarImage.setInvalidateAll(true);
+            avatarImage.setUseRoundForThumbDrawable(true);
             if (isShareToStoryCell) {
                 avatarImage.setImage(null, "50_50", repostStoryDrawable, null, 0);
             } else if (canRenderAnimatedAvatar) {
@@ -3309,7 +3313,12 @@ public class DialogCell extends BaseCell implements Theme.Colorable {
                 avatarImage.setAllowStartLottieAnimation(true);
                 avatarImage.setAutoRepeat(1);
                 avatarImage.setImageBitmap(vectorDrawable);
-            } else if (!resolvedAvatarUrl.isEmpty()) {
+                if (isAttachedToWindow()) {
+                    avatarImage.onAttachedToWindow();
+                    vectorDrawable.onAttachedToWindow(avatarImage);
+                    invalidate();
+                }
+            } else if (hasValidAvatarUrl) {
                 avatarImage.setImage(
                         org.telegram.messenger.ImageLocation.getForPath(resolvedAvatarUrl),
                         "100_100",
@@ -3319,7 +3328,7 @@ public class DialogCell extends BaseCell implements Theme.Colorable {
                         0
                 );
             } else {
-                avatarImage.setImage(null, "50_50", avatarDrawable, null, 0);
+                avatarImage.setImageBitmap(avatarDrawable);
             }
 
             for (int i = 0; i < thumbImage.length; ++i) {

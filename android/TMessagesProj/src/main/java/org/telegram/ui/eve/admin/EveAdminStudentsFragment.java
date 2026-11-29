@@ -202,7 +202,7 @@ public class EveAdminStudentsFragment extends BaseFragment {
                             scheduleSearch(next);
                         }
                     });
-            searchItem.setSearchFieldHint("Search name, @username, email, EVE ID");
+            searchItem.setSearchFieldHint("Search name, @username, phone, email");
         }
 
         fragmentView = chrome.rootView;
@@ -620,10 +620,10 @@ public class EveAdminStudentsFragment extends BaseFragment {
                 baseSub = "@" + student.username + (!student.category.isEmpty() ? " • " + student.category : "");
             } else if (!student.phone.isEmpty()) {
                 baseSub = student.phone + (!student.category.isEmpty() ? " • " + student.category : "");
-            } else if (!student.eveId.isEmpty()) {
-                baseSub = (!student.email.isEmpty() ? student.email + " • " : "") + student.eveId;
             } else {
-                baseSub = student.email;
+                baseSub = !student.email.isEmpty()
+                        ? (student.email + (!student.category.isEmpty() ? " • " + student.category : ""))
+                        : student.category;
             }
             if (student.isOnline && student.isPremium) {
                 baseSub = "● Online • " + baseSub;

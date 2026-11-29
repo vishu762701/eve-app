@@ -546,6 +546,7 @@ public class PremiumPreviewFragment extends BaseFragment implements Notification
         morePremiumFeatures.clear();
         if (type == FEATURES_PREMIUM) {
             if (isEvePremiumTransformEnabled()) {
+                evePremiumSnapshot = org.telegram.ui.eve.premium.EvePremiumRepository.getInstance().getCachedSnapshot();
                 fillEvePremiumBenefits();
                 loadEvePremiumData();
             } else {
