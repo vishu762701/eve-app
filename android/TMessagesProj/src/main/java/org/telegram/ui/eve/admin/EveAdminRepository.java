@@ -129,6 +129,10 @@ public final class EveAdminRepository {
         }
         EveLocalDiskCache.getInstance().invalidate("student_catalog_v1");
         EveLocalDiskCache.getInstance().invalidatePrefix("admin_dashboard_");
+        try {
+            org.telegram.ui.eve.exams.EveExamRepository.getInstance().invalidateMemoryCachesOnAdminMutation(false);
+        } catch (Throwable ignored) {
+        }
     }
 
     private void invalidateStudentDirectoryCaches() {
@@ -160,6 +164,10 @@ public final class EveAdminRepository {
         invalidateSwrKey("audit_log");
         EveLocalDiskCache.getInstance().invalidate("student_app_config");
         EveLocalDiskCache.getInstance().invalidatePrefix("admin_dashboard_");
+        try {
+            org.telegram.ui.eve.exams.EveExamRepository.getInstance().invalidateMemoryCachesOnAdminMutation(true);
+        } catch (Throwable ignored) {
+        }
     }
 
     public static EveAdminRepository getInstance() {

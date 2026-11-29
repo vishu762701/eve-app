@@ -60,6 +60,8 @@ app.use(
       "x-file-name",
       "X-Eve-Client",
       "x-eve-client",
+      "X-Eve-Avatar-Emoji",
+      "x-eve-avatar-emoji",
       "X-Diagnostic-Key",
       "x-diagnostic-key",
       "X-Telegram-Init-Data",

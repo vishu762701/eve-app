@@ -7,6 +7,8 @@ import static org.junit.Assert.assertTrue;
 
 import android.app.Application;
 import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.Color;
 import android.os.Handler;
 import android.os.Looper;
 
@@ -20,7 +22,10 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.R;
+import org.telegram.tgnet.TLRPC;
 import org.telegram.ui.Cells.DialogCell;
+import org.telegram.ui.eve.admin.EveAdminUiChrome;
+import org.telegram.ui.eve.admin.EveAnimatedEmojiHelper;
 import org.telegram.ui.eve.auth.EveBackendClient;
 import org.telegram.ui.eve.exams.EveExamDialogsMapper;
 import org.telegram.ui.eve.exams.EveExamModels;
@@ -265,5 +270,59 @@ public class EveExamsMainScreenTest {
         assertEquals("New Mock 1 live", channelDialog.message);
         assertEquals(3, channelDialog.unread_count);
         assertEquals("/api/announcement-channel/avatar?v=3", channelDialog.avatarUrl);
+    }
+
+    @Test
+    public void animatedAvatarDescriptors_blankWhiteGuardAndCatalogMappingWorkCleanly() throws Exception {
+        // 1. Animated emoji & sticker descriptor roundtrip -> VideoSize markup
+        EveAnimatedEmojiHelper.AnimatedAvatarSpec emojiSpec =
+                EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor("tg_anim:123456:FF112233,FF445566");
+        assertNotNull(emojiSpec);
+        assertFalse(emojiSpec.isSticker);
+        assertEquals(123456L, emojiSpec.documentId);
+        TLRPC.VideoSize emojiMarkup = EveAnimatedEmojiHelper.toVideoSizeMarkup(emojiSpec);
+        assertTrue(emojiMarkup instanceof TLRPC.TL_videoSizeEmojiMarkup);
+        assertEquals(123456L, ((TLRPC.TL_videoSizeEmojiMarkup) emojiMarkup).emoji_id);
+
+        EveAnimatedEmojiHelper.AnimatedAvatarSpec stickerSpec =
+                EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor("tg_anim_st:100:200:300:112233,445566");
+        assertNotNull(stickerSpec);
+        assertTrue(stickerSpec.isSticker);
+        assertEquals(100L, stickerSpec.stickersetId);
+        assertEquals(200L, stickerSpec.stickersetAccessHash);
+        assertEquals(300L, stickerSpec.stickerId);
+        TLRPC.VideoSize stickerMarkup = EveAnimatedEmojiHelper.toVideoSizeMarkup(stickerSpec);
+        assertTrue(stickerMarkup instanceof TLRPC.TL_videoSizeStickerMarkup);
+        assertEquals(300L, ((TLRPC.TL_videoSizeStickerMarkup) stickerMarkup).sticker_id);
+
+        // 2. Exam & channel CustomDialog mapping preserves avatarEmoji
+        JSONArray exams = new JSONArray("[{"
+                + "\"id\":\"ex-anim\",\"examName\":\"Police\",\"timeLimitMinutes\":60,\"category\":\"State\","
+                + "\"questionCount\":50,\"publishMode\":\"live\",\"parentExamId\":\"\","
+                + "\"avatarUrl\":\"/api/exams/ex-anim/avatar?v=1\","
+                + "\"avatarEmoji\":\"tg_anim:123456:FF112233,FF445566\""
+                + "}]");
+        List<EveExamModels.ExamSummary> parsed = EveExamRepository.parseExamCatalog(exams, new JSONArray(), Collections.emptySet());
+        assertEquals(1, parsed.size());
+        DialogCell.CustomDialog examDialog = EveExamDialogsMapper.toCustomDialog(parsed.get(0));
+        assertEquals("tg_anim:123456:FF112233,FF445566", examDialog.avatarEmoji);
+
+        EveExamRepository.AnnouncementChannelSummary ch = new EveExamRepository.AnnouncementChannelSummary(
+                "EVE Updates", "", "Latest", 1700000000, 1700000000000L, 1,
+                "tg_anim_st:100:200:300:112233,445566");
+        DialogCell.CustomDialog chDialog = EveExamDialogsMapper.toAnnouncementChannelDialog(ch);
+        assertEquals("tg_anim_st:100:200:300:112233,445566", chDialog.avatarEmoji);
+
+        // 3. Blank solid-white bitmap guard for broken avatar fallback
+        assertTrue(EveAdminUiChrome.isBlankWhiteBitmap(null));
+        Bitmap whiteBmp = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888);
+        whiteBmp.eraseColor(Color.WHITE);
+        assertTrue(EveAdminUiChrome.isBlankWhiteBitmap(whiteBmp));
+        whiteBmp.recycle();
+
+        Bitmap coloredBmp = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888);
+        coloredBmp.eraseColor(0xFF1E88E5);
+        assertFalse(EveAdminUiChrome.isBlankWhiteBitmap(coloredBmp));
+        coloredBmp.recycle();
     }
 }

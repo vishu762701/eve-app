@@ -172,6 +172,22 @@ public final class EveExamRepository {
         }
     }
 
+    public void invalidateMemoryCachesOnAdminMutation(boolean configMutated) {
+        swrMemoryCache.remove("catalog_v1");
+        if (configMutated) {
+            swrMemoryCache.remove("app_config");
+            cachedAppConfig = null;
+            cachedChannelSummary = null;
+        } else {
+            for (String key : swrMemoryCache.keySet()) {
+                if (key.startsWith("exam_tests_")) {
+                    swrMemoryCache.remove(key);
+                }
+            }
+            lastSuccessLoadMs = 0L;
+        }
+    }
+
     public void clearCacheOnSignOut() {
         swrMemoryCache.clear();
         allExamSummaries = Collections.emptyList();

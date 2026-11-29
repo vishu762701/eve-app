@@ -131,6 +131,13 @@ export async function parseAvatarUploadPayload(
 
   if (contentType.includes("multipart/form-data")) {
     const formData = await c.req.formData();
+    const formEmoji = formData.get("avatarEmoji");
+    const formColor = formData.get("avatarColor");
+    if (typeof formEmoji === "string" || typeof formColor === "string") {
+      parsedBody = {};
+      if (typeof formEmoji === "string") parsedBody.avatarEmoji = formEmoji;
+      if (typeof formColor === "string") parsedBody.avatarColor = formColor;
+    }
     const fileValue: unknown = formData.get("file");
     if (
       fileValue &&
@@ -141,7 +148,7 @@ export async function parseAvatarUploadPayload(
       const file = fileValue as File;
       declaredMime = file.type || "";
       imageBytes = new Uint8Array(await file.arrayBuffer());
-    } else {
+    } else if (!parsedBody) {
       return {
         imageBytes: null,
         declaredMime: "",
@@ -197,6 +204,22 @@ export async function parseAvatarUploadPayload(
   }
 
   return { imageBytes, declaredMime, parsedBody };
+}
+
+export function extractAvatarEmojiFromRequest(
+  c: Context,
+  parsedBody?: Record<string, unknown> | null
+): string {
+  const fromHeader = (
+    c.req.header("X-Eve-Avatar-Emoji") ||
+    c.req.header("x-eve-avatar-emoji") ||
+    ""
+  ).trim();
+  const fromBody =
+    typeof parsedBody?.avatarEmoji === "string" ? parsedBody.avatarEmoji.trim() : "";
+  const fromQuery = (c.req.query("avatarEmoji") || "").trim();
+  const candidate = fromHeader || fromBody || fromQuery;
+  return candidate.length <= 128 ? candidate : "";
 }
 
 export async function serveStoredAvatarResponse(

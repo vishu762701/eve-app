@@ -486,6 +486,7 @@ public class DialogsAdapter extends RecyclerListView.SelectionAdapter implements
                     return announcementChannel != null && itemInternal.announcementChannel != null
                             && Objects.equals(announcementChannel.channelName, itemInternal.announcementChannel.channelName)
                             && Objects.equals(announcementChannel.channelAvatarUrl, itemInternal.announcementChannel.channelAvatarUrl)
+                            && Objects.equals(announcementChannel.channelAvatarEmoji, itemInternal.announcementChannel.channelAvatarEmoji)
                             && Objects.equals(announcementChannel.latestPreview, itemInternal.announcementChannel.latestPreview)
                             && announcementChannel.latestTimestampSec == itemInternal.announcementChannel.latestTimestampSec
                             && announcementChannel.unreadCount == itemInternal.announcementChannel.unreadCount;

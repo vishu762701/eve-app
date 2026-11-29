@@ -12,6 +12,7 @@ import { prepareAdminAuditLog, recordAdminAction, runBatch } from "../util/audit
 import {
   buildAvatarProxyUrl,
   detectAvatarImage,
+  extractAvatarEmojiFromRequest,
   extractStorageAvatarKey,
   getTableColumns,
   parseAvatarUploadPayload,
@@ -957,8 +958,7 @@ examRoutes.post("/:id/avatar", requirePermission("manage_exams"), async (c) => {
       storedLocation
     );
 
-    const headerEmojiRaw = (c.req.header("X-Eve-Avatar-Emoji") || "").trim();
-    const headerEmoji = headerEmojiRaw.length <= 128 ? headerEmojiRaw : "";
+    const headerEmoji = extractAvatarEmojiFromRequest(c, parsedPayload.parsedBody);
 
     const sets: string[] = ["image_url = ?"];
     const binds: Array<string | number | null> = [avatarUrl];

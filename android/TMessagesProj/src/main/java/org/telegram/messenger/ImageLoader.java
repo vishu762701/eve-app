@@ -1389,7 +1389,9 @@ public class ImageLoader {
                         }
 
                         if (image == null) {
-                            if (cacheFileFinal.length() == 0 || cacheImage.filter == null) {
+                            boolean isHttpPath = cacheImage.imageLocation != null && cacheImage.imageLocation.path != null
+                                    && (cacheImage.imageLocation.path.startsWith("http://") || cacheImage.imageLocation.path.startsWith("https://"));
+                            if (cacheFileFinal.length() == 0 || cacheImage.filter == null || isHttpPath) {
                                 cacheFileFinal.delete();
                             }
                         } else {

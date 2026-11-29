@@ -5,6 +5,7 @@ import { isolatedD1 } from "./support/sqliteD1.mjs";
 import { examRoutes } from "../src/routes/exams.ts";
 import { generatedTestRoutes } from "../src/routes/generatedTests.ts";
 import { adminRoutes } from "../src/routes/admin.ts";
+import { readAppConfig } from "../src/util/appConfig.ts";
 
 function createMockR2Bucket() {
   const objects = new Map();
@@ -46,6 +47,10 @@ function buildApp(d1, user, r2Bucket = null) {
   app.route("/api/exams", examRoutes);
   app.route("/api/generated-tests", generatedTestRoutes);
   app.route("/api/admin", adminRoutes);
+  app.get("/api/app-config", async (c) => {
+    const config = await readAppConfig(c.env.DB);
+    return c.json({ success: true, data: config });
+  });
   return app;
 }
 
@@ -202,4 +207,102 @@ test("Exam routes degrade gracefully when pre-0033 D1 exams table lacks avatar c
 
   const dashRes = await ownerApp.request("http://localhost/api/admin/dashboard");
   assert.equal(dashRes.status, 200);
+});
+
+test("Animated emoji (tg_anim) and sticker (tg_anim_st) avatars persist across multipart, binary+header, and JSON and return on public student GETs", async () => {
+  const { sqlite, d1 } = isolatedD1();
+  seedAdminsAndExam(sqlite);
+  const qJson = JSON.stringify([
+    {
+      id: "q-1",
+      questionText: "Q1?",
+      optionA: "A",
+      optionB: "B",
+      optionC: "C",
+      optionD: "D",
+      correctAnswer: "A",
+      explanation: "Exp",
+    },
+  ]);
+  sqlite
+    .prepare(
+      `INSERT INTO generated_tests (id, exam_id, exam_name, test_number, title, generated_at, status, question_count, questions_json, available_from)
+       VALUES (?, ?, ?, ?, ?, ?, 'live', 1, ?, 0)`
+    )
+    .run("gt-1", "ex-1", "UPSC Prelims", "Test 1", "Test 1", 1000, qJson);
+
+  const r2 = createMockR2Bucket();
+  const ownerApp = buildApp(d1, { uid: "owner-1", email: "pronlike9@gmail.com", isAdmin: true }, r2);
+  const studentApp = buildApp(d1, { uid: "stu-1", email: "student@example.com", isAdmin: false }, r2);
+  const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 1, 1, 2, 3, 4]);
+  const emojiDescriptor = "tg_anim:123456:FF112233,FF445566";
+  const stickerDescriptor = "tg_anim_st:100:200:300:112233,445566";
+
+  // 1. Exam avatar via multipart/form-data with avatarEmoji field
+  const examForm = new FormData();
+  examForm.append("file", new File([pngBytes], "avatar.png", { type: "image/png" }));
+  examForm.append("avatarEmoji", emojiDescriptor);
+  const examUpRes = await ownerApp.request("http://localhost/api/exams/ex-1/avatar", {
+    method: "POST",
+    body: examForm,
+  });
+  assert.equal(examUpRes.status, 200);
+  const examUpJson = await examUpRes.json();
+  assert.equal(examUpJson.data.avatarEmoji, emojiDescriptor);
+
+  const studentExams = await (await studentApp.request("http://localhost/api/exams")).json();
+  assert.equal(studentExams.data[0].avatarEmoji, emojiDescriptor);
+
+  // 2. Exam avatar via binary image/* + X-Eve-Avatar-Emoji with tg_anim_st:...
+  const examStickerRes = await ownerApp.request("http://localhost/api/exams/ex-1/avatar", {
+    method: "POST",
+    headers: {
+      "Content-Type": "image/png",
+      "X-Eve-Avatar-Emoji": stickerDescriptor,
+    },
+    body: pngBytes,
+  });
+  assert.equal(examStickerRes.status, 200);
+  const studentExams2 = await (await studentApp.request("http://localhost/api/exams")).json();
+  assert.equal(studentExams2.data[0].avatarEmoji, stickerDescriptor);
+
+  // 3. Generated test avatar via multipart/form-data and binary+header
+  const testForm = new FormData();
+  testForm.append("file", new File([pngBytes], "test.png", { type: "image/png" }));
+  testForm.append("avatarEmoji", emojiDescriptor);
+  const testUpRes = await ownerApp.request("http://localhost/api/generated-tests/gt-1/avatar", {
+    method: "POST",
+    body: testForm,
+  });
+  assert.equal(testUpRes.status, 200);
+  assert.equal((await testUpRes.json()).data.avatarEmoji, emojiDescriptor);
+
+  const studentTests = await (await studentApp.request("http://localhost/api/generated-tests?examId=ex-1")).json();
+  assert.equal(studentTests.data[0].avatarEmoji, emojiDescriptor);
+
+  const testStickerRes = await ownerApp.request("http://localhost/api/generated-tests/gt-1/avatar", {
+    method: "POST",
+    headers: {
+      "Content-Type": "image/png",
+      "X-Eve-Avatar-Emoji": stickerDescriptor,
+    },
+    body: pngBytes,
+  });
+  assert.equal(testStickerRes.status, 200);
+  const studentTests2 = await (await studentApp.request("http://localhost/api/generated-tests?examId=ex-1")).json();
+  assert.equal(studentTests2.data[0].avatarEmoji, stickerDescriptor);
+
+  // 4. Announcement channel avatar via multipart/form-data -> public GET /api/app-config
+  const chForm = new FormData();
+  chForm.append("file", new File([pngBytes], "channel.png", { type: "image/png" }));
+  chForm.append("avatarEmoji", emojiDescriptor);
+  const chRes = await ownerApp.request("http://localhost/api/admin/announcement-channel/avatar", {
+    method: "POST",
+    body: chForm,
+  });
+  assert.equal(chRes.status, 200);
+  assert.equal((await chRes.json()).data.announcementChannelAvatarEmoji, emojiDescriptor);
+
+  const publicCfg = await (await studentApp.request("http://localhost/api/app-config")).json();
+  assert.equal(publicCfg.data.announcementChannelAvatarEmoji, emojiDescriptor);
 });

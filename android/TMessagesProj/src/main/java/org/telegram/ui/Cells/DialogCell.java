@@ -396,6 +396,7 @@ public class DialogCell extends BaseCell implements Theme.Colorable {
 
     private int currentAccount;
     private CustomDialog customDialog;
+    private String eveAvatarBindKey;
     private long currentDialogId;
     private String customMessage;
     private int currentDialogFolderId;
@@ -3283,13 +3284,19 @@ public class DialogCell extends BaseCell implements Theme.Colorable {
             TLRPC.VideoSize animMarkup = org.telegram.ui.eve.admin.EveAnimatedEmojiHelper.toVideoSizeMarkup(animSpec);
             boolean canRenderAnimatedAvatar = animMarkup != null && org.telegram.ui.eve.admin.EveAnimatedEmojiHelper.isMtprotoAvailable();
             String plainAvatarTitle = org.telegram.ui.eve.admin.EveAnimatedEmojiHelper.stripMarkupToPlainText(customDialog.name);
-            if (android.text.TextUtils.isEmpty(plainAvatarTitle)) {
+            if (plainAvatarTitle == null || plainAvatarTitle.trim().isEmpty()) {
                 plainAvatarTitle = "E";
+            } else {
+                plainAvatarTitle = plainAvatarTitle.trim();
             }
+            avatarDrawable.setAlpha(255);
             if (!customEmoji.isEmpty() && animMarkup == null) {
                 avatarDrawable.setInfo(customDialog.id, plainAvatarTitle, null, customEmoji);
             } else {
-                avatarDrawable.setInfo(customDialog.id, plainAvatarTitle, null);
+                String[] parts = plainAvatarTitle.split("\\s+", 2);
+                String first = parts.length > 0 && !parts[0].isEmpty() ? parts[0] : "E";
+                String last = parts.length > 1 ? parts[1] : "";
+                avatarDrawable.setInfo(customDialog.id, first, last);
             }
             if (customDialog.avatarColor >= 0 && customDialog.avatarColor < Theme.keys_avatar_background.length) {
                 avatarDrawable.setColor(
@@ -3300,25 +3307,35 @@ public class DialogCell extends BaseCell implements Theme.Colorable {
             String resolvedAvatarUrl = org.telegram.ui.eve.auth.EveBackendClient.resolveMediaUrl(customDialog.avatarUrl);
             String resolvedLower = resolvedAvatarUrl.toLowerCase(java.util.Locale.US);
             boolean hasValidAvatarUrl = resolvedLower.startsWith("https://") || resolvedLower.startsWith("http://");
+            final String bindKey = customDialog.id + "|" + resolvedAvatarUrl + "|" + customEmoji + "|" + customDialog.avatarColor;
+            eveAvatarBindKey = bindKey;
             int avatarRadiusPx = dp(resolveCustomDialogAvatarRoundRadiusDp(useForceThreeLines || SharedConfig.useThreeLinesLayout));
             avatarImage.setInvalidateAll(true);
             avatarImage.setUseRoundForThumbDrawable(true);
+            avatarImage.setDelegate(null);
             if (isShareToStoryCell) {
                 avatarImage.setImage(null, "50_50", repostStoryDrawable, null, 0);
             } else if (canRenderAnimatedAvatar) {
                 VectorAvatarThumbDrawable vectorDrawable = new VectorAvatarThumbDrawable(animMarkup, true, VectorAvatarThumbDrawable.TYPE_PROFILE);
                 vectorDrawable.setRoundRadius(avatarRadiusPx);
-                vectorDrawable.setParent(avatarImage);
                 avatarImage.setAllowStartAnimation(true);
                 avatarImage.setAllowStartLottieAnimation(true);
                 avatarImage.setAutoRepeat(1);
+                vectorDrawable.setParent(avatarImage);
                 avatarImage.setImageBitmap(vectorDrawable);
+                Drawable activeThumb = avatarImage.getStaticThumb();
+                VectorAvatarThumbDrawable activeVector = activeThumb instanceof VectorAvatarThumbDrawable
+                        ? (VectorAvatarThumbDrawable) activeThumb
+                        : vectorDrawable;
+                activeVector.setParent(avatarImage);
                 if (isAttachedToWindow()) {
                     avatarImage.onAttachedToWindow();
-                    vectorDrawable.onAttachedToWindow(avatarImage);
+                    activeVector.onAttachedToWindow(avatarImage);
                     invalidate();
                 }
             } else if (hasValidAvatarUrl) {
+                org.telegram.ui.eve.admin.EveAdminUiChrome.installAvatarFallbackDelegate(
+                        avatarImage, avatarDrawable, () -> TextUtils.equals(eveAvatarBindKey, bindKey));
                 avatarImage.setImage(
                         org.telegram.messenger.ImageLocation.getForPath(resolvedAvatarUrl),
                         "100_100",

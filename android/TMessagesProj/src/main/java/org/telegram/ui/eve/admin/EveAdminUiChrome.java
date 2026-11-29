@@ -728,6 +728,57 @@ public final class EveAdminUiChrome {
         }
     }
 
+    public static boolean isBlankWhiteBitmap(@Nullable Bitmap bmp) {
+        if (bmp == null || bmp.isRecycled() || bmp.getWidth() <= 1 || bmp.getHeight() <= 1) {
+            return true;
+        }
+        int w = bmp.getWidth();
+        int h = bmp.getHeight();
+        int steps = 5;
+        for (int yi = 0; yi < steps; yi++) {
+            int y = Math.min(h - 1, Math.max(0, (h * (yi * 2 + 1)) / (steps * 2)));
+            for (int xi = 0; xi < steps; xi++) {
+                int x = Math.min(w - 1, Math.max(0, (w * (xi * 2 + 1)) / (steps * 2)));
+                int px = bmp.getPixel(x, y);
+                int a = (px >>> 24) & 0xFF;
+                int r = (px >>> 16) & 0xFF;
+                int g = (px >>> 8) & 0xFF;
+                int b = px & 0xFF;
+                if (a < 245 || r < 248 || g < 248 || b < 248) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    public static void installAvatarFallbackDelegate(
+            @NonNull org.telegram.messenger.ImageReceiver imageReceiver,
+            @NonNull AvatarDrawable fallbackDrawable,
+            @NonNull java.util.function.BooleanSupplier stillValid) {
+        imageReceiver.setDelegate((ir, set, thumb, memCache) -> {
+            if (thumb) {
+                return;
+            }
+            if (!stillValid.getAsBoolean()) {
+                return;
+            }
+            Bitmap bmp = ir.getBitmap();
+            boolean shouldFallback = !set || isBlankWhiteBitmap(bmp);
+            if (shouldFallback) {
+                AndroidUtilities.runOnUIThread(() -> {
+                    if (!stillValid.getAsBoolean()) {
+                        return;
+                    }
+                    ir.setDelegate(null);
+                    fallbackDrawable.setAlpha(255);
+                    ir.setImageBitmap(fallbackDrawable);
+                    ir.invalidate();
+                });
+            }
+        });
+    }
+
     public static void bindExamAvatar(
             @NonNull BackupImageView avatarView,
             @NonNull AvatarDrawable avatarDrawable,
@@ -749,8 +800,10 @@ public final class EveAdminUiChrome {
         avatarView.setRoundRadius(roundRadiusPx);
         avatarView.getImageReceiver().setInvalidateAll(true);
         avatarView.getImageReceiver().setUseRoundForThumbDrawable(true);
+        avatarView.getImageReceiver().setDelegate(null);
         String resolvedUrl = EveBackendClient.resolveMediaUrl(avatarUrl);
-        avatarView.setTag(effectiveSeed + "|" + resolvedUrl + "|" + emoji + "|" + avatarColor);
+        final String tag = effectiveSeed + "|" + resolvedUrl + "|" + emoji + "|" + avatarColor;
+        avatarView.setTag(tag);
 
         View.OnAttachStateChangeListener prevListener = EXAM_AVATAR_ATTACH_LISTENERS.remove(avatarView);
         if (prevListener != null) {
@@ -762,35 +815,41 @@ public final class EveAdminUiChrome {
         if (animMarkup != null && EveAnimatedEmojiHelper.isMtprotoAvailable()) {
             VectorAvatarThumbDrawable vectorDrawable = new VectorAvatarThumbDrawable(animMarkup, true, VectorAvatarThumbDrawable.TYPE_PROFILE);
             vectorDrawable.setRoundRadius(roundRadiusPx);
-            vectorDrawable.setParent(avatarView.getImageReceiver());
             avatarView.getImageReceiver().setAllowStartAnimation(true);
             avatarView.getImageReceiver().setAllowStartLottieAnimation(true);
             avatarView.getImageReceiver().setAutoRepeat(1);
+            vectorDrawable.setParent(avatarView.getImageReceiver());
             avatarView.setImageDrawable(vectorDrawable);
+            android.graphics.drawable.Drawable activeThumb = avatarView.getImageReceiver().getStaticThumb();
+            VectorAvatarThumbDrawable activeVector = activeThumb instanceof VectorAvatarThumbDrawable
+                    ? (VectorAvatarThumbDrawable) activeThumb
+                    : vectorDrawable;
+            activeVector.setParent(avatarView.getImageReceiver());
             View.OnAttachStateChangeListener attachListener = new View.OnAttachStateChangeListener() {
                 @Override
                 public void onViewAttachedToWindow(@NonNull View v) {
-                    vectorDrawable.setParent(avatarView.getImageReceiver());
+                    activeVector.setParent(avatarView.getImageReceiver());
                     avatarView.getImageReceiver().onAttachedToWindow();
-                    vectorDrawable.onAttachedToWindow(avatarView.getImageReceiver());
+                    activeVector.onAttachedToWindow(avatarView.getImageReceiver());
                     avatarView.invalidate();
                 }
 
                 @Override
                 public void onViewDetachedFromWindow(@NonNull View v) {
-                    vectorDrawable.onDetachedFromWindow(avatarView.getImageReceiver());
+                    activeVector.onDetachedFromWindow(avatarView.getImageReceiver());
                 }
             };
             EXAM_AVATAR_ATTACH_LISTENERS.put(avatarView, attachListener);
             avatarView.addOnAttachStateChangeListener(attachListener);
             if (avatarView.isAttachedToWindow()) {
                 avatarView.getImageReceiver().onAttachedToWindow();
-                vectorDrawable.onAttachedToWindow(avatarView.getImageReceiver());
+                activeVector.onAttachedToWindow(avatarView.getImageReceiver());
                 avatarView.invalidate();
             }
             return;
         }
 
+        avatarDrawable.setAlpha(255);
         if (!emoji.isEmpty() && animMarkup == null) {
             avatarDrawable.setInfo(seedHash, name, null, emoji);
         } else {
@@ -806,6 +865,7 @@ public final class EveAdminUiChrome {
             );
         }
         if (isLoadableAvatarUrl(resolvedUrl)) {
+            installAvatarFallbackDelegate(avatarView.getImageReceiver(), avatarDrawable, () -> Objects.equals(avatarView.getTag(), tag));
             avatarView.setImage(ImageLocation.getForPath(resolvedUrl), "100_100", avatarDrawable, null);
         } else {
             avatarView.setImageDrawable(avatarDrawable);
@@ -843,7 +903,7 @@ public final class EveAdminUiChrome {
         }
         AVATAR_EXECUTOR.execute(() -> {
             Bitmap loaded = fetchBitmap(url);
-            if (loaded != null) {
+            if (loaded != null && !isBlankWhiteBitmap(loaded)) {
                 AVATAR_CACHE.put(url, loaded);
                 AndroidUtilities.runOnUIThread(() -> {
                     if (Objects.equals(avatarView.getTag(), tag)) {

@@ -431,7 +431,8 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
         }
         if (item.id == ID_CHANNEL_AVATAR) {
             try {
-                boolean hasAvatar = appConfig != null && !TextUtils.isEmpty(appConfig.announcementChannelAvatarUrl);
+                boolean hasAvatar = appConfig != null && (!TextUtils.isEmpty(appConfig.announcementChannelAvatarUrl)
+                        || !TextUtils.isEmpty(appConfig.announcementChannelAvatarEmoji));
                 if (channelAvatarPicker != null) {
                     channelAvatarPicker.open(hasAvatar);
                 }

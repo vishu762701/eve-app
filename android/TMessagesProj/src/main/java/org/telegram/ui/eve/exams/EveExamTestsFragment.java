@@ -472,7 +472,9 @@ public class EveExamTestsFragment extends BaseFragment {
                     || !TextUtils.equals(ta.status, tb.status)
                     || ta.questionCount != tb.questionCount
                     || ta.availableFromMs != tb.availableFromMs
-                    || !TextUtils.equals(ta.avatarUrl, tb.avatarUrl)) {
+                    || !TextUtils.equals(ta.avatarUrl, tb.avatarUrl)
+                    || !TextUtils.equals(ta.avatarEmoji, tb.avatarEmoji)
+                    || ta.avatarColor != tb.avatarColor) {
                 return false;
             }
         }

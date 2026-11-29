@@ -23,6 +23,7 @@ import { getReadDb } from "../util/d1Session";
 import {
   buildAvatarProxyUrl,
   detectAvatarImage,
+  extractAvatarEmojiFromRequest,
   extractStorageAvatarKey,
   getTableColumns,
   parseAvatarUploadPayload,
@@ -217,8 +218,7 @@ generatedTestRoutes.post("/:id/avatar", requirePermission("manage_generated_test
       storedLocation
     );
 
-    const headerEmojiRaw = (c.req.header("X-Eve-Avatar-Emoji") || "").trim();
-    const headerEmoji = headerEmojiRaw.length <= 128 ? headerEmojiRaw : "";
+    const headerEmoji = extractAvatarEmojiFromRequest(c, parsedBody);
 
     const sets: string[] = ["avatar_url = ?"];
     const binds: Array<string | number | null> = [avatarUrl];
@@ -247,6 +247,7 @@ generatedTestRoutes.post("/:id/avatar", requirePermission("manage_generated_test
     if (oldKey && oldKey !== cleanupRef) {
       try { await storage.deleteFiles([oldKey]); } catch {}
     }
+    await purgeEdgeCache(c, ["/api/generated-tests"]);
     return c.json({ success: true, data: { avatarUrl, avatarEmoji: headerEmoji, avatarColor: null } });
   }
 
@@ -288,6 +289,7 @@ generatedTestRoutes.post("/:id/avatar", requirePermission("manage_generated_test
     metadata: { mode: "emoji", avatarEmoji: emojiRaw, avatarColor },
   });
   await db.batch([updateStmt, auditStmt]);
+  await purgeEdgeCache(c, ["/api/generated-tests"]);
   if (oldKey) {
     try { await storage.deleteFiles([oldKey]); } catch {}
   }
@@ -319,6 +321,7 @@ generatedTestRoutes.delete("/:id/avatar", requirePermission("manage_generated_te
     });
     await db.batch([updateStmt, auditStmt]);
   }
+  await purgeEdgeCache(c, ["/api/generated-tests"]);
   if (oldKey) {
     try { await new AssetStorage(c.env).deleteFiles([oldKey]); } catch {}
   }

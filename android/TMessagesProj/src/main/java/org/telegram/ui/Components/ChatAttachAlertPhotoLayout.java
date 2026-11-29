@@ -1692,30 +1692,34 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
                 if (document == null) {
                     document = AnimatedEmojiDrawable.findDocument(UserConfig.selectedAccount, documentId);
                 }
-                if (document == null) {
+                boolean eveLocalMode = parentAlert != null && parentAlert.parentImageUpdater != null
+                        && parentAlert.parentImageUpdater.isEveLocalAvatarMode();
+                if (document == null && !eveLocalMode) {
                     return;
                 }
-                mediaEntity.viewWidth = (int) (800 * scale);
-                mediaEntity.viewHeight = (int) (800 * scale);
-                mediaEntity.width = scale;
-                mediaEntity.height = scale;
-                mediaEntity.x = (1f - scale) / 2f;
-                mediaEntity.y = (1f - scale) / 2f;
-                mediaEntity.document = document;
-                mediaEntity.parentObject = null;
-                mediaEntity.text = FileLoader.getInstance(UserConfig.selectedAccount).getPathToAttach(document, true).getAbsolutePath();
-                mediaEntity.roundRadius = AvatarConstructorFragment.STICKER_DEFAULT_ROUND_RADIUS;
-                if (MessageObject.isAnimatedStickerDocument(document, true) || MessageObject.isVideoStickerDocument(document)) {
-                    boolean isAnimatedSticker = MessageObject.isAnimatedStickerDocument(document, true);
-                    mediaEntity.subType |= isAnimatedSticker ? 1 : 4;
-                }
-                if (MessageObject.isTextColorEmoji(document)) {
-                    mediaEntity.color = 0xFFFFFFFF;
-                    mediaEntity.subType |= 8;
-                }
+                if (document != null) {
+                    mediaEntity.viewWidth = (int) (800 * scale);
+                    mediaEntity.viewHeight = (int) (800 * scale);
+                    mediaEntity.width = scale;
+                    mediaEntity.height = scale;
+                    mediaEntity.x = (1f - scale) / 2f;
+                    mediaEntity.y = (1f - scale) / 2f;
+                    mediaEntity.document = document;
+                    mediaEntity.parentObject = null;
+                    mediaEntity.text = FileLoader.getInstance(UserConfig.selectedAccount).getPathToAttach(document, true).getAbsolutePath();
+                    mediaEntity.roundRadius = AvatarConstructorFragment.STICKER_DEFAULT_ROUND_RADIUS;
+                    if (MessageObject.isAnimatedStickerDocument(document, true) || MessageObject.isVideoStickerDocument(document)) {
+                        boolean isAnimatedSticker = MessageObject.isAnimatedStickerDocument(document, true);
+                        mediaEntity.subType |= isAnimatedSticker ? 1 : 4;
+                    }
+                    if (MessageObject.isTextColorEmoji(document)) {
+                        mediaEntity.color = 0xFFFFFFFF;
+                        mediaEntity.subType |= 8;
+                    }
 
-                photoEntry.editedInfo.mediaEntities = new ArrayList<>();
-                photoEntry.editedInfo.mediaEntities.add(mediaEntity);
+                    photoEntry.editedInfo.mediaEntities = new ArrayList<>();
+                    photoEntry.editedInfo.mediaEntities.add(mediaEntity);
+                }
             } else {
                 photoEntry = new MediaController.PhotoEntry(0, 0, 0, thumb.getPath(), 0, false, 0, 0, 0);
                 if (parentAlert.parentImageUpdater != null && parentAlert.parentImageUpdater.isEveLocalAvatarMode() && (previewView.documentId != 0 || previewView.document != null)) {

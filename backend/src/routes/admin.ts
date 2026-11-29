@@ -20,6 +20,7 @@ import { AssetStorage } from "../storage";
 import {
   buildAvatarProxyUrl,
   detectAvatarImage,
+  extractAvatarEmojiFromRequest,
   extractStorageAvatarKey,
   parseAvatarUploadPayload,
 } from "../util/avatarMedia";
@@ -1374,18 +1375,54 @@ adminRoutes.post("/announcement-channel/avatar", async (c) => {
     return c.json({ success: false, error: "Missing send_broadcasts or config permission" }, 403);
   }
   const parsed = await parseAvatarUploadPayload(c);
-  if (parsed.error || !parsed.imageBytes) {
-    return c.json({ success: false, error: parsed.error || "Provide an avatar image file or base64 payload" }, 400);
+  if (parsed.error) {
+    return c.json({ success: false, error: parsed.error }, 400);
   }
+  const prev = await readAppConfig(db).catch(() => normalizeAppConfigObject({}));
+  const oldKey = extractStorageAvatarKey(prev.announcementChannelAvatarUrl, "channel-avatars/");
+  const storage = new AssetStorage(c.env);
+
+  if (parsed.imageBytes === null) {
+    const emojiRaw = extractAvatarEmojiFromRequest(c, parsed.parsedBody);
+    if (!emojiRaw) {
+      return c.json({ success: false, error: "Provide an avatar image file, base64 payload, or avatarEmoji" }, 400);
+    }
+    const updated = normalizeAppConfigObject({
+      ...prev,
+      announcement_channel_avatar_url: "",
+      announcement_channel_avatar_emoji: emojiRaw,
+    });
+    const patch = {
+      announcement_channel_avatar_url: "",
+      announcementChannelAvatarUrl: "",
+      announcement_channel_avatar_emoji: emojiRaw,
+      announcementChannelAvatarEmoji: emojiRaw,
+    };
+    const saveStmt = db
+      .prepare(
+        "INSERT INTO app_content (id, title, body, updated_at, updated_by) VALUES ('app_config', 'App Configuration', ?, ?, ?) ON CONFLICT(id) DO UPDATE SET body = json_patch(app_content.body, ?), updated_at = excluded.updated_at, updated_by = excluded.updated_by"
+      )
+      .bind(JSON.stringify(updated), Date.now(), user?.email || "admin", JSON.stringify(patch));
+    const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
+      actionType: "ANNOUNCEMENT_CHANNEL_AVATAR_UPDATED",
+      description: "Updated Announcements channel emoji avatar",
+      targetType: "app_content",
+      targetId: "app_config",
+      metadata: { mode: "emoji", avatarEmoji: emojiRaw },
+    });
+    await runBatch(db, [saveStmt, auditStmt]);
+    if (oldKey) {
+      try { await storage.deleteFiles([oldKey]); } catch {}
+    }
+    await purgeEdgeCache(c, ["/api/app-config"]);
+    return c.json({ success: true, data: updated });
+  }
+
   const detected = detectAvatarImage(parsed.imageBytes, parsed.declaredMime);
   if (!detected) {
     return c.json({ success: false, error: "Supported avatar formats: JPEG, PNG, WebP, GIF (max 5MB)" }, 400);
   }
 
-  const prev = await readAppConfig(db).catch(() => normalizeAppConfigObject({}));
-  const oldKey = extractStorageAvatarKey(prev.announcementChannelAvatarUrl, "channel-avatars/");
-
-  const storage = new AssetStorage(c.env);
   const storagePath = `channel-avatars/${crypto.randomUUID()}.${detected.ext}`;
   const storedLocation = await storage.uploadFile(storagePath, parsed.imageBytes, detected.mime);
   const avatarUrl = buildAvatarProxyUrl(
@@ -1394,8 +1431,7 @@ adminRoutes.post("/announcement-channel/avatar", async (c) => {
     storedLocation
   );
 
-  const headerEmojiRaw = (c.req.header("X-Eve-Avatar-Emoji") || "").trim();
-  const headerEmoji = headerEmojiRaw.length <= 128 ? headerEmojiRaw : "";
+  const headerEmoji = extractAvatarEmojiFromRequest(c, parsed.parsedBody);
 
   const updated = normalizeAppConfigObject({
     ...prev,

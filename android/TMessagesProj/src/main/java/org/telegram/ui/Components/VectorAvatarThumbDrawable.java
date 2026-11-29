@@ -41,7 +41,7 @@ public class VectorAvatarThumbDrawable extends Drawable implements AnimatedEmoji
     AnimatedEmojiDrawable animatedEmojiDrawable;
     ImageReceiver imageReceiver;
     ImageReceiver stickerPreloadImageReceiver = new ImageReceiver();
-    final int currentAccount = UserConfig.selectedAccount;
+    final int currentAccount = org.telegram.ui.eve.admin.EveAnimatedEmojiHelper.resolveActiveMtprotoAccount();
     boolean imageSeted;
     TLRPC.TL_videoSizeStickerMarkup sizeStickerMarkup;
 
@@ -111,10 +111,12 @@ public class VectorAvatarThumbDrawable extends Drawable implements AnimatedEmoji
                     }
                     String ext = isWebmSticker ? "webm" : (isAnimatedTgs ? "tgs" : null);
                     SvgHelper.SvgDrawable svgThumb = DocumentObject.getSvgThumb(document, Theme.key_windowBackgroundWhiteGrayIcon, 0.2f);
+                    imageReceiver.setAllowLoadingOnAttachedOnly(false);
                     imageReceiver.setImage(ImageLocation.getForDocument(document), filter, ImageLocation.getForDocument(thumb), thumbFilter, null, null, svgThumb, 0, ext, document, 0);
                     if (type == TYPE_STATIC) {
                         stickerPreloadImageReceiver.setImage(ImageLocation.getForDocument(document), isWebmSticker ? "100_100_" + org.telegram.messenger.ImageLoader.AUTOPLAY_FILTER : "100_100", null, null, null, 0, ext, document, 0);
                     }
+                    invalidate();
                     break;
                 }
             }
@@ -179,7 +181,9 @@ public class VectorAvatarThumbDrawable extends Drawable implements AnimatedEmoji
             return;
         }
         roundRadius = parent.getRoundRadius()[0];
-        if (parents.isEmpty()) {
+        boolean wasEmpty = parents.isEmpty();
+        parents.add(parent);
+        if (wasEmpty) {
             if (animatedEmojiDrawable != null) {
                 animatedEmojiDrawable.addView(this);
             }
@@ -190,7 +194,6 @@ public class VectorAvatarThumbDrawable extends Drawable implements AnimatedEmoji
                 stickerPreloadImageReceiver.onAttachedToWindow();
             }
         }
-        parents.add(parent);
         if (sizeStickerMarkup != null) {
             NotificationCenter.getInstance(currentAccount).addWeakObserver(this, NotificationCenter.groupStickersDidLoad);
             if (!imageSeted) {
@@ -254,5 +257,9 @@ public class VectorAvatarThumbDrawable extends Drawable implements AnimatedEmoji
 
     public void setParent(ImageReceiver imageReceiver) {
         currentParent = imageReceiver;
+    }
+
+    public boolean isAttachedToParent(ImageReceiver parent) {
+        return parent != null && parents.contains(parent);
     }
 }
