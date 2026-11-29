@@ -736,7 +736,7 @@ public final class EveAdminUiChrome {
             avatarView.getImageReceiver().setAllowStartAnimation(true);
             avatarView.getImageReceiver().setAllowStartLottieAnimation(true);
             avatarView.getImageReceiver().setAutoRepeat(1);
-            avatarView.setImageBitmap(vectorDrawable);
+            avatarView.setImageDrawable(vectorDrawable);
             return;
         }
 

@@ -826,7 +826,7 @@ public final class EveAnimatedEmojiHelper {
             sheet.setApplyBottomPadding(false);
             sheet.setCanDismissWithSwipe(false);
             sheet.setAllowNestedScroll(false);
-            sheet.setSmoothKeyboardAnimationEnabled(false);
+            sheet.smoothKeyboardAnimationEnabled = false;
 
             LinearLayout wrapper = new LinearLayout(context);
             wrapper.setOrientation(LinearLayout.VERTICAL);
