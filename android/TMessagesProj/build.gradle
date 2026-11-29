@@ -28,12 +28,18 @@ idea {
 }
 
 repositories {
+    maven { url 'https://maven-central.storage-download.googleapis.com/maven2' }
     mavenCentral()
     google()
 }
 
 configurations {
     compile.exclude module: 'support-v4'
+    robolectricRuntimeSdk {
+        canBeConsumed = false
+        canBeResolved = true
+        transitive = false
+    }
 }
 
 configurations.all {
@@ -93,6 +99,7 @@ dependencies {
     testImplementation 'org.json:json:20231013'
     testImplementation 'org.robolectric:robolectric:4.14.1'
     testImplementation 'androidx.test:core:1.6.1'
+    robolectricRuntimeSdk 'org.robolectric:android-all-instrumented:15-robolectric-12650502-i7'
 
     implementation "io.noties.markwon:core:4.6.2"
     implementation "io.noties.markwon:ext-strikethrough:4.6.2"
@@ -258,7 +265,24 @@ android {
         unitTests.all {
             maxHeapSize = "2048m"
             jvmArgs("--add-opens=java.base/java.io=ALL-UNNAMED")
-            systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
+            def robolectricDepsDir = file("${buildDir}/robolectric-deps")
+            def robolectricSdkCfg = configurations.robolectricRuntimeSdk
+            doFirst {
+                robolectricDepsDir.mkdirs()
+                robolectricSdkCfg.files.each { File jar ->
+                    File target = new File(robolectricDepsDir, jar.name)
+                    if (!target.exists() || target.length() != jar.length()) {
+                        java.nio.file.Files.copy(
+                                jar.toPath(),
+                                target.toPath(),
+                                java.nio.file.StandardCopyOption.REPLACE_EXISTING
+                        )
+                    }
+                }
+            }
+            systemProperty("robolectric.offline", "true")
+            systemProperty("robolectric.dependency.dir", robolectricDepsDir.absolutePath)
+            systemProperty("robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2")
         }
     }
 }
