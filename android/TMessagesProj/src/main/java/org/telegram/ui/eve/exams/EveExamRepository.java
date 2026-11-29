@@ -858,7 +858,7 @@ public final class EveExamRepository {
         }
     }
 
-    private static List<EveExamModels.BroadcastItem> parseBroadcastsArray(JSONArray arr) {
+    public static List<EveExamModels.BroadcastItem> parseBroadcastsArray(JSONArray arr) {
         List<EveExamModels.BroadcastItem> items = new ArrayList<>();
         if (arr != null) {
             for (int i = 0; i < arr.length(); i++) {
@@ -866,7 +866,7 @@ public final class EveExamRepository {
                 if (obj == null) continue;
                 items.add(new EveExamModels.BroadcastItem(
                         cleanOptString(obj, "id", ""),
-                        cleanOptString(obj, "title", "EVE Update"),
+                        cleanOptString(obj, "title", ""),
                         cleanOptString(obj, "message", ""),
                         cleanOptString(obj, "type", "announcement"),
                         obj.optLong("sentAt", 0L),

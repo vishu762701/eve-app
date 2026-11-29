@@ -595,14 +595,21 @@ public class EveStudentExamExecutionTest {
                         .put("stickerDcId", 2)
                         .put("stickerEmoji", "🚀")
                         .put("sentAt", 1700000001000L));
-        java.util.List<EveExamModels.BroadcastItem> parsedBc = EveExamModels.BroadcastItem.parseList(bcArr);
-        assertEquals(2, parsedBc.size());
-        assertEquals("", parsedBc.get(0).title);
-        assertEquals("[tg_emoji:5368324170671202286:🔥]", parsedBc.get(0).message);
-        assertFalse(parsedBc.get(0).hasSticker());
-        assertEquals("", parsedBc.get(1).title);
-        assertEquals("", parsedBc.get(1).message);
-        assertTrue(parsedBc.get(1).hasSticker());
-        assertEquals("5368324170671202286", parsedBc.get(1).stickerDocId);
+        java.util.List<EveExamModels.BroadcastItem> parsedStudentBc = EveExamRepository.parseBroadcastsArray(bcArr);
+        assertEquals(2, parsedStudentBc.size());
+        assertEquals("", parsedStudentBc.get(0).title);
+        assertEquals("[tg_emoji:5368324170671202286:🔥]", parsedStudentBc.get(0).message);
+        assertFalse(parsedStudentBc.get(0).hasSticker());
+        assertEquals("", parsedStudentBc.get(1).title);
+        assertEquals("", parsedStudentBc.get(1).message);
+        assertTrue(parsedStudentBc.get(1).hasSticker());
+        assertEquals("5368324170671202286", parsedStudentBc.get(1).stickerDocId);
+
+        java.util.List<org.telegram.ui.eve.admin.EveAdminModels.BroadcastItem> parsedAdminBc =
+                org.telegram.ui.eve.admin.EveAdminModels.BroadcastItem.parseList(bcArr);
+        assertEquals(2, parsedAdminBc.size());
+        assertEquals("", parsedAdminBc.get(0).title);
+        assertEquals("", parsedAdminBc.get(1).title);
+        assertEquals("5368324170671202286", parsedAdminBc.get(1).stickerDocId);
     }
 }
