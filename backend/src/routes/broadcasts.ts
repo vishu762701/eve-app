@@ -41,7 +41,7 @@ broadcastRoutes.get("/", async (c) => {
   // page afterwards can hide older eligible broadcasts behind legacy targeted rows.
   const user = c.get("user");
   const canSendBroadcasts = user?.isAdmin === true &&
-    (await getAdminPermissions(db, user.email))?.rights.includes("send_broadcasts") === true;
+    (await getAdminPermissions(db, user.email, c.env))?.rights.includes("send_broadcasts") === true;
   const query = canSendBroadcasts
     ? "SELECT * FROM notifications ORDER BY sent_at DESC LIMIT ?"
     : "SELECT * FROM notifications WHERE target_category IS NULL OR target_category = '' OR target_category = 'All Users' ORDER BY sent_at DESC LIMIT ?";

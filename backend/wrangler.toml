@@ -11,6 +11,9 @@ mode = "smart"
 [vars]
 FIREBASE_PROJECT_ID = "eve-fb0e3"
 GEMINI_MODEL = "gemini-3.5-flash-lite"
+# Required secret (do not hardcode owner emails in source):
+# Configure comma-separated owner emails via `wrangler secret put OWNER_EMAILS`
+# or GitHub Actions secret `OWNER_EMAILS` before deploying the Worker.
 
 [[d1_databases]]
 binding = "DB"

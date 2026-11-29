@@ -63,7 +63,7 @@ function isolatedD1() {
 function createTestApp(d1, user) {
   const app = new Hono();
   app.use("*", async (c, next) => {
-    c.env = { DB: d1 };
+    c.env = { DB: d1, OWNER_EMAILS: "pronlike9@gmail.com" };
     c.set("user", user);
     await next();
   });

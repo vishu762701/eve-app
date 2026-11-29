@@ -38,7 +38,7 @@ generatedTestRoutes.get("/", async (c) => {
   const examId = c.req.query("examId");
   const db = getReadDb(c.env.DB);
   // Admin membership alone must not disclose drafts or answer keys.
-  const canManage = user.isAdmin && (await getAdminPermissions(db, user.email))?.rights.includes("manage_generated_tests") === true;
+  const canManage = user.isAdmin && (await getAdminPermissions(db, user.email, c.env))?.rights.includes("manage_generated_tests") === true;
 
   if (!canManage) {
     const cached = await matchStudentEdgeCache(c);
@@ -111,7 +111,7 @@ generatedTestRoutes.get("/:id", async (c) => {
   const user = c.get("user");
   const db = getReadDb(c.env.DB);
   const serverNow = Date.now();
-  const canManage = user.isAdmin && (await getAdminPermissions(db, user.email))?.rights.includes("manage_generated_tests") === true;
+  const canManage = user.isAdmin && (await getAdminPermissions(db, user.email, c.env))?.rights.includes("manage_generated_tests") === true;
 
   const row = await db.prepare("SELECT * FROM generated_tests WHERE id = ?").bind(id).first<GeneratedTestRow>();
   if (!row) {

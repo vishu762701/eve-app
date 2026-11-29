@@ -69,18 +69,19 @@ export async function isUserPremium(db: D1Database, uid: string): Promise<boolea
 
 export async function getAdminOrOwnerPremiumAccess(
   db: D1Database,
-  user?: Pick<AuthUser, "email" | "isAdmin"> | null
+  user?: Pick<AuthUser, "email" | "isAdmin"> | null,
+  env?: Pick<Env, "OWNER_EMAILS"> | null
 ): Promise<{ isPrivileged: boolean; isOwner: boolean }> {
   const email = user?.email ? user.email.trim().toLowerCase() : "";
   if (!email) {
     return { isPrivileged: false, isOwner: false };
   }
-  const perms = await getAdminPermissions(db, email).catch(() => null);
+  const perms = await getAdminPermissions(db, email, env).catch(() => null);
   if (perms) {
     return { isPrivileged: true, isOwner: perms.isOwner };
   }
   if (user?.isAdmin) {
-    return { isPrivileged: true, isOwner: isOwnerEmail(email) };
+    return { isPrivileged: true, isOwner: isOwnerEmail(email, env) };
   }
   return { isPrivileged: false, isOwner: false };
 }
@@ -229,7 +230,7 @@ premiumRoutes.get("/status", async (c) => {
   const now = Date.now();
 
   try {
-    const adminAccess = await getAdminOrOwnerPremiumAccess(db, user);
+    const adminAccess = await getAdminOrOwnerPremiumAccess(db, user, c.env);
     if (adminAccess.isPrivileged) {
       return c.json({
         success: true,
@@ -412,7 +413,7 @@ premiumRoutes.get("/orders/:orderId/status", async (c) => {
     await db.prepare("UPDATE premium_orders SET status = 'EXPIRED' WHERE id = ?").bind(orderId).run();
   }
 
-  const adminAccess = await getAdminOrOwnerPremiumAccess(db, user);
+  const adminAccess = await getAdminOrOwnerPremiumAccess(db, user, c.env);
   const isPremium = adminAccess.isPrivileged || (await isUserPremium(db, user.uid));
 
   return c.json({

@@ -14,7 +14,7 @@ require.extensions[".ts"] = (module, filename) => {
 
 const { Hono } = require("hono");
 const { bannerRoutes } = require("../src/routes/banners");
-const { HARDCODED_ADMIN_EMAILS } = require("../src/auth");
+const TEST_OWNER_EMAIL = "owner@eve.test";
 
 class MockD1 {
   rows;
@@ -37,7 +37,7 @@ class MockD1 {
         return { results: rows };
       },
       first: async () => {
-        if (sql.includes("FROM admins")) return { email: [...HARDCODED_ADMIN_EMAILS][0] };
+        if (sql.includes("FROM admins")) return { email: TEST_OWNER_EMAIL };
         if (sql.includes("MAX(order_index)")) {
           return { max_order: this.rows.length ? Math.max(...this.rows.map((row) => row.order_index)) : null };
         }
@@ -79,7 +79,7 @@ function makeApp(db, isAdmin = false) {
   app.use("*", async (c, next) => {
     c.set("user", {
       uid: "test-user",
-      email: isAdmin ? [...HARDCODED_ADMIN_EMAILS][0] : "student@example.com",
+      email: isAdmin ? TEST_OWNER_EMAIL : "student@example.com",
       displayName: "Test User",
       isAdmin,
     });
@@ -92,6 +92,7 @@ function makeApp(db, isAdmin = false) {
       DB: db,
       TELEGRAM_BOT_TOKEN: "test-bot-token",
       TELEGRAM_MEDIA_CHANNEL_ID: "-1001234567890",
+      OWNER_EMAILS: TEST_OWNER_EMAIL,
     },
   };
 }

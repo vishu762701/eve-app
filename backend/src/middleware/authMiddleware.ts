@@ -103,20 +103,20 @@ export async function authMiddleware(c: Context<{ Bindings: Env; Variables: { us
   const authHeader = c.req.header("Authorization");
   if (!authHeader || !authHeader.startsWith("Bearer ")) {
     await recordSecurityEvent(c.env.DB, "admin_auth_probe", "AUTHENTICATION", 401, path, "missing_bearer");
-    return c.json({ success: false, error: "Missing or malformed Authorization header" }, 401);
+    return c.json({ success: false, code: "AUTH_REQUIRED", error: "Missing or malformed Authorization header" }, 401);
   }
 
   const token = authHeader.substring(7).trim();
   if (!token) {
     await recordSecurityEvent(c.env.DB, "admin_auth_probe", "AUTHENTICATION", 401, path, "empty_bearer");
-    return c.json({ success: false, error: "Empty Bearer token" }, 401);
+    return c.json({ success: false, code: "AUTH_REQUIRED", error: "Empty Bearer token" }, 401);
   }
 
   let user: AuthUser;
   try { user = await verifyFirebaseIdToken(token, c.env.FIREBASE_PROJECT_ID); }
   catch {
     await recordSecurityEvent(c.env.DB, "admin_auth_probe", "AUTHENTICATION", 401, path, "invalid_token");
-    return c.json({ success: false, error: "Invalid or expired authentication. Please sign in again." }, 401);
+    return c.json({ success: false, code: "AUTH_REQUIRED", error: "Invalid or expired authentication. Please sign in again." }, 401);
   }
   try {
     // Double check dynamic admin list from D1
@@ -124,7 +124,7 @@ export async function authMiddleware(c: Context<{ Bindings: Env; Variables: { us
     user.isAdmin = isAdmin;
 
     const profile = await c.env.DB.prepare("SELECT disabled FROM users WHERE id = ?").bind(user.uid).first<{ disabled?: number }>();
-    if (profile?.disabled === 1) return c.json({ success: false, error: "This account is disabled. Contact an administrator." }, 403);
+    if (profile?.disabled === 1) return c.json({ success: false, code: "ACCOUNT_DISABLED", error: "This account is disabled. Contact an administrator." }, 403);
     c.set("user", user);
 
     // Server-side Maintenance Mode enforcement for student API endpoints (Admins/Owners always bypass).
@@ -146,7 +146,8 @@ export async function authMiddleware(c: Context<{ Bindings: Env; Variables: { us
 
     return next();
   } catch (err: any) {
-    return c.json({ success: false, error: "Authentication services are temporarily unavailable. Please retry." }, 503);
+    console.error("[authMiddleware] auth lookup error:", err);
+    return c.json({ success: false, code: "AUTH_UNAVAILABLE", error: "Authentication services are temporarily unavailable. Please retry." }, 503);
   }
 }
 
@@ -154,7 +155,7 @@ export async function requireAdmin(c: Context<{ Bindings: Env; Variables: { user
   const user = c.get("user");
   if (!user || !user.isAdmin) {
     await recordSecurityEvent(c.env.DB, "admin_access_denied", "AUTHORIZATION", 403, c.req.path, "not_admin");
-    return c.json({ success: false, error: "Admin privileges required" }, 403);
+    return c.json({ success: false, code: "ADMIN_REQUIRED", error: "Admin privileges required" }, 403);
   }
   return next();
 }
@@ -164,20 +165,20 @@ export function requirePermission(permission: AdminRight) {
     const user = c.get("user");
     if (!user || !user.isAdmin) {
       await recordSecurityEvent(c.env.DB, "admin_access_denied", "AUTHORIZATION", 403, c.req.path, `not_admin:${permission}`);
-      return c.json({ success: false, error: "Admin privileges required" }, 403);
+      return c.json({ success: false, code: "ADMIN_REQUIRED", error: "Admin privileges required" }, 403);
     }
 
-    const perms = await getAdminPermissions(c.env.DB, user.email);
+    const perms = await getAdminPermissions(c.env.DB, user.email, c.env);
     if (perms) {
       if (!perms.rights.includes(permission)) {
         await recordSecurityEvent(c.env.DB, "admin_permission_denied", "AUTHORIZATION", 403, c.req.path, `missing:${permission}`);
-        return c.json({ success: false, error: `Missing required permission: ${permission}` }, 403);
+        return c.json({ success: false, code: "MISSING_PERMISSION", error: `Missing required permission: ${permission}` }, 403);
       }
       return next();
     }
 
     // Missing membership or an unavailable permission store must fail closed.
     // Tests must provide a real owner or explicit permissions, just like callers.
-    return c.json({ success: false, error: "Admin permissions could not be verified" }, 403);
+    return c.json({ success: false, code: "PERMISSIONS_UNVERIFIED", error: "Admin permissions could not be verified" }, 403);
   };
 }

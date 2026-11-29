@@ -690,7 +690,7 @@ const AUDIT_CATEGORY_PREDICATES: Record<string, string> = {
 adminAuditLogRoutes.delete("/", async (c) => {
   const user = c.get("user");
   const db = c.env.DB;
-  const perms = await getAdminPermissions(db, user?.email);
+  const perms = await getAdminPermissions(db, user?.email, c.env);
   if (!perms?.isOwner) {
     return c.json({ success: false, error: "Only the Owner can clear audit logs" }, 403);
   }

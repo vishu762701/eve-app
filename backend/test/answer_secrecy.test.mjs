@@ -2,11 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { Hono } from "hono";
 import { questionRoutes } from "../src/routes/questions.ts";
-import { HARDCODED_ADMIN_EMAILS } from "../src/auth.ts";
 import { isolatedD1 } from "./support/sqliteD1.mjs";
+
+const TEST_OWNER_EMAIL = "owner@eve.test";
 
 function questionApp(email, isAdmin) {
   const { sqlite, d1 } = isolatedD1();
+  sqlite.prepare("INSERT OR IGNORE INTO admins (email, created_at) VALUES (?, ?)").run(TEST_OWNER_EMAIL, 1000);
   sqlite.prepare("INSERT INTO exams (id, exam_name) VALUES (?, ?)").run("exam-1", "Example exam");
   sqlite.prepare(`INSERT INTO questions
     (id, exam_id, question_text, option_a, option_b, option_c, option_d, correct_answer, explanation, explanation_hi)
@@ -15,7 +17,7 @@ function questionApp(email, isAdmin) {
 
   const app = new Hono();
   app.use("*", async (c, next) => {
-    c.env = { DB: d1, LEGACY_ANSWER_LEAK: "on" };
+    c.env = { DB: d1, LEGACY_ANSWER_LEAK: "on", OWNER_EMAILS: TEST_OWNER_EMAIL };
     c.set("user", { uid: email, email, isAdmin });
     await next();
   });
@@ -41,7 +43,7 @@ test("GET /api/questions/exam hides answers from legacy non-admin clients", asyn
 });
 
 test("GET /api/questions/exam includes answers only for a D1-authorized question manager", async () => {
-  const { sqlite, request } = questionApp([...HARDCODED_ADMIN_EMAILS][0], true);
+  const { sqlite, request } = questionApp(TEST_OWNER_EMAIL, true);
   try {
     const res = await request();
     assert.equal(res.status, 200);

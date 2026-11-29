@@ -4,12 +4,16 @@
 
 import { AuthUser, Env } from "./types";
 
-export const HARDCODED_ADMIN_EMAILS = new Set([
-  "pronlike9@gmail.com",
-  "own.keni@gmail.com",
-  "anyqueairdrop@gmail.com",
-  "ghatisarkar56@gmail.com",
-]);
+export function getOwnerEmails(env?: Pick<Env, "OWNER_EMAILS"> | null): Set<string> {
+  const raw = String(env?.OWNER_EMAILS || "").trim();
+  if (!raw) return new Set();
+  return new Set(
+    raw
+      .split(",")
+      .map((entry) => entry.toLowerCase().trim())
+      .filter(Boolean)
+  );
+}
 
 interface JwkKey {
   kty: string;
@@ -199,9 +203,14 @@ export const ALL_ADMIN_RIGHTS = [
 
 export type AdminRight = (typeof ALL_ADMIN_RIGHTS)[number];
 
-export function isOwnerEmail(email?: string | null): boolean {
+export function isOwnerEmail(
+  email?: string | null,
+  env?: Pick<Env, "OWNER_EMAILS"> | null
+): boolean {
   if (!email) return false;
-  return HARDCODED_ADMIN_EMAILS.has(email.toLowerCase().trim());
+  const ownerEmails = getOwnerEmails(env);
+  if (ownerEmails.size === 0) return false;
+  return ownerEmails.has(email.toLowerCase().trim());
 }
 
 export async function isUserAdmin(db: D1Database, email: string): Promise<boolean> {
@@ -215,7 +224,8 @@ export async function isUserAdmin(db: D1Database, email: string): Promise<boolea
 
 export async function getAdminPermissions(
   db: D1Database,
-  email?: string | null
+  email?: string | null,
+  env?: Pick<Env, "OWNER_EMAILS"> | null
 ): Promise<{ isOwner: boolean; rights: AdminRight[]; customTitle: string | null } | null> {
   if (!email) return null;
   const normalized = email.toLowerCase().trim();
@@ -227,7 +237,7 @@ export async function getAdminPermissions(
       .bind(normalized)
       .first<{ email: string }>();
     if (!adminRow) return null;
-    if (isOwnerEmail(normalized)) {
+    if (isOwnerEmail(normalized, env)) {
       return {
         isOwner: true,
         rights: [...ALL_ADMIN_RIGHTS],

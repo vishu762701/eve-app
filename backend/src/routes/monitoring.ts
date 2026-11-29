@@ -297,7 +297,7 @@ monitoringRoutes.delete('/crashes/:signature', async (c) => {
   }
   const db = c.env.DB;
   const user = c.get("user");
-  const perms = await getAdminPermissions(db, user?.email);
+  const perms = await getAdminPermissions(db, user?.email, c.env);
   if (!perms?.isOwner) {
     return c.json({ success: false, error: "Only the Owner can permanently delete crash signatures" }, 403);
   }

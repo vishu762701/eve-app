@@ -109,6 +109,7 @@ jobs:
           GEMINI_API_KEYS: ${{ secrets.GEMINI_API_KEYS }}
           PREMIUM_WEBHOOK_SECRET: ${{ secrets.PREMIUM_WEBHOOK_SECRET }}
           DIAGNOSTIC_KEY: ${{ secrets.DIAGNOSTIC_KEY }}
+          OWNER_EMAILS: ${{ secrets.OWNER_EMAILS }}
         run: |
           if [ -n "$TELEGRAM_BOT_TOKEN" ]; then
             printf %s "$TELEGRAM_BOT_TOKEN" | npx --no-install wrangler secret put TELEGRAM_BOT_TOKEN
@@ -154,6 +155,9 @@ jobs:
           fi
           if [ -n "$PREMIUM_WEBHOOK_SECRET" ]; then
             printf %s "$PREMIUM_WEBHOOK_SECRET" | npx --no-install wrangler secret put PREMIUM_WEBHOOK_SECRET
+          fi
+          if [ -n "$OWNER_EMAILS" ]; then
+            printf %s "$OWNER_EMAILS" | npx --no-install wrangler secret put OWNER_EMAILS
           fi
 
       - name: Deploy Cloudflare Worker

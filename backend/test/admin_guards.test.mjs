@@ -5,7 +5,9 @@ import { readFileSync, readdirSync } from "node:fs";
 import { Hono } from "hono";
 import { adminRoutes } from "../src/routes/admin.ts";
 import { authMiddleware } from "../src/middleware/authMiddleware.ts";
-import { ALL_ADMIN_RIGHTS, HARDCODED_ADMIN_EMAILS } from "../src/auth.ts";
+import { ALL_ADMIN_RIGHTS } from "../src/auth.ts";
+
+const TEST_OWNER_EMAIL = "owner@eve.test";
 
 function grantRights(sqlite, email, rights) {
   sqlite.prepare("INSERT OR IGNORE INTO admins (email, created_at) VALUES (?, ?)").run(email, 1000);
@@ -65,7 +67,7 @@ function isolatedD1() {
 function createAdminApp(d1, user) {
   const app = new Hono();
   app.use("*", async (c, next) => {
-    c.env = { DB: d1, FIREBASE_PROJECT_ID: "test-project" };
+    c.env = { DB: d1, FIREBASE_PROJECT_ID: "test-project", OWNER_EMAILS: TEST_OWNER_EMAIL };
     c.set("user", user);
     await next();
   });
@@ -75,7 +77,8 @@ function createAdminApp(d1, user) {
 
 test("Admin guards: POST /api/admin/admins email validation and idempotency", async () => {
   const { sqlite, d1 } = isolatedD1();
-  const admin = { uid: "admin_1", email: "own.keni@gmail.com", isAdmin: true };
+  sqlite.prepare("INSERT OR IGNORE INTO admins (email, created_at) VALUES (?, ?)").run(TEST_OWNER_EMAIL, 1000);
+  const admin = { uid: "admin_1", email: TEST_OWNER_EMAIL, isAdmin: true };
   const app = createAdminApp(d1, admin);
 
   // Reject invalid email
@@ -131,8 +134,8 @@ test("Admin guards: DELETE /api/admin/admins/:email self, built-in, and last adm
   const jsonSelf = await resSelf.json();
   assert.match(jsonSelf.error, /yourself/i);
 
-  // 2. Cannot remove hardcoded built-in admin (409)
-  const resBuiltin = await app.request("http://localhost/api/admin/admins/own.keni@gmail.com", { method: "DELETE" });
+  // 2. Cannot remove configured Owner admin (409)
+  const resBuiltin = await app.request(`http://localhost/api/admin/admins/${TEST_OWNER_EMAIL}`, { method: "DELETE" });
   assert.equal(resBuiltin.status, 409);
   const jsonBuiltin = await resBuiltin.json();
   assert.match(jsonBuiltin.error, /built-in/i);

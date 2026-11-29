@@ -9,7 +9,7 @@ import { crashIngestRoutes } from "../src/routes/crashes.ts";
 function buildApp(d1, user) {
   const app = new Hono();
   app.use("*", async (c, next) => {
-    c.env = { DB: d1 };
+    c.env = { DB: d1, OWNER_EMAILS: "pronlike9@gmail.com" };
     c.set("user", user);
     await next();
   });

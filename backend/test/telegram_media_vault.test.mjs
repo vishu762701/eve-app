@@ -1,9 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Hono } from "hono";
-import { HARDCODED_ADMIN_EMAILS } from "../src/auth.ts";
 import { bannerRoutes } from "../src/routes/banners.ts";
 import { examRoutes } from "../src/routes/exams.ts";
+
+const TEST_OWNER_EMAIL = "owner@eve.test";
 import {
   MAX_TELEGRAM_MEDIA_BYTES,
   TelegramMediaVault,
@@ -174,14 +175,15 @@ test("Public media proxies (/api/exams/:id/syllabus & /api/banners/:id/media) ca
   });
 
   const app = new Hono();
+  sqlite.prepare("INSERT OR IGNORE INTO admins (email, created_at) VALUES (?, ?)").run(TEST_OWNER_EMAIL, 1000);
   app.use("*", async (c, next) => {
-    c.set("user", { uid: "admin-1", email: [...HARDCODED_ADMIN_EMAILS][0], displayName: "Owner", isAdmin: true });
+    c.set("user", { uid: "admin-1", email: TEST_OWNER_EMAIL, displayName: "Owner", isAdmin: true });
     await next();
   });
   app.route("/api/exams", examRoutes);
   app.route("/api/banners", bannerRoutes);
 
-  const env = makeEnv({ DB: d1 });
+  const env = makeEnv({ DB: d1, OWNER_EMAILS: TEST_OWNER_EMAIL });
 
   // First syllabus GET fetches from Telegram (getFile + file) and caches in edgeStore
   const s1 = await app.request("http://localhost/api/exams/ex-1/syllabus?k=tg%3A701%3APDF_1", undefined, env);

@@ -6,7 +6,7 @@
 
 import { Hono } from "hono";
 import { parseAndValidateQuestions } from "../ai/generator";
-import { ALL_ADMIN_RIGHTS, AdminRight, HARDCODED_ADMIN_EMAILS, isOwnerEmail } from "../auth";
+import { ALL_ADMIN_RIGHTS, AdminRight, getOwnerEmails, isOwnerEmail } from "../auth";
 import { renderMiniAppHtml } from "../miniapp/template";
 import { cascadeDeleteRecord, deletionInfo } from "../services/deletion";
 import {
@@ -229,7 +229,7 @@ telegramMiniAppApi.get("/overview", async (c) => {
         totalAttempts: num(attemptsRows, "c"),
         avgScore: num(attemptsRows, "avg_score"),
         openCrashes: num(crashesRows, "c"),
-        adminsCount: Math.max(HARDCODED_ADMIN_EMAILS.size, num(adminsRows, "c")),
+        adminsCount: Math.max(getOwnerEmails(c.env).size, num(adminsRows, "c")),
       },
       config,
     },
@@ -2007,7 +2007,7 @@ telegramMiniAppApi.get("/roles", async (c) => {
       allRights: [...ALL_ADMIN_RIGHTS],
       admins: (adminRows || []).map((a: any) => {
         const lower = String(a.email).toLowerCase();
-        const owner = isOwnerEmail(lower);
+        const owner = isOwnerEmail(lower, c.env);
         const info = rMap.get(lower);
         return {
           email: a.email,
@@ -2045,7 +2045,7 @@ telegramMiniAppApi.post("/roles", async (c) => {
 telegramMiniAppApi.put("/roles/:email/rights", async (c) => {
   const user = c.get("user");
   const email = decodeURIComponent(c.req.param("email") || "").trim().toLowerCase();
-  if (isOwnerEmail(email)) return c.json({ success: false, error: "Owner rights cannot be modified" }, 403);
+  if (isOwnerEmail(email, c.env)) return c.json({ success: false, code: "CANNOT_MODIFY_OWNER", error: "Owner rights cannot be modified" }, 403);
   const body = await c.req.json().catch(() => ({}));
   const rights: AdminRight[] = Array.isArray(body.rights)
     ? body.rights.filter((r: any) => ALL_ADMIN_RIGHTS.includes(r))
@@ -2072,7 +2072,7 @@ telegramMiniAppApi.put("/roles/:email/rights", async (c) => {
 telegramMiniAppApi.delete("/roles/:email", async (c) => {
   const user = c.get("user");
   const email = decodeURIComponent(c.req.param("email") || "").trim().toLowerCase();
-  if (HARDCODED_ADMIN_EMAILS.has(email)) return c.json({ success: false, error: "Built-in Owner cannot be removed" }, 409);
+  if (isOwnerEmail(email, c.env)) return c.json({ success: false, code: "CANNOT_REMOVE_OWNER", error: "Built-in Owner cannot be removed" }, 409);
   const db = c.env.DB;
   const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
     actionType: "ADMIN_REMOVED",

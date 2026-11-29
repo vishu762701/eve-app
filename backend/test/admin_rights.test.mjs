@@ -5,7 +5,9 @@ import { readFileSync, readdirSync } from "node:fs";
 import { Hono } from "hono";
 import { adminRoutes } from "../src/routes/admin.ts";
 import { examRoutes } from "../src/routes/exams.ts";
-import { ALL_ADMIN_RIGHTS, HARDCODED_ADMIN_EMAILS, isUserAdmin } from "../src/auth.ts";
+import { ALL_ADMIN_RIGHTS, isUserAdmin } from "../src/auth.ts";
+
+const TEST_OWNER_EMAIL = "owner@eve.test";
 
 function isolatedD1() {
   const sqlite = new DatabaseSync(":memory:");
@@ -59,7 +61,7 @@ function isolatedD1() {
 function createTestApp(d1, user) {
   const app = new Hono();
   app.use("*", async (c, next) => {
-    c.env = { DB: d1, FIREBASE_PROJECT_ID: "test-project" };
+    c.env = { DB: d1, FIREBASE_PROJECT_ID: "test-project", OWNER_EMAILS: TEST_OWNER_EMAIL };
     c.set("user", user);
     await next();
   });
@@ -70,7 +72,8 @@ function createTestApp(d1, user) {
 
 test("Admin rights: GET /api/admin/me returns owner vs dynamic admin permissions", async () => {
   const { sqlite, d1 } = isolatedD1();
-  const ownerUser = { uid: "owner_1", email: "pronlike9@gmail.com", isAdmin: true };
+  sqlite.prepare("INSERT OR IGNORE INTO admins (email, created_at) VALUES (?, ?)").run(TEST_OWNER_EMAIL, 1000);
+  const ownerUser = { uid: "owner_1", email: TEST_OWNER_EMAIL, isAdmin: true };
   const ownerApp = createTestApp(d1, ownerUser);
 
   const resOwner = await ownerApp.request("http://localhost/api/admin/me");
@@ -139,11 +142,12 @@ test("Admin rights: requirePermission enforcement allows permitted action and de
 });
 
 test("Admin rights: Owner permissions cannot be modified (built-in owner immutability)", async () => {
-  const { d1 } = isolatedD1();
-  const ownerUser = { uid: "owner_1", email: "pronlike9@gmail.com", isAdmin: true };
+  const { sqlite, d1 } = isolatedD1();
+  sqlite.prepare("INSERT OR IGNORE INTO admins (email, created_at) VALUES (?, ?)").run(TEST_OWNER_EMAIL, 1000);
+  const ownerUser = { uid: "owner_1", email: TEST_OWNER_EMAIL, isAdmin: true };
   const app = createTestApp(d1, ownerUser);
 
-  const res = await app.request("http://localhost/api/admin/admins/pronlike9@gmail.com/rights", {
+  const res = await app.request(`http://localhost/api/admin/admins/${TEST_OWNER_EMAIL}/rights`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ rights: ["manage_exams"] }),
@@ -199,7 +203,8 @@ test("Admin rights: Self-escalation and granting unheld rights are blocked", asy
 
 test("Admin rights: Successful rights update generates ADMIN_RIGHTS_CHANGED audit log", async () => {
   const { sqlite, d1 } = isolatedD1();
-  const ownerUser = { uid: "owner_1", email: "pronlike9@gmail.com", isAdmin: true };
+  sqlite.prepare("INSERT OR IGNORE INTO admins (email, created_at) VALUES (?, ?)").run(TEST_OWNER_EMAIL, 1000);
+  const ownerUser = { uid: "owner_1", email: TEST_OWNER_EMAIL, isAdmin: true };
   const app = createTestApp(d1, ownerUser);
 
   const targetEmail = "delegate@eve.app";
@@ -263,13 +268,14 @@ test("Admin rights: permission lookup failure cannot reach a protected write", a
 
 test("Admin rights: missing explicit rights never becomes all rights", async () => {
   const { sqlite, d1 } = isolatedD1();
+  sqlite.prepare("INSERT OR IGNORE INTO admins (email, created_at) VALUES (?, ?)").run(TEST_OWNER_EMAIL, 1000);
   const helper = seedAdmin(sqlite, "unconfigured@eve.app");
   const app = createTestApp(d1, helper);
   const res = await app.request("/api/admin/config", jsonRequest("PUT", { maintenanceMode: true }));
   assert.equal(res.status, 403);
   const me = await (await app.request("/api/admin/me")).json();
   assert.deepEqual(me.data.rights, []);
-  const ownerApp = createTestApp(d1, { uid: "owner", email: [...HARDCODED_ADMIN_EMAILS][0], isAdmin: true });
+  const ownerApp = createTestApp(d1, { uid: "owner", email: TEST_OWNER_EMAIL, isAdmin: true });
   const list = await (await ownerApp.request("/api/admin/admins")).json();
   assert.deepEqual(list.data.find(x => x.email === helper.email).rights, []);
 });
@@ -305,8 +311,9 @@ for (const [label, bodyRights, expected] of [
 }
 
 test("Admin rights: owner default creation remains compatible with existing Android clients", async () => {
-  const { d1 } = isolatedD1();
-  const app = createTestApp(d1, { uid: "owner", email: [...HARDCODED_ADMIN_EMAILS][0], isAdmin: true });
+  const { sqlite, d1 } = isolatedD1();
+  sqlite.prepare("INSERT OR IGNORE INTO admins (email, created_at) VALUES (?, ?)").run(TEST_OWNER_EMAIL, 1000);
+  const app = createTestApp(d1, { uid: "owner", email: TEST_OWNER_EMAIL, isAdmin: true });
   const res = await app.request("/api/admin/admins", jsonRequest("POST", { email: "new@eve.app" }));
   assert.equal(res.status, 201);
   assert.deepEqual((await res.json()).data.rights, [...ALL_ADMIN_RIGHTS]);
@@ -347,7 +354,7 @@ test("Admin rights: verified admin may remove a lesser privileged admin", async 
 
 test("built-in owner authority requires active D1 membership", async () => {
   const { sqlite, d1 } = isolatedD1();
-  const email = [...HARDCODED_ADMIN_EMAILS][0];
+  const email = "pronlike9@gmail.com";
   const app = createTestApp(d1, { uid: "owner", email, isAdmin: true });
   assert.equal(await isUserAdmin(d1, email), true);
   sqlite.prepare("DELETE FROM admins WHERE email = ?").run(email);
@@ -384,7 +391,8 @@ test("Admin directory requires manage_admins_rights even for an authenticated ad
   assert.equal(own.status, 200);
   assert.deepEqual((await own.json()).data.rights, ["view_analytics_logs"]);
 
-  const owner = createTestApp(d1, { uid: "owner", email: [...HARDCODED_ADMIN_EMAILS][0], isAdmin: true });
+  sqlite.prepare("INSERT OR IGNORE INTO admins (email, created_at) VALUES (?, ?)").run(TEST_OWNER_EMAIL, 1);
+  const owner = createTestApp(d1, { uid: "owner", email: TEST_OWNER_EMAIL, isAdmin: true });
   const allowed = await owner.request("http://localhost/api/admin/admins");
   assert.equal(allowed.status, 200);
   assert.ok((await allowed.json()).data.some((item) => item.email === email));

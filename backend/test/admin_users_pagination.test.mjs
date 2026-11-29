@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { Hono } from 'hono';
 import { adminRoutes } from '../src/routes/admin.ts';
-import { HARDCODED_ADMIN_EMAILS } from '../src/auth.ts';
+
+const TEST_OWNER_EMAIL = 'owner@eve.test';
 
 // Real SQLite executes the production D1 SQL, not a mocked list/filter algorithm.
 function setup(count, admin = true) {
@@ -21,7 +22,7 @@ function setup(count, admin = true) {
     timestamp INTEGER, actor_uid TEXT, target_type TEXT, target_id TEXT,
     metadata TEXT, source TEXT
   )`);
-  sql.prepare('INSERT INTO admins (email) VALUES (?)').run([...HARDCODED_ADMIN_EMAILS][0]);
+  sql.prepare('INSERT INTO admins (email) VALUES (?)').run(TEST_OWNER_EMAIL);
   const insert = sql.prepare('INSERT INTO users (id, eve_id, email, display_name, created_at, last_active, disabled) VALUES (?, ?, ?, ?, ?, ?, ?)');
   for (let i = 1; i <= count; i++) {
     const key = String(i).padStart(4, '0');
@@ -57,26 +58,27 @@ function setup(count, admin = true) {
   };
   const app = new Hono();
   app.use('*', async (c, next) => {
-    c.set('user', { uid: 'admin', email: admin ? [...HARDCODED_ADMIN_EMAILS][0] : 'student@example.com', isAdmin: admin });
+    c.env = { DB, OWNER_EMAILS: TEST_OWNER_EMAIL };
+    c.set('user', { uid: 'admin', email: admin ? TEST_OWNER_EMAIL : 'student@example.com', isAdmin: admin });
     await next();
   });
   app.route('/api/admin', adminRoutes);
   return {
     async request(query = '') {
-      const response = await app.request('/api/admin/users' + query, {}, { DB });
+      const response = await app.request('/api/admin/users' + query, {}, { DB, OWNER_EMAILS: TEST_OWNER_EMAIL });
       return { status: response.status, json: await response.json() };
     },
     async changeStatus(id, disabled) {
       const response = await app.request('/api/admin/users/' + id + '/status', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ disabled }),
-      }, { DB });
+      }, { DB, OWNER_EMAILS: TEST_OWNER_EMAIL });
       return { status: response.status, json: await response.json() };
     },
     async sendStatusBody(id, body) {
       const response = await app.request('/api/admin/users/' + id + '/status', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
-      }, { DB });
+      }, { DB, OWNER_EMAILS: TEST_OWNER_EMAIL });
       return { status: response.status, json: await response.json() };
     },
     auditCount: () => sql.prepare('SELECT COUNT(*) AS n FROM admin_audit_log').get().n,

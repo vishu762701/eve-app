@@ -160,7 +160,7 @@ async function isDiagnosticAuthorized(c: AppContext): Promise<boolean> {
   try {
     const identity = await verifyFirebaseIdToken(bearerToken, c.env.FIREBASE_PROJECT_ID);
     if (!identity.emailVerified || !identity.email) return false;
-    const permissions = await getAdminPermissions(c.env.DB, identity.email);
+    const permissions = await getAdminPermissions(c.env.DB, identity.email, c.env);
     return permissions?.rights.includes("view_analytics_logs") === true;
   } catch {
     // Invalid or expired Firebase tokens and missing D1 rights fail closed.

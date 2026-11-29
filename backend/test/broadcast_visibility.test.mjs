@@ -2,10 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { Hono } from "hono";
 import { broadcastRoutes } from "../src/routes/broadcasts.ts";
-import { HARDCODED_ADMIN_EMAILS } from "../src/auth.ts";
 import { isolatedD1 } from "./support/sqliteD1.mjs";
 
-const ownerEmail = [...HARDCODED_ADMIN_EMAILS][0];
+const ownerEmail = "owner@eve.test";
 // This fixture's owner is a D1 member; isAdmin alone no longer authorizes writes.
 function withOwnerMembership(db) {
   return { ...db, prepare(sql) {
@@ -28,7 +27,7 @@ function makeApp(isAdmin) {
     await next();
   });
   app.route("/api/broadcasts", broadcastRoutes);
-  const env = { DB: withOwnerMembership({ prepare: () => ({ bind: () => ({ all: async () => ({ results: [stored] }) }) }) }) };
+  const env = { OWNER_EMAILS: ownerEmail, DB: withOwnerMembership({ prepare: () => ({ bind: () => ({ all: async () => ({ results: [stored] }) }) }) }) };
   return { app, env };
 }
 
@@ -61,7 +60,7 @@ function requestAsAdmin(method, endpoint, body, onPrepare = () => { throw new Er
     init.body = JSON.stringify(body);
   }
   return app.fetch(new Request("https://example.test" + endpoint, init),
-    { DB: withOwnerMembership({ prepare: onPrepare }) }, {});
+    { DB: withOwnerMembership({ prepare: onPrepare }), OWNER_EMAILS: ownerEmail }, {});
 }
 
 test("broadcast list rejects malformed limits before reading D1", async () => {
@@ -172,6 +171,7 @@ test("targeted broadcasts fail closed before creating any D1 row", async () => {
 
 function adminDeletionFixture(changesById = {}) {
   const { sqlite, d1 } = isolatedD1();
+  sqlite.prepare("INSERT OR IGNORE INTO admins (email, created_at) VALUES (?, ?)").run(ownerEmail, 1000);
   const insert = sqlite.prepare(
     "INSERT INTO notifications (id, title, message, sent_at, sent_by, type, target_category) VALUES (?, ?, ?, ?, ?, ?, ?)"
   );
@@ -186,7 +186,7 @@ function adminDeletionFixture(changesById = {}) {
   });
   app.route("/api/broadcasts", broadcastRoutes);
   app.onError(() => new Response("Database operation failed", { status: 500 }));
-  return { app, env: { DB: d1 }, sqlite };
+  return { app, env: { DB: d1, OWNER_EMAILS: ownerEmail }, sqlite };
 }
 
 test("delete ID reports 404 for stale records, never fake success", async () => {

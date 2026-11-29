@@ -1,0 +1,570 @@
+// ============================================================================
+// Admin Dashboard, Analytics, Stats & Export Routes
+// ============================================================================
+
+import { Hono } from "hono";
+import { getAdminPermissions } from "../../auth";
+import { requirePermission } from "../../middleware/authMiddleware";
+import { ExamRow, QuestionRow } from "../../types";
+import { recordAdminAction } from "../../util/auditLog";
+import { getReadDb } from "../../util/d1Session";
+import { AdminAppEnv, adminError } from "./common";
+
+const DEFAULT_DASHBOARD_EXAMS_LIMIT = 100;
+const MAX_DASHBOARD_EXAMS_LIMIT = 200;
+
+export const adminDashboardRoutes = new Hono<AdminAppEnv>();
+
+// GET /api/admin/me - Returns caller's owner flag, rights set and custom title
+adminDashboardRoutes.get("/me", async (c) => {
+  const user = c.get("user");
+  const db = c.env.DB;
+  const perms = await getAdminPermissions(db, user?.email, c.env);
+  if (!perms) {
+    return adminError(c, 403, "PERMISSIONS_UNVERIFIED", "Admin permissions could not be verified");
+  }
+  return c.json({
+    success: true,
+    data: {
+      email: user?.email || "",
+      isOwner: perms.isOwner ?? false,
+      rights: perms.rights ?? [],
+      customTitle: perms.customTitle ?? null,
+    },
+  });
+});
+
+// GET /api/admin/dashboard - Single-call aggregated Admin Control Center summary
+adminDashboardRoutes.get("/dashboard", async (c) => {
+  const startedAt = Date.now();
+  const user = c.get("user");
+  const db = getReadDb(c.env.DB);
+  const perms = await getAdminPermissions(db, user?.email, c.env);
+  if (!perms) {
+    return adminError(c, 403, "PERMISSIONS_UNVERIFIED", "Admin permissions could not be verified");
+  }
+
+  const rawLimit = c.req.query("limit");
+  const rawOffset = c.req.query("offset");
+
+  let examLimit = DEFAULT_DASHBOARD_EXAMS_LIMIT;
+  if (rawLimit !== undefined) {
+    if (!/^[1-9]\d*$/.test(rawLimit)) {
+      return adminError(c, 400, "INVALID_PAGINATION", "Query parameter 'limit' must be a positive integer");
+    }
+    examLimit = Math.min(MAX_DASHBOARD_EXAMS_LIMIT, parseInt(rawLimit, 10));
+  }
+
+  let examOffset = 0;
+  if (rawOffset !== undefined) {
+    if (!/^\d+$/.test(rawOffset)) {
+      return adminError(c, 400, "INVALID_PAGINATION", "Query parameter 'offset' must be a non-negative integer");
+    }
+    examOffset = parseInt(rawOffset, 10);
+  }
+
+  const rightSet = new Set<string>(perms.rights || []);
+  const hasRight = (right: string) => perms.isOwner || rightSet.has(right);
+
+  const canManageUsers = hasRight("manage_users");
+  const canViewAnalytics = hasRight("view_analytics_logs");
+  const canManagePremium = hasRight("manage_premium");
+  const canModerate = hasRight("moderate_feedback");
+  const canViewExamCatalog = hasRight("manage_exams") || hasRight("manage_generated_tests") || hasRight("manage_questions");
+
+  const partialErrors: string[] = [];
+  const runSafely = async <T>(errorCode: string, fallback: T, fn: () => Promise<T>): Promise<T> => {
+    try {
+      return await fn();
+    } catch (err: any) {
+      console.error(`[admin/dashboard] ${errorCode}:`, err);
+      partialErrors.push(errorCode);
+      return fallback;
+    }
+  };
+
+  const ONLINE_WINDOW_MS = 5 * 60 * 1000;
+  const cutoff = startedAt - ONLINE_WINDOW_MS;
+
+  const [examsAgg, examsResult, testsAgg, usersAgg, attemptsAgg, auditRows, ordersAgg, premiumAgg, reportsAgg] = await Promise.all([
+    runSafely("EXAMS_STATS_QUERY_FAILED", { total: 0, draft_count: 0 }, async () => {
+      const row = await db
+        .prepare(
+          `SELECT COUNT(*) AS total,
+                  COALESCE(SUM(CASE WHEN LOWER(COALESCE(publish_mode, 'inherit')) = 'paused' THEN 1 ELSE 0 END), 0) AS draft_count
+           FROM exams`
+        )
+        .first<{ total: number; draft_count: number }>();
+      return row || { total: 0, draft_count: 0 };
+    }),
+    runSafely("EXAMS_QUERY_FAILED", [] as any[], async () => {
+      const { results } = await db
+        .prepare("SELECT * FROM exams ORDER BY exam_name ASC LIMIT ? OFFSET ?")
+        .bind(examLimit, examOffset)
+        .all<any>();
+      return results || [];
+    }),
+    runSafely("GENERATED_TESTS_QUERY_FAILED", { total: 0, live_count: 0 }, async () => {
+      const row = await db
+        .prepare(
+          `SELECT COUNT(*) AS total,
+                  COALESCE(SUM(CASE WHEN LOWER(status) IN ('live', 'published') THEN 1 ELSE 0 END), 0) AS live_count
+           FROM generated_tests`
+        )
+        .first<{ total: number; live_count: number }>();
+      return row || { total: 0, live_count: 0 };
+    }),
+    canManageUsers
+      ? runSafely("USERS_QUERY_FAILED", { total: 0, active: 0 }, async () => {
+          const row = await db
+            .prepare(
+              `SELECT COUNT(*) AS total,
+                      COALESCE(SUM(CASE WHEN last_active >= ? THEN 1 ELSE 0 END), 0) AS active
+               FROM users`
+            )
+            .bind(cutoff)
+            .first<{ total: number; active: number }>();
+          return row || { total: 0, active: 0 };
+        })
+      : Promise.resolve({ total: 0, active: 0 }),
+    canViewAnalytics
+      ? runSafely("ATTEMPTS_QUERY_FAILED", { total: 0, avg_score: 0 }, async () => {
+          const row = await db
+            .prepare(
+              `SELECT COUNT(*) AS total,
+                      COALESCE(AVG(score), 0.0) AS avg_score
+               FROM attempts
+               WHERE counted = 1`
+            )
+            .first<{ total: number; avg_score: number }>();
+          return row || { total: 0, avg_score: 0 };
+        })
+      : Promise.resolve({ total: 0, avg_score: 0 }),
+    canViewAnalytics
+      ? runSafely("AUDIT_LOG_QUERY_FAILED", [] as any[], async () => {
+          const { results } = await db
+            .prepare(
+              `SELECT id, action_type, description, admin_email, timestamp
+               FROM admin_audit_log
+               ORDER BY timestamp DESC
+               LIMIT 5`
+            )
+            .all<any>();
+          return results || [];
+        })
+      : Promise.resolve([] as any[]),
+    canManagePremium
+      ? runSafely("PREMIUM_ORDERS_QUERY_FAILED", { total: 0, paid_count: 0, pending_count: 0, revenue_inr: 0 }, async () => {
+          const row = await db
+            .prepare(
+              `SELECT COUNT(*) AS total,
+                      COALESCE(SUM(CASE WHEN status IN ('PAID', 'SUCCESS') THEN 1 ELSE 0 END), 0) AS paid_count,
+                      COALESCE(SUM(CASE WHEN status IN ('PENDING', 'CREATED') THEN 1 ELSE 0 END), 0) AS pending_count,
+                      COALESCE(SUM(CASE WHEN status IN ('PAID', 'SUCCESS') THEN amount ELSE 0 END), 0) AS revenue_inr
+               FROM premium_orders`
+            )
+            .first<{ total: number; paid_count: number; pending_count: number; revenue_inr: number }>();
+          return row || { total: 0, paid_count: 0, pending_count: 0, revenue_inr: 0 };
+        })
+      : Promise.resolve({ total: 0, paid_count: 0, pending_count: 0, revenue_inr: 0 }),
+    canManagePremium
+      ? runSafely("PREMIUM_ENTITLEMENTS_QUERY_FAILED", { active_count: 0 }, async () => {
+          const row = await db
+            .prepare(
+              `SELECT COUNT(*) AS active_count
+               FROM premium_entitlements
+               WHERE status = 'ACTIVE'
+                 AND (is_lifetime = 1 OR expires_at IS NULL OR expires_at > ?)`
+            )
+            .bind(startedAt)
+            .first<{ active_count: number }>();
+          return row || { active_count: 0 };
+        })
+      : Promise.resolve({ active_count: 0 }),
+    canModerate
+      ? runSafely("QUESTION_REPORTS_QUERY_FAILED", { pending_count: 0 }, async () => {
+          const row = await db
+            .prepare(`SELECT COUNT(*) AS pending_count FROM question_reports WHERE status = 'pending'`)
+            .first<{ pending_count: number }>();
+          return row || { pending_count: 0 };
+        })
+      : Promise.resolve({ pending_count: 0 }),
+  ]);
+
+  const exams = examsResult.map((r) => {
+    const mode = String(r.publish_mode || "inherit").toLowerCase();
+    let parsedCutoffs: Record<string, number> = {};
+    try {
+      const raw = JSON.parse(String(r.cutoffs_json || "{}"));
+      if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+        parsedCutoffs = raw;
+      }
+    } catch {}
+    return {
+      id: r.id,
+      examName: r.exam_name,
+      category: r.category || "General",
+      timeLimitMinutes: r.time_limit_minutes ?? 30,
+      questionCount: r.question_count ?? 20,
+      testNumber: r.test_number || "Test 1",
+      negativeMarkingText: r.negative_marking_text || "0",
+      publishMode: mode,
+      parentExamId: r.parent_exam_id || "",
+      syllabusFileName: r.syllabus_file_name || "",
+      syllabusUrl: r.syllabus_url || "",
+      imageUrl: r.image_url || "",
+      avatarUrl: String(r.avatar_url || r.image_url || "").trim(),
+      avatarEmoji: String(r.avatar_emoji || "").trim(),
+      avatarColor: typeof r.avatar_color === "number" ? r.avatar_color : null,
+      generationPrompt: r.generation_prompt || "",
+      customPromptNotes: r.custom_prompt_notes || "",
+      aiPrompt: String(r.ai_prompt ?? r.generation_prompt ?? "").trim(),
+      aiLanguage: String(r.ai_language || "english").trim().toLowerCase() || "english",
+      aiDifficulty: String(r.ai_difficulty || "mixed").trim().toLowerCase() || "mixed",
+      cutoffs: parsedCutoffs,
+      autoGenerationEnabled: Boolean(r.auto_generation_enabled),
+      autoGenTime: String(r.auto_gen_time || "00:00"),
+      lastGeneratedDate: String(r.last_generated_date || ""),
+      lastGenerationStatus: String(r.last_generation_status || ""),
+      lastGenerationError: String(r.last_generation_error || ""),
+      lastGenerationTime: Number(r.last_generation_time || 0),
+    };
+  });
+
+  const totalExams = Number(examsAgg.total || exams.length);
+  const draftExams = Number(examsAgg.draft_count || 0);
+  const publishedExams = Math.max(0, totalExams - draftExams);
+  const totalTests = Number(testsAgg.total || 0);
+  const liveTests = Number(testsAgg.live_count || 0);
+  const draftTests = Math.max(0, totalTests - liveTests);
+  const totalAttempts = Number(attemptsAgg.total || 0);
+  const avgScorePct = Math.round(Number(attemptsAgg.avg_score || 0) * 10.0) / 10.0;
+
+  return c.json({
+    success: true,
+    data: {
+      adminProfile: {
+        email: user?.email || "",
+        isOwner: perms.isOwner ?? false,
+        rights: perms.rights ?? [],
+        customTitle: perms.customTitle ?? null,
+      },
+      metrics: {
+        totalStudents: Number(usersAgg.total || 0),
+        activeStudents: Number(usersAgg.active || 0),
+        totalExams,
+        publishedExams,
+        draftExams,
+        totalTests,
+        liveTests,
+        draftTests,
+        totalAttempts,
+        completedAttempts: totalAttempts,
+        averageScorePct: avgScorePct,
+        totalTransactions: Number(ordersAgg.total || 0),
+        paidTransactions: Number(ordersAgg.paid_count || 0),
+        pendingTransactions: Number(ordersAgg.pending_count || 0),
+        totalRevenueInr: Number(ordersAgg.revenue_inr || 0),
+        activePremiumUsers: Number(premiumAgg.active_count || 0),
+        pendingReports: Number(reportsAgg.pending_count || 0),
+      },
+      exams: canViewExamCatalog ? exams : [],
+      examPagination: {
+        limit: examLimit,
+        offset: examOffset,
+        total: totalExams,
+        hasMore: examOffset + exams.length < totalExams,
+      },
+      recentActions: auditRows.map((row) => ({
+        id: row.id,
+        actionType: row.action_type || "",
+        description: row.description || "",
+        adminEmail: row.admin_email || "",
+        timestamp: Number(row.timestamp || 0),
+      })),
+      partialErrors,
+      loadedAt: startedAt,
+      durationMs: Math.max(1, Date.now() - startedAt),
+    },
+  });
+});
+
+// GET /api/admin/analytics/exams - Pre-aggregated exam analytics
+adminDashboardRoutes.get("/analytics/exams", requirePermission("view_analytics_logs"), async (c) => {
+  const db = getReadDb(c.env.DB);
+  const days = parseInt(c.req.query("days") || "0", 10);
+  const cutoff = days > 0 ? Date.now() - days * 24 * 60 * 60 * 1000 : 0;
+  try {
+    const query = cutoff > 0
+      ? `
+        SELECT
+          e.id as exam_id,
+          e.exam_name,
+          e.category,
+          COUNT(a.id) as attempt_count,
+          COUNT(DISTINCT a.user_id) as unique_users,
+          COALESCE(MAX(a.timestamp), 0) as last_attempt_at,
+          COALESCE(AVG(a.score), 0.0) as average_score,
+          COALESCE(MAX(a.score), 0.0) as highest_score
+        FROM exams e
+        LEFT JOIN attempts a ON (e.id = a.exam_id OR substr(a.exam_id, 1, length(e.id) + 2) = e.id || '__') AND a.counted = 1 AND a.timestamp >= ?
+        GROUP BY e.id, e.exam_name, e.category
+        ORDER BY attempt_count DESC, e.exam_name ASC
+      `
+      : `
+        SELECT
+          e.id as exam_id,
+          e.exam_name,
+          e.category,
+          COUNT(a.id) as attempt_count,
+          COUNT(DISTINCT a.user_id) as unique_users,
+          COALESCE(MAX(a.timestamp), 0) as last_attempt_at,
+          COALESCE(AVG(a.score), 0.0) as average_score,
+          COALESCE(MAX(a.score), 0.0) as highest_score
+        FROM exams e
+        LEFT JOIN attempts a ON (e.id = a.exam_id OR substr(a.exam_id, 1, length(e.id) + 2) = e.id || '__') AND a.counted = 1
+        GROUP BY e.id, e.exam_name, e.category
+        ORDER BY attempt_count DESC, e.exam_name ASC
+      `;
+
+    const stmt = cutoff > 0 ? db.prepare(query).bind(cutoff) : db.prepare(query);
+    const { results } = await stmt.all<any>();
+
+    const list = (results || []).map((r) => ({
+      examId: r.exam_id,
+      examName: r.exam_name,
+      category: r.category,
+      attemptCount: r.attempt_count || 0,
+      uniqueUsers: r.unique_users || 0,
+      lastAttemptAt: r.last_attempt_at || 0,
+      averageScore: Math.round((r.average_score || 0.0) * 10.0) / 10.0,
+      highestScore: Math.round((r.highest_score || 0.0) * 10.0) / 10.0,
+    }));
+
+    return c.json({ success: true, data: list });
+  } catch (err: any) {
+    console.error("[admin/analytics/exams] primary query failed, falling back:", err);
+    try {
+      const { results } = await db
+        .prepare("SELECT * FROM admin_analytics_exams ORDER BY attempt_count DESC, exam_name ASC")
+        .all<any>();
+
+      const list = (results || []).map((r) => ({
+        examId: r.exam_id,
+        examName: r.exam_name,
+        category: r.category,
+        attemptCount: r.attempt_count,
+        uniqueUsers: r.unique_users,
+        lastAttemptAt: r.last_attempt_at,
+        averageScore: 0.0,
+        highestScore: 0.0,
+      }));
+
+      return c.json({ success: true, data: list });
+    } catch (fallbackErr: any) {
+      console.error("[admin/analytics/exams] fallback failed:", fallbackErr);
+      return adminError(c, 500, "ANALYTICS_EXAMS_FAILED", "Unable to load exam analytics");
+    }
+  }
+});
+
+// GET /api/admin/analytics/questions - Pre-aggregated question analytics
+adminDashboardRoutes.get("/analytics/questions", requirePermission("view_analytics_logs"), async (c) => {
+  const examId = c.req.query("examId");
+  const db = getReadDb(c.env.DB);
+
+  try {
+    let query = "SELECT * FROM admin_analytics_questions";
+    const params: any[] = [];
+    if (examId) {
+      query += " WHERE exam_id = ?";
+      params.push(examId.trim());
+    }
+
+    const { results } = await db.prepare(query).bind(...params).all<any>();
+
+    const list = (results || []).map((r) => {
+      const attempts = r.attempts || 0;
+      const wrong = r.wrong || 0;
+      const correct = r.correct || 0;
+      const wrongRate = attempts > 0 ? (wrong * 100.0) / attempts : 0.0;
+      const accuracy = attempts > 0 ? (correct * 100.0) / attempts : 0.0;
+
+      return {
+        id: r.id,
+        examId: r.exam_id,
+        examName: r.exam_name,
+        questionId: r.question_id,
+        questionNumber: r.question_number,
+        questionText: r.question_text,
+        topic: r.topic,
+        attempts,
+        correct,
+        wrong,
+        unattempted: r.unattempted,
+        wrongRate,
+        accuracy,
+      };
+    });
+
+    list.sort((a, b) => b.wrongRate - a.wrongRate || b.wrong - a.wrong || a.questionNumber - b.questionNumber);
+    return c.json({ success: true, data: list });
+  } catch (err: any) {
+    console.error("[admin/analytics/questions] query failed:", err);
+    return adminError(c, 500, "ANALYTICS_QUESTIONS_FAILED", "Unable to load question analytics");
+  }
+});
+
+// GET /api/admin/stats/users - Total and online user counts
+adminDashboardRoutes.get("/stats/users", requirePermission("manage_users"), async (c) => {
+  const db = c.env.DB;
+  const ONLINE_WINDOW_MS = 5 * 60 * 1000;
+  const cutoff = Date.now() - ONLINE_WINDOW_MS;
+
+  try {
+    const total = await db.prepare("SELECT COUNT(*) as count FROM users").first<{ count: number }>();
+    const online = await db
+      .prepare("SELECT COUNT(*) as count FROM users WHERE last_active >= ?")
+      .bind(cutoff)
+      .first<{ count: number }>();
+
+    return c.json({
+      success: true,
+      data: {
+        totalUsers: total?.count || 0,
+        onlineUsers: online?.count || 0,
+      },
+    });
+  } catch (err: any) {
+    console.error("[admin/stats/users] query failed:", err);
+    return adminError(c, 500, "USER_STATS_FAILED", "Unable to load user statistics");
+  }
+});
+
+// GET /api/admin/export/exams - Safe, chunked one-call export of exam content & questions (NO user/student PII)
+adminDashboardRoutes.get("/export/exams", requirePermission("export_data"), async (c) => {
+  const db = c.env.DB;
+  const user = c.get("user");
+
+  const offsetParam = c.req.query("offset");
+  const limitParam = c.req.query("limit");
+
+  let offset = 0;
+  if (offsetParam !== undefined) {
+    if (!/^\d+$/.test(offsetParam)) {
+      return adminError(c, 400, "INVALID_OFFSET", "Query parameter 'offset' must be a non-negative integer");
+    }
+    offset = parseInt(offsetParam, 10);
+  }
+
+  let limit = 50;
+  if (limitParam !== undefined) {
+    if (!/^[1-9]\d*$/.test(limitParam)) {
+      return adminError(c, 400, "INVALID_LIMIT", "Query parameter 'limit' must be a positive integer between 1 and 100");
+    }
+    limit = parseInt(limitParam, 10);
+    if (limit > 100) limit = 100;
+  }
+
+  try {
+    const totalExamsRow = await db.prepare("SELECT COUNT(*) as count FROM exams").first<{ count: number }>();
+    const totalQuestionsRow = await db.prepare("SELECT COUNT(*) as count FROM questions").first<{ count: number }>();
+    const totalExams = totalExamsRow?.count || 0;
+    const totalQuestions = totalQuestionsRow?.count || 0;
+
+    const { results: examRows } = await db
+      .prepare("SELECT * FROM exams ORDER BY id ASC LIMIT ? OFFSET ?")
+      .bind(limit, offset)
+      .all<ExamRow>();
+
+    const exams: ExamRow[] = examRows || [];
+
+    const questionsByExam: Record<string, QuestionRow[]> = {};
+    if (exams.length > 0) {
+      const examIds = exams.map((e) => e.id);
+      const placeholders = examIds.map(() => "?").join(",");
+      const { results: questionRows } = await db
+        .prepare(`SELECT * FROM questions WHERE exam_id IN (${placeholders}) ORDER BY exam_id ASC, id ASC`)
+        .bind(...examIds)
+        .all<QuestionRow>();
+
+      for (const q of questionRows || []) {
+        if (!questionsByExam[q.exam_id]) {
+          questionsByExam[q.exam_id] = [];
+        }
+        questionsByExam[q.exam_id].push(q);
+      }
+    }
+
+    let chunkQuestionCount = 0;
+    const mappedExams = exams.map((exam) => {
+      const qList = questionsByExam[exam.id] || [];
+      chunkQuestionCount += qList.length;
+
+      return {
+        id: exam.id,
+        examName: exam.exam_name,
+        category: exam.category || "Other",
+        timeLimitMinutes: exam.time_limit_minutes,
+        questionCount: qList.length,
+        autoGenerationEnabled: Boolean(exam.auto_generation_enabled),
+        autoGenTime: exam.auto_gen_time || "00:00",
+        generationPrompt: exam.generation_prompt || "",
+        syllabusFileName: exam.syllabus_file_name || "",
+        syllabusUrl: exam.syllabus_url || "",
+        questions: qList.map((q) => ({
+          id: q.id,
+          examId: q.exam_id,
+          questionText: q.question_text,
+          optionA: q.option_a,
+          optionB: q.option_b,
+          optionC: q.option_c,
+          optionD: q.option_d,
+          correctAnswer: q.correct_answer,
+          explanation: q.explanation || "",
+          topic: q.topic || "",
+          questionTextHi: q.question_text_hi || "",
+          optionAHi: q.option_a_hi || "",
+          optionBHi: q.option_b_hi || "",
+          optionCHi: q.option_c_hi || "",
+          optionDHi: q.option_d_hi || "",
+          explanationHi: q.explanation_hi || "",
+        })),
+      };
+    });
+
+    await recordAdminAction(db, user, {
+      actionType: "EXAM_EXPORTED",
+      description: `Exported backup of ${mappedExams.length} exams and ${chunkQuestionCount} questions (offset ${offset}, limit ${limit})`,
+      targetType: "system",
+      targetId: "export_exams",
+      metadata: {
+        offset,
+        limit,
+        examCount: mappedExams.length,
+        questionCount: chunkQuestionCount,
+        totalExams,
+        totalQuestions,
+      },
+    });
+
+    const hasMore = offset + mappedExams.length < totalExams;
+
+    return c.json({
+      success: true,
+      data: {
+        exams: mappedExams,
+        pagination: {
+          offset,
+          limit,
+          totalExams,
+          totalQuestions,
+          hasMore,
+        },
+      },
+    });
+  } catch (err: any) {
+    console.error("[admin/export/exams] export failed:", err);
+    return adminError(c, 500, "EXPORT_EXAMS_FAILED", "Failed to assemble exam export");
+  }
+});

@@ -137,7 +137,7 @@ questionRoutes.get("/exam/:examId", async (c) => {
   // Admin membership by itself does not grant access to answer keys.
   const user = c.get("user");
   const canReadAnswers = user?.isAdmin === true &&
-    (await getAdminPermissions(db, user.email))?.rights.includes("manage_questions") === true;
+    (await getAdminPermissions(db, user.email, c.env))?.rights.includes("manage_questions") === true;
   const shouldHide = !canReadAnswers || hideAnswers(c);
   const list = (results || []).map((row) => {
     const q = mapQuestionRow(row);
@@ -155,7 +155,7 @@ questionRoutes.get("/exam/:examId", async (c) => {
 questionRoutes.get("/:id", async (c) => {
   const user = c.get("user");
   const db = c.env.DB;
-  const perms = user?.isAdmin ? await getAdminPermissions(db, user.email) : null;
+  const perms = user?.isAdmin ? await getAdminPermissions(db, user.email, c.env) : null;
   const canInspectQuestion =
     perms?.isOwner === true ||
     perms?.rights.includes("manage_questions") === true ||

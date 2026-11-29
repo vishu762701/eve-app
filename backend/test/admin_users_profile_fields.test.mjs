@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { Hono } from 'hono';
 import { adminRoutes } from '../src/routes/admin.ts';
-import { HARDCODED_ADMIN_EMAILS } from '../src/auth.ts';
+
+const TEST_OWNER_EMAIL = 'owner@eve.test';
 
 function setupModernUsersDb({ withPhotoUrl = false } = {}) {
   const sql = new DatabaseSync(':memory:');
@@ -23,7 +24,7 @@ function setupModernUsersDb({ withPhotoUrl = false } = {}) {
     disabled INTEGER DEFAULT 0
   )`);
   sql.exec('CREATE TABLE admins (email TEXT PRIMARY KEY)');
-  sql.prepare('INSERT INTO admins (email) VALUES (?)').run([...HARDCODED_ADMIN_EMAILS][0]);
+  sql.prepare('INSERT INTO admins (email) VALUES (?)').run(TEST_OWNER_EMAIL);
 
   if (withPhotoUrl) {
     sql.prepare(
@@ -70,14 +71,15 @@ function setupModernUsersDb({ withPhotoUrl = false } = {}) {
 
   const app = new Hono();
   app.use('*', async (c, next) => {
-    c.set('user', { uid: 'admin', email: [...HARDCODED_ADMIN_EMAILS][0], isAdmin: true });
+    c.env = { DB, OWNER_EMAILS: TEST_OWNER_EMAIL };
+    c.set('user', { uid: 'admin', email: TEST_OWNER_EMAIL, isAdmin: true });
     await next();
   });
   app.route('/api/admin', adminRoutes);
 
   return {
     async request(query = '') {
-      const response = await app.request('/api/admin/users' + query, {}, { DB });
+      const response = await app.request('/api/admin/users' + query, {}, { DB, OWNER_EMAILS: TEST_OWNER_EMAIL });
       return { status: response.status, json: await response.json() };
     },
     close: () => sql.close(),

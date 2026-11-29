@@ -12,7 +12,7 @@ import { readAppConfig } from "../src/util/appConfig.ts";
 function buildApp(d1, user) {
   const app = new Hono();
   app.use("*", async (c, next) => {
-    c.env = { DB: d1, FIREBASE_PROJECT_ID: "test-project" };
+    c.env = { DB: d1, FIREBASE_PROJECT_ID: "test-project", OWNER_EMAILS: "pronlike9@gmail.com" };
     if (user) c.set("user", user);
     await next();
   });
