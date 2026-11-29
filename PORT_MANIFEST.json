@@ -1,7 +1,7 @@
 {
   "pinned_revision": "21f7d109da6ab3506c9e9577f98c6a38771ab335",
   "schema_version": 2,
-  "note": "Legacy app/ prototype removed on 2026-11-29 after full migration to authoritative android/TMessagesProj and android/TMessagesProj_App. Android admin UI integrity checks are enforced by .github/scripts/verify_telegram_port.py.",
+  "note": "Legacy app/ removed on 2026-11-29 after full migration to android/TMessagesProj and android/TMessagesProj_App. .github/scripts/verify_telegram_port.py enforces pinned upstream verification plus verify_admin_ui_purity across org/telegram/ui/eve/admin/ (Telegram Java UI only; no XML/Compose/Material).",
   "files": [],
   "blocks": []
 }

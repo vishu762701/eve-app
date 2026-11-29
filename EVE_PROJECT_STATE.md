@@ -1,31 +1,26 @@
 # EVE Project State
 
 ## Current Work Position
-**NEXT ACTION:** Complete Admin Mastery sequential roadmap **T2 -> T3 -> T4 -> T5 -> T6 -> T7** (currently executing **T1b** -> **T2 Backend Hardening**), verifying green GitHub Actions CI (`Build Eve APK`) on each commit pushed directly to `main`.
+**NEXT ACTION:** Confirm T7 CI green (with `Eve-debug-apk` artifact), deploy Cloudflare Worker secrets + D1 migrations (`0001`–`0039`, especially `0039_admin_mastery_t6.sql`), and complete the on-device Phone Test Checklist (`UNVERIFIED` visual checks).
 
 ## A. Project Identity
 - Repository: https://github.com/vishu762701/eve-app ; branch: `main`.
 - Upstream Telegram Android reference: https://github.com/DrKLO/Telegram at `21f7d109da6ab3506c9e9577f98c6a38771ab335`.
 - Authoritative Android app: `android/` (`android/TMessagesProj_App`, applicationId `com.eve.app`, variant `:TMessagesProj_App:assembleAfatDebug`, AGP `8.13.2`, Gradle `8.13`, compileSdk/targetSdk `36`, NDK `27.2.12479018`, CMake `3.22.1`, debug keystore `android/TMessagesProj/config/eve-debug.keystore`).
-- Authoritative Backend: `backend/` (Cloudflare Worker + D1 + Telegram Bot API Media Vault + Cloudflare Edge Cache). Legacy `app/`, unused `functions/`, `firestore.rules`, `firestore.indexes.json`, and `firebase-tests/` have been removed (archived history in `docs/archive/EVE_PROJECT_STATE_ARCHIVE.md`).
+- Authoritative Backend: `backend/` (Cloudflare Worker `eve-backend` + D1 `eve-database` + Telegram Bot API Media Vault + Cloudflare Edge Cache). Legacy `app/`, unused `functions/`, `firestore.rules`, `firestore.indexes.json`, and `firebase-tests/` were removed in `T1b` (prior history in `docs/archive/EVE_PROJECT_STATE_ARCHIVE.md`).
 
-## B. Current Verified Baseline
-- Latest completed baseline before Admin Mastery: `a6446777` ([Build Eve APK run 46243510061](https://github.com/vishu762701/eve-app/actions/runs/46243510061), Worker deploy `46245575736`).
-- **T0 (End-to-End Animated Emoji & Sticker DPs + Blank White Avatar Fallback + Robolectric CI 429 Fix)**: commits `46673748` + `fb4fc641`, CI GREEN on [run 46251955354](https://github.com/vishu762701/eve-app/actions/runs/46251955354) (`Eve-debug-apk` verified & uploaded; backend `422/422`; port integrity `29/29`). On-device visual animation confirmation: `UNVERIFIED (needs owner phone test)`.
-- **T1a (Debug Keystore Move)**: commit `184d9db8` moved `eve-debug.keystore` -> `android/TMessagesProj/config/eve-debug.keystore`, CI GREEN on [run 46253240113](https://github.com/vishu762701/eve-app/actions/runs/46253240113) (cert SHA-1 verified & `Eve-debug-apk` uploaded).
-- **T1b (Repo Cleanup — In Progress)**: removed legacy `app/`, unused `functions/` & `firestore.*`, `firebase-functions` CI job, and unused `EveDebugDiagnosticsFragment.java`; archived prior mission logs into `docs/archive/EVE_PROJECT_STATE_ARCHIVE.md`.
+## B. Admin Mastery Roadmap (`T0 -> T7`)
+- **`T0` DONE** (`46673748`, `fb4fc641`, CI [run 46251955354](https://github.com/vishu762701/eve-app/actions/runs/46251955354)): Fixed animated emoji/sticker DPs end-to-end (`AnimatedEmojiDrawable`, `VectorAvatarThumbDrawable`, `DialogCell`, `ChatAttachAlertPhotoLayout`, `/avatar-emoji` preservation in Worker, blank solid-white bitmap guard, Robolectric Google Maven mirror cache). On-device animation visual check: `UNVERIFIED`.
+- **`T1a` DONE** (`184d9db8`, CI [run 46253240113](https://github.com/vishu762701/eve-app/actions/runs/46253240113)): Moved `eve-debug.keystore` -> `android/TMessagesProj/config/eve-debug.keystore`.
+- **`T1b` DONE** (`2ce9dc94`, CI [run 46254687989](https://github.com/vishu762701/eve-app/actions/runs/46254687989)): Deleted `app/`, `functions/`, `firestore.rules`, `firestore.indexes.json`, `firebase-tests/`, `firebase-tests.config.json`, `EveDebugDiagnosticsFragment.java`; archived pre-T0 log.
+- **`T2` DONE** (`12ed39e9`, CI [run 46258092565](https://github.com/vishu762701/eve-app/actions/runs/46258092565)): Backend hardening — `env.OWNER_EMAILS` secret/var auth, paginated `/api/admin/dashboard` with structured error codes, modular `backend/src/routes/admin/*` splits, unified `{ success: false, code, error }` response envelope.
+- **`T3` DONE** (`2d91eb40`, `883b561f`, CI [run 46263588641](https://github.com/vishu762701/eve-app/actions/runs/46263588641), Worker [deploy 46266847016](https://github.com/vishu762701/eve-app/actions/runs/46266847016)): Centralized `EveErrorReporter` (rate-limited + PII-redacted -> `POST /api/monitoring/crash`), empty-catch audit, and `StickerEmptyView`/Retry error states across admin screens.
+- **`T4` DONE** (`79532d33`, CI [run 46269910852](https://github.com/vishu762701/eve-app/actions/runs/46269910852)): Restructured Admin Dashboard into 5 clean cards, single Maintenance Mode editor, searchable Exam Picker for AI Prompt & Question Bank, domain-split admin repositories (`EveAdminRepoCore`, `EveAdminExamsRepository`, `EveAdminStudentsRepository`, `EveAdminRevenueRepository`, `EveAdminContentRepository`, `EveAdminSystemRepository`), models, dialogs (`EveAdminDialogUi`, `EveAdminExamDialogs`, `EveAdminQuestionDialogs`, `EveAdminOperationsDialogs`), and chrome (`EveAdminFormatting`, `EveAdminAvatarChrome`).
+- **`T5` DONE** (`354048e9`, `168d0e2c`, CI [run 46272737717](https://github.com/vishu762701/eve-app/actions/runs/46272737717)): Pure Telegram UI polish across `org/telegram/ui/eve/admin/` (`SimpleActionBar`/`ActionBar`, `ActionBarMenuItem` search, `ItemOptions`, `UniversalRecyclerView` + `UItem`, `FlickerLoadingView`, `StickerEmptyView`, `AlertDialog`, `BulletinFactory` Undo, `Theme.key_*`, zero `"EVE ID"`, English-only).
+- **`T6` DONE** (`5ecfaf43`, `be6e650d`, CI [run 46276462269](https://github.com/vishu762701/eve-app/actions/runs/46276462269)): 10 Telegram-native Admin features + `backend/migrations/0039_admin_mastery_t6.sql`: (1) Global Admin Search, (2) Multi-Select ActionMode Bulk Actions (Questions, Broadcasts, Students, Reports), (3) Student Suspend/Enable + Reset Attempt Lock + audit, (4) Generated-Test Review Queue (`EveAdminGeneratedTestsReviewFragment` Approve/Reject/Regenerate), (5) Scheduled Broadcasts (schedule/edit/cancel + cron send), (6) Unified Moderation Inbox (`EveAdminModerationInboxFragment`), (7) Health & Incidents Board (`EveAdminIncidentsBoardFragment`), (8) Per-Admin Recent Actions filter & CSV export, (9) Config Safety before/after confirm dialogs (Maintenance, Premium, AI Prompt), (10) CSV Export (`export_data` right) for students/attempts/questions.
+- **`T7` CURRENT COMMIT**: Backend sweep (`npm run build && npm test`), T7 Android JVM & Robolectric tests (`EveAdminMasteryT7Test.java`, `EveAdminChromeT7Test.java`), `.github/scripts/verify_telegram_port.py` `verify_admin_ui_purity` CI guard + tests, updated `PORT_MANIFEST.json`, `EVE_PROJECT_STATE.md`, and `HANDOFF.md`.
 
-## C. Active Roadmap (Sequential One-Commit Tasks)
-- `T0` DONE (CI GREEN `46251955354`) — End-to-end animated emoji/sticker DPs, blank white avatar fallback, Robolectric Google Maven mirror cache.
-- `T1a` DONE (CI GREEN `46253240113`) — Keystore moved to `android/TMessagesProj/config/eve-debug.keystore`.
-- `T1b` IN PROGRESS — Legacy `app/`, unused `functions/`/`firestore.*`, `EveDebugDiagnosticsFragment.java`, and history archive cleanup.
-- `T2` PENDING — Backend hardening (`env.OWNER_EMAILS` secret/var, `/api/admin/dashboard` limit & error codes, split `admin.ts`, unified `{ success: false, code, error }`).
-- `T3` PENDING — Android `EveErrorReporter`, empty catch cleanup, and `StickerEmptyView`/Retry error states across all admin screens.
-- `T4` PENDING — Admin Dashboard restructure into 5 clean cards, single Maintenance Mode editor, searchable Exam Picker for AI Studio, domain-split Admin repositories/models/dialogs/chrome.
-- `T5` PENDING — Pure Telegram UI audit & polish across every screen in `org/telegram/ui/eve/admin/`.
-- `T6` PENDING — 10 new Telegram-native Admin features (Global Search, Multi-Select Bulk, Student Attempt Lock Reset, Review Queue, Scheduled Broadcasts, Moderation Inbox, Health & Incidents Board, Per-Admin Audit Filter/Export, Config Confirm, CSV Export).
-- `T7` PENDING — Full backend & Android JVM test sweep, `.github/scripts/verify_telegram_port.py` admin UI CI guard, final manifest & state docs.
-
-## D. Permanent Handoff & Archive Policy
-- Full historical log prior to `T0` is preserved verbatim in [docs/archive/EVE_PROJECT_STATE_ARCHIVE.md](docs/archive/EVE_PROJECT_STATE_ARCHIVE.md).
-- Keep this file under 300 lines by rolling completed older missions into `docs/archive/EVE_PROJECT_STATE_ARCHIVE.md`, and keep `HANDOFF.md` at most 30 lines.
+## C. Deployment & Archive Policy
+- **Cloudflare D1 migrations**: ensure `0001`–`0039` (`0039_admin_mastery_t6.sql`) are applied remotely (`npx wrangler d1 migrations apply eve-database --remote`).
+- **Cloudflare Worker secrets**: verify `OWNER_EMAILS`, `GEMINI_API_KEY` (and optional `GEMINI_API_KEY_1..4` / `GROQ_API_KEY` / `OPENAI_API_KEY` / `OPENROUTER_API_KEY`), `TELEGRAM_BOT_TOKEN`, `TELEGRAM_MEDIA_CHANNEL_ID`, `TELEGRAM_OWNER_ID`, `TELEGRAM_WEBHOOK_SECRET`, `PREMIUM_WEBHOOK_SECRET`, `DIAGNOSTIC_KEY` are configured in Cloudflare / GitHub Actions.
+- Prior history before `T0` is in [docs/archive/EVE_PROJECT_STATE_ARCHIVE.md](docs/archive/EVE_PROJECT_STATE_ARCHIVE.md). Keep this file under 300 lines and `HANDOFF.md` at most 30 lines.

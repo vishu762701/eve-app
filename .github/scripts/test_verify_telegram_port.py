@@ -18,6 +18,7 @@ from verify_telegram_port import (
     verify_manifest_files,
     verify_blocks,
     verify_repo_coverage,
+    verify_admin_ui_purity,
     run_verification,
 )
 
@@ -166,6 +167,56 @@ class TestTelegramPortVerifier(unittest.TestCase):
         bad_manifest["files"].append(dict(bad_manifest["files"][0]))
         errors = validate_manifest_structure(bad_manifest)
         self.assertTrue(any("Duplicate path" in e for e in errors))
+
+    def _write_admin_ui_file(self, rel_name, content):
+        target = os.path.join(
+            self.repo_root,
+            "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin",
+            rel_name,
+        )
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(target, "w", encoding="utf-8") as f:
+            f.write(content)
+        return target
+
+    def test_admin_ui_guard_passes_pure_telegram_fragment(self):
+        self._write_admin_ui_file(
+            "PureTelegramSampleFragment.java",
+            "package org.telegram.ui.eve.admin;\n"
+            "public class PureTelegramSampleFragment extends BaseFragment {\n"
+            "  // Mentioning R.layout or Material in comments is ignored.\n"
+            "}\n",
+        )
+        errors = verify_admin_ui_purity(self.repo_root)
+        self.assertEqual(errors, [])
+
+    def test_admin_ui_guard_rejects_non_telegram_base_view(self):
+        self._write_admin_ui_file(
+            "BadActivity.java",
+            "package org.telegram.ui.eve.admin;\n"
+            "public class BadActivity extends AppCompatActivity {}\n",
+        )
+        errors = verify_admin_ui_purity(self.repo_root)
+        self.assertTrue(any("Disallowed base class 'AppCompatActivity'" in e for e in errors))
+
+    def test_admin_ui_guard_rejects_xml_compose_material_and_checkbox(self):
+        self._write_admin_ui_file(
+            "BadUiFragment.java",
+            "package org.telegram.ui.eve.admin;\n"
+            "import com.google.android.material.card.MaterialCardView;\n"
+            "import android.widget.CheckBox;\n"
+            "import androidx.compose.runtime.Composable;\n"
+            "public class BadUiFragment extends BaseFragment {\n"
+            "  void init() { setContentView(R.layout.bad_screen); }\n"
+            "}\n",
+        )
+        errors = verify_admin_ui_purity(self.repo_root)
+        joined = "\n".join(errors)
+        self.assertIn("Material Components", joined)
+        self.assertIn("android.widget.CheckBox", joined)
+        self.assertIn("Jetpack Compose", joined)
+        self.assertIn("XML setContentView", joined)
+        self.assertIn("XML R.layout reference", joined)
 
 
 if __name__ == "__main__":

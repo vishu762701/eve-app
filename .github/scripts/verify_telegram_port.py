@@ -9,11 +9,40 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 
 PINNED_UPSTREAM_REVISION = "21f7d109da6ab3506c9e9577f98c6a38771ab335"
 VALID_MODES = {"VERBATIM", "CUT", "SHIM", "COMPOSED", "TRANSPLANT", "NEW", "REFERENCE"}
+
+ALLOWED_ADMIN_SUPERCLASSES = {
+    "BaseFragment",
+    "BottomSheet",
+    "SimpleBottomSheet",
+    "AlertDialog",
+    "FrameLayout",
+    "LinearLayout",
+    "SizeNotifierFrameLayout",
+    "RecyclerView.ItemDecoration",
+    "UItem.UItemFactory",
+    "UniversalRecyclerView",
+    "RecyclerListView",
+    "View",
+    "Object",
+}
+
+FORBIDDEN_ADMIN_UI_PATTERNS = [
+    (r"\bsetContentView\s*\(", "XML setContentView"),
+    (r"\bR\.layout\.", "XML R.layout reference"),
+    (r"\bLayoutInflater\b", "XML LayoutInflater"),
+    (r"\bDataBindingUtil\b|\bViewBinding\b", "XML DataBinding/ViewBinding"),
+    (r"@Composable\b|\bComposeView\b|androidx\.compose\.", "Jetpack Compose"),
+    (r"com\.google\.android\.material\.", "Material Components"),
+    (r"android\.widget\.CheckBox\b", "android.widget.CheckBox"),
+    (r"android\.widget\.ProgressBar\b", "android.widget.ProgressBar"),
+    (r"androidx\.appcompat\.|androidx\.constraintlayout\.", "AppCompat/ConstraintLayout"),
+]
 
 
 def compute_sha256(file_path):
@@ -285,6 +314,55 @@ def verify_repo_coverage(repo_root, manifest):
     return errors
 
 
+def verify_admin_ui_purity(repo_root):
+    errors = []
+    admin_dir = os.path.join(
+        repo_root, "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin"
+    )
+    if not os.path.isdir(admin_dir):
+        return errors
+
+    checked = 0
+    for root, _, fnames in os.walk(admin_dir):
+        for fname in sorted(fnames):
+            if not (fname.endswith(".java") or fname.endswith(".kt")):
+                continue
+            checked += 1
+            full_path = os.path.join(root, fname)
+            rel_path = os.path.relpath(full_path, repo_root)
+            with open(full_path, "r", encoding="utf-8", errors="ignore") as f:
+                raw = f.read()
+            stripped = re.sub(r"/\*.*?\*/", "", raw, flags=re.S)
+            stripped = re.sub(r"//.*", "", stripped)
+
+            for m in re.finditer(
+                r"\bclass\s+\w+(?:<[^>]+>)?\s+extends\s+([^\s{<]+)", stripped
+            ):
+                superclass = m.group(1)
+                if superclass not in ALLOWED_ADMIN_SUPERCLASSES:
+                    errors.append(
+                        f"Disallowed base class '{superclass}' in EVE admin UI file '{rel_path}'"
+                    )
+
+            if fname.endswith(".kt"):
+                for m in re.finditer(
+                    r"\bclass\s+\w+(?:\([^)]*\))?\s*:\s*([A-Za-z_][\w.]*)", stripped
+                ):
+                    superclass = m.group(1)
+                    if superclass not in ALLOWED_ADMIN_SUPERCLASSES:
+                        errors.append(
+                            f"Disallowed Kotlin base class '{superclass}' in EVE admin UI file '{rel_path}'"
+                        )
+
+            for pat, label in FORBIDDEN_ADMIN_UI_PATTERNS:
+                if re.search(pat, stripped):
+                    errors.append(
+                        f"Forbidden non-Telegram UI usage ({label}) in EVE admin UI file '{rel_path}'"
+                    )
+
+    return errors
+
+
 def run_verification(repo_root, upstream_root):
     print("=== Telegram Port Integrity Verifier ===")
     print(f"Repo root:     {repo_root}")
@@ -350,6 +428,15 @@ def run_verification(repo_root, upstream_root):
             print(f"  - {err}")
         return 1
     print("✓ Complete repository coverage verified (0 unlisted files).")
+
+    # 6. EVE Admin Telegram-native UI purity check
+    admin_ui_errors = verify_admin_ui_purity(repo_root)
+    if admin_ui_errors:
+        print(f"ERROR: Admin UI purity check failed with {len(admin_ui_errors)} error(s):")
+        for err in admin_ui_errors:
+            print(f"  - {err}")
+        return 1
+    print("✓ EVE Admin UI purity verified (Telegram Java components only; 0 XML/Compose/Material).")
 
     print("\n✓ ALL INTEGRITY GATES PASSED SUCCESSFULLY.")
     return 0

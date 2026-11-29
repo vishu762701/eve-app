@@ -1,0 +1,219 @@
+package org.telegram.ui.eve.admin;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertTrue;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.junit.runners.JUnit4;
+import org.telegram.ui.eve.auth.EveBackendClient;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * T7 regression tests for T4 domain-split admin repositories/dialogs and T6 admin features.
+ */
+@RunWith(JUnit4.class)
+public class EveAdminMasteryT7Test {
+
+    @Test
+    public void t4_splitRepositoriesAndCompatibilityFacadeWorkCleanly() {
+        EveBackendClient client = new EveBackendClient(
+                "https://eve-backend.anyqueairdrop.workers.dev",
+                (method, url, token, body) -> new EveBackendClient.HttpResponse(200, "{\"success\":true,\"data\":{}}")
+        );
+        EveAdminRepository repo = new EveAdminRepository(client);
+        assertNotNull(repo.exams);
+        assertNotNull(repo.students);
+        assertNotNull(repo.revenue);
+        assertNotNull(repo.content);
+        assertNotNull(repo.system);
+
+        EveAdminDialogs.BulkImportParseResult res = EveAdminDialogs.parseBulkQuestionsInput(
+                "[{\"questionText\":\"2+2?\",\"optionA\":\"3\",\"optionB\":\"4\",\"optionC\":\"5\",\"optionD\":\"6\",\"correctAnswer\":\"B\"}]",
+                "ex-1");
+        assertEquals("JSON", res.format);
+        assertEquals(1, res.validQuestions.length());
+        assertEquals(0, res.errors.size());
+    }
+
+    @Test
+    public void t6_globalSearch_hitsSearchRouteAndParsesAllBuckets() throws Exception {
+        List<String> urls = new ArrayList<>();
+        EveBackendClient client = new EveBackendClient("https://eve-backend.anyqueairdrop.workers.dev", (method, url, token, body) -> {
+            urls.add(method + " " + url);
+            return new EveBackendClient.HttpResponse(200, "{\"success\":true,\"data\":{"
+                    + "\"query\":\"SSC\","
+                    + "\"students\":[{\"uid\":\"u-1\",\"displayName\":\"Aarav\",\"email\":\"aarav@example.com\",\"category\":\"SSC\"}],"
+                    + "\"exams\":[{\"id\":\"ex-1\",\"examName\":\"SSC CGL\",\"category\":\"SSC\",\"publishMode\":\"live\"}],"
+                    + "\"generatedTests\":[{\"id\":\"gt-1\",\"examId\":\"ex-1\",\"title\":\"SSC Mock 1\",\"status\":\"paused\",\"questionCount\":25}],"
+                    + "\"questions\":[{\"id\":\"q-1\",\"examId\":\"ex-1\",\"questionText\":\"Capital of India?\",\"topic\":\"GK\"}],"
+                    + "\"broadcasts\":[{\"id\":\"bc-1\",\"title\":\"SSC Schedule\",\"message\":\"Live at 9 AM\",\"status\":\"scheduled\",\"scheduledAt\":1890000000000}]"
+                    + "}}");
+        });
+        EveAdminRepository repo = new EveAdminRepository(client);
+        EveAdminModels.GlobalSearchResult result = repo.globalAdminSearch("admin-jwt", "SSC");
+
+        assertEquals("GET https://eve-backend.anyqueairdrop.workers.dev/api/admin/search?q=SSC&limit=10", urls.get(0));
+        assertEquals("SSC", result.query);
+        assertEquals(1, result.students.size());
+        assertEquals(1, result.exams.size());
+        assertEquals("SSC CGL", result.exams.get(0).examName);
+        assertEquals(1, result.generatedTests.size());
+        assertEquals("SSC Mock 1", result.generatedTests.get(0).title);
+        assertEquals(1, result.questions.size());
+        assertEquals("Capital of India?", result.questions.get(0).questionText);
+        assertEquals(1, result.broadcasts.size());
+        assertTrue(result.broadcasts.get(0).isScheduled());
+        assertFalse(result.broadcasts.get(0).isCancelled());
+    }
+
+    @Test
+    public void t6_bulkActionsAndResetAttemptLock_hitExpectedWorkerEndpoints() throws Exception {
+        List<String> calls = new ArrayList<>();
+        Map<String, String> payloads = new HashMap<>();
+        EveBackendClient client = new EveBackendClient("https://eve-backend.anyqueairdrop.workers.dev", (method, url, token, body) -> {
+            String key = method + " " + url;
+            calls.add(key);
+            payloads.put(key, body != null ? body : "");
+            if (url.endsWith("/api/admin/users/bulk-status")) {
+                return new EveBackendClient.HttpResponse(200, "{\"success\":true,\"data\":{\"updatedCount\":2}}");
+            }
+            if (url.endsWith("/reset-attempt-lock")) {
+                return new EveBackendClient.HttpResponse(200, "{\"success\":true,\"data\":{\"userId\":\"u-1\",\"resetAt\":1730000000000}}");
+            }
+            return new EveBackendClient.HttpResponse(200, "{\"success\":true,\"count\":2}");
+        });
+        EveAdminRepository repo = new EveAdminRepository(client);
+
+        int deletedQs = repo.bulkDeleteQuestions("admin-jwt", Arrays.asList("q-1", "q-2"));
+        assertEquals(2, deletedQs);
+        JSONObject qBody = new JSONObject(payloads.get("POST https://eve-backend.anyqueairdrop.workers.dev/api/questions/bulk-delete"));
+        assertEquals(2, qBody.getJSONArray("ids").length());
+
+        int updatedUsers = repo.bulkSetStudentsDisabled("admin-jwt", Arrays.asList("u-1", "u-2"), true);
+        assertEquals(2, updatedUsers);
+        JSONObject uBody = new JSONObject(payloads.get("POST https://eve-backend.anyqueairdrop.workers.dev/api/admin/users/bulk-status"));
+        assertTrue(uBody.getBoolean("disabled"));
+        assertEquals(2, uBody.getJSONArray("ids").length());
+
+        int deletedReports = repo.bulkDeleteReports("admin-jwt", Arrays.asList("r-1", "r-2"));
+        assertEquals(2, deletedReports);
+        assertTrue(calls.contains("POST https://eve-backend.anyqueairdrop.workers.dev/api/admin/reports/bulk-delete"));
+
+        JSONObject resetData = repo.resetStudentAttemptLock("admin-jwt", "u-1", "ex-1");
+        assertNotNull(resetData);
+        assertEquals("u-1", resetData.getString("userId"));
+        JSONObject lockBody = new JSONObject(payloads.get("POST https://eve-backend.anyqueairdrop.workers.dev/api/admin/users/u-1/reset-attempt-lock"));
+        assertEquals("ex-1", lockBody.getString("examId"));
+    }
+
+    @Test
+    public void t6_reviewQueue_scheduledBroadcasts_moderation_incidents_and_csvExport() throws Exception {
+        List<String> calls = new ArrayList<>();
+        Map<String, String> payloads = new HashMap<>();
+        EveBackendClient client = new EveBackendClient("https://eve-backend.anyqueairdrop.workers.dev", (method, url, token, body) -> {
+            String key = method + " " + url;
+            calls.add(key);
+            payloads.put(key, body != null ? body : "");
+            if (url.contains("/api/admin/moderation/inbox")) {
+                return new EveBackendClient.HttpResponse(200, "{\"success\":true,\"data\":[{"
+                        + "\"id\":\"rep-1\",\"kind\":\"report\",\"status\":\"in_review\","
+                        + "\"title\":\"Option B wrong\",\"snippet\":\"Check Q4\",\"reason\":\"Wrong Answer\","
+                        + "\"studentEmail\":\"s@example.com\",\"questionId\":\"q-4\",\"examId\":\"ex-1\",\"examName\":\"SSC\""
+                        + "},{"
+                        + "\"id\":\"fb-1\",\"kind\":\"feedback\",\"status\":\"resolved\","
+                        + "\"title\":\"Dark mode issue\",\"snippet\":\"Fixed palette\",\"adminReply\":\"Updated\""
+                        + "}]}");
+            }
+            if (url.endsWith("/api/admin/system/incidents-board")) {
+                return new EveBackendClient.HttpResponse(200, "{\"success\":true,\"data\":{"
+                        + "\"openCrashesCount\":3,"
+                        + "\"topCrashes\":[],"
+                        + "\"apiUsage\":{\"geminiCalls\":42,\"geminiSuccessfulCalls\":40,\"geminiFailedCalls\":2,\"yearMonth\":\"2026-11\"},"
+                        + "\"cronStatus\":{\"lastRunAt\":1730000000000,\"lastStatus\":\"ok\",\"lastMessage\":\"Healthy\",\"autoGenExamsCount\":4,\"pendingScheduledBroadcasts\":1,\"staleLeasesCount\":0},"
+                        + "\"generationErrors\":[{\"examId\":\"ex-1\",\"examName\":\"SSC\",\"category\":\"SSC\",\"status\":\"failed\",\"error\":\"Quota 429\",\"timestamp\":1730000000000}],"
+                        + "\"failedJobs\":[{\"id\":\"job-1\",\"exam_id\":\"ex-1\",\"status\":\"failed\",\"retryable\":1,\"error_category\":\"rate_limit\",\"started_at\":1730000000000}]"
+                        + "}}");
+            }
+            if (url.contains("/api/admin/export/csv")) {
+                return new EveBackendClient.HttpResponse(200, "{\"success\":true,\"data\":{"
+                        + "\"type\":\"students\",\"filename\":\"eve_students.csv\","
+                        + "\"csv\":\"uid,name\\nu-1,Aarav\",\"rowCount\":1}}");
+            }
+            if (url.endsWith("/regenerate")) {
+                return new EveBackendClient.HttpResponse(200, "{\"success\":true,\"data\":{\"regeneratedId\":\"gt-2\"}}");
+            }
+            return new EveBackendClient.HttpResponse(200, "{\"success\":true}");
+        });
+        EveAdminRepository repo = new EveAdminRepository(client);
+
+        // Generated Test Review Queue: approve + regenerate
+        repo.updateGeneratedTestStatus("admin-jwt", "gt-1", "approved");
+        assertTrue(payloads.get("PUT https://eve-backend.anyqueairdrop.workers.dev/api/generated-tests/gt-1/status").contains("approved"));
+        JSONObject regen = repo.regenerateGeneratedTest("admin-jwt", "gt-1");
+        assertEquals("gt-2", regen.getString("regeneratedId"));
+
+        // Scheduled Broadcasts: send scheduled, edit, cancel, parse states
+        long futureMs = 1890000000000L;
+        repo.sendBroadcast("admin-jwt", "Exam Alert", "Tomorrow 8AM", "", "", 0, "", futureMs);
+        JSONObject schedBody = new JSONObject(payloads.get("POST https://eve-backend.anyqueairdrop.workers.dev/api/broadcasts"));
+        assertEquals(futureMs, schedBody.getLong("scheduledAt"));
+
+        repo.updateScheduledBroadcast("admin-jwt", "bc-1", "Updated Title", "Updated Msg", futureMs + 60_000L);
+        assertTrue(calls.contains("PUT https://eve-backend.anyqueairdrop.workers.dev/api/broadcasts/bc-1"));
+
+        repo.cancelScheduledBroadcast("admin-jwt", "bc-1");
+        assertTrue(calls.contains("POST https://eve-backend.anyqueairdrop.workers.dev/api/broadcasts/bc-1/cancel"));
+
+        List<EveAdminModels.BroadcastItem> parsedBroadcasts = EveAdminModels.BroadcastItem.parseList(new JSONArray("["
+                + "{\"id\":\"b1\",\"title\":\"T\",\"message\":\"M\",\"status\":\"scheduled\",\"scheduledAt\":1890000000000},"
+                + "{\"id\":\"b2\",\"title\":\"T2\",\"message\":\"M2\",\"status\":\"cancelled\"}"
+                + "]"));
+        assertTrue(parsedBroadcasts.get(0).isScheduled());
+        assertTrue(parsedBroadcasts.get(1).isCancelled());
+
+        // Moderation Inbox
+        List<EveAdminModels.ModerationInboxItem> inbox = repo.fetchModerationInbox("admin-jwt", "all", "all");
+        assertEquals(2, inbox.size());
+        assertTrue(inbox.get(0).isReport());
+        assertFalse(inbox.get(1).isReport());
+        repo.updateModerationItem("admin-jwt", "feedback", "fb-1", "resolved", "Fixed in latest build");
+        assertTrue(calls.contains("PUT https://eve-backend.anyqueairdrop.workers.dev/api/admin/moderation/feedback/fb-1"));
+
+        // Incidents Board
+        EveAdminModels.IncidentsBoardData board = repo.fetchIncidentsBoard("admin-jwt");
+        assertEquals(3, board.openCrashesCount);
+        assertEquals(42, board.apiCalls);
+        assertEquals(40, board.apiSuccessCalls);
+        assertEquals(2, board.apiFailedCalls);
+        assertEquals("2026-11", board.apiYearMonth);
+        assertEquals("ok", board.cronLastStatus);
+        assertEquals(1, board.pendingScheduledBroadcasts);
+        assertEquals(1, board.generationErrors.size());
+        assertEquals("Quota 429", board.generationErrors.get(0).error);
+        assertEquals(1, board.failedJobs.size());
+
+        // CSV Export
+        EveAdminModels.CsvExportBundle csv = repo.exportCsv("admin-jwt", "students");
+        assertEquals("students", csv.type);
+        assertEquals("eve_students.csv", csv.filename);
+        assertEquals(1, csv.rowCount);
+        assertTrue(csv.csv.contains("Aarav"));
+
+        // Export right gating check
+        EveAdminModels.AdminProfile me = new EveAdminModels.AdminProfile(
+                "sub@example.com", false, "Mod", Collections.singleton(EveAdminModels.RIGHT_EXPORT_DATA));
+        assertTrue(EveAdminConfig.hasRight(me, EveAdminModels.RIGHT_EXPORT_DATA));
+        assertFalse(EveAdminConfig.hasRight(me, EveAdminModels.RIGHT_MANAGE_PREMIUM));
+    }
+}
