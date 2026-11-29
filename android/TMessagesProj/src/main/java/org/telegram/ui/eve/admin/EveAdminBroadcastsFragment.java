@@ -48,6 +48,7 @@ import org.telegram.ui.SettingsActivity;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * Edge-to-Edge Broadcast History & Composer replacing AlertDialog broadcast lists.
