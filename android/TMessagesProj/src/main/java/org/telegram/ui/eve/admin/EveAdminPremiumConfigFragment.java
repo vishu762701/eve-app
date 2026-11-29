@@ -88,6 +88,7 @@ public class EveAdminPremiumConfigFragment extends BaseFragment {
     private int sessionExpiryMinutes = 10;
     private String merchantVpa = "evemocktest@upi";
     private String merchantName = "EVE";
+    private EveAdminModels.PremiumConfigModel loadedModel;
 
     @Override
     public boolean onFragmentCreate() {
@@ -204,6 +205,7 @@ public class EveAdminPremiumConfigFragment extends BaseFragment {
 
     private void applyModel(EveAdminModels.PremiumConfigModel cfg) {
         if (cfg == null) return;
+        loadedModel = cfg;
         isEnabled = cfg.isEnabled;
         planName = cfg.planName;
         priceInr = cfg.priceInr;
@@ -520,39 +522,61 @@ public class EveAdminPremiumConfigFragment extends BaseFragment {
 
     private void saveChanges() {
         if (saving) return;
-        saving = true;
-        updateSubtitle();
-        updateList();
+        final EveAdminModels.PremiumConfigModel model = toModel();
+        StringBuilder diff = new StringBuilder();
+        if (loadedModel != null) {
+            EveAdminUiChrome.appendConfigDiffLine(diff, "Premium Enabled", loadedModel.isEnabled, model.isEnabled);
+            EveAdminUiChrome.appendConfigDiffLine(diff, "Plan Name", loadedModel.planName, model.planName);
+            EveAdminUiChrome.appendConfigDiffLine(diff, "Price (INR)", loadedModel.priceInr, model.priceInr);
+            EveAdminUiChrome.appendConfigDiffLine(diff, "Lifetime", loadedModel.isLifetime, model.isLifetime);
+            EveAdminUiChrome.appendConfigDiffLine(diff, "Duration Days", loadedModel.durationDays, model.durationDays);
+            EveAdminUiChrome.appendConfigDiffLine(diff, "QR Payment", loadedModel.qrEnabled, model.qrEnabled);
+            EveAdminUiChrome.appendConfigDiffLine(diff, "UPI Intent", loadedModel.upiEnabled, model.upiEnabled);
+            EveAdminUiChrome.appendConfigDiffLine(diff, "Merchant VPA", loadedModel.merchantVpa, model.merchantVpa);
+            EveAdminUiChrome.appendConfigDiffLine(diff, "Merchant Name", loadedModel.merchantName, model.merchantName);
+            EveAdminUiChrome.appendConfigDiffLine(diff, "Expiry Minutes", loadedModel.sessionExpiryMinutes, model.sessionExpiryMinutes);
+        }
 
-        EveAdminModels.PremiumConfigModel model = toModel();
-        EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
-            @Override
-            public void onSuccess(Void data) {
-                if (destroyed) return;
-                saving = false;
-                dirty = false;
-                repo.invalidateCache();
-                org.telegram.ui.eve.premium.EvePremiumRepository.getInstance().cachePlanFromAdminConfig(model);
-                updateSubtitle();
-                updateList();
-                BulletinFactory.of(EveAdminPremiumConfigFragment.this)
-                        .createSimpleBulletin(R.raw.info, "Premium & UPI settings saved").show();
-            }
+        EveAdminUiChrome.showConfigSafetyConfirmDialog(
+                this,
+                "Confirm Premium & UPI Changes",
+                diff.toString(),
+                "Save Settings",
+                () -> {
+                    saving = true;
+                    updateSubtitle();
+                    updateList();
 
-            @Override
-            public void onError(String message, int httpStatus) {
-                if (destroyed) return;
-                saving = false;
-                updateSubtitle();
-                updateList();
-                BulletinFactory.of(EveAdminPremiumConfigFragment.this)
-                        .createErrorBulletin(message != null ? message : "Save failed").show();
-            }
-        };
-        repo.runWithAdminToken(cb, token -> {
-            repo.updatePremiumConfig(token, model);
-            repo.postSuccess(cb, null);
-        });
+                    EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
+                        @Override
+                        public void onSuccess(Void data) {
+                            if (destroyed) return;
+                            saving = false;
+                            dirty = false;
+                            loadedModel = model;
+                            repo.invalidateCache();
+                            org.telegram.ui.eve.premium.EvePremiumRepository.getInstance().cachePlanFromAdminConfig(model);
+                            updateSubtitle();
+                            updateList();
+                            BulletinFactory.of(EveAdminPremiumConfigFragment.this)
+                                    .createSimpleBulletin(R.raw.info, "Premium & UPI settings saved").show();
+                        }
+
+                        @Override
+                        public void onError(String message, int httpStatus) {
+                            if (destroyed) return;
+                            saving = false;
+                            updateSubtitle();
+                            updateList();
+                            BulletinFactory.of(EveAdminPremiumConfigFragment.this)
+                                    .createErrorBulletin(message != null ? message : "Save failed").show();
+                        }
+                    };
+                    repo.runWithAdminToken(cb, token -> {
+                        repo.updatePremiumConfig(token, model);
+                        repo.postSuccess(cb, null);
+                    });
+                });
     }
 
     private static int parsePositiveInt(String val, int fallback) {

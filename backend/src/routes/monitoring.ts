@@ -5,6 +5,7 @@ import { getGeminiApiKeys } from '../ai/generator';
 import { runGeneration, GenerationBusyError } from '../services/generation';
 import { AuthUser, Env, ExamRow } from '../types';
 import { prepareAdminAuditLog, recordAdminAction, runBatch } from '../util/auditLog';
+import { getMonthlyApiUsage } from '../util/usageTracker';
 
 export const monitoringRoutes = new Hono<{ Bindings: Env; Variables: { user: AuthUser } }>();
 monitoringRoutes.use('*', requirePermission("view_analytics_logs"));
@@ -409,6 +410,71 @@ monitoringRoutes.get('/security-events', async (c) => {
       events,
       securityCount,
       errorCount,
+    },
+  });
+});
+
+// GET /api/admin/system/incidents-board - Unified crashes, API usage, cron status & AI generation errors
+monitoringRoutes.get('/incidents-board', async (c) => {
+  const db = c.env.DB;
+  const now = Date.now();
+  const [openCrashesRow, topCrashRes, apiUsage, genErrorsRes, failedJobsRes, latestGenLog, schedRow, autoGenCountRow, staleLeaseRow] = await Promise.all([
+    db.prepare("SELECT COUNT(*) AS count FROM crash_signatures WHERE status = 'open'").bind().first<{ count: number }>().catch(() => ({ count: 0 })),
+    db.prepare("SELECT signature, exception_class, top_frame, sanitized_message, occurrence_count, last_seen, suggested_cause FROM crash_signatures WHERE status = 'open' ORDER BY last_seen DESC LIMIT 5").bind().all<any>().catch(() => ({ results: [] })),
+    getMonthlyApiUsage(db).catch(() => null),
+    db.prepare("SELECT id, exam_name, category, last_generation_status, last_generation_error, last_generation_time FROM exams WHERE LOWER(COALESCE(last_generation_status, '')) = 'failed' OR COALESCE(last_generation_error, '') != '' ORDER BY last_generation_time DESC LIMIT 10").bind().all<any>().catch(() => ({ results: [] })),
+    db.prepare("SELECT id, exam_id, status, error_category, started_at, completed_at FROM generation_jobs WHERE status = 'failed' ORDER BY started_at DESC LIMIT 10").bind().all<any>().catch(() => ({ results: [] })),
+    db.prepare("SELECT id, exam_id, exam_name, status, message, timestamp FROM generation_logs ORDER BY timestamp DESC LIMIT 1").bind().first<any>().catch(() => null),
+    db.prepare("SELECT COUNT(*) AS count FROM notifications WHERE status = 'scheduled' AND scheduled_at > 0").bind().first<{ count: number }>().catch(() => ({ count: 0 })),
+    db.prepare("SELECT COUNT(*) AS count FROM exams WHERE auto_generation_enabled IS NULL OR auto_generation_enabled != 0").bind().first<{ count: number }>().catch(() => ({ count: 0 })),
+    db.prepare("SELECT COUNT(*) AS count FROM exams WHERE generating_lock_until > 0 AND generating_lock_until < ?").bind(now).first<{ count: number }>().catch(() => ({ count: 0 })),
+  ]);
+
+  const topCrashes = (topCrashRes.results || []).map((row: any) => ({
+    signature: String(row.signature || ""),
+    occurrenceCount: Number(row.occurrence_count || 0),
+    lastSeen: Number(row.last_seen || 0),
+    ...buildPlainEnglishCrashInfo(
+      String(row.exception_class || ""),
+      String(row.top_frame || ""),
+      String(row.sanitized_message || ""),
+      String(row.suggested_cause || "")
+    ),
+  }));
+
+  const generationErrors = (genErrorsRes.results || []).map((e: any) => ({
+    examId: String(e.id || ""),
+    examName: String(e.exam_name || "Exam"),
+    category: String(e.category || ""),
+    status: String(e.last_generation_status || "failed"),
+    error: String(e.last_generation_error || ""),
+    timestamp: Number(e.last_generation_time || 0),
+  }));
+
+  const failedJobs = (failedJobsRes.results || []).map((j: any) => ({
+    id: String(j.id || ""),
+    examId: String(j.exam_id || ""),
+    errorCategory: String(j.error_category || "FAILED"),
+    startedAt: Number(j.started_at || 0),
+    completedAt: Number(j.completed_at || 0),
+  }));
+
+  return c.json({
+    success: true,
+    data: {
+      openCrashesCount: Number(openCrashesRow?.count || 0),
+      topCrashes,
+      apiUsage,
+      cronStatus: {
+        lastRunAt: Number(latestGenLog?.timestamp || 0),
+        lastStatus: String(latestGenLog?.status || "idle"),
+        lastMessage: String(latestGenLog?.message || ""),
+        autoGenExamsCount: Number(autoGenCountRow?.count || 0),
+        pendingScheduledBroadcasts: Number(schedRow?.count || 0),
+        staleLeasesCount: Number(staleLeaseRow?.count || 0),
+      },
+      generationErrors,
+      failedJobs,
     },
   });
 });

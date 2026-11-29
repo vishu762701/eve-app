@@ -103,7 +103,36 @@ public final class EveAdminContentModels {
                     EveAdminSystemModels.clean(o, "stickerDocId", EveAdminSystemModels.clean(o, "sticker_doc_id", "")),
                     EveAdminSystemModels.clean(o, "stickerAccessHash", EveAdminSystemModels.clean(o, "sticker_access_hash", "")),
                     o.optInt("stickerDcId", o.optInt("sticker_dc_id", 0)),
-                    EveAdminSystemModels.clean(o, "stickerEmoji", EveAdminSystemModels.clean(o, "sticker_emoji", ""))
+                    EveAdminSystemModels.clean(o, "stickerEmoji", EveAdminSystemModels.clean(o, "sticker_emoji", "")),
+                    EveAdminSystemModels.clean(o, "status", "sent"),
+                    o.optLong("scheduledAt", o.optLong("scheduled_at", 0L)),
+                    o.optLong("updatedAt", o.optLong("updated_at", 0L))
+            ));
+        }
+        return out;
+    }
+
+    public static List<EveAdminModels.ModerationInboxItem> parseModerationInboxList(JSONArray arr) {
+        List<EveAdminModels.ModerationInboxItem> out = new ArrayList<>();
+        if (arr == null) return out;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            out.add(new EveAdminModels.ModerationInboxItem(
+                    EveAdminSystemModels.clean(o, "id", ""),
+                    EveAdminSystemModels.clean(o, "kind", "report"),
+                    EveAdminSystemModels.clean(o, "status", "new"),
+                    EveAdminSystemModels.clean(o, "title", ""),
+                    EveAdminSystemModels.clean(o, "snippet", ""),
+                    EveAdminSystemModels.clean(o, "reason", ""),
+                    EveAdminSystemModels.clean(o, "comment", ""),
+                    EveAdminSystemModels.clean(o, "studentEmail", ""),
+                    EveAdminSystemModels.clean(o, "studentName", ""),
+                    EveAdminSystemModels.clean(o, "questionId", ""),
+                    EveAdminSystemModels.clean(o, "examId", ""),
+                    EveAdminSystemModels.clean(o, "examName", ""),
+                    EveAdminSystemModels.clean(o, "adminReply", ""),
+                    o.optLong("timestamp", 0L)
             ));
         }
         return out;

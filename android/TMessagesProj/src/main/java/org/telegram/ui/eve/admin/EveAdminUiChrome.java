@@ -2,10 +2,13 @@ package org.telegram.ui.eve.admin;
 
 import static org.telegram.messenger.AndroidUtilities.dp;
 
+import android.app.Activity;
 import android.content.Context;
+import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.net.Uri;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -18,18 +21,21 @@ import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.core.content.FileProvider;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.recyclerview.widget.RecyclerView;
 
 import org.telegram.messenger.AndroidUtilities;
+import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.FileLog;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
 import org.telegram.messenger.Utilities;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.ActionBarMenuItem;
+import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.SimpleActionBar;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
@@ -380,6 +386,118 @@ public final class EveAdminUiChrome {
         BulletinFactory.of(fragment)
                 .createUndoBulletin(text, onUndoRestore, onCommitRemote)
                 .show();
+    }
+
+    public static void appendConfigDiffLine(
+            @NonNull StringBuilder sb,
+            @NonNull String label,
+            @Nullable Object beforeVal,
+            @Nullable Object afterVal) {
+        String beforeStr = beforeVal != null ? String.valueOf(beforeVal).trim() : "";
+        String afterStr = afterVal != null ? String.valueOf(afterVal).trim() : "";
+        if (TextUtils.equals(beforeStr, afterStr)) {
+            return;
+        }
+        if (beforeStr.length() > 60) beforeStr = beforeStr.substring(0, 57) + "...";
+        if (afterStr.length() > 60) afterStr = afterStr.substring(0, 57) + "...";
+        if (beforeStr.isEmpty()) beforeStr = "(empty)";
+        if (afterStr.isEmpty()) afterStr = "(empty)";
+        if (sb.length() > 0) sb.append("\n");
+        sb.append("• ").append(label).append(": ").append(beforeStr).append(" -> ").append(afterStr);
+    }
+
+    public static void showConfigSafetyConfirmDialog(
+            @NonNull BaseFragment fragment,
+            @NonNull String title,
+            @NonNull String diffSummary,
+            @NonNull String confirmLabel,
+            @NonNull Runnable onConfirm) {
+        Activity activity = fragment.getParentActivity();
+        if (activity == null) {
+            return;
+        }
+        String body = TextUtils.isEmpty(diffSummary)
+                ? "No setting values changed. Save configuration anyway?"
+                : "Review before -> after changes (audit logged):\n\n" + diffSummary;
+        AlertDialog.Builder builder = new AlertDialog.Builder(activity, fragment.getResourceProvider());
+        builder.setTitle(title);
+        builder.setMessage(body);
+        builder.setPositiveButton(confirmLabel, (d, w) -> onConfirm.run());
+        builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
+        fragment.showDialog(builder.create());
+    }
+
+    public static void shareCsvFile(
+            @NonNull BaseFragment fragment,
+            @NonNull String filename,
+            @NonNull String csvContent,
+            @NonNull String chooserTitle) {
+        Activity activity = fragment.getParentActivity();
+        if (activity == null) {
+            return;
+        }
+        String safeName = !TextUtils.isEmpty(filename) ? filename.replaceAll("[^A-Za-z0-9._-]", "_") : "eve_export.csv";
+        if (!safeName.endsWith(".csv")) {
+            safeName += ".csv";
+        }
+        try {
+            java.io.File dir = new java.io.File(activity.getCacheDir(), "exports");
+            if (!dir.exists()) {
+                dir.mkdirs();
+            }
+            java.io.File outFile = new java.io.File(dir, safeName);
+            try (java.io.FileOutputStream fos = new java.io.FileOutputStream(outFile)) {
+                fos.write((csvContent != null ? csvContent : "").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                fos.flush();
+            }
+            Uri uri = FileProvider.getUriForFile(activity, ApplicationLoader.getApplicationId() + ".provider", outFile);
+            Intent send = new Intent(Intent.ACTION_SEND);
+            send.setType("text/csv");
+            send.putExtra(Intent.EXTRA_STREAM, uri);
+            send.putExtra(Intent.EXTRA_SUBJECT, safeName);
+            send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            activity.startActivity(Intent.createChooser(send, chooserTitle));
+            BulletinFactory.of(fragment).createSimpleBulletin(R.raw.contact_check, "Exported " + safeName).show();
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAdminUiChrome", "shareCsvFile fallback clipboard", t);
+            AndroidUtilities.addToClipboard(csvContent != null ? csvContent : "");
+            BulletinFactory.of(fragment).createCopyBulletin("CSV copied to clipboard (" + safeName + ")").show();
+        }
+    }
+
+    public static boolean toggleMultiSelection(
+            @Nullable SimpleActionBar actionBar,
+            @NonNull java.util.Set<String> selectedIds,
+            @NonNull String itemId) {
+        if (TextUtils.isEmpty(itemId)) {
+            return false;
+        }
+        if (selectedIds.contains(itemId)) {
+            selectedIds.remove(itemId);
+        } else {
+            selectedIds.add(itemId);
+        }
+        syncActionModeCount(actionBar, selectedIds);
+        return !selectedIds.isEmpty();
+    }
+
+    public static void syncActionModeCount(
+            @Nullable SimpleActionBar actionBar,
+            @NonNull java.util.Set<String> selectedIds) {
+        if (actionBar == null) {
+            return;
+        }
+        if (selectedIds.isEmpty()) {
+            if (actionBar.isActionModeShowed()) {
+                actionBar.hideActionMode();
+            }
+        } else {
+            actionBar.setActionModeCount(selectedIds.size(), true);
+            actionBar.setActionModeSubtitle("Selected", false);
+            if (!actionBar.isActionModeShowed()) {
+                actionBar.showActionMode(true);
+            }
+        }
     }
 
     public static void updateActionBarFadeHeight(@Nullable View actionBarFadeView, int insetTop) {

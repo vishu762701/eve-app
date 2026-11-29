@@ -103,10 +103,29 @@ attemptRoutes.post("/start", async (c) => {
   if (!user.isAdmin) {
     const isPremium = await isUserPremium(db, uid);
     if (!isPremium) {
-      const countRow = await db
-        .prepare("SELECT COUNT(*) as count FROM attempts WHERE user_id = ? AND exam_id = ?")
-        .bind(uid, examId)
-        .first<{ count: number }>();
+      let resetAfter = 0;
+      try {
+        const hasResetsTable = await db
+          .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'attempt_lock_resets'")
+          .bind()
+          .first();
+        if (hasResetsTable) {
+          const resetRow = await db
+            .prepare("SELECT MAX(reset_at) as last_reset FROM attempt_lock_resets WHERE user_id = ? AND (exam_id = ? OR exam_id = '')")
+            .bind(uid, examId)
+            .first<{ last_reset: number | null }>();
+          resetAfter = Number(resetRow?.last_reset || 0);
+        }
+      } catch {}
+      const countRow = resetAfter > 0
+        ? await db
+            .prepare("SELECT COUNT(*) as count FROM attempts WHERE user_id = ? AND exam_id = ? AND timestamp > ?")
+            .bind(uid, examId, resetAfter)
+            .first<{ count: number }>()
+        : await db
+            .prepare("SELECT COUNT(*) as count FROM attempts WHERE user_id = ? AND exam_id = ?")
+            .bind(uid, examId)
+            .first<{ count: number }>();
       const completedCount = countRow ? countRow.count : 0;
       if (completedCount >= 3) {
         return c.json({ success: false, error: "You have reached the maximum limit of 3 attempts for this test." }, 409);

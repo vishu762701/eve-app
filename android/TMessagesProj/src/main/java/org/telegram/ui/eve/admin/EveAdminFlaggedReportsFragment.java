@@ -8,6 +8,7 @@ import android.widget.TextView;
 
 import androidx.annotation.Nullable;
 
+import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.AlertDialog;
@@ -26,6 +27,7 @@ import org.telegram.ui.SettingsActivity;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 
@@ -36,8 +38,11 @@ public class EveAdminFlaggedReportsFragment extends BaseFragment {
 
     private static final int MENU_SEARCH = 2;
     private static final int MENU_FILTER = 1;
+    private static final int ACTION_BULK_DISMISS = 10;
+    private static final int ACTION_BULK_DELETE = 11;
 
     private static final int ID_RETRY = 101;
+    private static final int ID_MODERATION_INBOX = 102;
     private static final int BASE_REPORT_ID = 1000;
 
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
@@ -45,6 +50,7 @@ public class EveAdminFlaggedReportsFragment extends BaseFragment {
     private EveAdminUiChrome.Chrome chrome;
     private List<EveAdminModels.QuestionReportItem> reports = Collections.emptyList();
     private final List<EveAdminModels.QuestionReportItem> filteredReports = new ArrayList<>();
+    private final HashSet<String> selectedIds = new HashSet<>();
     private String statusFilter = "ALL";
     private String searchQuery = "";
     private boolean loading = true;
@@ -85,6 +91,10 @@ public class EveAdminFlaggedReportsFragment extends BaseFragment {
 
     @Override
     public boolean onBackPressed(boolean invoked) {
+        if (simpleActionBar != null && simpleActionBar.isActionModeShowed()) {
+            if (invoked) clearMultiSelect();
+            return false;
+        }
         if (simpleActionBar != null && simpleActionBar.isSearchFieldVisible()) {
             if (invoked) simpleActionBar.closeSearchField();
             return false;
@@ -115,9 +125,17 @@ public class EveAdminFlaggedReportsFragment extends BaseFragment {
                     @Override
                     public void onItemClick(int id) {
                         if (id == -1) {
-                            finishFragment();
+                            if (simpleActionBar != null && simpleActionBar.isActionModeShowed()) {
+                                clearMultiSelect();
+                            } else {
+                                finishFragment();
+                            }
                         } else if (id == MENU_FILTER) {
                             showFilterPicker();
+                        } else if (id == ACTION_BULK_DISMISS) {
+                            confirmBulkDismissReports();
+                        } else if (id == ACTION_BULK_DELETE) {
+                            confirmBulkDeleteReports();
                         }
                     }
                 },
@@ -126,6 +144,9 @@ public class EveAdminFlaggedReportsFragment extends BaseFragment {
         listView = chrome.listView;
 
         if (simpleActionBar != null) {
+            SimpleActionBarMenu actionMode = simpleActionBar.createActionMode();
+            actionMode.addItem(ACTION_BULK_DISMISS, R.drawable.ic_ab_done, getResourceProvider());
+            actionMode.addItem(ACTION_BULK_DELETE, R.drawable.msg_delete, getResourceProvider());
             SimpleActionBarMenu menu = simpleActionBar.createMenu();
             EveAdminUiChrome.attachSearchItem(menu, MENU_SEARCH, "Search exam, reason or student", getResourceProvider(), q -> {
                 searchQuery = q;
@@ -252,6 +273,14 @@ public class EveAdminFlaggedReportsFragment extends BaseFragment {
                     "Retry"));
         }
 
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_MODERATION_INBOX,
+                IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
+                R.drawable.msg_discuss,
+                "Open Unified Moderation Inbox",
+                "View reports + student feedback with New/In Progress/Resolved",
+                null));
+
         if (loading && reports.isEmpty()) {
             for (int i = 0; i < 6; i++) {
                 items.add(UItem.asFlicker(FlickerLoadingView.DIALOG_CELL_TYPE));
@@ -267,19 +296,22 @@ public class EveAdminFlaggedReportsFragment extends BaseFragment {
 
         for (int i = 0; i < filteredReports.size(); i++) {
             EveAdminModels.QuestionReportItem r = filteredReports.get(i);
+            boolean selected = selectedIds.contains(r.id);
             boolean dismissed = "dismissed".equalsIgnoreCase(r.status);
-            IconBackgroundColors badge = dismissed ? IconBackgroundColors.GREEN : IconBackgroundColors.ORANGE_DEEP;
-            String title = (!TextUtils.isEmpty(r.examName) ? r.examName : "Exam") + " • " + r.reason;
+            IconBackgroundColors badge = selected
+                    ? IconBackgroundColors.BLUE
+                    : (dismissed ? IconBackgroundColors.GREEN : IconBackgroundColors.ORANGE_DEEP);
+            String title = (selected ? "\u2713 " : "") + (!TextUtils.isEmpty(r.examName) ? r.examName : "Exam") + " • " + r.reason;
             String sub = (!TextUtils.isEmpty(r.questionText) ? r.questionText : "No question snippet")
                     + (!TextUtils.isEmpty(r.studentEmail) ? (" • " + r.studentEmail) : "");
 
             items.add(SettingsActivity.SettingCell.Factory.of(
                     BASE_REPORT_ID + i,
                     badge.top, badge.bottom,
-                    dismissed ? R.drawable.ic_ab_done : R.drawable.msg_report,
+                    selected ? R.drawable.ic_ab_done : (dismissed ? R.drawable.ic_ab_done : R.drawable.msg_report),
                     title,
                     sub,
-                    dismissed ? "Dismissed" : "Pending"));
+                    selected ? "Selected" : (dismissed ? "Dismissed" : "Pending")));
         }
     }
 
@@ -288,10 +320,19 @@ public class EveAdminFlaggedReportsFragment extends BaseFragment {
             reload();
             return;
         }
+        if (item.id == ID_MODERATION_INBOX) {
+            presentFragment(new EveAdminModerationInboxFragment());
+            return;
+        }
         int idx = item.id - BASE_REPORT_ID;
         if (idx >= 0 && idx < filteredReports.size()) {
-            presentFragment(new EveAdminFlaggedQuestionFixFragment(
-                    filteredReports.get(idx), EveAdminFlaggedReportsFragment.this::reload));
+            EveAdminModels.QuestionReportItem r = filteredReports.get(idx);
+            if (!selectedIds.isEmpty()) {
+                EveAdminUiChrome.toggleMultiSelection(simpleActionBar, selectedIds, r.id);
+                updateList();
+            } else {
+                presentFragment(new EveAdminFlaggedQuestionFixFragment(r, EveAdminFlaggedReportsFragment.this::reload));
+            }
         }
     }
 
@@ -300,7 +341,16 @@ public class EveAdminFlaggedReportsFragment extends BaseFragment {
         int idx = item.id - BASE_REPORT_ID;
         if (idx < 0 || idx >= filteredReports.size()) return false;
         EveAdminModels.QuestionReportItem r = filteredReports.get(idx);
+        if (!selectedIds.isEmpty()) {
+            EveAdminUiChrome.toggleMultiSelection(simpleActionBar, selectedIds, r.id);
+            updateList();
+            return true;
+        }
         ItemOptions options = ItemOptions.makeOptions(this, view);
+        options.add(R.drawable.msg_select, "Select Multiple", () -> {
+            EveAdminUiChrome.toggleMultiSelection(simpleActionBar, selectedIds, r.id);
+            updateList();
+        });
         options.add(R.drawable.msg_edit, "Fix Question", () ->
                 presentFragment(new EveAdminFlaggedQuestionFixFragment(r, this::reload)));
         options.add(R.drawable.msg_info, "Inspect Report", () -> showReportDetail(r));
@@ -310,6 +360,78 @@ public class EveAdminFlaggedReportsFragment extends BaseFragment {
         options.add(R.drawable.msg_delete, "Delete Report", true, () -> confirmDeleteReport(r));
         options.show();
         return true;
+    }
+
+    private void clearMultiSelect() {
+        selectedIds.clear();
+        EveAdminUiChrome.syncActionModeCount(simpleActionBar, selectedIds);
+        updateList();
+    }
+
+    private void confirmBulkDismissReports() {
+        Activity act = getParentActivity();
+        if (act == null || selectedIds.isEmpty()) return;
+        final List<String> ids = new ArrayList<>(selectedIds);
+        showDialog(new AlertDialog.Builder(act, getResourceProvider())
+                .setTitle("Dismiss " + ids.size() + " Reports?")
+                .setMessage("Mark the selected pending reports as dismissed?")
+                .setPositiveButton("Dismiss All", (d, w) -> {
+                    clearMultiSelect();
+                    EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
+                        @Override
+                        public void onSuccess(Void unused) {
+                            if (destroyed) return;
+                            BulletinFactory.of(EveAdminFlaggedReportsFragment.this)
+                                    .createSimpleBulletin(R.raw.contact_check, "Dismissed " + ids.size() + " report(s)").show();
+                            reload();
+                        }
+
+                        @Override
+                        public void onError(String message, int httpStatus) {
+                            if (destroyed) return;
+                            BulletinFactory.of(EveAdminFlaggedReportsFragment.this)
+                                    .createErrorBulletin(message != null ? message : "Bulk dismiss failed.").show();
+                        }
+                    };
+                    repo.runWithAdminToken(cb, token -> {
+                        repo.bulkDismissReports(token, ids);
+                        repo.postSuccess(cb, null);
+                    });
+                })
+                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
+                .create());
+    }
+
+    private void confirmBulkDeleteReports() {
+        Activity act = getParentActivity();
+        if (act == null || selectedIds.isEmpty()) return;
+        final List<String> ids = new ArrayList<>(selectedIds);
+        showDialog(new AlertDialog.Builder(act, getResourceProvider())
+                .setTitle("Delete " + ids.size() + " Reports?")
+                .setMessage("Permanently remove the selected reports? This is audit logged.")
+                .setPositiveButton("Delete All", (d, w) -> {
+                    clearMultiSelect();
+                    EveAdminRepository.ResultCallback<Integer> cb = new EveAdminRepository.ResultCallback<Integer>() {
+                        @Override
+                        public void onSuccess(Integer count) {
+                            if (destroyed) return;
+                            BulletinFactory.of(EveAdminFlaggedReportsFragment.this)
+                                    .createSimpleBulletin(R.raw.ic_delete, "Deleted " + count + " report(s)").show();
+                            reload();
+                        }
+
+                        @Override
+                        public void onError(String message, int httpStatus) {
+                            if (destroyed) return;
+                            BulletinFactory.of(EveAdminFlaggedReportsFragment.this)
+                                    .createErrorBulletin(message != null ? message : "Bulk delete failed.").show();
+                        }
+                    };
+                    repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.bulkDeleteReports(token, ids)));
+                })
+                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
+                .makeRed(AlertDialog.BUTTON_POSITIVE)
+                .create());
     }
 
     private void showFilterPicker() {

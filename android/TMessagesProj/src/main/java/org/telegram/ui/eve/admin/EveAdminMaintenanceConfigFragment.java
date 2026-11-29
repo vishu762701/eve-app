@@ -85,6 +85,7 @@ public class EveAdminMaintenanceConfigFragment extends BaseFragment {
     private String aiModel;
     private String officialTelegramChannelUsername;
     private String officialTelegramSupportUsername;
+    private EveAdminModels.AppConfigModel loadedBaseline;
     private boolean saving = false;
     private boolean destroyed = false;
 
@@ -106,6 +107,7 @@ public class EveAdminMaintenanceConfigFragment extends BaseFragment {
         this.aiModel = cfg.aiModel != null ? cfg.aiModel : "";
         this.officialTelegramChannelUsername = cfg.officialTelegramChannelUsername != null ? cfg.officialTelegramChannelUsername : "";
         this.officialTelegramSupportUsername = cfg.officialTelegramSupportUsername != null ? cfg.officialTelegramSupportUsername : "";
+        this.loadedBaseline = cfg;
         this.onSaved = onSaved;
     }
 
@@ -340,6 +342,7 @@ public class EveAdminMaintenanceConfigFragment extends BaseFragment {
                     @Override
                     public void onSuccess(EveAdminModels.AppConfigModel data) {
                         if (destroyed || data == null) return;
+                        loadedBaseline = data;
                         maintenanceMode = data.maintenanceMode;
                         minSupportedVersionCode = Math.max(1, data.minSupportedVersionCode);
                         maintenanceMessage = !data.maintenanceMessage.isEmpty() ? data.maintenanceMessage : DEFAULT_MAINTENANCE_MSG;
@@ -530,8 +533,6 @@ public class EveAdminMaintenanceConfigFragment extends BaseFragment {
             rawMsg = DEFAULT_MAINTENANCE_MSG;
         }
 
-        saving = true;
-        updateList();
         final int finalMinVer = minVer;
         final String finalMsg = rawMsg;
         final String finalMode = normalizeMode(defaultPublishMode);
@@ -547,37 +548,59 @@ public class EveAdminMaintenanceConfigFragment extends BaseFragment {
                 ? aiModelInput.getText().toString().trim()
                 : aiModel;
 
-        EveAdminRepository.ResultCallback<EveAdminModels.AppConfigModel> cb =
-                new EveAdminRepository.ResultCallback<EveAdminModels.AppConfigModel>() {
-                    @Override
-                    public void onSuccess(EveAdminModels.AppConfigModel data) {
-                        if (destroyed) return;
-                        saving = false;
-                        BulletinFactory.of(EveAdminMaintenanceConfigFragment.this)
-                                .createSimpleBulletin(R.raw.contact_check, "Configuration saved.").show();
-                        if (onSaved != null) {
-                            onSaved.run();
-                        }
-                        finishFragment();
-                    }
+        StringBuilder diff = new StringBuilder();
+        EveAdminModels.AppConfigModel prev = loadedBaseline != null
+                ? loadedBaseline
+                : new EveAdminModels.AppConfigModel(1, false, DEFAULT_MAINTENANCE_MSG, "paused");
+        EveAdminUiChrome.appendConfigDiffLine(diff, "Maintenance Mode", prev.maintenanceMode ? "ON" : "OFF", finalMaint ? "ON" : "OFF");
+        EveAdminUiChrome.appendConfigDiffLine(diff, "Min Version", prev.minSupportedVersionCode, finalMinVer);
+        EveAdminUiChrome.appendConfigDiffLine(diff, "Default Publish", prev.defaultPublishMode, finalMode);
+        EveAdminUiChrome.appendConfigDiffLine(diff, "Maintenance Message", prev.maintenanceMessage, finalMsg);
+        EveAdminUiChrome.appendConfigDiffLine(diff, "AI Provider", prev.aiProvider, finalAiProvider);
+        EveAdminUiChrome.appendConfigDiffLine(diff, "AI Model", prev.aiModel, finalAiModel);
+        EveAdminUiChrome.appendConfigDiffLine(diff, "Telegram Channel", prev.officialTelegramChannelUsername, finalTgChannel);
+        EveAdminUiChrome.appendConfigDiffLine(diff, "Telegram Support", prev.officialTelegramSupportUsername, finalTgSupport);
 
-                    @Override
-                    public void onError(String message, int httpStatus) {
-                        if (destroyed) return;
-                        saving = false;
-                        updateList();
-                        String err = message != null && !message.trim().isEmpty() ? message : "Unable to save configuration.";
-                        EveErrorReporter.reportAsyncFailure("EveAdminMaintenanceConfigFragment", "saveConfig", err, httpStatus);
-                        BulletinFactory.of(EveAdminMaintenanceConfigFragment.this).createErrorBulletin(err).show();
-                    }
-                };
-        repo.runWithAdminToken(cb, token -> {
-            EveAdminModels.AppConfigModel updated = repo.updateAppConfig(
-                    token, finalMinVer, finalMaint, finalMsg, finalMode, finalTgChannel, finalTgSupport,
-                    finalAiProvider, finalAiModel);
-            org.telegram.ui.eve.exams.EveExamRepository.getInstance().fetchAppConfig(null);
-            repo.postSuccess(cb, updated);
-        });
+        EveAdminUiChrome.showConfigSafetyConfirmDialog(
+                this,
+                "Confirm App & Maintenance Changes",
+                diff.toString(),
+                "Save Config",
+                () -> {
+                    saving = true;
+                    updateList();
+                    EveAdminRepository.ResultCallback<EveAdminModels.AppConfigModel> cb =
+                            new EveAdminRepository.ResultCallback<EveAdminModels.AppConfigModel>() {
+                                @Override
+                                public void onSuccess(EveAdminModels.AppConfigModel data) {
+                                    if (destroyed) return;
+                                    saving = false;
+                                    BulletinFactory.of(EveAdminMaintenanceConfigFragment.this)
+                                            .createSimpleBulletin(R.raw.contact_check, "Configuration saved.").show();
+                                    if (onSaved != null) {
+                                        onSaved.run();
+                                    }
+                                    finishFragment();
+                                }
+
+                                @Override
+                                public void onError(String message, int httpStatus) {
+                                    if (destroyed) return;
+                                    saving = false;
+                                    updateList();
+                                    String err = message != null && !message.trim().isEmpty() ? message : "Unable to save configuration.";
+                                    EveErrorReporter.reportAsyncFailure("EveAdminMaintenanceConfigFragment", "saveConfig", err, httpStatus);
+                                    BulletinFactory.of(EveAdminMaintenanceConfigFragment.this).createErrorBulletin(err).show();
+                                }
+                            };
+                    repo.runWithAdminToken(cb, token -> {
+                        EveAdminModels.AppConfigModel updated = repo.updateAppConfig(
+                                token, finalMinVer, finalMaint, finalMsg, finalMode, finalTgChannel, finalTgSupport,
+                                finalAiProvider, finalAiModel);
+                        org.telegram.ui.eve.exams.EveExamRepository.getInstance().fetchAppConfig(null);
+                        repo.postSuccess(cb, updated);
+                    });
+                });
     }
 
     private static String normalizeAiProvider(String raw) {

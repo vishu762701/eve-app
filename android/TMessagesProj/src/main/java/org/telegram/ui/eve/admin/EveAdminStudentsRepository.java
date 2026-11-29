@@ -164,4 +164,39 @@ public final class EveAdminStudentsRepository {
         JSONObject root = core.client.getJsonRoot("/api/admin/me", token);
         return EveAdminModels.AdminProfile.fromJson(root.optJSONObject("data"));
     }
+
+    public int bulkSetStudentsDisabled(String token, List<String> userIds, boolean disabled) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            JSONArray arr = new JSONArray();
+            if (userIds != null) {
+                for (String id : userIds) arr.put(id);
+            }
+            payload.put("ids", arr);
+            payload.put("disabled", disabled);
+        } catch (JSONException ignored) {
+            // Literal JSON keys cannot throw JSONException.
+        }
+        JSONObject root = core.client.postJsonRoot("/api/admin/users/bulk-status", token, payload);
+        core.invalidateStudentDirectoryCaches();
+        JSONObject data = root != null ? root.optJSONObject("data") : null;
+        return data != null ? data.optInt("updatedCount", userIds != null ? userIds.size() : 0) : 0;
+    }
+
+    public JSONObject resetStudentAttemptLock(String token, String userId, String examId) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            if (examId != null && !examId.trim().isEmpty()) {
+                payload.put("examId", examId.trim());
+            }
+        } catch (JSONException ignored) {
+            // Literal JSON keys cannot throw JSONException.
+        }
+        JSONObject root = core.client.postJsonRoot(
+                "/api/admin/users/" + EveAdminRepoCore.encode(userId) + "/reset-attempt-lock",
+                token,
+                payload);
+        core.invalidateStudentDirectoryCaches();
+        return root != null ? root.optJSONObject("data") : null;
+    }
 }

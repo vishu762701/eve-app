@@ -20,6 +20,7 @@ import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.ActionBarMenuItem;
+import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
 import org.telegram.ui.ActionBar.Theme;
@@ -47,6 +48,8 @@ import java.util.Objects;
 public class EveAdminStudentsFragment extends BaseFragment {
 
     private static final int MENU_SEARCH = 1;
+    private static final int ACTION_BULK_ENABLE = 10;
+    private static final int ACTION_BULK_SUSPEND = 11;
 
     private static final int ID_RETRY = 101;
     private static final int ID_LOAD_MORE = 102;
@@ -66,6 +69,7 @@ public class EveAdminStudentsFragment extends BaseFragment {
     private StudentsOverviewView overviewHeader;
 
     private final List<EveAdminModels.AdminStudentItem> students = new ArrayList<>();
+    private final HashSet<String> selectedIds = new HashSet<>();
     private String currentQuery = "";
     private String currentFilter = FILTER_ALL;
     private int summaryTotal = 0;
@@ -115,6 +119,10 @@ public class EveAdminStudentsFragment extends BaseFragment {
 
     @Override
     public boolean onBackPressed(boolean invoked) {
+        if (simpleActionBar != null && simpleActionBar.isActionModeShowed()) {
+            if (invoked) clearMultiSelect();
+            return false;
+        }
         if (simpleActionBar != null && simpleActionBar.isSearchFieldVisible()) {
             if (invoked) {
                 simpleActionBar.closeSearchField();
@@ -165,13 +173,23 @@ public class EveAdminStudentsFragment extends BaseFragment {
                 "Students",
                 students.isEmpty() ? "Loading directory..." : summaryTotal + " registered",
                 false,
+                false,
                 this::fillItems,
                 this::onClick,
+                this::onLongClick,
                 new ActionBar.ActionBarMenuOnItemClick() {
                     @Override
                     public void onItemClick(int id) {
                         if (id == -1) {
-                            finishFragment();
+                            if (simpleActionBar != null && simpleActionBar.isActionModeShowed()) {
+                                clearMultiSelect();
+                            } else {
+                                finishFragment();
+                            }
+                        } else if (id == ACTION_BULK_ENABLE) {
+                            confirmBulkStatus(false);
+                        } else if (id == ACTION_BULK_SUSPEND) {
+                            confirmBulkStatus(true);
                         }
                     }
                 },
@@ -184,6 +202,9 @@ public class EveAdminStudentsFragment extends BaseFragment {
         listView = chrome.listView;
 
         if (simpleActionBar != null) {
+            SimpleActionBarMenu actionMode = simpleActionBar.createActionMode();
+            actionMode.addItem(ACTION_BULK_ENABLE, R.drawable.ic_ab_done, getResourceProvider());
+            actionMode.addItem(ACTION_BULK_SUSPEND, R.drawable.msg_block, getResourceProvider());
             SimpleActionBarMenu menu = simpleActionBar.createMenu();
             searchItem = menu.addItem(MENU_SEARCH, R.drawable.outline_header_search, getResourceProvider())
                     .setIsSearchField(true)
@@ -380,7 +401,8 @@ public class EveAdminStudentsFragment extends BaseFragment {
 
         items.add(UItem.asHeader(listTitle));
         for (int i = 0; i < students.size(); i++) {
-            items.add(StudentRowCell.Factory.of(BASE_STUDENT_ID + i, students.get(i)));
+            EveAdminModels.AdminStudentItem st = students.get(i);
+            items.add(StudentRowCell.Factory.of(BASE_STUDENT_ID + i, st, selectedIds.contains(st.id)));
         }
 
         if (students.size() >= PAGE_SIZE * currentPage) {
@@ -406,9 +428,68 @@ public class EveAdminStudentsFragment extends BaseFragment {
             int idx = item.id - BASE_STUDENT_ID;
             if (idx >= 0 && idx < students.size()) {
                 EveAdminModels.AdminStudentItem student = students.get(idx);
-                presentFragment(new EveAdminStudentDetailFragment(student, this::reload));
+                if (!selectedIds.isEmpty()) {
+                    EveAdminUiChrome.toggleMultiSelection(simpleActionBar, selectedIds, student.id);
+                    updateList();
+                } else {
+                    presentFragment(new EveAdminStudentDetailFragment(student, this::reload));
+                }
             }
         }
+    }
+
+    private boolean onLongClick(UItem item, View view, int position, float x, float y) {
+        if (item == null) return false;
+        int idx = item.id - BASE_STUDENT_ID;
+        if (idx < 0 || idx >= students.size()) return false;
+        EveAdminUiChrome.toggleMultiSelection(simpleActionBar, selectedIds, students.get(idx).id);
+        updateList();
+        return true;
+    }
+
+    private void clearMultiSelect() {
+        selectedIds.clear();
+        EveAdminUiChrome.syncActionModeCount(simpleActionBar, selectedIds);
+        updateList();
+    }
+
+    private void confirmBulkStatus(boolean suspend) {
+        android.app.Activity act = getParentActivity();
+        if (act == null || selectedIds.isEmpty()) return;
+        final List<String> ids = new ArrayList<>(selectedIds);
+        AlertDialog.Builder builder = new AlertDialog.Builder(act, getResourceProvider())
+                .setTitle((suspend ? "Suspend " : "Enable ") + ids.size() + " Students?")
+                .setMessage(suspend
+                        ? "Suspend login and test access for the selected student accounts? This action is audit logged."
+                        : "Restore login and test access for the selected student accounts?")
+                .setPositiveButton(suspend ? "Suspend All" : "Enable All", (d, w) -> {
+                    clearMultiSelect();
+                    EveAdminRepository.ResultCallback<Integer> cb = new EveAdminRepository.ResultCallback<Integer>() {
+                        @Override
+                        public void onSuccess(Integer count) {
+                            if (destroyed) return;
+                            BulletinFactory.of(EveAdminStudentsFragment.this)
+                                    .createSimpleBulletin(
+                                            R.raw.contact_check,
+                                            (suspend ? "Suspended " : "Enabled ") + count + " student(s)")
+                                    .show();
+                            reload();
+                        }
+
+                        @Override
+                        public void onError(String message, int httpStatus) {
+                            if (destroyed) return;
+                            BulletinFactory.of(EveAdminStudentsFragment.this)
+                                    .createErrorBulletin(message != null ? message : "Bulk update failed.").show();
+                        }
+                    };
+                    repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.bulkSetStudentsDisabled(token, ids, suspend)));
+                })
+                .setNegativeButton(LocaleController.getString(R.string.Cancel), null);
+        if (suspend) {
+            builder.makeRed(AlertDialog.BUTTON_POSITIVE);
+        }
+        showDialog(builder.create());
     }
 
     private interface FilterSelectListener {
@@ -621,13 +702,13 @@ public class EveAdminStudentsFragment extends BaseFragment {
             updateColors();
         }
 
-        public void setStudent(EveAdminModels.AdminStudentItem student) {
+        public void setStudent(EveAdminModels.AdminStudentItem student, boolean selected) {
             this.isDisabled = student.disabled;
             this.isPremium = student.isPremium;
             this.isOnline = student.isOnline;
             EveAdminUiChrome.bindStudentAvatar(avatarView, avatarDrawable, student, 44);
 
-            nameView.setText(student.displayName);
+            nameView.setText((selected ? "\u2713 " : "") + student.displayName);
 
             String baseSub;
             if (!student.username.isEmpty() && !student.phone.isEmpty()) {
@@ -646,7 +727,9 @@ public class EveAdminStudentsFragment extends BaseFragment {
             }
             subtitleView.setText(baseSub);
 
-            if (student.disabled) {
+            if (selected) {
+                statusView.setText("Selected");
+            } else if (student.disabled) {
                 statusView.setText("Suspended");
             } else if (student.isPremium) {
                 statusView.setText("Premium");
@@ -656,6 +739,9 @@ public class EveAdminStudentsFragment extends BaseFragment {
                 statusView.setText("Active");
             }
             updateColors();
+            setBackgroundColor(selected
+                    ? Theme.multAlpha(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, resourcesProvider), 0.10f)
+                    : Theme.getColor(Theme.key_windowBackgroundWhite, resourcesProvider));
         }
 
         @Override
@@ -710,7 +796,7 @@ public class EveAdminStudentsFragment extends BaseFragment {
             @Override
             public void bindView(View view, UItem item, boolean divider, UniversalAdapter adapter, UniversalRecyclerView listView) {
                 if (item.object instanceof EveAdminModels.AdminStudentItem) {
-                    ((StudentRowCell) view).setStudent((EveAdminModels.AdminStudentItem) item.object);
+                    ((StudentRowCell) view).setStudent((EveAdminModels.AdminStudentItem) item.object, item.checked);
                 }
             }
 
@@ -728,7 +814,8 @@ public class EveAdminStudentsFragment extends BaseFragment {
                 if (a.object instanceof EveAdminModels.AdminStudentItem && b.object instanceof EveAdminModels.AdminStudentItem) {
                     EveAdminModels.AdminStudentItem sa = (EveAdminModels.AdminStudentItem) a.object;
                     EveAdminModels.AdminStudentItem sb = (EveAdminModels.AdminStudentItem) b.object;
-                    return sa.disabled == sb.disabled
+                    return a.checked == b.checked
+                            && sa.disabled == sb.disabled
                             && sa.isPremium == sb.isPremium
                             && sa.isOnline == sb.isOnline
                             && TextUtils.equals(sa.displayName, sb.displayName)
@@ -739,10 +826,11 @@ public class EveAdminStudentsFragment extends BaseFragment {
                 return Objects.equals(a.object, b.object);
             }
 
-            public static UItem of(int id, EveAdminModels.AdminStudentItem student) {
+            public static UItem of(int id, EveAdminModels.AdminStudentItem student, boolean selected) {
                 UItem item = UItem.ofFactory(Factory.class);
                 item.id = id;
                 item.object = student;
+                item.checked = selected;
                 return item;
             }
         }

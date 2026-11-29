@@ -369,10 +369,11 @@ generatedTestRoutes.put("/:id/status", requirePermission("manage_generated_tests
   if (!body || typeof body !== "object" || Array.isArray(body) || typeof body.status !== "string") {
     return c.json({ success: false, error: "status is required" }, 400);
   }
-  const status = body.status.trim().toLowerCase();
+  const rawStatus = body.status.trim().toLowerCase();
+  const status = rawStatus === "approved" ? "live" : rawStatus;
   const db = c.env.DB;
 
-  if (!["draft", "paused", "live", "published", "unpublished"].includes(status)) {
+  if (!["draft", "paused", "live", "published", "unpublished", "rejected"].includes(status)) {
     return c.json({ success: false, error: "Invalid test status" }, 400);
   }
   const test = await db.prepare("SELECT * FROM generated_tests WHERE id = ?").bind(id).first<GeneratedTestRow>();
@@ -531,5 +532,45 @@ generatedTestRoutes.post("/generate-now", requirePermission("manage_generated_te
     if (err instanceof GenerationBusyError) return c.json({ success: false, error: err.message, code: "GENERATION_BUSY" }, 409);
     const provider = err instanceof GeminiProviderError;
     return c.json({ success: false, error: provider ? err.userFacingMessage : "Generation could not be completed. Check the system monitor and retry.", code: provider ? err.code : "GENERATION_FAILED" }, provider ? 502 : 500);
+  }
+});
+
+// POST /api/generated-tests/:id/regenerate - Regenerate a generated test using its exam's prompt/settings (Admin)
+generatedTestRoutes.post("/:id/regenerate", requirePermission("manage_generated_tests"), async (c) => {
+  const user = c.get("user");
+  const id = c.req.param("id") || "";
+  const db = c.env.DB;
+  const test = await db.prepare("SELECT * FROM generated_tests WHERE id = ?").bind(id).first<GeneratedTestRow>();
+  if (!test) {
+    return c.json({ success: false, error: "Generated test not found" }, 404);
+  }
+  const exam = await db.prepare("SELECT * FROM exams WHERE id = ?").bind(test.exam_id).first<ExamRow>();
+  if (!exam) {
+    return c.json({ success: false, error: "Parent exam not found" }, 404);
+  }
+  const targetCount = Math.max(1, Math.min(200, Number(test.question_count || exam.question_count || 20)));
+  const testNumber = String(test.test_number || exam.test_number || "Test 1").trim();
+  const customPrompt = String(
+    exam.ai_prompt || test.prompt_used || exam.generation_prompt || exam.custom_prompt_notes || ""
+  ).trim();
+  try {
+    const data = await runGeneration(c.env, exam, targetCount, testNumber, customPrompt, "regenerate", undefined, user, {
+      forceStatus: "draft",
+    });
+    await purgeEdgeCache(c, ["/api/generated-tests", "/api/exams"]);
+    return c.json({ success: true, data });
+  } catch (err: any) {
+    if (err instanceof GenerationBusyError) {
+      return c.json({ success: false, error: err.message, code: "GENERATION_BUSY" }, 409);
+    }
+    const provider = err instanceof GeminiProviderError;
+    return c.json(
+      {
+        success: false,
+        error: provider ? err.userFacingMessage : "Regeneration failed. Check Incidents Board and retry.",
+        code: provider ? err.code : "GENERATION_FAILED",
+      },
+      provider ? 502 : 500
+    );
   }
 });

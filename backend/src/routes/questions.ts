@@ -438,3 +438,37 @@ questionRoutes.delete("/:id", requirePermission("manage_questions"), async (c) =
   // Preserve idempotent absence confirmation; audit only an actual deletion.
   return c.json({ success: true });
 });
+
+// POST /api/questions/bulk-delete - Multi-select bulk delete questions (Admin)
+questionRoutes.post("/bulk-delete", requirePermission("manage_questions"), async (c) => {
+  const user = c.get("user");
+  const body = await c.req.json().catch(() => null);
+  const rawIds: unknown = body && typeof body === "object" && !Array.isArray(body) ? (body as any).ids : null;
+  if (
+    !Array.isArray(rawIds) ||
+    rawIds.length < 1 ||
+    rawIds.length > 100 ||
+    rawIds.some((id) => typeof id !== "string" || !id.trim() || id.length > 128) ||
+    new Set(rawIds).size !== rawIds.length
+  ) {
+    return c.json({ success: false, error: "Provide 1 to 100 distinct valid question IDs" }, 400);
+  }
+  const ids = rawIds as string[];
+  const db = c.env.DB;
+  const jsonIds = JSON.stringify(ids);
+  const deleteStmt = db.prepare("DELETE FROM questions WHERE id IN (SELECT value FROM json_each(?))").bind(jsonIds);
+  const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
+    actionType: "QUESTION_BULK_DELETED",
+    description: `Bulk deleted ${ids.length} question(s)`,
+    targetType: "question",
+    targetId: "batch",
+    metadata: { requested: ids.length },
+    condition: { sql: "changes() > 0", bindings: [] },
+  });
+  const results = await db.batch([deleteStmt, auditStmt]);
+  const deletedCount = Number(results[0]?.meta?.changes || 0);
+  if (deletedCount < 1) {
+    return c.json({ success: false, error: "No matching questions remain" }, 404);
+  }
+  return c.json({ success: true, count: deletedCount, data: { count: deletedCount, requested: ids.length } });
+});

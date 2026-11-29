@@ -404,3 +404,135 @@ adminUsersRoutes.get("/users/:id/attempts", requirePermission("manage_users"), a
     return adminError(c, 500, "USER_ATTEMPTS_FAILED", "Unable to load user attempts");
   }
 });
+
+// POST /api/admin/users/bulk-status - Multi-select bulk enable/suspend students
+adminUsersRoutes.post("/users/bulk-status", requirePermission("manage_users"), async (c) => {
+  const user = c.get("user");
+  const body = await c.req.json().catch(() => null);
+  const rawIds: unknown = body && typeof body === "object" && !Array.isArray(body) ? (body as any).ids : null;
+  const disabledFlag = body && typeof body === "object" && !Array.isArray(body) ? (body as any).disabled : null;
+
+  if (
+    !Array.isArray(rawIds) ||
+    rawIds.length < 1 ||
+    rawIds.length > 100 ||
+    rawIds.some((id) => typeof id !== "string" || !id.trim() || id.length > 128) ||
+    new Set(rawIds).size !== rawIds.length ||
+    typeof disabledFlag !== "boolean"
+  ) {
+    return adminError(c, 400, "INVALID_BULK_STATUS_INPUT", "Provide 1 to 100 unique user IDs and boolean disabled flag");
+  }
+
+  const ids = rawIds as string[];
+  const disabled = disabledFlag ? 1 : 0;
+  const db = c.env.DB;
+  const jsonIds = JSON.stringify(ids);
+
+  const { results: targetUsers } = await db
+    .prepare("SELECT id, email FROM users WHERE id IN (SELECT value FROM json_each(?))")
+    .bind(jsonIds)
+    .all<{ id: string; email: string }>();
+
+  if (!targetUsers || targetUsers.length === 0) {
+    return adminError(c, 404, "USERS_NOT_FOUND", "No matching student accounts found");
+  }
+
+  if (disabled === 1) {
+    const actingUid = user?.uid || "";
+    const actingEmail = (user?.email || "").trim().toLowerCase();
+    for (const target of targetUsers) {
+      const targetEmail = (target.email || "").trim().toLowerCase();
+      if (target.id === actingUid || (actingEmail && targetEmail && actingEmail === targetEmail)) {
+        return adminError(c, 409, "CANNOT_DISABLE_SELF", "Cannot suspend your own administrator account");
+      }
+      if (targetEmail && (await isUserAdmin(db, targetEmail))) {
+        return adminError(c, 409, "CANNOT_DISABLE_ADMIN", `Cannot suspend administrator account '${targetEmail}'`);
+      }
+    }
+  }
+
+  const foundIds = targetUsers.map((t) => t.id);
+  const updateStmt = db
+    .prepare("UPDATE users SET disabled = ? WHERE id IN (SELECT value FROM json_each(?))")
+    .bind(disabled, JSON.stringify(foundIds));
+  const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
+    actionType: "USER_BULK_STATUS_TOGGLED",
+    description: `${disabled ? "Suspended" : "Enabled"} ${foundIds.length} student accounts`,
+    targetType: "user",
+    targetId: "batch",
+    metadata: { disabled: Boolean(disabled), count: foundIds.length },
+  });
+
+  const results = await runBatch(db, [updateStmt, auditStmt]);
+  const updatedCount = Number(results[0]?.meta?.changes || 0);
+  return c.json({ success: true, data: { updatedCount, disabled: Boolean(disabled) } });
+});
+
+// POST /api/admin/users/:id/reset-attempt-lock - Clear attempt locks/sessions and reset limit window + audit
+adminUsersRoutes.post("/users/:id/reset-attempt-lock", requirePermission("manage_users"), async (c) => {
+  const user = c.get("user");
+  const userId = c.req.param("id");
+  const body = await c.req.json().catch(() => ({}));
+  const examId = typeof (body as any)?.examId === "string" ? (body as any).examId.trim() : "";
+  if (examId.length > 160) {
+    return adminError(c, 400, "INVALID_EXAM_ID", "Invalid examId");
+  }
+
+  const db = c.env.DB;
+  const targetUser = await db
+    .prepare("SELECT id, email, display_name FROM users WHERE id = ?")
+    .bind(userId)
+    .first<{ id: string; email: string; display_name: string }>();
+  if (!targetUser) {
+    return adminError(c, 404, "USER_NOT_FOUND", "Student account not found");
+  }
+
+  const now = Date.now();
+  const hasResetsTable = Boolean(
+    await db
+      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'attempt_lock_resets'")
+      .bind()
+      .first()
+  );
+
+  const lockStmt = examId
+    ? db.prepare("DELETE FROM attempt_locks WHERE user_id = ? AND exam_id = ?").bind(userId, examId)
+    : db.prepare("DELETE FROM attempt_locks WHERE user_id = ?").bind(userId);
+  const sessionStmt = examId
+    ? db.prepare("DELETE FROM attempt_sessions WHERE user_id = ? AND (exam_key = ? OR id = ?)").bind(userId, examId, `${userId}_${examId}`)
+    : db.prepare("DELETE FROM attempt_sessions WHERE user_id = ?").bind(userId);
+
+  const statements: D1PreparedStatement[] = [lockStmt, sessionStmt];
+  if (hasResetsTable) {
+    statements.push(
+      db
+        .prepare("INSERT INTO attempt_lock_resets (id, user_id, exam_id, reset_at, reset_by) VALUES (?, ?, ?, ?, ?)")
+        .bind(crypto.randomUUID(), userId, examId, now, user?.email || "admin")
+    );
+  }
+  const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
+    actionType: "USER_ATTEMPT_LOCK_RESET",
+    description: examId
+      ? `Reset attempt lock for user '${userId}' on exam '${examId}'`
+      : `Reset all attempt locks for user '${userId}'`,
+    targetType: "user",
+    targetId: userId,
+    metadata: { examId: examId || "ALL", targetEmail: targetUser.email },
+  });
+  statements.push(auditStmt);
+
+  const results = await runBatch(db, statements);
+  const clearedLocks = Number(results[0]?.meta?.changes || 0);
+  const clearedSessions = Number(results[1]?.meta?.changes || 0);
+
+  return c.json({
+    success: true,
+    data: {
+      userId,
+      examId: examId || null,
+      clearedLocks,
+      clearedSessions,
+      resetAt: now,
+    },
+  });
+});

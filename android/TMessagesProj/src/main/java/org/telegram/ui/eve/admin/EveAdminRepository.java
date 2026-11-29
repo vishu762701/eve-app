@@ -694,6 +694,79 @@ public final class EveAdminRepository {
         return system.reformatExplanation(token, questionText, explanation);
     }
 
+    public EveAdminModels.GlobalSearchResult globalAdminSearch(String token, String query) throws EveBackendClient.BackendException {
+        return system.globalAdminSearch(token, query);
+    }
+
+    public EveAdminModels.IncidentsBoardData fetchIncidentsBoard(String token) throws EveBackendClient.BackendException {
+        return system.fetchIncidentsBoard(token);
+    }
+
+    public EveAdminModels.CsvExportBundle exportCsv(String token, String type) throws EveBackendClient.BackendException {
+        return system.exportCsv(token, type);
+    }
+
+    public int bulkDeleteQuestions(String token, List<String> ids) throws EveBackendClient.BackendException {
+        return exams.bulkDeleteQuestions(token, ids);
+    }
+
+    public JSONObject regenerateGeneratedTest(String token, String testId) throws EveBackendClient.BackendException {
+        return exams.regenerateGeneratedTest(token, testId);
+    }
+
+    public int bulkSetStudentsDisabled(String token, List<String> userIds, boolean disabled) throws EveBackendClient.BackendException {
+        return students.bulkSetStudentsDisabled(token, userIds, disabled);
+    }
+
+    public JSONObject resetStudentAttemptLock(String token, String userId, String examId) throws EveBackendClient.BackendException {
+        return students.resetStudentAttemptLock(token, userId, examId);
+    }
+
+    public void sendBroadcast(
+            String token,
+            String title,
+            String message,
+            String stickerDocId,
+            String stickerAccessHash,
+            int stickerDcId,
+            String stickerEmoji,
+            long scheduledAtMs) throws EveBackendClient.BackendException {
+        content.sendBroadcast(token, title, message, stickerDocId, stickerAccessHash, stickerDcId, stickerEmoji, scheduledAtMs);
+    }
+
+    public void updateScheduledBroadcast(
+            String token,
+            String id,
+            String title,
+            String message,
+            long scheduledAtMs) throws EveBackendClient.BackendException {
+        content.updateScheduledBroadcast(token, id, title, message, scheduledAtMs);
+    }
+
+    public void cancelScheduledBroadcast(String token, String id) throws EveBackendClient.BackendException {
+        content.cancelScheduledBroadcast(token, id);
+    }
+
+    public int bulkDeleteBroadcasts(String token, List<String> ids) throws EveBackendClient.BackendException {
+        return content.bulkDeleteBroadcasts(token, ids);
+    }
+
+    public void bulkDismissReports(String token, List<String> ids) throws EveBackendClient.BackendException {
+        content.bulkDismissReports(token, ids);
+    }
+
+    public int bulkDeleteReports(String token, List<String> ids) throws EveBackendClient.BackendException {
+        return content.bulkDeleteReports(token, ids);
+    }
+
+    public List<EveAdminModels.ModerationInboxItem> fetchModerationInbox(String token, String status, String kind) throws EveBackendClient.BackendException {
+        return content.fetchModerationInbox(token, status, kind);
+    }
+
+    public void updateModerationItem(String token, String kind, String id, String status, String reply) throws EveBackendClient.BackendException {
+        content.updateModerationItem(token, kind, id, status, reply);
+    }
+
     public void runWithAdminToken(ResultCallback<?> errorTarget, TokenWork work) {
         core.withAdminToken(errorTarget, work);
     }

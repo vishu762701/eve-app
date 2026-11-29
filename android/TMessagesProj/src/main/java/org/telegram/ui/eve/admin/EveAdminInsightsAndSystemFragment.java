@@ -33,10 +33,14 @@ public class EveAdminInsightsAndSystemFragment extends BaseFragment {
     private static final int ID_EXAM_ANALYTICS = 101;
     private static final int ID_LEADERBOARD = 102;
     private static final int ID_EXPORT_EXAMS = 105;
+    private static final int ID_EXPORT_CSV_STUDENTS = 106;
+    private static final int ID_EXPORT_CSV_ATTEMPTS = 107;
+    private static final int ID_EXPORT_CSV_QUESTIONS = 108;
 
     private static final int ID_SERVICE_HEALTH = 301;
     private static final int ID_AI_HEALTH = 302;
     private static final int ID_FAILED_JOBS = 303;
+    private static final int ID_INCIDENTS_BOARD = 304;
 
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
     private final EveAdminModels.AdminProfile profile;
@@ -185,6 +189,27 @@ public class EveAdminInsightsAndSystemFragment extends BaseFragment {
                 null));
         if (EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_EXPORT_DATA)) {
             items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_EXPORT_CSV_STUDENTS,
+                    IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
+                    R.drawable.msg_download,
+                    "Export Students CSV",
+                    "Share CSV sheet of registered students",
+                    "CSV"));
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_EXPORT_CSV_ATTEMPTS,
+                    IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
+                    R.drawable.msg_download,
+                    "Export Attempts CSV",
+                    "Share CSV sheet of test scores & attempts",
+                    "CSV"));
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_EXPORT_CSV_QUESTIONS,
+                    IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
+                    R.drawable.msg_download,
+                    "Export Questions CSV",
+                    "Share CSV sheet of exam question bank",
+                    "CSV"));
+            items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_EXPORT_EXAMS,
                     IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
                     R.drawable.msg_download,
@@ -196,6 +221,13 @@ public class EveAdminInsightsAndSystemFragment extends BaseFragment {
 
         if (EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_VIEW_ANALYTICS_LOGS)) {
             items.add(UItem.asHeader("System Health"));
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_INCIDENTS_BOARD,
+                    IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
+                    R.drawable.msg_warning,
+                    "Health & Incidents Board",
+                    "Crashes, API usage, cron & AI generation errors",
+                    "Open"));
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_SERVICE_HEALTH,
                     IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
@@ -229,8 +261,20 @@ public class EveAdminInsightsAndSystemFragment extends BaseFragment {
             case ID_LEADERBOARD:
                 presentFragment(new EveLeaderboardFragment("", "Overall Leaderboard", true));
                 break;
+            case ID_EXPORT_CSV_STUDENTS:
+                exportCsvDataset("students");
+                break;
+            case ID_EXPORT_CSV_ATTEMPTS:
+                exportCsvDataset("attempts");
+                break;
+            case ID_EXPORT_CSV_QUESTIONS:
+                exportCsvDataset("questions");
+                break;
             case ID_EXPORT_EXAMS:
                 exportExams();
+                break;
+            case ID_INCIDENTS_BOARD:
+                presentFragment(new EveAdminIncidentsBoardFragment(profile));
                 break;
             case ID_SERVICE_HEALTH:
                 presentFragment(new EveAdminSystemHealthFragment(serviceStatuses));
@@ -242,6 +286,29 @@ public class EveAdminInsightsAndSystemFragment extends BaseFragment {
                 EveAdminDialogs.showGenerationJobsDialog(this, repo, generationJobs, this::loadLiveHealth);
                 break;
         }
+    }
+
+    private void exportCsvDataset(String type) {
+        BulletinFactory.of(this).createSimpleBulletin(R.raw.info, "Preparing " + type + " CSV...").show();
+        EveAdminRepository.ResultCallback<EveAdminModels.CsvExportBundle> cb =
+                new EveAdminRepository.ResultCallback<EveAdminModels.CsvExportBundle>() {
+                    @Override
+                    public void onSuccess(EveAdminModels.CsvExportBundle bundle) {
+                        if (destroyed || bundle == null) return;
+                        EveAdminUiChrome.shareCsvFile(
+                                EveAdminInsightsAndSystemFragment.this,
+                                bundle.filename,
+                                bundle.csv,
+                                "Share " + type + " CSV (" + bundle.rowCount + " rows)");
+                    }
+
+                    @Override
+                    public void onError(String message, int httpStatus) {
+                        if (destroyed) return;
+                        errCb().onError(message, httpStatus);
+                    }
+                };
+        repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.exportCsv(token, type)));
     }
 
     private void exportExams() {

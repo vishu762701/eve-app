@@ -389,47 +389,75 @@ public class EveAdminExamPromptFragment extends BaseFragment {
     }
 
     private void savePromptSettingsOnly() {
-        String prompt = studioForm.getPromptText();
-        String lang = studioForm.getSelectedLanguage();
-        String diff = studioForm.getSelectedDifficulty();
-        busy = true;
-        updateList();
+        final String prompt = studioForm.getPromptText();
+        final String lang = studioForm.getSelectedLanguage();
+        final String diff = studioForm.getSelectedDifficulty();
+        String prevPrompt = !TextUtils.isEmpty(exam.aiPrompt) ? exam.aiPrompt : exam.generationPrompt;
+        StringBuilder diffSummary = new StringBuilder();
+        EveAdminUiChrome.appendConfigDiffLine(diffSummary, "AI Language", exam.aiLanguage, lang);
+        EveAdminUiChrome.appendConfigDiffLine(diffSummary, "AI Difficulty", exam.aiDifficulty, diff);
+        EveAdminUiChrome.appendConfigDiffLine(diffSummary, "Master AI Prompt", prevPrompt, prompt);
 
-        EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
-            @Override
-            public void onSuccess(Void data) {
-                if (destroyed) return;
-                busy = false;
-                replaceCurrentExam(exam.withAiSettings(prompt, lang, diff));
-                repo.invalidateCache();
-                BulletinFactory.of(EveAdminExamPromptFragment.this)
-                        .createSimpleBulletin(R.raw.contact_check, "AI prompt settings saved").show();
-                if (onChanged != null) onChanged.run();
-                updateList();
-            }
+        EveAdminUiChrome.showConfigSafetyConfirmDialog(
+                this,
+                "Confirm AI Prompt Changes",
+                diffSummary.toString(),
+                "Save Prompt",
+                () -> {
+                    busy = true;
+                    updateList();
 
-            @Override
-            public void onError(String message, int httpStatus) {
-                if (destroyed) return;
-                busy = false;
-                updateList();
-                BulletinFactory.of(EveAdminExamPromptFragment.this)
-                        .createErrorBulletin(message != null ? message : "Save failed.").show();
-            }
-        };
-        repo.runWithAdminToken(cb, token -> {
-            repo.saveExamAiSettings(token, exam.id, prompt, lang, diff);
-            repo.postSuccess(cb, null);
-        });
+                    EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
+                        @Override
+                        public void onSuccess(Void data) {
+                            if (destroyed) return;
+                            busy = false;
+                            replaceCurrentExam(exam.withAiSettings(prompt, lang, diff));
+                            repo.invalidateCache();
+                            BulletinFactory.of(EveAdminExamPromptFragment.this)
+                                    .createSimpleBulletin(R.raw.contact_check, "AI prompt settings saved").show();
+                            if (onChanged != null) onChanged.run();
+                            updateList();
+                        }
+
+                        @Override
+                        public void onError(String message, int httpStatus) {
+                            if (destroyed) return;
+                            busy = false;
+                            updateList();
+                            BulletinFactory.of(EveAdminExamPromptFragment.this)
+                                    .createErrorBulletin(message != null ? message : "Save failed.").show();
+                        }
+                    };
+                    repo.runWithAdminToken(cb, token -> {
+                        repo.saveExamAiSettings(token, exam.id, prompt, lang, diff);
+                        repo.postSuccess(cb, null);
+                    });
+                });
     }
 
     private void saveAndGenerateNow() {
-        String prompt = studioForm.getPromptText();
-        String lang = studioForm.getSelectedLanguage();
-        String diff = studioForm.getSelectedDifficulty();
-        String label = studioForm.getTestLabel();
-        int count = studioForm.getQuestionCount(exam.questionCount);
+        final String prompt = studioForm.getPromptText();
+        final String lang = studioForm.getSelectedLanguage();
+        final String diff = studioForm.getSelectedDifficulty();
+        final String label = studioForm.getTestLabel();
+        final int count = studioForm.getQuestionCount(exam.questionCount);
+        String prevPrompt = !TextUtils.isEmpty(exam.aiPrompt) ? exam.aiPrompt : exam.generationPrompt;
+        StringBuilder diffSummary = new StringBuilder();
+        EveAdminUiChrome.appendConfigDiffLine(diffSummary, "AI Language", exam.aiLanguage, lang);
+        EveAdminUiChrome.appendConfigDiffLine(diffSummary, "AI Difficulty", exam.aiDifficulty, diff);
+        EveAdminUiChrome.appendConfigDiffLine(diffSummary, "Master AI Prompt", prevPrompt, prompt);
+        EveAdminUiChrome.appendConfigDiffLine(diffSummary, "Generate Draft", "None", label + " (" + count + " Qs)");
 
+        EveAdminUiChrome.showConfigSafetyConfirmDialog(
+                this,
+                "Save Prompt & Generate Test?",
+                diffSummary.toString(),
+                "Save & Generate",
+                () -> performSaveAndGenerate(prompt, lang, diff, label, count));
+    }
+
+    private void performSaveAndGenerate(String prompt, String lang, String diff, String label, int count) {
         busy = true;
         updateList();
 

@@ -14,6 +14,7 @@ import { parseGeneratedQuestionId } from "./attempts";
 
 export const reportRoutes = new Hono<{ Bindings: Env; Variables: { user: AuthUser } }>();
 export const adminReportRoutes = new Hono<{ Bindings: Env; Variables: { user: AuthUser } }>();
+export const adminModerationRoutes = new Hono<{ Bindings: Env; Variables: { user: AuthUser } }>();
 export const adminAuditLogRoutes = new Hono<{ Bindings: Env; Variables: { user: AuthUser } }>();
 
 export const CONTENT_ISSUES = [
@@ -521,6 +522,241 @@ adminReportRoutes.delete("/:id", async (c) => {
     return c.json({ success: false, error: "Report deletion not confirmed; reload before retrying" }, 409);
   }
   return c.json({ success: true });
+});
+
+adminReportRoutes.post("/bulk-delete", async (c) => {
+  const body = await c.req.json().catch(() => null);
+  const rawIds: unknown = body && typeof body === "object" && !Array.isArray(body) ? (body as any).ids : null;
+  if (
+    !Array.isArray(rawIds) ||
+    rawIds.length < 1 ||
+    rawIds.length > 100 ||
+    !rawIds.every(validReportId) ||
+    new Set(rawIds).size !== rawIds.length
+  ) {
+    return c.json({ success: false, error: "Provide 1 to 100 unique valid report IDs" }, 400);
+  }
+  const ids = rawIds as string[];
+  const db = c.env.DB;
+  const jsonIds = JSON.stringify(ids);
+  const deletion = db.prepare("DELETE FROM question_reports WHERE id IN (SELECT value FROM json_each(?))").bind(jsonIds);
+  const { stmt: audit } = prepareAdminAuditLog(db, c.get("user"), {
+    actionType: "REPORT_BATCH_DELETED",
+    description: `Bulk deleted ${ids.length} question reports`,
+    targetType: "question_report",
+    targetId: "batch",
+    metadata: { requested: ids.length },
+    condition: { sql: "changes() > 0", bindings: [] },
+  });
+  const results = await runBatch(db, [deletion, audit]);
+  const deletedCount = Number(results[0]?.meta?.changes || 0);
+  if (deletedCount < 1) {
+    return c.json({ success: false, error: "No matching question reports remain" }, 404);
+  }
+  return c.json({ success: true, count: deletedCount, data: { deletedCount } });
+});
+
+// ----------------------------------------------------------------------------
+// 2B. Unified Content Moderation Inbox (Reported Questions + Student Feedback)
+// GET /api/admin/moderation/inbox?status=all|new|in_progress|resolved&kind=all|report|feedback
+// PUT /api/admin/moderation/:kind/:id
+// ----------------------------------------------------------------------------
+adminModerationRoutes.use("*", requirePermission("moderate_feedback"));
+
+function normalizeModerationStatus(rawStatus: string, isReadFeedback?: boolean): "new" | "in_progress" | "resolved" {
+  const st = String(rawStatus || "").trim().toLowerCase();
+  if (st === "resolved" || st === "dismissed") return "resolved";
+  if (st === "in_progress") return "in_progress";
+  if (st === "pending" || st === "new" || !st) {
+    return isReadFeedback ? "in_progress" : "new";
+  }
+  return "new";
+}
+
+async function getModerationColumnFlags(db: D1Database) {
+  const [qrCols, fmCols] = await Promise.all([
+    db.prepare("PRAGMA table_info(question_reports)").bind().all<{ name?: string }>().catch(() => ({ results: [] })),
+    db.prepare("PRAGMA table_info(feedback_messages)").bind().all<{ name?: string }>().catch(() => ({ results: [] })),
+  ]);
+  const qrSet = new Set((qrCols.results || []).map((r) => String(r?.name || "")));
+  const fmSet = new Set((fmCols.results || []).map((r) => String(r?.name || "")));
+  return {
+    qrHasReply: qrSet.has("admin_reply"),
+    fmHasStatus: fmSet.has("moderation_status"),
+  };
+}
+
+adminModerationRoutes.get("/inbox", async (c) => {
+  const statusFilter = String(c.req.query("status") || "all").trim().toLowerCase();
+  const kindFilter = String(c.req.query("kind") || "all").trim().toLowerCase();
+  if (!["all", "new", "in_progress", "resolved"].includes(statusFilter)) {
+    return c.json({ success: false, error: "status must be all, new, in_progress, or resolved" }, 400);
+  }
+  if (!["all", "report", "feedback"].includes(kindFilter)) {
+    return c.json({ success: false, error: "kind must be all, report, or feedback" }, 400);
+  }
+  const db = c.env.DB;
+  const { qrHasReply } = await getModerationColumnFlags(db);
+  const items: any[] = [];
+
+  if (kindFilter === "all" || kindFilter === "report") {
+    const { results: rRows } = await db
+      .prepare("SELECT * FROM question_reports ORDER BY timestamp DESC LIMIT 150")
+      .bind()
+      .all<any>();
+    for (const r of rRows || []) {
+      const normalized = normalizeModerationStatus(String(r.status || "pending"));
+      items.push({
+        id: String(r.id || ""),
+        kind: "report",
+        status: normalized,
+        rawStatus: String(r.status || "pending"),
+        title: `${r.exam_name || "Exam"} • ${r.reason || "Flagged Question"}`,
+        snippet: String(r.question_text || r.comment || ""),
+        reason: String(r.reason || ""),
+        comment: String(r.comment || ""),
+        studentEmail: String(r.student_email || ""),
+        studentName: String(r.student_email || "Student"),
+        questionId: String(r.question_id || ""),
+        examId: String(r.exam_id || ""),
+        examName: String(r.exam_name || ""),
+        adminReply: qrHasReply ? String(r.admin_reply || "") : "",
+        timestamp: Number(r.timestamp || 0),
+      });
+    }
+  }
+
+  if (kindFilter === "all" || kindFilter === "feedback") {
+    const { results: fRows } = await db
+      .prepare(
+        "SELECT fm.*, fr.reply_text AS saved_reply_text, fr.replied_at AS saved_replied_at FROM feedback_messages fm LEFT JOIN feedback_admin_replies fr ON fr.message_id = fm.id ORDER BY fm.timestamp DESC LIMIT 150"
+      )
+      .bind()
+      .all<any>();
+    for (const f of fRows || []) {
+      const replyText = String(f.saved_reply_text ?? f.reply_text ?? "");
+      const rawMod = String(f.moderation_status || "");
+      const normalized = rawMod
+        ? normalizeModerationStatus(rawMod, Boolean(f.read))
+        : normalizeModerationStatus(replyText ? "resolved" : (f.read ? "in_progress" : "new"), Boolean(f.read));
+      items.push({
+        id: String(f.id || ""),
+        kind: "feedback",
+        status: normalized,
+        rawStatus: rawMod || (f.read ? "in_progress" : "new"),
+        title: String(f.post_title || (f.user_name ? `Feedback from ${f.user_name}` : "Student Feedback")),
+        snippet: String(f.message || ""),
+        reason: "Student Feedback",
+        comment: String(f.message || ""),
+        studentEmail: String(f.user_email || ""),
+        studentName: String(f.user_name || "Student"),
+        questionId: "",
+        examId: "",
+        examName: String(f.post_title || ""),
+        adminReply: replyText,
+        timestamp: Number(f.timestamp || 0),
+      });
+    }
+  }
+
+  items.sort((a, b) => b.timestamp - a.timestamp);
+  const filtered = statusFilter === "all" ? items : items.filter((item) => item.status === statusFilter);
+  return c.json({ success: true, data: filtered });
+});
+
+adminModerationRoutes.put("/:kind/:id", async (c) => {
+  const kind = String(c.req.param("kind") || "").trim().toLowerCase();
+  const id = String(c.req.param("id") || "").trim();
+  if ((kind !== "report" && kind !== "feedback") || !validReportId(id)) {
+    return c.json({ success: false, error: "Invalid moderation target" }, 400);
+  }
+  const body = await c.req.json().catch(() => null);
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return c.json({ success: false, error: "Invalid moderation update payload" }, 400);
+  }
+  const rawStatus = (body as any).status;
+  const rawReply = (body as any).reply;
+  const nextStatus = typeof rawStatus === "string" ? rawStatus.trim().toLowerCase() : "";
+  if (nextStatus && !["new", "in_progress", "resolved"].includes(nextStatus)) {
+    return c.json({ success: false, error: "status must be new, in_progress, or resolved" }, 400);
+  }
+  const reply = typeof rawReply === "string" ? rawReply.trim() : undefined;
+  if (reply !== undefined && reply.length > 1000) {
+    return c.json({ success: false, error: "reply cannot exceed 1000 characters" }, 400);
+  }
+  if (!nextStatus && reply === undefined) {
+    return c.json({ success: false, error: "Provide status or reply to update" }, 400);
+  }
+
+  const db = c.env.DB;
+  const user = c.get("user");
+  const now = Date.now();
+  const { qrHasReply, fmHasStatus } = await getModerationColumnFlags(db);
+
+  if (kind === "report") {
+    const existing = await db.prepare("SELECT id FROM question_reports WHERE id = ?").bind(id).first();
+    if (!existing) return c.json({ success: false, error: "Report not found" }, 404);
+    const dbStatus = nextStatus === "resolved" ? "dismissed" : (nextStatus === "in_progress" ? "in_progress" : "pending");
+    const sets: string[] = [];
+    const binds: any[] = [];
+    if (nextStatus) {
+      sets.push("status = ?");
+      binds.push(dbStatus);
+    }
+    if (reply !== undefined && qrHasReply) {
+      sets.push("admin_reply = ?", "updated_at = ?");
+      binds.push(reply, now);
+    }
+    if (sets.length === 0) {
+      return c.json({ success: false, error: "No editable fields supported on current schema" }, 503);
+    }
+    binds.push(id);
+    const updateStmt = db.prepare(`UPDATE question_reports SET ${sets.join(", ")} WHERE id = ?`).bind(...binds);
+    const { stmt: audit } = prepareAdminAuditLog(db, user, {
+      actionType: "MODERATION_ITEM_UPDATED",
+      description: `Updated flagged report '${id}'${nextStatus ? ` -> ${nextStatus}` : ""}`,
+      targetType: "question_report",
+      targetId: id,
+      metadata: { kind, status: nextStatus || undefined, hasReply: Boolean(reply) },
+    });
+    await runBatch(db, [updateStmt, audit]);
+    return c.json({ success: true, data: { id, kind, status: nextStatus || undefined, reply: reply ?? undefined } });
+  }
+
+  const existingFb = await db.prepare("SELECT id FROM feedback_messages WHERE id = ?").bind(id).first();
+  if (!existingFb) return c.json({ success: false, error: "Feedback message not found" }, 404);
+
+  const stmts: D1PreparedStatement[] = [];
+  if (reply !== undefined && reply.length > 0) {
+    stmts.push(
+      db
+        .prepare(
+          "INSERT INTO feedback_admin_replies(message_id, reply_text, replied_at) VALUES (?, ?, ?) ON CONFLICT(message_id) DO UPDATE SET reply_text = excluded.reply_text, replied_at = excluded.replied_at"
+        )
+        .bind(id, reply, now)
+    );
+  }
+  const effectiveStatus = nextStatus || (reply ? "resolved" : "");
+  const readVal = effectiveStatus === "new" ? 0 : 1;
+  if (fmHasStatus && effectiveStatus) {
+    stmts.push(
+      db
+        .prepare("UPDATE feedback_messages SET read = ?, moderation_status = ?, updated_at = ? WHERE id = ?")
+        .bind(readVal, effectiveStatus, now, id)
+    );
+  } else {
+    stmts.push(db.prepare("UPDATE feedback_messages SET read = ? WHERE id = ?").bind(readVal, id));
+  }
+  const { stmt: audit } = prepareAdminAuditLog(db, user, {
+    actionType: "MODERATION_ITEM_UPDATED",
+    description: `Updated feedback '${id}'${effectiveStatus ? ` -> ${effectiveStatus}` : ""}`,
+    targetType: "feedback_message",
+    targetId: id,
+    metadata: { kind, status: effectiveStatus || undefined, hasReply: Boolean(reply) },
+  });
+  stmts.push(audit);
+  await runBatch(db, stmts);
+  return c.json({ success: true, data: { id, kind, status: effectiveStatus || undefined, reply: reply ?? undefined } });
 });
 
 // ----------------------------------------------------------------------------

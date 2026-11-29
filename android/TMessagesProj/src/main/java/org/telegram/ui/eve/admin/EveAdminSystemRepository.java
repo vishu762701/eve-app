@@ -546,4 +546,21 @@ public final class EveAdminSystemRepository {
         JSONObject data = core.client.postJsonRoot("/api/admin/questions/reformat-explanation", token, payload).optJSONObject("data");
         return data != null ? data.optString("explanation", explanation) : explanation;
     }
+
+    public EveAdminModels.GlobalSearchResult globalAdminSearch(String token, String query) throws EveBackendClient.BackendException {
+        String q = query != null ? query.trim() : "";
+        JSONObject root = core.client.getJsonRoot("/api/admin/search?q=" + EveAdminRepoCore.encode(q) + "&limit=10", token);
+        return EveAdminModels.GlobalSearchResult.fromJson(root != null ? root.optJSONObject("data") : null);
+    }
+
+    public EveAdminModels.IncidentsBoardData fetchIncidentsBoard(String token) throws EveBackendClient.BackendException {
+        JSONObject root = core.client.getJsonRoot("/api/admin/system/incidents-board", token);
+        return EveAdminModels.IncidentsBoardData.fromJson(root != null ? root.optJSONObject("data") : null);
+    }
+
+    public EveAdminModels.CsvExportBundle exportCsv(String token, String type) throws EveBackendClient.BackendException {
+        String cleanType = type != null ? type.trim().toLowerCase(Locale.US) : "";
+        JSONObject root = core.client.getJsonRoot("/api/admin/export/csv?type=" + EveAdminRepoCore.encode(cleanType), token);
+        return EveAdminModels.CsvExportBundle.fromJson(root != null ? root.optJSONObject("data") : null);
+    }
 }

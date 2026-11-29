@@ -34,9 +34,10 @@ const textFields = new Set(['email', 'examId', 'questionId', 'examName', 'title'
   'question', 'questionText', 'optionA', 'optionB', 'optionC', 'optionD', 'explanation',
   'category', 'topic', 'pyqPaper', 'generationPrompt', 'customPromptNotes', 'autoGenTime',
   'timezone', 'testNumber', 'negativeMarkingText', 'syllabus', 'syllabusFileName', 'imageUrl',
-  'linkUrl', 'linkLabel', 'customTitle', 'packName', 'packTitle', 'altEmoji', 'url', 'label', 'planName']);
-const booleanFields = new Set(['enabled', 'active', 'isLifetime', 'confirmLifetime', 'isPyq', 'autoGenerationEnabled']);
-const numericFields = new Set(['timeLimitMinutes', 'questionCount', 'durationDays', 'pyqYear']);
+  'linkUrl', 'linkLabel', 'customTitle', 'packName', 'packTitle', 'altEmoji', 'url', 'label', 'planName',
+  'reply', 'status']);
+const booleanFields = new Set(['enabled', 'active', 'isLifetime', 'confirmLifetime', 'isPyq', 'autoGenerationEnabled', 'disabled']);
+const numericFields = new Set(['timeLimitMinutes', 'questionCount', 'durationDays', 'pyqYear', 'scheduledAt']);
 
 /** Authenticate first; validate admin JSON without consuming the route's request body. */
 export const adminJsonContract: MiddlewareHandler<{ Bindings: Env; Variables: { user: AuthUser } }> = async (c, next) => {

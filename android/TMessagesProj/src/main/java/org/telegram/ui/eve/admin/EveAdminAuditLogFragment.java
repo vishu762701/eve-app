@@ -45,6 +45,8 @@ public class EveAdminAuditLogFragment extends BaseFragment {
 
     private static final int MENU_SEARCH = 1;
     private static final int MENU_CLEAR = 2;
+    private static final int MENU_ADMIN_FILTER = 3;
+    private static final int MENU_EXPORT = 4;
 
     private static final int ID_RETRY = 101;
     private static final int ID_CAT_EXAMS = 201;
@@ -69,6 +71,8 @@ public class EveAdminAuditLogFragment extends BaseFragment {
     private String searchQuery = "";
     @Nullable
     private String selectedCategory = null;
+    @Nullable
+    private String selectedAdminEmail = null;
     private List<EveAdminModels.AuditLogEntry> entries = Collections.emptyList();
     private final List<EveAdminModels.AuditLogEntry> filteredEntries = new ArrayList<>();
     private final EveAdminUiChrome.AutoSyncController autoSync = new EveAdminUiChrome.AutoSyncController(this::reload);
@@ -165,6 +169,10 @@ public class EveAdminAuditLogFragment extends BaseFragment {
                             }
                         } else if (id == MENU_CLEAR) {
                             confirmClearLogs();
+                        } else if (id == MENU_ADMIN_FILTER) {
+                            showAdminActorFilterPicker();
+                        } else if (id == MENU_EXPORT) {
+                            exportFilteredAuditLogs();
                         }
                     }
                 },
@@ -194,6 +202,8 @@ public class EveAdminAuditLogFragment extends BaseFragment {
                         }
                     });
             searchItem.setSearchFieldHint("Search action, summary, or admin");
+            menu.addItem(MENU_ADMIN_FILTER, R.drawable.msg_groups, getResourceProvider());
+            menu.addItem(MENU_EXPORT, R.drawable.msg_share, getResourceProvider());
             clearItem = menu.addItem(MENU_CLEAR, R.drawable.msg_delete, getResourceProvider());
             clearItem.setVisibility(isOwner ? View.VISIBLE : View.GONE);
         }
@@ -281,7 +291,11 @@ public class EveAdminAuditLogFragment extends BaseFragment {
         filteredEntries.clear();
         String q = searchQuery.toLowerCase(Locale.US);
         String activeCat = selectedCategory;
+        String activeAdmin = selectedAdminEmail != null ? selectedAdminEmail.trim().toLowerCase(Locale.US) : "";
         for (EveAdminModels.AuditLogEntry e : entries) {
+            if (!activeAdmin.isEmpty() && !activeAdmin.equalsIgnoreCase(e.adminEmail)) {
+                continue;
+            }
             if (activeCat != null && !CAT_ALL.equals(activeCat) && !activeCat.equals(classifyCategory(e.actionType))) {
                 continue;
             }
@@ -304,12 +318,13 @@ public class EveAdminAuditLogFragment extends BaseFragment {
         } else {
             simpleActionBar.setTitle("Audit Log");
         }
+        String adminPart = !TextUtils.isEmpty(selectedAdminEmail) ? (" • " + formatActorName(selectedAdminEmail)) : "";
         if (!errorText.isEmpty() && entries.isEmpty()) {
             simpleActionBar.setSubtitle("Unable to load");
         } else if (!searchQuery.isEmpty()) {
-            simpleActionBar.setSubtitle(filteredEntries.size() + " matching");
-        } else if (selectedCategory != null) {
-            simpleActionBar.setSubtitle(filteredEntries.size() + " entries");
+            simpleActionBar.setSubtitle(filteredEntries.size() + " matching" + adminPart);
+        } else if (selectedCategory != null || !TextUtils.isEmpty(selectedAdminEmail)) {
+            simpleActionBar.setSubtitle(filteredEntries.size() + " entries" + adminPart);
         } else {
             simpleActionBar.setSubtitle(entries.size() + " recent entries");
         }
@@ -329,7 +344,71 @@ public class EveAdminAuditLogFragment extends BaseFragment {
     }
 
     private boolean isShowingCategoriesHome() {
-        return selectedCategory == null && searchQuery.isEmpty();
+        return selectedCategory == null && searchQuery.isEmpty() && TextUtils.isEmpty(selectedAdminEmail);
+    }
+
+    private void showAdminActorFilterPicker() {
+        Activity activity = getParentActivity();
+        if (activity == null) return;
+        java.util.LinkedHashSet<String> actors = new java.util.LinkedHashSet<>();
+        for (EveAdminModels.AuditLogEntry e : entries) {
+            if (!TextUtils.isEmpty(e.adminEmail)) {
+                actors.add(e.adminEmail.trim());
+            }
+        }
+        List<String> options = new ArrayList<>();
+        List<String> values = new ArrayList<>();
+        options.add("All Admins");
+        values.add("");
+        for (String actor : actors) {
+            options.add(formatActorName(actor) + " (" + actor + ")");
+            values.add(actor);
+        }
+        showDialog(new AlertDialog.Builder(activity, getResourceProvider())
+                .setTitle("Filter Recent Actions by Admin")
+                .setItems(options.toArray(new String[0]), (d, which) -> {
+                    if (which >= 0 && which < values.size()) {
+                        String chosen = values.get(which);
+                        selectedAdminEmail = TextUtils.isEmpty(chosen) ? null : chosen;
+                        if (selectedAdminEmail != null && selectedCategory == null) {
+                            selectedCategory = CAT_ALL;
+                        }
+                        applyFilter(searchQuery);
+                    }
+                })
+                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
+                .create());
+    }
+
+    private void exportFilteredAuditLogs() {
+        List<EveAdminModels.AuditLogEntry> source = (selectedCategory == null && searchQuery.isEmpty() && TextUtils.isEmpty(selectedAdminEmail))
+                ? entries
+                : filteredEntries;
+        if (source.isEmpty()) {
+            BulletinFactory.of(this).createErrorBulletin("No audit entries available to export.").show();
+            return;
+        }
+        StringBuilder csv = new StringBuilder();
+        csv.append("ID,Action Type,Summary,Admin Email,Timestamp\r\n");
+        for (EveAdminModels.AuditLogEntry e : source) {
+            csv.append(csvEscape(e.id)).append(',')
+               .append(csvEscape(e.actionType)).append(',')
+               .append(csvEscape(sanitizeDescription(e.description))).append(',')
+               .append(csvEscape(e.adminEmail)).append(',')
+               .append(csvEscape(EveAdminUiChrome.formatDateTime(e.timestamp))).append("\r\n");
+        }
+        EveAdminUiChrome.shareCsvFile(this, "eve_audit_log.csv", csv.toString(), "Export Audit Log CSV");
+    }
+
+    private static String csvEscape(String value) {
+        String s = value != null ? value : "";
+        if (!s.isEmpty() && ("=+-@\t\r".indexOf(s.charAt(0)) >= 0)) {
+            s = "'" + s;
+        }
+        if (s.contains("\"") || s.contains(",") || s.contains("\n") || s.contains("\r")) {
+            return "\"" + s.replace("\"", "\"\"") + "\"";
+        }
+        return s;
     }
 
     private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {

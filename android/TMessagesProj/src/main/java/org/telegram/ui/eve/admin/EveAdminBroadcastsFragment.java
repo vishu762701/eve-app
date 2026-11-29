@@ -21,6 +21,7 @@ import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.DocumentObject;
 import org.telegram.messenger.FileLog;
 import org.telegram.messenger.ImageLocation;
+import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.R;
 import org.telegram.tgnet.TLRPC;
@@ -47,6 +48,7 @@ import org.telegram.ui.SettingsActivity;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 
@@ -57,6 +59,7 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
 
     private static final int MENU_SEARCH = 2;
     private static final int MENU_ADD = 1;
+    private static final int ACTION_BULK_DELETE = 10;
 
     private static final int ID_RETRY = 101;
     private static final int ID_CHANNEL_AVATAR = 102;
@@ -73,6 +76,7 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
     private EveAdminModels.AppConfigModel appConfig;
     private List<EveAdminModels.BroadcastItem> broadcasts = Collections.emptyList();
     private final List<EveAdminModels.BroadcastItem> filteredBroadcasts = new ArrayList<>();
+    private final HashSet<String> selectedIds = new HashSet<>();
     private String searchQuery = "";
     private boolean loading = true;
     private boolean destroyed = false;
@@ -117,6 +121,19 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
     @Override
     public boolean drawEdgeNavigationBar() {
         return false;
+    }
+
+    @Override
+    public boolean onBackPressed(boolean invoked) {
+        if (simpleActionBar != null && simpleActionBar.isActionModeShowed()) {
+            if (invoked) clearMultiSelect();
+            return false;
+        }
+        if (simpleActionBar != null && simpleActionBar.isSearchFieldVisible()) {
+            if (invoked) simpleActionBar.closeSearchField();
+            return false;
+        }
+        return super.onBackPressed(invoked);
     }
 
     @Override
@@ -189,9 +206,15 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                     @Override
                     public void onItemClick(int id) {
                         if (id == -1) {
-                            finishFragment();
+                            if (simpleActionBar != null && simpleActionBar.isActionModeShowed()) {
+                                clearMultiSelect();
+                            } else {
+                                finishFragment();
+                            }
                         } else if (id == MENU_ADD) {
                             showBroadcastComposer();
+                        } else if (id == ACTION_BULK_DELETE) {
+                            confirmBulkDeleteBroadcasts();
                         }
                     }
                 },
@@ -201,6 +224,8 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
         applyFilter();
 
         if (simpleActionBar != null) {
+            SimpleActionBarMenu actionMode = simpleActionBar.createActionMode();
+            actionMode.addItem(ACTION_BULK_DELETE, R.drawable.msg_delete, getResourceProvider());
             SimpleActionBarMenu menu = simpleActionBar.createMenu();
             EveAdminUiChrome.attachSearchItem(menu, MENU_SEARCH, "Search broadcasts or sender", getResourceProvider(), q -> {
                 searchQuery = q;
@@ -436,9 +461,18 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
 
         for (int i = 0; i < filteredBroadcasts.size(); i++) {
             EveAdminModels.BroadcastItem b = filteredBroadcasts.get(i);
+            boolean selected = selectedIds.contains(b.id);
             String rawTitle = !TextUtils.isEmpty(b.title)
                     ? b.title
                     : (!TextUtils.isEmpty(b.stickerDocId) ? "\u2728 Animated Sticker" : "Announcement");
+            if (b.isScheduled()) {
+                rawTitle = "[Scheduled] " + rawTitle;
+            } else if (b.isCancelled()) {
+                rawTitle = "[Cancelled] " + rawTitle;
+            }
+            if (selected) {
+                rawTitle = "\u2713 " + rawTitle;
+            }
             CharSequence decodedTitle = EveAnimatedEmojiHelper.decode(rawTitle, null);
             String previewRaw = !TextUtils.isEmpty(b.message)
                     ? b.message
@@ -446,14 +480,28 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
             if (!TextUtils.isEmpty(b.sentBy)) {
                 previewRaw = previewRaw.isEmpty() ? b.sentBy : (previewRaw + " • " + b.sentBy);
             }
+            if (b.isScheduled() && b.scheduledAt > 0) {
+                String schedTag = "Send at " + EveAdminUiChrome.formatDateTime(b.scheduledAt);
+                previewRaw = previewRaw.isEmpty() ? schedTag : (schedTag + " • " + previewRaw);
+            }
             CharSequence decodedPreview = EveAnimatedEmojiHelper.decode(previewRaw, null);
+            IconBackgroundColors rowBg = selected
+                    ? IconBackgroundColors.GREEN
+                    : (b.isScheduled()
+                        ? IconBackgroundColors.ORANGE
+                        : (b.isCancelled() ? IconBackgroundColors.RED : IconBackgroundColors.BLUE));
+            String rightValue = selected
+                    ? "Selected"
+                    : (b.isScheduled()
+                        ? "Scheduled"
+                        : (b.isCancelled() ? "Cancelled" : EveAdminUiChrome.formatDate(b.sentAt)));
             items.add(SettingsActivity.SettingCell.Factory.of(
                     BASE_ITEM_ID + i,
-                    IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
-                    R.drawable.msg_send,
+                    rowBg.top, rowBg.bottom,
+                    selected ? R.drawable.ic_ab_done : (b.isScheduled() ? R.drawable.msg_recent : R.drawable.msg_send),
                     decodedTitle,
                     decodedPreview,
-                    EveAdminUiChrome.formatDate(b.sentAt)));
+                    rightValue));
         }
     }
 
@@ -521,7 +569,15 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
         }
         int idx = item.id - BASE_ITEM_ID;
         if (idx >= 0 && idx < filteredBroadcasts.size()) {
-            showBroadcastDetail(filteredBroadcasts.get(idx));
+            EveAdminModels.BroadcastItem b = filteredBroadcasts.get(idx);
+            if (!selectedIds.isEmpty()) {
+                EveAdminUiChrome.toggleMultiSelection(simpleActionBar, selectedIds, b.id);
+                updateList();
+            } else if (b.isScheduled()) {
+                showEditScheduledBroadcastDialog(b);
+            } else {
+                showBroadcastDetail(b);
+            }
         }
     }
 
@@ -530,11 +586,167 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
         int idx = item.id - BASE_ITEM_ID;
         if (idx < 0 || idx >= filteredBroadcasts.size()) return false;
         EveAdminModels.BroadcastItem b = filteredBroadcasts.get(idx);
+        if (!selectedIds.isEmpty()) {
+            EveAdminUiChrome.toggleMultiSelection(simpleActionBar, selectedIds, b.id);
+            updateList();
+            return true;
+        }
         ItemOptions options = ItemOptions.makeOptions(this, view);
-        options.add(R.drawable.msg_openin, "View Details", () -> showBroadcastDetail(b));
+        options.add(R.drawable.msg_select, "Select Multiple", () -> {
+            EveAdminUiChrome.toggleMultiSelection(simpleActionBar, selectedIds, b.id);
+            updateList();
+        });
+        if (b.isScheduled()) {
+            options.add(R.drawable.msg_edit, "Edit Scheduled Broadcast", () -> showEditScheduledBroadcastDialog(b));
+            options.add(R.drawable.msg_block, "Cancel Before Send", true, () -> confirmCancelScheduledBroadcast(b));
+        } else {
+            options.add(R.drawable.msg_openin, "View Details", () -> showBroadcastDetail(b));
+        }
         options.add(R.drawable.msg_delete, "Delete Broadcast", true, () -> confirmDeleteBroadcast(b));
         options.show();
         return true;
+    }
+
+    private void clearMultiSelect() {
+        selectedIds.clear();
+        EveAdminUiChrome.syncActionModeCount(simpleActionBar, selectedIds);
+        updateList();
+    }
+
+    private void confirmBulkDeleteBroadcasts() {
+        Activity act = getParentActivity();
+        if (act == null || selectedIds.isEmpty()) return;
+        final List<String> ids = new ArrayList<>(selectedIds);
+        showDialog(new AlertDialog.Builder(act, getResourceProvider())
+                .setTitle("Delete " + ids.size() + " Broadcasts?")
+                .setMessage("Remove selected broadcast records? Audit log is recorded.")
+                .setPositiveButton("Delete All", (d, w) -> {
+                    clearMultiSelect();
+                    EveAdminRepository.ResultCallback<Integer> cb = new EveAdminRepository.ResultCallback<Integer>() {
+                        @Override
+                        public void onSuccess(Integer count) {
+                            if (destroyed) return;
+                            BulletinFactory.of(EveAdminBroadcastsFragment.this)
+                                    .createSimpleBulletin(R.raw.ic_delete, "Deleted " + count + " broadcast(s)").show();
+                            reload();
+                        }
+
+                        @Override
+                        public void onError(String message, int httpStatus) {
+                            if (destroyed) return;
+                            BulletinFactory.of(EveAdminBroadcastsFragment.this)
+                                    .createErrorBulletin(message != null ? message : "Bulk delete failed.").show();
+                        }
+                    };
+                    repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.bulkDeleteBroadcasts(token, ids)));
+                })
+                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
+                .makeRed(AlertDialog.BUTTON_POSITIVE)
+                .create());
+    }
+
+    private void confirmCancelScheduledBroadcast(EveAdminModels.BroadcastItem b) {
+        Activity act = getParentActivity();
+        if (act == null) return;
+        showDialog(new AlertDialog.Builder(act, getResourceProvider())
+                .setTitle("Cancel Scheduled Broadcast?")
+                .setMessage("Cancel \"" + b.title + "\" before it delivers at " + EveAdminUiChrome.formatDateTime(b.scheduledAt) + "?")
+                .setPositiveButton("Cancel Broadcast", (d, w) -> {
+                    EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
+                        @Override
+                        public void onSuccess(Void unused) {
+                            if (destroyed) return;
+                            BulletinFactory.of(EveAdminBroadcastsFragment.this)
+                                    .createSimpleBulletin(R.raw.info, "Scheduled broadcast cancelled").show();
+                            reload();
+                        }
+
+                        @Override
+                        public void onError(String message, int httpStatus) {
+                            if (destroyed) return;
+                            BulletinFactory.of(EveAdminBroadcastsFragment.this)
+                                    .createErrorBulletin(message != null ? message : "Cancel failed.").show();
+                        }
+                    };
+                    repo.runWithAdminToken(cb, token -> {
+                        repo.cancelScheduledBroadcast(token, b.id);
+                        repo.postSuccess(cb, null);
+                    });
+                })
+                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
+                .makeRed(AlertDialog.BUTTON_POSITIVE)
+                .create());
+    }
+
+    private void showEditScheduledBroadcastDialog(EveAdminModels.BroadcastItem b) {
+        Activity act = getParentActivity();
+        if (act == null) return;
+        Theme.ResourcesProvider rp = getResourceProvider();
+        LinearLayout layout = new LinearLayout(act);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        layout.setPadding(dp(20), dp(8), dp(20), dp(4));
+
+        EditTextBoldCursor titleEt = new EditTextBoldCursor(act);
+        titleEt.setHint("Title");
+        titleEt.setText(b.title);
+        titleEt.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
+        titleEt.setHintTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteHintText, rp));
+        layout.addView(titleEt, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
+
+        EditTextBoldCursor msgEt = new EditTextBoldCursor(act);
+        msgEt.setHint("Message");
+        msgEt.setText(b.message);
+        msgEt.setMinLines(3);
+        msgEt.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
+        msgEt.setHintTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteHintText, rp));
+        layout.addView(msgEt, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
+
+        long remainingMin = Math.max(5L, (b.scheduledAt - System.currentTimeMillis()) / 60_000L);
+        EditTextBoldCursor delayEt = new EditTextBoldCursor(act);
+        delayEt.setHint("Deliver in N minutes from now");
+        delayEt.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        delayEt.setText(String.valueOf(remainingMin));
+        delayEt.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
+        delayEt.setHintTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteHintText, rp));
+        layout.addView(delayEt, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        showDialog(new AlertDialog.Builder(act, rp)
+                .setTitle("Edit Scheduled Broadcast")
+                .setView(layout)
+                .setPositiveButton("Save Schedule", (d, w) -> {
+                    String nextTitle = titleEt.getText() != null ? titleEt.getText().toString().trim() : b.title;
+                    String nextMsg = msgEt.getText() != null ? msgEt.getText().toString().trim() : b.message;
+                    long mins = remainingMin;
+                    try {
+                        mins = Math.max(1L, Long.parseLong(delayEt.getText().toString().trim()));
+                    } catch (Exception ignored) {
+                        // Invalid numeric entry falls back to remaining minutes.
+                    }
+                    final long nextAt = System.currentTimeMillis() + mins * 60_000L;
+                    EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
+                        @Override
+                        public void onSuccess(Void unused) {
+                            if (destroyed) return;
+                            BulletinFactory.of(EveAdminBroadcastsFragment.this)
+                                    .createSimpleBulletin(R.raw.contact_check, "Scheduled broadcast updated").show();
+                            reload();
+                        }
+
+                        @Override
+                        public void onError(String message, int httpStatus) {
+                            if (destroyed) return;
+                            BulletinFactory.of(EveAdminBroadcastsFragment.this)
+                                    .createErrorBulletin(message != null ? message : "Update failed.").show();
+                        }
+                    };
+                    repo.runWithAdminToken(cb, token -> {
+                        repo.updateScheduledBroadcast(token, b.id, nextTitle, nextMsg, nextAt);
+                        repo.postSuccess(cb, null);
+                    });
+                })
+                .setNeutralButton("Cancel Broadcast", (d, w) -> confirmCancelScheduledBroadcast(b))
+                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
+                .create());
     }
 
     private void showEditOfficialTelegramChannelDialog() {
@@ -813,7 +1025,31 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
             });
 
             stickerRow.setOnClickListener(v -> openAnimatedStickerPicker(activity, rp, attachSticker));
-            host.formColumn.addView(stickerRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 14));
+            host.formColumn.addView(stickerRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 12));
+
+            // Optional Delivery Schedule Strip (Send Now / +15m / +1h / +6h / +24h)
+            final long[] scheduleDelayMin = new long[] { 0L };
+            final String[] schedLabels = new String[] { "Send Now", "+15 min", "+1 hour", "+6 hours", "+24 hours" };
+            final long[] schedMins = new long[] { 0L, 15L, 60L, 360L, 1440L };
+            TextView scheduleChipBtn = new TextView(activity);
+            scheduleChipBtn.setText("Delivery: Send Now (tap to schedule)");
+            scheduleChipBtn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
+            scheduleChipBtn.setTypeface(AndroidUtilities.bold());
+            scheduleChipBtn.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp));
+            scheduleChipBtn.setPadding(dp(12), dp(9), dp(12), dp(9));
+            scheduleChipBtn.setBackground(Theme.createRoundRectDrawable(
+                    dp(10), Theme.multAlpha(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp), 0.10f)));
+            scheduleChipBtn.setOnClickListener(v -> showDialog(new AlertDialog.Builder(activity, rp)
+                    .setTitle("Schedule Broadcast Delivery")
+                    .setItems(schedLabels, (d, which) -> {
+                        if (which >= 0 && which < schedMins.length) {
+                            scheduleDelayMin[0] = schedMins[which];
+                            scheduleChipBtn.setText("Delivery: " + schedLabels[which] + " (tap to change)");
+                        }
+                    })
+                    .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
+                    .create()));
+            host.formColumn.addView(scheduleChipBtn, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 14));
 
             LinearLayout actions = new LinearLayout(activity);
             actions.setOrientation(LinearLayout.HORIZONTAL);
@@ -842,6 +1078,9 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                 String accessHash = doc != null ? String.valueOf(doc.access_hash) : "";
                 int dcId = doc != null ? Math.max(0, doc.dc_id) : 0;
                 String stEmoji = pickedStickerEmoji[0];
+                long scheduledAtMs = scheduleDelayMin[0] > 0L
+                        ? System.currentTimeMillis() + scheduleDelayMin[0] * 60_000L
+                        : 0L;
                 titleInput.hidePopup(false);
                 msgInput.hidePopup(false);
                 titleInput.closeKeyboard();
@@ -853,7 +1092,7 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                     public void onSuccess(Void data) {
                         if (destroyed) return;
                         BulletinFactory.of(EveAdminBroadcastsFragment.this)
-                                .createSimpleBulletin(R.raw.contact_check, "Broadcast delivered").show();
+                                .createSimpleBulletin(R.raw.contact_check, scheduledAtMs > 0L ? "Broadcast scheduled" : "Broadcast delivered").show();
                         reload();
                     }
 
@@ -865,7 +1104,7 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                     }
                 };
                 repo.runWithAdminToken(cb, token -> {
-                    repo.sendBroadcast(token, title, msg, docId, accessHash, dcId, stEmoji);
+                    repo.sendBroadcast(token, title, msg, docId, accessHash, dcId, stEmoji, scheduledAtMs);
                     repo.postSuccess(cb, null);
                 });
             });

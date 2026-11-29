@@ -568,3 +568,289 @@ adminDashboardRoutes.get("/export/exams", requirePermission("export_data"), asyn
     return adminError(c, 500, "EXPORT_EXAMS_FAILED", "Failed to assemble exam export");
   }
 });
+
+function escapeCsvCell(value: unknown): string {
+  let str = value === null || value === undefined ? "" : String(value);
+  if (/^[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
+  if (/[",\r\n]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+function formatCsvTable(headers: string[], rows: unknown[][]): string {
+  const lines = [headers.map(escapeCsvCell).join(",")];
+  for (const row of rows) {
+    lines.push(row.map(escapeCsvCell).join(","));
+  }
+  return lines.join("\r\n");
+}
+
+// GET /api/admin/search?q=... - Permission-scoped Global Admin Search across EVE modules
+adminDashboardRoutes.get("/search", async (c) => {
+  const user = c.get("user");
+  const db = getReadDb(c.env.DB);
+  const perms = await getAdminPermissions(db, user?.email, c.env);
+  if (!perms) {
+    return adminError(c, 403, "PERMISSIONS_UNVERIFIED", "Admin permissions could not be verified");
+  }
+
+  const rawQ = (c.req.query("q") || "").trim();
+  if (!rawQ) {
+    return c.json({
+      success: true,
+      data: { query: "", students: [], exams: [], generatedTests: [], questions: [], broadcasts: [] },
+    });
+  }
+  if (rawQ.length > 120) {
+    return adminError(c, 400, "SEARCH_TOO_LONG", "Search query too long");
+  }
+
+  const escaped = rawQ.toLowerCase().replace(/[!%_]/g, (ch) => "!" + ch);
+  const pattern = `%${escaped}%`;
+  const rawLimit = Number(c.req.query("limit") || 10);
+  const limit = Number.isInteger(rawLimit) && rawLimit >= 1 && rawLimit <= 25 ? rawLimit : 10;
+
+  const rightSet = new Set<string>(perms.rights || []);
+  const hasRight = (right: string) => perms.isOwner || rightSet.has(right);
+
+  const canUsers = hasRight("manage_users");
+  const canExams = hasRight("manage_exams") || hasRight("manage_generated_tests") || hasRight("manage_questions");
+  const canQuestions = hasRight("manage_questions");
+  const canBroadcasts = hasRight("send_broadcasts");
+
+  const [students, exams, generatedTests, questions, broadcasts] = await Promise.all([
+    canUsers
+      ? db
+          .prepare(
+            `SELECT id, eve_id, email, display_name, category, username, phone, last_active, disabled
+             FROM users
+             WHERE LOWER(COALESCE(display_name, '')) LIKE ? ESCAPE '!'
+                OR LOWER(COALESCE(email, '')) LIKE ? ESCAPE '!'
+                OR LOWER(COALESCE(username, '')) LIKE ? ESCAPE '!'
+                OR LOWER(COALESCE(category, '')) LIKE ? ESCAPE '!'
+             ORDER BY last_active DESC LIMIT ?`
+          )
+          .bind(pattern, pattern, pattern, pattern, limit)
+          .all<any>()
+          .then((r) =>
+            (r.results || []).map((u) => ({
+              id: u.id,
+              email: u.email || "",
+              displayName: u.display_name || "Student",
+              category: u.category || "General",
+              username: u.username || "",
+              disabled: Boolean(u.disabled),
+              lastActive: u.last_active || 0,
+            }))
+          )
+      : Promise.resolve([]),
+    canExams
+      ? db
+          .prepare(
+            `SELECT id, exam_name, category, publish_mode, question_count, time_limit_minutes, parent_exam_id
+             FROM exams
+             WHERE LOWER(COALESCE(exam_name, '')) LIKE ? ESCAPE '!'
+                OR LOWER(COALESCE(category, '')) LIKE ? ESCAPE '!'
+             ORDER BY exam_name ASC LIMIT ?`
+          )
+          .bind(pattern, pattern, limit)
+          .all<any>()
+          .then((r) =>
+            (r.results || []).map((e) => ({
+              id: e.id,
+              examName: e.exam_name || "Exam",
+              category: e.category || "General",
+              publishMode: e.publish_mode || "inherit",
+              questionCount: e.question_count || 0,
+              timeLimitMinutes: e.time_limit_minutes || 30,
+              parentExamId: e.parent_exam_id || "",
+            }))
+          )
+      : Promise.resolve([]),
+    canExams
+      ? db
+          .prepare(
+            `SELECT id, exam_id, exam_name, test_number, title, status, question_count, generated_at
+             FROM generated_tests
+             WHERE LOWER(COALESCE(title, '')) LIKE ? ESCAPE '!'
+                OR LOWER(COALESCE(exam_name, '')) LIKE ? ESCAPE '!'
+                OR LOWER(COALESCE(test_number, '')) LIKE ? ESCAPE '!'
+             ORDER BY generated_at DESC LIMIT ?`
+          )
+          .bind(pattern, pattern, pattern, limit)
+          .all<any>()
+          .then((r) =>
+            (r.results || []).map((t) => ({
+              id: t.id,
+              examId: t.exam_id || "",
+              examName: t.exam_name || "",
+              testNumber: t.test_number || "",
+              title: t.title || "Mock Test",
+              status: t.status || "draft",
+              questionCount: t.question_count || 0,
+              generatedAt: t.generated_at || 0,
+            }))
+          )
+      : Promise.resolve([]),
+    canQuestions
+      ? db
+          .prepare(
+            `SELECT q.id, q.exam_id, q.question_text, q.topic, e.exam_name
+             FROM questions q
+             LEFT JOIN exams e ON e.id = q.exam_id
+             WHERE LOWER(COALESCE(q.question_text, '')) LIKE ? ESCAPE '!'
+                OR LOWER(COALESCE(q.topic, '')) LIKE ? ESCAPE '!'
+             ORDER BY q.id DESC LIMIT ?`
+          )
+          .bind(pattern, pattern, limit)
+          .all<any>()
+          .then((r) =>
+            (r.results || []).map((q) => ({
+              id: q.id,
+              examId: q.exam_id || "",
+              examName: q.exam_name || "",
+              questionText: q.question_text || "",
+              topic: q.topic || "",
+            }))
+          )
+      : Promise.resolve([]),
+    canBroadcasts
+      ? db
+          .prepare(
+            `SELECT id, title, message, sent_at, sent_by
+             FROM notifications
+             WHERE LOWER(COALESCE(title, '')) LIKE ? ESCAPE '!'
+                OR LOWER(COALESCE(message, '')) LIKE ? ESCAPE '!'
+             ORDER BY sent_at DESC LIMIT ?`
+          )
+          .bind(pattern, pattern, limit)
+          .all<any>()
+          .then((r) =>
+            (r.results || []).map((b) => ({
+              id: b.id,
+              title: b.title || "",
+              message: b.message || "",
+              sentAt: b.sent_at || 0,
+              sentBy: b.sent_by || "",
+            }))
+          )
+      : Promise.resolve([]),
+  ]);
+
+  return c.json({
+    success: true,
+    data: { query: rawQ, students, exams, generatedTests, questions, broadcasts },
+  });
+});
+
+// GET /api/admin/export/csv?type=students|attempts|questions - CSV Export (export_data right only)
+adminDashboardRoutes.get("/export/csv", requirePermission("export_data"), async (c) => {
+  const type = String(c.req.query("type") || "").trim().toLowerCase();
+  const db = c.env.DB;
+  const user = c.get("user");
+  const EXPORT_LIMIT = 2000;
+
+  if (!["students", "attempts", "questions"].includes(type)) {
+    return adminError(c, 400, "INVALID_EXPORT_TYPE", "Export type must be 'students', 'attempts', or 'questions'");
+  }
+
+  let csv = "";
+  let rowCount = 0;
+  const stamp = new Date().toISOString().slice(0, 10);
+  const filename = `eve_${type}_${stamp}.csv`;
+
+  if (type === "students") {
+    const { results } = await db
+      .prepare(
+        `SELECT id, display_name, email, username, category, disabled, last_active, created_at
+         FROM users ORDER BY created_at DESC LIMIT ?`
+      )
+      .bind(EXPORT_LIMIT)
+      .all<any>();
+    const rows = results || [];
+    rowCount = rows.length;
+    csv = formatCsvTable(
+      ["User ID", "Display Name", "Email", "Username", "Category", "Disabled", "Last Active EpochMs", "Created EpochMs"],
+      rows.map((u) => [
+        u.id || "",
+        u.display_name || "",
+        u.email || "",
+        u.username || "",
+        u.category || "General",
+        Boolean(u.disabled) ? "true" : "false",
+        u.last_active || 0,
+        u.created_at || 0,
+      ])
+    );
+  } else if (type === "attempts") {
+    const { results } = await db
+      .prepare(
+        `SELECT id, user_id, display_name, exam_id, exam_name, category, score, total, correct, wrong, unattempted, timestamp
+         FROM attempts ORDER BY timestamp DESC LIMIT ?`
+      )
+      .bind(EXPORT_LIMIT)
+      .all<any>();
+    const rows = results || [];
+    rowCount = rows.length;
+    csv = formatCsvTable(
+      ["Attempt ID", "User ID", "Student Name", "Exam ID", "Exam Name", "Category", "Score", "Total", "Correct", "Wrong", "Unattempted", "Timestamp EpochMs"],
+      rows.map((a) => [
+        a.id || "",
+        a.user_id || "",
+        a.display_name || "",
+        a.exam_id || "",
+        a.exam_name || "",
+        a.category || "",
+        a.score ?? 0,
+        a.total ?? 0,
+        a.correct ?? 0,
+        a.wrong ?? 0,
+        a.unattempted ?? 0,
+        a.timestamp || 0,
+      ])
+    );
+  } else {
+    const { results } = await db
+      .prepare(
+        `SELECT q.id, q.exam_id, e.exam_name, q.topic, q.question_text, q.option_a, q.option_b, q.option_c, q.option_d, q.correct_answer, q.explanation
+         FROM questions q LEFT JOIN exams e ON e.id = q.exam_id
+         ORDER BY q.exam_id ASC, q.id ASC LIMIT ?`
+      )
+      .bind(EXPORT_LIMIT)
+      .all<any>();
+    const rows = results || [];
+    rowCount = rows.length;
+    csv = formatCsvTable(
+      ["Question ID", "Exam ID", "Exam Name", "Topic", "Question", "Option A", "Option B", "Option C", "Option D", "Correct Answer", "Explanation"],
+      rows.map((q) => [
+        q.id || "",
+        q.exam_id || "",
+        q.exam_name || "",
+        q.topic || "",
+        q.question_text || "",
+        q.option_a || "",
+        q.option_b || "",
+        q.option_c || "",
+        q.option_d || "",
+        q.correct_answer || "",
+        q.explanation || "",
+      ])
+    );
+  }
+
+  await recordAdminAction(db, user, {
+    actionType: "CSV_EXPORTED",
+    description: `Exported ${rowCount} ${type} rows to CSV (${filename})`,
+    targetType: "export",
+    targetId: type,
+    metadata: { type, filename, rowCount },
+  });
+
+  return c.json({
+    success: true,
+    data: { type, filename, csv, rowCount },
+  });
+});

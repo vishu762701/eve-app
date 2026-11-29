@@ -227,10 +227,25 @@ public final class EveAdminContentRepository {
             String stickerAccessHash,
             int stickerDcId,
             String stickerEmoji) throws EveBackendClient.BackendException {
+        sendBroadcast(token, title, message, stickerDocId, stickerAccessHash, stickerDcId, stickerEmoji, 0L);
+    }
+
+    public void sendBroadcast(
+            String token,
+            String title,
+            String message,
+            String stickerDocId,
+            String stickerAccessHash,
+            int stickerDcId,
+            String stickerEmoji,
+            long scheduledAtMs) throws EveBackendClient.BackendException {
         JSONObject payload = new JSONObject();
         try {
             payload.put("title", title);
             payload.put("message", message);
+            if (scheduledAtMs > 0L) {
+                payload.put("scheduledAt", scheduledAtMs);
+            }
             if (stickerDocId != null && !stickerDocId.trim().isEmpty()) {
                 payload.put("stickerDocId", stickerDocId.trim());
                 payload.put("stickerAccessHash", stickerAccessHash != null ? stickerAccessHash.trim() : "");
@@ -242,6 +257,47 @@ public final class EveAdminContentRepository {
         }
         core.client.postJsonRoot("/api/broadcasts", token, payload);
         core.invalidateContentCaches();
+    }
+
+    public void updateScheduledBroadcast(
+            String token,
+            String id,
+            String title,
+            String message,
+            long scheduledAtMs) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("title", title != null ? title.trim() : "");
+            payload.put("message", message != null ? message.trim() : "");
+            if (scheduledAtMs > 0L) {
+                payload.put("scheduledAt", scheduledAtMs);
+            }
+        } catch (JSONException ignored) {
+            // Literal JSON keys cannot throw JSONException.
+        }
+        core.client.putJsonRoot("/api/broadcasts/" + EveAdminRepoCore.encode(id), token, payload);
+        core.invalidateContentCaches();
+    }
+
+    public void cancelScheduledBroadcast(String token, String id) throws EveBackendClient.BackendException {
+        core.client.postJsonRoot("/api/broadcasts/" + EveAdminRepoCore.encode(id) + "/cancel", token, new JSONObject());
+        core.invalidateContentCaches();
+    }
+
+    public int bulkDeleteBroadcasts(String token, List<String> ids) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            JSONArray arr = new JSONArray();
+            if (ids != null) {
+                for (String id : ids) arr.put(id);
+            }
+            payload.put("ids", arr);
+        } catch (JSONException ignored) {
+            // Literal JSON keys cannot throw JSONException.
+        }
+        JSONObject root = core.client.postJsonRoot("/api/broadcasts/bulk-delete", token, payload);
+        core.invalidateContentCaches();
+        return root != null ? root.optInt("count", ids != null ? ids.size() : 0) : 0;
     }
 
     public void deleteBroadcast(String token, String id) throws EveBackendClient.BackendException {
@@ -405,5 +461,64 @@ public final class EveAdminContentRepository {
             // Literal JSON keys with String values cannot throw JSONException.
         }
         core.client.putJsonRoot("/api/app-content/" + EveAdminRepoCore.encode(type), token, payload);
+    }
+
+    public void bulkDismissReports(String token, List<String> ids) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            JSONArray arr = new JSONArray();
+            if (ids != null) {
+                for (String id : ids) arr.put(id);
+            }
+            payload.put("ids", arr);
+        } catch (JSONException ignored) {
+            // Literal JSON keys cannot throw JSONException.
+        }
+        core.client.postJsonRoot("/api/admin/reports/dismiss-batch", token, payload);
+        core.invalidateContentCaches();
+    }
+
+    public int bulkDeleteReports(String token, List<String> ids) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            JSONArray arr = new JSONArray();
+            if (ids != null) {
+                for (String id : ids) arr.put(id);
+            }
+            payload.put("ids", arr);
+        } catch (JSONException ignored) {
+            // Literal JSON keys cannot throw JSONException.
+        }
+        JSONObject root = core.client.postJsonRoot("/api/admin/reports/bulk-delete", token, payload);
+        core.invalidateContentCaches();
+        return root != null ? root.optInt("count", ids != null ? ids.size() : 0) : 0;
+    }
+
+    public List<EveAdminModels.ModerationInboxItem> fetchModerationInbox(String token, String status, String kind) throws EveBackendClient.BackendException {
+        String st = status != null && !status.trim().isEmpty() ? status.trim() : "all";
+        String kd = kind != null && !kind.trim().isEmpty() ? kind.trim() : "all";
+        JSONObject root = core.client.getJsonRoot(
+                "/api/admin/moderation/inbox?status=" + EveAdminRepoCore.encode(st) + "&kind=" + EveAdminRepoCore.encode(kd),
+                token);
+        return EveAdminModels.ModerationInboxItem.parseList(root.optJSONArray("data"));
+    }
+
+    public void updateModerationItem(String token, String kind, String id, String status, String reply) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            if (status != null && !status.trim().isEmpty()) {
+                payload.put("status", status.trim());
+            }
+            if (reply != null) {
+                payload.put("reply", reply.trim());
+            }
+        } catch (JSONException ignored) {
+            // Literal JSON keys cannot throw JSONException.
+        }
+        core.client.putJsonRoot(
+                "/api/admin/moderation/" + EveAdminRepoCore.encode(kind) + "/" + EveAdminRepoCore.encode(id),
+                token,
+                payload);
+        core.invalidateContentCaches();
     }
 }

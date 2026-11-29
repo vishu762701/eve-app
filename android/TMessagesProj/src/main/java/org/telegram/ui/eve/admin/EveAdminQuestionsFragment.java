@@ -19,6 +19,7 @@ import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.ActionBarMenuItem;
+import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
 import org.telegram.ui.ActionBar.SimpleActionBarMenuItem;
@@ -48,6 +49,7 @@ public class EveAdminQuestionsFragment extends BaseFragment {
     private static final int MENU_ADD = 2;
     private static final int MENU_MORE = 3;
     private static final int MENU_IMPORT_JSON = 4;
+    private static final int ACTION_BULK_DELETE = 10;
     private static final int REQ_PICK_IMPORT_FILE = 6403;
 
     private static final int ID_RETRY = 101;
@@ -66,6 +68,7 @@ public class EveAdminQuestionsFragment extends BaseFragment {
     private String searchQuery = "";
     private final List<EveAdminModels.AdminQuestionItem> allQuestions = new ArrayList<>();
     private final List<EveAdminModels.AdminQuestionItem> filteredQuestions = new ArrayList<>();
+    private final HashSet<String> selectedIds = new HashSet<>();
     private final EveAdminUiChrome.AutoSyncController autoSync = new EveAdminUiChrome.AutoSyncController(this::reload);
 
     public EveAdminQuestionsFragment(EveAdminModels.AdminExamItem exam) {
@@ -105,6 +108,10 @@ public class EveAdminQuestionsFragment extends BaseFragment {
 
     @Override
     public boolean onBackPressed(boolean invoked) {
+        if (simpleActionBar != null && simpleActionBar.isActionModeShowed()) {
+            if (invoked) clearMultiSelect();
+            return false;
+        }
         if (simpleActionBar != null && simpleActionBar.isSearchFieldVisible()) {
             if (invoked) {
                 simpleActionBar.closeSearchField();
@@ -129,18 +136,26 @@ public class EveAdminQuestionsFragment extends BaseFragment {
                 "Question Bank",
                 exam.examName,
                 false,
+                false,
                 this::fillItems,
                 this::onClick,
+                this::onLongClick,
                 new ActionBar.ActionBarMenuOnItemClick() {
                     @Override
                     public void onItemClick(int id) {
                         if (id == -1) {
-                            finishFragment();
+                            if (simpleActionBar != null && simpleActionBar.isActionModeShowed()) {
+                                clearMultiSelect();
+                            } else {
+                                finishFragment();
+                            }
                         } else if (id == MENU_ADD) {
                             EveAdminDialogs.showEditQuestionDialog(
                                     EveAdminQuestionsFragment.this, repo, exam, null, EveAdminQuestionsFragment.this::reload);
                         } else if (id == MENU_IMPORT_JSON) {
                             openBulkImportDialog("");
+                        } else if (id == ACTION_BULK_DELETE) {
+                            confirmBulkDeleteQuestions();
                         }
                     }
                 },
@@ -149,6 +164,8 @@ public class EveAdminQuestionsFragment extends BaseFragment {
         listView = chrome.listView;
 
         if (simpleActionBar != null) {
+            SimpleActionBarMenu actionMode = simpleActionBar.createActionMode();
+            actionMode.addItem(ACTION_BULK_DELETE, R.drawable.msg_delete, getResourceProvider());
             SimpleActionBarMenu menu = simpleActionBar.createMenu();
             searchItem = menu.addItem(MENU_SEARCH, R.drawable.outline_header_search, getResourceProvider())
                     .setIsSearchField(true)
@@ -353,7 +370,8 @@ public class EveAdminQuestionsFragment extends BaseFragment {
         }
 
         for (int i = 0; i < filteredQuestions.size(); i++) {
-            items.add(QuestionRowCell.Factory.of(BASE_QUESTION_ID + i, i + 1, filteredQuestions.get(i)));
+            EveAdminModels.AdminQuestionItem q = filteredQuestions.get(i);
+            items.add(QuestionRowCell.Factory.of(BASE_QUESTION_ID + i, i + 1, q, selectedIds.contains(q.id)));
         }
     }
 
@@ -365,9 +383,62 @@ public class EveAdminQuestionsFragment extends BaseFragment {
         } else if (item.id >= BASE_QUESTION_ID) {
             int idx = item.id - BASE_QUESTION_ID;
             if (idx >= 0 && idx < filteredQuestions.size()) {
-                EveAdminDialogs.showQuestionActions(this, repo, exam, filteredQuestions.get(idx), this::reload);
+                EveAdminModels.AdminQuestionItem q = filteredQuestions.get(idx);
+                if (!selectedIds.isEmpty()) {
+                    EveAdminUiChrome.toggleMultiSelection(simpleActionBar, selectedIds, q.id);
+                    updateList();
+                } else {
+                    EveAdminDialogs.showQuestionActions(this, repo, exam, q, this::reload);
+                }
             }
         }
+    }
+
+    private boolean onLongClick(UItem item, View view, int position, float x, float y) {
+        if (item == null) return false;
+        int idx = item.id - BASE_QUESTION_ID;
+        if (idx < 0 || idx >= filteredQuestions.size()) return false;
+        EveAdminUiChrome.toggleMultiSelection(simpleActionBar, selectedIds, filteredQuestions.get(idx).id);
+        updateList();
+        return true;
+    }
+
+    private void clearMultiSelect() {
+        selectedIds.clear();
+        EveAdminUiChrome.syncActionModeCount(simpleActionBar, selectedIds);
+        updateList();
+    }
+
+    private void confirmBulkDeleteQuestions() {
+        android.app.Activity act = getParentActivity();
+        if (act == null || selectedIds.isEmpty()) return;
+        final List<String> ids = new ArrayList<>(selectedIds);
+        showDialog(new AlertDialog.Builder(act, getResourceProvider())
+                .setTitle("Delete " + ids.size() + " Questions?")
+                .setMessage("Permanently remove the selected questions from " + exam.examName + "? This is audit logged.")
+                .setPositiveButton("Delete All", (d, w) -> {
+                    clearMultiSelect();
+                    EveAdminRepository.ResultCallback<Integer> cb = new EveAdminRepository.ResultCallback<Integer>() {
+                        @Override
+                        public void onSuccess(Integer count) {
+                            if (destroyed) return;
+                            BulletinFactory.of(EveAdminQuestionsFragment.this)
+                                    .createSimpleBulletin(R.raw.ic_delete, "Deleted " + count + " question(s)").show();
+                            reload();
+                        }
+
+                        @Override
+                        public void onError(String message, int httpStatus) {
+                            if (destroyed) return;
+                            BulletinFactory.of(EveAdminQuestionsFragment.this)
+                                    .createErrorBulletin(message != null ? message : "Bulk delete failed.").show();
+                        }
+                    };
+                    repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.bulkDeleteQuestions(token, ids)));
+                })
+                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
+                .makeRed(AlertDialog.BUTTON_POSITIVE)
+                .create());
     }
 
     public static final class QuestionRowCell extends FrameLayout implements Theme.Colorable {
@@ -424,12 +495,17 @@ public class EveAdminQuestionsFragment extends BaseFragment {
             updateColors();
         }
 
-        public void bind(int number, EveAdminModels.AdminQuestionItem q) {
-            numberBadge.setText("Q" + number);
+        public void bind(int number, EveAdminModels.AdminQuestionItem q, boolean selected) {
+            numberBadge.setText(selected ? "\u2713" : ("Q" + number));
             questionView.setText(q.questionText);
             metaView.setText(q.topic.isEmpty() ? "General" : q.topic);
-            ansBadge.setText("Ans: " + (q.correctAnswer.isEmpty() ? "?" : q.correctAnswer));
+            ansBadge.setText(selected ? "Selected" : ("Ans: " + (q.correctAnswer.isEmpty() ? "?" : q.correctAnswer)));
             updateColors();
+            if (selected) {
+                setBackgroundColor(Theme.multAlpha(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, resourcesProvider), 0.10f));
+            } else {
+                setBackground(null);
+            }
         }
 
         @Override
@@ -465,7 +541,7 @@ public class EveAdminQuestionsFragment extends BaseFragment {
             @Override
             public void bindView(View view, UItem item, boolean divider, UniversalAdapter adapter, UniversalRecyclerView listView) {
                 if (item.object instanceof EveAdminModels.AdminQuestionItem) {
-                    ((QuestionRowCell) view).bind(item.intValue, (EveAdminModels.AdminQuestionItem) item.object);
+                    ((QuestionRowCell) view).bind(item.intValue, (EveAdminModels.AdminQuestionItem) item.object, item.checked);
                 }
             }
 
@@ -484,6 +560,7 @@ public class EveAdminQuestionsFragment extends BaseFragment {
                     EveAdminModels.AdminQuestionItem qa = (EveAdminModels.AdminQuestionItem) a.object;
                     EveAdminModels.AdminQuestionItem qb = (EveAdminModels.AdminQuestionItem) b.object;
                     return a.intValue == b.intValue
+                            && a.checked == b.checked
                             && TextUtils.equals(qa.questionText, qb.questionText)
                             && TextUtils.equals(qa.topic, qb.topic)
                             && TextUtils.equals(qa.correctAnswer, qb.correctAnswer);
@@ -491,11 +568,12 @@ public class EveAdminQuestionsFragment extends BaseFragment {
                 return Objects.equals(a.object, b.object);
             }
 
-            public static UItem of(int id, int number, EveAdminModels.AdminQuestionItem question) {
+            public static UItem of(int id, int number, EveAdminModels.AdminQuestionItem question, boolean selected) {
                 UItem item = UItem.ofFactory(Factory.class);
                 item.id = id;
                 item.intValue = number;
                 item.object = question;
+                item.checked = selected;
                 return item;
             }
         }

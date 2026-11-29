@@ -50,6 +50,7 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
     private static final int MENU_ADD = 2;
 
     private static final int ID_RETRY = 101;
+    private static final int ID_OPEN_REVIEW_QUEUE = 102;
     private static final int BASE_TEST_ID = 1000;
 
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
@@ -396,6 +397,16 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
                     "Retry"));
         }
 
+        if (scopedExam == null) {
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_OPEN_REVIEW_QUEUE,
+                    IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
+                    R.drawable.msg_recent,
+                    "Open Review Queue",
+                    "Approve, reject, regenerate & inspect AI errors",
+                    null));
+        }
+
         if (loading && allTests.isEmpty()) {
             for (int i = 0; i < 6; i++) {
                 items.add(UItem.asFlicker(FlickerLoadingView.DIALOG_CELL_TYPE));
@@ -436,6 +447,8 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
     private void onClick(UItem item, View view, int position, float x, float y) {
         if (item.id == ID_RETRY) {
             reload();
+        } else if (item.id == ID_OPEN_REVIEW_QUEUE) {
+            presentFragment(new EveAdminGeneratedTestsReviewFragment());
         } else if (item.id >= BASE_TEST_ID) {
             int idx = item.id - BASE_TEST_ID;
             if (idx >= 0 && idx < filteredTests.size()) {

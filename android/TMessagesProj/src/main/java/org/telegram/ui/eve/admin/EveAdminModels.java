@@ -963,9 +963,12 @@ public final class EveAdminModels {
         public final String stickerAccessHash;
         public final int stickerDcId;
         public final String stickerEmoji;
+        public final String status;
+        public final long scheduledAt;
+        public final long updatedAt;
 
         public BroadcastItem(String id, String title, String message, long sentAt, String sentBy) {
-            this(id, title, message, sentAt, sentBy, "", "", 0, "");
+            this(id, title, message, sentAt, sentBy, "", "", 0, "", "sent", 0L, 0L);
         }
 
         public BroadcastItem(
@@ -978,6 +981,22 @@ public final class EveAdminModels {
                 String stickerAccessHash,
                 int stickerDcId,
                 String stickerEmoji) {
+            this(id, title, message, sentAt, sentBy, stickerDocId, stickerAccessHash, stickerDcId, stickerEmoji, "sent", 0L, 0L);
+        }
+
+        public BroadcastItem(
+                String id,
+                String title,
+                String message,
+                long sentAt,
+                String sentBy,
+                String stickerDocId,
+                String stickerAccessHash,
+                int stickerDcId,
+                String stickerEmoji,
+                String status,
+                long scheduledAt,
+                long updatedAt) {
             this.id = id != null ? id : "";
             this.title = title != null ? title : "";
             this.message = message != null ? message : "";
@@ -987,6 +1006,18 @@ public final class EveAdminModels {
             this.stickerAccessHash = stickerAccessHash != null ? stickerAccessHash : "";
             this.stickerDcId = Math.max(0, stickerDcId);
             this.stickerEmoji = stickerEmoji != null ? stickerEmoji : "";
+            String st = status != null ? status.trim().toLowerCase(Locale.US) : "sent";
+            this.status = st.isEmpty() ? "sent" : st;
+            this.scheduledAt = Math.max(0L, scheduledAt);
+            this.updatedAt = Math.max(0L, updatedAt);
+        }
+
+        public boolean isScheduled() {
+            return "scheduled".equalsIgnoreCase(status);
+        }
+
+        public boolean isCancelled() {
+            return "cancelled".equalsIgnoreCase(status);
         }
 
         public static List<BroadcastItem> parseList(JSONArray arr) {
@@ -1445,6 +1476,178 @@ public final class EveAdminModels {
 
         public static List<GenerationJobItem> parseList(JSONArray arr) {
             return EveAdminSystemModels.parseGenerationJobList(arr);
+        }
+    }
+
+    public static final class GlobalSearchResult {
+        public final String query;
+        public final List<AdminStudentItem> students;
+        public final List<AdminExamItem> exams;
+        public final List<AdminGeneratedTestItem> generatedTests;
+        public final List<AdminQuestionItem> questions;
+        public final List<BroadcastItem> broadcasts;
+
+        public GlobalSearchResult(
+                String query,
+                List<AdminStudentItem> students,
+                List<AdminExamItem> exams,
+                List<AdminGeneratedTestItem> generatedTests,
+                List<AdminQuestionItem> questions,
+                List<BroadcastItem> broadcasts) {
+            this.query = query != null ? query : "";
+            this.students = students != null ? students : Collections.emptyList();
+            this.exams = exams != null ? exams : Collections.emptyList();
+            this.generatedTests = generatedTests != null ? generatedTests : Collections.emptyList();
+            this.questions = questions != null ? questions : Collections.emptyList();
+            this.broadcasts = broadcasts != null ? broadcasts : Collections.emptyList();
+        }
+
+        public static GlobalSearchResult fromJson(JSONObject data) {
+            return EveAdminSystemModels.parseGlobalSearchResult(data);
+        }
+    }
+
+    public static final class ModerationInboxItem {
+        public final String id;
+        public final String kind;
+        public final String status;
+        public final String title;
+        public final String snippet;
+        public final String reason;
+        public final String comment;
+        public final String studentEmail;
+        public final String studentName;
+        public final String questionId;
+        public final String examId;
+        public final String examName;
+        public final String adminReply;
+        public final long timestamp;
+
+        public ModerationInboxItem(
+                String id,
+                String kind,
+                String status,
+                String title,
+                String snippet,
+                String reason,
+                String comment,
+                String studentEmail,
+                String studentName,
+                String questionId,
+                String examId,
+                String examName,
+                String adminReply,
+                long timestamp) {
+            this.id = id != null ? id : "";
+            this.kind = kind != null ? kind : "report";
+            this.status = status != null ? status : "new";
+            this.title = title != null ? title : "";
+            this.snippet = snippet != null ? snippet : "";
+            this.reason = reason != null ? reason : "";
+            this.comment = comment != null ? comment : "";
+            this.studentEmail = studentEmail != null ? studentEmail : "";
+            this.studentName = studentName != null ? studentName : "";
+            this.questionId = questionId != null ? questionId : "";
+            this.examId = examId != null ? examId : "";
+            this.examName = examName != null ? examName : "";
+            this.adminReply = adminReply != null ? adminReply : "";
+            this.timestamp = timestamp;
+        }
+
+        public boolean isReport() {
+            return "report".equalsIgnoreCase(kind);
+        }
+
+        public static List<ModerationInboxItem> parseList(JSONArray arr) {
+            return EveAdminContentModels.parseModerationInboxList(arr);
+        }
+    }
+
+    public static final class GenerationErrorItem {
+        public final String examId;
+        public final String examName;
+        public final String category;
+        public final String status;
+        public final String error;
+        public final long timestamp;
+
+        public GenerationErrorItem(String examId, String examName, String category, String status, String error, long timestamp) {
+            this.examId = examId != null ? examId : "";
+            this.examName = examName != null ? examName : "";
+            this.category = category != null ? category : "";
+            this.status = status != null ? status : "";
+            this.error = error != null ? error : "";
+            this.timestamp = timestamp;
+        }
+    }
+
+    public static final class IncidentsBoardData {
+        public final int openCrashesCount;
+        public final List<CrashSignatureItem> topCrashes;
+        public final int apiCalls;
+        public final int apiSuccessCalls;
+        public final int apiFailedCalls;
+        public final String apiYearMonth;
+        public final long cronLastRunAt;
+        public final String cronLastStatus;
+        public final String cronLastMessage;
+        public final int autoGenExamsCount;
+        public final int pendingScheduledBroadcasts;
+        public final int staleLeasesCount;
+        public final List<GenerationErrorItem> generationErrors;
+        public final List<GenerationJobItem> failedJobs;
+
+        public IncidentsBoardData(
+                int openCrashesCount,
+                List<CrashSignatureItem> topCrashes,
+                int apiCalls,
+                int apiSuccessCalls,
+                int apiFailedCalls,
+                String apiYearMonth,
+                long cronLastRunAt,
+                String cronLastStatus,
+                String cronLastMessage,
+                int autoGenExamsCount,
+                int pendingScheduledBroadcasts,
+                int staleLeasesCount,
+                List<GenerationErrorItem> generationErrors,
+                List<GenerationJobItem> failedJobs) {
+            this.openCrashesCount = Math.max(0, openCrashesCount);
+            this.topCrashes = topCrashes != null ? topCrashes : Collections.emptyList();
+            this.apiCalls = Math.max(0, apiCalls);
+            this.apiSuccessCalls = Math.max(0, apiSuccessCalls);
+            this.apiFailedCalls = Math.max(0, apiFailedCalls);
+            this.apiYearMonth = apiYearMonth != null ? apiYearMonth : "";
+            this.cronLastRunAt = cronLastRunAt;
+            this.cronLastStatus = cronLastStatus != null ? cronLastStatus : "idle";
+            this.cronLastMessage = cronLastMessage != null ? cronLastMessage : "";
+            this.autoGenExamsCount = Math.max(0, autoGenExamsCount);
+            this.pendingScheduledBroadcasts = Math.max(0, pendingScheduledBroadcasts);
+            this.staleLeasesCount = Math.max(0, staleLeasesCount);
+            this.generationErrors = generationErrors != null ? generationErrors : Collections.emptyList();
+            this.failedJobs = failedJobs != null ? failedJobs : Collections.emptyList();
+        }
+
+        public static IncidentsBoardData fromJson(JSONObject data) {
+            return EveAdminSystemModels.parseIncidentsBoard(data);
+        }
+    }
+
+    public static final class CsvExportBundle {
+        public final String type;
+        public final String filename;
+        public final String csv;
+        public final int rowCount;
+
+        public CsvExportBundle(String type, String filename, String csv, int rowCount) {
+            this.type = type != null ? type : "";
+            this.filename = filename != null ? filename : "export.csv";
+            this.csv = csv != null ? csv : "";
+            this.rowCount = Math.max(0, rowCount);
+        }
+
+        public static CsvExportBundle fromJson(JSONObject data) {
+            return EveAdminSystemModels.parseCsvExportBundle(data);
         }
     }
 }

@@ -11,20 +11,26 @@ import { getActiveEmojiPlacements } from "./emoji";
 
 export const broadcastRoutes = new Hono<{ Bindings: Env; Variables: { user: AuthUser } }>();
 
-async function hasNotificationStickerColumns(db: D1Database): Promise<boolean> {
+async function getNotificationColumnFlags(db: D1Database): Promise<{ hasStickers: boolean; hasSchedule: boolean }> {
   try {
     const { results } = await db
       .prepare("PRAGMA table_info(notifications)")
+      .bind()
       .all<{ name?: string }>();
     const names = new Set((results || []).map((r) => String(r?.name || "")));
-    return (
-      names.has("sticker_doc_id") &&
-      names.has("sticker_access_hash") &&
-      names.has("sticker_dc_id") &&
-      names.has("sticker_emoji")
-    );
+    return {
+      hasStickers:
+        names.has("sticker_doc_id") &&
+        names.has("sticker_access_hash") &&
+        names.has("sticker_dc_id") &&
+        names.has("sticker_emoji"),
+      hasSchedule:
+        names.has("scheduled_at") &&
+        names.has("status") &&
+        names.has("updated_at"),
+    };
   } catch {
-    return false;
+    return { hasStickers: false, hasSchedule: false };
   }
 }
 
@@ -42,14 +48,21 @@ broadcastRoutes.get("/", async (c) => {
   const user = c.get("user");
   const canSendBroadcasts = user?.isAdmin === true &&
     (await getAdminPermissions(db, user.email, c.env))?.rights.includes("send_broadcasts") === true;
+  const { hasSchedule } = await getNotificationColumnFlags(db);
   const query = canSendBroadcasts
-    ? "SELECT * FROM notifications ORDER BY sent_at DESC LIMIT ?"
-    : "SELECT * FROM notifications WHERE target_category IS NULL OR target_category = '' OR target_category = 'All Users' ORDER BY sent_at DESC LIMIT ?";
+    ? "SELECT * FROM notifications ORDER BY CASE WHEN " +
+      (hasSchedule ? "status = 'scheduled'" : "0") +
+      " THEN 0 ELSE 1 END ASC, sent_at DESC LIMIT ?"
+    : hasSchedule
+      ? "SELECT * FROM notifications WHERE (target_category IS NULL OR target_category = '' OR target_category = 'All Users') AND (status IS NULL OR status = '' OR status = 'sent') ORDER BY sent_at DESC LIMIT ?"
+      : "SELECT * FROM notifications WHERE target_category IS NULL OR target_category = '' OR target_category = 'All Users' ORDER BY sent_at DESC LIMIT ?";
   const { results } = await db.prepare(query).bind(limit).all<NotificationRow>();
 
-  // Defense in depth: never display an unexpected restricted row to students.
+  // Defense in depth: never display an unexpected restricted or un-sent row to students.
   const eligible = canSendBroadcasts ? (results || []) : (results || []).filter(
-    (r: any) => !r.target_category || r.target_category === "All Users"
+    (r: any) =>
+      (!r.target_category || r.target_category === "All Users") &&
+      (!hasSchedule || !r.status || r.status === "sent")
   );
 
   let broadcastPlacements = new Map<string, EmojiPlacementPublic>();
@@ -66,6 +79,13 @@ broadcastRoutes.get("/", async (c) => {
     ...(canSendBroadcasts ? { sentBy: r.sent_by } : {}),
     type: r.type,
     targetCategory: r.target_category || "All Users",
+    ...(hasSchedule
+      ? {
+          status: r.status || "sent",
+          scheduledAt: Number(r.scheduled_at || 0),
+          updatedAt: Number(r.updated_at || 0),
+        }
+      : { status: "sent", scheduledAt: 0, updatedAt: 0 }),
     ...(r.sticker_doc_id
       ? {
           stickerDocId: String(r.sticker_doc_id),
@@ -121,44 +141,50 @@ broadcastRoutes.post("/", requirePermission("send_broadcasts"), async (c) => {
     return c.json({ success: false, error: "Category-targeted delivery is unavailable. Only All Users is supported." }, 422);
   }
   const db = c.env.DB;
-  const hasStickerColumns = await hasNotificationStickerColumns(db);
+  const { hasStickers: hasStickerColumns, hasSchedule: hasScheduleColumns } = await getNotificationColumnFlags(db);
 
   const id = crypto.randomUUID();
   const now = Date.now();
+  const rawScheduledAt = body.scheduledAt;
+  let scheduledAt = 0;
+  if (rawScheduledAt !== undefined && rawScheduledAt !== null && rawScheduledAt !== 0 && rawScheduledAt !== "") {
+    const parsedSched = Number(rawScheduledAt);
+    if (!Number.isSafeInteger(parsedSched) || parsedSched < 0) {
+      return c.json({ success: false, error: "scheduledAt must be a valid epoch millisecond timestamp" }, 400);
+    }
+    scheduledAt = parsedSched;
+  }
+  const isScheduledFuture = scheduledAt > now + 5_000;
+  if (isScheduledFuture && !hasScheduleColumns) {
+    return c.json({ success: false, error: "Scheduled broadcasts require database migration 0039" }, 503);
+  }
+  const status = isScheduledFuture ? "scheduled" : "sent";
+  const effectiveSentAt = isScheduledFuture ? scheduledAt : now;
 
   // The canonical migrations already define target_category. Never run DDL
   // or try a second INSERT after an arbitrary transactional failure.
   try {
-    const insertStmt = hasStickerColumns
-      ? db
-          .prepare(
-            "INSERT INTO notifications (id, title, message, sent_at, sent_by, type, target_category, sticker_doc_id, sticker_access_hash, sticker_dc_id, sticker_emoji) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-          )
-          .bind(
-            id,
-            title,
-            message,
-            now,
-            user.email,
-            type,
-            targetCategory,
-            stickerDocId,
-            stickerAccessHash,
-            stickerDcId,
-            stickerEmoji
-          )
-      : db
-          .prepare(
-            "INSERT INTO notifications (id, title, message, sent_at, sent_by, type, target_category) VALUES (?, ?, ?, ?, ?, ?, ?)"
-          )
-          .bind(id, title, message, now, user.email, type, targetCategory);
+    let cols = ["id", "title", "message", "sent_at", "sent_by", "type", "target_category"];
+    let vals: any[] = [id, title, message, effectiveSentAt, user.email, type, targetCategory];
+    if (hasStickerColumns) {
+      cols = cols.concat(["sticker_doc_id", "sticker_access_hash", "sticker_dc_id", "sticker_emoji"]);
+      vals = vals.concat([stickerDocId, stickerAccessHash, stickerDcId, stickerEmoji]);
+    }
+    if (hasScheduleColumns) {
+      cols = cols.concat(["scheduled_at", "status", "updated_at"]);
+      vals = vals.concat([scheduledAt, status, now]);
+    }
+    const placeholders = cols.map(() => "?").join(", ");
+    const insertStmt = db.prepare(`INSERT INTO notifications (${cols.join(", ")}) VALUES (${placeholders})`).bind(...vals);
     const auditLabel = title || (stickerDocId ? "Animated Sticker" : "Announcement");
     const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
-      actionType: "BROADCAST_SENT",
-      description: `Sent broadcast '${auditLabel}'`,
+      actionType: isScheduledFuture ? "BROADCAST_SCHEDULED" : "BROADCAST_SENT",
+      description: isScheduledFuture
+        ? `Scheduled broadcast '${auditLabel}' for ${new Date(scheduledAt).toISOString()}`
+        : `Sent broadcast '${auditLabel}'`,
       targetType: "broadcast",
       targetId: id,
-      metadata: { title, type, targetCategory, hasSticker: Boolean(stickerDocId) },
+      metadata: { title, type, targetCategory, hasSticker: Boolean(stickerDocId), status, scheduledAt },
     });
 
     const results = await db.batch([insertStmt, auditStmt]);
@@ -181,11 +207,104 @@ broadcastRoutes.post("/", requirePermission("send_broadcasts"), async (c) => {
       id,
       title,
       message,
-      sentAt: now,
+      sentAt: effectiveSentAt,
+      status,
+      scheduledAt,
+      updatedAt: now,
       targetCategory,
       ...(stickerDocId ? { stickerDocId, stickerAccessHash, stickerDcId, stickerEmoji } : {}),
     },
   }, 201);
+});
+
+// PUT /api/broadcasts/:id - Edit a pending scheduled broadcast before send
+broadcastRoutes.put("/:id", requirePermission("send_broadcasts"), async (c) => {
+  const user = c.get("user");
+  const id = c.req.param("id");
+  const body = await c.req.json().catch(() => null);
+  if (!id || id.length > 128 || !body || typeof body !== "object" || Array.isArray(body)) {
+    return c.json({ success: false, error: "Invalid scheduled broadcast update payload" }, 400);
+  }
+  const db = c.env.DB;
+  const { hasSchedule } = await getNotificationColumnFlags(db);
+  if (!hasSchedule) {
+    return c.json({ success: false, error: "Scheduled broadcasts require migration 0039" }, 503);
+  }
+  const existing = await db.prepare("SELECT * FROM notifications WHERE id = ?").bind(id).first<any>();
+  if (!existing) {
+    return c.json({ success: false, error: "Broadcast not found" }, 404);
+  }
+  if (String(existing.status || "sent") !== "scheduled") {
+    return c.json({ success: false, error: "Only pending scheduled broadcasts can be edited before send" }, 409);
+  }
+  const nextTitle = typeof (body as any).title === "string" ? (body as any).title.trim() : String(existing.title || "");
+  const nextMessage = typeof (body as any).message === "string"
+    ? (body as any).message.trim()
+    : (typeof (body as any).body === "string" ? (body as any).body.trim() : String(existing.message || ""));
+  if ((!nextTitle && !nextMessage && !existing.sticker_doc_id) || nextTitle.length > 120 || nextMessage.length > 4000) {
+    return c.json({ success: false, error: "Invalid broadcast title or message" }, 400);
+  }
+  const now = Date.now();
+  let nextScheduledAt = Number(existing.scheduled_at || existing.sent_at || 0);
+  if ((body as any).scheduledAt !== undefined && (body as any).scheduledAt !== null) {
+    const candidate = Number((body as any).scheduledAt);
+    if (!Number.isSafeInteger(candidate) || candidate <= now) {
+      return c.json({ success: false, error: "scheduledAt must be a future epoch millisecond timestamp" }, 400);
+    }
+    nextScheduledAt = candidate;
+  }
+
+  const updateStmt = db
+    .prepare(
+      "UPDATE notifications SET title = ?, message = ?, scheduled_at = ?, sent_at = ?, updated_at = ? WHERE id = ? AND status = 'scheduled'"
+    )
+    .bind(nextTitle, nextMessage, nextScheduledAt, nextScheduledAt, now, id);
+  const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
+    actionType: "BROADCAST_SCHEDULE_UPDATED",
+    description: `Updated scheduled broadcast '${nextTitle || id}'`,
+    targetType: "broadcast",
+    targetId: id,
+    metadata: { title: nextTitle, scheduledAt: nextScheduledAt },
+    condition: { sql: "changes() = 1", bindings: [] },
+  });
+  const results = await db.batch([updateStmt, auditStmt]);
+  if ((results[0]?.meta?.changes ?? 0) !== 1) {
+    return c.json({ success: false, error: "Broadcast could not be updated; it may already have been sent or cancelled" }, 409);
+  }
+  return c.json({
+    success: true,
+    data: { id, title: nextTitle, message: nextMessage, scheduledAt: nextScheduledAt, sentAt: nextScheduledAt, status: "scheduled", updatedAt: now },
+  });
+});
+
+// POST /api/broadcasts/:id/cancel - Cancel a pending scheduled broadcast before send
+broadcastRoutes.post("/:id/cancel", requirePermission("send_broadcasts"), async (c) => {
+  const user = c.get("user");
+  const id = c.req.param("id");
+  const db = c.env.DB;
+  if (!id || id.length > 128) {
+    return c.json({ success: false, error: "Invalid broadcast ID" }, 400);
+  }
+  const { hasSchedule } = await getNotificationColumnFlags(db);
+  if (!hasSchedule) {
+    return c.json({ success: false, error: "Scheduled broadcasts require migration 0039" }, 503);
+  }
+  const now = Date.now();
+  const cancelStmt = db
+    .prepare("UPDATE notifications SET status = 'cancelled', updated_at = ? WHERE id = ? AND status = 'scheduled'")
+    .bind(now, id);
+  const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
+    actionType: "BROADCAST_CANCELLED",
+    description: `Cancelled scheduled broadcast '${id}'`,
+    targetType: "broadcast",
+    targetId: id,
+    condition: { sql: "changes() = 1", bindings: [] },
+  });
+  const results = await db.batch([cancelStmt, auditStmt]);
+  if ((results[0]?.meta?.changes ?? 0) !== 1) {
+    return c.json({ success: false, error: "Pending scheduled broadcast not found or already processed" }, 409);
+  }
+  return c.json({ success: true, data: { id, status: "cancelled", updatedAt: now } });
 });
 
 // DELETE /api/broadcasts/:id - Delete single broadcast (Admin)

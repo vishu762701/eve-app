@@ -58,6 +58,7 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
     private static final int ID_ACT_GRANT_PREMIUM = 202;
     private static final int ID_ACT_EXTEND_PREMIUM = 203;
     private static final int ID_ACT_REVOKE_PREMIUM = 204;
+    private static final int ID_ACT_RESET_ATTEMPT_LOCK = 205;
 
     private static final int ID_PERF_RETRY = 301;
     private static final int ID_PERF_TOTAL = 302;
@@ -294,6 +295,13 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
                         student.disabled ? "Enable Account" : "Suspend Account",
                         student.disabled ? "Restore student login and test access" : "Block login and mock test access",
                         null));
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        ID_ACT_RESET_ATTEMPT_LOCK,
+                        IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
+                        R.drawable.msg_retry,
+                        "Reset Attempt Lock",
+                        "Unlock 3-attempt cap & stuck sessions (audit logged)",
+                        null));
             }
             if (canManagePremium) {
                 items.add(SettingsActivity.SettingCell.Factory.of(
@@ -399,6 +407,9 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
             case ID_ACT_REVOKE_PREMIUM:
                 confirmRevokePremium();
                 break;
+            case ID_ACT_RESET_ATTEMPT_LOCK:
+                confirmResetAttemptLock();
+                break;
             case ID_PERF_RETRY:
                 loadAttempts();
                 break;
@@ -470,6 +481,39 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
                         "Premium access revoked."))
                 .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
                 .makeRed(AlertDialog.BUTTON_POSITIVE)
+                .create());
+    }
+
+    private void confirmResetAttemptLock() {
+        Activity activity = getParentActivity();
+        if (activity == null) return;
+        showDialog(new AlertDialog.Builder(activity, getResourceProvider())
+                .setTitle("Reset Attempt Lock?")
+                .setMessage("Clear attempt locks and active test sessions for " + student.displayName
+                        + "? Completed test history stays preserved and this action is audit-logged.")
+                .setPositiveButton("Reset Lock", (d, w) -> {
+                    EveAdminRepository.ResultCallback<String> cb = new EveAdminRepository.ResultCallback<String>() {
+                        @Override
+                        public void onSuccess(String msg) {
+                            if (destroyed) return;
+                            BulletinFactory.of(EveAdminStudentDetailFragment.this)
+                                    .createSimpleBulletin(R.raw.contact_check, msg).show();
+                            loadAttempts();
+                        }
+
+                        @Override
+                        public void onError(String message, int httpStatus) {
+                            if (destroyed) return;
+                            BulletinFactory.of(EveAdminStudentDetailFragment.this)
+                                    .createErrorBulletin(message != null ? message : "Lock reset failed.").show();
+                        }
+                    };
+                    repo.runWithAdminToken(cb, token -> {
+                        repo.resetStudentAttemptLock(token, student.id, "");
+                        repo.postSuccess(cb, "Attempt locks unlocked for student.");
+                    });
+                })
+                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
                 .create());
     }
 

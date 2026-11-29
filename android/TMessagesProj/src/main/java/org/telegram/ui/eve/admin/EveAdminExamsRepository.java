@@ -452,4 +452,29 @@ public final class EveAdminExamsRepository {
         core.client.postJsonRoot("/api/exams/" + EveAdminRepoCore.encode(sourceExamId) + "/syllabus/reassign", token, payload);
         core.invalidateExamAndTestCaches(null);
     }
+
+    public int bulkDeleteQuestions(String token, List<String> ids) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            JSONArray arr = new JSONArray();
+            if (ids != null) {
+                for (String id : ids) arr.put(id);
+            }
+            payload.put("ids", arr);
+        } catch (JSONException ignored) {
+            // Literal JSON keys with JSONArray value cannot throw JSONException.
+        }
+        JSONObject root = core.client.postJsonRoot("/api/questions/bulk-delete", token, payload);
+        core.invalidateExamAndTestCaches(null);
+        return root != null ? root.optInt("count", ids != null ? ids.size() : 0) : 0;
+    }
+
+    public JSONObject regenerateGeneratedTest(String token, String testId) throws EveBackendClient.BackendException {
+        JSONObject root = core.client.postJsonRoot(
+                "/api/generated-tests/" + EveAdminRepoCore.encode(testId) + "/regenerate",
+                token,
+                new JSONObject());
+        core.invalidateExamAndTestCaches(null);
+        return root != null ? root.optJSONObject("data") : null;
+    }
 }

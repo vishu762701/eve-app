@@ -24,6 +24,7 @@ import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.BottomSheet;
+import org.telegram.ui.ActionBar.SimpleActionBarMenu;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.EditTextBoldCursor;
@@ -71,6 +72,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
     private static final int ID_MOD_BANNERS = 1104;
     private static final int ID_MOD_ANNOUNCEMENTS_QUIZZES = 1105;
     private static final int ID_MOD_AI_PROMPT_STUDIO = 1106;
+    private static final int ID_MOD_TEST_REVIEW_QUEUE = 1107;
 
     // 2. People
     private static final int ID_MOD_STUDENTS = 1301;
@@ -83,12 +85,21 @@ public class EveAdminControlCenterActivity extends BaseFragment {
     private static final int ID_MOD_REPORTS = 1601;
     private static final int ID_MOD_FEEDBACK = 1602;
     private static final int ID_MOD_CRASHES = 1603;
+    private static final int ID_MOD_MODERATION_INBOX = 1604;
 
     // 5. System
     private static final int ID_MOD_INSIGHTS_SYSTEM = 1701;
     private static final int ID_MOD_API_USAGE = 1702;
     private static final int ID_MOD_APP_CONFIG = 1703;
     private static final int ID_MOD_AUDIT = 1704;
+    private static final int ID_MOD_INCIDENTS_BOARD = 1705;
+
+    private static final int MENU_GLOBAL_SEARCH = 1;
+    private static final int BASE_SEARCH_STUDENT_ID = 2000;
+    private static final int BASE_SEARCH_EXAM_ID = 3000;
+    private static final int BASE_SEARCH_TEST_ID = 4000;
+    private static final int BASE_SEARCH_QUESTION_ID = 5000;
+    private static final int BASE_SEARCH_BROADCAST_ID = 6000;
 
     @NonNull
     public static List<String> getGroupedCategoryTitles() {
@@ -160,7 +171,23 @@ public class EveAdminControlCenterActivity extends BaseFragment {
     private EveAdminRepository.ResultCallback<EveAdminModels.DashboardSnapshot> activeCallback;
     private EveAdminModels.DashboardSnapshot snapshot;
     private EveAdminModels.AppConfigModel appConfig;
+    private String globalSearchQuery = "";
+    private int globalSearchSeq = 0;
+    private boolean globalSearchLoading = false;
+    private EveAdminModels.GlobalSearchResult globalSearchResult;
+    private final Runnable debouncedSearchRunnable = this::executeGlobalSearch;
     private final EveAdminUiChrome.AutoSyncController autoSync = new EveAdminUiChrome.AutoSyncController(this::refreshDashboard);
+
+    @Override
+    public boolean onBackPressed(boolean invoked) {
+        if (simpleActionBar != null && simpleActionBar.isSearchFieldVisible()) {
+            if (invoked) {
+                simpleActionBar.closeSearchField();
+            }
+            return false;
+        }
+        return super.onBackPressed(invoked);
+    }
 
     @Override
     public boolean onFragmentCreate() {
@@ -232,6 +259,16 @@ public class EveAdminControlCenterActivity extends BaseFragment {
         );
         listView = chrome.listView;
 
+        if (simpleActionBar != null) {
+            SimpleActionBarMenu menu = simpleActionBar.createMenu();
+            EveAdminUiChrome.attachSearchItem(
+                    menu,
+                    MENU_GLOBAL_SEARCH,
+                    "Search students, exams, tests, questions...",
+                    getResourceProvider(),
+                    this::onGlobalSearchQueryChanged);
+        }
+
         fragmentView = chrome.rootView;
         refreshDashboard();
         loadLiveAppConfig();
@@ -283,6 +320,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
     @Override
     public void onFragmentDestroy() {
         destroyed = true;
+        AndroidUtilities.cancelRunOnUIThread(debouncedSearchRunnable);
         autoSync.destroy();
         activeRequestSeq++;
         if (activeCallback != null) {
@@ -409,6 +447,11 @@ public class EveAdminControlCenterActivity extends BaseFragment {
             return;
         }
 
+        if (!globalSearchQuery.isEmpty()) {
+            fillGlobalSearchItems(items);
+            return;
+        }
+
         // Card 1: Top Compact Status Card (Owner Avatar + Name/Email + Role badge + summary)
         String ownerDisplayName = cached != null && !TextUtils.isEmpty(cached.displayName)
                 ? cached.displayName
@@ -495,6 +538,13 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                                 ? (snapshot.liveTests + " live \u2022 " + snapshot.draftTests + " draft")
                                 : "Publish, preview, assemble & schedule mock tests",
                         hasSnapshot ? String.valueOf(snapshot.totalTests) : null));
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        ID_MOD_TEST_REVIEW_QUEUE,
+                        IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
+                        R.drawable.msg_recent,
+                        "Test Review Queue",
+                        "Approve, reject, regenerate & view AI errors",
+                        hasSnapshot && snapshot.draftTests > 0 ? String.valueOf(snapshot.draftTests) : null));
             }
             if (canQuestions) {
                 items.add(SettingsActivity.SettingCell.Factory.of(
@@ -581,6 +631,13 @@ public class EveAdminControlCenterActivity extends BaseFragment {
             items.add(UItem.asHeader("Quality"));
             if (canModeration) {
                 items.add(SettingsActivity.SettingCell.Factory.of(
+                        ID_MOD_MODERATION_INBOX,
+                        IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
+                        R.drawable.msg_discuss,
+                        "Moderation Inbox",
+                        "Unified reports & student feedback workflow",
+                        hasSnapshot && snapshot.pendingReports > 0 ? String.valueOf(snapshot.pendingReports) : null));
+                items.add(SettingsActivity.SettingCell.Factory.of(
                         ID_MOD_REPORTS,
                         IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
                         R.drawable.msg_report,
@@ -596,6 +653,13 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                         null));
             }
             if (canAnalytics) {
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        ID_MOD_INCIDENTS_BOARD,
+                        IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
+                        R.drawable.msg_warning,
+                        "Health & Incidents Board",
+                        "Crashes, API usage, cron & AI generation errors",
+                        null));
                 items.add(SettingsActivity.SettingCell.Factory.of(
                         ID_MOD_CRASHES,
                         IconBackgroundColors.ORANGE_DEEP.top, IconBackgroundColors.ORANGE_DEEP.bottom,
@@ -672,6 +736,9 @@ public class EveAdminControlCenterActivity extends BaseFragment {
             case ID_MOD_GENERATED_TESTS:
                 presentFragment(new EveAdminGeneratedTestsFragment());
                 break;
+            case ID_MOD_TEST_REVIEW_QUEUE:
+                presentFragment(new EveAdminGeneratedTestsReviewFragment());
+                break;
             case ID_MOD_QUESTIONS:
                 openQuestionsPicker();
                 break;
@@ -693,11 +760,17 @@ public class EveAdminControlCenterActivity extends BaseFragment {
             case ID_MOD_PREMIUM_HUB:
                 presentFragment(new EveAdminPremiumHubFragment());
                 break;
+            case ID_MOD_MODERATION_INBOX:
+                presentFragment(new EveAdminModerationInboxFragment());
+                break;
             case ID_MOD_REPORTS:
                 presentFragment(new EveAdminFlaggedReportsFragment());
                 break;
             case ID_MOD_FEEDBACK:
                 presentFragment(new EveAdminFeedbackFragment());
+                break;
+            case ID_MOD_INCIDENTS_BOARD:
+                presentFragment(new EveAdminIncidentsBoardFragment(profile));
                 break;
             case ID_MOD_CRASHES:
                 presentFragment(new EveAdminCrashReportsFragment(profile));
@@ -714,7 +787,234 @@ public class EveAdminControlCenterActivity extends BaseFragment {
             case ID_MOD_AUDIT:
                 presentFragment(new EveAdminAuditLogFragment());
                 break;
+            default:
+                handleGlobalSearchClick(item.id);
+                break;
         }
+    }
+
+    private void onGlobalSearchQueryChanged(String query) {
+        globalSearchQuery = query != null ? query.trim() : "";
+        AndroidUtilities.cancelRunOnUIThread(debouncedSearchRunnable);
+        if (globalSearchQuery.isEmpty()) {
+            globalSearchLoading = false;
+            globalSearchResult = null;
+            globalSearchSeq++;
+            updateList();
+            return;
+        }
+        globalSearchLoading = true;
+        updateList();
+        AndroidUtilities.runOnUIThread(debouncedSearchRunnable, 260L);
+    }
+
+    private void executeGlobalSearch() {
+        if (destroyed || globalSearchQuery.isEmpty()) {
+            return;
+        }
+        final int seq = ++globalSearchSeq;
+        final String querySnapshot = globalSearchQuery;
+        EveAdminRepository.ResultCallback<EveAdminModels.GlobalSearchResult> cb =
+                new EveAdminRepository.ResultCallback<EveAdminModels.GlobalSearchResult>() {
+                    @Override
+                    public void onSuccess(EveAdminModels.GlobalSearchResult data) {
+                        if (destroyed || seq != globalSearchSeq) return;
+                        globalSearchLoading = false;
+                        globalSearchResult = data;
+                        updateList();
+                    }
+
+                    @Override
+                    public void onError(String message, int httpStatus) {
+                        if (destroyed || seq != globalSearchSeq) return;
+                        globalSearchLoading = false;
+                        EveErrorReporter.reportAsyncFailure("EveAdminControlCenterActivity", "globalSearch", message, httpStatus);
+                        updateList();
+                    }
+                };
+        repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.globalAdminSearch(token, querySnapshot)));
+    }
+
+    private void fillGlobalSearchItems(ArrayList<UItem> items) {
+        String q = globalSearchQuery.toLowerCase(Locale.US);
+        boolean anyResult = false;
+
+        // Matching Admin Modules
+        List<UItem> moduleMatches = new ArrayList<>();
+        Object[][] quickModules = new Object[][] {
+                { ID_MOD_EXAMS, "Exams & Syllabus", "Content" },
+                { ID_MOD_GENERATED_TESTS, "Generated Tests", "Content" },
+                { ID_MOD_TEST_REVIEW_QUEUE, "Test Review Queue", "Content" },
+                { ID_MOD_QUESTIONS, "Questions", "Content" },
+                { ID_MOD_BANNERS, "Home Banners", "Content" },
+                { ID_MOD_ANNOUNCEMENTS_QUIZZES, "Announcements & Quizzes", "Content" },
+                { ID_MOD_AI_PROMPT_STUDIO, "AI Prompt Studio", "Content" },
+                { ID_MOD_STUDENTS, "Students", "People" },
+                { ID_MOD_ADMINS, "Admin Roles", "People" },
+                { ID_MOD_PREMIUM_HUB, "Premium & Payments", "Revenue" },
+                { ID_MOD_MODERATION_INBOX, "Moderation Inbox", "Quality" },
+                { ID_MOD_REPORTS, "Moderation & Reports", "Quality" },
+                { ID_MOD_FEEDBACK, "Feedback", "Quality" },
+                { ID_MOD_INCIDENTS_BOARD, "Health & Incidents Board", "Quality" },
+                { ID_MOD_CRASHES, "Crash Reports", "Quality" },
+                { ID_MOD_INSIGHTS_SYSTEM, "Analytics & Health", "System" },
+                { ID_MOD_API_USAGE, "API Usage", "System" },
+                { ID_MOD_APP_CONFIG, "App & AI Settings", "System" },
+                { ID_MOD_AUDIT, "Audit Log", "System" },
+        };
+        for (Object[] mod : quickModules) {
+            String title = (String) mod[1];
+            String cat = (String) mod[2];
+            if (title.toLowerCase(Locale.US).contains(q) || cat.toLowerCase(Locale.US).contains(q)) {
+                moduleMatches.add(SettingsActivity.SettingCell.Factory.of(
+                        (Integer) mod[0],
+                        IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
+                        R.drawable.msg_search, title, cat, "Open"));
+            }
+        }
+        if (!moduleMatches.isEmpty()) {
+            anyResult = true;
+            items.add(UItem.asHeader("Admin Modules"));
+            items.addAll(moduleMatches);
+            items.add(UItem.asShadow(null));
+        }
+
+        if (globalSearchLoading && globalSearchResult == null) {
+            items.add(UItem.asFlicker(FlickerLoadingView.DIALOG_CELL_TYPE));
+            items.add(UItem.asFlicker(FlickerLoadingView.DIALOG_CELL_TYPE));
+            return;
+        }
+
+        if (globalSearchResult != null) {
+            if (!globalSearchResult.students.isEmpty()) {
+                anyResult = true;
+                items.add(UItem.asHeader("Students (" + globalSearchResult.students.size() + ")"));
+                for (int i = 0; i < globalSearchResult.students.size(); i++) {
+                    EveAdminModels.AdminStudentItem s = globalSearchResult.students.get(i);
+                    items.add(SettingsActivity.SettingCell.Factory.of(
+                            BASE_SEARCH_STUDENT_ID + i,
+                            IconBackgroundColors.BLUE_LIGHT.top, IconBackgroundColors.BLUE_LIGHT.bottom,
+                            R.drawable.settings_account,
+                            s.displayName,
+                            (!TextUtils.isEmpty(s.email) ? s.email : s.category),
+                            s.disabled ? "Suspended" : "Active"));
+                }
+                items.add(UItem.asShadow(null));
+            }
+            if (!globalSearchResult.exams.isEmpty()) {
+                anyResult = true;
+                items.add(UItem.asHeader("Exams (" + globalSearchResult.exams.size() + ")"));
+                for (int i = 0; i < globalSearchResult.exams.size(); i++) {
+                    EveAdminModels.AdminExamItem ex = globalSearchResult.exams.get(i);
+                    items.add(SettingsActivity.SettingCell.Factory.of(
+                            BASE_SEARCH_EXAM_ID + i,
+                            IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
+                            R.drawable.msg_folders,
+                            ex.examName,
+                            ex.category + " • " + ex.questionCount + " Qs",
+                            ex.publishMode));
+                }
+                items.add(UItem.asShadow(null));
+            }
+            if (!globalSearchResult.generatedTests.isEmpty()) {
+                anyResult = true;
+                items.add(UItem.asHeader("Mock Tests (" + globalSearchResult.generatedTests.size() + ")"));
+                for (int i = 0; i < globalSearchResult.generatedTests.size(); i++) {
+                    EveAdminModels.AdminGeneratedTestItem t = globalSearchResult.generatedTests.get(i);
+                    items.add(SettingsActivity.SettingCell.Factory.of(
+                            BASE_SEARCH_TEST_ID + i,
+                            IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
+                            R.drawable.msg_list,
+                            t.title,
+                            t.examName + " • " + t.questionCount + " Qs",
+                            t.status));
+                }
+                items.add(UItem.asShadow(null));
+            }
+            if (!globalSearchResult.questions.isEmpty()) {
+                anyResult = true;
+                items.add(UItem.asHeader("Questions (" + globalSearchResult.questions.size() + ")"));
+                for (int i = 0; i < globalSearchResult.questions.size(); i++) {
+                    EveAdminModels.AdminQuestionItem qq = globalSearchResult.questions.get(i);
+                    items.add(SettingsActivity.SettingCell.Factory.of(
+                            BASE_SEARCH_QUESTION_ID + i,
+                            IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
+                            R.drawable.msg_info,
+                            qq.questionText,
+                            !TextUtils.isEmpty(qq.topic) ? qq.topic : "Question Bank",
+                            null));
+                }
+                items.add(UItem.asShadow(null));
+            }
+            if (!globalSearchResult.broadcasts.isEmpty()) {
+                anyResult = true;
+                items.add(UItem.asHeader("Broadcasts (" + globalSearchResult.broadcasts.size() + ")"));
+                for (int i = 0; i < globalSearchResult.broadcasts.size(); i++) {
+                    EveAdminModels.BroadcastItem b = globalSearchResult.broadcasts.get(i);
+                    items.add(SettingsActivity.SettingCell.Factory.of(
+                            BASE_SEARCH_BROADCAST_ID + i,
+                            IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
+                            R.drawable.msg_send,
+                            !TextUtils.isEmpty(b.title) ? b.title : "Announcement",
+                            b.message,
+                            b.status));
+                }
+                items.add(UItem.asShadow(null));
+            }
+        }
+        if (!anyResult && !globalSearchLoading) {
+            items.add(UItem.asShadow("No matching admin modules, students, exams, tests, or questions for \"" + globalSearchQuery + "\"."));
+        }
+    }
+
+    private void handleGlobalSearchClick(int id) {
+        if (globalSearchResult == null) return;
+        if (id >= BASE_SEARCH_STUDENT_ID && id < BASE_SEARCH_EXAM_ID) {
+            int idx = id - BASE_SEARCH_STUDENT_ID;
+            if (idx >= 0 && idx < globalSearchResult.students.size()) {
+                presentFragment(new EveAdminStudentDetailFragment(globalSearchResult.students.get(idx), this::refreshDashboard));
+            }
+        } else if (id >= BASE_SEARCH_EXAM_ID && id < BASE_SEARCH_TEST_ID) {
+            int idx = id - BASE_SEARCH_EXAM_ID;
+            if (idx >= 0 && idx < globalSearchResult.exams.size()) {
+                presentFragment(new EveAdminExamDetailFragment(globalSearchResult.exams.get(idx), this::refreshDashboard));
+            }
+        } else if (id >= BASE_SEARCH_TEST_ID && id < BASE_SEARCH_QUESTION_ID) {
+            int idx = id - BASE_SEARCH_TEST_ID;
+            if (idx >= 0 && idx < globalSearchResult.generatedTests.size()) {
+                presentFragment(new EveAdminGeneratedTestsReviewFragment());
+            }
+        } else if (id >= BASE_SEARCH_QUESTION_ID && id < BASE_SEARCH_BROADCAST_ID) {
+            int idx = id - BASE_SEARCH_QUESTION_ID;
+            if (idx >= 0 && idx < globalSearchResult.questions.size()) {
+                EveAdminModels.AdminQuestionItem qItem = globalSearchResult.questions.get(idx);
+                EveAdminModels.AdminExamItem targetExam = findExamById(qItem.examId);
+                if (targetExam != null) {
+                    presentFragment(new EveAdminQuestionsFragment(targetExam));
+                } else {
+                    openQuestionsPicker();
+                }
+            }
+        } else if (id >= BASE_SEARCH_BROADCAST_ID) {
+            presentFragment(new EveAdminBroadcastsFragment());
+        }
+    }
+
+    @Nullable
+    private EveAdminModels.AdminExamItem findExamById(@Nullable String examId) {
+        if (TextUtils.isEmpty(examId)) return null;
+        if (snapshot != null && snapshot.exams != null) {
+            for (EveAdminModels.AdminExamItem ex : snapshot.exams) {
+                if (examId.equals(ex.id)) return ex;
+            }
+        }
+        EveAdminRepository.ExamsCatalogData cat = repo.getCachedExamsCatalog();
+        if (cat != null && cat.exams != null) {
+            for (EveAdminModels.AdminExamItem ex : cat.exams) {
+                if (examId.equals(ex.id)) return ex;
+            }
+        }
+        return null;
     }
 
     private void openMaintenanceEditor() {

@@ -339,4 +339,72 @@ public final class EveAdminSystemModels {
         }
         return out;
     }
+
+    public static EveAdminModels.GlobalSearchResult parseGlobalSearchResult(JSONObject data) {
+        if (data == null) {
+            return new EveAdminModels.GlobalSearchResult("", null, null, null, null, null);
+        }
+        return new EveAdminModels.GlobalSearchResult(
+                clean(data, "query", ""),
+                EveAdminUserModels.parseStudentList(data.optJSONArray("students")),
+                EveAdminExamModels.parseExamList(data.optJSONArray("exams")),
+                EveAdminExamModels.parseGeneratedTestList(data.optJSONArray("generatedTests")),
+                EveAdminExamModels.parseQuestionList(data.optJSONArray("questions")),
+                EveAdminContentModels.parseBroadcastList(data.optJSONArray("broadcasts"))
+        );
+    }
+
+    public static EveAdminModels.IncidentsBoardData parseIncidentsBoard(JSONObject data) {
+        if (data == null) {
+            return new EveAdminModels.IncidentsBoardData(0, null, 0, 0, 0, "", 0L, "idle", "", 0, 0, 0, null, null);
+        }
+        JSONObject usage = data.optJSONObject("apiUsage");
+        JSONObject cron = data.optJSONObject("cronStatus");
+        List<EveAdminModels.CrashSignatureItem> crashes = parseCrashSignatureList(data.optJSONArray("topCrashes"));
+        List<EveAdminModels.GenerationErrorItem> errors = new ArrayList<>();
+        JSONArray errArr = data.optJSONArray("generationErrors");
+        if (errArr != null) {
+            for (int i = 0; i < errArr.length(); i++) {
+                JSONObject o = errArr.optJSONObject(i);
+                if (o == null) continue;
+                errors.add(new EveAdminModels.GenerationErrorItem(
+                        clean(o, "examId", ""),
+                        clean(o, "examName", ""),
+                        clean(o, "category", ""),
+                        clean(o, "status", "failed"),
+                        clean(o, "error", ""),
+                        o.optLong("timestamp", 0L)
+                ));
+            }
+        }
+        List<EveAdminModels.GenerationJobItem> jobs = parseGenerationJobList(data.optJSONArray("failedJobs"));
+        return new EveAdminModels.IncidentsBoardData(
+                data.optInt("openCrashesCount", crashes.size()),
+                crashes,
+                usage != null ? usage.optInt("geminiCalls", 0) : 0,
+                usage != null ? usage.optInt("geminiSuccessfulCalls", 0) : 0,
+                usage != null ? usage.optInt("geminiFailedCalls", 0) : 0,
+                usage != null ? clean(usage, "yearMonth", "") : "",
+                cron != null ? cron.optLong("lastRunAt", 0L) : 0L,
+                cron != null ? clean(cron, "lastStatus", "idle") : "idle",
+                cron != null ? clean(cron, "lastMessage", "") : "",
+                cron != null ? cron.optInt("autoGenExamsCount", 0) : 0,
+                cron != null ? cron.optInt("pendingScheduledBroadcasts", 0) : 0,
+                cron != null ? cron.optInt("staleLeasesCount", 0) : 0,
+                errors,
+                jobs
+        );
+    }
+
+    public static EveAdminModels.CsvExportBundle parseCsvExportBundle(JSONObject data) {
+        if (data == null) {
+            return new EveAdminModels.CsvExportBundle("", "export.csv", "", 0);
+        }
+        return new EveAdminModels.CsvExportBundle(
+                clean(data, "type", ""),
+                clean(data, "filename", "export.csv"),
+                clean(data, "csv", ""),
+                data.optInt("rowCount", 0)
+        );
+    }
 }
