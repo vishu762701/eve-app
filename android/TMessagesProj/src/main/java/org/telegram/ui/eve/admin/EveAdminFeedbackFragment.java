@@ -24,6 +24,7 @@ import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.EditTextEmoji;
 import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.IconBackgroundColors;
+import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.UItem;
@@ -40,6 +41,7 @@ import java.util.List;
  */
 public class EveAdminFeedbackFragment extends BaseFragment {
 
+    private static final int MENU_SEARCH = 2;
     private static final int MENU_ADD_POST = 1;
 
     private static final int ID_RETRY = 101;
@@ -51,6 +53,9 @@ public class EveAdminFeedbackFragment extends BaseFragment {
     private EveAdminUiChrome.Chrome chrome;
     private List<EveAdminModels.FeedbackMessageItem> messages = Collections.emptyList();
     private List<EveAdminModels.FeedbackPostItem> posts = Collections.emptyList();
+    private final List<EveAdminModels.FeedbackMessageItem> filteredMessages = new ArrayList<>();
+    private final List<EveAdminModels.FeedbackPostItem> filteredPosts = new ArrayList<>();
+    private String searchQuery = "";
     private boolean loading = true;
     private boolean destroyed = false;
     private String errorText = "";
@@ -88,6 +93,15 @@ public class EveAdminFeedbackFragment extends BaseFragment {
     }
 
     @Override
+    public boolean onBackPressed(boolean invoked) {
+        if (simpleActionBar != null && simpleActionBar.isSearchFieldVisible()) {
+            if (invoked) simpleActionBar.closeSearchField();
+            return false;
+        }
+        return super.onBackPressed(invoked);
+    }
+
+    @Override
     public View createView(Context context) {
         destroyed = false;
         setHasOwnBackground(true);
@@ -102,8 +116,10 @@ public class EveAdminFeedbackFragment extends BaseFragment {
                 "Student Feedback",
                 "Loading...",
                 false,
+                false,
                 this::fillItems,
                 this::onClick,
+                this::onLongClick,
                 new ActionBar.ActionBarMenuOnItemClick() {
                     @Override
                     public void onItemClick(int id) {
@@ -120,6 +136,10 @@ public class EveAdminFeedbackFragment extends BaseFragment {
 
         if (simpleActionBar != null) {
             SimpleActionBarMenu menu = simpleActionBar.createMenu();
+            EveAdminUiChrome.attachSearchItem(menu, MENU_SEARCH, "Search feedback or student", getResourceProvider(), q -> {
+                searchQuery = q;
+                applyFilter();
+            });
             menu.addItem(MENU_ADD_POST, R.drawable.msg_add, getResourceProvider());
         }
 
@@ -162,8 +182,7 @@ public class EveAdminFeedbackFragment extends BaseFragment {
                         messages = msgData != null ? msgData : Collections.emptyList();
                         loading = false;
                         autoSync.markSynced();
-                        updateSubtitle();
-                        updateList();
+                        applyFilter();
                     }
 
                     @Override
@@ -176,8 +195,7 @@ public class EveAdminFeedbackFragment extends BaseFragment {
                         if (!messages.isEmpty() || !posts.isEmpty()) {
                             BulletinFactory.of(EveAdminFeedbackFragment.this).createErrorBulletin(errorText).show();
                         }
-                        updateSubtitle();
-                        updateList();
+                        applyFilter();
                     }
                 };
 
@@ -193,10 +211,34 @@ public class EveAdminFeedbackFragment extends BaseFragment {
             AndroidUtilities.runOnUIThread(() -> {
                 if (!destroyed) {
                     posts = finalPosts != null ? finalPosts : Collections.emptyList();
+                    applyFilter();
                 }
             });
             repo.postSuccess(cb, msgs);
         });
+    }
+
+    private void applyFilter() {
+        filteredMessages.clear();
+        filteredPosts.clear();
+        String q = searchQuery != null ? searchQuery.trim().toLowerCase(java.util.Locale.US) : "";
+        for (EveAdminModels.FeedbackMessageItem m : messages) {
+            if (m == null) continue;
+            if (q.isEmpty() || m.userEmail.toLowerCase(java.util.Locale.US).contains(q)
+                    || m.message.toLowerCase(java.util.Locale.US).contains(q)
+                    || (m.adminReply != null && m.adminReply.toLowerCase(java.util.Locale.US).contains(q))) {
+                filteredMessages.add(m);
+            }
+        }
+        for (EveAdminModels.FeedbackPostItem p : posts) {
+            if (p == null) continue;
+            if (q.isEmpty() || p.title.toLowerCase(java.util.Locale.US).contains(q)
+                    || p.message.toLowerCase(java.util.Locale.US).contains(q)) {
+                filteredPosts.add(p);
+            }
+        }
+        updateSubtitle();
+        updateList();
     }
 
     private void updateSubtitle() {
@@ -241,12 +283,14 @@ public class EveAdminFeedbackFragment extends BaseFragment {
             return;
         }
 
-        items.add(UItem.asHeader("Feedback Messages"));
-        if (messages.isEmpty()) {
-            items.add(UItem.asShadow("No student feedback messages."));
+        items.add(UItem.asHeader("Feedback Messages (" + filteredMessages.size() + ")"));
+        if (filteredMessages.isEmpty()) {
+            items.add(UItem.asShadow(searchQuery.trim().isEmpty()
+                    ? "No student feedback messages."
+                    : "No feedback messages matching \"" + searchQuery.trim() + "\"."));
         } else {
-            for (int i = 0; i < messages.size(); i++) {
-                EveAdminModels.FeedbackMessageItem m = messages.get(i);
+            for (int i = 0; i < filteredMessages.size(); i++) {
+                EveAdminModels.FeedbackMessageItem m = filteredMessages.get(i);
                 boolean unread = !m.read;
                 IconBackgroundColors badgeColor = unread ? IconBackgroundColors.BLUE_LIGHT : IconBackgroundColors.GRAY;
                 String rightBadge = unread ? "New" : (!TextUtils.isEmpty(m.adminReply) ? "Replied" : "Read");
@@ -260,12 +304,14 @@ public class EveAdminFeedbackFragment extends BaseFragment {
             }
         }
 
-        items.add(UItem.asHeader("Feedback Posts"));
-        if (posts.isEmpty()) {
-            items.add(UItem.asShadow("No feedback topics posted. Tap + to create one."));
+        items.add(UItem.asHeader("Feedback Posts (" + filteredPosts.size() + ")"));
+        if (filteredPosts.isEmpty()) {
+            items.add(UItem.asShadow(searchQuery.trim().isEmpty()
+                    ? "No feedback topics posted. Tap + to create one."
+                    : "No feedback posts matching \"" + searchQuery.trim() + "\"."));
         } else {
-            for (int i = 0; i < posts.size(); i++) {
-                EveAdminModels.FeedbackPostItem p = posts.get(i);
+            for (int i = 0; i < filteredPosts.size(); i++) {
+                EveAdminModels.FeedbackPostItem p = filteredPosts.get(i);
                 items.add(SettingsActivity.SettingCell.Factory.of(
                         BASE_POST_ID + i,
                         IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
@@ -284,15 +330,46 @@ public class EveAdminFeedbackFragment extends BaseFragment {
         }
         if (item.id >= BASE_POST_ID) {
             int pIdx = item.id - BASE_POST_ID;
-            if (pIdx >= 0 && pIdx < posts.size()) {
-                showPostDetailDialog(posts.get(pIdx));
+            if (pIdx >= 0 && pIdx < filteredPosts.size()) {
+                showPostDetailDialog(filteredPosts.get(pIdx));
             }
         } else if (item.id >= BASE_MSG_ID) {
             int mIdx = item.id - BASE_MSG_ID;
-            if (mIdx >= 0 && mIdx < messages.size()) {
-                showMessageDetailDialog(messages.get(mIdx));
+            if (mIdx >= 0 && mIdx < filteredMessages.size()) {
+                showMessageDetailDialog(filteredMessages.get(mIdx));
             }
         }
+    }
+
+    private boolean onLongClick(UItem item, View view, int position, float x, float y) {
+        if (item == null || view == null) return false;
+        if (item.id >= BASE_POST_ID) {
+            int pIdx = item.id - BASE_POST_ID;
+            if (pIdx >= 0 && pIdx < filteredPosts.size()) {
+                EveAdminModels.FeedbackPostItem post = filteredPosts.get(pIdx);
+                ItemOptions options = ItemOptions.makeOptions(this, view);
+                options.add(R.drawable.msg_openin, "View Post", () -> showPostDetailDialog(post));
+                options.add(R.drawable.msg_delete, "Delete Post", true, () ->
+                        runMutation(token -> repo.deleteFeedbackPost(token, post.id), "Post deleted"));
+                options.show();
+                return true;
+            }
+        } else if (item.id >= BASE_MSG_ID) {
+            int mIdx = item.id - BASE_MSG_ID;
+            if (mIdx >= 0 && mIdx < filteredMessages.size()) {
+                EveAdminModels.FeedbackMessageItem msg = filteredMessages.get(mIdx);
+                ItemOptions options = ItemOptions.makeOptions(this, view);
+                options.add(R.drawable.msg_edit, "Reply / Inspect", () -> showMessageDetailDialog(msg));
+                if (!msg.read) {
+                    options.add(R.drawable.ic_ab_done, "Mark Read", () ->
+                            runMutation(token -> repo.markFeedbackRead(token, msg.id), "Marked as read"));
+                }
+                options.add(R.drawable.msg_delete, "Delete Message", true, () -> confirmDeleteMessage(msg));
+                options.show();
+                return true;
+            }
+        }
+        return false;
     }
 
     private void showMessageDetailDialog(EveAdminModels.FeedbackMessageItem msg) {

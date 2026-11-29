@@ -528,8 +528,8 @@ public class EveAdminStudentsFragment extends BaseFragment {
 
             statsCard.setBackground(Theme.createRoundRectDrawable(dp(12), Theme.multAlpha(gray, 0.09f)));
             totalVal.setTextColor(black);
-            premiumVal.setTextColor(0xFF9F55DF);
-            onlineVal.setTextColor(0xFF27B434);
+            premiumVal.setTextColor(Theme.getColor(Theme.key_color_purple, resourcesProvider));
+            onlineVal.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGreenText, resourcesProvider));
             bannedVal.setTextColor(red);
 
             totalLbl.setTextColor(gray);
@@ -539,7 +539,7 @@ public class EveAdminStudentsFragment extends BaseFragment {
 
             for (int i = 0; i < chips.length; i++) {
                 boolean selected = Objects.equals(chipKeys[i], activeFilter);
-                chips[i].setTextColor(selected ? 0xFFFFFFFF : black);
+                chips[i].setTextColor(selected ? Theme.getColor(Theme.key_featuredStickers_buttonText, resourcesProvider) : black);
                 chips[i].setBackground(Theme.createRoundRectDrawable(
                         dp(16),
                         selected ? blue : Theme.multAlpha(gray, 0.11f)));
@@ -551,6 +551,9 @@ public class EveAdminStudentsFragment extends BaseFragment {
             colors.add(Theme.key_windowBackgroundWhiteBlackText);
             colors.add(Theme.key_windowBackgroundWhiteGrayText);
             colors.add(Theme.key_windowBackgroundWhiteBlueText);
+            colors.add(Theme.key_windowBackgroundWhiteGreenText);
+            colors.add(Theme.key_color_purple);
+            colors.add(Theme.key_featuredStickers_buttonText);
             colors.add(Theme.key_text_RedRegular);
         }
     }
@@ -664,11 +667,11 @@ public class EveAdminStudentsFragment extends BaseFragment {
                 statusView.setTextColor(red);
                 statusView.setBackground(Theme.createRoundRectDrawable(dp(10), Theme.multAlpha(red, 0.12f)));
             } else if (isPremium) {
-                int purple = 0xFF9F55DF;
+                int purple = Theme.getColor(Theme.key_color_purple, resourcesProvider);
                 statusView.setTextColor(purple);
                 statusView.setBackground(Theme.createRoundRectDrawable(dp(10), Theme.multAlpha(purple, 0.12f)));
             } else if (isOnline) {
-                int green = 0xFF27B434;
+                int green = Theme.getColor(Theme.key_windowBackgroundWhiteGreenText, resourcesProvider);
                 statusView.setTextColor(green);
                 statusView.setBackground(Theme.createRoundRectDrawable(dp(10), Theme.multAlpha(green, 0.12f)));
             } else {
@@ -682,6 +685,8 @@ public class EveAdminStudentsFragment extends BaseFragment {
         public void addColorKeys(HashSet<Integer> colors) {
             colors.add(Theme.key_windowBackgroundWhiteBlackText);
             colors.add(Theme.key_windowBackgroundWhiteGrayText);
+            colors.add(Theme.key_windowBackgroundWhiteGreenText);
+            colors.add(Theme.key_color_purple);
             colors.add(Theme.key_text_RedRegular);
         }
 

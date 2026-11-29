@@ -16,6 +16,7 @@ import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.BaseFragment;
+import org.telegram.ui.ActionBar.SimpleActionBarMenu;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.FlickerLoadingView;
@@ -40,6 +41,7 @@ import java.util.Objects;
  */
 public class EveAdminExamAnalyticsFragment extends BaseFragment {
 
+    private static final int MENU_SEARCH = 1;
     private static final int ID_RETRY = 101;
     private static final int ID_RANGE_CHIPS = 150;
     private static final int ID_BAR_CHART = 160;
@@ -54,6 +56,7 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
     private EveAdminUiChrome.Chrome chrome;
     private List<EveAdminModels.ExamAnalyticsItem> analytics = Collections.emptyList();
     private List<EveAdminModels.QuestionAnalyticsItem> questionAnalytics = Collections.emptyList();
+    private String searchQuery = "";
     private int selectedDays = 0;
     private boolean loading = true;
     private boolean openingExam = false;
@@ -90,6 +93,15 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
     @Override
     public boolean drawEdgeNavigationBar() {
         return false;
+    }
+
+    @Override
+    public boolean onBackPressed(boolean invoked) {
+        if (simpleActionBar != null && simpleActionBar.isSearchFieldVisible()) {
+            if (invoked) simpleActionBar.closeSearchField();
+            return false;
+        }
+        return super.onBackPressed(invoked);
     }
 
     @Override
@@ -136,6 +148,13 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
                 null
         );
         listView = chrome.listView;
+        if (simpleActionBar != null) {
+            SimpleActionBarMenu menu = simpleActionBar.createMenu();
+            EveAdminUiChrome.attachSearchItem(menu, MENU_SEARCH, "Search exam or question", getResourceProvider(), q -> {
+                searchQuery = q;
+                updateList();
+            });
+        }
         fragmentView = chrome.rootView;
         reload();
         return chrome.rootView;
@@ -330,13 +349,16 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
             items.add(UItem.asShadow(null));
         }
 
-        items.add(UItem.asHeader("Exam Breakdown"));
-        if (analytics.isEmpty()) {
-            items.add(UItem.asShadow("No exam attempts recorded yet."));
+        List<EveAdminModels.ExamAnalyticsItem> visibleExams = getFilteredAnalytics();
+        items.add(UItem.asHeader("Exam Breakdown (" + visibleExams.size() + ")"));
+        if (visibleExams.isEmpty()) {
+            items.add(UItem.asShadow(searchQuery.trim().isEmpty()
+                    ? "No exam attempts recorded yet."
+                    : "No exams matching \"" + searchQuery.trim() + "\"."));
             return;
         }
-        for (int i = 0; i < analytics.size(); i++) {
-            EveAdminModels.ExamAnalyticsItem item = analytics.get(i);
+        for (int i = 0; i < visibleExams.size(); i++) {
+            EveAdminModels.ExamAnalyticsItem item = visibleExams.get(i);
             String sub = String.format(Locale.US, "%s • %d attempts • Avg %.1f • High %.1f",
                     item.category, item.attemptCount, item.averageScore, item.highestScore);
             items.add(SettingsActivity.SettingCell.Factory.of(
@@ -350,13 +372,14 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
         }
         items.add(UItem.asShadow("Tap any exam to open its Exam Detail & Mock Tests hub."));
 
+        List<EveAdminModels.QuestionAnalyticsItem> visibleQuestions = getFilteredQuestions();
         items.add(UItem.asHeader("Question Analytics (Hardest Questions)"));
-        if (questionAnalytics.isEmpty()) {
+        if (visibleQuestions.isEmpty()) {
             items.add(UItem.asShadow("No per-question analytics recorded yet."));
         } else {
-            int maxQ = Math.min(25, questionAnalytics.size());
+            int maxQ = Math.min(25, visibleQuestions.size());
             for (int i = 0; i < maxQ; i++) {
-                EveAdminModels.QuestionAnalyticsItem q = questionAnalytics.get(i);
+                EveAdminModels.QuestionAnalyticsItem q = visibleQuestions.get(i);
                 String qTitle = !TextUtils.isEmpty(q.questionText)
                         ? q.questionText
                         : ("Question #" + q.questionNumber);
@@ -379,14 +402,42 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
         }
     }
 
+    private List<EveAdminModels.ExamAnalyticsItem> getFilteredAnalytics() {
+        String q = searchQuery != null ? searchQuery.trim().toLowerCase(Locale.US) : "";
+        if (q.isEmpty()) return analytics;
+        List<EveAdminModels.ExamAnalyticsItem> out = new ArrayList<>();
+        for (EveAdminModels.ExamAnalyticsItem item : analytics) {
+            if (item.examName.toLowerCase(Locale.US).contains(q)
+                    || item.category.toLowerCase(Locale.US).contains(q)) {
+                out.add(item);
+            }
+        }
+        return out;
+    }
+
+    private List<EveAdminModels.QuestionAnalyticsItem> getFilteredQuestions() {
+        String q = searchQuery != null ? searchQuery.trim().toLowerCase(Locale.US) : "";
+        if (q.isEmpty()) return questionAnalytics;
+        List<EveAdminModels.QuestionAnalyticsItem> out = new ArrayList<>();
+        for (EveAdminModels.QuestionAnalyticsItem item : questionAnalytics) {
+            if (item.questionText.toLowerCase(Locale.US).contains(q)
+                    || item.examName.toLowerCase(Locale.US).contains(q)
+                    || item.topic.toLowerCase(Locale.US).contains(q)) {
+                out.add(item);
+            }
+        }
+        return out;
+    }
+
     private void onClick(UItem item, View view, int position, float x, float y) {
         if (item.id == ID_RETRY) {
             reload();
             return;
         }
         int idx = item.id - BASE_EXAM_ID;
-        if (idx >= 0 && idx < analytics.size()) {
-            openExamDetail(analytics.get(idx));
+        List<EveAdminModels.ExamAnalyticsItem> visible = getFilteredAnalytics();
+        if (idx >= 0 && idx < visible.size()) {
+            openExamDetail(visible.get(idx));
         }
     }
 

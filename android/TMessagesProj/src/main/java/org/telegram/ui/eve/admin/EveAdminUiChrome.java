@@ -11,6 +11,7 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -28,9 +29,12 @@ import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
 import org.telegram.messenger.Utilities;
 import org.telegram.ui.ActionBar.ActionBar;
+import org.telegram.ui.ActionBar.ActionBarMenuItem;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.SimpleActionBar;
+import org.telegram.ui.ActionBar.SimpleActionBarMenu;
 import org.telegram.ui.ActionBar.Theme;
+import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Cells.CheckBoxCell;
 import org.telegram.ui.Cells.DialogRadioCell;
 import org.telegram.ui.Cells.HeaderCell;
@@ -332,6 +336,50 @@ public final class EveAdminUiChrome {
 
     public static void addTopSpace(ArrayList<UItem> items) {
         items.add(UItem.asSpace(ActionBar.getCurrentActionBarHeight()));
+    }
+
+    @Nullable
+    public static ActionBarMenuItem attachSearchItem(
+            @Nullable SimpleActionBarMenu menu,
+            int menuId,
+            @NonNull String hint,
+            @Nullable Theme.ResourcesProvider rp,
+            @NonNull Utilities.Callback<String> onQueryChanged) {
+        if (menu == null) {
+            return null;
+        }
+        ActionBarMenuItem item = menu.addItem(menuId, R.drawable.outline_header_search, rp)
+                .setIsSearchField(true)
+                .setActionBarMenuItemSearchListener(new ActionBarMenuItem.ActionBarMenuItemSearchListener() {
+                    @Override
+                    public void onSearchExpand() {
+                        onQueryChanged.run("");
+                    }
+
+                    @Override
+                    public void onSearchCollapse() {
+                        onQueryChanged.run("");
+                    }
+
+                    @Override
+                    public void onTextChanged(EditText editText) {
+                        onQueryChanged.run(editText.getText() != null ? editText.getText().toString() : "");
+                    }
+                });
+        item.setSearchFieldHint(hint);
+        return item;
+    }
+
+    public static void runWithUndo(
+            @NonNull BaseFragment fragment,
+            @NonNull CharSequence text,
+            @NonNull Runnable onOptimisticRemove,
+            @NonNull Runnable onUndoRestore,
+            @NonNull Runnable onCommitRemote) {
+        onOptimisticRemove.run();
+        BulletinFactory.of(fragment)
+                .createUndoBulletin(text, onUndoRestore, onCommitRemote)
+                .show();
     }
 
     public static void updateActionBarFadeHeight(@Nullable View actionBarFadeView, int insetTop) {
@@ -866,9 +914,9 @@ public final class EveAdminUiChrome {
             if (badgeStyle == BADGE_RED) {
                 badgeColor = Theme.getColor(Theme.key_text_RedRegular, resourcesProvider);
             } else if (badgeStyle == BADGE_GREEN) {
-                badgeColor = 0xFF27B434;
+                badgeColor = Theme.getColor(Theme.key_windowBackgroundWhiteGreenText, resourcesProvider);
             } else if (badgeStyle == BADGE_PURPLE) {
-                badgeColor = 0xFF9F55DF;
+                badgeColor = Theme.getColor(Theme.key_color_purple, resourcesProvider);
             } else if (badgeStyle == BADGE_BLUE) {
                 badgeColor = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, resourcesProvider);
             } else {
@@ -883,6 +931,8 @@ public final class EveAdminUiChrome {
             colors.add(Theme.key_windowBackgroundWhiteBlackText);
             colors.add(Theme.key_windowBackgroundWhiteGrayText);
             colors.add(Theme.key_text_RedRegular);
+            colors.add(Theme.key_windowBackgroundWhiteGreenText);
+            colors.add(Theme.key_color_purple);
             colors.add(Theme.key_windowBackgroundWhiteBlueText);
         }
 

@@ -9,11 +9,14 @@ import androidx.annotation.Nullable;
 import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.ActionBarMenuItem;
+import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
+import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.IconBackgroundColors;
+import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
@@ -120,8 +123,10 @@ public class EveAdminExamsFragment extends BaseFragment {
                 "Exams & Syllabus",
                 exams.isEmpty() ? null : exams.size() + " exams",
                 false,
+                false,
                 this::fillItems,
                 this::onClick,
+                this::onLongClick,
                 new ActionBar.ActionBarMenuOnItemClick() {
                     @Override
                     public void onItemClick(int id) {
@@ -349,5 +354,73 @@ public class EveAdminExamsFragment extends BaseFragment {
                 presentFragment(new EveAdminExamDetailFragment(exam, generatedTests, this::reload));
             }
         }
+    }
+
+    private boolean onLongClick(UItem item, View view, int position, float x, float y) {
+        if (item == null || item.id < BASE_EXAM_ID || view == null) {
+            return false;
+        }
+        int idx = item.id - BASE_EXAM_ID;
+        if (idx < 0 || idx >= filteredExams.size()) {
+            return false;
+        }
+        EveAdminModels.AdminExamItem exam = filteredExams.get(idx);
+        ItemOptions options = ItemOptions.makeOptions(this, view);
+        options.add(R.drawable.msg_openin, "Open Details", () ->
+                presentFragment(new EveAdminExamDetailFragment(exam, generatedTests, this::reload)));
+        options.add(R.drawable.msg_edit, "Edit Exam", () ->
+                EveAdminDialogs.showCreateOrEditExamDialog(this, repo, exam, this::reload));
+        options.add(R.drawable.msg_copy, "Duplicate Exam", () ->
+                EveAdminDialogs.showDuplicateExamDialog(this, repo, exam, this::reload));
+        options.add(R.drawable.msg_list, "Questions Bank", () ->
+                presentFragment(new EveAdminQuestionsFragment(exam)));
+        options.add(R.drawable.msg_delete, "Delete Exam", true, () -> confirmDeleteExamWithUndo(exam));
+        options.show();
+        return true;
+    }
+
+    private void confirmDeleteExamWithUndo(EveAdminModels.AdminExamItem exam) {
+        if (getParentActivity() == null || exam == null) return;
+        new AlertDialog.Builder(getParentActivity(), getResourceProvider())
+                .setTitle("Delete Exam")
+                .setMessage("Delete \"" + EveAnimatedEmojiHelper.stripMarkupToPlainText(exam.examName) + "\" and its sub-data?")
+                .setPositiveButton("Delete", (d, w) -> {
+                    final List<EveAdminModels.AdminExamItem> prev = new ArrayList<>(exams);
+                    List<EveAdminModels.AdminExamItem> remaining = new ArrayList<>(exams.size());
+                    for (EveAdminModels.AdminExamItem e : exams) {
+                        if (!exam.id.equals(e.id)) remaining.add(e);
+                    }
+                    EveAdminUiChrome.runWithUndo(
+                            this,
+                            "Exam deleted",
+                            () -> {
+                                exams = remaining;
+                                applyFilter();
+                            },
+                            () -> {
+                                if (destroyed) return;
+                                exams = prev;
+                                applyFilter();
+                            },
+                            () -> {
+                                EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
+                                    @Override public void onSuccess(Void data) { if (!destroyed) reload(); }
+                                    @Override public void onError(String message, int httpStatus) {
+                                        if (destroyed) return;
+                                        exams = prev;
+                                        applyFilter();
+                                        BulletinFactory.of(EveAdminExamsFragment.this)
+                                                .createErrorBulletin(message != null ? message : "Delete failed.").show();
+                                    }
+                                };
+                                repo.runWithAdminToken(cb, token -> {
+                                    repo.deleteExam(token, exam.id);
+                                    repo.postSuccess(cb, null);
+                                });
+                            });
+                })
+                .setNegativeButton("Cancel", null)
+                .makeRed(AlertDialog.BUTTON_POSITIVE)
+                .show();
     }
 }

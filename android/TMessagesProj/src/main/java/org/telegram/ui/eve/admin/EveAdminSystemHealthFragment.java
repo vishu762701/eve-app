@@ -13,6 +13,7 @@ import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
+import org.telegram.ui.ActionBar.SimpleActionBarMenu;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.IconBackgroundColors;
@@ -32,6 +33,7 @@ import java.util.Locale;
  */
 public class EveAdminSystemHealthFragment extends BaseFragment {
 
+    private static final int MENU_SEARCH = 1;
     private static final int ID_RETRY = 101;
     private static final int ID_AI_PROBE = 201;
     private static final int BASE_SERVICE_ID = 1000;
@@ -40,6 +42,7 @@ public class EveAdminSystemHealthFragment extends BaseFragment {
     private UniversalRecyclerView listView;
     private EveAdminUiChrome.Chrome chrome;
     private List<EveAdminModels.SystemServiceStatus> serviceStatuses;
+    private String searchQuery = "";
     private boolean loading;
     private boolean probingAi;
     private boolean destroyed;
@@ -83,6 +86,15 @@ public class EveAdminSystemHealthFragment extends BaseFragment {
     }
 
     @Override
+    public boolean onBackPressed(boolean invoked) {
+        if (simpleActionBar != null && simpleActionBar.isSearchFieldVisible()) {
+            if (invoked) simpleActionBar.closeSearchField();
+            return false;
+        }
+        return super.onBackPressed(invoked);
+    }
+
+    @Override
     public View createView(Context context) {
         destroyed = false;
         setHasOwnBackground(true);
@@ -111,6 +123,13 @@ public class EveAdminSystemHealthFragment extends BaseFragment {
                 null
         );
         listView = chrome.listView;
+        if (simpleActionBar != null) {
+            SimpleActionBarMenu menu = simpleActionBar.createMenu();
+            EveAdminUiChrome.attachSearchItem(menu, MENU_SEARCH, "Search service or status", getResourceProvider(), q -> {
+                searchQuery = q;
+                updateList();
+            });
+        }
         fragmentView = chrome.rootView;
         reload();
         return chrome.rootView;
@@ -237,14 +256,17 @@ public class EveAdminSystemHealthFragment extends BaseFragment {
                 null));
         items.add(UItem.asShadow(null));
 
-        items.add(UItem.asHeader("Service Statuses"));
-        if (serviceStatuses.isEmpty()) {
-            items.add(UItem.asShadow("No service status entries returned."));
+        List<EveAdminModels.SystemServiceStatus> visible = getFilteredServices();
+        items.add(UItem.asHeader("Service Statuses (" + visible.size() + ")"));
+        if (visible.isEmpty()) {
+            items.add(UItem.asShadow(searchQuery.trim().isEmpty()
+                    ? "No service status entries returned."
+                    : "No services matching \"" + searchQuery.trim() + "\"."));
             return;
         }
 
-        for (int i = 0; i < serviceStatuses.size(); i++) {
-            EveAdminModels.SystemServiceStatus s = serviceStatuses.get(i);
+        for (int i = 0; i < visible.size(); i++) {
+            EveAdminModels.SystemServiceStatus s = visible.get(i);
             String statusLower = s.status != null ? s.status.toLowerCase(Locale.US) : "";
             IconBackgroundColors bg;
             int iconRes;
@@ -278,6 +300,21 @@ public class EveAdminSystemHealthFragment extends BaseFragment {
         items.add(UItem.asShadow("Statuses reflect real-time Worker checks for D1, Firebase Auth, storage bindings, and AI configuration."));
     }
 
+    private List<EveAdminModels.SystemServiceStatus> getFilteredServices() {
+        String q = searchQuery != null ? searchQuery.trim().toLowerCase(Locale.US) : "";
+        if (q.isEmpty()) return serviceStatuses;
+        List<EveAdminModels.SystemServiceStatus> out = new ArrayList<>();
+        for (EveAdminModels.SystemServiceStatus s : serviceStatuses) {
+            String name = friendlyServiceName(s.name).toLowerCase(Locale.US);
+            String detail = s.detail != null ? s.detail.toLowerCase(Locale.US) : "";
+            String st = s.status != null ? s.status.toLowerCase(Locale.US) : "";
+            if (name.contains(q) || detail.contains(q) || st.contains(q)) {
+                out.add(s);
+            }
+        }
+        return out;
+    }
+
     private void onClick(UItem item, View view, int position, float x, float y) {
         if (item.id == ID_RETRY) {
             reload();
@@ -285,8 +322,9 @@ public class EveAdminSystemHealthFragment extends BaseFragment {
             runAiProbe();
         } else if (item.id >= BASE_SERVICE_ID) {
             int idx = item.id - BASE_SERVICE_ID;
-            if (idx >= 0 && idx < serviceStatuses.size()) {
-                EveAdminModels.SystemServiceStatus s = serviceStatuses.get(idx);
+            List<EveAdminModels.SystemServiceStatus> visible = getFilteredServices();
+            if (idx >= 0 && idx < visible.size()) {
+                EveAdminModels.SystemServiceStatus s = visible.get(idx);
                 showAlert(friendlyServiceName(s.name) + " (" + formatStatusBadge(s.status) + ")", s.detail);
             }
         }

@@ -37,6 +37,7 @@ import org.telegram.ui.Components.EditTextEmoji;
 import org.telegram.ui.Components.EmojiView;
 import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.IconBackgroundColors;
+import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.UItem;
@@ -53,6 +54,7 @@ import java.util.List;
  */
 public class EveAdminBroadcastsFragment extends BaseFragment {
 
+    private static final int MENU_SEARCH = 2;
     private static final int MENU_ADD = 1;
 
     private static final int ID_RETRY = 101;
@@ -69,6 +71,8 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
     private EveTelegramAvatarPicker channelAvatarPicker;
     private EveAdminModels.AppConfigModel appConfig;
     private List<EveAdminModels.BroadcastItem> broadcasts = Collections.emptyList();
+    private final List<EveAdminModels.BroadcastItem> filteredBroadcasts = new ArrayList<>();
+    private String searchQuery = "";
     private boolean loading = true;
     private boolean destroyed = false;
     private boolean composerOpened = false;
@@ -176,8 +180,10 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                 "Broadcasts",
                 broadcasts.isEmpty() ? "Loading..." : broadcasts.size() + " sent",
                 false,
+                false,
                 this::fillItems,
                 this::onClick,
+                this::onLongClick,
                 new ActionBar.ActionBarMenuOnItemClick() {
                     @Override
                     public void onItemClick(int id) {
@@ -191,9 +197,14 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                 null
         );
         listView = chrome.listView;
+        applyFilter();
 
         if (simpleActionBar != null) {
             SimpleActionBarMenu menu = simpleActionBar.createMenu();
+            EveAdminUiChrome.attachSearchItem(menu, MENU_SEARCH, "Search broadcasts or sender", getResourceProvider(), q -> {
+                searchQuery = q;
+                applyFilter();
+            });
             menu.addItem(MENU_ADD, R.drawable.msg_add, getResourceProvider());
         }
 
@@ -208,6 +219,15 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
             }, 320);
         }
         return chrome.rootView;
+    }
+
+    @Override
+    public boolean onBackPressed(boolean invoked) {
+        if (simpleActionBar != null && simpleActionBar.isSearchFieldVisible()) {
+            if (invoked) simpleActionBar.closeSearchField();
+            return false;
+        }
+        return super.onBackPressed(invoked);
     }
 
     @Override
@@ -286,8 +306,7 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                                 appConfig = data.config;
                             }
                         }
-                        updateSubtitle();
-                        updateList();
+                        applyFilter();
                     }
 
                     @Override
@@ -406,14 +425,16 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
             return;
         }
 
-        items.add(UItem.asHeader("Broadcast History"));
-        if (broadcasts.isEmpty()) {
-            items.add(UItem.asShadow("No broadcasts sent yet. Tap + to deliver an announcement."));
+        items.add(UItem.asHeader("Broadcast History (" + filteredBroadcasts.size() + ")"));
+        if (filteredBroadcasts.isEmpty()) {
+            items.add(UItem.asShadow(searchQuery.trim().isEmpty()
+                    ? "No broadcasts sent yet. Tap + to deliver an announcement."
+                    : "No broadcasts match \"" + searchQuery.trim() + "\"."));
             return;
         }
 
-        for (int i = 0; i < broadcasts.size(); i++) {
-            EveAdminModels.BroadcastItem b = broadcasts.get(i);
+        for (int i = 0; i < filteredBroadcasts.size(); i++) {
+            EveAdminModels.BroadcastItem b = filteredBroadcasts.get(i);
             String rawTitle = !TextUtils.isEmpty(b.title)
                     ? b.title
                     : (!TextUtils.isEmpty(b.stickerDocId) ? "\u2728 Animated Sticker" : "Announcement");
@@ -432,6 +453,28 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                     decodedTitle,
                     decodedPreview,
                     EveAdminUiChrome.formatDate(b.sentAt)));
+        }
+    }
+
+    private void applyFilter() {
+        filteredBroadcasts.clear();
+        String q = searchQuery != null ? searchQuery.trim().toLowerCase(Locale.US) : "";
+        for (EveAdminModels.BroadcastItem b : broadcasts) {
+            if (b == null) continue;
+            String plainTitle = EveAnimatedEmojiHelper.stripMarkupToPlainText(b.title).toLowerCase(Locale.US);
+            String plainMsg = EveAnimatedEmojiHelper.stripMarkupToPlainText(b.message).toLowerCase(Locale.US);
+            String sender = b.sentBy != null ? b.sentBy.toLowerCase(Locale.US) : "";
+            if (q.isEmpty() || plainTitle.contains(q) || plainMsg.contains(q) || sender.contains(q)) {
+                filteredBroadcasts.add(b);
+            }
+        }
+        if (simpleActionBar != null) {
+            simpleActionBar.setSubtitle(q.isEmpty()
+                    ? filteredBroadcasts.size() + " sent"
+                    : filteredBroadcasts.size() + " matching");
+        }
+        if (listView != null && listView.adapter != null) {
+            listView.adapter.update(true);
         }
     }
 
@@ -476,9 +519,21 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
             return;
         }
         int idx = item.id - BASE_ITEM_ID;
-        if (idx >= 0 && idx < broadcasts.size()) {
-            showBroadcastDetail(broadcasts.get(idx));
+        if (idx >= 0 && idx < filteredBroadcasts.size()) {
+            showBroadcastDetail(filteredBroadcasts.get(idx));
         }
+    }
+
+    private boolean onLongClick(UItem item, View view, int position, float x, float y) {
+        if (item == null || view == null) return false;
+        int idx = item.id - BASE_ITEM_ID;
+        if (idx < 0 || idx >= filteredBroadcasts.size()) return false;
+        EveAdminModels.BroadcastItem b = filteredBroadcasts.get(idx);
+        ItemOptions options = ItemOptions.makeOptions(this, view);
+        options.add(R.drawable.msg_openin, "View Details", () -> showBroadcastDetail(b));
+        options.add(R.drawable.msg_delete, "Delete Broadcast", true, () -> confirmDeleteBroadcast(b));
+        options.show();
+        return true;
     }
 
     private void showEditOfficialTelegramChannelDialog() {
@@ -933,26 +988,39 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
         builder.setTitle("Delete Broadcast");
         builder.setMessage("Remove " + targetLabel + " from EVE Announcements?");
         builder.setPositiveButton("Delete", (d, w) -> {
-            EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
-                @Override
-                public void onSuccess(Void data) {
-                    if (destroyed) return;
-                    BulletinFactory.of(EveAdminBroadcastsFragment.this)
-                            .createSimpleBulletin(R.raw.info, "Broadcast deleted").show();
-                    reload();
-                }
-
-                @Override
-                public void onError(String message, int httpStatus) {
-                    if (destroyed) return;
-                    BulletinFactory.of(EveAdminBroadcastsFragment.this)
-                            .createErrorBulletin(message != null ? message : "Delete failed.").show();
-                }
-            };
-            repo.runWithAdminToken(cb, token -> {
-                repo.deleteBroadcast(token, b.id);
-                repo.postSuccess(cb, null);
-            });
+            final List<EveAdminModels.BroadcastItem> prev = new ArrayList<>(broadcasts);
+            List<EveAdminModels.BroadcastItem> remaining = new ArrayList<>(broadcasts.size());
+            for (EveAdminModels.BroadcastItem item : broadcasts) {
+                if (!b.id.equals(item.id)) remaining.add(item);
+            }
+            EveAdminUiChrome.runWithUndo(
+                    this,
+                    "Broadcast deleted",
+                    () -> {
+                        broadcasts = remaining;
+                        applyFilter();
+                    },
+                    () -> {
+                        if (destroyed) return;
+                        broadcasts = prev;
+                        applyFilter();
+                    },
+                    () -> {
+                        EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
+                            @Override public void onSuccess(Void data) { if (!destroyed) reload(); }
+                            @Override public void onError(String message, int httpStatus) {
+                                if (destroyed) return;
+                                broadcasts = prev;
+                                applyFilter();
+                                BulletinFactory.of(EveAdminBroadcastsFragment.this)
+                                        .createErrorBulletin(message != null ? message : "Delete failed.").show();
+                            }
+                        };
+                        repo.runWithAdminToken(cb, token -> {
+                            repo.deleteBroadcast(token, b.id);
+                            repo.postSuccess(cb, null);
+                        });
+                    });
         });
         builder.setNegativeButton("Cancel", null);
         AlertDialog dialog = builder.create();

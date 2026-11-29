@@ -27,6 +27,7 @@ import org.telegram.ui.eve.polls.EveTelegramPollCardView;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * Full-screen Telegram Admin Polls Manager rendering every poll with
@@ -34,6 +35,7 @@ import java.util.List;
  */
 public class EveAdminPollsFragment extends BaseFragment {
 
+    private static final int MENU_SEARCH = 2;
     private static final int MENU_ADD = 1;
 
     private static final int ID_RETRY = 101;
@@ -43,6 +45,8 @@ public class EveAdminPollsFragment extends BaseFragment {
     private UniversalRecyclerView listView;
     private EveAdminUiChrome.Chrome chrome;
     private List<EveAdminModels.PollItem> polls = Collections.emptyList();
+    private final List<EveAdminModels.PollItem> filteredPolls = new ArrayList<>();
+    private String searchQuery = "";
     private boolean loading = true;
     private boolean destroyed = false;
     private String errorText = "";
@@ -77,6 +81,15 @@ public class EveAdminPollsFragment extends BaseFragment {
     @Override
     public boolean drawEdgeNavigationBar() {
         return false;
+    }
+
+    @Override
+    public boolean onBackPressed(boolean invoked) {
+        if (simpleActionBar != null && simpleActionBar.isSearchFieldVisible()) {
+            if (invoked) simpleActionBar.closeSearchField();
+            return false;
+        }
+        return super.onBackPressed(invoked);
     }
 
     @Override
@@ -115,9 +128,14 @@ public class EveAdminPollsFragment extends BaseFragment {
                 null
         );
         listView = chrome.listView;
+        applyFilter();
 
         if (simpleActionBar != null) {
             SimpleActionBarMenu menu = simpleActionBar.createMenu();
+            EveAdminUiChrome.attachSearchItem(menu, MENU_SEARCH, "Search quizzes", getResourceProvider(), q -> {
+                searchQuery = q;
+                applyFilter();
+            });
             menu.addItem(MENU_ADD, R.drawable.msg_add, getResourceProvider());
         }
 
@@ -161,8 +179,7 @@ public class EveAdminPollsFragment extends BaseFragment {
                         errorText = "";
                         autoSync.markSynced();
                         polls = data != null ? data : Collections.emptyList();
-                        updateSubtitle();
-                        updateList();
+                        applyFilter();
                     }
 
                     @Override
@@ -175,8 +192,7 @@ public class EveAdminPollsFragment extends BaseFragment {
                         if (!polls.isEmpty()) {
                             BulletinFactory.of(EveAdminPollsFragment.this).createErrorBulletin(errorText).show();
                         }
-                        updateSubtitle();
-                        updateList();
+                        applyFilter();
                     }
                 };
         repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.fetchPolls(token)));
@@ -225,9 +241,11 @@ public class EveAdminPollsFragment extends BaseFragment {
             return;
         }
 
-        if (polls.isEmpty()) {
+        if (filteredPolls.isEmpty()) {
             items.add(UItem.asHeader("Student Quizzes"));
-            items.add(UItem.asShadow("No quizzes yet. Tap + in the top bar to create a Telegram Quiz."));
+            items.add(UItem.asShadow(searchQuery.trim().isEmpty()
+                    ? "No quizzes yet. Tap + in the top bar to create a Telegram Quiz."
+                    : "No quizzes matching \"" + searchQuery.trim() + "\"."));
             return;
         }
 
@@ -243,8 +261,8 @@ public class EveAdminPollsFragment extends BaseFragment {
             }
         };
 
-        for (int i = 0; i < polls.size(); i++) {
-            EveAdminModels.PollItem item = polls.get(i);
+        for (int i = 0; i < filteredPolls.size(); i++) {
+            EveAdminModels.PollItem item = filteredPolls.get(i);
             if (item == null) continue;
             EvePollModel model = EvePollModel.fromAdminItem(item);
             items.add(EveTelegramPollCardView.Factory.of(
@@ -252,6 +270,20 @@ public class EveAdminPollsFragment extends BaseFragment {
                     new EveTelegramPollCardView.Payload(model, true, -1, null, adminListener)));
         }
         items.add(UItem.asShadow(null));
+    }
+
+    private void applyFilter() {
+        filteredPolls.clear();
+        String q = searchQuery != null ? searchQuery.trim().toLowerCase(Locale.US) : "";
+        for (EveAdminModels.PollItem p : polls) {
+            if (p == null) continue;
+            String plainQ = EveAnimatedEmojiHelper.stripMarkupToPlainText(p.question).toLowerCase(Locale.US);
+            if (q.isEmpty() || plainQ.contains(q)) {
+                filteredPolls.add(p);
+            }
+        }
+        updateSubtitle();
+        updateList();
     }
 
     private void onClick(UItem item, View view, int position, float x, float y) {
@@ -275,8 +307,7 @@ public class EveAdminPollsFragment extends BaseFragment {
             }
         }
         polls = optimistic;
-        updateSubtitle();
-        updateList();
+        applyFilter();
 
         EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
             @Override
@@ -291,8 +322,7 @@ public class EveAdminPollsFragment extends BaseFragment {
             public void onError(String message, int httpStatus) {
                 if (destroyed) return;
                 polls = previous;
-                updateSubtitle();
-                updateList();
+                applyFilter();
                 BulletinFactory.of(EveAdminPollsFragment.this).createErrorBulletin(
                         message != null ? message : "Status update failed.").show();
             }
@@ -317,33 +347,39 @@ public class EveAdminPollsFragment extends BaseFragment {
                     optimistic.add(p);
                 }
             }
-            polls = optimistic;
-            updateSubtitle();
-            updateList();
+            EveAdminUiChrome.runWithUndo(
+                    this,
+                    "Quiz deleted",
+                    () -> {
+                        polls = optimistic;
+                        applyFilter();
+                    },
+                    () -> {
+                        if (destroyed) return;
+                        polls = previous;
+                        applyFilter();
+                    },
+                    () -> {
+                        EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
+                            @Override
+                            public void onSuccess(Void data) {
+                                if (!destroyed) reload();
+                            }
 
-            EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
-                @Override
-                public void onSuccess(Void data) {
-                    if (destroyed) return;
-                    BulletinFactory.of(EveAdminPollsFragment.this)
-                            .createSimpleBulletin(R.raw.info, "Poll deleted").show();
-                    reload();
-                }
-
-                @Override
-                public void onError(String message, int httpStatus) {
-                    if (destroyed) return;
-                    polls = previous;
-                    updateSubtitle();
-                    updateList();
-                    BulletinFactory.of(EveAdminPollsFragment.this).createErrorBulletin(
-                            message != null ? message : "Delete failed.").show();
-                }
-            };
-            repo.runWithAdminToken(cb, token -> {
-                repo.deletePoll(token, poll.id);
-                repo.postSuccess(cb, null);
-            });
+                            @Override
+                            public void onError(String message, int httpStatus) {
+                                if (destroyed) return;
+                                polls = previous;
+                                applyFilter();
+                                BulletinFactory.of(EveAdminPollsFragment.this).createErrorBulletin(
+                                        message != null ? message : "Delete failed.").show();
+                            }
+                        };
+                        repo.runWithAdminToken(cb, token -> {
+                            repo.deletePoll(token, poll.id);
+                            repo.postSuccess(cb, null);
+                        });
+                    });
         });
         builder.setNegativeButton("Cancel", null);
         AlertDialog dialog = builder.create();

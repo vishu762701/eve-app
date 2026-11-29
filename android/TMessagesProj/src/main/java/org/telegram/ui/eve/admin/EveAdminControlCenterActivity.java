@@ -27,6 +27,7 @@ import org.telegram.ui.ActionBar.BottomSheet;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.EditTextBoldCursor;
+import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.IconBackgroundColors;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
@@ -152,6 +153,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
 
     private boolean destroyed;
+    private boolean loading;
     private String loadError = "";
     private int lastHttpStatus;
     private int activeRequestSeq;
@@ -305,6 +307,10 @@ public class EveAdminControlCenterActivity extends BaseFragment {
             repo.cancelDashboardCallback(activeCallback);
         }
         loadError = "";
+        loading = snapshot == null;
+        if (loading) {
+            updateList();
+        }
         EveAdminRepository.ResultCallback<EveAdminModels.DashboardSnapshot> callback =
                 new EveAdminRepository.ResultCallback<EveAdminModels.DashboardSnapshot>() {
                     @Override
@@ -312,6 +318,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                         if (destroyed || requestSeq != activeRequestSeq) {
                             return;
                         }
+                        loading = false;
                         loadError = "";
                         lastHttpStatus = 200;
                         snapshot = data;
@@ -325,6 +332,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                         if (destroyed || requestSeq != activeRequestSeq) {
                             return;
                         }
+                        loading = false;
                         loadError = message != null ? message : "Unable to load admin dashboard.";
                         lastHttpStatus = httpStatus;
                         autoSync.markSynced();
@@ -393,6 +401,13 @@ public class EveAdminControlCenterActivity extends BaseFragment {
 
         EveAdminModels.AdminProfile profile = snapshot != null ? snapshot.adminProfile : null;
         boolean hasSnapshot = snapshot != null && profile != null;
+
+        if (loading && !hasSnapshot && loadError.isEmpty()) {
+            for (int i = 0; i < 6; i++) {
+                items.add(UItem.asFlicker(FlickerLoadingView.DIALOG_CELL_TYPE));
+            }
+            return;
+        }
 
         // Card 1: Top Compact Status Card (Owner Avatar + Name/Email + Role badge + summary)
         String ownerDisplayName = cached != null && !TextUtils.isEmpty(cached.displayName)

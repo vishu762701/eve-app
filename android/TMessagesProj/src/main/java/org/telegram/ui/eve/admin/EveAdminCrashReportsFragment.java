@@ -22,10 +22,12 @@ import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.BottomSheet;
+import org.telegram.ui.ActionBar.SimpleActionBarMenu;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.IconBackgroundColors;
+import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.UItem;
@@ -49,6 +51,7 @@ public class EveAdminCrashReportsFragment extends BaseFragment {
     private static final int TAB_APP_ERRORS = 1;
     private static final int TAB_SECURITY = 2;
 
+    private static final int MENU_SEARCH = 1;
     private static final int ID_SEGMENT_TABS = 100;
     private static final int ID_TOGGLE_RESOLVED = 101;
     private static final int ID_RETRY = 102;
@@ -66,6 +69,7 @@ public class EveAdminCrashReportsFragment extends BaseFragment {
     private boolean loading = true;
     private boolean destroyed = false;
     private String errorText = "";
+    private String searchQuery = "";
 
     private List<EveAdminModels.CrashSignatureItem> crashes = Collections.emptyList();
     private List<EveAdminModels.SecurityEventItem> allEvents = Collections.emptyList();
@@ -109,6 +113,15 @@ public class EveAdminCrashReportsFragment extends BaseFragment {
     }
 
     @Override
+    public boolean onBackPressed(boolean invoked) {
+        if (simpleActionBar != null && simpleActionBar.isSearchFieldVisible()) {
+            if (invoked) simpleActionBar.closeSearchField();
+            return false;
+        }
+        return super.onBackPressed(invoked);
+    }
+
+    @Override
     public View createView(Context context) {
         destroyed = false;
         setHasOwnBackground(true);
@@ -127,6 +140,7 @@ public class EveAdminCrashReportsFragment extends BaseFragment {
                 true,
                 this::fillItems,
                 this::onClick,
+                this::onLongClick,
                 new ActionBar.ActionBarMenuOnItemClick() {
                     @Override
                     public void onItemClick(int id) {
@@ -138,6 +152,13 @@ public class EveAdminCrashReportsFragment extends BaseFragment {
                 this::updateTabColors
         );
         listView = chrome.listView;
+        if (simpleActionBar != null) {
+            SimpleActionBarMenu menu = simpleActionBar.createMenu();
+            EveAdminUiChrome.attachSearchItem(menu, MENU_SEARCH, "Search crashes or errors", getResourceProvider(), q -> {
+                searchQuery = q;
+                updateList();
+            });
+        }
         fragmentView = chrome.rootView;
         reload();
         return chrome.rootView;
@@ -287,12 +308,33 @@ public class EveAdminCrashReportsFragment extends BaseFragment {
         }
     }
 
+    private List<EveAdminModels.CrashSignatureItem> getFilteredCrashes() {
+        String q = searchQuery != null ? searchQuery.trim().toLowerCase(Locale.US) : "";
+        if (q.isEmpty()) return crashes;
+        List<EveAdminModels.CrashSignatureItem> out = new ArrayList<>();
+        for (EveAdminModels.CrashSignatureItem c : crashes) {
+            if (c.plainEnglishSummary.toLowerCase(Locale.US).contains(q)
+                    || c.exceptionClass.toLowerCase(Locale.US).contains(q)
+                    || c.topFrame.toLowerCase(Locale.US).contains(q)
+                    || c.whereItHappened.toLowerCase(Locale.US).contains(q)) {
+                out.add(c);
+            }
+        }
+        return out;
+    }
+
     private List<EveAdminModels.SecurityEventItem> getTabEvents() {
         List<EveAdminModels.SecurityEventItem> out = new ArrayList<>();
         boolean wantSecurity = activeTab == TAB_SECURITY;
+        String q = searchQuery != null ? searchQuery.trim().toLowerCase(Locale.US) : "";
         for (EveAdminModels.SecurityEventItem e : allEvents) {
             if (e.isSecurityAlert() == wantSecurity) {
-                out.add(e);
+                if (q.isEmpty()
+                        || e.plainEnglishTitle.toLowerCase(Locale.US).contains(q)
+                        || e.plainEnglishDetail.toLowerCase(Locale.US).contains(q)
+                        || e.category.toLowerCase(Locale.US).contains(q)) {
+                    out.add(e);
+                }
             }
         }
         return out;
@@ -328,15 +370,18 @@ public class EveAdminCrashReportsFragment extends BaseFragment {
             items.add(resolvedToggle);
             items.add(UItem.asShadow(null));
 
+            List<EveAdminModels.CrashSignatureItem> visibleCrashes = getFilteredCrashes();
             items.add(UItem.asHeader(showResolved ? "Resolved Crash Signatures" : "Active Crash Queue"));
-            if (crashes.isEmpty()) {
-                items.add(UItem.asShadow(showResolved
-                        ? "No resolved crash signatures recorded."
-                        : "Zero active crashes! All reported crash signatures are resolved."));
+            if (visibleCrashes.isEmpty()) {
+                items.add(UItem.asShadow(!searchQuery.trim().isEmpty()
+                        ? "No crash signatures matching \"" + searchQuery.trim() + "\"."
+                        : (showResolved
+                                ? "No resolved crash signatures recorded."
+                                : "Zero active crashes! All reported crash signatures are resolved.")));
                 return;
             }
-            for (int i = 0; i < crashes.size(); i++) {
-                EveAdminModels.CrashSignatureItem c = crashes.get(i);
+            for (int i = 0; i < visibleCrashes.size(); i++) {
+                EveAdminModels.CrashSignatureItem c = visibleCrashes.get(i);
                 String title = !TextUtils.isEmpty(c.plainEnglishSummary)
                         ? c.plainEnglishSummary
                         : buildFallbackCrashTitle(c);
@@ -401,14 +446,36 @@ public class EveAdminCrashReportsFragment extends BaseFragment {
             return;
         }
         int idx = item.id - BASE_ITEM_ID;
-        if (activeTab == TAB_CRASHES && idx >= 0 && idx < crashes.size()) {
-            openCrashDetail(crashes.get(idx));
-        } else if (activeTab != TAB_CRASHES) {
+        if (activeTab == TAB_CRASHES) {
+            List<EveAdminModels.CrashSignatureItem> visible = getFilteredCrashes();
+            if (idx >= 0 && idx < visible.size()) {
+                openCrashDetail(visible.get(idx));
+            }
+        } else {
             List<EveAdminModels.SecurityEventItem> tabEvents = getTabEvents();
             if (idx >= 0 && idx < tabEvents.size()) {
                 openSecurityEventDetail(tabEvents.get(idx));
             }
         }
+    }
+
+    private boolean onLongClick(UItem item, View view, int position, float x, float y) {
+        if (item == null || view == null || item.id < BASE_ITEM_ID) return false;
+        int idx = item.id - BASE_ITEM_ID;
+        if (activeTab == TAB_CRASHES) {
+            List<EveAdminModels.CrashSignatureItem> visible = getFilteredCrashes();
+            if (idx < 0 || idx >= visible.size()) return false;
+            EveAdminModels.CrashSignatureItem crash = visible.get(idx);
+            ItemOptions options = ItemOptions.makeOptions(this, view);
+            options.add(R.drawable.msg_openin, "Open Details", () -> openCrashDetail(crash));
+            options.add(R.drawable.msg_copy, "Copy Summary", () -> {
+                AndroidUtilities.addToClipboard(crash.exceptionClass + " @ " + crash.topFrame + "\n" + crash.sanitizedMessage);
+                BulletinFactory.of(this).createCopyBulletin("Crash summary copied").show();
+            });
+            options.show();
+            return true;
+        }
+        return false;
     }
 
     private void openCrashDetail(EveAdminModels.CrashSignatureItem crash) {
@@ -473,7 +540,7 @@ public class EveAdminCrashReportsFragment extends BaseFragment {
         });
 
         if (!crash.isResolved()) {
-            TextView resolveBtn = makeSheetButton(act, "Mark Fixed", 0xFF27B434, rp);
+            TextView resolveBtn = makeSheetButton(act, "Mark Fixed", Theme.getColor(Theme.key_windowBackgroundWhiteGreenText, rp), rp);
             resolveBtn.setOnClickListener(v -> {
                 sheet.dismiss();
                 markCrashResolved(crash);

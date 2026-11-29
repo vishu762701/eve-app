@@ -29,6 +29,7 @@ import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.EditTextBoldCursor;
 import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.IconBackgroundColors;
+import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.UItem;
@@ -41,6 +42,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 
 /**
@@ -49,6 +51,7 @@ import java.util.Objects;
  */
 public class EveAdminBannersFragment extends BaseFragment {
 
+    private static final int MENU_SEARCH = 2;
     private static final int MENU_ADD = 1;
     private static final int ID_RETRY = 101;
     private static final int ID_ADD_BANNER = 102;
@@ -58,6 +61,8 @@ public class EveAdminBannersFragment extends BaseFragment {
     private UniversalRecyclerView listView;
     private EveAdminUiChrome.Chrome chrome;
     private List<EveAdminModels.BannerItem> banners = Collections.emptyList();
+    private final List<EveAdminModels.BannerItem> filteredBanners = new ArrayList<>();
+    private String searchQuery = "";
     private boolean loading = true;
     private boolean destroyed = false;
     private String errorText = "";
@@ -95,6 +100,15 @@ public class EveAdminBannersFragment extends BaseFragment {
     }
 
     @Override
+    public boolean onBackPressed(boolean invoked) {
+        if (simpleActionBar != null && simpleActionBar.isSearchFieldVisible()) {
+            if (invoked) simpleActionBar.closeSearchField();
+            return false;
+        }
+        return super.onBackPressed(invoked);
+    }
+
+    @Override
     public View createView(Context context) {
         destroyed = false;
         setHasOwnBackground(true);
@@ -115,8 +129,10 @@ public class EveAdminBannersFragment extends BaseFragment {
                 "Home Banners",
                 "Loading...",
                 false,
+                false,
                 this::fillItems,
                 this::onClick,
+                this::onLongClick,
                 new ActionBar.ActionBarMenuOnItemClick() {
                     @Override
                     public void onItemClick(int id) {
@@ -130,10 +146,14 @@ public class EveAdminBannersFragment extends BaseFragment {
                 null
         );
         listView = chrome.listView;
-        updateSubtitle();
+        applyFilter();
 
         if (simpleActionBar != null) {
             SimpleActionBarMenu menu = simpleActionBar.createMenu();
+            EveAdminUiChrome.attachSearchItem(menu, MENU_SEARCH, "Search banner label or link", getResourceProvider(), q -> {
+                searchQuery = q;
+                applyFilter();
+            });
             menu.addItem(MENU_ADD, R.drawable.msg_add, getResourceProvider());
         }
 
@@ -181,8 +201,7 @@ public class EveAdminBannersFragment extends BaseFragment {
                         errorText = "";
                         autoSync.markSynced();
                         banners = data != null ? data : Collections.emptyList();
-                        updateSubtitle();
-                        updateList();
+                        applyFilter();
                     }
 
                     @Override
@@ -195,11 +214,26 @@ public class EveAdminBannersFragment extends BaseFragment {
                         if (!banners.isEmpty()) {
                             BulletinFactory.of(EveAdminBannersFragment.this).createErrorBulletin(errorText).show();
                         }
-                        updateSubtitle();
-                        updateList();
+                        applyFilter();
                     }
                 };
         repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.fetchBanners(token)));
+    }
+
+    private void applyFilter() {
+        filteredBanners.clear();
+        String q = searchQuery != null ? searchQuery.trim().toLowerCase(Locale.US) : "";
+        for (EveAdminModels.BannerItem b : banners) {
+            if (b == null) continue;
+            if (q.isEmpty()
+                    || b.linkLabel.toLowerCase(Locale.US).contains(q)
+                    || b.linkUrl.toLowerCase(Locale.US).contains(q)
+                    || b.mediaType.toLowerCase(Locale.US).contains(q)) {
+                filteredBanners.add(b);
+            }
+        }
+        updateSubtitle();
+        updateList();
     }
 
     private void updateSubtitle() {
@@ -262,9 +296,13 @@ public class EveAdminBannersFragment extends BaseFragment {
             return;
         }
 
-        items.add(UItem.asHeader("Configured Banners (" + banners.size() + ")"));
-        for (int i = 0; i < banners.size(); i++) {
-            items.add(BannerRowCell.Factory.of(BASE_BANNER_ID + i, banners.get(i), i));
+        items.add(UItem.asHeader("Configured Banners (" + filteredBanners.size() + ")"));
+        if (filteredBanners.isEmpty()) {
+            items.add(UItem.asShadow("No banners match \"" + searchQuery.trim() + "\"."));
+            return;
+        }
+        for (int i = 0; i < filteredBanners.size(); i++) {
+            items.add(BannerRowCell.Factory.of(BASE_BANNER_ID + i, filteredBanners.get(i), i));
         }
     }
 
@@ -278,9 +316,34 @@ public class EveAdminBannersFragment extends BaseFragment {
             return;
         }
         int idx = item.id - BASE_BANNER_ID;
-        if (idx >= 0 && idx < banners.size()) {
-            showBannerActions(banners.get(idx), idx);
+        if (idx >= 0 && idx < filteredBanners.size()) {
+            showBannerItemOptions(view, filteredBanners.get(idx), idx);
         }
+    }
+
+    private boolean onLongClick(UItem item, View view, int position, float x, float y) {
+        if (item == null || view == null) return false;
+        int idx = item.id - BASE_BANNER_ID;
+        if (idx >= 0 && idx < filteredBanners.size()) {
+            showBannerItemOptions(view, filteredBanners.get(idx), idx);
+            return true;
+        }
+        return false;
+    }
+
+    private void showBannerItemOptions(View anchor, EveAdminModels.BannerItem banner, int index) {
+        if (anchor == null) {
+            showBannerActions(banner, index);
+            return;
+        }
+        ItemOptions options = ItemOptions.makeOptions(this, anchor);
+        options.add(R.drawable.msg_edit, "Edit Link & Label", () -> promptEditLink(banner));
+        options.add(banner.active ? R.drawable.msg_archive : R.drawable.msg_select,
+                banner.active ? "Hide Banner" : "Activate Banner", () -> toggleBannerStatus(banner));
+        options.add(R.drawable.msg_arrow_avatar, "Move Up", () -> reorderBanner(banner, true));
+        options.add(R.drawable.msg_arrow_avatar, "Move Down", () -> reorderBanner(banner, false));
+        options.add(R.drawable.msg_delete, "Delete Banner", true, () -> confirmDeleteBanner(banner));
+        options.show();
     }
 
     private void showBannerActions(EveAdminModels.BannerItem banner, int index) {
@@ -423,26 +486,39 @@ public class EveAdminBannersFragment extends BaseFragment {
         builder.setTitle("Delete Banner?");
         builder.setMessage("Remove this banner from Home screen carousel and storage?");
         builder.setPositiveButton("Delete", (d, w) -> {
-            EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
-                @Override
-                public void onSuccess(Void data) {
-                    if (destroyed) return;
-                    BulletinFactory.of(EveAdminBannersFragment.this)
-                            .createSimpleBulletin(R.raw.ic_delete, "Banner deleted").show();
-                    reload();
-                }
-
-                @Override
-                public void onError(String message, int httpStatus) {
-                    if (destroyed) return;
-                    BulletinFactory.of(EveAdminBannersFragment.this)
-                            .createErrorBulletin(message != null ? message : "Delete failed.").show();
-                }
-            };
-            repo.runWithAdminToken(cb, token -> {
-                repo.deleteBanner(token, banner.id);
-                repo.postSuccess(cb, null);
-            });
+            final List<EveAdminModels.BannerItem> prev = new ArrayList<>(banners);
+            List<EveAdminModels.BannerItem> remaining = new ArrayList<>(banners.size());
+            for (EveAdminModels.BannerItem item : banners) {
+                if (!banner.id.equals(item.id)) remaining.add(item);
+            }
+            EveAdminUiChrome.runWithUndo(
+                    this,
+                    "Banner deleted",
+                    () -> {
+                        banners = remaining;
+                        applyFilter();
+                    },
+                    () -> {
+                        if (destroyed) return;
+                        banners = prev;
+                        applyFilter();
+                    },
+                    () -> {
+                        EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
+                            @Override public void onSuccess(Void data) { if (!destroyed) reload(); }
+                            @Override public void onError(String message, int httpStatus) {
+                                if (destroyed) return;
+                                banners = prev;
+                                applyFilter();
+                                BulletinFactory.of(EveAdminBannersFragment.this)
+                                        .createErrorBulletin(message != null ? message : "Delete failed.").show();
+                            }
+                        };
+                        repo.runWithAdminToken(cb, token -> {
+                            repo.deleteBanner(token, banner.id);
+                            repo.postSuccess(cb, null);
+                        });
+                    });
         });
         builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
         builder.makeRed(AlertDialog.BUTTON_POSITIVE);
@@ -527,7 +603,8 @@ public class EveAdminBannersFragment extends BaseFragment {
             subView.setTextColor(gray);
             thumbView.setBackground(Theme.createRoundRectDrawable(dp(10), Theme.multAlpha(gray, 0.14f)));
 
-            int badgeColor = isActive ? 0xFF27B434 : Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
+            int badgeColor = Theme.getColor(
+                    isActive ? Theme.key_windowBackgroundWhiteGreenText : Theme.key_windowBackgroundWhiteGrayText, rp);
             badgeView.setTextColor(badgeColor);
             badgeView.setBackground(Theme.createRoundRectDrawable(dp(10), Theme.multAlpha(badgeColor, 0.13f)));
         }
@@ -536,6 +613,7 @@ public class EveAdminBannersFragment extends BaseFragment {
         public void addColorKeys(HashSet<Integer> colors) {
             colors.add(Theme.key_windowBackgroundWhiteBlackText);
             colors.add(Theme.key_windowBackgroundWhiteGrayText);
+            colors.add(Theme.key_windowBackgroundWhiteGreenText);
         }
 
         @Override

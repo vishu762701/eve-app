@@ -17,6 +17,7 @@ import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.IconBackgroundColors;
+import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
@@ -33,6 +34,7 @@ import java.util.Locale;
  */
 public class EveAdminFlaggedReportsFragment extends BaseFragment {
 
+    private static final int MENU_SEARCH = 2;
     private static final int MENU_FILTER = 1;
 
     private static final int ID_RETRY = 101;
@@ -44,6 +46,7 @@ public class EveAdminFlaggedReportsFragment extends BaseFragment {
     private List<EveAdminModels.QuestionReportItem> reports = Collections.emptyList();
     private final List<EveAdminModels.QuestionReportItem> filteredReports = new ArrayList<>();
     private String statusFilter = "ALL";
+    private String searchQuery = "";
     private boolean loading = true;
     private boolean destroyed = false;
     private String errorText = "";
@@ -81,6 +84,15 @@ public class EveAdminFlaggedReportsFragment extends BaseFragment {
     }
 
     @Override
+    public boolean onBackPressed(boolean invoked) {
+        if (simpleActionBar != null && simpleActionBar.isSearchFieldVisible()) {
+            if (invoked) simpleActionBar.closeSearchField();
+            return false;
+        }
+        return super.onBackPressed(invoked);
+    }
+
+    @Override
     public View createView(Context context) {
         destroyed = false;
         setHasOwnBackground(true);
@@ -95,8 +107,10 @@ public class EveAdminFlaggedReportsFragment extends BaseFragment {
                 "Flagged Questions",
                 "Loading...",
                 false,
+                false,
                 this::fillItems,
                 this::onClick,
+                this::onLongClick,
                 new ActionBar.ActionBarMenuOnItemClick() {
                     @Override
                     public void onItemClick(int id) {
@@ -113,6 +127,10 @@ public class EveAdminFlaggedReportsFragment extends BaseFragment {
 
         if (simpleActionBar != null) {
             SimpleActionBarMenu menu = simpleActionBar.createMenu();
+            EveAdminUiChrome.attachSearchItem(menu, MENU_SEARCH, "Search exam, reason or student", getResourceProvider(), q -> {
+                searchQuery = q;
+                applyFilter();
+            });
             menu.addItem(MENU_FILTER, R.drawable.msg_select, getResourceProvider());
         }
 
@@ -178,11 +196,18 @@ public class EveAdminFlaggedReportsFragment extends BaseFragment {
 
     private void applyFilter() {
         filteredReports.clear();
+        String q = searchQuery != null ? searchQuery.trim().toLowerCase(Locale.US) : "";
         for (EveAdminModels.QuestionReportItem r : reports) {
             String st = r.status.toUpperCase(Locale.US);
-            if ("ALL".equals(statusFilter)
+            boolean statusMatch = "ALL".equals(statusFilter)
                     || ("PENDING".equals(statusFilter) && !"DISMISSED".equals(st))
-                    || ("DISMISSED".equals(statusFilter) && "DISMISSED".equals(st))) {
+                    || ("DISMISSED".equals(statusFilter) && "DISMISSED".equals(st));
+            if (!statusMatch) continue;
+            if (q.isEmpty()
+                    || r.examName.toLowerCase(Locale.US).contains(q)
+                    || r.reason.toLowerCase(Locale.US).contains(q)
+                    || r.questionText.toLowerCase(Locale.US).contains(q)
+                    || r.studentEmail.toLowerCase(Locale.US).contains(q)) {
                 filteredReports.add(r);
             }
         }
@@ -268,6 +293,23 @@ public class EveAdminFlaggedReportsFragment extends BaseFragment {
             presentFragment(new EveAdminFlaggedQuestionFixFragment(
                     filteredReports.get(idx), EveAdminFlaggedReportsFragment.this::reload));
         }
+    }
+
+    private boolean onLongClick(UItem item, View view, int position, float x, float y) {
+        if (item == null || view == null) return false;
+        int idx = item.id - BASE_REPORT_ID;
+        if (idx < 0 || idx >= filteredReports.size()) return false;
+        EveAdminModels.QuestionReportItem r = filteredReports.get(idx);
+        ItemOptions options = ItemOptions.makeOptions(this, view);
+        options.add(R.drawable.msg_edit, "Fix Question", () ->
+                presentFragment(new EveAdminFlaggedQuestionFixFragment(r, this::reload)));
+        options.add(R.drawable.msg_info, "Inspect Report", () -> showReportDetail(r));
+        if (!"dismissed".equalsIgnoreCase(r.status)) {
+            options.add(R.drawable.ic_ab_done, "Dismiss Report", () -> dismissReport(r));
+        }
+        options.add(R.drawable.msg_delete, "Delete Report", true, () -> confirmDeleteReport(r));
+        options.show();
+        return true;
     }
 
     private void showFilterPicker() {

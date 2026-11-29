@@ -508,7 +508,7 @@ public class EveAdminRoleEditFragment extends BaseFragment {
             titleView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, resourcesProvider));
             emailView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, resourcesProvider));
             int badgeColor = isOwner
-                    ? 0xFF9F55DF
+                    ? Theme.getColor(Theme.key_color_purple, resourcesProvider)
                     : Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, resourcesProvider);
             badgeView.setTextColor(badgeColor);
             badgeView.setBackground(Theme.createRoundRectDrawable(dp(10), Theme.multAlpha(badgeColor, 0.14f)));
@@ -519,6 +519,7 @@ public class EveAdminRoleEditFragment extends BaseFragment {
             colors.add(Theme.key_windowBackgroundWhiteBlackText);
             colors.add(Theme.key_windowBackgroundWhiteGrayText);
             colors.add(Theme.key_windowBackgroundWhiteBlueText);
+            colors.add(Theme.key_color_purple);
         }
     }
 }

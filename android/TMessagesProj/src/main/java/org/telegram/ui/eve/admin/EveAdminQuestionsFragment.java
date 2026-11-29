@@ -439,8 +439,9 @@ public class EveAdminQuestionsFragment extends BaseFragment {
             numberBadge.setBackground(Theme.createRoundRectDrawable(dp(16), Theme.multAlpha(blue, 0.12f)));
             questionView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, resourcesProvider));
             metaView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, resourcesProvider));
-            ansBadge.setTextColor(0xFF27B434);
-            ansBadge.setBackground(Theme.createRoundRectDrawable(dp(8), Theme.multAlpha(0xFF27B434, 0.12f)));
+            int green = Theme.getColor(Theme.key_windowBackgroundWhiteGreenText, resourcesProvider);
+            ansBadge.setTextColor(green);
+            ansBadge.setBackground(Theme.createRoundRectDrawable(dp(8), Theme.multAlpha(green, 0.12f)));
         }
 
         @Override
@@ -448,6 +449,7 @@ public class EveAdminQuestionsFragment extends BaseFragment {
             colors.add(Theme.key_windowBackgroundWhiteBlueText);
             colors.add(Theme.key_windowBackgroundWhiteBlackText);
             colors.add(Theme.key_windowBackgroundWhiteGrayText);
+            colors.add(Theme.key_windowBackgroundWhiteGreenText);
         }
 
         public static final class Factory extends UItem.UItemFactory<QuestionRowCell> {
