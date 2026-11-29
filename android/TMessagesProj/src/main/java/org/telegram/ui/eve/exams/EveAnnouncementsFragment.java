@@ -5,6 +5,7 @@ import static org.telegram.messenger.AndroidUtilities.dp;
 import android.app.Activity;
 import android.content.Context;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
@@ -32,12 +33,14 @@ import org.telegram.messenger.DocumentObject;
 import org.telegram.messenger.ImageLocation;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.MediaDataController;
+import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.R;
 import org.telegram.messenger.UserConfig;
 import org.telegram.tgnet.TLRPC;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
+import org.telegram.ui.ActionBar.MessageDrawable;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.AnimatedEmojiDrawable;
 import org.telegram.ui.Components.BackupImageView;
@@ -220,12 +223,16 @@ public class EveAnnouncementsFragment extends BaseFragment {
         listView = chrome.listView;
         chatRoot = (EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout) chrome.rootView;
         actionBarFadeViewRef = chrome.actionBarFadeView;
+        EveExamChannelUi.configureChatSurface(chatRoot, listView, getResourceProvider());
 
         avatarHeader = EveAdminUiChrome.attachAvatarActionBarHeader(
                 context,
                 simpleActionBar,
                 16,
                 getResourceProvider());
+        if (avatarHeader != null) {
+            avatarHeader.setVerified(true);
+        }
 
         if (isChannelAdmin()) {
             attachChannelComposer(context);
@@ -277,6 +284,9 @@ public class EveAnnouncementsFragment extends BaseFragment {
 
         composerInput = EveAnimatedEmojiHelper.createEditTextEmoji(
                 context, chatRoot, this, "Message", "", true, rp);
+        composerInput.setAllowStickers(true);
+        composerInput.setAllowSearch(true);
+        composerInput.setStickerSelectedListener((sticker, query) -> sendStickerPost(sticker));
         if (composerInput.getEditText() != null) {
             composerInput.getEditText().setMaxLines(4);
             composerInput.getEditText().setMinLines(1);
@@ -327,7 +337,11 @@ public class EveAnnouncementsFragment extends BaseFragment {
     private void applyComposerThemeColors() {
         Theme.ResourcesProvider rp = getResourceProvider();
         if (composerBar != null) {
-            composerBar.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite, rp));
+            int panelBg = EveExamChannelUi.resolveColor(Theme.key_chat_messagePanelBackground, rp, 0);
+            if (panelBg == 0) {
+                panelBg = EveExamChannelUi.resolveColor(Theme.key_windowBackgroundWhite, rp, 0xFFFFFFFF);
+            }
+            composerBar.setBackgroundColor(panelBg);
         }
         if (composerDivider != null) {
             composerDivider.setBackgroundColor(Theme.getColor(Theme.key_divider, rp));
@@ -355,6 +369,30 @@ public class EveAnnouncementsFragment extends BaseFragment {
             BulletinFactory.of(this).createErrorBulletin("Type a message or pick an emoji.").show();
             return;
         }
+        dispatchChannelBroadcast(encoded, "", "", 0, "", true);
+    }
+
+    private void sendStickerPost(@NonNull TLRPC.Document sticker) {
+        if (sendingPost || destroyed) {
+            return;
+        }
+        String docId = String.valueOf(sticker.id);
+        String accessHash = String.valueOf(sticker.access_hash);
+        int dcId = Math.max(0, sticker.dc_id);
+        String stEmoji = MessageObject.findAnimatedEmojiEmoticon(sticker, "");
+        dispatchChannelBroadcast("", docId, accessHash, dcId, stEmoji, false);
+    }
+
+    private void dispatchChannelBroadcast(
+            @NonNull String message,
+            @NonNull String stickerDocId,
+            @NonNull String stickerAccessHash,
+            int stickerDcId,
+            @NonNull String stickerEmoji,
+            boolean clearTextOnSuccess) {
+        if (sendingPost) {
+            return;
+        }
         sendingPost = true;
         if (sendBtn != null) sendBtn.setAlpha(0.5f);
         EveAdminRepository adminRepo = EveAdminRepository.getInstance();
@@ -365,7 +403,9 @@ public class EveAnnouncementsFragment extends BaseFragment {
                 if (destroyed) return;
                 if (sendBtn != null) sendBtn.setAlpha(1f);
                 if (composerInput != null) {
-                    composerInput.setText("");
+                    if (clearTextOnSuccess) {
+                        composerInput.setText("");
+                    }
                     composerInput.hidePopup(true);
                 }
                 scrolledInitial = false;
@@ -382,7 +422,7 @@ public class EveAnnouncementsFragment extends BaseFragment {
             }
         };
         adminRepo.runWithAdminToken(cb, token -> {
-            adminRepo.sendBroadcast(token, "", encoded, "", "", 0, "");
+            adminRepo.sendBroadcast(token, "", message, stickerDocId, stickerAccessHash, stickerDcId, stickerEmoji);
             adminRepo.postSuccess(cb, null);
         });
     }
@@ -413,12 +453,9 @@ public class EveAnnouncementsFragment extends BaseFragment {
     }
 
     private void applyChatTheme() {
-        int bg = Theme.getColor(Theme.key_windowBackgroundWhite, getResourceProvider());
-        if (chatRoot != null) {
-            chatRoot.setBackgroundColor(bg);
-        }
+        EveExamChannelUi.applyChatWallpaper(chatRoot, getResourceProvider());
         if (listView != null) {
-            listView.setBackgroundColor(bg);
+            listView.setBackgroundColor(Color.TRANSPARENT);
         }
         if (avatarHeader != null) {
             avatarHeader.updateColors();
@@ -429,6 +466,7 @@ public class EveAnnouncementsFragment extends BaseFragment {
     @Override
     public void onResume() {
         super.onResume();
+        EveExamChannelUi.applyChatWallpaper(chatRoot, getResourceProvider());
         if (composerInput != null) {
             composerInput.onResume();
         }
@@ -867,15 +905,15 @@ public class EveAnnouncementsFragment extends BaseFragment {
 
         @Override
         public void updateColors() {
-            boolean dark = Theme.isCurrentThemeDark();
-            pillView.setTextColor(0xFFFFFFFF);
+            pillView.setTextColor(EveExamChannelUi.resolveServiceTextColor(rp));
             pillView.setBackground(Theme.createRoundRectDrawable(
-                    dp(14), dark ? 0x7A22303C : 0x6B4B6478));
+                    dp(14), EveExamChannelUi.resolveServicePillColor(rp)));
         }
 
         @Override
         public void addColorKeys(HashSet<Integer> colors) {
-            colors.add(Theme.key_windowBackgroundWhite);
+            colors.add(Theme.key_chat_serviceBackground);
+            colors.add(Theme.key_chat_serviceText);
         }
 
         static class Factory extends UItem.UItemFactory<ChannelDatePillCell> {
@@ -939,12 +977,17 @@ public class EveAnnouncementsFragment extends BaseFragment {
 
         private final Theme.ResourcesProvider rp;
         private final LinearLayout bubble;
+        private final FrameLayout floatingStickerBox;
+        private final BackupImageView floatingStickerView;
+        private final TextView floatingStickerFallbackView;
+        private final TextView floatingTimePill;
         private final BackupImageView stickerView;
         private final TextView stickerFallbackEmojiView;
         private final TextView authorView;
         private final TextView titleView;
         private final TextView bodyView;
         private final TextView timeView;
+        private final MessageDrawable msgBubbleDrawable;
         private final Paint bubblePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF bubbleRect = new RectF();
         private String boundStickerId = "";
@@ -952,10 +995,11 @@ public class EveAnnouncementsFragment extends BaseFragment {
         ChannelPostBubbleView(Context context, Theme.ResourcesProvider rp) {
             super(context);
             this.rp = rp;
+            this.msgBubbleDrawable = new MessageDrawable(MessageDrawable.TYPE_TEXT, false, false, rp);
             setLayoutParams(new RecyclerView.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT));
-            setPadding(dp(12), dp(5), dp(12), dp(5));
+            setPadding(dp(10), dp(4), dp(12), dp(4));
 
             bubble = new LinearLayout(context) {
                 @Override
@@ -971,16 +1015,41 @@ public class EveAnnouncementsFragment extends BaseFragment {
 
                 @Override
                 protected void dispatchDraw(Canvas canvas) {
-                    bubbleRect.set(0, 0, getWidth(), getHeight());
-                    canvas.drawRoundRect(bubbleRect, dp(16), dp(16), bubblePaint);
+                    try {
+                        msgBubbleDrawable.setTop(0, getWidth(), getHeight(), false, false);
+                        msgBubbleDrawable.setBounds(0, 0, getWidth(), getHeight());
+                        msgBubbleDrawable.draw(canvas);
+                    } catch (Throwable ignored) {
+                        bubbleRect.set(0, 0, getWidth(), getHeight());
+                        canvas.drawRoundRect(bubbleRect, dp(16), dp(16), bubblePaint);
+                    }
                     super.dispatchDraw(canvas);
                 }
             };
             bubble.setWillNotDraw(false);
             bubble.setOrientation(LinearLayout.VERTICAL);
-            bubble.setPadding(dp(14), dp(11), dp(14), dp(9));
+            bubble.setPadding(dp(18), dp(11), dp(14), dp(9));
             bubble.setElevation(0);
-            addView(bubble, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.START));
+            addView(bubble, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.START));
+
+            floatingStickerBox = new FrameLayout(context);
+            floatingStickerBox.setVisibility(GONE);
+            addView(floatingStickerBox, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.START, 4, 2, 0, 2));
+
+            floatingStickerView = new BackupImageView(context);
+            floatingStickerView.setAspectFit(true);
+            floatingStickerBox.addView(floatingStickerView, LayoutHelper.createFrame(156, 156, Gravity.START | Gravity.TOP));
+
+            floatingStickerFallbackView = new TextView(context);
+            floatingStickerFallbackView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 64);
+            floatingStickerFallbackView.setGravity(Gravity.CENTER);
+            floatingStickerFallbackView.setVisibility(GONE);
+            floatingStickerBox.addView(floatingStickerFallbackView, LayoutHelper.createFrame(120, 120, Gravity.CENTER));
+
+            floatingTimePill = new TextView(context);
+            floatingTimePill.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
+            floatingTimePill.setPadding(dp(8), dp(2), dp(8), dp(2));
+            floatingStickerBox.addView(floatingTimePill, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.BOTTOM | Gravity.END, 0, 0, 2, 2));
 
             stickerView = new BackupImageView(context);
             stickerView.setAspectFit(true);
@@ -1020,35 +1089,54 @@ public class EveAnnouncementsFragment extends BaseFragment {
         }
 
         void bind(Payload payload) {
-            EveAnimatedEmojiHelper.bindText(authorView, payload.channelName);
             EveExamModels.BroadcastItem b = payload.broadcast;
-            bindSticker(b);
-            if (!TextUtils.isEmpty(b.title)) {
+            boolean stickerOnly = b != null && b.hasSticker()
+                    && TextUtils.isEmpty(b.title)
+                    && TextUtils.isEmpty(b.message);
+            String formattedTime = (b != null && b.sentAtMs > 0L)
+                    ? new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date(b.sentAtMs))
+                    : "";
+
+            if (stickerOnly) {
+                bubble.setVisibility(GONE);
+                floatingStickerBox.setVisibility(VISIBLE);
+                bindStickerTarget(b, floatingStickerView, floatingStickerFallbackView, "156_156");
+                floatingTimePill.setVisibility(!formattedTime.isEmpty() ? VISIBLE : GONE);
+                floatingTimePill.setText(formattedTime);
+                updateColors();
+                return;
+            }
+
+            floatingStickerBox.setVisibility(GONE);
+            bubble.setVisibility(VISIBLE);
+            EveAnimatedEmojiHelper.bindText(authorView, payload.channelName);
+            bindStickerTarget(b, stickerView, stickerFallbackEmojiView, "132_132");
+            if (b != null && !TextUtils.isEmpty(b.title)) {
                 titleView.setVisibility(VISIBLE);
                 EveAnimatedEmojiHelper.bindText(titleView, b.title);
             } else {
                 titleView.setVisibility(GONE);
             }
-            if (!TextUtils.isEmpty(b.message)) {
+            if (b != null && !TextUtils.isEmpty(b.message)) {
                 bodyView.setVisibility(VISIBLE);
                 EveAnimatedEmojiHelper.bindText(bodyView, b.message);
             } else {
                 bodyView.setVisibility(GONE);
                 bodyView.setText("");
             }
-            if (b.sentAtMs > 0L) {
-                timeView.setText(new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date(b.sentAtMs)));
-            } else {
-                timeView.setText("");
-            }
+            timeView.setText(formattedTime);
             updateColors();
         }
 
-        private void bindSticker(EveExamModels.BroadcastItem b) {
+        private void bindStickerTarget(
+                @Nullable EveExamModels.BroadcastItem b,
+                @NonNull BackupImageView targetImageView,
+                @NonNull TextView targetFallbackView,
+                @NonNull String filter) {
             if (b == null || !b.hasSticker()) {
                 boundStickerId = "";
-                stickerView.setVisibility(GONE);
-                stickerFallbackEmojiView.setVisibility(GONE);
+                targetImageView.setVisibility(GONE);
+                targetFallbackView.setVisibility(GONE);
                 return;
             }
             boundStickerId = b.stickerDocId;
@@ -1077,13 +1165,16 @@ public class EveAnnouncementsFragment extends BaseFragment {
             }
 
             if (resolvedDoc != null && EveAnimatedEmojiHelper.isMtprotoAvailable()) {
-                stickerFallbackEmojiView.setVisibility(GONE);
-                stickerView.setVisibility(VISIBLE);
+                targetFallbackView.setVisibility(GONE);
+                targetImageView.setVisibility(VISIBLE);
+                targetImageView.getImageReceiver().setAllowStartAnimation(true);
+                targetImageView.getImageReceiver().setAllowStartLottieAnimation(true);
+                targetImageView.getImageReceiver().setAutoRepeat(1);
                 final String targetId = b.stickerDocId;
                 try {
-                    stickerView.setImage(
+                    targetImageView.setImage(
                             ImageLocation.getForDocument(resolvedDoc),
-                            "132_132",
+                            filter,
                             DocumentObject.getSvgThumb(resolvedDoc, Theme.key_windowBackgroundGray, 0.25f),
                             null);
                 } catch (Throwable ignored) {
@@ -1093,9 +1184,9 @@ public class EveAnnouncementsFragment extends BaseFragment {
                         AnimatedEmojiDrawable.getDocumentFetcher(UserConfig.selectedAccount).fetchDocument(docId, fetched -> {
                             if (fetched != null && targetId.equals(boundStickerId)) {
                                 try {
-                                    stickerView.setImage(
+                                    targetImageView.setImage(
                                             ImageLocation.getForDocument(fetched),
-                                            "132_132",
+                                            filter,
                                             DocumentObject.getSvgThumb(fetched, Theme.key_windowBackgroundGray, 0.25f),
                                             null);
                                 } catch (Throwable ignored) {
@@ -1106,12 +1197,12 @@ public class EveAnnouncementsFragment extends BaseFragment {
                     }
                 }
             } else if (!TextUtils.isEmpty(b.stickerEmoji)) {
-                stickerView.setVisibility(GONE);
-                stickerFallbackEmojiView.setText(b.stickerEmoji);
-                stickerFallbackEmojiView.setVisibility(VISIBLE);
+                targetImageView.setVisibility(GONE);
+                targetFallbackView.setText(b.stickerEmoji);
+                targetFallbackView.setVisibility(VISIBLE);
             } else {
-                stickerView.setVisibility(GONE);
-                stickerFallbackEmojiView.setVisibility(GONE);
+                targetImageView.setVisibility(GONE);
+                targetFallbackView.setVisibility(GONE);
             }
         }
 
@@ -1140,17 +1231,48 @@ public class EveAnnouncementsFragment extends BaseFragment {
 
         @Override
         public void updateColors() {
-            bubblePaint.setColor(Theme.getColor(Theme.key_windowBackgroundWhite, rp));
-            authorView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueHeader, rp));
-            titleView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
-            bodyView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
-            bodyView.setLinkTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteLinkText, rp));
-            timeView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText3, rp));
+            bubblePaint.setColor(EveExamChannelUi.resolveBubbleColor(rp));
+            int authorColor = EveExamChannelUi.resolveColor(Theme.key_chat_inReplyNameText, rp, 0);
+            if (authorColor == 0) {
+                authorColor = EveExamChannelUi.resolveColor(Theme.key_windowBackgroundWhiteBlueHeader, rp, 0xFF2B7CE9);
+            }
+            authorView.setTextColor(authorColor);
+
+            int textColor = EveExamChannelUi.resolveColor(Theme.key_chat_messageTextIn, rp, 0);
+            if (textColor == 0) {
+                textColor = EveExamChannelUi.resolveColor(Theme.key_windowBackgroundWhiteBlackText, rp, 0xFF111111);
+            }
+            titleView.setTextColor(textColor);
+            bodyView.setTextColor(textColor);
+
+            int linkColor = EveExamChannelUi.resolveColor(Theme.key_chat_messageLinkIn, rp, 0);
+            if (linkColor == 0) {
+                linkColor = EveExamChannelUi.resolveColor(Theme.key_windowBackgroundWhiteLinkText, rp, 0xFF2B7CE9);
+            }
+            bodyView.setLinkTextColor(linkColor);
+
+            int timeColor = EveExamChannelUi.resolveColor(Theme.key_chat_inTimeText, rp, 0);
+            if (timeColor == 0) {
+                timeColor = EveExamChannelUi.resolveColor(Theme.key_windowBackgroundWhiteGrayText3, rp, 0xFF8C96A0);
+            }
+            timeView.setTextColor(timeColor);
+
+            floatingTimePill.setTextColor(EveExamChannelUi.resolveServiceTextColor(rp));
+            floatingTimePill.setBackground(Theme.createRoundRectDrawable(
+                    dp(10), EveExamChannelUi.resolveServicePillColor(rp)));
             bubble.invalidate();
         }
 
         @Override
         public void addColorKeys(HashSet<Integer> colors) {
+            colors.add(Theme.key_chat_inBubble);
+            colors.add(Theme.key_chat_inBubbleShadow);
+            colors.add(Theme.key_chat_inReplyNameText);
+            colors.add(Theme.key_chat_messageTextIn);
+            colors.add(Theme.key_chat_messageLinkIn);
+            colors.add(Theme.key_chat_inTimeText);
+            colors.add(Theme.key_chat_serviceBackground);
+            colors.add(Theme.key_chat_serviceText);
             colors.add(Theme.key_windowBackgroundWhite);
             colors.add(Theme.key_windowBackgroundWhiteBlueHeader);
             colors.add(Theme.key_windowBackgroundWhiteBlackText);

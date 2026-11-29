@@ -19,6 +19,7 @@ import androidx.annotation.Nullable;
 
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.DocumentObject;
+import org.telegram.messenger.FileLog;
 import org.telegram.messenger.ImageLocation;
 import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.R;
@@ -145,6 +146,20 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
             }
 
             @Override
+            public void onAnimatedStickerAvatarCaptured(
+                    long stickersetId,
+                    long stickersetAccessHash,
+                    long stickerId,
+                    @NonNull int[] backgroundColors,
+                    @NonNull byte[] fallbackPngBytes,
+                    @NonNull String mimeType,
+                    @Nullable Bitmap previewBitmap) {
+                String descriptor = EveAnimatedEmojiHelper.encodeAnimatedStickerAvatarDescriptor(
+                        stickersetId, stickersetAccessHash, stickerId, backgroundColors);
+                uploadChannelAvatar(fallbackPngBytes, mimeType, descriptor);
+            }
+
+            @Override
             public void onAvatarRemoved() {
                 removeChannelAvatar();
             }
@@ -186,10 +201,10 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
         if (openComposerOnStart && !composerOpened) {
             composerOpened = true;
             AndroidUtilities.runOnUIThread(() -> {
-                if (!destroyed) {
+                if (!destroyed && getParentActivity() != null) {
                     showBroadcastComposer();
                 }
-            }, 120);
+            }, 320);
         }
         return chrome.rootView;
     }
@@ -403,6 +418,9 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
     }
 
     private void onClick(UItem item, View view, int position, float x, float y) {
+        if (destroyed || item == null) {
+            return;
+        }
         if (item.id == ID_RETRY) {
             reload();
             return;
@@ -412,9 +430,14 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
             return;
         }
         if (item.id == ID_CHANNEL_AVATAR) {
-            boolean hasAvatar = appConfig != null && !TextUtils.isEmpty(appConfig.announcementChannelAvatarUrl);
-            if (channelAvatarPicker != null) {
-                channelAvatarPicker.open(hasAvatar);
+            try {
+                boolean hasAvatar = appConfig != null && !TextUtils.isEmpty(appConfig.announcementChannelAvatarUrl);
+                if (channelAvatarPicker != null) {
+                    channelAvatarPicker.open(hasAvatar);
+                }
+            } catch (Throwable t) {
+                FileLog.e("EveAdminBroadcastsFragment: avatar picker failed", t);
+                BulletinFactory.of(this).createErrorBulletin("Unable to open photo editor.").show();
             }
             return;
         }
@@ -423,7 +446,14 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
             return;
         }
         if (item.id == ID_STUDENT_QUIZZES) {
-            presentFragment(new EveAdminPollsFragment());
+            try {
+                if (getParentActivity() != null && getParentLayout() != null) {
+                    presentFragment(new EveAdminPollsFragment());
+                }
+            } catch (Throwable t) {
+                FileLog.e("EveAdminBroadcastsFragment: open quizzes failed", t);
+                BulletinFactory.of(this).createErrorBulletin("Unable to open Student Quizzes.").show();
+            }
             return;
         }
         int idx = item.id - BASE_ITEM_ID;
@@ -434,129 +464,139 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
 
     private void showEditOfficialTelegramChannelDialog() {
         Activity activity = getParentActivity();
-        if (activity == null) return;
-        Theme.ResourcesProvider rp = getResourceProvider();
+        if (destroyed || activity == null) return;
+        try {
+            Theme.ResourcesProvider rp = getResourceProvider();
 
-        LinearLayout box = new LinearLayout(activity);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(22), dp(8), dp(22), dp(4));
+            LinearLayout box = new LinearLayout(activity);
+            box.setOrientation(LinearLayout.VERTICAL);
+            box.setPadding(dp(22), dp(8), dp(22), dp(4));
 
-        EditTextBoldCursor input = new EditTextBoldCursor(activity);
-        input.setHint("@channel_username or https://t.me/...");
-        input.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
-        input.setSingleLine(true);
-        input.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
-        input.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
-        input.setHintTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteHintText, rp));
-        input.setCursorColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp));
-        String current = appConfig != null ? appConfig.officialTelegramChannelUsername : "";
-        input.setText(current);
-        input.setSelection(input.getText() != null ? input.getText().length() : 0);
-        box.addView(input, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+            EditTextBoldCursor input = new EditTextBoldCursor(activity);
+            input.setHint("@channel_username or https://t.me/...");
+            input.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
+            input.setSingleLine(true);
+            input.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
+            input.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
+            input.setHintTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteHintText, rp));
+            input.setCursorColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp));
+            String current = appConfig != null && appConfig.officialTelegramChannelUsername != null
+                    ? appConfig.officialTelegramChannelUsername : "";
+            input.setText(current);
+            input.setSelection(input.getText() != null ? input.getText().length() : 0);
+            box.addView(input, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
-        AlertDialog.Builder builder = new AlertDialog.Builder(activity, rp);
-        builder.setTitle("Official Telegram Channel");
-        builder.setMessage("Enter @username or t.me link for your Telegram Announcements & Native Quizzes channel. Leave blank to fall back to built-in EVE Announcements.");
-        builder.setView(box);
-        builder.setPositiveButton("Save", (d, w) -> {
-            String nextChannel = input.getText() != null ? input.getText().toString().trim() : "";
-            EveAdminModels.AppConfigModel baseCfg = appConfig != null ? appConfig : repo.getCachedAppConfig();
-            EveAdminRepository.ResultCallback<EveAdminModels.AppConfigModel> cb =
-                    new EveAdminRepository.ResultCallback<EveAdminModels.AppConfigModel>() {
-                        @Override
-                        public void onSuccess(EveAdminModels.AppConfigModel data) {
-                            if (destroyed) return;
-                            if (data != null) appConfig = data;
-                            updateList();
-                            BulletinFactory.of(EveAdminBroadcastsFragment.this)
-                                    .createSimpleBulletin(
-                                            R.raw.contact_check,
-                                            data != null && !TextUtils.isEmpty(data.officialTelegramChannelUsername)
-                                                    ? ("Linked " + data.officialTelegramChannelUsername)
-                                                    : "Telegram Channel unlinked")
-                                    .show();
-                        }
+            AlertDialog.Builder builder = new AlertDialog.Builder(activity, rp);
+            builder.setTitle("Official Telegram Channel");
+            builder.setMessage("Enter @username or t.me link for your Telegram Announcements & Native Quizzes channel. Leave blank to fall back to built-in EVE Announcements.");
+            builder.setView(box);
+            builder.setPositiveButton("Save", (d, w) -> {
+                String nextChannel = input.getText() != null ? input.getText().toString().trim() : "";
+                EveAdminModels.AppConfigModel baseCfg = appConfig != null ? appConfig : repo.getCachedAppConfig();
+                EveAdminRepository.ResultCallback<EveAdminModels.AppConfigModel> cb =
+                        new EveAdminRepository.ResultCallback<EveAdminModels.AppConfigModel>() {
+                            @Override
+                            public void onSuccess(EveAdminModels.AppConfigModel data) {
+                                if (destroyed) return;
+                                if (data != null) appConfig = data;
+                                updateList();
+                                BulletinFactory.of(EveAdminBroadcastsFragment.this)
+                                        .createSimpleBulletin(
+                                                R.raw.contact_check,
+                                                data != null && !TextUtils.isEmpty(data.officialTelegramChannelUsername)
+                                                        ? ("Linked " + data.officialTelegramChannelUsername)
+                                                        : "Telegram Channel unlinked")
+                                        .show();
+                            }
 
-                        @Override
-                        public void onError(String message, int httpStatus) {
-                            if (destroyed) return;
-                            BulletinFactory.of(EveAdminBroadcastsFragment.this)
-                                    .createErrorBulletin(message != null ? message : "Update failed.").show();
-                        }
-                    };
-            repo.runWithAdminToken(cb, token -> {
-                EveAdminModels.AppConfigModel latest = baseCfg != null ? baseCfg : repo.fetchAppConfig(token);
-                int minVer = latest != null ? Math.max(1, latest.minSupportedVersionCode) : 1;
-                boolean maint = latest != null && latest.maintenanceMode;
-                String maintMsg = latest != null ? latest.maintenanceMessage : "";
-                String pubMode = latest != null && !TextUtils.isEmpty(latest.defaultPublishMode) ? latest.defaultPublishMode : "paused";
-                String supportUser = latest != null ? latest.officialTelegramSupportUsername : "";
-                String aiProv = latest != null && !TextUtils.isEmpty(latest.aiProvider) ? latest.aiProvider : "auto";
-                String aiMod = latest != null ? latest.aiModel : "";
-                EveAdminModels.AppConfigModel updated = repo.updateAppConfig(
-                        token, minVer, maint, maintMsg, pubMode, nextChannel, supportUser, aiProv, aiMod);
-                repo.postSuccess(cb, updated);
+                            @Override
+                            public void onError(String message, int httpStatus) {
+                                if (destroyed) return;
+                                BulletinFactory.of(EveAdminBroadcastsFragment.this)
+                                        .createErrorBulletin(message != null ? message : "Update failed.").show();
+                            }
+                        };
+                repo.runWithAdminToken(cb, token -> {
+                    EveAdminModels.AppConfigModel latest = baseCfg != null ? baseCfg : repo.fetchAppConfig(token);
+                    int minVer = latest != null ? Math.max(1, latest.minSupportedVersionCode) : 1;
+                    boolean maint = latest != null && latest.maintenanceMode;
+                    String maintMsg = latest != null ? latest.maintenanceMessage : "";
+                    String pubMode = latest != null && !TextUtils.isEmpty(latest.defaultPublishMode) ? latest.defaultPublishMode : "paused";
+                    String supportUser = latest != null ? latest.officialTelegramSupportUsername : "";
+                    String aiProv = latest != null && !TextUtils.isEmpty(latest.aiProvider) ? latest.aiProvider : "auto";
+                    String aiMod = latest != null ? latest.aiModel : "";
+                    EveAdminModels.AppConfigModel updated = repo.updateAppConfig(
+                            token, minVer, maint, maintMsg, pubMode, nextChannel, supportUser, aiProv, aiMod);
+                    repo.postSuccess(cb, updated);
+                });
             });
-        });
-        builder.setNegativeButton("Cancel", null);
-        showDialog(builder.create());
+            builder.setNegativeButton("Cancel", null);
+            showDialog(builder.create());
+        } catch (Throwable t) {
+            FileLog.e("EveAdminBroadcastsFragment: showEditOfficialTelegramChannelDialog failed", t);
+            BulletinFactory.of(this).createErrorBulletin("Unable to open channel link dialog.").show();
+        }
     }
 
     private void showEditChannelNameDialog() {
         Activity activity = getParentActivity();
-        if (activity == null) return;
-        Theme.ResourcesProvider rp = getResourceProvider();
-        String currentName = appConfig != null && !TextUtils.isEmpty(appConfig.announcementChannelName)
-                ? appConfig.announcementChannelName : "Announcements";
+        if (destroyed || activity == null) return;
+        try {
+            Theme.ResourcesProvider rp = getResourceProvider();
+            String currentName = appConfig != null && !TextUtils.isEmpty(appConfig.announcementChannelName)
+                    ? appConfig.announcementChannelName : "Announcements";
 
-        EveAnimatedEmojiHelper.SheetHost host = new EveAnimatedEmojiHelper.SheetHost(activity, "Edit Channel Name", rp);
-        EditTextEmoji input = EveAnimatedEmojiHelper.createEditTextEmoji(
-                activity, host.root, this, "Channel display name", currentName, false, rp);
-        host.formColumn.addView(input, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 14));
+            EveAnimatedEmojiHelper.SheetHost host = new EveAnimatedEmojiHelper.SheetHost(activity, "Edit Channel Name", rp);
+            EditTextEmoji input = EveAnimatedEmojiHelper.createEditTextEmoji(
+                    activity, host.root, this, "Channel display name", currentName, false, rp);
+            host.formColumn.addView(input, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 14));
 
-        LinearLayout actions = new LinearLayout(activity);
-        actions.setOrientation(LinearLayout.HORIZONTAL);
-        TextView cancelBtn = buildSheetButton(activity, "Cancel", false, rp);
-        TextView saveBtn = buildSheetButton(activity, "Save", true, rp);
-        actions.addView(cancelBtn, LayoutHelper.createLinear(0, 42, 1f, 0, 0, 8, 0));
-        actions.addView(saveBtn, LayoutHelper.createLinear(0, 42, 1f, 8, 0, 0, 0));
-        host.formColumn.addView(actions, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+            LinearLayout actions = new LinearLayout(activity);
+            actions.setOrientation(LinearLayout.HORIZONTAL);
+            TextView cancelBtn = buildSheetButton(activity, "Cancel", false, rp);
+            TextView saveBtn = buildSheetButton(activity, "Save", true, rp);
+            actions.addView(cancelBtn, LayoutHelper.createLinear(0, 42, 1f, 0, 0, 8, 0));
+            actions.addView(saveBtn, LayoutHelper.createLinear(0, 42, 1f, 8, 0, 0, 0));
+            host.formColumn.addView(actions, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
-        cancelBtn.setOnClickListener(v -> host.sheet.dismiss());
-        saveBtn.setOnClickListener(v -> {
-            String nextName = EveAnimatedEmojiHelper.encode(input.getText()).trim();
-            if (nextName.isEmpty()) {
-                BulletinFactory.of(this).createErrorBulletin("Channel name cannot be empty.").show();
-                return;
-            }
-            host.sheet.dismiss();
-            EveAdminRepository.ResultCallback<EveAdminModels.AppConfigModel> cb =
-                    new EveAdminRepository.ResultCallback<EveAdminModels.AppConfigModel>() {
-                        @Override
-                        public void onSuccess(EveAdminModels.AppConfigModel data) {
-                            if (destroyed) return;
-                            if (data != null) appConfig = data;
-                            updateList();
-                            BulletinFactory.of(EveAdminBroadcastsFragment.this)
-                                    .createSimpleBulletin(R.raw.contact_check, "Channel name updated").show();
-                        }
+            cancelBtn.setOnClickListener(v -> host.sheet.dismiss());
+            saveBtn.setOnClickListener(v -> {
+                String nextName = EveAnimatedEmojiHelper.encode(input.getText()).trim();
+                if (nextName.isEmpty()) {
+                    BulletinFactory.of(this).createErrorBulletin("Channel name cannot be empty.").show();
+                    return;
+                }
+                host.sheet.dismiss();
+                EveAdminRepository.ResultCallback<EveAdminModels.AppConfigModel> cb =
+                        new EveAdminRepository.ResultCallback<EveAdminModels.AppConfigModel>() {
+                            @Override
+                            public void onSuccess(EveAdminModels.AppConfigModel data) {
+                                if (destroyed) return;
+                                if (data != null) appConfig = data;
+                                updateList();
+                                BulletinFactory.of(EveAdminBroadcastsFragment.this)
+                                        .createSimpleBulletin(R.raw.contact_check, "Channel name updated").show();
+                            }
 
-                        @Override
-                        public void onError(String message, int httpStatus) {
-                            if (destroyed) return;
-                            BulletinFactory.of(EveAdminBroadcastsFragment.this)
-                                    .createErrorBulletin(message != null ? message : "Update failed.").show();
-                        }
-                    };
-            repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.updateAnnouncementChannelName(token, nextName)));
-        });
+                            @Override
+                            public void onError(String message, int httpStatus) {
+                                if (destroyed) return;
+                                BulletinFactory.of(EveAdminBroadcastsFragment.this)
+                                        .createErrorBulletin(message != null ? message : "Update failed.").show();
+                            }
+                        };
+                repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.updateAnnouncementChannelName(token, nextName)));
+            });
 
-        host.sheet.setOnShowListener(d -> input.onResume());
-        host.sheet.setOnDismissListener(d -> {
-            input.onPause();
-            input.onDestroy();
-        });
-        showDialog(host.sheet);
+            host.sheet.setOnShowListener(d -> input.onResume());
+            showDialog(host.sheet, d -> {
+                input.onPause();
+                input.onDestroy();
+            });
+        } catch (Throwable t) {
+            FileLog.e("EveAdminBroadcastsFragment: showEditChannelNameDialog failed", t);
+            BulletinFactory.of(this).createErrorBulletin("Unable to open Channel Name editor.").show();
+        }
     }
 
     private void uploadChannelAvatar(byte[] bytes, String mimeType, @Nullable String avatarEmojiDescriptor) {
@@ -607,132 +647,151 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
 
     private void showBroadcastComposer() {
         Activity activity = getParentActivity();
-        if (activity == null) return;
-        Theme.ResourcesProvider rp = getResourceProvider();
+        if (destroyed || activity == null) return;
+        try {
+            Theme.ResourcesProvider rp = getResourceProvider();
 
-        EveAnimatedEmojiHelper.SheetHost host = new EveAnimatedEmojiHelper.SheetHost(activity, "Send Broadcast Notification", rp);
+            EveAnimatedEmojiHelper.SheetHost host = new EveAnimatedEmojiHelper.SheetHost(activity, "Send Broadcast Notification", rp);
 
-        EditTextEmoji titleInput = EveAnimatedEmojiHelper.createEditTextEmoji(
-                activity, host.root, this, "Broadcast Title (Optional)", "", false, rp);
-        host.formColumn.addView(titleInput, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 10));
+            EditTextEmoji titleInput = EveAnimatedEmojiHelper.createEditTextEmoji(
+                    activity, host.root, this, "Broadcast Title (Optional)", "", false, rp);
+            host.formColumn.addView(titleInput, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 10));
 
-        EditTextEmoji msgInput = EveAnimatedEmojiHelper.createEditTextEmoji(
-                activity, host.root, this, "Notification message (FCM + EVE Announcements)", "", true, rp);
-        host.formColumn.addView(msgInput, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 12));
+            EditTextEmoji msgInput = EveAnimatedEmojiHelper.createEditTextEmoji(
+                    activity, host.root, this, "Message, emoji, or pick a sticker", "", true, rp);
+            msgInput.setAllowStickers(true);
+            msgInput.setAllowSearch(true);
+            host.formColumn.addView(msgInput, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 12));
 
-        // Optional Animated Telegram Sticker attachment strip
-        final TLRPC.Document[] pickedSticker = new TLRPC.Document[1];
-        final String[] pickedStickerEmoji = new String[] { "" };
+            // Optional Animated Telegram Sticker attachment strip
+            final TLRPC.Document[] pickedSticker = new TLRPC.Document[1];
+            final String[] pickedStickerEmoji = new String[] { "" };
 
-        LinearLayout stickerRow = new LinearLayout(activity);
-        stickerRow.setOrientation(LinearLayout.HORIZONTAL);
-        stickerRow.setGravity(Gravity.CENTER_VERTICAL);
-        stickerRow.setPadding(dp(10), dp(8), dp(10), dp(8));
-        stickerRow.setBackground(Theme.createRoundRectDrawable(
-                dp(10), Theme.multAlpha(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp), 0.08f)));
+            LinearLayout stickerRow = new LinearLayout(activity);
+            stickerRow.setOrientation(LinearLayout.HORIZONTAL);
+            stickerRow.setGravity(Gravity.CENTER_VERTICAL);
+            stickerRow.setPadding(dp(10), dp(8), dp(10), dp(8));
+            stickerRow.setBackground(Theme.createRoundRectDrawable(
+                    dp(10), Theme.multAlpha(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp), 0.08f)));
 
-        BackupImageView stickerPreview = new BackupImageView(activity);
-        stickerPreview.setAspectFit(true);
-        stickerPreview.setVisibility(View.GONE);
-        stickerRow.addView(stickerPreview, LayoutHelper.createLinear(44, 44, 0, 0, 10, 0));
-
-        TextView stickerLabel = new TextView(activity);
-        stickerLabel.setText("Attach Animated Sticker (Optional)");
-        stickerLabel.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
-        stickerLabel.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText4, rp));
-        stickerRow.addView(stickerLabel, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
-
-        TextView clearStickerBtn = new TextView(activity);
-        clearStickerBtn.setText("Remove");
-        clearStickerBtn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
-        clearStickerBtn.setTypeface(AndroidUtilities.bold());
-        clearStickerBtn.setTextColor(Theme.getColor(Theme.key_text_RedRegular, rp));
-        clearStickerBtn.setPadding(dp(8), dp(4), dp(8), dp(4));
-        clearStickerBtn.setVisibility(View.GONE);
-        clearStickerBtn.setOnClickListener(v -> {
-            pickedSticker[0] = null;
-            pickedStickerEmoji[0] = "";
+            BackupImageView stickerPreview = new BackupImageView(activity);
+            stickerPreview.setAspectFit(true);
             stickerPreview.setVisibility(View.GONE);
-            clearStickerBtn.setVisibility(View.GONE);
+            stickerRow.addView(stickerPreview, LayoutHelper.createLinear(44, 44, 0, 0, 10, 0));
+
+            TextView stickerLabel = new TextView(activity);
             stickerLabel.setText("Attach Animated Sticker (Optional)");
+            stickerLabel.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
             stickerLabel.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText4, rp));
-        });
-        stickerRow.addView(clearStickerBtn, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+            stickerRow.addView(stickerLabel, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
 
-        stickerRow.setOnClickListener(v -> openAnimatedStickerPicker(activity, rp, (doc, emoji) -> {
-            pickedSticker[0] = doc;
-            pickedStickerEmoji[0] = emoji != null ? emoji : "";
-            stickerPreview.setVisibility(View.VISIBLE);
-            clearStickerBtn.setVisibility(View.VISIBLE);
-            stickerLabel.setText("Animated sticker attached" + (!pickedStickerEmoji[0].isEmpty() ? " " + pickedStickerEmoji[0] : ""));
-            stickerLabel.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
-            try {
-                stickerPreview.setImage(
-                        ImageLocation.getForDocument(doc),
-                        "44_44",
-                        DocumentObject.getSvgThumb(doc, Theme.key_windowBackgroundGray, 0.25f),
-                        null);
-            } catch (Throwable ignored) {
-            }
-        }));
-        host.formColumn.addView(stickerRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 14));
+            TextView clearStickerBtn = new TextView(activity);
+            clearStickerBtn.setText("Remove");
+            clearStickerBtn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+            clearStickerBtn.setTypeface(AndroidUtilities.bold());
+            clearStickerBtn.setTextColor(Theme.getColor(Theme.key_text_RedRegular, rp));
+            clearStickerBtn.setPadding(dp(8), dp(4), dp(8), dp(4));
+            clearStickerBtn.setVisibility(View.GONE);
+            clearStickerBtn.setOnClickListener(v -> {
+                pickedSticker[0] = null;
+                pickedStickerEmoji[0] = "";
+                stickerPreview.setVisibility(View.GONE);
+                clearStickerBtn.setVisibility(View.GONE);
+                stickerLabel.setText("Attach Animated Sticker (Optional)");
+                stickerLabel.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText4, rp));
+            });
+            stickerRow.addView(clearStickerBtn, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
 
-        LinearLayout actions = new LinearLayout(activity);
-        actions.setOrientation(LinearLayout.HORIZONTAL);
-        TextView cancelBtn = buildSheetButton(activity, "Cancel", false, rp);
-        TextView sendBtn = buildSheetButton(activity, "Send Broadcast", true, rp);
-        actions.addView(cancelBtn, LayoutHelper.createLinear(0, 42, 1f, 0, 0, 8, 0));
-        actions.addView(sendBtn, LayoutHelper.createLinear(0, 42, 1f, 8, 0, 0, 0));
-        host.formColumn.addView(actions, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-
-        cancelBtn.setOnClickListener(v -> host.sheet.dismiss());
-        sendBtn.setOnClickListener(v -> {
-            String title = EveAnimatedEmojiHelper.encode(titleInput.getText()).trim();
-            String msg = EveAnimatedEmojiHelper.encode(msgInput.getText()).trim();
-            if (title.isEmpty() && msg.isEmpty() && pickedSticker[0] == null) {
-                BulletinFactory.of(this).createErrorBulletin("Enter a title, message, or sticker.").show();
-                return;
-            }
-            TLRPC.Document doc = pickedSticker[0];
-            String docId = doc != null ? String.valueOf(doc.id) : "";
-            String accessHash = doc != null ? String.valueOf(doc.access_hash) : "";
-            int dcId = doc != null ? Math.max(0, doc.dc_id) : 0;
-            String stEmoji = pickedStickerEmoji[0];
-            host.sheet.dismiss();
-
-            EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
-                @Override
-                public void onSuccess(Void data) {
-                    if (destroyed) return;
-                    BulletinFactory.of(EveAdminBroadcastsFragment.this)
-                            .createSimpleBulletin(R.raw.contact_check, "Broadcast delivered").show();
-                    reload();
-                }
-
-                @Override
-                public void onError(String message, int httpStatus) {
-                    if (destroyed) return;
-                    BulletinFactory.of(EveAdminBroadcastsFragment.this)
-                            .createErrorBulletin(message != null ? message : "Send failed.").show();
+            StickerPickCallback attachSticker = (doc, emoji) -> {
+                if (doc == null) return;
+                pickedSticker[0] = doc;
+                pickedStickerEmoji[0] = emoji != null ? emoji : "";
+                stickerPreview.setVisibility(View.VISIBLE);
+                clearStickerBtn.setVisibility(View.VISIBLE);
+                stickerLabel.setText("Animated sticker attached" + (!pickedStickerEmoji[0].isEmpty() ? " " + pickedStickerEmoji[0] : ""));
+                stickerLabel.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
+                try {
+                    stickerPreview.getImageReceiver().setAllowStartAnimation(true);
+                    stickerPreview.getImageReceiver().setAllowStartLottieAnimation(true);
+                    stickerPreview.getImageReceiver().setAutoRepeat(1);
+                    stickerPreview.setImage(
+                            ImageLocation.getForDocument(doc),
+                            "44_44",
+                            DocumentObject.getSvgThumb(doc, Theme.key_windowBackgroundGray, 0.25f),
+                            null);
+                } catch (Throwable ignored) {
                 }
             };
-            repo.runWithAdminToken(cb, token -> {
-                repo.sendBroadcast(token, title, msg, docId, accessHash, dcId, stEmoji);
-                repo.postSuccess(cb, null);
-            });
-        });
 
-        host.sheet.setOnShowListener(d -> {
-            titleInput.onResume();
-            msgInput.onResume();
-        });
-        host.sheet.setOnDismissListener(d -> {
-            titleInput.onPause();
-            msgInput.onPause();
-            titleInput.onDestroy();
-            msgInput.onDestroy();
-        });
-        showDialog(host.sheet);
+            msgInput.setStickerSelectedListener((sticker, query) -> {
+                if (sticker == null) return;
+                String stEmoji = MessageObject.findAnimatedEmojiEmoticon(sticker, "");
+                attachSticker.onPicked(sticker, stEmoji);
+                msgInput.hidePopup(true);
+            });
+
+            stickerRow.setOnClickListener(v -> openAnimatedStickerPicker(activity, rp, attachSticker));
+            host.formColumn.addView(stickerRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 14));
+
+            LinearLayout actions = new LinearLayout(activity);
+            actions.setOrientation(LinearLayout.HORIZONTAL);
+            TextView cancelBtn = buildSheetButton(activity, "Cancel", false, rp);
+            TextView sendBtn = buildSheetButton(activity, "Send Broadcast", true, rp);
+            actions.addView(cancelBtn, LayoutHelper.createLinear(0, 42, 1f, 0, 0, 8, 0));
+            actions.addView(sendBtn, LayoutHelper.createLinear(0, 42, 1f, 8, 0, 0, 0));
+            host.formColumn.addView(actions, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+            cancelBtn.setOnClickListener(v -> host.sheet.dismiss());
+            sendBtn.setOnClickListener(v -> {
+                String title = EveAnimatedEmojiHelper.encode(titleInput.getText()).trim();
+                String msg = EveAnimatedEmojiHelper.encode(msgInput.getText()).trim();
+                if (title.isEmpty() && msg.isEmpty() && pickedSticker[0] == null) {
+                    BulletinFactory.of(this).createErrorBulletin("Enter a title, message, or sticker.").show();
+                    return;
+                }
+                TLRPC.Document doc = pickedSticker[0];
+                String docId = doc != null ? String.valueOf(doc.id) : "";
+                String accessHash = doc != null ? String.valueOf(doc.access_hash) : "";
+                int dcId = doc != null ? Math.max(0, doc.dc_id) : 0;
+                String stEmoji = pickedStickerEmoji[0];
+                host.sheet.dismiss();
+
+                EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
+                    @Override
+                    public void onSuccess(Void data) {
+                        if (destroyed) return;
+                        BulletinFactory.of(EveAdminBroadcastsFragment.this)
+                                .createSimpleBulletin(R.raw.contact_check, "Broadcast delivered").show();
+                        reload();
+                    }
+
+                    @Override
+                    public void onError(String message, int httpStatus) {
+                        if (destroyed) return;
+                        BulletinFactory.of(EveAdminBroadcastsFragment.this)
+                                .createErrorBulletin(message != null ? message : "Send failed.").show();
+                    }
+                };
+                repo.runWithAdminToken(cb, token -> {
+                    repo.sendBroadcast(token, title, msg, docId, accessHash, dcId, stEmoji);
+                    repo.postSuccess(cb, null);
+                });
+            });
+
+            host.sheet.setOnShowListener(d -> {
+                titleInput.onResume();
+                msgInput.onResume();
+            });
+            showDialog(host.sheet, d -> {
+                titleInput.onPause();
+                msgInput.onPause();
+                titleInput.onDestroy();
+                msgInput.onDestroy();
+            });
+        } catch (Throwable t) {
+            FileLog.e("EveAdminBroadcastsFragment: showBroadcastComposer failed", t);
+            BulletinFactory.of(this).createErrorBulletin("Unable to open broadcast composer.").show();
+        }
     }
 
     private interface StickerPickCallback {
@@ -743,50 +802,54 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
             @NonNull Activity activity,
             @Nullable Theme.ResourcesProvider rp,
             @NonNull StickerPickCallback callback) {
-        BottomSheet pickerSheet = new BottomSheet(activity, false, rp);
-        pickerSheet.setApplyTopPadding(false);
-        pickerSheet.setApplyBottomPadding(false);
-        pickerSheet.setCanDismissWithSwipe(false);
-        pickerSheet.setAllowNestedScroll(false);
+        try {
+            BottomSheet pickerSheet = new BottomSheet(activity, false, rp);
+            pickerSheet.setApplyTopPadding(false);
+            pickerSheet.setApplyBottomPadding(false);
+            pickerSheet.setCanDismissWithSwipe(false);
+            pickerSheet.setAllowNestedScroll(false);
 
-        FrameLayout container = new FrameLayout(activity) {
-            @Override
-            protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-                int w = MeasureSpec.getSize(widthMeasureSpec);
-                int h = Math.max(dp(340), Math.round(AndroidUtilities.displaySize.y * 0.62f));
-                super.onMeasure(
-                        MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY),
-                        MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY));
-            }
-        };
-        EmojiView emojiView = new EmojiView(
-                this, false, true, false, activity, false, null, null, true, rp, false, false);
-        emojiView.setDelegate(new EmojiView.EmojiViewDelegate() {
-            @Override
-            public void onStickerSelected(
-                    View view,
-                    TLRPC.Document sticker,
-                    String query,
-                    Object parent,
-                    MessageObject.SendAnimationData sendAnimationData,
-                    boolean notify,
-                    int scheduleDate,
-                    int scheduleRepeatPeriod) {
-                if (sticker == null) return;
-                String emoji = MessageObject.findAnimatedEmojiEmoticon(sticker, "");
-                pickerSheet.dismiss();
-                callback.onPicked(sticker, emoji);
-            }
-        });
-        container.addView(emojiView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
-        pickerSheet.setCustomView(container);
-        pickerSheet.setOnDismissListener(d -> {
-            try {
-                emojiView.onDestroy();
-            } catch (Throwable ignored) {
-            }
-        });
-        showDialog(pickerSheet);
+            FrameLayout container = new FrameLayout(activity) {
+                @Override
+                protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+                    int w = MeasureSpec.getSize(widthMeasureSpec);
+                    int h = Math.max(dp(340), Math.round(AndroidUtilities.displaySize.y * 0.62f));
+                    super.onMeasure(
+                            MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY),
+                            MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY));
+                }
+            };
+            EmojiView emojiView = new EmojiView(
+                    this, true, true, false, activity, true, null, null, true, rp, false, false);
+            emojiView.setDelegate(new EmojiView.EmojiViewDelegate() {
+                @Override
+                public void onStickerSelected(
+                        View view,
+                        TLRPC.Document sticker,
+                        String query,
+                        Object parent,
+                        MessageObject.SendAnimationData sendAnimationData,
+                        boolean notify,
+                        int scheduleDate,
+                        int scheduleRepeatPeriod) {
+                    if (sticker == null) return;
+                    String emoji = MessageObject.findAnimatedEmojiEmoticon(sticker, "");
+                    pickerSheet.dismiss();
+                    callback.onPicked(sticker, emoji);
+                }
+            });
+            container.addView(emojiView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+            pickerSheet.setCustomView(container);
+            showDialog(pickerSheet, d -> {
+                try {
+                    emojiView.onDestroy();
+                } catch (Throwable ignored) {
+                }
+            });
+        } catch (Throwable t) {
+            FileLog.e("EveAdminBroadcastsFragment: openAnimatedStickerPicker failed", t);
+            BulletinFactory.of(this).createErrorBulletin("Unable to open sticker picker.").show();
+        }
     }
 
     private TextView buildSheetButton(Context context, String label, boolean primary, Theme.ResourcesProvider rp) {

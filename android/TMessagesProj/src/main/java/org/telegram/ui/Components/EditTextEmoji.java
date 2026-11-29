@@ -36,6 +36,7 @@ import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.Emoji;
 import org.telegram.messenger.FileLog;
 import org.telegram.messenger.LocaleController;
+import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.R;
@@ -77,10 +78,29 @@ public class EditTextEmoji extends FrameLayout implements NotificationCenter.Not
     private boolean lastSizeChangeValue2;
     private int innerTextChange;
     private boolean allowAnimatedEmoji;
+    private boolean allowStickers;
+    private boolean allowSearchEnabled;
+    private StickerSelectedListener stickerSelectedListener;
     public boolean includeNavigationBar;
     AdjustPanLayoutHelper adjustPanLayoutHelper;
 
     private EditTextEmojiDelegate delegate;
+
+    public interface StickerSelectedListener {
+        void onStickerSelected(TLRPC.Document sticker, String query);
+    }
+
+    public void setAllowStickers(boolean allow) {
+        this.allowStickers = allow;
+    }
+
+    public void setAllowSearch(boolean allow) {
+        this.allowSearchEnabled = allow;
+    }
+
+    public void setStickerSelectedListener(StickerSelectedListener listener) {
+        this.stickerSelectedListener = listener;
+    }
 
     private int currentStyle;
     private final Theme.ResourcesProvider resourcesProvider;
@@ -346,7 +366,9 @@ public class EditTextEmoji extends FrameLayout implements NotificationCenter.Not
             } else if (!isPopupShowing()) {
                 showPopup(1);
                 boolean wasFocused = editText.isFocused();
-                emojiView.onOpen(editText.length() > 0, false);
+                if (emojiView != null) {
+                    emojiView.onOpen(editText.length() > 0, false);
+                }
                 editText.requestFocus();
                 if (!wasFocused) {
                     editText.setSelection(editText.length());
@@ -682,9 +704,11 @@ public class EditTextEmoji extends FrameLayout implements NotificationCenter.Not
                 currentHeight = Math.min(currentHeight + dp(200), AndroidUtilities.displaySize.y);
             }
 
-            FrameLayout.LayoutParams layoutParams = (FrameLayout.LayoutParams) currentView.getLayoutParams();
-            layoutParams.height = currentHeight;
-            currentView.setLayoutParams(layoutParams);
+            if (currentView.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+                FrameLayout.LayoutParams layoutParams = (FrameLayout.LayoutParams) currentView.getLayoutParams();
+                layoutParams.height = currentHeight;
+                currentView.setLayoutParams(layoutParams);
+            }
             if (!AndroidUtilities.isInMultiwindow && !AndroidUtilities.isTablet()) {
                 AndroidUtilities.hideKeyboard(editText);
             }
@@ -752,6 +776,9 @@ public class EditTextEmoji extends FrameLayout implements NotificationCenter.Not
     }
 
     private void onWindowSizeChanged() {
+        if (sizeNotifierLayout == null) {
+            return;
+        }
         int size = sizeNotifierLayout.getHeight();
         if (!keyboardVisible) {
             size -= emojiPadding;
@@ -770,7 +797,7 @@ public class EditTextEmoji extends FrameLayout implements NotificationCenter.Not
     }
 
     protected boolean allowSearch() {
-        return false;
+        return allowSearchEnabled;
     }
 
     protected boolean allowSearchAnimation() {
@@ -787,7 +814,7 @@ public class EditTextEmoji extends FrameLayout implements NotificationCenter.Not
         if (emojiView != null) {
             return;
         }
-        emojiView = new EmojiView(parentFragment, allowAnimatedEmoji, false, false, getContext(), allowSearch(), null, null, currentStyle != STYLE_STORY && currentStyle != STYLE_PHOTOVIEWER && currentStyle != STYLE_CALL, resourcesProvider, false, glassDesignForEmojiView) {
+        emojiView = new EmojiView(parentFragment, allowAnimatedEmoji, allowStickers, false, getContext(), allowSearch(), null, null, currentStyle != STYLE_STORY && currentStyle != STYLE_PHOTOVIEWER && currentStyle != STYLE_CALL, resourcesProvider, false, glassDesignForEmojiView) {
             @Override
             protected void dispatchDraw(@NonNull Canvas canvas) {
                 if (currentStyle == STYLE_STORY || currentStyle == STYLE_PHOTOVIEWER) {
@@ -943,6 +970,13 @@ public class EditTextEmoji extends FrameLayout implements NotificationCenter.Not
             }
 
             @Override
+            public void onStickerSelected(View view, TLRPC.Document sticker, String query, Object parent, MessageObject.SendAnimationData sendAnimationData, boolean notify, int scheduleDate, int scheduleRepeatPeriod) {
+                if (stickerSelectedListener != null && sticker != null) {
+                    stickerSelectedListener.onStickerSelected(sticker, query);
+                }
+            }
+
+            @Override
             public void onClearEmojiRecent() {
                 AlertDialog.Builder builder = new AlertDialog.Builder(getContext(), resourcesProvider);
                 builder.setTitle(LocaleController.getString(R.string.ClearRecentEmojiTitle));
@@ -993,7 +1027,7 @@ public class EditTextEmoji extends FrameLayout implements NotificationCenter.Not
             }
         }
 
-        if (isPopupShowing()) {
+        if (isPopupShowing() && emojiView != null && emojiView.getLayoutParams() instanceof FrameLayout.LayoutParams) {
             int newHeight = (isWidthGreater ? keyboardHeightLand : keyboardHeight) + (includeNavigationBar ? AndroidUtilities.navigationBarHeight : 0);;
             if (emojiExpanded) {
                 newHeight = Math.min(newHeight + dp(200), AndroidUtilities.displaySize.y);

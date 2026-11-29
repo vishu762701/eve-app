@@ -295,7 +295,8 @@ public class EveTelegramPollCardView extends FrameLayout implements Theme.Colora
 
     @Override
     public void updateColors() {
-        int bubbleColor = Theme.getColor(Theme.key_windowBackgroundWhite, resourcesProvider);
+        int chatBubble = Theme.getColor(Theme.key_chat_inBubble, resourcesProvider);
+        int bubbleColor = chatBubble != 0 ? chatBubble : Theme.getColor(Theme.key_windowBackgroundWhite, resourcesProvider);
         int dividerColor = Theme.getColor(Theme.key_divider, resourcesProvider);
         int blackText = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, resourcesProvider);
         int grayText = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, resourcesProvider);

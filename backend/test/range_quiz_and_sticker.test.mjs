@@ -240,6 +240,45 @@ test("Broadcast animated sticker fields persist, validate, and serialize cleanly
     assert.equal(listBody.data[0].stickerAccessHash, "9876543210");
     assert.equal(listBody.data[0].stickerDcId, 2);
     assert.equal(listBody.data[0].stickerEmoji, "🎉");
+
+    // Empty-title emoji-only broadcast
+    const emojiOnlyRes = await app.request("/api/broadcasts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: "",
+        message: "[tg_emoji:5368324170671202286:🔥]",
+      }),
+    });
+    assert.equal(emojiOnlyRes.status, 201);
+
+    // Empty-title sticker-only broadcast
+    const stickerOnlyRes = await app.request("/api/broadcasts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: "",
+        message: "",
+        stickerDocId: "5368324170671202286",
+        stickerAccessHash: "9876543210",
+        stickerDcId: 2,
+        stickerEmoji: "🚀",
+      }),
+    });
+    assert.equal(stickerOnlyRes.status, 201);
+
+    const listAfterRes = await app.request("/api/broadcasts");
+    assert.equal(listAfterRes.status, 200);
+    const listAfterBody = await listAfterRes.json();
+    assert.equal(listAfterBody.data.length, 3);
+    const emptyTitleRows = listAfterBody.data.filter(r => r.title === "");
+    assert.equal(emptyTitleRows.length, 2);
+
+    const auditRows = sqlite.prepare("SELECT description FROM admin_audit_log").all();
+    const descriptions = auditRows.map(r => r.description);
+    assert.ok(descriptions.some(d => d.includes("Announcement")), "expected Announcement audit fallback");
+    assert.ok(descriptions.some(d => d.includes("Animated Sticker")), "expected Animated Sticker audit fallback");
+    assert.ok(!descriptions.some(d => d.includes("''")), "must never log empty broadcast ''");
   } finally {
     sqlite.close();
   }

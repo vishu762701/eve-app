@@ -160,6 +160,20 @@ public class EveAdminExamDetailFragment extends BaseFragment {
             }
 
             @Override
+            public void onAnimatedStickerAvatarCaptured(
+                    long stickersetId,
+                    long stickersetAccessHash,
+                    long stickerId,
+                    @NonNull int[] backgroundColors,
+                    @NonNull byte[] fallbackPngBytes,
+                    @NonNull String mimeType,
+                    @Nullable Bitmap previewBitmap) {
+                String descriptor = EveAnimatedEmojiHelper.encodeAnimatedStickerAvatarDescriptor(
+                        stickersetId, stickersetAccessHash, stickerId, backgroundColors);
+                uploadAvatarBytes(fallbackPngBytes, mimeType, descriptor);
+            }
+
+            @Override
             public void onAvatarRemoved() {
                 resetExamAvatar();
             }

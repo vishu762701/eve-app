@@ -1,5 +1,7 @@
 package org.telegram.ui.eve.exams;
 
+import static org.telegram.messenger.AndroidUtilities.dp;
+
 import android.app.Activity;
 import android.content.Context;
 import android.text.TextUtils;
@@ -12,6 +14,9 @@ import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 
 import org.json.JSONObject;
 import org.telegram.messenger.AndroidUtilities;
@@ -30,6 +35,7 @@ import org.telegram.ui.Components.IconBackgroundColors;
 import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
+import org.telegram.ui.Components.SizeNotifierFrameLayout;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalRecyclerView;
@@ -41,9 +47,13 @@ import org.telegram.ui.eve.admin.EveAdminModels;
 import org.telegram.ui.eve.admin.EveAdminRepository;
 import org.telegram.ui.eve.admin.EveAdminUiChrome;
 import org.telegram.ui.eve.admin.EveAnimatedEmojiHelper;
+import org.telegram.ui.eve.auth.EveTelegramSessionManager;
+import org.telegram.ui.eve.auth.EveUserProfile;
+import org.telegram.utils.glass.BaseFragmentSimpleGlass;
 
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.Date;
@@ -55,9 +65,10 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Edge-to-Edge Exam Tests directory displaying live mock tests immediately at the top,
- * with built-in Telegram search and clean overflow menu for Leaderboard, Result History,
- * Announcements & Polls, Exam Info, and Refresh.
+ * Official Telegram Channel/Group-styled Exam & Mock Tests feed matching {@code ChatActivity}
+ * and {@link EveAnnouncementsFragment}: Telegram chat wallpaper surface, verified channel header,
+ * pinned Exam Details + user progress card, date pill dividers, Mock Test channel bubbles with
+ * attempt/cutoff callouts and inline actions, plus Telegram search, overflow menu, and bottom bar.
  */
 public class EveExamTestsFragment extends BaseFragment {
 
@@ -74,17 +85,30 @@ public class EveExamTestsFragment extends BaseFragment {
     private static final int SUB_ASSEMBLE_BANK = 108;
 
     private static final int ID_RETRY = 200;
-    private static final int BASE_TEST_ID = 1000;
+    private static final int ID_PILL_OVERVIEW = 400;
+    private static final int ID_PINNED_EXAM = 401;
+    private static final int ID_PILL_EMPTY = 402;
+    private static final int ID_DAY_PILL_BASE = 1000;
+    private static final int BASE_TEST_ID = 100_000;
 
     private final EveExamModels.ExamSummary exam;
     private UniversalRecyclerView listView;
+    @Nullable
+    private SizeNotifierFrameLayout chatRoot;
+    @Nullable
+    private View actionBarFadeViewRef;
+    @Nullable
+    private EveExamChannelUi.ChannelBottomActionBar bottomBar;
     private SimpleActionBarMenuItem searchItem;
     private SimpleActionBarMenuItem adminAddItem;
     @Nullable
     private EveAdminUiChrome.AvatarHeaderHandle avatarHeader;
+    private int topInsetPx = 0;
+    private int bottomInsetPx = 0;
     private List<EveExamModels.GeneratedTestSummary> tests = Collections.emptyList();
     private final List<EveExamModels.GeneratedTestSummary> liveTests = new ArrayList<>();
     private final List<EveExamModels.GeneratedTestSummary> filteredTests = new ArrayList<>();
+    private List<EveExamModels.AttemptResult> attemptHistoryList = Collections.emptyList();
     private final Map<String, EveExamModels.AttemptResult> latestAttemptsByKey = new HashMap<>();
     private boolean loading = true;
     private boolean destroyed = false;
@@ -239,13 +263,12 @@ public class EveExamTestsFragment extends BaseFragment {
                         }
                     }
                 },
-                () -> {
-                    if (avatarHeader != null) {
-                        avatarHeader.updateColors();
-                    }
-                }
+                () -> applyChatTheme()
         );
         listView = chrome.listView;
+        chatRoot = chrome.rootView;
+        actionBarFadeViewRef = chrome.actionBarFadeView;
+        EveExamChannelUi.configureChatSurface(chatRoot, listView, getResourceProvider());
 
         boolean examAdmin = isExamAdmin();
         if (simpleActionBar != null) {
@@ -255,6 +278,7 @@ public class EveExamTestsFragment extends BaseFragment {
                     examAdmin ? 132 : 92,
                     getResourceProvider());
             if (avatarHeader != null) {
+                avatarHeader.setVerified(true);
                 avatarHeader.update(
                         exam != null ? exam.id : "",
                         title,
@@ -309,6 +333,9 @@ public class EveExamTestsFragment extends BaseFragment {
             }
         }
 
+        attachBottomChannelBar(context);
+        applyChatTheme();
+
         hydrateAttemptHistory(EveExamRepository.getInstance().getCachedAttemptHistory());
         if (EveAdminConfig.isAdminAvailable() && EveAdminRepository.getInstance().getCachedSnapshot() == null) {
             EveAdminRepository.getInstance().loadDashboardAsync(new EveAdminRepository.ResultCallback<EveAdminModels.DashboardSnapshot>() {
@@ -330,9 +357,78 @@ public class EveExamTestsFragment extends BaseFragment {
         return chrome.rootView;
     }
 
+    private void attachBottomChannelBar(@NonNull Context context) {
+        if (chatRoot == null || bottomBar != null) {
+            return;
+        }
+        bottomBar = new EveExamChannelUi.ChannelBottomActionBar(context, getResourceProvider());
+        List<EveExamChannelUi.ChannelBottomActionBar.ActionSpec> actions = new ArrayList<>(Arrays.asList(
+                new EveExamChannelUi.ChannelBottomActionBar.ActionSpec("\uD83C\uDFC6 Leaderboard", this::openExamLeaderboard),
+                new EveExamChannelUi.ChannelBottomActionBar.ActionSpec("\uD83D\uDCCA History", () -> presentFragment(new EveResultHistoryFragment())),
+                new EveExamChannelUi.ChannelBottomActionBar.ActionSpec("\uD83D\uDCE2 Channel", () ->
+                        EveTelegramSessionManager.getInstance().openAnnouncementsDestination(EveExamTestsFragment.this))
+        ));
+        if (exam != null && exam.hasSyllabus()) {
+            actions.add(new EveExamChannelUi.ChannelBottomActionBar.ActionSpec("\uD83D\uDCC4 Syllabus", this::downloadExamSyllabus));
+        }
+        bottomBar.setActions(actions);
+        chatRoot.addView(bottomBar, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.BOTTOM));
+
+        ViewCompat.setOnApplyWindowInsetsListener(chatRoot, (v, insets) -> {
+            final Insets systemInsets = AndroidUtilities.getDefaultWindowInsets(insets, false);
+            topInsetPx = systemInsets.top;
+            bottomInsetPx = systemInsets.bottom;
+            EveAdminUiChrome.updateActionBarFadeHeight(actionBarFadeViewRef, topInsetPx);
+            if (bottomBar != null) {
+                bottomBar.setPadding(0, 0, 0, bottomInsetPx);
+            }
+            applyListPaddingForBottomBar();
+            return WindowInsetsCompat.CONSUMED;
+        });
+        applyListPaddingForBottomBar();
+    }
+
+    private void applyListPaddingForBottomBar() {
+        if (listView == null) return;
+        int extraBottom = bottomBar != null ? dp(EveExamChannelUi.BOTTOM_BAR_HEIGHT_DP) : 0;
+        BaseFragmentSimpleGlass.setListViewParams(listView, topInsetPx, bottomInsetPx + extraBottom, 0, 0);
+    }
+
+    private void applyChatTheme() {
+        EveExamChannelUi.applyChatWallpaper(chatRoot, getResourceProvider());
+        if (avatarHeader != null) {
+            avatarHeader.updateColors();
+        }
+        if (bottomBar != null) {
+            bottomBar.updateColors();
+        }
+        updateList();
+    }
+
+    private void openExamLeaderboard() {
+        String target = exam != null && !exam.id.isEmpty() ? exam.id : "overall";
+        String lbTitle = exam != null && !exam.examName.isEmpty()
+                ? exam.examName
+                : LocaleController.getString(R.string.EveLeaderboard);
+        presentFragment(new EveLeaderboardFragment(target, lbTitle));
+    }
+
+    private void downloadExamSyllabus() {
+        if (exam != null && exam.hasSyllabus()) {
+            EvePdfHelper.downloadSyllabusPdf(
+                    EveExamTestsFragment.this,
+                    exam.id,
+                    exam.examName,
+                    exam.syllabusUrl,
+                    exam.syllabusFileName
+            );
+        }
+    }
+
     @Override
     public void onResume() {
         super.onResume();
+        EveExamChannelUi.applyChatWallpaper(chatRoot, getResourceProvider());
         autoSync.onResume();
     }
 
@@ -361,6 +457,7 @@ public class EveExamTestsFragment extends BaseFragment {
 
     private void hydrateAttemptHistory(@Nullable List<EveExamModels.AttemptResult> history) {
         if (history == null) return;
+        attemptHistoryList = history;
         for (EveExamModels.AttemptResult item : history) {
             if (item == null || TextUtils.isEmpty(item.examId)) continue;
             EveExamModels.AttemptResult prev = latestAttemptsByKey.get(item.examId);
@@ -373,6 +470,13 @@ public class EveExamTestsFragment extends BaseFragment {
     private String buildHeaderMetadataSubtitle() {
         if (exam == null) {
             return "Mock Tests";
+        }
+        int testCount = liveTests.isEmpty() ? exam.liveTestCount : liveTests.size();
+        if (testCount > 0) {
+            return String.format(Locale.US, "%d min \u2022 %d Qs \u2022 %d tests",
+                    Math.max(1, exam.timeLimitMinutes),
+                    Math.max(1, exam.questionCount),
+                    testCount);
         }
         return String.format(Locale.US, "%d min \u2022 %d Qs",
                 Math.max(1, exam.timeLimitMinutes),
@@ -529,6 +633,16 @@ public class EveExamTestsFragment extends BaseFragment {
             }
         }
         Collections.sort(filteredTests, NATURAL_TEST_COMPARATOR);
+        if (avatarHeader != null && exam != null) {
+            String sub = q.isEmpty() ? buildHeaderMetadataSubtitle() : (filteredTests.size() + " matching");
+            avatarHeader.update(
+                    exam.id,
+                    !TextUtils.isEmpty(exam.examName) ? exam.examName : "Exam",
+                    sub,
+                    exam.avatarUrl,
+                    exam.avatarEmoji,
+                    exam.avatarColor);
+        }
         updateList();
     }
 
@@ -562,34 +676,104 @@ public class EveExamTestsFragment extends BaseFragment {
             return;
         }
 
+        EveUserProfile userProfile = EveExamChannelUi.safeGetCachedProfile();
+        String userCategory = userProfile != null && !TextUtils.isEmpty(userProfile.category)
+                ? userProfile.category
+                : "General";
+        Double categoryCutoff = exam.getCutoffForCategory(userCategory);
+
+        if (searchQuery.isEmpty()) {
+            items.add(EveExamChannelUi.ChannelPillCell.Factory.of(ID_PILL_OVERVIEW, "Official Exam Channel"));
+            EveExamChannelUi.UserExamOverview overview = EveExamChannelUi.computeUserExamOverview(
+                    exam,
+                    null,
+                    liveTests,
+                    attemptHistoryList,
+                    userProfile);
+            items.add(EveExamChannelUi.PinnedExamInfoBubbleCell.Factory.of(
+                    ID_PINNED_EXAM,
+                    new EveExamChannelUi.PinnedExamInfoBubbleCell.Payload(
+                            exam,
+                            overview,
+                            liveTests.size(),
+                            false,
+                            new EveExamChannelUi.PinnedExamInfoBubbleCell.ActionListener() {
+                                @Override
+                                public void onLeaderboard() {
+                                    openExamLeaderboard();
+                                }
+
+                                @Override
+                                public void onHistory() {
+                                    presentFragment(new EveResultHistoryFragment());
+                                }
+
+                                @Override
+                                public void onAnnouncements() {
+                                    EveTelegramSessionManager.getInstance().openAnnouncementsDestination(EveExamTestsFragment.this);
+                                }
+
+                                @Override
+                                public void onSyllabus() {
+                                    downloadExamSyllabus();
+                                }
+                            })));
+        }
+
         if (filteredTests.isEmpty()) {
-            items.add(UItem.asShadow(searchQuery.isEmpty()
-                    ? "No published mock tests available yet for this exam."
-                    : "No matching mock tests found."));
+            items.add(EveExamChannelUi.ChannelPillCell.Factory.of(
+                    ID_PILL_EMPTY,
+                    searchQuery.isEmpty()
+                            ? "No published mock tests available yet"
+                            : "No matching mock tests found"));
+            items.add(UItem.asSpace(dp(12)));
             return;
         }
 
         long nowMs = System.currentTimeMillis();
+        String lastDayKey = "";
 
         for (int i = 0; i < filteredTests.size(); i++) {
             EveExamModels.GeneratedTestSummary test = filteredTests.get(i);
+            String dayKey = EveExamChannelUi.formatDayDividerLabel(test.generatedAtMs, "Mock Tests");
+            if (!dayKey.equals(lastDayKey)) {
+                lastDayKey = dayKey;
+                items.add(EveExamChannelUi.ChannelPillCell.Factory.of(ID_DAY_PILL_BASE + i, dayKey));
+            }
             String attemptKey = EveExamModels.buildAttemptKey(exam.id, test.id);
             EveExamModels.AttemptResult attempt = latestAttemptsByKey.get(attemptKey);
             SmartTestRowMeta meta = buildSmartTestRowMeta(test, exam, attempt, nowMs);
 
-            items.add(EveExamChatRowCell.Factory.of(
+            items.add(EveExamChannelUi.MockTestChannelBubbleCell.Factory.of(
                     BASE_TEST_ID + i,
                     test,
-                    new EveExamChatRowCell.Payload(
-                            test.id,
-                            test.getDisplayTitle(),
-                            meta.subtitle,
-                            test.avatarUrl,
-                            test.avatarEmoji,
-                            test.avatarColor,
-                            meta.badge,
-                            meta.badgeStyle)));
+                    new EveExamChannelUi.MockTestChannelBubbleCell.Payload(
+                            exam,
+                            test,
+                            attempt,
+                            meta,
+                            userCategory,
+                            categoryCutoff,
+                            new EveExamChannelUi.MockTestChannelBubbleCell.ActionListener() {
+                                @Override
+                                public void onStartOrRetake(@NonNull EveExamModels.GeneratedTestSummary selected) {
+                                    openTestLaunchDialog(selected);
+                                }
+
+                                @Override
+                                public void onViewResult(@NonNull EveExamModels.GeneratedTestSummary selected, @NonNull EveExamModels.AttemptResult result) {
+                                    String key = EveExamModels.buildAttemptKey(exam.id, selected.id);
+                                    presentFragment(new EveTestResultFragment(exam, selected, key, result));
+                                }
+
+                                @Override
+                                public void onOpenLeaderboard(@NonNull EveExamModels.GeneratedTestSummary selected) {
+                                    String key = EveExamModels.buildAttemptKey(exam.id, selected.id);
+                                    presentFragment(new EveLeaderboardFragment(key, selected.getDisplayTitle()));
+                                }
+                            })));
         }
+        items.add(UItem.asSpace(dp(12)));
     }
 
     private void onClick(UItem item, View view, int position, float x, float y) {

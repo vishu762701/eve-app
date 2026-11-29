@@ -11,6 +11,7 @@ import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -244,6 +245,7 @@ public final class EveAnimatedEmojiHelper {
                 rp
         );
         field.allowEmojisForNonPremium(true);
+        field.setAllowSearch(true);
         if (emojiParent instanceof EmojiHostSizeNotifierFrameLayout) {
             ((EmojiHostSizeNotifierFrameLayout) emojiParent).registerEditTextEmoji(field);
         }
@@ -283,13 +285,35 @@ public final class EveAnimatedEmojiHelper {
     }
 
     public static final String ANIMATED_AVATAR_PREFIX = "tg_anim:";
+    public static final String ANIMATED_STICKER_AVATAR_PREFIX = "tg_anim_st:";
 
     public static final class AnimatedAvatarSpec {
+        public final boolean isSticker;
         public final long documentId;
+        public final long stickersetId;
+        public final long stickersetAccessHash;
+        public final long stickerId;
         public final int[] backgroundColors;
 
         public AnimatedAvatarSpec(long documentId, int[] backgroundColors) {
+            this.isSticker = false;
             this.documentId = documentId;
+            this.stickersetId = 0L;
+            this.stickersetAccessHash = 0L;
+            this.stickerId = 0L;
+            this.backgroundColors = backgroundColors != null ? backgroundColors : new int[0];
+        }
+
+        public AnimatedAvatarSpec(
+                long stickersetId,
+                long stickersetAccessHash,
+                long stickerId,
+                int[] backgroundColors) {
+            this.isSticker = true;
+            this.documentId = stickerId;
+            this.stickersetId = stickersetId;
+            this.stickersetAccessHash = stickersetAccessHash;
+            this.stickerId = stickerId;
             this.backgroundColors = backgroundColors != null ? backgroundColors : new int[0];
         }
     }
@@ -301,23 +325,55 @@ public final class EveAnimatedEmojiHelper {
         }
         StringBuilder sb = new StringBuilder(64);
         sb.append(ANIMATED_AVATAR_PREFIX).append(documentId).append(':');
-        if (backgroundColors != null && backgroundColors.length > 0) {
-            int count = Math.min(4, backgroundColors.length);
-            int appended = 0;
-            for (int i = 0; i < count; i++) {
-                int c = backgroundColors[i];
-                if (i > 0 && c == 0) {
-                    continue;
-                }
-                if (appended > 0) {
-                    sb.append(',');
-                }
-                sb.append(String.format(Locale.US, "%08X", c | 0xFF000000));
-                appended++;
-            }
-        }
+        appendAvatarColorsHex(sb, backgroundColors, false);
         String res = sb.toString();
         return res.length() > 128 ? res.substring(0, 128) : res;
+    }
+
+    @NonNull
+    public static String encodeAnimatedStickerAvatarDescriptor(
+            long stickersetId,
+            long stickersetAccessHash,
+            long stickerId,
+            @Nullable int[] backgroundColors) {
+        if (stickerId == 0L) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder(96);
+        sb.append(ANIMATED_STICKER_AVATAR_PREFIX)
+                .append(stickersetId).append(':')
+                .append(stickersetAccessHash).append(':')
+                .append(stickerId).append(':');
+        // Use compact 6-hex RGB so full 64-bit ids + 4 colors stay within the 128-char backend cap.
+        appendAvatarColorsHex(sb, backgroundColors, true);
+        String res = sb.toString();
+        return res.length() > 128 ? res.substring(0, 128) : res;
+    }
+
+    private static void appendAvatarColorsHex(
+            @NonNull StringBuilder sb,
+            @Nullable int[] backgroundColors,
+            boolean compactRgb) {
+        if (backgroundColors == null || backgroundColors.length == 0) {
+            return;
+        }
+        int count = Math.min(4, backgroundColors.length);
+        int appended = 0;
+        for (int i = 0; i < count; i++) {
+            int c = backgroundColors[i];
+            if (i > 0 && c == 0) {
+                continue;
+            }
+            if (appended > 0) {
+                sb.append(',');
+            }
+            if (compactRgb) {
+                sb.append(String.format(Locale.US, "%06X", c & 0xFFFFFF));
+            } else {
+                sb.append(String.format(Locale.US, "%08X", c | 0xFF000000));
+            }
+            appended++;
+        }
     }
 
     @Nullable
@@ -326,6 +382,28 @@ public final class EveAnimatedEmojiHelper {
             return null;
         }
         String trimmed = raw.trim();
+        if (trimmed.startsWith(ANIMATED_STICKER_AVATAR_PREFIX)) {
+            String body = trimmed.substring(ANIMATED_STICKER_AVATAR_PREFIX.length());
+            String[] parts = body.split(":", 4);
+            if (parts.length < 3) {
+                return null;
+            }
+            long setId;
+            long accessHash;
+            long stickerId;
+            try {
+                setId = Long.parseLong(parts[0].trim());
+                accessHash = Long.parseLong(parts[1].trim());
+                stickerId = Long.parseLong(parts[2].trim());
+            } catch (Throwable ignored) {
+                return null;
+            }
+            if (stickerId == 0L) {
+                return null;
+            }
+            String colorsPart = parts.length >= 4 ? parts[3] : "";
+            return new AnimatedAvatarSpec(setId, accessHash, stickerId, parseAvatarColorsHex(colorsPart));
+        }
         if (!trimmed.startsWith(ANIMATED_AVATAR_PREFIX)) {
             return null;
         }
@@ -342,8 +420,12 @@ public final class EveAnimatedEmojiHelper {
         if (docId == 0L) {
             return null;
         }
+        return new AnimatedAvatarSpec(docId, parseAvatarColorsHex(colorsPart));
+    }
+
+    private static int[] parseAvatarColorsHex(@Nullable String colorsPart) {
         List<Integer> colors = new ArrayList<>(4);
-        if (!colorsPart.trim().isEmpty()) {
+        if (colorsPart != null && !colorsPart.trim().isEmpty()) {
             String[] parts = colorsPart.split(",");
             for (String p : parts) {
                 if (colors.size() >= 4) break;
@@ -367,25 +449,47 @@ public final class EveAnimatedEmojiHelper {
         for (int i = 0; i < colors.size(); i++) {
             out[i] = colors.get(i);
         }
-        return new AnimatedAvatarSpec(docId, out);
+        return out;
     }
 
     @Nullable
-    public static TLRPC.TL_videoSizeEmojiMarkup toVideoSizeMarkup(@Nullable AnimatedAvatarSpec spec) {
-        if (spec == null || spec.documentId == 0L) {
+    public static TLRPC.VideoSize toVideoSizeMarkup(@Nullable AnimatedAvatarSpec spec) {
+        if (spec == null) {
+            return null;
+        }
+        if (spec.isSticker) {
+            if (spec.stickerId == 0L) {
+                return null;
+            }
+            TLRPC.TL_videoSizeStickerMarkup markup = new TLRPC.TL_videoSizeStickerMarkup();
+            TLRPC.TL_inputStickerSetID set = new TLRPC.TL_inputStickerSetID();
+            set.id = spec.stickersetId;
+            set.access_hash = spec.stickersetAccessHash;
+            markup.stickerset = set;
+            markup.sticker_id = spec.stickerId;
+            populateBackgroundColors(markup.background_colors, spec.backgroundColors);
+            return markup;
+        }
+        if (spec.documentId == 0L) {
             return null;
         }
         TLRPC.TL_videoSizeEmojiMarkup markup = new TLRPC.TL_videoSizeEmojiMarkup();
         markup.emoji_id = spec.documentId;
-        if (spec.backgroundColors.length > 0) {
-            for (int c : spec.backgroundColors) {
-                markup.background_colors.add(c | 0xFF000000);
+        populateBackgroundColors(markup.background_colors, spec.backgroundColors);
+        return markup;
+    }
+
+    private static void populateBackgroundColors(
+            @NonNull ArrayList<Integer> target,
+            @Nullable int[] backgroundColors) {
+        if (backgroundColors != null && backgroundColors.length > 0) {
+            for (int c : backgroundColors) {
+                target.add(c | 0xFF000000);
             }
         } else {
-            markup.background_colors.add(0xFF5A8FBB);
-            markup.background_colors.add(0xFF3E709C);
+            target.add(0xFF5A8FBB);
+            target.add(0xFF3E709C);
         }
-        return markup;
     }
 
     /**
@@ -519,6 +623,17 @@ public final class EveAnimatedEmojiHelper {
             }
         }
 
+        private int safeMeasureKeyboardHeight() {
+            try {
+                if (getWindowToken() == null || getRootView() == null) {
+                    return 0;
+                }
+                return Math.max(0, measureKeyboardHeight());
+            } catch (Throwable ignored) {
+                return 0;
+            }
+        }
+
         @Override
         protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
             if (emojiFields.isEmpty()) {
@@ -530,7 +645,7 @@ public final class EveAnimatedEmojiHelper {
             setMeasuredDimension(widthSize, heightSize);
             int usableHeight = heightSize - getPaddingTop();
 
-            int keyboardSize = measureKeyboardHeight();
+            int keyboardSize = safeMeasureKeyboardHeight();
             if (keyboardSize > AndroidUtilities.dp(20)) {
                 ignoreLayout = true;
                 for (int i = 0; i < emojiFields.size(); i++) {
@@ -588,7 +703,7 @@ public final class EveAnimatedEmojiHelper {
                 return;
             }
             final int count = getChildCount();
-            int keyboardSize = measureKeyboardHeight();
+            int keyboardSize = safeMeasureKeyboardHeight();
             int paddingBottom = keyboardSize <= AndroidUtilities.dp(20)
                     && !AndroidUtilities.isInMultiwindow && !AndroidUtilities.isTablet()
                     ? getActiveEmojiPadding() : 0;
@@ -596,48 +711,68 @@ public final class EveAnimatedEmojiHelper {
 
             for (int i = 0; i < count; i++) {
                 final View child = getChildAt(i);
-                if (child.getVisibility() == GONE) {
+                if (child == null || child.getVisibility() == GONE) {
                     continue;
                 }
-                final LayoutParams lp = (LayoutParams) child.getLayoutParams();
+                final ViewGroup.LayoutParams rawLp = child.getLayoutParams();
+                final int gravity;
+                final int leftMargin;
+                final int topMargin;
+                final int rightMargin;
+                final int bottomMargin;
+                if (rawLp instanceof LayoutParams) {
+                    LayoutParams lp = (LayoutParams) rawLp;
+                    gravity = lp.gravity;
+                    leftMargin = lp.leftMargin;
+                    topMargin = lp.topMargin;
+                    rightMargin = lp.rightMargin;
+                    bottomMargin = lp.bottomMargin;
+                } else if (rawLp instanceof ViewGroup.MarginLayoutParams) {
+                    ViewGroup.MarginLayoutParams mlp = (ViewGroup.MarginLayoutParams) rawLp;
+                    gravity = -1;
+                    leftMargin = mlp.leftMargin;
+                    topMargin = mlp.topMargin;
+                    rightMargin = mlp.rightMargin;
+                    bottomMargin = mlp.bottomMargin;
+                } else {
+                    gravity = -1;
+                    leftMargin = topMargin = rightMargin = bottomMargin = 0;
+                }
+
                 final int width = child.getMeasuredWidth();
                 final int height = child.getMeasuredHeight();
 
                 int childLeft;
                 int childTop;
 
-                int gravity = lp.gravity;
-                if (gravity == -1) {
-                    gravity = Gravity.TOP | Gravity.LEFT;
-                }
-
-                final int absoluteGravity = gravity & Gravity.HORIZONTAL_GRAVITY_MASK;
-                final int verticalGravity = gravity & Gravity.VERTICAL_GRAVITY_MASK;
+                int resolvedGravity = gravity == -1 ? (Gravity.TOP | Gravity.LEFT) : gravity;
+                final int absoluteGravity = resolvedGravity & Gravity.HORIZONTAL_GRAVITY_MASK;
+                final int verticalGravity = resolvedGravity & Gravity.VERTICAL_GRAVITY_MASK;
 
                 switch (absoluteGravity & Gravity.HORIZONTAL_GRAVITY_MASK) {
                     case Gravity.CENTER_HORIZONTAL:
-                        childLeft = (r - l - width) / 2 + lp.leftMargin - lp.rightMargin;
+                        childLeft = (r - l - width) / 2 + leftMargin - rightMargin;
                         break;
                     case Gravity.RIGHT:
-                        childLeft = r - l - width - lp.rightMargin;
+                        childLeft = r - l - width - rightMargin;
                         break;
                     case Gravity.LEFT:
                     default:
-                        childLeft = lp.leftMargin;
+                        childLeft = leftMargin;
                 }
 
                 switch (verticalGravity) {
                     case Gravity.TOP:
-                        childTop = lp.topMargin + getPaddingTop();
+                        childTop = topMargin + getPaddingTop();
                         break;
                     case Gravity.CENTER_VERTICAL:
-                        childTop = ((b - paddingBottom) - t - height) / 2 + lp.topMargin - lp.bottomMargin;
+                        childTop = ((b - paddingBottom) - t - height) / 2 + topMargin - bottomMargin;
                         break;
                     case Gravity.BOTTOM:
-                        childTop = ((b - paddingBottom) - t) - height - lp.bottomMargin;
+                        childTop = ((b - paddingBottom) - t) - height - bottomMargin;
                         break;
                     default:
-                        childTop = lp.topMargin;
+                        childTop = topMargin;
                 }
 
                 if (isPopupChild(child)) {
@@ -650,7 +785,10 @@ public final class EveAnimatedEmojiHelper {
                 }
                 child.layout(childLeft, childTop, childLeft + width, childTop + height);
             }
-            notifyHeightChanged();
+            try {
+                notifyHeightChanged();
+            } catch (Throwable ignored) {
+            }
         }
 
         @Override
@@ -688,6 +826,7 @@ public final class EveAnimatedEmojiHelper {
             sheet.setApplyBottomPadding(false);
             sheet.setCanDismissWithSwipe(false);
             sheet.setAllowNestedScroll(false);
+            sheet.setSmoothKeyboardAnimationEnabled(false);
 
             LinearLayout wrapper = new LinearLayout(context);
             wrapper.setOrientation(LinearLayout.VERTICAL);

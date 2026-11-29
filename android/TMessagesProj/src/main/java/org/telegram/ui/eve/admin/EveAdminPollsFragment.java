@@ -232,7 +232,9 @@ public class EveAdminPollsFragment extends BaseFragment {
         };
 
         for (int i = 0; i < polls.size(); i++) {
-            EvePollModel model = EvePollModel.fromAdminItem(polls.get(i));
+            EveAdminModels.PollItem item = polls.get(i);
+            if (item == null) continue;
+            EvePollModel model = EvePollModel.fromAdminItem(item);
             items.add(EveTelegramPollCardView.Factory.of(
                     BASE_POLL_ID + i,
                     new EveTelegramPollCardView.Payload(model, true, -1, null, adminListener)));

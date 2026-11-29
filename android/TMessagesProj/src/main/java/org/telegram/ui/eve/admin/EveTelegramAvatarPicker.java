@@ -43,6 +43,16 @@ public final class EveTelegramAvatarPicker {
                 @Nullable Bitmap previewBitmap) {
             onAvatarCaptured(fallbackPngBytes, mimeType, previewBitmap);
         }
+        default void onAnimatedStickerAvatarCaptured(
+                long stickersetId,
+                long stickersetAccessHash,
+                long stickerId,
+                @NonNull int[] backgroundColors,
+                @NonNull byte[] fallbackPngBytes,
+                @NonNull String mimeType,
+                @Nullable Bitmap previewBitmap) {
+            onAvatarCaptured(fallbackPngBytes, mimeType, previewBitmap);
+        }
         default void onAvatarRemoved() {}
     }
 
@@ -82,11 +92,11 @@ public final class EveTelegramAvatarPicker {
     }
 
     public void open(boolean hasExistingAvatar) {
-        if (destroyed || parentFragment.getParentActivity() == null) {
+        if (destroyed || parentFragment.getParentActivity() == null || parentFragment.getParentLayout() == null) {
             return;
         }
         if (!hasExistingAvatar) {
-            imageUpdater.openMenu(false, () -> {}, null, 0);
+            openImageUpdaterMenu();
             return;
         }
         // When an avatar already exists, give a 1-tap Telegram sheet between updating via ImageUpdater
@@ -103,22 +113,44 @@ public final class EveTelegramAvatarPicker {
         };
         builder.setItems(items, icons, (dialog, which) -> {
             if (which == 0) {
-                imageUpdater.openMenu(false, () -> {}, null, 0);
+                openImageUpdaterMenu();
             } else if (which == 1) {
                 delegate.onAvatarRemoved();
             }
         });
         BottomSheet sheet = builder.create();
-        parentFragment.showDialog(sheet);
-        sheet.setItemColor(1, Theme.getColor(Theme.key_text_RedBold, parentFragment.getResourceProvider()),
-                Theme.getColor(Theme.key_text_RedRegular, parentFragment.getResourceProvider()));
-        if (sheet.getItemViews().size() > 1) {
-            BottomSheet.BottomSheetCell deleteCell = sheet.getItemViews().get(1);
-            if (deleteCell != null && deleteCell.getTextView() != null && deleteCell.getImageView() != null) {
-                deleteCell.getTextView().setTextColor(Theme.getColor(Theme.key_text_RedBold, parentFragment.getResourceProvider()));
-                deleteCell.getImageView().setColorFilter(new android.graphics.PorterDuffColorFilter(
-                        Theme.getColor(Theme.key_text_RedRegular, parentFragment.getResourceProvider()),
-                        android.graphics.PorterDuff.Mode.MULTIPLY));
+        if (parentFragment.showDialog(sheet) == null) {
+            return;
+        }
+        try {
+            sheet.setItemColor(1, Theme.getColor(Theme.key_text_RedBold, parentFragment.getResourceProvider()),
+                    Theme.getColor(Theme.key_text_RedRegular, parentFragment.getResourceProvider()));
+            if (sheet.getItemViews().size() > 1) {
+                BottomSheet.BottomSheetCell deleteCell = sheet.getItemViews().get(1);
+                if (deleteCell != null && deleteCell.getTextView() != null && deleteCell.getImageView() != null) {
+                    deleteCell.getTextView().setTextColor(Theme.getColor(Theme.key_text_RedBold, parentFragment.getResourceProvider()));
+                    deleteCell.getImageView().setColorFilter(new android.graphics.PorterDuffColorFilter(
+                            Theme.getColor(Theme.key_text_RedRegular, parentFragment.getResourceProvider()),
+                            android.graphics.PorterDuff.Mode.MULTIPLY));
+                }
+            }
+        } catch (Throwable t) {
+            FileLog.e("EveTelegramAvatarPicker: failed styling delete item", t);
+        }
+    }
+
+    private void openImageUpdaterMenu() {
+        if (destroyed || parentFragment.getParentActivity() == null) {
+            return;
+        }
+        try {
+            imageUpdater.openMenu(false, () -> {}, null, 0);
+        } catch (Throwable t) {
+            FileLog.e("EveTelegramAvatarPicker: openMenu failed, falling back to gallery", t);
+            try {
+                imageUpdater.openGallery();
+            } catch (Throwable inner) {
+                FileLog.e("EveTelegramAvatarPicker: openGallery fallback failed", inner);
             }
         }
     }
@@ -128,16 +160,33 @@ public final class EveTelegramAvatarPicker {
             @Nullable TLRPC.PhotoSize smallSize,
             @Nullable TLRPC.VideoSize emojiMarkup) {
         final long animDocId;
+        final boolean isSticker;
+        final long stickersetId;
+        final long stickersetAccessHash;
+        final long stickerId;
         final int[] animColors;
         if (emojiMarkup instanceof TLRPC.TL_videoSizeEmojiMarkup) {
             TLRPC.TL_videoSizeEmojiMarkup em = (TLRPC.TL_videoSizeEmojiMarkup) emojiMarkup;
             animDocId = em.emoji_id;
-            animColors = new int[em.background_colors.size()];
-            for (int i = 0; i < em.background_colors.size(); i++) {
-                animColors[i] = em.background_colors.get(i);
-            }
+            isSticker = false;
+            stickersetId = 0L;
+            stickersetAccessHash = 0L;
+            stickerId = 0L;
+            animColors = extractColors(em.background_colors);
+        } else if (emojiMarkup instanceof TLRPC.TL_videoSizeStickerMarkup) {
+            TLRPC.TL_videoSizeStickerMarkup sm = (TLRPC.TL_videoSizeStickerMarkup) emojiMarkup;
+            animDocId = 0L;
+            isSticker = true;
+            stickersetId = sm.stickerset != null ? sm.stickerset.id : 0L;
+            stickersetAccessHash = sm.stickerset != null ? sm.stickerset.access_hash : 0L;
+            stickerId = sm.sticker_id;
+            animColors = extractColors(sm.background_colors);
         } else {
             animDocId = 0L;
+            isSticker = false;
+            stickersetId = 0L;
+            stickersetAccessHash = 0L;
+            stickerId = 0L;
             animColors = new int[0];
         }
         Utilities.globalQueue.postRunnable(() -> {
@@ -176,7 +225,11 @@ public final class EveTelegramAvatarPicker {
             AndroidUtilities.runOnUIThread(() -> {
                 if (destroyed) return;
                 if (finalBytes != null && finalBytes.length > 0) {
-                    if (animDocId != 0L) {
+                    if (isSticker && stickerId != 0L) {
+                        delegate.onAnimatedStickerAvatarCaptured(
+                                stickersetId, stickersetAccessHash, stickerId,
+                                animColors, finalBytes, finalMime, finalPreview);
+                    } else if (animDocId != 0L) {
                         delegate.onAnimatedEmojiAvatarCaptured(animDocId, animColors, finalBytes, finalMime, finalPreview);
                     } else {
                         delegate.onAvatarCaptured(finalBytes, finalMime, finalPreview);
@@ -184,6 +237,18 @@ public final class EveTelegramAvatarPicker {
                 }
             });
         });
+    }
+
+    @NonNull
+    private static int[] extractColors(@Nullable java.util.List<Integer> rawColors) {
+        if (rawColors == null || rawColors.isEmpty()) {
+            return new int[0];
+        }
+        int[] out = new int[rawColors.size()];
+        for (int i = 0; i < rawColors.size(); i++) {
+            out[i] = rawColors.get(i);
+        }
+        return out;
     }
 
     @Nullable

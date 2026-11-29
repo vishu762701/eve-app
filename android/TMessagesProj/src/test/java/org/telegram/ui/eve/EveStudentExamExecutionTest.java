@@ -383,17 +383,36 @@ public class EveStudentExamExecutionTest {
         java.util.List<String> dialogActions = org.telegram.ui.eve.exams.EveExamTestsFragment.getLaunchDialogActionOrder();
         assertEquals(java.util.Arrays.asList("Start Test", "Leaderboard", "Cancel"), dialogActions);
 
-        // 9. Animated avatar descriptor (tg_anim) roundtrip & AvatarConstructor local-only unlock flag
+        // 9. Animated avatar descriptor (tg_anim & tg_anim_st) roundtrip & AvatarConstructor local-only unlock flag
         String animDesc = EveAnimatedEmojiHelper.encodeAnimatedAvatarDescriptor(
                 5368324170671202286L, new int[] { 0xFF1A73E8, 0xFF8E24AA });
         assertEquals("tg_anim:5368324170671202286:FF1A73E8,FF8E24AA", animDesc);
         EveAnimatedEmojiHelper.AnimatedAvatarSpec parsedAnim = EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(animDesc);
         assertNotNull(parsedAnim);
+        assertFalse(parsedAnim.isSticker);
         assertEquals(5368324170671202286L, parsedAnim.documentId);
         assertEquals(2, parsedAnim.backgroundColors.length);
-        org.telegram.tgnet.TLRPC.TL_videoSizeEmojiMarkup tlMarkup = EveAnimatedEmojiHelper.toVideoSizeMarkup(parsedAnim);
-        assertNotNull(tlMarkup);
-        assertEquals(5368324170671202286L, tlMarkup.emoji_id);
+        org.telegram.tgnet.TLRPC.VideoSize tlMarkup = EveAnimatedEmojiHelper.toVideoSizeMarkup(parsedAnim);
+        assertTrue(tlMarkup instanceof org.telegram.tgnet.TLRPC.TL_videoSizeEmojiMarkup);
+        assertEquals(5368324170671202286L, ((org.telegram.tgnet.TLRPC.TL_videoSizeEmojiMarkup) tlMarkup).emoji_id);
+
+        String stickerAnimDesc = EveAnimatedEmojiHelper.encodeAnimatedStickerAvatarDescriptor(
+                987654321L, 112233445566L, 555666777L, new int[] { 0xFF1A73E8, 0xFF8E24AA });
+        assertEquals("tg_anim_st:987654321:112233445566:555666777:1A73E8,8E24AA", stickerAnimDesc);
+        assertTrue(stickerAnimDesc.length() <= 128);
+        EveAnimatedEmojiHelper.AnimatedAvatarSpec parsedSticker = EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(stickerAnimDesc);
+        assertNotNull(parsedSticker);
+        assertTrue(parsedSticker.isSticker);
+        assertEquals(987654321L, parsedSticker.stickersetId);
+        assertEquals(112233445566L, parsedSticker.stickersetAccessHash);
+        assertEquals(555666777L, parsedSticker.stickerId);
+        org.telegram.tgnet.TLRPC.VideoSize stMarkup = EveAnimatedEmojiHelper.toVideoSizeMarkup(parsedSticker);
+        assertTrue(stMarkup instanceof org.telegram.tgnet.TLRPC.TL_videoSizeStickerMarkup);
+        org.telegram.tgnet.TLRPC.TL_videoSizeStickerMarkup stTyped = (org.telegram.tgnet.TLRPC.TL_videoSizeStickerMarkup) stMarkup;
+        assertEquals(555666777L, stTyped.sticker_id);
+        assertNotNull(stTyped.stickerset);
+        assertEquals(987654321L, stTyped.stickerset.id);
+        assertEquals(112233445566L, stTyped.stickerset.access_hash);
 
         assertNotNull(org.telegram.ui.Components.AvatarConstructorFragment.class.getMethod("setEveLocalAvatarMode", boolean.class));
         assertNotNull(org.telegram.ui.Components.ImageUpdater.class.getMethod("setEveLocalAvatarMode", boolean.class));
@@ -449,5 +468,141 @@ public class EveStudentExamExecutionTest {
                 EveHomeBannerCarouselView.computeTotalHeightPx(1));
         assertEquals(EveHomeBannerCarouselView.computeBannerHeightPx() + org.telegram.messenger.AndroidUtilities.dp(24),
                 EveHomeBannerCarouselView.computeTotalHeightPx(3));
+
+        // 12. Task 3: Exam Tabs (EveSubExamsFragment & EveExamTestsFragment) Telegram Channel/Group UI & user exam details
+        assertNotNull(Class.forName("org.telegram.ui.eve.exams.EveExamChannelUi"));
+        assertNotNull(Class.forName("org.telegram.ui.eve.exams.EveExamChannelUi$ChannelPillCell"));
+        assertNotNull(Class.forName("org.telegram.ui.eve.exams.EveExamChannelUi$PinnedExamInfoBubbleCell"));
+        assertNotNull(Class.forName("org.telegram.ui.eve.exams.EveExamChannelUi$SubExamChannelBubbleCell"));
+        assertNotNull(Class.forName("org.telegram.ui.eve.exams.EveExamChannelUi$MockTestChannelBubbleCell"));
+        assertNotNull(Class.forName("org.telegram.ui.eve.exams.EveExamChannelUi$ChannelBottomActionBar"));
+
+        java.util.Map<String, Double> cutoffs = new java.util.HashMap<>();
+        cutoffs.put("General", 15.0);
+        cutoffs.put("OBC", 13.5);
+        EveExamModels.ExamSummary channelExam = new EveExamModels.ExamSummary(
+                "ex-ch", "SSC CGL Tier 1", 60, "SSC", 20, "Mock 1", "0.25",
+                "", "live", 1700000000000L, 2, "Mock 2", 1700000, true,
+                "", "", -1, "/api/exams/ex-ch/syllabus", "ssc.pdf", cutoffs);
+        EveExamModels.ExamSummary childSubExam = new EveExamModels.ExamSummary(
+                "sub-quant", "Quant Speed Drill", 25, "SSC", 20, "Drill 1", "0.25",
+                "ex-ch", "live", 1700000000000L, 3, "Drill 1", 1700000);
+
+        org.telegram.ui.eve.auth.EveUserProfile obcStudent = new org.telegram.ui.eve.auth.EveUserProfile(
+                "u-1", "EVE0101", "Aarav", "aarav@example.com", "", "google.com",
+                true, org.telegram.ui.eve.auth.EveUserProfile.STATUS_ACTIVE, false,
+                "aarav", "OBC", "", 1L, 1L, 1L, true);
+
+        java.util.List<EveExamModels.GeneratedTestSummary> channelTests = java.util.Arrays.asList(
+                launchTest,
+                new EveExamModels.GeneratedTestSummary("gt-2", "ex-ch", "SSC", "Mock 2", "Mock 2", 2000L, "live", 20, 0L)
+        );
+        EveExamModels.AttemptResult subAttempt = new EveExamModels.AttemptResult(
+                "att-sub-1", "sub-quant__d1", "Quant Speed Drill", "SSC", "Aarav",
+                16.0, 20, 16, 4, 0, 9000L, 420, 1, java.util.Collections.emptyList());
+        EveExamModels.AttemptResult mainAttempt = new EveExamModels.AttemptResult(
+                "att-main-1", "ex-ch__gt-1", "SSC CGL Tier 1", "SSC", "Aarav",
+                14.0, 20, 15, 4, 1, 8000L, 540, 1, java.util.Collections.emptyList());
+        java.util.List<EveExamModels.AttemptResult> history = java.util.Arrays.asList(mainAttempt, subAttempt);
+
+        org.telegram.ui.eve.exams.EveExamChannelUi.UserExamOverview mainOverview =
+                org.telegram.ui.eve.exams.EveExamChannelUi.computeUserExamOverview(
+                        channelExam, null, channelTests, history, obcStudent);
+        assertEquals("Aarav", mainOverview.studentName);
+        assertEquals("OBC", mainOverview.studentCategory);
+        assertEquals(Double.valueOf(13.5), mainOverview.categoryCutoff);
+        assertEquals(1, mainOverview.uniqueTestsAttempted);
+        assertEquals(2, mainOverview.totalLiveTests);
+        assertEquals(70, mainOverview.bestPercent);
+        assertTrue(mainOverview.userHeaderLine.contains("Aarav"));
+        assertTrue(mainOverview.userHeaderLine.contains("OBC"));
+        assertTrue(mainOverview.userHeaderLine.contains("13.5"));
+        assertTrue(mainOverview.progressLine.contains("1/2 tests attempted"));
+        assertTrue(mainOverview.progressLine.contains("Best 70%"));
+
+        org.telegram.ui.eve.exams.EveExamChannelUi.UserExamOverview parentOverviewWithSubs =
+                org.telegram.ui.eve.exams.EveExamChannelUi.computeUserExamOverview(
+                        channelExam, java.util.Collections.singletonList(childSubExam), null, history, obcStudent);
+        assertEquals(2, parentOverviewWithSubs.totalAttempts);
+        assertEquals(80, parentOverviewWithSubs.bestPercent);
+
+        org.telegram.ui.eve.exams.EveExamChannelUi.SubExamProgress subProg =
+                org.telegram.ui.eve.exams.EveExamChannelUi.computeSubExamProgress("sub-quant", history);
+        assertEquals(1, subProg.attemptedTests);
+        assertEquals(80, subProg.bestPercent);
+        assertEquals("16/20", subProg.bestScoreLabel);
+
+        assertEquals("Mock Tests", org.telegram.ui.eve.exams.EveExamChannelUi.formatDayDividerLabel(0L, "Mock Tests"));
+        assertEquals("Today", org.telegram.ui.eve.exams.EveExamChannelUi.formatDayDividerLabel(System.currentTimeMillis(), "Mock Tests"));
+        assertEquals("No Negative Marking", org.telegram.ui.eve.exams.EveExamChannelUi.formatNegativeMarking("0"));
+        assertEquals("Negative -0.25", org.telegram.ui.eve.exams.EveExamChannelUi.formatNegativeMarking("0.25"));
+
+        org.telegram.ui.eve.exams.EveSubExamsFragment subFrag =
+                new org.telegram.ui.eve.exams.EveSubExamsFragment(channelExam);
+        assertTrue(subFrag.onFragmentCreate());
+        subFrag.onResume();
+        subFrag.onPause();
+        assertTrue(subFrag.onBackPressed(false));
+
+        EveExamTestsFragment testsFrag = new EveExamTestsFragment(channelExam);
+        assertTrue(testsFrag.onFragmentCreate());
+        testsFrag.onResume();
+        testsFrag.onPause();
+        assertTrue(testsFrag.onBackPressed(false));
+
+        // 13. Task 2 & Task 4: Full Emoji/Stickers EditTextEmoji API, Announcements lifecycle, Broadcasts crash guards & title-free broadcasts
+        assertNotNull(org.telegram.ui.Components.EditTextEmoji.class.getMethod("setAllowStickers", boolean.class));
+        assertNotNull(org.telegram.ui.Components.EditTextEmoji.class.getMethod("setAllowSearch", boolean.class));
+        assertNotNull(org.telegram.ui.Components.EditTextEmoji.class.getMethod(
+                "setStickerSelectedListener",
+                org.telegram.ui.Components.EditTextEmoji.StickerSelectedListener.class));
+
+        EveAnnouncementsFragment annFrag = new EveAnnouncementsFragment();
+        assertTrue(annFrag.onFragmentCreate());
+        annFrag.onResume();
+        annFrag.onPause();
+        assertTrue(annFrag.onBackPressed(false));
+
+        org.telegram.ui.eve.admin.EveAdminBroadcastsFragment adminBcFrag =
+                new org.telegram.ui.eve.admin.EveAdminBroadcastsFragment();
+        assertNotNull(adminBcFrag);
+
+        // Verify EmojiHostSizeNotifierFrameLayout safely handles non-FrameLayout child LayoutParams without ClassCastException
+        android.content.Context testCtx = androidx.test.core.app.ApplicationProvider.getApplicationContext();
+        EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout emojiHost =
+                new EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout(testCtx);
+        android.view.View nonFrameChild = new android.view.View(testCtx);
+        nonFrameChild.setLayoutParams(new android.view.ViewGroup.MarginLayoutParams(100, 40));
+        emojiHost.addView(nonFrameChild);
+        emojiHost.measure(
+                android.view.View.MeasureSpec.makeMeasureSpec(400, android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(600, android.view.View.MeasureSpec.EXACTLY));
+        emojiHost.layout(0, 0, 400, 600);
+
+        // Verify title-free emoji-only and sticker-only BroadcastItem parsing
+        org.json.JSONArray bcArr = new org.json.JSONArray()
+                .put(new org.json.JSONObject()
+                        .put("id", "bc-emoji")
+                        .put("title", "")
+                        .put("message", "[tg_emoji:5368324170671202286:🔥]")
+                        .put("sentAt", 1700000000000L))
+                .put(new org.json.JSONObject()
+                        .put("id", "bc-sticker")
+                        .put("title", "")
+                        .put("message", "")
+                        .put("stickerDocId", "5368324170671202286")
+                        .put("stickerAccessHash", "9876543210")
+                        .put("stickerDcId", 2)
+                        .put("stickerEmoji", "🚀")
+                        .put("sentAt", 1700000001000L));
+        java.util.List<EveExamModels.BroadcastItem> parsedBc = EveExamModels.BroadcastItem.parseList(bcArr);
+        assertEquals(2, parsedBc.size());
+        assertEquals("", parsedBc.get(0).title);
+        assertEquals("[tg_emoji:5368324170671202286:🔥]", parsedBc.get(0).message);
+        assertFalse(parsedBc.get(0).hasSticker());
+        assertEquals("", parsedBc.get(1).title);
+        assertEquals("", parsedBc.get(1).message);
+        assertTrue(parsedBc.get(1).hasSticker());
+        assertEquals("5368324170671202286", parsedBc.get(1).stickerDocId);
     }
 }

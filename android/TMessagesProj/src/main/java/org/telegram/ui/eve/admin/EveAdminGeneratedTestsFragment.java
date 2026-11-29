@@ -168,6 +168,22 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
             }
 
             @Override
+            public void onAnimatedStickerAvatarCaptured(
+                    long stickersetId,
+                    long stickersetAccessHash,
+                    long stickerId,
+                    @NonNull int[] backgroundColors,
+                    @NonNull byte[] fallbackPngBytes,
+                    @NonNull String mimeType,
+                    @Nullable Bitmap previewBitmap) {
+                if (pendingAvatarTest != null) {
+                    String descriptor = EveAnimatedEmojiHelper.encodeAnimatedStickerAvatarDescriptor(
+                            stickersetId, stickersetAccessHash, stickerId, backgroundColors);
+                    uploadTestAvatar(pendingAvatarTest, fallbackPngBytes, mimeType, descriptor);
+                }
+            }
+
+            @Override
             public void onAvatarRemoved() {
                 if (pendingAvatarTest != null) {
                     removeTestAvatar(pendingAvatarTest);

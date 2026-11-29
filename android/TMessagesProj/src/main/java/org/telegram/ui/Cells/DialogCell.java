@@ -3280,9 +3280,12 @@ public class DialogCell extends BaseCell implements Theme.Colorable {
             String customEmoji = customDialog.avatarEmoji != null ? customDialog.avatarEmoji.trim() : "";
             org.telegram.ui.eve.admin.EveAnimatedEmojiHelper.AnimatedAvatarSpec animSpec =
                     org.telegram.ui.eve.admin.EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(customEmoji);
-            TLRPC.TL_videoSizeEmojiMarkup animMarkup =
-                    org.telegram.ui.eve.admin.EveAnimatedEmojiHelper.toVideoSizeMarkup(animSpec);
+            TLRPC.VideoSize animMarkup = org.telegram.ui.eve.admin.EveAnimatedEmojiHelper.toVideoSizeMarkup(animSpec);
+            boolean canRenderAnimatedAvatar = animMarkup != null && org.telegram.ui.eve.admin.EveAnimatedEmojiHelper.isMtprotoAvailable();
             String plainAvatarTitle = org.telegram.ui.eve.admin.EveAnimatedEmojiHelper.stripMarkupToPlainText(customDialog.name);
+            if (android.text.TextUtils.isEmpty(plainAvatarTitle)) {
+                plainAvatarTitle = "E";
+            }
             if (!customEmoji.isEmpty() && animMarkup == null) {
                 avatarDrawable.setInfo(customDialog.id, plainAvatarTitle, null, customEmoji);
             } else {
@@ -3295,12 +3298,17 @@ public class DialogCell extends BaseCell implements Theme.Colorable {
                 );
             }
             String resolvedAvatarUrl = org.telegram.ui.eve.auth.EveBackendClient.resolveMediaUrl(customDialog.avatarUrl);
+            int avatarRadiusPx = dp(resolveCustomDialogAvatarRoundRadiusDp(useForceThreeLines || SharedConfig.useThreeLinesLayout));
             if (isShareToStoryCell) {
                 avatarImage.setImage(null, "50_50", repostStoryDrawable, null, 0);
-            } else if (animMarkup != null) {
-                VectorAvatarThumbDrawable vectorDrawable = new VectorAvatarThumbDrawable(animMarkup, true, VectorAvatarThumbDrawable.TYPE_SMALL);
-                vectorDrawable.setRoundRadius(dp(resolveCustomDialogAvatarRoundRadiusDp(useForceThreeLines || SharedConfig.useThreeLinesLayout)));
-                avatarImage.setImage(null, "50_50", vectorDrawable, null, 0);
+            } else if (canRenderAnimatedAvatar) {
+                VectorAvatarThumbDrawable vectorDrawable = new VectorAvatarThumbDrawable(animMarkup, true, VectorAvatarThumbDrawable.TYPE_PROFILE);
+                vectorDrawable.setRoundRadius(avatarRadiusPx);
+                vectorDrawable.setParent(avatarImage);
+                avatarImage.setAllowStartAnimation(true);
+                avatarImage.setAllowStartLottieAnimation(true);
+                avatarImage.setAutoRepeat(1);
+                avatarImage.setImageBitmap(vectorDrawable);
             } else if (!resolvedAvatarUrl.isEmpty()) {
                 avatarImage.setImage(
                         org.telegram.messenger.ImageLocation.getForPath(resolvedAvatarUrl),

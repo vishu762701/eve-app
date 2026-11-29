@@ -333,22 +333,34 @@ public final class EveAdminUiChrome {
         private final BackupImageView avatarView;
         private final AvatarDrawable avatarDrawable;
         private final AnimatedEmojiSpan.TextViewEmojis titleView;
+        private final View verifiedBadgeView;
         private final TextView subtitleView;
         private final Theme.ResourcesProvider rp;
+        private boolean verified = false;
 
         private AvatarHeaderHandle(
                 LinearLayout container,
                 BackupImageView avatarView,
                 AvatarDrawable avatarDrawable,
                 AnimatedEmojiSpan.TextViewEmojis titleView,
+                View verifiedBadgeView,
                 TextView subtitleView,
                 Theme.ResourcesProvider rp) {
             this.container = container;
             this.avatarView = avatarView;
             this.avatarDrawable = avatarDrawable;
             this.titleView = titleView;
+            this.verifiedBadgeView = verifiedBadgeView;
             this.subtitleView = subtitleView;
             this.rp = rp;
+        }
+
+        public void setVerified(boolean verified) {
+            this.verified = verified;
+            if (verifiedBadgeView != null) {
+                verifiedBadgeView.setVisibility(verified ? View.VISIBLE : View.GONE);
+                verifiedBadgeView.invalidate();
+            }
         }
 
         public void update(
@@ -367,12 +379,18 @@ public final class EveAdminUiChrome {
                 subtitleView.setVisibility(View.GONE);
                 subtitleView.setText("");
             }
+            if (verifiedBadgeView != null) {
+                verifiedBadgeView.setVisibility(verified ? View.VISIBLE : View.GONE);
+            }
             updateColors();
         }
 
         public void updateColors() {
             titleView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
             subtitleView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp));
+            if (verifiedBadgeView != null) {
+                verifiedBadgeView.invalidate();
+            }
             container.setBackground(Theme.createSelectorDrawable(
                     Theme.multAlpha(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp), 0.12f), 2));
         }
@@ -413,12 +431,26 @@ public final class EveAdminUiChrome {
         textCol.setOrientation(LinearLayout.VERTICAL);
         textCol.setGravity(Gravity.CENTER_VERTICAL);
 
+        LinearLayout titleRow = new LinearLayout(context);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+
         AnimatedEmojiSpan.TextViewEmojis titleView = EveAnimatedEmojiHelper.createEmojiTextView(context);
         titleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16.5f);
         titleView.setTypeface(AndroidUtilities.bold());
         titleView.setSingleLine(true);
         titleView.setEllipsize(TextUtils.TruncateAt.END);
-        textCol.addView(titleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        titleRow.addView(titleView, new LinearLayout.LayoutParams(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0f) {
+            {
+                gravity = Gravity.CENTER_VERTICAL;
+            }
+        });
+
+        View verifiedBadgeView = createVerifiedBadgeView(context, rp);
+        verifiedBadgeView.setVisibility(View.GONE);
+        titleRow.addView(verifiedBadgeView, LayoutHelper.createLinear(16, 16, Gravity.CENTER_VERTICAL, 5, 1, 0, 0));
+
+        textCol.addView(titleRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
         TextView subtitleView = new TextView(context);
         subtitleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
@@ -436,9 +468,57 @@ public final class EveAdminUiChrome {
                         Gravity.LEFT | Gravity.TOP,
                         56, 0, Math.max(12, rightMarginDp), 0));
 
-        AvatarHeaderHandle handle = new AvatarHeaderHandle(container, avatarView, avatarDrawable, titleView, subtitleView, rp);
+        AvatarHeaderHandle handle = new AvatarHeaderHandle(container, avatarView, avatarDrawable, titleView, verifiedBadgeView, subtitleView, rp);
         handle.updateColors();
         return handle;
+    }
+
+    public static View createVerifiedBadgeView(@NonNull Context context, @Nullable Theme.ResourcesProvider rp) {
+        return new View(context) {
+            private final Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            private final Paint checkPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+            {
+                checkPaint.setStyle(Paint.Style.STROKE);
+                checkPaint.setStrokeCap(Paint.Cap.ROUND);
+                checkPaint.setStrokeJoin(Paint.Join.ROUND);
+            }
+
+            @Override
+            protected void onDraw(@NonNull Canvas canvas) {
+                int w = getWidth();
+                int h = getHeight();
+                if (w <= 0 || h <= 0) {
+                    return;
+                }
+                if (Theme.dialogs_verifiedDrawable != null && Theme.dialogs_verifiedCheckDrawable != null) {
+                    int dw = Theme.dialogs_verifiedDrawable.getIntrinsicWidth();
+                    int dh = Theme.dialogs_verifiedDrawable.getIntrinsicHeight();
+                    if (dw > 0 && dh > 0) {
+                        int left = (w - dw) / 2;
+                        int top = (h - dh) / 2;
+                        Theme.dialogs_verifiedDrawable.setBounds(left, top, left + dw, top + dh);
+                        Theme.dialogs_verifiedDrawable.draw(canvas);
+                        Theme.dialogs_verifiedCheckDrawable.setBounds(left, top, left + dw, top + dh);
+                        Theme.dialogs_verifiedCheckDrawable.draw(canvas);
+                        return;
+                    }
+                }
+                int badgeBg = Theme.getColor(Theme.key_chats_verifiedBackground, rp);
+                int badgeFg = Theme.getColor(Theme.key_chats_verifiedCheck, rp);
+                if (badgeBg == 0) badgeBg = 0xFF3390EC;
+                if (badgeFg == 0) badgeFg = 0xFFFFFFFF;
+                bgPaint.setColor(badgeBg);
+                checkPaint.setColor(badgeFg);
+                checkPaint.setStrokeWidth(dp(1.6f));
+                float cx = w / 2f;
+                float cy = h / 2f;
+                float r = Math.min(cx, cy) - dp(0.5f);
+                canvas.drawCircle(cx, cy, r, bgPaint);
+                canvas.drawLine(cx - r * 0.40f, cy + r * 0.04f, cx - r * 0.08f, cy + r * 0.36f, checkPaint);
+                canvas.drawLine(cx - r * 0.08f, cy + r * 0.36f, cx + r * 0.42f, cy - r * 0.28f, checkPaint);
+            }
+        };
     }
 
     private static final class EdgeListDividerDecoration extends RecyclerView.ItemDecoration {
@@ -648,20 +728,23 @@ public final class EveAdminUiChrome {
         avatarView.setTag(effectiveSeed + "|" + resolvedUrl + "|" + emoji + "|" + avatarColor);
 
         EveAnimatedEmojiHelper.AnimatedAvatarSpec animSpec = EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(emoji);
-        TLRPC.TL_videoSizeEmojiMarkup animMarkup = EveAnimatedEmojiHelper.toVideoSizeMarkup(animSpec);
-        if (animMarkup != null) {
-            int thumbType = sizeDp >= 56 ? VectorAvatarThumbDrawable.TYPE_PROFILE : VectorAvatarThumbDrawable.TYPE_SMALL;
-            VectorAvatarThumbDrawable vectorDrawable = new VectorAvatarThumbDrawable(animMarkup, true, thumbType);
+        TLRPC.VideoSize animMarkup = EveAnimatedEmojiHelper.toVideoSizeMarkup(animSpec);
+        if (animMarkup != null && EveAnimatedEmojiHelper.isMtprotoAvailable()) {
+            VectorAvatarThumbDrawable vectorDrawable = new VectorAvatarThumbDrawable(animMarkup, true, VectorAvatarThumbDrawable.TYPE_PROFILE);
             vectorDrawable.setRoundRadius(dp(sizeDp / 2f));
-            avatarView.setImage(null, "50_50", vectorDrawable, null);
+            vectorDrawable.setParent(avatarView.getImageReceiver());
+            avatarView.getImageReceiver().setAllowStartAnimation(true);
+            avatarView.getImageReceiver().setAllowStartLottieAnimation(true);
+            avatarView.getImageReceiver().setAutoRepeat(1);
+            avatarView.setImageBitmap(vectorDrawable);
             return;
         }
 
-        if (!emoji.isEmpty()) {
+        if (!emoji.isEmpty() && animMarkup == null) {
             avatarDrawable.setInfo(seedHash, name, null, emoji);
         } else {
             String[] parts = name.split("\\s+", 2);
-            String first = parts.length > 0 ? parts[0] : "E";
+            String first = parts.length > 0 && !parts[0].isEmpty() ? parts[0] : "E";
             String last = parts.length > 1 ? parts[1] : "";
             avatarDrawable.setInfo(seedHash, first, last);
         }

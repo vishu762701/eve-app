@@ -60,8 +60,8 @@ broadcastRoutes.get("/", async (c) => {
 
   const list = eligible.map((r: any) => ({
     id: r.id,
-    title: r.title,
-    message: r.message,
+    title: typeof r.title === "string" ? r.title : "",
+    message: typeof r.message === "string" ? r.message : "",
     sentAt: r.sent_at,
     ...(canSendBroadcasts ? { sentBy: r.sent_by } : {}),
     type: r.type,
@@ -152,9 +152,10 @@ broadcastRoutes.post("/", requirePermission("send_broadcasts"), async (c) => {
             "INSERT INTO notifications (id, title, message, sent_at, sent_by, type, target_category) VALUES (?, ?, ?, ?, ?, ?, ?)"
           )
           .bind(id, title, message, now, user.email, type, targetCategory);
+    const auditLabel = title || (stickerDocId ? "Animated Sticker" : "Announcement");
     const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
       actionType: "BROADCAST_SENT",
-      description: `Sent broadcast '${title}'`,
+      description: `Sent broadcast '${auditLabel}'`,
       targetType: "broadcast",
       targetId: id,
       metadata: { title, type, targetCategory, hasSticker: Boolean(stickerDocId) },
