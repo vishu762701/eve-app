@@ -5,6 +5,7 @@ import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Domain JSON parsers and serializers for Dashboard, Audit Log, Analytics, Crashes, Security, and System Config.
