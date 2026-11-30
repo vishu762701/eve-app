@@ -178,7 +178,7 @@ final class EveAdminDialogUi {
         AlertDialog[] holder = new AlertDialog[1];
         for (int i = 0; i < modes.length; i++) {
             final String mode = modes[i];
-            DialogRadioCell cell = new DialogRadioCell(activity, false, rp);
+            DialogRadioCell cell = new DialogRadioCell(activity, true);
             cell.setBackground(Theme.getSelectorDrawable(false));
             cell.setText(labels[i], mode.equals(currentMode), i < modes.length - 1);
             cell.setOnClickListener(v -> {

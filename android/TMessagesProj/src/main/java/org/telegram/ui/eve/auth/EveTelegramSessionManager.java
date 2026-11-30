@@ -428,7 +428,8 @@ public final class EveTelegramSessionManager {
             host.presentFragment(new EveAnnouncementsFragment());
             return;
         }
-        String reason = MessagesController.getInstance(account).getRestrictionMessage(user, chat);
+        String reason = MessagesController.getInstance(account).getRestrictionReason(
+                chat != null ? chat.restriction_reason : user.restriction_reason);
         if (reason != null) {
             BulletinFactory.of(host).createErrorBulletin(reason).show();
             return;
