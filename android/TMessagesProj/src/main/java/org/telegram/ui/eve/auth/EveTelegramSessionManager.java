@@ -619,18 +619,35 @@ public final class EveTelegramSessionManager {
         }
     }
 
-    public boolean openOfficialSupportIfConnected(@Nullable BaseFragment host) {
+    public boolean openTelegramLinkExternal(@Nullable BaseFragment host, @Nullable String rawUsername) {
         if (host == null || host.getParentActivity() == null) {
             return false;
         }
-        final int account = UserConfig.selectedAccount;
-        if (!isRealMtprotoSession(account)) {
+        String target = sanitizeUsernameForResolve(rawUsername);
+        if (target.isEmpty()) {
+            return false;
+        }
+        try {
+            org.telegram.messenger.browser.Browser.openUrl(host.getParentActivity(), "https://t.me/" + target);
+            return true;
+        } catch (Throwable t) {
+            FileLog.e("EveTelegramSessionManager: openTelegramLinkExternal failed", t);
+            return false;
+        }
+    }
+
+    public boolean openOfficialSupportIfConnected(@Nullable BaseFragment host) {
+        if (host == null || host.getParentActivity() == null) {
             return false;
         }
         EveBackendClient.AppConfigResult cfg = EveExamRepository.getInstance().getCachedAppConfig();
         String target = cfg != null ? sanitizeUsernameForResolve(cfg.officialTelegramSupportUsername) : "";
         if (target.isEmpty()) {
             return false;
+        }
+        final int account = UserConfig.selectedAccount;
+        if (!isRealMtprotoSession(account)) {
+            return openTelegramLinkExternal(host, target);
         }
         MessagesController.getInstance(account).openByUserName(target, host, 1);
         return true;

@@ -5,10 +5,12 @@
 import { Context, Next } from "hono";
 import { AdminRight, getAdminPermissions, isUserAdmin, verifyFirebaseIdToken } from "../auth";
 import { AuthUser, Env } from "../types";
-import { readAppConfig } from "../util/appConfig";
+import { isMaintenanceWindowActive, readAppConfig } from "../util/appConfig";
 
 export function isStudentMaintenanceGuardedPath(path: string): boolean {
   return (
+    path === "/api/users/sync" ||
+    path === "/api/auth/sync" ||
     path === "/api/exams" ||
     path.startsWith("/api/exams/") ||
     path === "/api/generated-tests" ||
@@ -52,16 +54,19 @@ export async function enforceStudentMaintenanceMode(
   user: AuthUser,
   path: string
 ) {
-  if (!user.isAdmin && isStudentMaintenanceGuardedPath(path)) {
+  if (isStudentMaintenanceGuardedPath(path)) {
     try {
       const config = await readAppConfig(c.env.DB);
-      if (config.maintenanceMode) {
+      const bypass = Boolean(user.isAdmin && config.maintenanceAdminBypass);
+      if (!bypass && isMaintenanceWindowActive(config)) {
         return c.json(
           {
             success: false,
-            code: "MAINTENANCE_MODE",
+            code: "MAINTENANCE_ACTIVE",
             error: config.maintenanceMessage,
             maintenanceMessage: config.maintenanceMessage,
+            eta: config.maintenanceEta || "",
+            bannerType: config.maintenanceBannerType || "info",
           },
           503
         );

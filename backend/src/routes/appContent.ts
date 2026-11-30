@@ -83,6 +83,17 @@ We may update these Terms periodically. Continued use of the app signifies accep
         website: "https://vishu762701.github.io/eve-mock-test-app",
         address: "India",
       };
+    case "about":
+      return {
+        title: "About EVE",
+        body: `Eve Mock Test ("Eve") helps students prepare for Indian competitive and entrance examinations with structured mock tests, syllabus guides, and instant performance analytics.`,
+        updatedAt: 1727000000000,
+        updatedBy: "admin",
+        supportEmail: "pronlike9@gmail.com",
+        phone: "",
+        website: "https://vishu762701.github.io/eve-mock-test-app",
+        address: "India",
+      };
     case "contact":
       return {
         title: "Contact Us",
@@ -110,11 +121,62 @@ We may update these Terms periodically. Continued use of the app signifies accep
 
 function normalizeContentType(type: string): string | null {
   const t = type.toLowerCase();
+  if (t === "about" || t === "about_eve") return "about";
   if (t === "privacy_policy" || t === "privacy") return "privacy";
   if (t === "terms_of_service" || t === "terms") return "terms";
   if (t === "contact_us" || t === "contact") return "contact";
   // This public document route must never expose/mutate other app_content owners.
   return null;
+}
+
+function escapeHtml(raw: string): string {
+  return String(raw || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+export async function renderLegalHtmlResponse(db: D1Database, rawType: string): Promise<{ status: number; html: string }> {
+  const type = normalizeContentType(rawType);
+  if (!type || (type !== "about" && type !== "privacy" && type !== "terms")) {
+    return { status: 404, html: "<!doctype html><html><body><h1>Not Found</h1></body></html>" };
+  }
+  let data: ReturnType<typeof getDefaultContent>;
+  try {
+    const row = await db.prepare("SELECT * FROM app_content WHERE id = ?").bind(type).first<AppContentRow>();
+    data = row ? serializeContent(row) : getDefaultContent(type);
+  } catch {
+    data = getDefaultContent(type);
+  }
+  const updatedStr = data.updatedAt > 0 ? new Date(data.updatedAt).toISOString().slice(0, 10) : "2026-01-01";
+  const paragraphs = String(data.body || "")
+    .split(/\n{2,}/)
+    .map((p) => `<p>${escapeHtml(p).replace(/\n/g, "<br/>")}</p>`)
+    .join("\n");
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1"/>
+  <title>${escapeHtml(data.title)} — Eve Mock Test</title>
+  <style>
+    body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;max-width:760px;margin:40px auto;padding:0 20px;line-height:1.65;color:#111827;background:#ffffff}
+    h1{font-size:1.75rem;margin-bottom:6px}
+    .meta{color:#6b7280;font-size:0.9rem;margin-bottom:24px}
+    p{margin:0 0 14px;white-space:normal}
+    footer{margin-top:32px;padding-top:16px;border-top:1px solid #e5e7eb;color:#6b7280;font-size:0.85rem}
+  </style>
+</head>
+<body>
+  <h1>${escapeHtml(data.title)}</h1>
+  <div class="meta">Last updated: ${escapeHtml(updatedStr)}</div>
+  ${paragraphs}
+  <footer>Eve Mock Test${data.supportEmail ? ` • Contact: ${escapeHtml(data.supportEmail)}` : ""}</footer>
+</body>
+</html>`;
+  return { status: 200, html };
 }
 
 // GET /api/app-content/:type - Get content

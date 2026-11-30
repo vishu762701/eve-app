@@ -260,9 +260,8 @@ public final class EveAdminUiChrome {
         listView.setClipToPadding(false);
 
         final View actionBarFadeView = new View(context);
-        if (simpleGlass != null) {
-            actionBarFadeView.setBackground(simpleGlass.createActionBarFadeDrawable(actionBarFadeView));
-        }
+        final android.graphics.drawable.Drawable headerBackdropDrawable = createOpaqueHeaderBackdropDrawable(bgColorKey, resourcesProvider);
+        actionBarFadeView.setBackground(headerBackdropDrawable);
 
         final EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout contentView = new EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout(context) {
             @Override
@@ -289,6 +288,7 @@ public final class EveAdminUiChrome {
                 try {
                     super.updateColors();
                     setBackgroundColor(Theme.getColor(bgColorKey, resourcesProvider));
+                    actionBarFadeView.invalidate();
                     if (simpleActionBar != null) {
                         simpleActionBar.updateColors();
                     }
@@ -324,16 +324,21 @@ public final class EveAdminUiChrome {
             }
             AndroidUtilities.removeFromParent(simpleActionBar);
             contentView.addView(simpleActionBar, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.FILL_HORIZONTAL | Gravity.TOP));
+            simpleActionBar.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+                int measuredH = bottom - top;
+                int insetTop = holder[0] != null ? holder[0].topInset : AndroidUtilities.statusBarHeight;
+                updateActionBarFadeHeight(actionBarFadeView, insetTop, measuredH);
+            });
         }
 
         final Chrome chrome = new Chrome(contentView, listView, actionBarFadeView, resourcesProvider);
         holder[0] = chrome;
 
-        updateActionBarFadeHeight(actionBarFadeView, AndroidUtilities.statusBarHeight);
+        updateActionBarFadeHeight(actionBarFadeView, AndroidUtilities.statusBarHeight, simpleActionBar != null ? simpleActionBar.getMeasuredHeight() : 0);
         ViewCompat.setOnApplyWindowInsetsListener(contentView, (v, insets) -> {
             final Insets systemInsets = AndroidUtilities.getDefaultWindowInsets(insets, false);
             chrome.syncInsets(systemInsets.top, systemInsets.bottom);
-            updateActionBarFadeHeight(actionBarFadeView, systemInsets.top);
+            updateActionBarFadeHeight(actionBarFadeView, systemInsets.top, simpleActionBar != null ? simpleActionBar.getMeasuredHeight() : 0);
             BaseFragmentSimpleGlass.setListViewParams(listView, systemInsets.top, systemInsets.bottom, horizontalPadTop, 0);
             return WindowInsetsCompat.CONSUMED;
         });
@@ -341,8 +346,57 @@ public final class EveAdminUiChrome {
         return chrome;
     }
 
+    private static android.graphics.drawable.Drawable createOpaqueHeaderBackdropDrawable(
+            int bgColorKey,
+            @Nullable Theme.ResourcesProvider resourcesProvider) {
+        return new android.graphics.drawable.Drawable() {
+            private final Paint bgPaint = new Paint();
+
+            @Override
+            public void draw(@NonNull Canvas canvas) {
+                android.graphics.Rect b = getBounds();
+                if (b.isEmpty()) return;
+                bgPaint.setColor(Theme.getColor(bgColorKey, resourcesProvider));
+                canvas.drawRect(b, bgPaint);
+                Paint dividerPaint = resourcesProvider != null ? resourcesProvider.getPaint(Theme.key_paint_divider) : Theme.dividerPaint;
+                if (dividerPaint == null) {
+                    dividerPaint = Theme.dividerPaint;
+                }
+                if (dividerPaint != null) {
+                    canvas.drawLine(b.left, b.bottom - 1, b.right, b.bottom - 1, dividerPaint);
+                }
+            }
+
+            @Override
+            public void setAlpha(int alpha) {}
+
+            @Override
+            public void setColorFilter(@Nullable android.graphics.ColorFilter colorFilter) {}
+
+            @Override
+            public int getOpacity() {
+                return android.graphics.PixelFormat.OPAQUE;
+            }
+        };
+    }
+
     public static void addTopSpace(ArrayList<UItem> items) {
-        items.add(UItem.asSpace(ActionBar.getCurrentActionBarHeight()));
+        items.add(UItem.asSpace(ActionBar.getCurrentActionBarHeight() + dp(6)));
+    }
+
+    public static void showDiscardChangesDialog(@NonNull BaseFragment fragment, @NonNull Runnable onDiscard) {
+        Activity activity = fragment.getParentActivity();
+        if (activity == null) {
+            onDiscard.run();
+            return;
+        }
+        AlertDialog.Builder builder = new AlertDialog.Builder(activity, fragment.getResourceProvider());
+        builder.setTitle("Discard changes?");
+        builder.setMessage("You have unsaved changes. Are you sure you want to discard them?");
+        builder.setPositiveButton("Discard", (d, w) -> onDiscard.run());
+        builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
+        builder.makeRed(AlertDialog.BUTTON_POSITIVE);
+        fragment.showDialog(builder.create());
     }
 
     @Nullable
@@ -502,10 +556,14 @@ public final class EveAdminUiChrome {
     }
 
     public static void updateActionBarFadeHeight(@Nullable View actionBarFadeView, int insetTop) {
+        updateActionBarFadeHeight(actionBarFadeView, insetTop, 0);
+    }
+
+    public static void updateActionBarFadeHeight(@Nullable View actionBarFadeView, int insetTop, int measuredActionBarHeight) {
         if (actionBarFadeView == null) {
             return;
         }
-        int height = insetTop + ActionBar.getCurrentActionBarHeight();
+        int height = Math.max(insetTop + ActionBar.getCurrentActionBarHeight() + dp(6), measuredActionBarHeight);
         ViewGroup.LayoutParams params = actionBarFadeView.getLayoutParams();
         if (params != null && params.height != height) {
             params.height = height;
@@ -953,6 +1011,7 @@ public final class EveAdminUiChrome {
         public static final int BADGE_GREEN = 2;
         public static final int BADGE_PURPLE = 3;
         public static final int BADGE_BLUE = 4;
+        public static final int BADGE_ORANGE = 5;
 
         private final Theme.ResourcesProvider resourcesProvider;
         private final AvatarDrawable avatarDrawable;
@@ -965,6 +1024,7 @@ public final class EveAdminUiChrome {
         public AvatarRowCell(Context context, Theme.ResourcesProvider resourcesProvider) {
             super(context);
             this.resourcesProvider = resourcesProvider;
+            setMinimumHeight(dp(64));
 
             avatarDrawable = new AvatarDrawable();
             avatarView = new BackupImageView(context);
@@ -982,8 +1042,10 @@ public final class EveAdminUiChrome {
 
             subtitleView = new TextView(context);
             subtitleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
-            subtitleView.setSingleLine(true);
+            subtitleView.setSingleLine(false);
+            subtitleView.setMaxLines(3);
             subtitleView.setEllipsize(TextUtils.TruncateAt.END);
+            subtitleView.setLineSpacing(dp(1.5f), 1f);
             textColumn.addView(subtitleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 0));
 
             badgeView = new TextView(context);
@@ -1041,6 +1103,8 @@ public final class EveAdminUiChrome {
                 badgeColor = Theme.getColor(Theme.key_color_purple, resourcesProvider);
             } else if (badgeStyle == BADGE_BLUE) {
                 badgeColor = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, resourcesProvider);
+            } else if (badgeStyle == BADGE_ORANGE) {
+                badgeColor = Theme.getColor(Theme.key_color_orange, resourcesProvider);
             } else {
                 badgeColor = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, resourcesProvider);
             }
@@ -1056,13 +1120,17 @@ public final class EveAdminUiChrome {
             colors.add(Theme.key_windowBackgroundWhiteGreenText);
             colors.add(Theme.key_color_purple);
             colors.add(Theme.key_windowBackgroundWhiteBlueText);
+            colors.add(Theme.key_color_orange);
         }
 
         @Override
         protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
             super.onMeasure(
                     MeasureSpec.makeMeasureSpec(MeasureSpec.getSize(widthMeasureSpec), MeasureSpec.EXACTLY),
-                    MeasureSpec.makeMeasureSpec(dp(64), MeasureSpec.EXACTLY));
+                    MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
+            if (getMeasuredHeight() < dp(64)) {
+                setMeasuredDimension(getMeasuredWidth(), dp(64));
+            }
         }
 
         public static final class Payload {

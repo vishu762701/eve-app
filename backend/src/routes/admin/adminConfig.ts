@@ -8,7 +8,24 @@ import { classifyGeminiError, getGeminiApiKeys, getModelChain } from "../../ai/g
 import { requirePermission } from "../../middleware/authMiddleware";
 import { checkRateLimit } from "../../middleware/rateLimiter";
 import { AssetStorage } from "../../storage";
-import { normalizeAppConfigObject, readAppConfig, sanitizeTelegramAtUsername, VALID_AI_PROVIDERS } from "../../util/appConfig";
+import {
+  AiConcreteProviderName,
+  CONCRETE_AI_PROVIDERS,
+  MAX_AI_TIMEOUT_MS,
+  MAX_MAINTENANCE_MESSAGE_CHARS,
+  MIN_AI_TIMEOUT_MS,
+  normalizeAiProvider,
+  normalizeAppConfigObject,
+  normalizeEnabledProviders,
+  normalizeFailoverOrder,
+  normalizeMaintenanceBannerType,
+  readAppConfig,
+  sanitizeTelegramAtUsername,
+  VALID_AI_PROVIDERS,
+  validateAiModelForProvider,
+  validateHttpsUpdateUrl,
+} from "../../util/appConfig";
+import { getConfiguredProviders } from "../../services/aiProviderRouter";
 import { prepareAdminAuditLog, runBatch } from "../../util/auditLog";
 import {
   buildAvatarProxyUrl,
@@ -27,6 +44,29 @@ import {
 } from "./common";
 
 export const adminConfigRoutes = new Hono<AdminAppEnv>();
+
+// GET /api/admin/app-config - Admin-only full configuration (includes AI settings & audit metadata)
+adminConfigRoutes.get("/app-config", requirePermission("manage_config_maintenance"), async (c) => {
+  try {
+    const config = await readAppConfig(c.env.DB);
+    const configured = new Set(getConfiguredProviders(c.env));
+    return c.json({
+      success: true,
+      data: {
+        ...config,
+        configuredSecrets: {
+          openrouter: configured.has("openrouter"),
+          groq: configured.has("groq"),
+          openai: configured.has("openai"),
+          gemini: configured.has("gemini"),
+        },
+      },
+    });
+  } catch (err) {
+    console.error("[admin/app-config] read error:", err);
+    return adminError(c, 503, "CONFIG_READ_FAILED", "Cannot read admin configuration");
+  }
+});
 
 // PUT /api/admin/config - Update app configuration
 adminConfigRoutes.put("/config", requirePermission("manage_config_maintenance"), async (c) => {
@@ -57,7 +97,7 @@ adminConfigRoutes.put("/config", requirePermission("manage_config_maintenance"),
     return adminError(c, 503, "CONFIG_READ_FAILED", "Cannot read current configuration; no changes saved");
   }
 
-  // 1. Validate minimum_supported_version_code
+  // 1. Validate minimum_supported_version_code & latest_version_code
   const rawVerProvided =
     body.minimum_supported_version_code !== undefined
       ? body.minimum_supported_version_code
@@ -71,7 +111,48 @@ adminConfigRoutes.put("/config", requirePermission("manage_config_maintenance"),
     minVersion = v;
   }
 
-  // 2. Validate maintenance_mode
+  const rawLatestVerProvided =
+    body.latest_version_code !== undefined ? body.latest_version_code : body.latestVersionCode;
+  const hasStoredLatest = prevConfig.latest_version_code !== undefined || prevConfig.latestVersionCode !== undefined;
+  let latestVersion = hasStoredLatest
+    ? Number(prevConfig.latest_version_code ?? prevConfig.latestVersionCode)
+    : Math.max(1, minVersion);
+  if (rawLatestVerProvided !== undefined && rawLatestVerProvided !== null) {
+    const lv = Number(rawLatestVerProvided);
+    if (typeof rawLatestVerProvided === "boolean" || !Number.isInteger(lv) || isNaN(lv) || lv < 1) {
+      return adminError(c, 400, "INVALID_LATEST_VERSION", "latest_version_code must be a positive integer");
+    }
+    latestVersion = lv;
+  }
+  if (minVersion > latestVersion) {
+    return adminError(
+      c,
+      400,
+      "VERSION_RANGE_INVALID",
+      "Minimum supported version code cannot be greater than latest version code"
+    );
+  }
+
+  const rawUpdateUrlProvided = body.update_url !== undefined ? body.update_url : body.updateUrl;
+  let updateUrl = String(prevConfig.update_url ?? prevConfig.updateUrl ?? "").trim();
+  if (rawUpdateUrlProvided !== undefined && rawUpdateUrlProvided !== null) {
+    const parsedUrl = validateHttpsUpdateUrl(rawUpdateUrlProvided);
+    if (!parsedUrl.valid) {
+      return adminError(c, 400, "INVALID_UPDATE_URL", parsedUrl.error || "Invalid update URL");
+    }
+    updateUrl = parsedUrl.value;
+  }
+
+  const rawUpdateMsgProvided = body.update_message !== undefined ? body.update_message : body.updateMessage;
+  let updateMessage = String(prevConfig.update_message ?? prevConfig.updateMessage ?? "").trim();
+  if (rawUpdateMsgProvided !== undefined && rawUpdateMsgProvided !== null) {
+    if (typeof rawUpdateMsgProvided !== "string" || rawUpdateMsgProvided.trim().length > 300) {
+      return adminError(c, 400, "INVALID_UPDATE_MESSAGE", "updateMessage must be a string up to 300 characters");
+    }
+    updateMessage = rawUpdateMsgProvided.trim();
+  }
+
+  // 2. Validate maintenance_mode + optional ETA / schedule / banner type / admin bypass
   const rawMaintModeProvided =
     body.maintenance_mode !== undefined ? body.maintenance_mode : body.maintenanceMode;
   let maintenanceMode = prevConfig.maintenance_mode !== undefined ? Boolean(prevConfig.maintenance_mode) : false;
@@ -82,7 +163,7 @@ adminConfigRoutes.put("/config", requirePermission("manage_config_maintenance"),
     maintenanceMode = rawMaintModeProvided;
   }
 
-  // 3. Validate maintenance_message
+  // 3. Validate maintenance_message (max 200 chars)
   const rawMaintMsgProvided =
     body.maintenance_message !== undefined ? body.maintenance_message : body.maintenanceMessage;
   let maintenanceMessage =
@@ -90,20 +171,86 @@ adminConfigRoutes.put("/config", requirePermission("manage_config_maintenance"),
       ? String(prevConfig.maintenance_message)
       : "Eve Mock Test is currently undergoing scheduled maintenance. Please check back shortly.";
   if (rawMaintMsgProvided !== undefined && rawMaintMsgProvided !== null) {
-    if (typeof rawMaintMsgProvided !== "string" || rawMaintMsgProvided.length > 1000) {
-      return adminError(c, 400, "INVALID_MAINTENANCE_MESSAGE", "maintenance_message must be a string up to 1000 characters");
+    if (typeof rawMaintMsgProvided !== "string" || rawMaintMsgProvided.trim().length > MAX_MAINTENANCE_MESSAGE_CHARS) {
+      return adminError(
+        c,
+        400,
+        "INVALID_MAINTENANCE_MESSAGE",
+        `maintenance_message must be a string up to ${MAX_MAINTENANCE_MESSAGE_CHARS} characters`
+      );
     }
     maintenanceMessage = rawMaintMsgProvided.trim();
   }
 
-  // 4. Validate default_publish_mode
+  const rawEtaProvided = body.maintenance_eta !== undefined ? body.maintenance_eta : body.maintenanceEta;
+  let maintenanceEta = String(prevConfig.maintenance_eta ?? prevConfig.maintenanceEta ?? "").trim();
+  if (rawEtaProvided !== undefined && rawEtaProvided !== null) {
+    if (typeof rawEtaProvided !== "string" || rawEtaProvided.trim().length > 80) {
+      return adminError(c, 400, "INVALID_MAINTENANCE_ETA", "maintenanceEta must be a string up to 80 characters");
+    }
+    maintenanceEta = rawEtaProvided.trim();
+  }
+
+  const rawMaintStartProvided = body.maintenance_start_at !== undefined ? body.maintenance_start_at : body.maintenanceStartAt;
+  let maintenanceStartAt = Number(prevConfig.maintenance_start_at ?? prevConfig.maintenanceStartAt ?? 0) || 0;
+  if (rawMaintStartProvided !== undefined && rawMaintStartProvided !== null) {
+    const sv = Number(rawMaintStartProvided);
+    if (typeof rawMaintStartProvided === "boolean" || !Number.isInteger(sv) || isNaN(sv) || sv < 0) {
+      return adminError(c, 400, "INVALID_MAINTENANCE_WINDOW", "maintenanceStartAt must be a non-negative integer timestamp");
+    }
+    maintenanceStartAt = sv;
+  }
+
+  const rawMaintEndProvided = body.maintenance_end_at !== undefined ? body.maintenance_end_at : body.maintenanceEndAt;
+  let maintenanceEndAt = Number(prevConfig.maintenance_end_at ?? prevConfig.maintenanceEndAt ?? 0) || 0;
+  if (rawMaintEndProvided !== undefined && rawMaintEndProvided !== null) {
+    const ev = Number(rawMaintEndProvided);
+    if (typeof rawMaintEndProvided === "boolean" || !Number.isInteger(ev) || isNaN(ev) || ev < 0) {
+      return adminError(c, 400, "INVALID_MAINTENANCE_WINDOW", "maintenanceEndAt must be a non-negative integer timestamp");
+    }
+    maintenanceEndAt = ev;
+  }
+  if (maintenanceStartAt > 0 && maintenanceEndAt > 0 && maintenanceEndAt <= maintenanceStartAt) {
+    return adminError(c, 400, "INVALID_MAINTENANCE_WINDOW", "Scheduled maintenance end time must be after start time");
+  }
+
+  const rawBannerTypeProvided =
+    body.maintenance_banner_type !== undefined ? body.maintenance_banner_type : body.maintenanceBannerType;
+  let maintenanceBannerType = normalizeMaintenanceBannerType(
+    prevConfig.maintenance_banner_type ?? prevConfig.maintenanceBannerType
+  );
+  if (rawBannerTypeProvided !== undefined && rawBannerTypeProvided !== null) {
+    if (typeof rawBannerTypeProvided !== "string") {
+      return adminError(c, 400, "INVALID_BANNER_TYPE", "maintenanceBannerType must be 'info' or 'warning'");
+    }
+    const bt = rawBannerTypeProvided.trim().toLowerCase();
+    if (bt !== "info" && bt !== "warning") {
+      return adminError(c, 400, "INVALID_BANNER_TYPE", "maintenanceBannerType must be 'info' or 'warning'");
+    }
+    maintenanceBannerType = bt;
+  }
+
+  const rawAdminBypassProvided =
+    body.maintenance_admin_bypass !== undefined ? body.maintenance_admin_bypass : body.maintenanceAdminBypass;
+  let maintenanceAdminBypass =
+    prevConfig.maintenance_admin_bypass !== undefined
+      ? Boolean(prevConfig.maintenance_admin_bypass)
+      : (prevConfig.maintenanceAdminBypass !== undefined ? Boolean(prevConfig.maintenanceAdminBypass) : true);
+  if (rawAdminBypassProvided !== undefined && rawAdminBypassProvided !== null) {
+    if (typeof rawAdminBypassProvided !== "boolean") {
+      return adminError(c, 400, "INVALID_ADMIN_BYPASS", "maintenanceAdminBypass must be a boolean");
+    }
+    maintenanceAdminBypass = rawAdminBypassProvided;
+  }
+
+  // 4. Validate default_publish_mode (Global default: 'draft' or 'live' only)
   const rawPubProvided =
     body.default_publish_mode !== undefined ? body.default_publish_mode : body.defaultPublishMode;
-  let defaultPublishMode = prevConfig.default_publish_mode || "paused";
+  let defaultPublishMode = prevConfig.default_publish_mode || "draft";
   if (rawPubProvided !== undefined && rawPubProvided !== null) {
     const mode = String(rawPubProvided).trim().toLowerCase();
-    if (mode !== "paused" && mode !== "live" && mode !== "draft") {
-      return adminError(c, 400, "INVALID_PUBLISH_MODE", "default_publish_mode must be 'paused', 'live', or 'draft'");
+    if (mode !== "draft" && mode !== "live") {
+      return adminError(c, 400, "INVALID_PUBLISH_MODE", "Global default_publish_mode must be 'draft' or 'live'");
     }
     defaultPublishMode = mode;
   }
@@ -139,7 +286,7 @@ adminConfigRoutes.put("/config", requirePermission("manage_config_maintenance"),
     announcementChannelAvatarUrl = rawChAvatarProvided.trim();
   }
 
-  // 6. Validate optional Official Telegram Channel & Support usernames
+  // 6. Validate optional Official Telegram Channel & Support usernames (5-32 chars, starts with letter)
   const rawTgChannelProvided =
     body.official_telegram_channel_username !== undefined
       ? body.official_telegram_channel_username
@@ -170,15 +317,10 @@ adminConfigRoutes.put("/config", requirePermission("manage_config_maintenance"),
     officialTelegramSupportUsername = parsed.value;
   }
 
-  // 7. Validate AI Provider & Model settings
+  // 7. Validate AI Provider, Model Override, Enabled Toggles, Failover Order & Timeout
   const rawAiProviderProvided =
     body.ai_provider !== undefined ? body.ai_provider : body.aiProvider;
-  let aiProvider = String(prevConfig.ai_provider ?? prevConfig.aiProvider ?? "auto")
-    .trim()
-    .toLowerCase();
-  if (!(VALID_AI_PROVIDERS as readonly string[]).includes(aiProvider)) {
-    aiProvider = "auto";
-  }
+  let aiProvider = normalizeAiProvider(prevConfig.ai_provider ?? prevConfig.aiProvider ?? "auto");
   if (rawAiProviderProvided !== undefined && rawAiProviderProvided !== null) {
     if (typeof rawAiProviderProvided !== "string") {
       return adminError(c, 400, "INVALID_AI_PROVIDER", "aiProvider must be a string");
@@ -187,17 +329,56 @@ adminConfigRoutes.put("/config", requirePermission("manage_config_maintenance"),
     if (!(VALID_AI_PROVIDERS as readonly string[]).includes(candidate)) {
       return adminError(c, 400, "INVALID_AI_PROVIDER", `aiProvider must be one of: ${VALID_AI_PROVIDERS.join(", ")}`);
     }
-    aiProvider = candidate;
+    aiProvider = candidate as typeof aiProvider;
   }
 
   const rawAiModelProvided =
     body.ai_model !== undefined ? body.ai_model : body.aiModel;
   let aiModel = String(prevConfig.ai_model ?? prevConfig.aiModel ?? "").trim();
   if (rawAiModelProvided !== undefined && rawAiModelProvided !== null) {
-    if (typeof rawAiModelProvided !== "string" || rawAiModelProvided.trim().length > 160) {
-      return adminError(c, 400, "INVALID_AI_MODEL", "aiModel must be a string up to 160 characters");
+    const modelCheck = validateAiModelForProvider(aiProvider, rawAiModelProvided);
+    if (!modelCheck.valid) {
+      return adminError(c, 400, "INVALID_AI_MODEL", modelCheck.error || "Invalid AI model format");
     }
-    aiModel = rawAiModelProvided.trim();
+    aiModel = modelCheck.value;
+  }
+
+  const rawEnabledProvided =
+    body.ai_enabled_providers !== undefined ? body.ai_enabled_providers : body.aiEnabledProviders;
+  let aiEnabledProviders = normalizeEnabledProviders(prevConfig.ai_enabled_providers ?? prevConfig.aiEnabledProviders);
+  if (rawEnabledProvided !== undefined && rawEnabledProvided !== null) {
+    if (typeof rawEnabledProvided !== "object" || Array.isArray(rawEnabledProvided)) {
+      return adminError(c, 400, "INVALID_AI_PROVIDERS", "aiEnabledProviders must be an object");
+    }
+    aiEnabledProviders = normalizeEnabledProviders(rawEnabledProvided);
+    if (!Object.values(aiEnabledProviders).some(Boolean)) {
+      return adminError(c, 400, "INVALID_AI_PROVIDERS", "At least one AI provider must remain enabled");
+    }
+  }
+
+  const rawOrderProvided =
+    body.ai_failover_order !== undefined ? body.ai_failover_order : body.aiFailoverOrder;
+  let aiFailoverOrder = normalizeFailoverOrder(prevConfig.ai_failover_order ?? prevConfig.aiFailoverOrder);
+  if (rawOrderProvided !== undefined && rawOrderProvided !== null) {
+    if (!Array.isArray(rawOrderProvided) || rawOrderProvided.some((p) => typeof p !== "string" || !(CONCRETE_AI_PROVIDERS as readonly string[]).includes(p.trim().toLowerCase()))) {
+      return adminError(c, 400, "INVALID_AI_FAILOVER_ORDER", "aiFailoverOrder must contain valid provider names");
+    }
+    aiFailoverOrder = normalizeFailoverOrder(rawOrderProvided);
+  }
+
+  const rawTimeoutProvided = body.ai_timeout_ms !== undefined ? body.ai_timeout_ms : body.aiTimeoutMs;
+  let aiTimeoutMs = Number(prevConfig.ai_timeout_ms ?? prevConfig.aiTimeoutMs ?? 30_000) || 30_000;
+  if (rawTimeoutProvided !== undefined && rawTimeoutProvided !== null) {
+    const t = Number(rawTimeoutProvided);
+    if (typeof rawTimeoutProvided === "boolean" || !Number.isInteger(t) || isNaN(t) || t < MIN_AI_TIMEOUT_MS || t > MAX_AI_TIMEOUT_MS) {
+      return adminError(
+        c,
+        400,
+        "INVALID_AI_TIMEOUT",
+        `aiTimeoutMs must be an integer between ${MIN_AI_TIMEOUT_MS} and ${MAX_AI_TIMEOUT_MS}`
+      );
+    }
+    aiTimeoutMs = t;
   }
 
   const configObj: Record<string, any> = {
@@ -211,6 +392,50 @@ adminConfigRoutes.put("/config", requirePermission("manage_config_maintenance"),
     ai_model: aiModel,
     aiModel,
   };
+  if (rawLatestVerProvided !== undefined || hasStoredLatest) {
+    configObj.latest_version_code = latestVersion;
+    configObj.latestVersionCode = latestVersion;
+  }
+  if (rawUpdateUrlProvided !== undefined || prevConfig.update_url !== undefined) {
+    configObj.update_url = updateUrl;
+    configObj.updateUrl = updateUrl;
+  }
+  if (rawUpdateMsgProvided !== undefined || prevConfig.update_message !== undefined) {
+    configObj.update_message = updateMessage;
+    configObj.updateMessage = updateMessage;
+  }
+  if (rawEtaProvided !== undefined || prevConfig.maintenance_eta !== undefined) {
+    configObj.maintenance_eta = maintenanceEta;
+    configObj.maintenanceEta = maintenanceEta;
+  }
+  if (rawMaintStartProvided !== undefined || prevConfig.maintenance_start_at !== undefined) {
+    configObj.maintenance_start_at = maintenanceStartAt;
+    configObj.maintenanceStartAt = maintenanceStartAt;
+  }
+  if (rawMaintEndProvided !== undefined || prevConfig.maintenance_end_at !== undefined) {
+    configObj.maintenance_end_at = maintenanceEndAt;
+    configObj.maintenanceEndAt = maintenanceEndAt;
+  }
+  if (rawBannerTypeProvided !== undefined || prevConfig.maintenance_banner_type !== undefined) {
+    configObj.maintenance_banner_type = maintenanceBannerType;
+    configObj.maintenanceBannerType = maintenanceBannerType;
+  }
+  if (rawAdminBypassProvided !== undefined || prevConfig.maintenance_admin_bypass !== undefined) {
+    configObj.maintenance_admin_bypass = maintenanceAdminBypass;
+    configObj.maintenanceAdminBypass = maintenanceAdminBypass;
+  }
+  if (rawEnabledProvided !== undefined || prevConfig.ai_enabled_providers !== undefined) {
+    configObj.ai_enabled_providers = aiEnabledProviders;
+    configObj.aiEnabledProviders = aiEnabledProviders;
+  }
+  if (rawOrderProvided !== undefined || prevConfig.ai_failover_order !== undefined) {
+    configObj.ai_failover_order = aiFailoverOrder;
+    configObj.aiFailoverOrder = aiFailoverOrder;
+  }
+  if (rawTimeoutProvided !== undefined || prevConfig.ai_timeout_ms !== undefined) {
+    configObj.ai_timeout_ms = aiTimeoutMs;
+    configObj.aiTimeoutMs = aiTimeoutMs;
+  }
   if (rawChNameProvided !== undefined || prevConfig.announcement_channel_name !== undefined) {
     configObj.announcement_channel_name = announcementChannelName;
   }
@@ -228,11 +453,43 @@ adminConfigRoutes.put("/config", requirePermission("manage_config_maintenance"),
   if (rawVerProvided !== undefined && rawVerProvided !== null) {
     patch.minimum_supported_version_code = minVersion;
   }
+  if (rawLatestVerProvided !== undefined && rawLatestVerProvided !== null) {
+    patch.latest_version_code = latestVersion;
+    patch.latestVersionCode = latestVersion;
+  }
+  if (rawUpdateUrlProvided !== undefined && rawUpdateUrlProvided !== null) {
+    patch.update_url = updateUrl;
+    patch.updateUrl = updateUrl;
+  }
+  if (rawUpdateMsgProvided !== undefined && rawUpdateMsgProvided !== null) {
+    patch.update_message = updateMessage;
+    patch.updateMessage = updateMessage;
+  }
   if (rawMaintModeProvided !== undefined && rawMaintModeProvided !== null) {
     patch.maintenance_mode = maintenanceMode;
   }
   if (rawMaintMsgProvided !== undefined && rawMaintMsgProvided !== null) {
     patch.maintenance_message = maintenanceMessage;
+  }
+  if (rawEtaProvided !== undefined && rawEtaProvided !== null) {
+    patch.maintenance_eta = maintenanceEta;
+    patch.maintenanceEta = maintenanceEta;
+  }
+  if (rawMaintStartProvided !== undefined && rawMaintStartProvided !== null) {
+    patch.maintenance_start_at = maintenanceStartAt;
+    patch.maintenanceStartAt = maintenanceStartAt;
+  }
+  if (rawMaintEndProvided !== undefined && rawMaintEndProvided !== null) {
+    patch.maintenance_end_at = maintenanceEndAt;
+    patch.maintenanceEndAt = maintenanceEndAt;
+  }
+  if (rawBannerTypeProvided !== undefined && rawBannerTypeProvided !== null) {
+    patch.maintenance_banner_type = maintenanceBannerType;
+    patch.maintenanceBannerType = maintenanceBannerType;
+  }
+  if (rawAdminBypassProvided !== undefined && rawAdminBypassProvided !== null) {
+    patch.maintenance_admin_bypass = maintenanceAdminBypass;
+    patch.maintenanceAdminBypass = maintenanceAdminBypass;
   }
   if (rawPubProvided !== undefined && rawPubProvided !== null) {
     patch.default_publish_mode = defaultPublishMode;
@@ -257,29 +514,69 @@ adminConfigRoutes.put("/config", requirePermission("manage_config_maintenance"),
     patch.ai_model = aiModel;
     patch.aiModel = aiModel;
   }
+  if (rawEnabledProvided !== undefined && rawEnabledProvided !== null) {
+    patch.ai_enabled_providers = aiEnabledProviders;
+    patch.aiEnabledProviders = aiEnabledProviders;
+  }
+  if (rawOrderProvided !== undefined && rawOrderProvided !== null) {
+    patch.ai_failover_order = aiFailoverOrder;
+    patch.aiFailoverOrder = aiFailoverOrder;
+  }
+  if (rawTimeoutProvided !== undefined && rawTimeoutProvided !== null) {
+    patch.ai_timeout_ms = aiTimeoutMs;
+    patch.aiTimeoutMs = aiTimeoutMs;
+  }
+
+  const prevNorm = normalizeAppConfigObject(prevConfig);
+  const diffEntries: string[] = [];
+  const pushDiff = (label: string, beforeVal: unknown, afterVal: unknown) => {
+    const b = String(beforeVal ?? "");
+    const a = String(afterVal ?? "");
+    if (b !== a) diffEntries.push(`${label}: ${b || "(empty)"} -> ${a || "(empty)"}`);
+  };
+  pushDiff("maintenanceMode", prevNorm.maintenanceMode, maintenanceMode);
+  pushDiff("maintenanceMessage", prevNorm.maintenanceMessage, maintenanceMessage);
+  pushDiff("maintenanceEta", prevNorm.maintenanceEta, maintenanceEta);
+  pushDiff("maintenanceBannerType", prevNorm.maintenanceBannerType, maintenanceBannerType);
+  pushDiff("maintenanceAdminBypass", prevNorm.maintenanceAdminBypass, maintenanceAdminBypass);
+  pushDiff("minVersion", prevNorm.minSupportedVersionCode, minVersion);
+  pushDiff("latestVersion", prevNorm.latestVersionCode, latestVersion);
+  pushDiff("updateUrl", prevNorm.updateUrl, updateUrl);
+  pushDiff("defaultPublishMode", prevNorm.defaultPublishMode, defaultPublishMode);
+  pushDiff("aiProvider", prevNorm.aiProvider, aiProvider);
+  pushDiff("aiModel", prevNorm.aiModel, aiModel);
+  pushDiff("aiTimeoutMs", prevNorm.aiTimeoutMs, aiTimeoutMs);
+  pushDiff("aiFailoverOrder", prevNorm.aiFailoverOrder.join(">"), aiFailoverOrder.join(">"));
+  pushDiff("telegramChannel", prevNorm.officialTelegramChannelUsername, officialTelegramChannelUsername);
+  pushDiff("telegramSupport", prevNorm.officialTelegramSupportUsername, officialTelegramSupportUsername);
+
   try {
     const user = c.get("user");
+    const now = Date.now();
     const saveStmt = db
       .prepare(
         "INSERT INTO app_content (id, title, body, updated_at, updated_by) VALUES ('app_config', 'App Configuration', ?, ?, ?) ON CONFLICT(id) DO UPDATE SET body = json_patch(app_content.body, ?), updated_at = excluded.updated_at, updated_by = excluded.updated_by"
       )
-      .bind(JSON.stringify(configObj), Date.now(), user?.email || "admin", JSON.stringify(patch));
+      .bind(JSON.stringify(configObj), now, user?.email || "admin", JSON.stringify(patch));
 
     const actionType = Boolean(prevConfig.maintenance_mode) !== maintenanceMode ? "MAINTENANCE_TOGGLED" : "CONFIG_UPDATED";
+    const diffSummary = diffEntries.length > 0 ? diffEntries.join("; ") : "Saved configuration";
     const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
       actionType,
-      description: `Updated app configuration (maintenance=${maintenanceMode}, minVersion=${minVersion}, aiProvider=${aiProvider}, channel=${announcementChannelName})`,
+      description: `Config updated (${diffSummary})`.slice(0, 500),
       targetType: "app_content",
       targetId: "app_config",
       metadata: {
+        changes: diffEntries.slice(0, 12),
         maintenanceMode,
         minVersion,
+        latestVersion,
         defaultPublishMode,
         aiProvider,
         aiModel,
-        announcementChannelName,
-        officialTelegramChannelUsername,
-        officialTelegramSupportUsername,
+        aiTimeoutMs,
+        updatedBy: user?.email || "admin",
+        updatedAt: now,
       },
     });
 
@@ -600,23 +897,143 @@ adminConfigRoutes.put("/floating-link", requirePermission("manage_content"), asy
   }
 });
 
-// POST /api/admin/ai-health - Test AI connection per key slot and model chain (Rate-limited: 1 call per 10s)
+// POST /api/admin/ai-health - Test AI connection per provider or Gemini key slots (Rate-limited)
 adminConfigRoutes.post("/ai-health", requirePermission("manage_questions"), async (c) => {
   const db = c.env.DB;
-  const { limited, retryAfter } = await checkRateLimit(db, "rate:admin:ai-health", 1, 10);
+  const reqBody = await c.req.json().catch(() => ({})) as Record<string, unknown>;
+  const targetProviderRaw = typeof reqBody?.provider === "string" ? reqBody.provider.trim().toLowerCase() : "";
+  const overrideModel = typeof reqBody?.model === "string" ? reqBody.model.trim() : "";
+  const reqTimeout = Number(reqBody?.timeoutMs);
+  const timeoutMs =
+    Number.isInteger(reqTimeout) && reqTimeout >= MIN_AI_TIMEOUT_MS && reqTimeout <= MAX_AI_TIMEOUT_MS
+      ? reqTimeout
+      : 12_000;
+
+  const { limited, retryAfter } = await checkRateLimit(db, "rate:admin:ai-health", 4, 10);
   if (limited) {
     c.header("Retry-After", String(retryAfter));
     return adminError(c, 429, "AI_HEALTH_RATE_LIMITED", `AI health check rate limit exceeded. Please wait ${retryAfter}s before testing again.`);
   }
 
+  if (targetProviderRaw && ["openrouter", "groq", "openai"].includes(targetProviderRaw)) {
+    const provider = targetProviderRaw as Exclude<AiConcreteProviderName, "gemini">;
+    const apiKey =
+      provider === "openrouter"
+        ? String(c.env.OPENROUTER_API_KEY || "").trim()
+        : provider === "groq"
+          ? String(c.env.GROQ_API_KEY || "").trim()
+          : String(c.env.OPENAI_API_KEY || "").trim();
+    const defaultModel =
+      provider === "openrouter"
+        ? "openrouter/free"
+        : provider === "groq"
+          ? "openai/gpt-oss-20b"
+          : "gpt-4o-mini";
+    const model = overrideModel || defaultModel;
+    const testedAt = Date.now();
+    if (!apiKey) {
+      return c.json({
+        success: true,
+        data: {
+          provider,
+          model,
+          ok: false,
+          latencyMs: 0,
+          providerStatus: "MISSING_SECRET",
+          message: `Worker secret for ${provider} is not configured.`,
+          testedAt,
+        },
+      });
+    }
+    const endpoint =
+      provider === "openrouter"
+        ? "https://openrouter.ai/api/v1/chat/completions"
+        : provider === "groq"
+          ? "https://api.groq.com/openai/v1/chat/completions"
+          : "https://api.openai.com/v1/chat/completions";
+    const start = Date.now();
+    try {
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+      };
+      if (provider === "openrouter") {
+        headers["HTTP-Referer"] = "https://eve-mock-test.app";
+        headers["X-Title"] = "Eve Mock Test Factory";
+      }
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          model,
+          messages: [{ role: "user", content: "Reply with OK" }],
+          max_tokens: 4,
+          temperature: 0,
+        }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      const latencyMs = Date.now() - start;
+      if (res.ok) {
+        return c.json({
+          success: true,
+          data: {
+            provider,
+            model,
+            ok: true,
+            latencyMs,
+            providerStatus: "OK",
+            message: "Connected",
+            testedAt,
+          },
+        });
+      }
+      const errText = await res.text().catch(() => "");
+      const safeErr = errText.split(apiKey).join("[REDACTED]").slice(0, 180);
+      return c.json({
+        success: true,
+        data: {
+          provider,
+          model,
+          ok: false,
+          latencyMs,
+          providerStatus: `HTTP_${res.status}`,
+          message: safeErr || `Provider returned HTTP ${res.status}`,
+          testedAt,
+        },
+      });
+    } catch (err: any) {
+      const latencyMs = Date.now() - start;
+      return c.json({
+        success: true,
+        data: {
+          provider,
+          model,
+          ok: false,
+          latencyMs,
+          providerStatus: "NETWORK_ERROR",
+          message: String(err?.message || "Connection failed").slice(0, 140),
+          testedAt,
+        },
+      });
+    }
+  }
+
   const candidateKeys = getGeminiApiKeys(c.env);
   const modelChain = getModelChain(c.env);
-  const primaryModel = modelChain[0] || "gemini-3.5-flash-lite";
+  const primaryModel = overrideModel || modelChain[0] || "gemini-3.5-flash-lite";
+  const testedAt = Date.now();
 
   if (candidateKeys.length === 0) {
     return c.json({
       success: true,
       data: {
+        provider: "gemini",
+        model: primaryModel,
+        ok: false,
+        latencyMs: 0,
+        providerStatus: "MISSING_SECRET",
+        message: "GEMINI_API_KEY secret is not configured.",
+        testedAt,
         primaryModel,
         workingModel: null,
         slots: [],
@@ -654,6 +1071,7 @@ adminConfigRoutes.post("/ai-health", requirePermission("manage_questions"), asyn
         body: JSON.stringify({
           contents: [{ parts: [{ text: "ping" }] }],
         }),
+        signal: AbortSignal.timeout(timeoutMs),
       });
       latencyMs = Date.now() - start;
 
@@ -704,6 +1122,7 @@ adminConfigRoutes.post("/ai-health", requirePermission("manage_questions"), asyn
             body: JSON.stringify({
               contents: [{ parts: [{ text: "ping" }] }],
             }),
+            signal: AbortSignal.timeout(timeoutMs),
           });
           if (res.ok) {
             workingModel = testModel;
@@ -723,9 +1142,17 @@ adminConfigRoutes.post("/ai-health", requirePermission("manage_questions"), asyn
     }
   }
 
+  const firstSlot = slots[0];
   return c.json({
     success: true,
     data: {
+      provider: "gemini",
+      model: workingModel || primaryModel,
+      ok: Boolean(workingModel),
+      latencyMs: firstSlot ? firstSlot.latencyMs : 0,
+      providerStatus: workingModel ? "OK" : (firstSlot ? firstSlot.providerStatus : "UNAVAILABLE"),
+      message: workingModel ? "Connected" : (firstSlot ? firstSlot.message : "Gemini check failed"),
+      testedAt,
       primaryModel,
       workingModel,
       slots,

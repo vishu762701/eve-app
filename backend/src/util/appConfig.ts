@@ -1,13 +1,21 @@
 // ============================================================================
-// Shared App Config & Maintenance State Reader
+// Shared App Config, Maintenance State & Validation Helpers
 // ============================================================================
 
 export const DEFAULT_MAINTENANCE_MESSAGE =
   "Eve Mock Test is currently undergoing scheduled maintenance. Please check back shortly.";
+export const MAX_MAINTENANCE_MESSAGE_CHARS = 200;
 export const DEFAULT_ANNOUNCEMENT_CHANNEL_NAME = "Announcements";
 
 export const VALID_AI_PROVIDERS = ["auto", "openrouter", "groq", "openai", "gemini"] as const;
+export const CONCRETE_AI_PROVIDERS = ["openrouter", "groq", "openai", "gemini"] as const;
 export type AiProviderName = (typeof VALID_AI_PROVIDERS)[number];
+export type AiConcreteProviderName = (typeof CONCRETE_AI_PROVIDERS)[number];
+export type MaintenanceBannerType = "info" | "warning";
+
+export const DEFAULT_AI_TIMEOUT_MS = 30_000;
+export const MIN_AI_TIMEOUT_MS = 5_000;
+export const MAX_AI_TIMEOUT_MS = 90_000;
 
 export function normalizeAiProvider(raw: unknown): AiProviderName {
   const val = typeof raw === "string" ? raw.trim().toLowerCase() : "";
@@ -17,10 +25,160 @@ export function normalizeAiProvider(raw: unknown): AiProviderName {
   return "auto";
 }
 
+export function normalizeMaintenanceBannerType(raw: unknown): MaintenanceBannerType {
+  const val = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  return val === "warning" ? "warning" : "info";
+}
+
+export function normalizeEnabledProviders(raw: unknown): Record<AiConcreteProviderName, boolean> {
+  const defaults: Record<AiConcreteProviderName, boolean> = {
+    openrouter: true,
+    groq: true,
+    openai: true,
+    gemini: true,
+  };
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return defaults;
+  }
+  const src = raw as Record<string, unknown>;
+  return {
+    openrouter: src.openrouter !== undefined ? Boolean(src.openrouter) : true,
+    groq: src.groq !== undefined ? Boolean(src.groq) : true,
+    openai: src.openai !== undefined ? Boolean(src.openai) : true,
+    gemini: src.gemini !== undefined ? Boolean(src.gemini) : true,
+  };
+}
+
+export function normalizeFailoverOrder(raw: unknown): AiConcreteProviderName[] {
+  const defaults: AiConcreteProviderName[] = [...CONCRETE_AI_PROVIDERS];
+  if (!Array.isArray(raw)) {
+    return defaults;
+  }
+  const out: AiConcreteProviderName[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    const val = typeof item === "string" ? item.trim().toLowerCase() : "";
+    if ((CONCRETE_AI_PROVIDERS as readonly string[]).includes(val) && !seen.has(val)) {
+      seen.add(val);
+      out.push(val as AiConcreteProviderName);
+    }
+  }
+  for (const d of defaults) {
+    if (!seen.has(d)) {
+      out.push(d);
+    }
+  }
+  return out;
+}
+
+export function validateAiModelForProvider(
+  provider: AiProviderName,
+  rawModel: unknown
+): { valid: boolean; value: string; error?: string } {
+  if (rawModel === undefined || rawModel === null) {
+    return { valid: true, value: "" };
+  }
+  if (typeof rawModel !== "string") {
+    return { valid: false, value: "", error: "aiModel must be a string" };
+  }
+  const model = rawModel.trim();
+  if (!model) {
+    return { valid: true, value: "" };
+  }
+  if (model.length > 160) {
+    return { valid: false, value: "", error: "aiModel cannot exceed 160 characters" };
+  }
+  if (/\s/.test(model)) {
+    return { valid: false, value: "", error: "aiModel cannot contain whitespace" };
+  }
+
+  switch (provider) {
+    case "openrouter":
+      if (!/^[a-zA-Z0-9._-]+\/[a-zA-Z0-9._:/-]+$/.test(model)) {
+        return {
+          valid: false,
+          value: "",
+          error: "OpenRouter model ID must use 'provider/model' format (e.g. openrouter/free or meta-llama/llama-3.2-3b-instruct:free)",
+        };
+      }
+      return { valid: true, value: model };
+    case "groq":
+      if (!/^[a-zA-Z0-9._-]+(\/[a-zA-Z0-9._-]+)?$/.test(model)) {
+        return {
+          valid: false,
+          value: "",
+          error: "Groq model ID must look like 'openai/gpt-oss-120b' or 'llama-3.3-70b-versatile'",
+        };
+      }
+      return { valid: true, value: model };
+    case "openai":
+      if (!/^(gpt|o[1-9]|chatgpt)-[a-zA-Z0-9._-]+$/.test(model)) {
+        return {
+          valid: false,
+          value: "",
+          error: "OpenAI model ID must start with 'gpt-', 'o1-', 'o3-', or 'o4-' (e.g. gpt-4o-mini)",
+        };
+      }
+      return { valid: true, value: model };
+    case "gemini":
+      if (!/^gemini-[a-zA-Z0-9._-]+$/.test(model)) {
+        return {
+          valid: false,
+          value: "",
+          error: "Gemini model ID must start with 'gemini-' (e.g. gemini-3.5-flash-lite)",
+        };
+      }
+      return { valid: true, value: model };
+    case "auto":
+    default:
+      if (!/^[a-zA-Z0-9._-]+(\/[a-zA-Z0-9._:/-]+)?$/.test(model)) {
+        return {
+          valid: false,
+          value: "",
+          error: "Model ID contains invalid characters",
+        };
+      }
+      return { valid: true, value: model };
+  }
+}
+
+export function validateHttpsUpdateUrl(raw: unknown): { valid: boolean; value: string; error?: string } {
+  if (raw === undefined || raw === null) {
+    return { valid: true, value: "" };
+  }
+  if (typeof raw !== "string") {
+    return { valid: false, value: "", error: "updateUrl must be a string" };
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { valid: true, value: "" };
+  }
+  if (trimmed.length > 500) {
+    return { valid: false, value: "", error: "updateUrl cannot exceed 500 characters" };
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:" || !parsed.hostname) {
+      return { valid: false, value: "", error: "Update URL must start with https:// and include a valid host" };
+    }
+    return { valid: true, value: trimmed };
+  } catch {
+    return { valid: false, value: "", error: "Update URL must be a valid https:// URL" };
+  }
+}
+
 export interface NormalizedAppConfig {
   minimum_supported_version_code: number;
+  latest_version_code: number;
+  update_url: string;
+  update_message: string;
   maintenance_mode: boolean;
   maintenance_message: string;
+  maintenance_eta: string;
+  maintenance_start_at: number;
+  maintenance_end_at: number;
+  maintenance_banner_type: MaintenanceBannerType;
+  maintenance_admin_bypass: boolean;
   default_publish_mode: string;
   announcement_channel_name: string;
   announcement_channel_avatar_url: string;
@@ -29,9 +187,20 @@ export interface NormalizedAppConfig {
   official_telegram_support_username: string;
   ai_provider: AiProviderName;
   ai_model: string;
+  ai_enabled_providers: Record<AiConcreteProviderName, boolean>;
+  ai_failover_order: AiConcreteProviderName[];
+  ai_timeout_ms: number;
   minSupportedVersionCode: number;
+  latestVersionCode: number;
+  updateUrl: string;
+  updateMessage: string;
   maintenanceMode: boolean;
   maintenanceMessage: string;
+  maintenanceEta: string;
+  maintenanceStartAt: number;
+  maintenanceEndAt: number;
+  maintenanceBannerType: MaintenanceBannerType;
+  maintenanceAdminBypass: boolean;
   defaultPublishMode: string;
   announcementChannelName: string;
   announcementChannelAvatarUrl: string;
@@ -40,6 +209,13 @@ export interface NormalizedAppConfig {
   officialTelegramSupportUsername: string;
   aiProvider: AiProviderName;
   aiModel: string;
+  aiEnabledProviders: Record<AiConcreteProviderName, boolean>;
+  aiFailoverOrder: AiConcreteProviderName[];
+  aiTimeoutMs: number;
+  updated_by?: string;
+  updated_at?: number;
+  updatedBy?: string;
+  updatedAt?: number;
 }
 
 export function sanitizeTelegramAtUsername(raw: unknown): { valid: boolean; value: string; error?: string } {
@@ -62,23 +238,48 @@ export function sanitizeTelegramAtUsername(raw: unknown): { valid: boolean; valu
   if (!cleaned) {
     return { valid: true, value: "" };
   }
-  if (!/^[a-zA-Z0-9_]{3,32}$/.test(cleaned)) {
+  if (!/^[a-zA-Z][a-zA-Z0-9_]{4,31}$/.test(cleaned)) {
     return {
       valid: false,
       value: "",
-      error: "Telegram username must be 3-32 letters, numbers, or underscores",
+      error: "Telegram username must be 5-32 characters, start with a letter, and use only letters, digits, or underscores",
     };
   }
   return { valid: true, value: `@${cleaned}` };
 }
 
-export function normalizeAppConfigObject(raw: Record<string, any> | null | undefined): Record<string, any> & NormalizedAppConfig {
+export function isMaintenanceWindowActive(
+  cfg: Pick<NormalizedAppConfig, "maintenanceMode" | "maintenanceStartAt" | "maintenanceEndAt">,
+  now: number = Date.now()
+): boolean {
+  if (!cfg.maintenanceMode) return false;
+  if (cfg.maintenanceStartAt > 0 && now < cfg.maintenanceStartAt) return false;
+  if (cfg.maintenanceEndAt > 0 && now > cfg.maintenanceEndAt) return false;
+  return true;
+}
+
+export function normalizeAppConfigObject(
+  raw: Record<string, any> | null | undefined,
+  rowMeta?: { updated_at?: number | null; updated_by?: string | null }
+): Record<string, any> & NormalizedAppConfig {
   const src = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
   const minRaw = src.minimum_supported_version_code ?? src.minSupportedVersionCode;
   const minVer =
     typeof minRaw === "number" && Number.isFinite(minRaw) && minRaw >= 0
       ? Math.floor(minRaw)
       : 1;
+
+  const latestRaw = src.latest_version_code ?? src.latestVersionCode;
+  const latestVer =
+    typeof latestRaw === "number" && Number.isFinite(latestRaw) && latestRaw >= minVer
+      ? Math.floor(latestRaw)
+      : Math.max(1, minVer);
+
+  const updateUrlRes = validateHttpsUpdateUrl(src.update_url ?? src.updateUrl);
+  const updateUrl = updateUrlRes.valid ? updateUrlRes.value : "";
+
+  const rawUpdateMsg = src.update_message ?? src.updateMessage;
+  const updateMessage = typeof rawUpdateMsg === "string" ? rawUpdateMsg.trim().slice(0, 300) : "";
 
   const maintRaw = src.maintenance_mode ?? src.maintenanceMode;
   const maintenanceMode = Boolean(maintRaw === true);
@@ -87,11 +288,26 @@ export function normalizeAppConfigObject(raw: Record<string, any> | null | undef
   const maintenanceMessage =
     typeof msgRaw === "string" && msgRaw.length > 0 ? msgRaw : DEFAULT_MAINTENANCE_MESSAGE;
 
+  const etaRaw = src.maintenance_eta ?? src.maintenanceEta;
+  const maintenanceEta = typeof etaRaw === "string" ? etaRaw.trim().slice(0, 80) : "";
+
+  const startRaw = Number(src.maintenance_start_at ?? src.maintenanceStartAt ?? 0);
+  const maintenanceStartAt = Number.isFinite(startRaw) && startRaw > 0 ? Math.floor(startRaw) : 0;
+
+  const endRaw = Number(src.maintenance_end_at ?? src.maintenanceEndAt ?? 0);
+  const maintenanceEndAt = Number.isFinite(endRaw) && endRaw > 0 ? Math.floor(endRaw) : 0;
+
+  const maintenanceBannerType = normalizeMaintenanceBannerType(
+    src.maintenance_banner_type ?? src.maintenanceBannerType
+  );
+  const bypassRaw = src.maintenance_admin_bypass ?? src.maintenanceAdminBypass;
+  const maintenanceAdminBypass = bypassRaw === undefined ? true : Boolean(bypassRaw !== false);
+
   const pubRaw = typeof (src.default_publish_mode ?? src.defaultPublishMode) === "string"
     ? String(src.default_publish_mode ?? src.defaultPublishMode).trim().toLowerCase()
     : "";
   const defaultPublishMode =
-    pubRaw === "live" || pubRaw === "paused" || pubRaw === "draft" ? pubRaw : "paused";
+    pubRaw === "live" || pubRaw === "paused" || pubRaw === "draft" ? pubRaw : "draft";
 
   const chNameRaw = src.announcement_channel_name ?? src.announcementChannelName;
   const announcementChannelName =
@@ -119,13 +335,32 @@ export function normalizeAppConfigObject(raw: Record<string, any> | null | undef
 
   const aiProvider = normalizeAiProvider(src.ai_provider ?? src.aiProvider);
   const rawAiModel = src.ai_model ?? src.aiModel;
-  const aiModel = typeof rawAiModel === "string" ? rawAiModel.trim().slice(0, 120) : "";
+  const aiModel = typeof rawAiModel === "string" ? rawAiModel.trim().slice(0, 160) : "";
+  const aiEnabledProviders = normalizeEnabledProviders(src.ai_enabled_providers ?? src.aiEnabledProviders);
+  const aiFailoverOrder = normalizeFailoverOrder(src.ai_failover_order ?? src.aiFailoverOrder);
+  const rawTimeout = Number(src.ai_timeout_ms ?? src.aiTimeoutMs ?? DEFAULT_AI_TIMEOUT_MS);
+  const aiTimeoutMs =
+    Number.isFinite(rawTimeout) && rawTimeout >= MIN_AI_TIMEOUT_MS && rawTimeout <= MAX_AI_TIMEOUT_MS
+      ? Math.floor(rawTimeout)
+      : DEFAULT_AI_TIMEOUT_MS;
+
+  const updatedAtRaw = Number(rowMeta?.updated_at ?? src.updated_at ?? src.updatedAt ?? 0);
+  const updatedAt = Number.isFinite(updatedAtRaw) && updatedAtRaw > 0 ? Math.floor(updatedAtRaw) : 0;
+  const updatedBy = String(rowMeta?.updated_by ?? src.updated_by ?? src.updatedBy ?? "").trim();
 
   return {
     ...src,
     minimum_supported_version_code: minVer,
+    latest_version_code: latestVer,
+    update_url: updateUrl,
+    update_message: updateMessage,
     maintenance_mode: maintenanceMode,
     maintenance_message: maintenanceMessage,
+    maintenance_eta: maintenanceEta,
+    maintenance_start_at: maintenanceStartAt,
+    maintenance_end_at: maintenanceEndAt,
+    maintenance_banner_type: maintenanceBannerType,
+    maintenance_admin_bypass: maintenanceAdminBypass,
     default_publish_mode: defaultPublishMode,
     announcement_channel_name: announcementChannelName,
     announcement_channel_avatar_url: announcementChannelAvatarUrl,
@@ -134,9 +369,20 @@ export function normalizeAppConfigObject(raw: Record<string, any> | null | undef
     official_telegram_support_username: officialTelegramSupportUsername,
     ai_provider: aiProvider,
     ai_model: aiModel,
+    ai_enabled_providers: aiEnabledProviders,
+    ai_failover_order: aiFailoverOrder,
+    ai_timeout_ms: aiTimeoutMs,
     minSupportedVersionCode: minVer,
+    latestVersionCode: latestVer,
+    updateUrl,
+    updateMessage,
     maintenanceMode,
     maintenanceMessage,
+    maintenanceEta,
+    maintenanceStartAt,
+    maintenanceEndAt,
+    maintenanceBannerType,
+    maintenanceAdminBypass,
     defaultPublishMode,
     announcementChannelName,
     announcementChannelAvatarUrl,
@@ -145,13 +391,62 @@ export function normalizeAppConfigObject(raw: Record<string, any> | null | undef
     officialTelegramSupportUsername,
     aiProvider,
     aiModel,
+    aiEnabledProviders,
+    aiFailoverOrder,
+    aiTimeoutMs,
+    updated_at: updatedAt,
+    updated_by: updatedBy,
+    updatedAt,
+    updatedBy,
+  };
+}
+
+/**
+ * Student-safe public configuration projection.
+ * Strictly excludes AI provider settings, failover lists, timeouts, and admin audit metadata.
+ */
+export function toPublicAppConfig(cfg: NormalizedAppConfig) {
+  const effectiveMaint = isMaintenanceWindowActive(cfg);
+  return {
+    minimum_supported_version_code: cfg.minSupportedVersionCode,
+    minSupportedVersionCode: cfg.minSupportedVersionCode,
+    latest_version_code: cfg.latestVersionCode,
+    latestVersionCode: cfg.latestVersionCode,
+    update_url: cfg.updateUrl,
+    updateUrl: cfg.updateUrl,
+    update_message: cfg.updateMessage,
+    updateMessage: cfg.updateMessage,
+    maintenance_mode: effectiveMaint,
+    maintenanceMode: effectiveMaint,
+    maintenance_message: cfg.maintenanceMessage,
+    maintenanceMessage: cfg.maintenanceMessage,
+    maintenance_eta: cfg.maintenanceEta,
+    maintenanceEta: cfg.maintenanceEta,
+    maintenance_start_at: cfg.maintenanceStartAt,
+    maintenanceStartAt: cfg.maintenanceStartAt,
+    maintenance_end_at: cfg.maintenanceEndAt,
+    maintenanceEndAt: cfg.maintenanceEndAt,
+    maintenance_banner_type: cfg.maintenanceBannerType,
+    maintenanceBannerType: cfg.maintenanceBannerType,
+    maintenance_admin_bypass: cfg.maintenanceAdminBypass,
+    maintenanceAdminBypass: cfg.maintenanceAdminBypass,
+    announcement_channel_name: cfg.announcementChannelName,
+    announcementChannelName: cfg.announcementChannelName,
+    announcement_channel_avatar_url: cfg.announcementChannelAvatarUrl,
+    announcementChannelAvatarUrl: cfg.announcementChannelAvatarUrl,
+    announcement_channel_avatar_emoji: cfg.announcementChannelAvatarEmoji,
+    announcementChannelAvatarEmoji: cfg.announcementChannelAvatarEmoji,
+    official_telegram_channel_username: cfg.officialTelegramChannelUsername,
+    officialTelegramChannelUsername: cfg.officialTelegramChannelUsername,
+    official_telegram_support_username: cfg.officialTelegramSupportUsername,
+    officialTelegramSupportUsername: cfg.officialTelegramSupportUsername,
   };
 }
 
 export async function readAppConfig(db: D1Database): Promise<NormalizedAppConfig> {
   const row = await db
-    .prepare("SELECT body FROM app_content WHERE id = 'app_config'")
-    .first<{ body: string }>();
+    .prepare("SELECT body, updated_at, updated_by FROM app_content WHERE id = 'app_config'")
+    .first<{ body: string; updated_at?: number | null; updated_by?: string | null }>();
   if (row && row.body) {
     const parsed = JSON.parse(row.body);
     if (
@@ -162,7 +457,7 @@ export async function readAppConfig(db: D1Database): Promise<NormalizedAppConfig
     ) {
       throw new Error("Invalid stored configuration");
     }
-    return normalizeAppConfigObject(parsed);
+    return normalizeAppConfigObject(parsed, { updated_at: row.updated_at, updated_by: row.updated_by });
   }
   return normalizeAppConfigObject({});
 }

@@ -37,10 +37,20 @@ public final class EveAdminRevenueRepository {
     }
 
     public void extendPremium(String token, String userId, int additionalDays) throws EveBackendClient.BackendException {
+        extendPremium(token, userId, additionalDays, java.util.UUID.randomUUID().toString(), "");
+    }
+
+    public void extendPremium(String token, String userId, int additionalDays, String requestId, String reason) throws EveBackendClient.BackendException {
         JSONObject payload = new JSONObject();
         try {
             payload.put("userId", userId);
             payload.put("additionalDays", additionalDays);
+            if (requestId != null && !requestId.trim().isEmpty()) {
+                payload.put("requestId", requestId.trim());
+            }
+            if (reason != null && !reason.trim().isEmpty()) {
+                payload.put("reason", reason.trim());
+            }
         } catch (JSONException ignored) {
             // Literal JSON keys with primitive/String values cannot throw JSONException.
         }
@@ -49,14 +59,31 @@ public final class EveAdminRevenueRepository {
     }
 
     public void revokePremium(String token, String userId) throws EveBackendClient.BackendException {
+        revokePremium(token, userId, "");
+    }
+
+    public void revokePremium(String token, String userId, String reason) throws EveBackendClient.BackendException {
         JSONObject payload = new JSONObject();
         try {
             payload.put("userId", userId);
+            if (reason != null && !reason.trim().isEmpty()) {
+                payload.put("reason", reason.trim());
+            }
         } catch (JSONException ignored) {
             // Literal JSON keys with String values cannot throw JSONException.
         }
         core.client.postJsonRoot("/api/admin/premium/users/revoke", token, payload);
         core.invalidateStudentDirectoryCaches();
+    }
+
+    public void resetDemoPlan(String token) throws EveBackendClient.BackendException {
+        core.client.postJsonRoot("/api/admin/premium/demo/reset", token, new JSONObject());
+    }
+
+    public int clearTestOrders(String token) throws EveBackendClient.BackendException {
+        JSONObject root = core.client.postJsonRoot("/api/admin/premium/orders/clear-test", token, new JSONObject());
+        JSONObject data = root != null ? root.optJSONObject("data") : null;
+        return data != null ? data.optInt("deletedCount", 0) : 0;
     }
 
     public EveAdminModels.PremiumConfigModel fetchPremiumConfig(String token) throws EveBackendClient.BackendException {

@@ -9,14 +9,14 @@ import { operationMonitor } from "./middleware/operationMonitor";
 import { Context, Hono } from "hono";
 import { cors } from "hono/cors";
 import { handleScheduledTestGeneration } from "./cron/scheduledTestGeneration";
-import { readAppConfig } from "./util/appConfig";
+import { isMaintenanceWindowActive, readAppConfig, toPublicAppConfig } from "./util/appConfig";
 import { serveStoredAvatarResponse } from "./util/avatarMedia";
 import { getReadDb } from "./util/d1Session";
 import { matchStudentEdgeCache, storeStudentEdgeCache } from "./util/edgeCache";
 import { authMiddleware } from "./middleware/authMiddleware";
 import { ipRateLimit, userRateLimit } from "./middleware/rateLimiter";
 import { adminRoutes } from "./routes/admin";
-import { appContentRoutes } from "./routes/appContent";
+import { appContentRoutes, renderLegalHtmlResponse } from "./routes/appContent";
 import { attemptRoutes } from "./routes/attempts";
 import { authRoutes } from "./routes/auth";
 import { bannerRoutes } from "./routes/banners";
@@ -82,7 +82,7 @@ app.get("/api/health", (c) => {
   });
 });
 
-// Public App Config (Force Update, Maintenance Mode & Announcement Channel Metadata)
+// Public App Config (Student-safe: maintenance, updates, telegram links, channel branding ONLY)
 app.get("/api/app-config", async (c) => {
   try {
     const cached = await matchStudentEdgeCache(c);
@@ -90,15 +90,24 @@ app.get("/api/app-config", async (c) => {
       return cached;
     }
     const config = await readAppConfig(getReadDb(c.env.DB));
-    if (config.maintenanceMode) {
+    const publicConfig = toPublicAppConfig(config);
+    if (isMaintenanceWindowActive(config)) {
       c.header("Cache-Control", "no-store");
-      return c.json({ success: true, data: config });
+      return c.json({ success: true, data: publicConfig });
     }
-    return await storeStudentEdgeCache(c, c.json({ success: true, data: config }));
+    return await storeStudentEdgeCache(c, c.json({ success: true, data: publicConfig }));
   } catch {
     c.header("Cache-Control", "no-store");
     return c.json({ success: false, error: "App configuration unavailable" }, 503);
   }
+});
+
+// Public Legal HTML Pages (Play Store & Web accessible without auth)
+app.get("/legal/:type", async (c) => {
+  const type = (c.req.param("type") || "").trim().toLowerCase();
+  const rendered = await renderLegalHtmlResponse(getReadDb(c.env.DB), type);
+  c.header("Cache-Control", "public, max-age=300");
+  return c.html(rendered.html, rendered.status as 200 | 404);
 });
 
 // Public Announcement Channel Avatar Reader

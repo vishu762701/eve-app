@@ -26,13 +26,9 @@ public final class EveAdminRevenueModels {
             obj.put("isLifetime", m.isLifetime);
             obj.put("description", m.description);
             JSONArray b = new JSONArray();
-            if (m.benefits.isEmpty()) {
-                b.put("Access to eligible mock tests");
-            } else {
-                for (String item : m.benefits) {
-                    if (item != null && !item.trim().isEmpty()) {
-                        b.put(item.trim());
-                    }
+            for (String item : m.benefits) {
+                if (item != null && !item.trim().isEmpty()) {
+                    b.put(item.trim());
                 }
             }
             obj.put("benefits", b);
@@ -49,9 +45,9 @@ public final class EveAdminRevenueModels {
 
     public static EveAdminModels.PremiumConfigModel parsePremiumConfig(JSONObject data) {
         if (data == null) {
-            return new EveAdminModels.PremiumConfigModel(true, "EVE Premium", 99, "INR", 30, false,
-                    "Unlock all eligible tests", Collections.singletonList("Unlimited eligible reattempts"),
-                    true, true, 10, "evemocktest@upi", "EVE");
+            return new EveAdminModels.PremiumConfigModel(true, "Eve Premium", 199, "INR", 30, false,
+                    "Unlock eligible mock tests and additional exam practice attempts.", Collections.emptyList(),
+                    true, true, 10, "evemocktest@upi", "Eve Mock Test");
         }
         List<String> benefitList = new ArrayList<>();
         JSONArray arr = data.optJSONArray("benefits");
@@ -63,18 +59,18 @@ public final class EveAdminRevenueModels {
         }
         return new EveAdminModels.PremiumConfigModel(
                 data.optBoolean("isEnabled", data.optInt("is_enabled", 1) == 1),
-                EveAdminSystemModels.clean(data, "planName", EveAdminSystemModels.clean(data, "plan_name", "EVE Premium")),
-                data.optInt("priceInr", data.optInt("price_inr", 99)),
+                EveAdminSystemModels.clean(data, "planName", EveAdminSystemModels.clean(data, "plan_name", "Eve Premium")),
+                data.optInt("priceInr", data.optInt("price_inr", 199)),
                 EveAdminSystemModels.clean(data, "currency", "INR"),
                 data.optInt("durationDays", data.optInt("duration_days", 30)),
                 data.optBoolean("isLifetime", data.optInt("is_lifetime", 0) == 1),
-                EveAdminSystemModels.clean(data, "description", "Unlock all eligible tests"),
+                EveAdminSystemModels.clean(data, "description", ""),
                 benefitList,
                 data.optBoolean("qrEnabled", data.optInt("qr_enabled", 1) == 1),
                 data.optBoolean("upiEnabled", data.optInt("upi_enabled", 1) == 1),
                 data.optInt("sessionExpiryMinutes", data.optInt("session_expiry_minutes", 10)),
                 EveAdminSystemModels.clean(data, "merchantVpa", EveAdminSystemModels.clean(data, "merchant_vpa", "evemocktest@upi")),
-                EveAdminSystemModels.clean(data, "merchantName", EveAdminSystemModels.clean(data, "merchant_name", "EVE"))
+                EveAdminSystemModels.clean(data, "merchantName", EveAdminSystemModels.clean(data, "merchant_name", "Eve Mock Test"))
         );
     }
 
@@ -90,9 +86,16 @@ public final class EveAdminRevenueModels {
                     EveAdminSystemModels.clean(o, "planName", ""),
                     o.optInt("amount", 0),
                     EveAdminSystemModels.clean(o, "currency", "INR"),
+                    o.optInt("durationDays", 30),
+                    o.optBoolean("isLifetime", false),
                     EveAdminSystemModels.clean(o, "paymentMethod", "UPI"),
+                    EveAdminSystemModels.clean(o, "providerOrderId", ""),
+                    EveAdminSystemModels.clean(o, "providerPaymentId", ""),
                     EveAdminSystemModels.clean(o, "status", "PENDING"),
-                    o.optLong("createdAt", 0L)
+                    EveAdminSystemModels.clean(o, "failureReason", ""),
+                    o.optLong("createdAt", 0L),
+                    o.optLong("expiresAt", 0L),
+                    o.optLong("paidAt", 0L)
             ));
         }
         return out;
@@ -104,13 +107,21 @@ public final class EveAdminRevenueModels {
         for (int i = 0; i < arr.length(); i++) {
             JSONObject o = arr.optJSONObject(i);
             if (o == null) continue;
+            String status = EveAdminSystemModels.clean(o, "status", "");
+            boolean active = !status.isEmpty()
+                    ? "ACTIVE".equalsIgnoreCase(status)
+                    : o.optBoolean("isPremium", o.optBoolean("active", false));
             out.add(new EveAdminModels.PremiumUserItem(
                     EveAdminSystemModels.clean(o, "userId", EveAdminSystemModels.clean(o, "id", "")),
                     EveAdminSystemModels.clean(o, "email", ""),
                     EveAdminSystemModels.clean(o, "displayName", "Student"),
-                    EveAdminSystemModels.clean(o, "planName", "EVE Premium"),
+                    EveAdminSystemModels.clean(o, "planName", "Eve Premium"),
                     o.optLong("expiresAt", 0L),
-                    o.optBoolean("isPremium", o.optBoolean("active", true))
+                    o.optLong("activatedAt", 0L),
+                    o.optBoolean("isLifetime", false),
+                    status,
+                    EveAdminSystemModels.clean(o, "source", "PAYMENT"),
+                    active
             ));
         }
         return out;

@@ -1,7 +1,7 @@
 # EVE Project State
 
 ## Current Work Position
-**NEXT ACTION:** Confirm CI green on `main` (single push for Phases 1–7, producing `Eve-debug-apk`), deploy updated `backend/` Cloudflare Worker (including `TELEGRAM_BOT_TOKEN` & `OWNER_EMAILS` + D1 `0001`–`0039`), and run on-device Phone Test Checklist (`UNVERIFIED`).
+**NEXT ACTION:** Confirm GitHub Actions CI green on `main` (single push for Batch 1 Phases 1–4, producing `Eve-debug-apk`), deploy updated `backend/` Cloudflare Worker + D1 migrations (`0001`–`0040`), and run on-device Phone Test Checklist (`UNVERIFIED`).
 
 ## A. Project Identity
 - Repository: https://github.com/vishu762701/eve-app ; branch: `main`.
@@ -27,8 +27,13 @@
   - Phase 5: Immediate broadcast auto-route to linked Telegram channel via `SendMessagesHelper` (`dispatchedToTelegram` + Bot API HTML `<tg-emoji>` fallback); `eve_announcements_override` floating pill header in `ChatActivity` & `ChatAvatarContainer`; matching `dp(23)` glass pill in `SimpleActionBar` + `EveAdminUiChrome`.
   - Phase 6: Per-item `Animate DP` toggle + `Animation Playback` (`loop`/`off`/`1x`/`2x`/`3x`) encoded in `EveAnimatedEmojiHelper` (`<=128` chars), enforced in `VectorAvatarThumbDrawable`, `AnimatedEmojiDrawable`, `DialogCell`, `EveAdminAvatarChrome`; `preserveAvatarUrl` backend support + Admin toggles in `EveAdminBroadcastsFragment`, `EveAdminExamDetailFragment`, `EveAdminGeneratedTestsFragment`.
   - Phase 7: Exam-first smart directory navigation in `EveAdminGeneratedTestsFragment`.
+- **`BATCH 1` (Phases 1–4) CURRENT COMMIT**:
+  - Phase 1: 7-row Maintenance & App Config hub + 7 sub-screens (`EveAdminMaintenanceConfigFragment`, `EveAdminConfigSubScreens`, `EveAdminContentEditorFragment` Preview + `/legal/:type`, `EveAdminAuditLogFragment(true)`), server `MAINTENANCE_ACTIVE` enforcement on student sign-in/sync & attempts, soft/force app update prompts (`LaunchActivity`), `"draft"` default publish mode, AI failover/timeout/ping + strict public vs admin config split, Telegram external `https://t.me/` fallback, opaque ActionBar backdrops (`EveAdminUiChrome`).
+  - Phase 2: Honest Manage Premium hub copy + live counts + Reset Demo Plan / Clear Test Orders (`adminPremium.ts`), single-save Checkout Preview & editable benefits (`EveAdminPremiumConfigFragment`), subscriber filter/sort/Grant + idempotent Extend UUID (`0040_premium_extend_idempotency.sql`) + Revoke reasons (`EveAdminPremiumUsersFragment`), `OrderDetailFragment` + status colors + CSV export (`EveAdminPaymentsFragment`).
+  - Phase 3: Students `"Suspended"` terminology + `"last seen"` + sort/category filter + phone removed from directory rows (`EveAdminStudentsFragment`), state-based Grant/Extend/Revoke + suspend reason + exam-scoped lock reset + fixed Performance units/trend + inline attempts & student audit actions (`EveAdminStudentDetailFragment`, `adminUsers.ts`), Owner immutable read-only + Name/Last active/Added by (`adminRoles.ts`, `EveAdminRolesFragment`), grouped 13 multi-line rights + risky warnings + before-save diff summary (`EveAdminRoleEditFragment`).
+  - Phase 4: Updated/added backend tests (`batch1_contracts.test.mjs`, `six_upgrades_contracts.test.mjs`), Android JVM tests (`EveAdminMasteryT7Test.java`), `verify_admin_ui_purity` (0 errors), and state docs.
 
 ## C. Deployment & Archive Policy
-- **Cloudflare D1 migrations**: ensure `0001`–`0039` (`0039_admin_mastery_t6.sql`) are applied remotely (`npx wrangler d1 migrations apply eve-database --remote`).
+- **Cloudflare D1 migrations**: ensure `0001`–`0040` (`0040_premium_extend_idempotency.sql`) are applied remotely (`npx wrangler d1 migrations apply eve-database --remote`).
 - **Cloudflare Worker secrets**: verify `OWNER_EMAILS`, `GEMINI_API_KEY` (and optional `GEMINI_API_KEY_1..4` / `GROQ_API_KEY` / `OPENAI_API_KEY` / `OPENROUTER_API_KEY`), `TELEGRAM_BOT_TOKEN`, `TELEGRAM_MEDIA_CHANNEL_ID`, `TELEGRAM_OWNER_ID`, `TELEGRAM_WEBHOOK_SECRET`, `PREMIUM_WEBHOOK_SECRET`, `DIAGNOSTIC_KEY` are configured in Cloudflare / GitHub Actions.
 - Prior history before `T0` is in [docs/archive/EVE_PROJECT_STATE_ARCHIVE.md](docs/archive/EVE_PROJECT_STATE_ARCHIVE.md). Keep this file under 300 lines and `HANDOFF.md` at most 30 lines.

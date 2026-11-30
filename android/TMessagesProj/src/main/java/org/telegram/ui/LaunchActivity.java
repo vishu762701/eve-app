@@ -6601,25 +6601,123 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
         //}
     }
 
+    private org.telegram.ui.ActionBar.AlertDialog eveUpdateDialog;
+    private int eveShownSoftUpdateVersion = 0;
+
     private void checkEveMaintenanceOnResume() {
         org.telegram.ui.eve.auth.EveBackendClient.setMaintenanceSignalListener(message -> AndroidUtilities.runOnUIThread(() -> {
             if (!org.telegram.ui.eve.admin.EveAdminConfig.isAdminAvailable()) {
-                presentEveMaintenanceOverlay(message);
+                org.telegram.ui.eve.auth.EveBackendClient.AppConfigResult c =
+                        org.telegram.ui.eve.exams.EveExamRepository.getInstance().getCachedAppConfig();
+                presentEveMaintenanceOverlay(
+                        message,
+                        c != null ? c.maintenanceEta : "",
+                        c != null ? c.maintenanceBannerType : "info");
             }
         }));
         org.telegram.ui.eve.exams.EveExamRepository examRepo = org.telegram.ui.eve.exams.EveExamRepository.getInstance();
         org.telegram.ui.eve.auth.EveBackendClient.AppConfigResult cached = examRepo.getCachedAppConfig();
-        if (cached != null && cached.maintenanceMode && !org.telegram.ui.eve.admin.EveAdminConfig.isAdminAvailable()) {
-            presentEveMaintenanceOverlay(cached.maintenanceMessage);
+        if (cached != null) {
+            handleEveAppConfigOnResume(cached);
         }
         examRepo.fetchAppConfig((cfg, err) -> {
-            if (cfg != null && cfg.maintenanceMode && !org.telegram.ui.eve.admin.EveAdminConfig.isAdminAvailable()) {
-                presentEveMaintenanceOverlay(cfg.maintenanceMessage);
+            if (cfg != null) {
+                handleEveAppConfigOnResume(cfg);
             }
         });
     }
 
-    private void presentEveMaintenanceOverlay(String message) {
+    private void handleEveAppConfigOnResume(org.telegram.ui.eve.auth.EveBackendClient.AppConfigResult cfg) {
+        if (cfg == null) {
+            return;
+        }
+        if (cfg.maintenanceMode && !org.telegram.ui.eve.admin.EveAdminConfig.isAdminAvailable()) {
+            presentEveMaintenanceOverlay(cfg.maintenanceMessage, cfg.maintenanceEta, cfg.maintenanceBannerType);
+            return;
+        }
+        checkEveAppUpdatePrompt(cfg);
+    }
+
+    private int getInstalledEveVersionCode() {
+        try {
+            android.content.pm.PackageInfo pInfo = getPackageManager().getPackageInfo(getPackageName(), 0);
+            return pInfo != null ? pInfo.versionCode : 1;
+        } catch (Throwable ignored) {
+            return 1;
+        }
+    }
+
+    private void checkEveAppUpdatePrompt(org.telegram.ui.eve.auth.EveBackendClient.AppConfigResult cfg) {
+        if (cfg == null || isFinishing() || actionBarLayout == null) {
+            return;
+        }
+        BaseFragment top = actionBarLayout.getLastFragment();
+        if (top instanceof org.telegram.ui.eve.auth.EveSignInFragment
+                || top instanceof LoginActivity
+                || top instanceof IntroActivity
+                || top instanceof org.telegram.ui.eve.auth.EveMaintenanceFragment) {
+            return;
+        }
+        int installedCode = getInstalledEveVersionCode();
+        boolean forceUpdate = cfg.minSupportedVersionCode > 1 && installedCode < cfg.minSupportedVersionCode;
+        boolean softUpdate = !forceUpdate && cfg.latestVersionCode > installedCode;
+        if (!forceUpdate && !softUpdate) {
+            if (eveUpdateDialog != null && eveUpdateDialog.isShowing()) {
+                try {
+                    eveUpdateDialog.dismiss();
+                } catch (Throwable ignored) {
+                }
+                eveUpdateDialog = null;
+            }
+            return;
+        }
+        if (softUpdate) {
+            android.content.SharedPreferences prefs = getSharedPreferences("eve_app_update_prefs", android.content.Context.MODE_PRIVATE);
+            int dismissedVer = prefs.getInt("dismissed_version_code", 0);
+            if (dismissedVer >= cfg.latestVersionCode || eveShownSoftUpdateVersion >= cfg.latestVersionCode) {
+                return;
+            }
+            eveShownSoftUpdateVersion = cfg.latestVersionCode;
+        }
+        if (eveUpdateDialog != null && eveUpdateDialog.isShowing()) {
+            return;
+        }
+        String updateMsg = !android.text.TextUtils.isEmpty(cfg.updateMessage)
+                ? cfg.updateMessage
+                : (forceUpdate
+                        ? "This version of EVE is no longer supported. Please update to continue."
+                        : "A newer version of EVE is available with fixes and improvements.");
+        org.telegram.ui.ActionBar.AlertDialog.Builder builder = new org.telegram.ui.ActionBar.AlertDialog.Builder(this);
+        builder.setTitle(forceUpdate ? "Update Required" : "Update Available");
+        builder.setMessage(updateMsg + "\n\nInstalled build: v" + installedCode
+                + "\nTarget build: v" + (forceUpdate ? cfg.minSupportedVersionCode : cfg.latestVersionCode));
+        builder.setPositiveButton("Update Now", (d, w) -> {
+            String url = cfg.updateUrl;
+            if (!android.text.TextUtils.isEmpty(url) && url.startsWith("https://")) {
+                org.telegram.messenger.browser.Browser.openUrl(LaunchActivity.this, url);
+            } else {
+                android.widget.Toast.makeText(LaunchActivity.this, "Update link not configured yet.", android.widget.Toast.LENGTH_SHORT).show();
+            }
+        });
+        if (!forceUpdate) {
+            builder.setNegativeButton("Later", (d, w) -> {
+                getSharedPreferences("eve_app_update_prefs", android.content.Context.MODE_PRIVATE)
+                        .edit()
+                        .putInt("dismissed_version_code", cfg.latestVersionCode)
+                        .apply();
+            });
+        }
+        org.telegram.ui.ActionBar.AlertDialog dialog = builder.create();
+        dialog.setCanceledOnTouchOutside(!forceUpdate);
+        dialog.setCancelable(!forceUpdate);
+        if (forceUpdate) {
+            dialog.setOnCancelListener(null);
+        }
+        eveUpdateDialog = dialog;
+        dialog.show();
+    }
+
+    private void presentEveMaintenanceOverlay(String message, String eta, String bannerType) {
         if (actionBarLayout == null || isFinishing()) {
             return;
         }
@@ -6630,11 +6728,11 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
             return;
         }
         if (top instanceof org.telegram.ui.eve.auth.EveMaintenanceFragment) {
-            ((org.telegram.ui.eve.auth.EveMaintenanceFragment) top).updateMessage(message);
+            ((org.telegram.ui.eve.auth.EveMaintenanceFragment) top).updateStatus(message, eta, bannerType);
             return;
         }
         actionBarLayout.presentFragment(
-                new org.telegram.ui.eve.auth.EveMaintenanceFragment(message, this::checkEveMaintenanceOnResume),
+                new org.telegram.ui.eve.auth.EveMaintenanceFragment(message, eta, bannerType, this::checkEveMaintenanceOnResume),
                 false, true, true, false);
     }
 

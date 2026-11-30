@@ -4,6 +4,7 @@ import static org.telegram.messenger.AndroidUtilities.dp;
 
 import android.app.Activity;
 import android.content.Context;
+import android.text.InputType;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -19,12 +20,12 @@ import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
-import org.telegram.ui.ActionBar.SimpleActionBarMenu;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Cells.TextDetailCell;
 import org.telegram.ui.Components.AvatarDrawable;
 import org.telegram.ui.Components.BackupImageView;
 import org.telegram.ui.Components.BulletinFactory;
+import org.telegram.ui.Components.EditTextBoldCursor;
 import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.IconBackgroundColors;
 import org.telegram.ui.Components.LayoutHelper;
@@ -38,11 +39,16 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
 
 /**
  * Full-screen Student Profile & Account Management screen for EVE Admin Control Center.
+ * State-based Grant/Extend/Revoke Premium, Suspend with reason, Reset Attempt Lock (All or specific exam),
+ * clear-unit Performance summary, inline Attempt History, and Admin Actions log.
  */
 public class EveAdminStudentDetailFragment extends BaseFragment {
 
@@ -53,6 +59,7 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
     private static final int ID_INFO_BIO = 106;
     private static final int ID_INFO_LAST_ACTIVE = 107;
     private static final int ID_INFO_JOINED = 108;
+    private static final int ID_INFO_PREMIUM = 109;
 
     private static final int ID_ACT_TOGGLE_DISABLE = 201;
     private static final int ID_ACT_GRANT_PREMIUM = 202;
@@ -66,6 +73,8 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
     private static final int ID_PERF_ACCURACY = 304;
     private static final int ID_PERF_PROGRESS = 305;
     private static final int ID_VIEW_FULL_ATTEMPTS = 306;
+    private static final int BASE_INLINE_ATTEMPT_ID = 400;
+    private static final int BASE_ADMIN_ACTION_ID = 500;
 
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
     private final Runnable onStudentMutated;
@@ -75,10 +84,11 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
     private UniversalRecyclerView listView;
     private StudentHeaderView headerView;
     private final List<EveAdminModels.StudentAttemptItem> attempts = new ArrayList<>();
+    private final List<EveAdminModels.AuditLogEntry> adminActions = new ArrayList<>();
     private boolean loadingAttempts = true;
     private String attemptsError = "";
     private boolean destroyed = false;
-    private final EveAdminUiChrome.AutoSyncController autoSync = new EveAdminUiChrome.AutoSyncController(this::loadAttempts);
+    private final EveAdminUiChrome.AutoSyncController autoSync = new EveAdminUiChrome.AutoSyncController(this::loadStudentData);
 
     public EveAdminStudentDetailFragment(EveAdminModels.AdminStudentItem student, Runnable onStudentMutated) {
         this.student = student;
@@ -177,7 +187,7 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
                 }
             });
         }
-        loadAttempts();
+        loadStudentData();
         return chrome.rootView;
     }
 
@@ -200,7 +210,22 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
         super.onFragmentDestroy();
     }
 
-    private void loadAttempts() {
+    private static final class StudentDetailBundle {
+        final EveAdminModels.AdminStudentItem refreshedStudent;
+        final List<EveAdminModels.StudentAttemptItem> attempts;
+        final List<EveAdminModels.AuditLogEntry> adminActions;
+
+        StudentDetailBundle(
+                EveAdminModels.AdminStudentItem refreshedStudent,
+                List<EveAdminModels.StudentAttemptItem> attempts,
+                List<EveAdminModels.AuditLogEntry> adminActions) {
+            this.refreshedStudent = refreshedStudent;
+            this.attempts = attempts;
+            this.adminActions = adminActions;
+        }
+    }
+
+    private void loadStudentData() {
         if (destroyed || student == null) {
             return;
         }
@@ -209,18 +234,21 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
         if (loadingAttempts) {
             updateList();
         }
-        EveAdminRepository.ResultCallback<List<EveAdminModels.StudentAttemptItem>> cb =
-                new EveAdminRepository.ResultCallback<List<EveAdminModels.StudentAttemptItem>>() {
+        EveAdminRepository.ResultCallback<StudentDetailBundle> cb =
+                new EveAdminRepository.ResultCallback<StudentDetailBundle>() {
                     @Override
-                    public void onSuccess(List<EveAdminModels.StudentAttemptItem> data) {
-                        if (destroyed) return;
+                    public void onSuccess(StudentDetailBundle bundle) {
+                        if (destroyed || bundle == null) return;
                         loadingAttempts = false;
                         attemptsError = "";
                         autoSync.markSynced();
-                        attempts.clear();
-                        if (data != null) {
-                            attempts.addAll(data);
+                        if (bundle.refreshedStudent != null) {
+                            student = bundle.refreshedStudent;
                         }
+                        attempts.clear();
+                        if (bundle.attempts != null) attempts.addAll(bundle.attempts);
+                        adminActions.clear();
+                        if (bundle.adminActions != null) adminActions.addAll(bundle.adminActions);
                         updateList();
                     }
 
@@ -229,13 +257,26 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
                         if (destroyed) return;
                         loadingAttempts = false;
                         autoSync.markSynced();
-                        attemptsError = message != null ? message : "Unable to load test attempts.";
-                        EveErrorReporter.reportAsyncFailure("EveAdminStudentDetailFragment", "loadAttempts", attemptsError, httpStatus);
+                        attemptsError = message != null ? message : "Unable to load student profile data.";
+                        EveErrorReporter.reportAsyncFailure("EveAdminStudentDetailFragment", "loadStudentData", attemptsError, httpStatus);
                         BulletinFactory.of(EveAdminStudentDetailFragment.this).createErrorBulletin(attemptsError).show();
                         updateList();
                     }
                 };
-        repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.fetchStudentAttempts(token, student.id)));
+        repo.runWithAdminToken(cb, token -> {
+            EveAdminModels.AdminStudentItem freshStudent = null;
+            try {
+                freshStudent = repo.fetchStudentById(token, student.id, student.displayName);
+            } catch (Throwable ignored) {
+            }
+            List<EveAdminModels.StudentAttemptItem> attemptList = repo.fetchStudentAttempts(token, student.id);
+            List<EveAdminModels.AuditLogEntry> auditList = Collections.emptyList();
+            try {
+                auditList = repo.fetchStudentAuditActions(token, student.id);
+            } catch (Throwable ignored) {
+            }
+            repo.postSuccess(cb, new StudentDetailBundle(freshStudent, attemptList, auditList));
+        });
     }
 
     private void updateList() {
@@ -247,14 +288,33 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
         }
     }
 
+    private String formatPremiumStatusValue() {
+        if (student.isPremium) {
+            if (student.premiumIsLifetime) {
+                return (!TextUtils.isEmpty(student.premiumPlanName) ? student.premiumPlanName : "EVE Premium") + " (Lifetime)";
+            }
+            if (student.premiumExpiresAt > 0L) {
+                long daysLeft = Math.max(1L, (student.premiumExpiresAt - System.currentTimeMillis() + 86399_999L) / 86400_000L);
+                return "Active • Expires " + EveAdminUiChrome.formatDate(student.premiumExpiresAt)
+                        + " (" + daysLeft + (daysLeft == 1 ? " day left)" : " days left)");
+            }
+            return "Active";
+        }
+        if ("REVOKED".equalsIgnoreCase(student.premiumStatus)) {
+            return "Revoked";
+        }
+        if ("EXPIRED".equalsIgnoreCase(student.premiumStatus) && student.premiumExpiresAt > 0L) {
+            return "Expired (" + EveAdminUiChrome.formatDate(student.premiumExpiresAt) + ")";
+        }
+        return "Free / Not Subscribed";
+    }
+
     private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
         EveAdminUiChrome.addTopSpace(items);
 
-        // Header card
         items.add(UItem.asCustom(headerView));
         items.add(UItem.asShadow(null));
 
-        // Card 1: Account Information
         items.add(UItem.asHeader("Account Information"));
         items.add(TextDetailCell.Factory.of(ID_INFO_EMAIL,
                 !student.email.isEmpty() ? student.email : "Not set",
@@ -268,6 +328,9 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
         items.add(TextDetailCell.Factory.of(ID_INFO_CATEGORY,
                 student.category,
                 "Exam Category"));
+        items.add(TextDetailCell.Factory.of(ID_INFO_PREMIUM,
+                formatPremiumStatusValue(),
+                "Premium Membership"));
         items.add(TextDetailCell.Factory.of(ID_INFO_BIO,
                 !student.bio.isEmpty() ? student.bio : "Not set",
                 "Bio"));
@@ -281,7 +344,6 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
         }
         items.add(UItem.asShadow(null));
 
-        // Card 2: Account Actions
         boolean canManageUsers = adminProfile == null || EveAdminConfig.hasRight(adminProfile, EveAdminModels.RIGHT_MANAGE_USERS);
         boolean canManagePremium = adminProfile == null || EveAdminConfig.hasRight(adminProfile, EveAdminModels.RIGHT_MANAGE_PREMIUM);
         if (canManageUsers || canManagePremium) {
@@ -293,43 +355,47 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
                         toggleBg.top, toggleBg.bottom,
                         student.disabled ? R.drawable.settings_account : R.drawable.msg_block,
                         student.disabled ? "Enable Account" : "Suspend Account",
-                        student.disabled ? "Restore student login and test access" : "Block login and mock test access",
+                        student.disabled ? "Restore student login and test access" : "Block login and test access (asks reason)",
                         null));
                 items.add(SettingsActivity.SettingCell.Factory.of(
                         ID_ACT_RESET_ATTEMPT_LOCK,
                         IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
                         R.drawable.msg_retry,
                         "Reset Attempt Lock",
-                        "Unlock 3-attempt cap & stuck sessions (audit logged)",
+                        "Unlock 3-attempt limit for all or one exam",
                         null));
             }
             if (canManagePremium) {
-                items.add(SettingsActivity.SettingCell.Factory.of(
-                        ID_ACT_GRANT_PREMIUM,
-                        0xFFB659FF, 0xFF617CFF,
-                        R.drawable.settings_premium,
-                        "Grant EVE Premium (30 Days)",
-                        "Activate 30-day membership",
-                        null));
-                items.add(SettingsActivity.SettingCell.Factory.of(
-                        ID_ACT_EXTEND_PREMIUM,
-                        IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
-                        R.drawable.msg_add,
-                        "Extend Premium (+30 Days)",
-                        "Add 30 days to current subscription",
-                        null));
-                items.add(SettingsActivity.SettingCell.Factory.of(
-                        ID_ACT_REVOKE_PREMIUM,
-                        IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
-                        R.drawable.msg_delete,
-                        "Revoke EVE Premium",
-                        "Remove active premium membership",
-                        null));
+                if (!student.isPremium) {
+                    items.add(SettingsActivity.SettingCell.Factory.of(
+                            ID_ACT_GRANT_PREMIUM,
+                            0xFFB659FF, 0xFF617CFF,
+                            R.drawable.msg_gift_premium,
+                            "Grant EVE Premium",
+                            "Choose duration (days or Lifetime)",
+                            "Grant"));
+                } else {
+                    if (!student.premiumIsLifetime) {
+                        items.add(SettingsActivity.SettingCell.Factory.of(
+                                ID_ACT_EXTEND_PREMIUM,
+                                IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
+                                R.drawable.msg_add,
+                                "Extend Premium (+30 or Custom)",
+                                "Add days to current expiry (" + formatPremiumStatusValue() + ")",
+                                "Extend"));
+                    }
+                    items.add(SettingsActivity.SettingCell.Factory.of(
+                            ID_ACT_REVOKE_PREMIUM,
+                            IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
+                            R.drawable.msg_delete,
+                            "Revoke EVE Premium",
+                            "Remove active premium membership",
+                            "Revoke"));
+                }
             }
             items.add(UItem.asShadow(null));
         }
 
-        // Card 3: Performance & Progress
         items.add(UItem.asHeader("Performance & Progress"));
         if (!attemptsError.isEmpty() && attempts.isEmpty()) {
             items.add(SettingsActivity.SettingCell.Factory.of(
@@ -355,26 +421,65 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
                     "Total Tests Taken" + lastTestPart));
             items.add(TextDetailCell.Factory.of(
                     ID_PERF_SCORE,
-                    String.format(Locale.US, "%.1f Avg  •  %.1f Best", summary.averageScore, summary.bestScore),
-                    "Overall Average & Best Score"));
+                    String.format(Locale.US, "%.1f pts Avg  •  %.1f pts Best", summary.averageScore, summary.bestScore),
+                    "Overall Average & Best Score (marks)"));
             items.add(TextDetailCell.Factory.of(
                     ID_PERF_ACCURACY,
-                    String.format(Locale.US, "%.1f%% (%d / %d correct)",
-                            summary.accuracyPercent, summary.totalCorrect, summary.totalAttemptedQuestions),
-                    "Overall Accuracy"));
+                    String.format(Locale.US, "%.1f%% (%d / %d answered • %d total Qs)",
+                            summary.accuracyPercent, summary.totalCorrect, summary.totalAttemptedQuestions, summary.totalQuestions),
+                    "Accuracy across answered questions (skipped questions excluded)"));
             items.add(TextDetailCell.Factory.of(
                     ID_PERF_PROGRESS,
                     summary.progressHeadline,
                     summary.progressSubtitle));
             items.add(UItem.asShadow(null));
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_VIEW_FULL_ATTEMPTS,
-                    IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
-                    R.drawable.msg_stats,
-                    "View Full Attempt History (" + attempts.size() + ")",
-                    "Inspect individual scores, accuracy and timestamps",
-                    String.valueOf(attempts.size())));
+
+            items.add(UItem.asHeader("Attempt History (" + attempts.size() + ")"));
+            int inlineLimit = Math.min(8, attempts.size());
+            for (int i = 0; i < inlineLimit; i++) {
+                EveAdminModels.StudentAttemptItem a = attempts.get(i);
+                String sub = String.format(Locale.US, "✓ %d  ✗ %d • %s",
+                        a.correct, a.wrong, EveAdminUiChrome.formatDateTime(a.timestamp));
+                String scoreVal = String.format(Locale.US, "%.1f pts / %d Qs", a.score, a.total);
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        BASE_INLINE_ATTEMPT_ID + i,
+                        IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
+                        R.drawable.msg_stats,
+                        a.examName,
+                        sub,
+                        scoreVal));
+            }
+            if (attempts.size() > inlineLimit) {
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        ID_VIEW_FULL_ATTEMPTS,
+                        IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
+                        R.drawable.msg_log,
+                        "View All Attempt History (" + attempts.size() + ")",
+                        "Inspect every attempt score, accuracy & timestamp",
+                        String.valueOf(attempts.size())));
+            }
             items.add(UItem.asShadow(null));
+        }
+
+        items.add(UItem.asHeader("Admin Actions on This Student"));
+        if (adminActions.isEmpty()) {
+            items.add(UItem.asShadow("No recorded admin actions on this student account yet."));
+        } else {
+            int maxActions = Math.min(10, adminActions.size());
+            for (int i = 0; i < maxActions; i++) {
+                EveAdminModels.AuditLogEntry entry = adminActions.get(i);
+                String actor = !TextUtils.isEmpty(entry.adminEmail) ? entry.adminEmail : "Admin";
+                String sub = (!TextUtils.isEmpty(entry.description) ? entry.description + "\n" : "")
+                        + actor + " • " + EveAdminUiChrome.formatDateTime(entry.timestamp);
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        BASE_ADMIN_ACTION_ID + i,
+                        IconBackgroundColors.GRAY.top, IconBackgroundColors.GRAY.bottom,
+                        R.drawable.msg_log,
+                        EveAdminUiChrome.formatActionTitle(entry.actionType),
+                        sub,
+                        null));
+            }
+            items.add(UItem.asShadow("Audit entries recorded by EVE Cloudflare Worker."));
         }
     }
 
@@ -395,14 +500,10 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
                 confirmToggleDisabled();
                 break;
             case ID_ACT_GRANT_PREMIUM:
-                runPremiumAction("Granting 30 days EVE Premium...",
-                        token -> repo.grantPremium(token, student.id, "EVE Premium", 30, false),
-                        "Granted 30 days EVE Premium.");
+                showGrantDaysPicker();
                 break;
             case ID_ACT_EXTEND_PREMIUM:
-                runPremiumAction("Extending premium...",
-                        token -> repo.extendPremium(token, student.id, 30),
-                        "Extended premium by 30 days.");
+                showExtendChoiceDialog();
                 break;
             case ID_ACT_REVOKE_PREMIUM:
                 confirmRevokePremium();
@@ -411,7 +512,7 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
                 confirmResetAttemptLock();
                 break;
             case ID_PERF_RETRY:
-                loadAttempts();
+                loadStudentData();
                 break;
             case ID_VIEW_FULL_ATTEMPTS:
                 presentFragment(new AttemptHistoryFragment(student.displayName, new ArrayList<>(attempts)));
@@ -427,23 +528,199 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
         BulletinFactory.of(this).createCopyBulletin(label + " copied").show();
     }
 
+    private void showGrantDaysPicker() {
+        Activity activity = getParentActivity();
+        if (activity == null) return;
+        final String[] options = new String[]{"7 Days", "30 Days", "90 Days", "365 Days (1 Year)", "Custom Days...", "Lifetime Access"};
+        new AlertDialog.Builder(activity, getResourceProvider())
+                .setTitle("Grant EVE Premium")
+                .setItems(options, (d, which) -> {
+                    if (which == 0) grantDays(7);
+                    else if (which == 1) grantDays(30);
+                    else if (which == 2) grantDays(90);
+                    else if (which == 3) grantDays(365);
+                    else if (which == 4) promptCustomDays("Grant Premium Days", 30, this::grantDays);
+                    else if (which == 5) {
+                        new AlertDialog.Builder(activity, getResourceProvider())
+                                .setTitle("Confirm Lifetime Grant")
+                                .setMessage("Grant permanent Lifetime Premium to " + student.displayName + "?")
+                                .setPositiveButton("Grant Lifetime", (d2, w2) -> runPremiumAction(
+                                        "Granting Lifetime Premium...",
+                                        token -> repo.grantPremium(token, student.id, "Admin Premium Access", 0, true),
+                                        "Granted Lifetime Premium."))
+                                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
+                                .show();
+                    }
+                })
+                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
+                .show();
+    }
+
+    private void grantDays(int days) {
+        runPremiumAction(
+                "Granting " + days + " days EVE Premium...",
+                token -> repo.grantPremium(token, student.id, "Admin Premium Access", days, false),
+                "Granted " + days + " days EVE Premium.");
+    }
+
+    private void showExtendChoiceDialog() {
+        Activity activity = getParentActivity();
+        if (activity == null) return;
+        final String[] options = new String[]{"Extend +30 Days", "Extend Custom Days..."};
+        new AlertDialog.Builder(activity, getResourceProvider())
+                .setTitle("Extend Premium\n" + formatPremiumStatusValue())
+                .setItems(options, (d, which) -> {
+                    if (which == 0) {
+                        promptExtendWithReason(30, false);
+                    } else {
+                        promptExtendWithReason(30, true);
+                    }
+                })
+                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
+                .show();
+    }
+
+    private void promptExtendWithReason(int defaultDays, boolean editableDays) {
+        Activity activity = getParentActivity();
+        if (activity == null) return;
+        Theme.ResourcesProvider rp = getResourceProvider();
+        final String requestId = UUID.randomUUID().toString();
+
+        LinearLayout layout = new LinearLayout(activity);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        layout.setPadding(dp(24), dp(12), dp(24), dp(8));
+
+        EditTextBoldCursor daysInput = null;
+        if (editableDays) {
+            daysInput = new EditTextBoldCursor(activity);
+            daysInput.setInputType(InputType.TYPE_CLASS_NUMBER);
+            daysInput.setHint("Days to add (1 - 3650)");
+            daysInput.setText(String.valueOf(defaultDays));
+            daysInput.setSelection(daysInput.getText().length());
+            daysInput.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
+            daysInput.setHintTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteHintText, rp));
+            daysInput.setCursorColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp));
+            layout.addView(daysInput, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 10));
+        }
+
+        EditTextBoldCursor reasonInput = new EditTextBoldCursor(activity);
+        reasonInput.setHint("Optional reason (audit logged)");
+        reasonInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        reasonInput.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
+        reasonInput.setHintTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteHintText, rp));
+        reasonInput.setCursorColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp));
+        layout.addView(reasonInput, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        final EditTextBoldCursor finalDaysInput = daysInput;
+        new AlertDialog.Builder(activity, rp)
+                .setTitle(editableDays ? "Extend Premium" : "Extend +30 Days")
+                .setView(layout)
+                .setPositiveButton("Extend", (d, w) -> {
+                    int days = defaultDays;
+                    if (finalDaysInput != null) {
+                        days = 0;
+                        try {
+                            days = Integer.parseInt(finalDaysInput.getText().toString().trim());
+                        } catch (Exception ignored) {
+                        }
+                    }
+                    if (days < 1 || days > 3650) {
+                        BulletinFactory.of(this).createErrorBulletin("Enter a valid day count (1 - 3650).").show();
+                        return;
+                    }
+                    final int finalDays = days;
+                    final String reason = reasonInput.getText() != null ? reasonInput.getText().toString().trim() : "";
+                    runPremiumAction(
+                            "Extending premium...",
+                            token -> repo.extendPremium(token, student.id, finalDays, requestId, reason),
+                            "Extended premium by " + finalDays + " days.");
+                })
+                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
+                .show();
+    }
+
+    private interface IntConsumer {
+        void accept(int value);
+    }
+
+    private void promptCustomDays(String title, int initialDays, IntConsumer onAccept) {
+        Activity activity = getParentActivity();
+        if (activity == null) return;
+        Theme.ResourcesProvider rp = getResourceProvider();
+        LinearLayout layout = new LinearLayout(activity);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        layout.setPadding(dp(24), dp(12), dp(24), dp(8));
+
+        EditTextBoldCursor input = new EditTextBoldCursor(activity);
+        input.setInputType(InputType.TYPE_CLASS_NUMBER);
+        input.setText(String.valueOf(initialDays));
+        input.setSelection(input.getText().length());
+        input.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
+        input.setCursorColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp));
+        layout.addView(input, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        new AlertDialog.Builder(activity, rp)
+                .setTitle(title)
+                .setView(layout)
+                .setPositiveButton("Continue", (d, w) -> {
+                    int days = 0;
+                    try {
+                        days = Integer.parseInt(input.getText().toString().trim());
+                    } catch (Exception ignored) {
+                    }
+                    if (days < 1 || days > 3650) {
+                        BulletinFactory.of(this).createErrorBulletin("Enter valid duration (1 - 3650 days).").show();
+                        return;
+                    }
+                    onAccept.accept(days);
+                })
+                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
+                .show();
+    }
+
     private void confirmToggleDisabled() {
         Activity activity = getParentActivity();
         if (activity == null) return;
+        Theme.ResourcesProvider rp = getResourceProvider();
         final boolean nextDisabled = !student.disabled;
-        AlertDialog.Builder builder = new AlertDialog.Builder(activity, getResourceProvider())
+
+        LinearLayout layout = new LinearLayout(activity);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        layout.setPadding(dp(24), dp(10), dp(24), dp(8));
+
+        TextView msgView = new TextView(activity);
+        msgView.setText(nextDisabled
+                ? "Suspend " + student.displayName + "? They will be blocked from signing in and taking tests."
+                : "Re-enable " + student.displayName + " and restore full access?");
+        msgView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
+        msgView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
+        layout.addView(msgView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, nextDisabled ? 10 : 0));
+
+        EditTextBoldCursor reasonInput = null;
+        if (nextDisabled) {
+            reasonInput = new EditTextBoldCursor(activity);
+            reasonInput.setHint("Reason for suspension (audit logged)");
+            reasonInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+            reasonInput.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
+            reasonInput.setHintTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteHintText, rp));
+            reasonInput.setCursorColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp));
+            layout.addView(reasonInput, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        }
+
+        final EditTextBoldCursor finalReasonInput = reasonInput;
+        AlertDialog.Builder builder = new AlertDialog.Builder(activity, rp)
                 .setTitle(nextDisabled ? "Suspend Student Account?" : "Enable Student Account?")
-                .setMessage(nextDisabled
-                        ? "Suspend " + student.displayName + "? They will be blocked from signing in and taking tests."
-                        : "Re-enable " + student.displayName + " and restore full access?")
+                .setView(layout)
                 .setPositiveButton(nextDisabled ? "Suspend" : "Enable", (d, w) -> {
+                    final String reason = finalReasonInput != null && finalReasonInput.getText() != null
+                            ? finalReasonInput.getText().toString().trim() : "";
                     EveAdminRepository.ResultCallback<String> cb = new EveAdminRepository.ResultCallback<String>() {
                         @Override
                         public void onSuccess(String msg) {
                             if (destroyed) return;
                             student = student.withDisabled(nextDisabled);
                             repo.invalidateCache();
-                            updateList();
+                            loadStudentData();
                             BulletinFactory.of(EveAdminStudentDetailFragment.this)
                                     .createSimpleBulletin(R.raw.contact_check, msg).show();
                             if (onStudentMutated != null) {
@@ -458,7 +735,7 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
                         }
                     };
                     repo.runWithAdminToken(cb, token -> {
-                        repo.setStudentDisabled(token, student.id, nextDisabled);
+                        repo.setStudentDisabled(token, student.id, nextDisabled, reason);
                         repo.postSuccess(cb, nextDisabled ? "Student account suspended." : "Student account enabled.");
                     });
                 })
@@ -472,13 +749,36 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
     private void confirmRevokePremium() {
         Activity activity = getParentActivity();
         if (activity == null) return;
-        showDialog(new AlertDialog.Builder(activity, getResourceProvider())
+        Theme.ResourcesProvider rp = getResourceProvider();
+
+        LinearLayout layout = new LinearLayout(activity);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        layout.setPadding(dp(24), dp(10), dp(24), dp(8));
+
+        TextView msgView = new TextView(activity);
+        msgView.setText("Remove active EVE Premium access for " + student.displayName + "?\nCurrent: " + formatPremiumStatusValue());
+        msgView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
+        msgView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
+        layout.addView(msgView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 10));
+
+        EditTextBoldCursor reasonInput = new EditTextBoldCursor(activity);
+        reasonInput.setHint("Optional reason (audit logged)");
+        reasonInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        reasonInput.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
+        reasonInput.setHintTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteHintText, rp));
+        reasonInput.setCursorColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp));
+        layout.addView(reasonInput, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        showDialog(new AlertDialog.Builder(activity, rp)
                 .setTitle("Revoke EVE Premium?")
-                .setMessage("Remove active EVE Premium access for " + student.displayName + "?")
-                .setPositiveButton("Revoke", (d, w) -> runPremiumAction(
-                        "Revoking premium...",
-                        token -> repo.revokePremium(token, student.id),
-                        "Premium access revoked."))
+                .setView(layout)
+                .setPositiveButton("Revoke", (d, w) -> {
+                    String reason = reasonInput.getText() != null ? reasonInput.getText().toString().trim() : "";
+                    runPremiumAction(
+                            "Revoking premium...",
+                            token -> repo.revokePremium(token, student.id, reason),
+                            "Premium access revoked.");
+                })
                 .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
                 .makeRed(AlertDialog.BUTTON_POSITIVE)
                 .create());
@@ -487,34 +787,69 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
     private void confirmResetAttemptLock() {
         Activity activity = getParentActivity();
         if (activity == null) return;
-        showDialog(new AlertDialog.Builder(activity, getResourceProvider())
-                .setTitle("Reset Attempt Lock?")
-                .setMessage("Clear attempt locks and active test sessions for " + student.displayName
-                        + "? Completed test history stays preserved and this action is audit-logged.")
-                .setPositiveButton("Reset Lock", (d, w) -> {
-                    EveAdminRepository.ResultCallback<String> cb = new EveAdminRepository.ResultCallback<String>() {
-                        @Override
-                        public void onSuccess(String msg) {
-                            if (destroyed) return;
-                            BulletinFactory.of(EveAdminStudentDetailFragment.this)
-                                    .createSimpleBulletin(R.raw.contact_check, msg).show();
-                            loadAttempts();
-                        }
 
-                        @Override
-                        public void onError(String message, int httpStatus) {
-                            if (destroyed) return;
-                            BulletinFactory.of(EveAdminStudentDetailFragment.this)
-                                    .createErrorBulletin(message != null ? message : "Lock reset failed.").show();
-                        }
-                    };
-                    repo.runWithAdminToken(cb, token -> {
-                        repo.resetStudentAttemptLock(token, student.id, "");
-                        repo.postSuccess(cb, "Attempt locks unlocked for student.");
-                    });
+        LinkedHashMap<String, String> examMap = new LinkedHashMap<>();
+        for (EveAdminModels.StudentAttemptItem a : attempts) {
+            if (!TextUtils.isEmpty(a.examId) && !examMap.containsKey(a.examId)) {
+                examMap.put(a.examId, !TextUtils.isEmpty(a.examName) ? a.examName : a.examId);
+            }
+        }
+        EveAdminModels.DashboardSnapshot cachedSnap = repo.getCachedSnapshot();
+        if (cachedSnap != null && cachedSnap.exams != null) {
+            for (EveAdminModels.AdminExamItem ex : cachedSnap.exams) {
+                if (ex != null && !TextUtils.isEmpty(ex.id) && !examMap.containsKey(ex.id)) {
+                    examMap.put(ex.id, ex.examName);
+                }
+            }
+        }
+
+        final List<String> labels = new ArrayList<>();
+        final List<String> examIds = new ArrayList<>();
+        labels.add("All Exams (Clear every attempt lock)");
+        examIds.add("");
+        for (Map.Entry<String, String> e : examMap.entrySet()) {
+            labels.add(e.getValue() + " (" + e.getKey() + ")");
+            examIds.add(e.getKey());
+        }
+
+        new AlertDialog.Builder(activity, getResourceProvider())
+                .setTitle("Select Scope for Attempt Lock Reset")
+                .setItems(labels.toArray(new String[0]), (d, which) -> {
+                    final String selectedId = examIds.get(which);
+                    final String scopeLabel = which == 0 ? "all exams" : labels.get(which);
+                    showDialog(new AlertDialog.Builder(activity, getResourceProvider())
+                            .setTitle("Confirm Reset Attempt Lock")
+                            .setMessage("Clear attempt locks and active sessions for " + student.displayName
+                                    + " (" + scopeLabel + ")? Completed test history stays preserved.")
+                            .setPositiveButton("Reset Lock", (d2, w2) -> executeResetAttemptLock(selectedId, scopeLabel))
+                            .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
+                            .create());
                 })
                 .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
-                .create());
+                .show();
+    }
+
+    private void executeResetAttemptLock(String examId, String scopeLabel) {
+        EveAdminRepository.ResultCallback<String> cb = new EveAdminRepository.ResultCallback<String>() {
+            @Override
+            public void onSuccess(String msg) {
+                if (destroyed) return;
+                BulletinFactory.of(EveAdminStudentDetailFragment.this)
+                        .createSimpleBulletin(R.raw.contact_check, msg).show();
+                loadStudentData();
+            }
+
+            @Override
+            public void onError(String message, int httpStatus) {
+                if (destroyed) return;
+                BulletinFactory.of(EveAdminStudentDetailFragment.this)
+                        .createErrorBulletin(message != null ? message : "Lock reset failed.").show();
+            }
+        };
+        repo.runWithAdminToken(cb, token -> {
+            repo.resetStudentAttemptLock(token, student.id, examId);
+            repo.postSuccess(cb, "Attempt locks reset for " + scopeLabel + ".");
+        });
     }
 
     private void runPremiumAction(String progressMsg, EveAdminRepository.TokenWork work, String successMsg) {
@@ -523,6 +858,7 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
             public void onSuccess(String msg) {
                 if (destroyed) return;
                 repo.invalidateCache();
+                loadStudentData();
                 BulletinFactory.of(EveAdminStudentDetailFragment.this)
                         .createSimpleBulletin(R.raw.contact_check, msg).show();
                 if (onStudentMutated != null) {
@@ -592,8 +928,8 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
             this.isDisabled = student.disabled;
             EveAdminUiChrome.bindStudentAvatar(avatarView, avatarDrawable, student, 72);
             nameView.setText(student.displayName);
-            usernameView.setText(!student.username.isEmpty() ? "@" + student.username : "No username");
-            badgeView.setText(student.disabled ? "Suspended" : "Active");
+            usernameView.setText(!student.username.isEmpty() ? "@" + student.username : (!student.email.isEmpty() ? student.email : "Student"));
+            badgeView.setText(student.disabled ? "Suspended" : (student.isPremium ? "Premium Student" : "Active"));
             updateColors();
         }
 
@@ -627,6 +963,7 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
         public final double bestScore;
         public final int totalCorrect;
         public final int totalAttemptedQuestions;
+        public final int totalQuestions;
         public final double accuracyPercent;
         public final long latestTestTimestampMs;
         public final String progressHeadline;
@@ -638,6 +975,7 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
                 double bestScore,
                 int totalCorrect,
                 int totalAttemptedQuestions,
+                int totalQuestions,
                 double accuracyPercent,
                 long latestTestTimestampMs,
                 String progressHeadline,
@@ -647,6 +985,7 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
             this.bestScore = bestScore;
             this.totalCorrect = totalCorrect;
             this.totalAttemptedQuestions = totalAttemptedQuestions;
+            this.totalQuestions = totalQuestions;
             this.accuracyPercent = accuracyPercent;
             this.latestTestTimestampMs = latestTestTimestampMs;
             this.progressHeadline = progressHeadline;
@@ -655,7 +994,7 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
 
         public static PerformanceSummary compute(List<EveAdminModels.StudentAttemptItem> attempts, long studentLastActiveMs) {
             if (attempts == null || attempts.isEmpty()) {
-                return new PerformanceSummary(0, 0.0, 0.0, 0, 0, 0.0, 0L,
+                return new PerformanceSummary(0, 0.0, 0.0, 0, 0, 0, 0.0, 0L,
                         "No attempts yet",
                         "Last active " + EveAdminUiChrome.formatDate(studentLastActiveMs));
             }
@@ -664,7 +1003,7 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
                 if (item != null) chronological.add(item);
             }
             if (chronological.isEmpty()) {
-                return new PerformanceSummary(0, 0.0, 0.0, 0, 0, 0.0, 0L,
+                return new PerformanceSummary(0, 0.0, 0.0, 0, 0, 0, 0.0, 0L,
                         "No attempts yet",
                         "Last active " + EveAdminUiChrome.formatDate(studentLastActiveMs));
             }
@@ -695,6 +1034,7 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
 
             double avg = sumScore / n;
             int denom = sumAttempted > 0 ? sumAttempted : sumTotalQs;
+            int displayTotalQs = Math.max(denom, sumTotalQs);
             double acc = denom > 0 ? (sumCorrect * 100.0) / denom : 0.0;
 
             long effectiveActiveMs = Math.max(studentLastActiveMs, latestTs);
@@ -722,22 +1062,26 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
 
                 if (delta >= 2.0) {
                     headline = String.format(Locale.US, "Improving (+%.1f pts)", delta);
+                } else if (delta > 0.05) {
+                    headline = String.format(Locale.US, "Slight Gain (+%.1f pts)", delta);
                 } else if (delta <= -2.0) {
                     headline = String.format(Locale.US, "Needs Focus (%.1f pts)", delta);
+                } else if (delta < -0.05) {
+                    headline = String.format(Locale.US, "Slight Dip (%.1f pts)", delta);
                 } else {
-                    headline = "Steady Progress";
+                    headline = "Steady (0.0 pts)";
                 }
-                subtitle = String.format(Locale.US, "Recent %d avg %.1f vs earlier %.1f • Active %s",
+                subtitle = String.format(Locale.US, "Recent %d avg %.1f pts vs earlier %.1f pts • Active %s",
                         recentCount, recentAvg, earlierAvg, activeLabel);
             }
 
             return new PerformanceSummary(
-                    n, avg, maxScore, sumCorrect, denom, acc, latestTs, headline, subtitle);
+                    n, avg, maxScore, sumCorrect, denom, displayTotalQs, acc, latestTs, headline, subtitle);
         }
     }
 
     /**
-     * Secondary screen opened only on explicit tap of "View Full Attempt History (N)".
+     * Secondary screen opened on tap of "View All Attempt History (N)".
      */
     public static final class AttemptHistoryFragment extends BaseFragment {
         private final String studentName;
@@ -798,7 +1142,7 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
                             EveAdminModels.StudentAttemptItem a = attemptItems.get(i);
                             String sub = String.format(Locale.US, "✓ %d • ✗ %d • %s",
                                     a.correct, a.wrong, EveAdminUiChrome.formatDateTime(a.timestamp));
-                            String scoreVal = String.format(Locale.US, "%.1f / %d", a.score, a.total);
+                            String scoreVal = String.format(Locale.US, "%.1f pts / %d Qs", a.score, a.total);
                             items.add(SettingsActivity.SettingCell.Factory.of(
                                     1000 + i,
                                     IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,

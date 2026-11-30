@@ -1,6 +1,6 @@
 import { ExamRow } from "../types";
 
-export type PublishStatus = "live" | "paused";
+export type PublishStatus = "live" | "paused" | "draft";
 
 export async function resolvePublishStatus(
   db: D1Database,
@@ -9,6 +9,7 @@ export async function resolvePublishStatus(
   const examMode = (exam.publish_mode || "").trim().toLowerCase();
   if (examMode === "live") return "live";
   if (examMode === "paused") return "paused";
+  if (examMode === "draft") return "draft";
 
   try {
     const row = await db
@@ -20,10 +21,11 @@ export async function resolvePublishStatus(
       const defaultMode = (config.default_publish_mode || "").trim().toLowerCase();
       if (defaultMode === "live") return "live";
       if (defaultMode === "paused") return "paused";
+      if (defaultMode === "draft") return "draft";
     }
   } catch (_e) {
-    // Missing or invalid config -> fallback to paused
+    // Missing or invalid config -> fallback to draft
   }
 
-  return "paused";
+  return "draft";
 }

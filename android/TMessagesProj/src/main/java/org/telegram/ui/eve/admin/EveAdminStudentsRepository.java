@@ -49,8 +49,15 @@ public final class EveAdminStudentsRepository {
     }
 
     public EveAdminRepository.StudentsPageResult searchStudentsWithSummary(String token, String query, String filter, int page, int pageSize) throws EveBackendClient.BackendException {
+        return searchStudentsWithSummary(token, query, filter, "", "last_active", page, pageSize);
+    }
+
+    public EveAdminRepository.StudentsPageResult searchStudentsWithSummary(
+            String token, String query, String filter, String category, String sort, int page, int pageSize) throws EveBackendClient.BackendException {
         boolean isDefaultPage = (query == null || query.trim().isEmpty())
                 && (filter == null || filter.trim().isEmpty() || "all".equalsIgnoreCase(filter.trim()))
+                && (category == null || category.trim().isEmpty() || "all".equalsIgnoreCase(category.trim()))
+                && (sort == null || sort.trim().isEmpty() || "last_active".equalsIgnoreCase(sort.trim()))
                 && page == 1;
         String path = "/api/admin/users?page=" + page + "&pageSize=" + pageSize;
         if (query != null && !query.trim().isEmpty()) {
@@ -58,6 +65,12 @@ public final class EveAdminStudentsRepository {
         }
         if (filter != null && !filter.trim().isEmpty() && !"all".equalsIgnoreCase(filter.trim())) {
             path += "&filter=" + EveAdminRepoCore.encode(filter.trim().toLowerCase(Locale.US));
+        }
+        if (category != null && !category.trim().isEmpty() && !"all".equalsIgnoreCase(category.trim())) {
+            path += "&category=" + EveAdminRepoCore.encode(category.trim());
+        }
+        if (sort != null && !sort.trim().isEmpty()) {
+            path += "&sort=" + EveAdminRepoCore.encode(sort.trim().toLowerCase(Locale.US));
         }
         JSONObject root = core.client.getJsonRoot(path, token);
         if (isDefaultPage && root != null) {
@@ -67,11 +80,18 @@ public final class EveAdminStudentsRepository {
     }
 
     public void setStudentDisabled(String token, String userId, boolean disabled) throws EveBackendClient.BackendException {
+        setStudentDisabled(token, userId, disabled, "");
+    }
+
+    public void setStudentDisabled(String token, String userId, boolean disabled, String reason) throws EveBackendClient.BackendException {
         JSONObject payload = new JSONObject();
         try {
             payload.put("disabled", disabled);
+            if (reason != null && !reason.trim().isEmpty()) {
+                payload.put("reason", reason.trim());
+            }
         } catch (JSONException ignored) {
-            // Literal JSON keys with boolean values cannot throw JSONException.
+            // Literal JSON keys with boolean/String values cannot throw JSONException.
         }
         core.client.postJsonRoot("/api/admin/users/" + EveAdminRepoCore.encode(userId) + "/status", token, payload);
         core.invalidateStudentDirectoryCaches();
@@ -80,6 +100,11 @@ public final class EveAdminStudentsRepository {
     public List<EveAdminModels.StudentAttemptItem> fetchStudentAttempts(String token, String userId) throws EveBackendClient.BackendException {
         JSONObject root = core.client.getJsonRoot("/api/admin/users/" + EveAdminRepoCore.encode(userId) + "/attempts", token);
         return EveAdminModels.StudentAttemptItem.parseList(root.optJSONArray("data"));
+    }
+
+    public List<EveAdminModels.AuditLogEntry> fetchStudentAuditActions(String token, String userId) throws EveBackendClient.BackendException {
+        JSONObject root = core.client.getJsonRoot("/api/admin/users/" + EveAdminRepoCore.encode(userId) + "/audit-actions", token);
+        return EveAdminModels.AuditLogEntry.parseList(root != null ? root.optJSONArray("data") : null);
     }
 
     public EveAdminModels.AdminStudentItem fetchStudentById(String token, String userId, String fallbackName) throws EveBackendClient.BackendException {

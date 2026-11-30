@@ -4,18 +4,18 @@ import static org.telegram.messenger.AndroidUtilities.dp;
 
 import android.app.Activity;
 import android.content.Context;
-import android.graphics.Bitmap;
 import android.net.Uri;
 import android.text.InputType;
 import android.text.TextUtils;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import androidx.annotation.Nullable;
 
+import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.AlertDialog;
@@ -34,15 +34,14 @@ import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalRecyclerView;
 import org.telegram.ui.SettingsActivity;
 import org.telegram.ui.eve.premium.EvePremiumQrSheet;
-import org.telegram.ui.eve.premium.EvePremiumRepository;
 
 import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.Collections;
 import java.util.List;
 
 /**
  * Telegram Settings-style Premium Plans & UPI configuration screen.
+ * Single save action (top checkmark), interactive config-driven benefits (add/remove/reorder),
+ * Student Checkout Preview, and explicit before/after confirm dialog.
  */
 public class EveAdminPremiumConfigFragment extends BaseFragment {
 
@@ -55,7 +54,8 @@ public class EveAdminPremiumConfigFragment extends BaseFragment {
     private static final int ID_LIFETIME = 204;
     private static final int ID_DURATION = 205;
     private static final int ID_DESCRIPTION = 206;
-    private static final int ID_BENEFITS = 207;
+    private static final int ID_ADD_BENEFIT = 208;
+    private static final int BASE_BENEFIT_ID = 220;
 
     private static final int ID_ENABLE_QR = 301;
     private static final int ID_ENABLE_UPI = 302;
@@ -63,8 +63,8 @@ public class EveAdminPremiumConfigFragment extends BaseFragment {
     private static final int ID_MERCHANT_NAME = 304;
     private static final int ID_SESSION_EXPIRY = 305;
 
+    private static final int ID_PREVIEW_CHECKOUT = 400;
     private static final int ID_PREVIEW_QR = 401;
-    private static final int ID_SAVE = 402;
 
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
     private UniversalRecyclerView listView;
@@ -77,17 +77,17 @@ public class EveAdminPremiumConfigFragment extends BaseFragment {
     private String errorText = "";
 
     private boolean isEnabled = true;
-    private String planName = "EVE Premium";
-    private int priceInr = 99;
+    private String planName = "Eve Premium";
+    private int priceInr = 199;
     private int durationDays = 30;
     private boolean isLifetime = false;
-    private String description = "Unlock all eligible tests";
-    private List<String> benefits = Collections.singletonList("Unlimited eligible reattempts");
+    private String description = "";
+    private List<String> benefits = new ArrayList<>();
     private boolean qrEnabled = true;
     private boolean upiEnabled = true;
     private int sessionExpiryMinutes = 10;
     private String merchantVpa = "evemocktest@upi";
-    private String merchantName = "EVE";
+    private String merchantName = "Eve Mock Test";
     private EveAdminModels.PremiumConfigModel loadedModel;
 
     @Override
@@ -122,6 +122,15 @@ public class EveAdminPremiumConfigFragment extends BaseFragment {
     }
 
     @Override
+    public boolean onBackPressed(boolean invoked) {
+        if (invoked && dirty) {
+            EveAdminUiChrome.showDiscardChangesDialog(this, this::finishFragment);
+            return false;
+        }
+        return super.onBackPressed(invoked);
+    }
+
+    @Override
     public View createView(Context context) {
         destroyed = false;
         setHasOwnBackground(true);
@@ -134,7 +143,7 @@ public class EveAdminPremiumConfigFragment extends BaseFragment {
                 glassEngine,
                 getResourceProvider(),
                 "Premium Plans & UPI",
-                "Pricing & QR checkout",
+                "Pricing & checkout",
                 true,
                 true,
                 this::fillItems,
@@ -143,7 +152,11 @@ public class EveAdminPremiumConfigFragment extends BaseFragment {
                     @Override
                     public void onItemClick(int id) {
                         if (id == -1) {
-                            finishFragment();
+                            if (dirty) {
+                                EveAdminUiChrome.showDiscardChangesDialog(EveAdminPremiumConfigFragment.this, EveAdminPremiumConfigFragment.this::finishFragment);
+                            } else {
+                                finishFragment();
+                            }
                         } else if (id == MENU_SAVE) {
                             saveChanges();
                         }
@@ -245,7 +258,7 @@ public class EveAdminPremiumConfigFragment extends BaseFragment {
         } else if (dirty) {
             simpleActionBar.setSubtitle("Unsaved changes");
         } else {
-            simpleActionBar.setSubtitle("Pricing & QR checkout");
+            simpleActionBar.setSubtitle("Pricing & checkout");
         }
     }
 
@@ -290,12 +303,12 @@ public class EveAdminPremiumConfigFragment extends BaseFragment {
                 0xFFB659FF, 0xFF617CFF,
                 R.drawable.settings_premium,
                 "Plan Name",
-                planName,
+                !TextUtils.isEmpty(planName) ? planName : "Tap to set plan name",
                 null));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_PRICE,
                 IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
-                R.drawable.msg_stats,
+                R.drawable.msg_payment_card,
                 "Price (INR)",
                 "₹" + priceInr,
                 null));
@@ -314,16 +327,23 @@ public class EveAdminPremiumConfigFragment extends BaseFragment {
                 IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
                 R.drawable.msg_info,
                 "Description",
-                description,
+                !TextUtils.isEmpty(description) ? description : "Tap to write student plan description",
                 null));
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_BENEFITS,
-                IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
-                R.drawable.msg_list,
-                "Plan Benefits",
-                benefits.size() + " item(s) configured",
-                String.valueOf(benefits.size())));
         items.add(UItem.asShadow(null));
+
+        items.add(UItem.asHeader("Plan Benefits (" + benefits.size() + ")"));
+        for (int i = 0; i < benefits.size(); i++) {
+            String perk = benefits.get(i);
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    BASE_BENEFIT_ID + i,
+                    IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
+                    R.drawable.msg_list,
+                    (i + 1) + ". " + perk,
+                    "Tap to edit, reorder, or remove",
+                    null));
+        }
+        items.add(UItem.asButton(ID_ADD_BENEFIT, R.drawable.msg_add, "Add Benefit").accent());
+        items.add(UItem.asShadow("Benefits shown on student checkout come strictly from this list."));
 
         items.add(UItem.asHeader("UPI & QR Checkout"));
         items.add(UItem.asCheck(ID_ENABLE_QR, "Enable QR Code Payment").setChecked(qrEnabled));
@@ -349,27 +369,31 @@ public class EveAdminPremiumConfigFragment extends BaseFragment {
                 "Payment Session Expiry",
                 sessionExpiryMinutes + " minutes",
                 null));
-        items.add(UItem.asShadow(null));
+        items.add(UItem.asShadow("Tap the top-right checkmark to save changes."));
 
-        items.add(UItem.asHeader("Actions"));
+        items.add(UItem.asHeader("Previews"));
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_PREVIEW_CHECKOUT,
+                IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
+                R.drawable.msg_openin,
+                "Student Checkout Preview",
+                "Inspect how the plan card & perks look to students",
+                "Preview"));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_PREVIEW_QR,
                 IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
                 R.drawable.msg_qrcode,
                 "Preview Payment QR",
                 "Inspect generated UPI QR code",
-                null));
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_SAVE,
-                IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
-                R.drawable.ic_ab_done,
-                saving ? "Saving Changes..." : "Save Configuration",
-                dirty ? "Tap to publish updated pricing & UPI settings" : "Up to date with server",
-                null));
+                "QR"));
         items.add(UItem.asShadow(null));
     }
 
     private void onClick(UItem item, View view, int position, float x, float y) {
+        if (item.id >= BASE_BENEFIT_ID && item.id < BASE_BENEFIT_ID + benefits.size()) {
+            showBenefitActions(item.id - BASE_BENEFIT_ID);
+            return;
+        }
         switch (item.id) {
             case ID_RETRY:
                 reload();
@@ -393,45 +417,37 @@ public class EveAdminPremiumConfigFragment extends BaseFragment {
                 markDirtyAndRefreshRow(view, upiEnabled);
                 break;
             case ID_PLAN_NAME:
-                promptEditText("Plan Name", planName, InputType.TYPE_CLASS_TEXT, false, val -> {
+                promptEditText("Plan Name", planName, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS, false, val -> {
                     if (!val.isEmpty()) planName = val;
                 });
                 break;
             case ID_PRICE:
                 promptEditText("Price (INR)", String.valueOf(priceInr), InputType.TYPE_CLASS_NUMBER, false, val -> {
                     int parsed = parsePositiveInt(val, priceInr);
-                    priceInr = Math.max(1, parsed);
+                    priceInr = Math.max(1, Math.min(1000000, parsed));
                 });
                 break;
             case ID_DURATION:
                 promptEditText("Duration (Days)", String.valueOf(durationDays), InputType.TYPE_CLASS_NUMBER, false, val -> {
                     int parsed = parsePositiveInt(val, durationDays);
-                    durationDays = Math.max(1, parsed);
+                    durationDays = Math.max(1, Math.min(3650, parsed));
                 });
                 break;
             case ID_DESCRIPTION:
-                promptEditText("Plan Description", description, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE, false, val -> {
-                    if (!val.isEmpty()) description = val;
+                promptEditText("Plan Description", description, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES, true, val -> {
+                    description = val;
                 });
                 break;
-            case ID_BENEFITS:
-                promptEditText(
-                        "Plan Benefits (one per line)",
-                        TextUtils.join("\n", benefits),
-                        InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE,
-                        true,
-                        val -> {
-                            List<String> next = new ArrayList<>();
-                            for (String line : Arrays.asList(val.split("\\r?\\n"))) {
-                                String trimmed = line.trim();
-                                if (!trimmed.isEmpty()) {
-                                    next.add(trimmed);
-                                }
-                            }
-                            if (!next.isEmpty()) {
-                                benefits = next;
-                            }
-                        });
+            case ID_ADD_BENEFIT:
+                if (benefits.size() >= 20) {
+                    BulletinFactory.of(this).createErrorBulletin("Maximum 20 benefits allowed.").show();
+                    return;
+                }
+                promptEditText("Add Benefit", "", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES, false, val -> {
+                    if (!val.isEmpty()) {
+                        benefits.add(val);
+                    }
+                });
                 break;
             case ID_MERCHANT_VPA:
                 promptEditText("Merchant UPI VPA", merchantVpa, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, false, val -> {
@@ -439,23 +455,128 @@ public class EveAdminPremiumConfigFragment extends BaseFragment {
                 });
                 break;
             case ID_MERCHANT_NAME:
-                promptEditText("Merchant Name", merchantName, InputType.TYPE_CLASS_TEXT, false, val -> {
+                promptEditText("Merchant Name", merchantName, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS, false, val -> {
                     if (!val.isEmpty()) merchantName = val;
                 });
                 break;
             case ID_SESSION_EXPIRY:
                 promptEditText("Session Expiry (Minutes)", String.valueOf(sessionExpiryMinutes), InputType.TYPE_CLASS_NUMBER, false, val -> {
                     int parsed = parsePositiveInt(val, sessionExpiryMinutes);
-                    sessionExpiryMinutes = Math.max(1, parsed);
+                    sessionExpiryMinutes = Math.max(1, Math.min(1440, parsed));
                 });
+                break;
+            case ID_PREVIEW_CHECKOUT:
+                showStudentCheckoutPreview();
                 break;
             case ID_PREVIEW_QR:
                 showQrPreviewDialog();
                 break;
-            case ID_SAVE:
-                saveChanges();
-                break;
         }
+    }
+
+    private void showBenefitActions(int index) {
+        Activity activity = getParentActivity();
+        if (activity == null || index < 0 || index >= benefits.size()) return;
+        String current = benefits.get(index);
+        List<String> actions = new ArrayList<>();
+        actions.add("Edit Benefit");
+        if (index > 0) actions.add("Move Up");
+        if (index < benefits.size() - 1) actions.add("Move Down");
+        actions.add("Remove Benefit");
+
+        new AlertDialog.Builder(activity, getResourceProvider())
+                .setTitle(current)
+                .setItems(actions.toArray(new String[0]), (d, which) -> {
+                    String chosen = actions.get(which);
+                    if ("Edit Benefit".equals(chosen)) {
+                        promptEditText("Edit Benefit", current, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES, false, val -> {
+                            if (!val.isEmpty()) benefits.set(index, val);
+                        });
+                    } else if ("Move Up".equals(chosen) && index > 0) {
+                        benefits.remove(index);
+                        benefits.add(index - 1, current);
+                        dirty = true;
+                        updateSubtitle();
+                        updateList();
+                    } else if ("Move Down".equals(chosen) && index < benefits.size() - 1) {
+                        benefits.remove(index);
+                        benefits.add(index + 1, current);
+                        dirty = true;
+                        updateSubtitle();
+                        updateList();
+                    } else if ("Remove Benefit".equals(chosen)) {
+                        benefits.remove(index);
+                        dirty = true;
+                        updateSubtitle();
+                        updateList();
+                    }
+                })
+                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
+                .show();
+    }
+
+    private void showStudentCheckoutPreview() {
+        Activity activity = getParentActivity();
+        if (activity == null) return;
+        Theme.ResourcesProvider rp = getResourceProvider();
+
+        LinearLayout container = new LinearLayout(activity);
+        container.setOrientation(LinearLayout.VERTICAL);
+        container.setPadding(dp(22), dp(14), dp(22), dp(8));
+
+        TextView planHeading = new TextView(activity);
+        planHeading.setText(planName + (isEnabled ? "" : " (Hidden — Disabled)"));
+        planHeading.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18);
+        planHeading.setTypeface(org.telegram.messenger.AndroidUtilities.bold());
+        planHeading.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
+        container.addView(planHeading);
+
+        TextView priceLine = new TextView(activity);
+        String validity = isLifetime ? "Lifetime access" : (durationDays + " days validity");
+        priceLine.setText("₹" + priceInr + " • " + validity);
+        priceLine.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
+        priceLine.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp));
+        container.addView(priceLine, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 4, 0, 8));
+
+        if (!TextUtils.isEmpty(description)) {
+            TextView descView = new TextView(activity);
+            descView.setText(description);
+            descView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
+            descView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp));
+            container.addView(descView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 10));
+        }
+
+        if (benefits.isEmpty()) {
+            TextView noneView = new TextView(activity);
+            noneView.setText("No benefits configured yet.");
+            noneView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
+            noneView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp));
+            container.addView(noneView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 10));
+        } else {
+            for (String perk : benefits) {
+                TextView itemView = new TextView(activity);
+                itemView.setText("• " + perk);
+                itemView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
+                itemView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
+                container.addView(itemView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 2));
+            }
+        }
+
+        TextView methodsView = new TextView(activity);
+        List<String> enabledMethods = new ArrayList<>();
+        if (qrEnabled) enabledMethods.add("UPI QR");
+        if (upiEnabled) enabledMethods.add("UPI Intent");
+        String methodSummary = enabledMethods.isEmpty() ? "No checkout methods enabled" : TextUtils.join(" & ", enabledMethods);
+        methodsView.setText("\nCheckout: " + methodSummary + "\nSession expires in " + sessionExpiryMinutes + " min • " + merchantVpa);
+        methodsView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+        methodsView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp));
+        container.addView(methodsView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 8, 0, 0));
+
+        new AlertDialog.Builder(activity, rp)
+                .setTitle("Student Checkout Preview")
+                .setView(container)
+                .setPositiveButton(LocaleController.getString(R.string.Close), null)
+                .show();
     }
 
     private void markDirtyAndRefreshRow(View view, boolean checked) {
@@ -487,7 +608,7 @@ public class EveAdminPremiumConfigFragment extends BaseFragment {
             input.setMinLines(4);
             input.setGravity(Gravity.TOP | Gravity.START);
         }
-        input.setText(initial);
+        input.setText(initial != null ? initial : "");
         input.setSelection(input.getText().length());
         input.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
         input.setHintTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteHintText, rp));
@@ -522,6 +643,10 @@ public class EveAdminPremiumConfigFragment extends BaseFragment {
 
     private void saveChanges() {
         if (saving) return;
+        if (TextUtils.isEmpty(planName) || TextUtils.isEmpty(description) || TextUtils.isEmpty(merchantVpa) || TextUtils.isEmpty(merchantName)) {
+            BulletinFactory.of(this).createErrorBulletin("Plan name, description, UPI VPA, and merchant name are required.").show();
+            return;
+        }
         final EveAdminModels.PremiumConfigModel model = toModel();
         StringBuilder diff = new StringBuilder();
         if (loadedModel != null) {
@@ -529,7 +654,10 @@ public class EveAdminPremiumConfigFragment extends BaseFragment {
             EveAdminUiChrome.appendConfigDiffLine(diff, "Plan Name", loadedModel.planName, model.planName);
             EveAdminUiChrome.appendConfigDiffLine(diff, "Price (INR)", loadedModel.priceInr, model.priceInr);
             EveAdminUiChrome.appendConfigDiffLine(diff, "Lifetime", loadedModel.isLifetime, model.isLifetime);
-            EveAdminUiChrome.appendConfigDiffLine(diff, "Duration Days", loadedModel.durationDays, model.durationDays);
+            if (!model.isLifetime) {
+                EveAdminUiChrome.appendConfigDiffLine(diff, "Duration Days", loadedModel.durationDays, model.durationDays);
+            }
+            EveAdminUiChrome.appendConfigDiffLine(diff, "Benefits Count", loadedModel.benefits.size(), model.benefits.size());
             EveAdminUiChrome.appendConfigDiffLine(diff, "QR Payment", loadedModel.qrEnabled, model.qrEnabled);
             EveAdminUiChrome.appendConfigDiffLine(diff, "UPI Intent", loadedModel.upiEnabled, model.upiEnabled);
             EveAdminUiChrome.appendConfigDiffLine(diff, "Merchant VPA", loadedModel.merchantVpa, model.merchantVpa);
@@ -559,7 +687,7 @@ public class EveAdminPremiumConfigFragment extends BaseFragment {
                             updateSubtitle();
                             updateList();
                             BulletinFactory.of(EveAdminPremiumConfigFragment.this)
-                                    .createSimpleBulletin(R.raw.info, "Premium & UPI settings saved").show();
+                                    .createSimpleBulletin(R.raw.contact_check, "Premium & UPI settings saved").show();
                         }
 
                         @Override

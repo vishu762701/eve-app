@@ -31,10 +31,19 @@ adminUsersRoutes.get("/users", requirePermission("manage_users"), async (c) => {
   const q = raw.toLowerCase().replace(/[!%_]/g, (ch) => "!" + ch);
   const qNoAt = q.startsWith("@") ? q.slice(1) : q;
   const filterParam = String(c.req.query("filter") || "all").trim().toLowerCase();
-  const filter = ["all", "online", "premium", "banned"].includes(filterParam) ? filterParam : "all";
+  const filter = ["all", "online", "premium", "banned", "suspended"].includes(filterParam)
+    ? (filterParam === "suspended" ? "banned" : filterParam)
+    : "all";
+  const categoryParam = String(c.req.query("category") || "").trim();
+  const sortParam = String(c.req.query("sort") || "last_active").trim().toLowerCase();
   const db = c.env.DB;
   const offset = (page - 1) * pageSize;
-  const order = " ORDER BY last_active DESC, created_at DESC, id ASC LIMIT ? OFFSET ?";
+  const order =
+    sortParam === "newest"
+      ? " ORDER BY created_at DESC, last_active DESC, id ASC LIMIT ? OFFSET ?"
+      : sortParam === "name"
+        ? " ORDER BY LOWER(COALESCE(display_name, '')) ASC, last_active DESC, id ASC LIMIT ? OFFSET ?"
+        : " ORDER BY last_active DESC, created_at DESC, id ASC LIMIT ? OFFSET ?";
   const now = Date.now();
   const onlineCutoff = now - 5 * 60 * 1000;
 
@@ -107,6 +116,10 @@ adminUsersRoutes.get("/users", requirePermission("manage_users"), async (c) => {
       } else {
         whereClauses.push("1 = 0");
       }
+    }
+    if (categoryParam && categoryParam.toLowerCase() !== "all") {
+      whereClauses.push("LOWER(COALESCE(users.category, 'General')) = LOWER(?)");
+      filterParams.push(categoryParam);
     }
 
     const searchWhere = q ? ` WHERE ${searchClauses.join(" OR ")}` : "";
@@ -290,6 +303,49 @@ adminUsersRoutes.get("/users/:id", requirePermission("manage_users"), async (c) 
     if (!u) {
       return adminError(c, 404, "USER_NOT_FOUND", "Student not found");
     }
+    let premiumData: {
+      isPremium: boolean;
+      premiumStatus: string;
+      premiumExpiresAt: number;
+      premiumIsLifetime: boolean;
+      premiumPlanName: string;
+    } = {
+      isPremium: false,
+      premiumStatus: "NONE",
+      premiumExpiresAt: 0,
+      premiumIsLifetime: false,
+      premiumPlanName: "",
+    };
+    try {
+      const hasPremium = Boolean(
+        await db
+          .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'premium_entitlements' LIMIT 1")
+          .first()
+      );
+      if (hasPremium) {
+        const ent = await db
+          .prepare("SELECT plan_name, expires_at, is_lifetime, status FROM premium_entitlements WHERE user_id = ? LIMIT 1")
+          .bind(userId)
+          .first<{ plan_name?: string; expires_at?: number | null; is_lifetime?: number; status?: string }>();
+        if (ent) {
+          const now = Date.now();
+          const st = String(ent.status || "").toUpperCase();
+          const exp = Number(ent.expires_at || 0);
+          const life = Number(ent.is_lifetime || 0) === 1;
+          const active = st === "ACTIVE" && (life || !ent.expires_at || exp > now);
+          premiumData = {
+            isPremium: active,
+            premiumStatus: st === "REVOKED" ? "REVOKED" : active ? "ACTIVE" : "EXPIRED",
+            premiumExpiresAt: exp,
+            premiumIsLifetime: life,
+            premiumPlanName: String(ent.plan_name || "Eve Premium"),
+          };
+        }
+      }
+    } catch {
+      // Optional premium_entitlements lookup failure keeps NONE defaults.
+    }
+
     return c.json({
       success: true,
       data: {
@@ -302,6 +358,7 @@ adminUsersRoutes.get("/users/:id", requirePermission("manage_users"), async (c) 
         createdAt: u.created_at || 0,
         lastActive: u.last_active || 0,
         disabled: Boolean(u.disabled),
+        ...premiumData,
         username: hasTelegramUsername && u.telegram_username ? u.telegram_username : hasUsername ? u.username || "" : "",
         ...(hasTelegramUserId && u.telegram_user_id ? { telegramUserId: u.telegram_user_id } : {}),
         phone: hasPhone ? u.phone || "" : "",
@@ -334,6 +391,8 @@ adminUsersRoutes.post("/users/:id/status", requirePermission("manage_users"), as
     return adminError(c, 400, "INVALID_DISABLED_FLAG", "disabled must be a boolean");
   }
   const disabled = (body as { disabled: boolean }).disabled ? 1 : 0;
+  const rawReason = (body as Record<string, unknown>).reason;
+  const reason = typeof rawReason === "string" ? rawReason.trim().slice(0, 240) : "";
   const db = c.env.DB;
 
   const targetUser = await db
@@ -365,14 +424,43 @@ adminUsersRoutes.post("/users/:id/status", requirePermission("manage_users"), as
   const updateStmt = db.prepare("UPDATE users SET disabled = ? WHERE id = ?").bind(disabled, id);
   const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
     actionType: "USER_STATUS_TOGGLED",
-    description: `${disabled ? "Disabled" : "Enabled"} user account '${id}'`,
+    description: `${disabled ? "Suspended" : "Enabled"} student account '${id}'` + (reason ? ` (${reason})` : ""),
     targetType: "user",
     targetId: id,
-    metadata: { disabled: Boolean(disabled), targetEmail: targetUser.email },
+    metadata: { disabled: Boolean(disabled), ...(reason ? { reason } : {}), targetEmail: targetUser.email },
   });
 
   await runBatch(db, [updateStmt, auditStmt]);
-  return c.json({ success: true, data: { id, disabled: Boolean(disabled) } });
+  return c.json({ success: true, data: { id, disabled: Boolean(disabled), ...(reason ? { reason } : {}) } });
+});
+
+// GET /api/admin/users/:id/audit-actions - Recent admin audit log actions targeting this student
+adminUsersRoutes.get("/users/:id/audit-actions", requirePermission("manage_users"), async (c) => {
+  const userId = c.req.param("id");
+  const db = c.env.DB;
+  try {
+    const { results } = await db
+      .prepare(
+        `SELECT id, action_type, description, admin_email, timestamp
+         FROM admin_audit_log
+         WHERE target_type = 'user' AND target_id = ?
+         ORDER BY timestamp DESC
+         LIMIT 25`
+      )
+      .bind(userId)
+      .all<any>();
+    const list = (results || []).map((row) => ({
+      id: row.id,
+      actionType: row.action_type,
+      description: row.description,
+      adminEmail: row.admin_email || "",
+      timestamp: row.timestamp || 0,
+    }));
+    return c.json({ success: true, data: list });
+  } catch (err) {
+    console.error("[admin/users/:id/audit-actions] query failed:", err);
+    return adminError(c, 500, "USER_AUDIT_ACTIONS_FAILED", "Unable to load student audit actions");
+  }
 });
 
 // GET /api/admin/users/:id/attempts - Get user test attempts

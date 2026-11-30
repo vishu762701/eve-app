@@ -4,6 +4,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -451,6 +452,10 @@ public final class EveAdminModels {
         public final long createdAt;
         public final boolean isPremium;
         public final boolean isOnline;
+        public final String premiumStatus;
+        public final long premiumExpiresAt;
+        public final boolean premiumIsLifetime;
+        public final String premiumPlanName;
 
         public AdminStudentItem(
                 String id,
@@ -498,6 +503,31 @@ public final class EveAdminModels {
                 long createdAt,
                 boolean isPremium,
                 boolean isOnline) {
+            this(id, eveId, email, displayName, category, lastActive, disabled,
+                    username, phone, bio, photoUrl, dob, createdAt, isPremium, isOnline,
+                    isPremium ? "ACTIVE" : "NONE", 0L, false, "");
+        }
+
+        public AdminStudentItem(
+                String id,
+                String eveId,
+                String email,
+                String displayName,
+                String category,
+                long lastActive,
+                boolean disabled,
+                String username,
+                String phone,
+                String bio,
+                String photoUrl,
+                String dob,
+                long createdAt,
+                boolean isPremium,
+                boolean isOnline,
+                String premiumStatus,
+                long premiumExpiresAt,
+                boolean premiumIsLifetime,
+                String premiumPlanName) {
             this.id = id != null ? id : "";
             this.eveId = eveId != null ? eveId : "";
             this.email = email != null ? email : "";
@@ -513,12 +543,24 @@ public final class EveAdminModels {
             this.createdAt = createdAt;
             this.isPremium = isPremium;
             this.isOnline = isOnline;
+            this.premiumStatus = premiumStatus != null && !premiumStatus.isEmpty() ? premiumStatus : (isPremium ? "ACTIVE" : "NONE");
+            this.premiumExpiresAt = Math.max(0L, premiumExpiresAt);
+            this.premiumIsLifetime = premiumIsLifetime;
+            this.premiumPlanName = premiumPlanName != null ? premiumPlanName : "";
         }
 
         public AdminStudentItem withDisabled(boolean nextDisabled) {
             return new AdminStudentItem(
                     id, eveId, email, displayName, category, lastActive, nextDisabled,
-                    username, phone, bio, photoUrl, dob, createdAt, isPremium, isOnline);
+                    username, phone, bio, photoUrl, dob, createdAt, isPremium, isOnline,
+                    premiumStatus, premiumExpiresAt, premiumIsLifetime, premiumPlanName);
+        }
+
+        public AdminStudentItem withPremium(boolean nextPremium, String nextStatus, long nextExpiresAt, boolean nextLifetime, String nextPlan) {
+            return new AdminStudentItem(
+                    id, eveId, email, displayName, category, lastActive, disabled,
+                    username, phone, bio, photoUrl, dob, createdAt, nextPremium, isOnline,
+                    nextStatus, nextExpiresAt, nextLifetime, nextPlan);
         }
 
         public static List<AdminStudentItem> parseList(JSONArray arr) {
@@ -528,6 +570,7 @@ public final class EveAdminModels {
 
     public static final class StudentAttemptItem {
         public final String id;
+        public final String examId;
         public final String examName;
         public final double score;
         public final int total;
@@ -536,7 +579,12 @@ public final class EveAdminModels {
         public final long timestamp;
 
         public StudentAttemptItem(String id, String examName, double score, int total, int correct, int wrong, long timestamp) {
+            this(id, "", examName, score, total, correct, wrong, timestamp);
+        }
+
+        public StudentAttemptItem(String id, String examId, String examName, double score, int total, int correct, int wrong, long timestamp) {
             this.id = id != null ? id : "";
+            this.examId = examId != null ? examId : "";
             this.examName = examName != null ? examName : "Mock Test";
             this.score = score;
             this.total = total;
@@ -585,13 +633,13 @@ public final class EveAdminModels {
             this.currency = currency != null && !currency.trim().isEmpty() ? currency.trim().toUpperCase(Locale.US) : "INR";
             this.durationDays = Math.max(1, durationDays);
             this.isLifetime = isLifetime;
-            this.description = description != null && !description.trim().isEmpty() ? description.trim() : "Unlock EVE Premium access";
+            this.description = description != null ? description.trim() : "";
             this.benefits = benefits != null ? new ArrayList<>(benefits) : new ArrayList<>();
             this.qrEnabled = qrEnabled;
             this.upiEnabled = upiEnabled;
             this.sessionExpiryMinutes = Math.max(1, sessionExpiryMinutes);
-            this.merchantVpa = merchantVpa != null && !merchantVpa.trim().isEmpty() ? merchantVpa.trim() : "eve@upi";
-            this.merchantName = merchantName != null && !merchantName.trim().isEmpty() ? merchantName.trim() : "EVE Exams";
+            this.merchantVpa = merchantVpa != null && !merchantVpa.trim().isEmpty() ? merchantVpa.trim() : "evemocktest@upi";
+            this.merchantName = merchantName != null && !merchantName.trim().isEmpty() ? merchantName.trim() : "Eve Mock Test";
         }
 
         public JSONObject toPutJson() {
@@ -609,9 +657,16 @@ public final class EveAdminModels {
         public final String planName;
         public final int amount;
         public final String currency;
+        public final int durationDays;
+        public final boolean isLifetime;
         public final String paymentMethod;
+        public final String providerOrderId;
+        public final String providerPaymentId;
         public final String status;
+        public final String failureReason;
         public final long createdAt;
+        public final long expiresAt;
+        public final long paidAt;
 
         public PaymentTransactionItem(
                 String orderId,
@@ -622,14 +677,41 @@ public final class EveAdminModels {
                 String paymentMethod,
                 String status,
                 long createdAt) {
+            this(orderId, userEmail, planName, amount, currency, 30, false,
+                    paymentMethod, "", "", status, "", createdAt, 0L, 0L);
+        }
+
+        public PaymentTransactionItem(
+                String orderId,
+                String userEmail,
+                String planName,
+                int amount,
+                String currency,
+                int durationDays,
+                boolean isLifetime,
+                String paymentMethod,
+                String providerOrderId,
+                String providerPaymentId,
+                String status,
+                String failureReason,
+                long createdAt,
+                long expiresAt,
+                long paidAt) {
             this.orderId = orderId != null ? orderId : "";
             this.userEmail = userEmail != null ? userEmail : "";
             this.planName = planName != null ? planName : "";
             this.amount = amount;
             this.currency = currency != null ? currency : "INR";
+            this.durationDays = Math.max(0, durationDays);
+            this.isLifetime = isLifetime;
             this.paymentMethod = paymentMethod != null ? paymentMethod : "UPI";
+            this.providerOrderId = providerOrderId != null ? providerOrderId : "";
+            this.providerPaymentId = providerPaymentId != null ? providerPaymentId : "";
             this.status = status != null ? status : "PENDING";
+            this.failureReason = failureReason != null ? failureReason.trim() : "";
             this.createdAt = createdAt;
+            this.expiresAt = Math.max(0L, expiresAt);
+            this.paidAt = Math.max(0L, paidAt);
         }
 
         public static List<PaymentTransactionItem> parseList(JSONArray arr) {
@@ -659,12 +741,32 @@ public final class EveAdminModels {
 
     public static final class AdminMemberItem {
         public final String email;
+        public final String name;
+        public final long lastActive;
+        public final String addedBy;
+        public final long createdAt;
         public final boolean isOwner;
         public final String customTitle;
         public final Set<String> rights;
 
         public AdminMemberItem(String email, boolean isOwner, String customTitle, Set<String> rights) {
+            this(email, "", 0L, "", 0L, isOwner, customTitle, rights);
+        }
+
+        public AdminMemberItem(
+                String email,
+                String name,
+                long lastActive,
+                String addedBy,
+                long createdAt,
+                boolean isOwner,
+                String customTitle,
+                Set<String> rights) {
             this.email = email != null ? email : "";
+            this.name = name != null ? name.trim() : "";
+            this.lastActive = Math.max(0L, lastActive);
+            this.addedBy = addedBy != null ? addedBy.trim() : "";
+            this.createdAt = Math.max(0L, createdAt);
             this.isOwner = isOwner;
             this.customTitle = customTitle != null && !customTitle.isEmpty() ? customTitle : (isOwner ? "Owner" : "Admin");
             this.rights = rights != null ? Collections.unmodifiableSet(new HashSet<>(rights)) : Collections.emptySet();
@@ -1335,8 +1437,16 @@ public final class EveAdminModels {
 
     public static final class AppConfigModel {
         public final int minSupportedVersionCode;
+        public final int latestVersionCode;
+        public final String updateUrl;
+        public final String updateMessage;
         public final boolean maintenanceMode;
         public final String maintenanceMessage;
+        public final String maintenanceEta;
+        public final long maintenanceStartAt;
+        public final long maintenanceEndAt;
+        public final String maintenanceBannerType;
+        public final boolean maintenanceAdminBypass;
         public final String defaultPublishMode;
         public final String announcementChannelName;
         public final String announcementChannelAvatarUrl;
@@ -1345,6 +1455,12 @@ public final class EveAdminModels {
         public final String officialTelegramSupportUsername;
         public final String aiProvider;
         public final String aiModel;
+        public final Map<String, Boolean> aiEnabledProviders;
+        public final List<String> aiFailoverOrder;
+        public final int aiTimeoutMs;
+        public final Map<String, Boolean> configuredSecrets;
+        public final long updatedAt;
+        public final String updatedBy;
 
         public AppConfigModel(int minSupportedVersionCode, boolean maintenanceMode, String maintenanceMessage, String defaultPublishMode) {
             this(minSupportedVersionCode, maintenanceMode, maintenanceMessage, defaultPublishMode, "Announcements", "", "", "", "auto", "", "");
@@ -1403,10 +1519,52 @@ public final class EveAdminModels {
                 String aiProvider,
                 String aiModel,
                 String announcementChannelAvatarEmoji) {
+            this(minSupportedVersionCode, minSupportedVersionCode, "", "",
+                    maintenanceMode, maintenanceMessage, "", 0L, 0L, "info", true,
+                    defaultPublishMode, announcementChannelName, announcementChannelAvatarUrl, announcementChannelAvatarEmoji,
+                    officialTelegramChannelUsername, officialTelegramSupportUsername,
+                    aiProvider, aiModel, null, null, 30000, null, 0L, "");
+        }
+
+        public AppConfigModel(
+                int minSupportedVersionCode,
+                int latestVersionCode,
+                String updateUrl,
+                String updateMessage,
+                boolean maintenanceMode,
+                String maintenanceMessage,
+                String maintenanceEta,
+                long maintenanceStartAt,
+                long maintenanceEndAt,
+                String maintenanceBannerType,
+                boolean maintenanceAdminBypass,
+                String defaultPublishMode,
+                String announcementChannelName,
+                String announcementChannelAvatarUrl,
+                String announcementChannelAvatarEmoji,
+                String officialTelegramChannelUsername,
+                String officialTelegramSupportUsername,
+                String aiProvider,
+                String aiModel,
+                Map<String, Boolean> aiEnabledProviders,
+                List<String> aiFailoverOrder,
+                int aiTimeoutMs,
+                Map<String, Boolean> configuredSecrets,
+                long updatedAt,
+                String updatedBy) {
             this.minSupportedVersionCode = Math.max(1, minSupportedVersionCode);
+            this.latestVersionCode = Math.max(this.minSupportedVersionCode, latestVersionCode);
+            this.updateUrl = updateUrl != null ? updateUrl.trim() : "";
+            this.updateMessage = updateMessage != null ? updateMessage.trim() : "";
             this.maintenanceMode = maintenanceMode;
             this.maintenanceMessage = maintenanceMessage != null ? maintenanceMessage : "";
-            this.defaultPublishMode = defaultPublishMode != null && !defaultPublishMode.isEmpty() ? defaultPublishMode : "paused";
+            this.maintenanceEta = maintenanceEta != null ? maintenanceEta.trim() : "";
+            this.maintenanceStartAt = Math.max(0L, maintenanceStartAt);
+            this.maintenanceEndAt = Math.max(0L, maintenanceEndAt);
+            String cleanBannerType = maintenanceBannerType != null ? maintenanceBannerType.trim().toLowerCase(Locale.US) : "info";
+            this.maintenanceBannerType = "warning".equals(cleanBannerType) ? "warning" : "info";
+            this.maintenanceAdminBypass = maintenanceAdminBypass;
+            this.defaultPublishMode = defaultPublishMode != null && !defaultPublishMode.isEmpty() ? defaultPublishMode : "draft";
             this.announcementChannelName = announcementChannelName != null && !announcementChannelName.trim().isEmpty()
                     ? announcementChannelName.trim() : "Announcements";
             this.announcementChannelAvatarUrl = announcementChannelAvatarUrl != null ? announcementChannelAvatarUrl.trim() : "";
@@ -1416,6 +1574,55 @@ public final class EveAdminModels {
             String cleanProvider = aiProvider != null ? aiProvider.trim().toLowerCase(Locale.US) : "auto";
             this.aiProvider = cleanProvider.isEmpty() ? "auto" : cleanProvider;
             this.aiModel = aiModel != null ? aiModel.trim() : "";
+
+            LinkedHashMap<String, Boolean> enabled = new LinkedHashMap<>();
+            enabled.put("openrouter", true);
+            enabled.put("groq", true);
+            enabled.put("openai", true);
+            enabled.put("gemini", true);
+            if (aiEnabledProviders != null) {
+                for (Map.Entry<String, Boolean> e : aiEnabledProviders.entrySet()) {
+                    if (enabled.containsKey(e.getKey()) && e.getValue() != null) {
+                        enabled.put(e.getKey(), e.getValue());
+                    }
+                }
+            }
+            this.aiEnabledProviders = Collections.unmodifiableMap(enabled);
+
+            ArrayList<String> order = new ArrayList<>();
+            List<String> defaults = Arrays.asList("openrouter", "groq", "openai", "gemini");
+            if (aiFailoverOrder != null) {
+                for (String item : aiFailoverOrder) {
+                    if (item != null && defaults.contains(item) && !order.contains(item)) {
+                        order.add(item);
+                    }
+                }
+            }
+            for (String d : defaults) {
+                if (!order.contains(d)) {
+                    order.add(d);
+                }
+            }
+            this.aiFailoverOrder = Collections.unmodifiableList(order);
+            this.aiTimeoutMs = Math.max(5000, Math.min(90000, aiTimeoutMs > 0 ? aiTimeoutMs : 30000));
+
+            LinkedHashMap<String, Boolean> secrets = new LinkedHashMap<>();
+            if (configuredSecrets != null) {
+                secrets.putAll(configuredSecrets);
+            }
+            this.configuredSecrets = Collections.unmodifiableMap(secrets);
+            this.updatedAt = Math.max(0L, updatedAt);
+            this.updatedBy = updatedBy != null ? updatedBy.trim() : "";
+        }
+
+        public boolean isProviderEnabled(String provider) {
+            Boolean val = aiEnabledProviders.get(provider);
+            return val == null || val;
+        }
+
+        public boolean hasConfiguredSecret(String provider) {
+            Boolean val = configuredSecrets.get(provider);
+            return val != null && val;
         }
 
         public static AppConfigModel fromJson(JSONObject data) {
@@ -1429,14 +1636,36 @@ public final class EveAdminModels {
         public final String displayName;
         public final String planName;
         public final long expiresAt;
+        public final long activatedAt;
+        public final boolean isLifetime;
+        public final String status;
+        public final String source;
         public final boolean active;
 
         public PremiumUserItem(String userId, String email, String displayName, String planName, long expiresAt, boolean active) {
+            this(userId, email, displayName, planName, expiresAt, 0L, false, active ? "ACTIVE" : "EXPIRED", "PAYMENT", active);
+        }
+
+        public PremiumUserItem(
+                String userId,
+                String email,
+                String displayName,
+                String planName,
+                long expiresAt,
+                long activatedAt,
+                boolean isLifetime,
+                String status,
+                String source,
+                boolean active) {
             this.userId = userId != null ? userId : "";
             this.email = email != null ? email : "";
             this.displayName = displayName != null ? displayName : "";
             this.planName = planName != null ? planName : "";
             this.expiresAt = expiresAt;
+            this.activatedAt = Math.max(0L, activatedAt);
+            this.isLifetime = isLifetime;
+            this.status = status != null && !status.trim().isEmpty() ? status.trim().toUpperCase(Locale.US) : (active ? "ACTIVE" : "EXPIRED");
+            this.source = source != null ? source : "";
             this.active = active;
         }
 

@@ -41,6 +41,7 @@ public class EveAdminAuditLogFragment extends BaseFragment {
     public static final String CAT_STUDENTS = "students";
     public static final String CAT_CONTENT = "content";
     public static final String CAT_SYSTEM = "system";
+    public static final String CAT_CONFIG = "config";
     public static final String CAT_ALL = "all";
 
     private static final int MENU_SEARCH = 1;
@@ -60,6 +61,7 @@ public class EveAdminAuditLogFragment extends BaseFragment {
             "'?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'?");
 
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
+    private final boolean configChangesOnly;
     private UniversalRecyclerView listView;
     private EveAdminUiChrome.Chrome chrome;
     private ActionBarMenuItem searchItem;
@@ -76,6 +78,17 @@ public class EveAdminAuditLogFragment extends BaseFragment {
     private List<EveAdminModels.AuditLogEntry> entries = Collections.emptyList();
     private final List<EveAdminModels.AuditLogEntry> filteredEntries = new ArrayList<>();
     private final EveAdminUiChrome.AutoSyncController autoSync = new EveAdminUiChrome.AutoSyncController(this::reload);
+
+    public EveAdminAuditLogFragment() {
+        this(false);
+    }
+
+    public EveAdminAuditLogFragment(boolean configChangesOnly) {
+        this.configChangesOnly = configChangesOnly;
+        if (configChangesOnly) {
+            this.selectedCategory = CAT_CONFIG;
+        }
+    }
 
     @Override
     public boolean onFragmentCreate() {
@@ -123,7 +136,7 @@ public class EveAdminAuditLogFragment extends BaseFragment {
             }
             return false;
         }
-        if (selectedCategory != null) {
+        if (!configChangesOnly && selectedCategory != null) {
             if (invoked) {
                 selectedCategory = null;
                 applyFilter(searchQuery);
@@ -161,7 +174,7 @@ public class EveAdminAuditLogFragment extends BaseFragment {
                     @Override
                     public void onItemClick(int id) {
                         if (id == -1) {
-                            if (selectedCategory != null) {
+                            if (!configChangesOnly && selectedCategory != null) {
                                 selectedCategory = null;
                                 applyFilter(searchQuery);
                             } else {
@@ -296,8 +309,14 @@ public class EveAdminAuditLogFragment extends BaseFragment {
             if (!activeAdmin.isEmpty() && !activeAdmin.equalsIgnoreCase(e.adminEmail)) {
                 continue;
             }
-            if (activeCat != null && !CAT_ALL.equals(activeCat) && !activeCat.equals(classifyCategory(e.actionType))) {
-                continue;
+            if (activeCat != null && !CAT_ALL.equals(activeCat)) {
+                if (CAT_CONFIG.equals(activeCat)) {
+                    if (!isConfigChangeEntry(e.actionType)) {
+                        continue;
+                    }
+                } else if (!activeCat.equals(classifyCategory(e.actionType))) {
+                    continue;
+                }
             }
             if (q.isEmpty()
                     || formatHumanTitle(e).toLowerCase(Locale.US).contains(q)
@@ -648,11 +667,21 @@ public class EveAdminAuditLogFragment extends BaseFragment {
         return CAT_SYSTEM;
     }
 
+    private static boolean isConfigChangeEntry(String actionType) {
+        String upper = actionType != null ? actionType.trim().toUpperCase(Locale.US) : "";
+        return "CONFIG_UPDATED".equals(upper)
+                || "MAINTENANCE_TOGGLED".equals(upper)
+                || upper.startsWith("APP_CONTENT_")
+                || "FLOATING_LINK_UPDATED".equals(upper)
+                || upper.startsWith("ANNOUNCEMENT_CHANNEL_");
+    }
+
     private static String categoryTitle(String cat) {
         if (CAT_EXAMS.equals(cat)) return "Exams & Tests";
         if (CAT_STUDENTS.equals(cat)) return "Students & Premium";
         if (CAT_CONTENT.equals(cat)) return "Content & Polls";
         if (CAT_SYSTEM.equals(cat)) return "Admin & System";
+        if (CAT_CONFIG.equals(cat)) return "Config Change History";
         return "All Activity";
     }
 

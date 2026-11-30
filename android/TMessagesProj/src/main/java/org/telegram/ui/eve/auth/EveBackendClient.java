@@ -88,7 +88,15 @@ public final class EveBackendClient {
     public static final class AppConfigResult {
         public final boolean maintenanceMode;
         public final String maintenanceMessage;
+        public final String maintenanceEta;
+        public final long maintenanceStartAt;
+        public final long maintenanceEndAt;
+        public final String maintenanceBannerType;
+        public final boolean maintenanceAdminBypass;
         public final int minSupportedVersionCode;
+        public final int latestVersionCode;
+        public final String updateUrl;
+        public final String updateMessage;
         public final String defaultPublishMode;
         public final String announcementChannelName;
         public final String announcementChannelAvatarUrl;
@@ -151,10 +159,45 @@ public final class EveBackendClient {
                 String aiProvider,
                 String aiModel,
                 String announcementChannelAvatarEmoji) {
+            this(maintenanceMode, maintenanceMessage, "", 0L, 0L, "info", true,
+                    minSupportedVersionCode, Math.max(1, minSupportedVersionCode), "", "",
+                    defaultPublishMode, announcementChannelName, announcementChannelAvatarUrl,
+                    announcementChannelAvatarEmoji, officialTelegramChannelUsername, officialTelegramSupportUsername,
+                    aiProvider, aiModel);
+        }
+
+        public AppConfigResult(
+                boolean maintenanceMode,
+                String maintenanceMessage,
+                String maintenanceEta,
+                long maintenanceStartAt,
+                long maintenanceEndAt,
+                String maintenanceBannerType,
+                boolean maintenanceAdminBypass,
+                int minSupportedVersionCode,
+                int latestVersionCode,
+                String updateUrl,
+                String updateMessage,
+                String defaultPublishMode,
+                String announcementChannelName,
+                String announcementChannelAvatarUrl,
+                String announcementChannelAvatarEmoji,
+                String officialTelegramChannelUsername,
+                String officialTelegramSupportUsername,
+                String aiProvider,
+                String aiModel) {
             this.maintenanceMode = maintenanceMode;
             this.maintenanceMessage = maintenanceMessage != null ? maintenanceMessage : "";
+            this.maintenanceEta = maintenanceEta != null ? maintenanceEta.trim() : "";
+            this.maintenanceStartAt = Math.max(0L, maintenanceStartAt);
+            this.maintenanceEndAt = Math.max(0L, maintenanceEndAt);
+            this.maintenanceBannerType = "warning".equalsIgnoreCase(maintenanceBannerType) ? "warning" : "info";
+            this.maintenanceAdminBypass = maintenanceAdminBypass;
             this.minSupportedVersionCode = minSupportedVersionCode;
-            this.defaultPublishMode = defaultPublishMode != null && !defaultPublishMode.isEmpty() ? defaultPublishMode : "paused";
+            this.latestVersionCode = Math.max(Math.max(1, minSupportedVersionCode), latestVersionCode);
+            this.updateUrl = updateUrl != null ? updateUrl.trim() : "";
+            this.updateMessage = updateMessage != null ? updateMessage.trim() : "";
+            this.defaultPublishMode = defaultPublishMode != null && !defaultPublishMode.isEmpty() ? defaultPublishMode : "draft";
             this.announcementChannelName = announcementChannelName != null && !announcementChannelName.trim().isEmpty()
                     ? announcementChannelName.trim() : "Announcements";
             this.announcementChannelAvatarUrl = announcementChannelAvatarUrl != null ? announcementChannelAvatarUrl.trim() : "";
@@ -171,7 +214,15 @@ public final class EveBackendClient {
             try {
                 obj.put("maintenanceMode", maintenanceMode);
                 obj.put("maintenanceMessage", maintenanceMessage);
+                obj.put("maintenanceEta", maintenanceEta);
+                obj.put("maintenanceStartAt", maintenanceStartAt);
+                obj.put("maintenanceEndAt", maintenanceEndAt);
+                obj.put("maintenanceBannerType", maintenanceBannerType);
+                obj.put("maintenanceAdminBypass", maintenanceAdminBypass);
                 obj.put("minSupportedVersionCode", minSupportedVersionCode);
+                obj.put("latestVersionCode", latestVersionCode);
+                obj.put("updateUrl", updateUrl);
+                obj.put("updateMessage", updateMessage);
                 obj.put("defaultPublishMode", defaultPublishMode);
                 obj.put("announcementChannelName", announcementChannelName);
                 obj.put("announcementChannelAvatarUrl", announcementChannelAvatarUrl);
@@ -187,7 +238,7 @@ public final class EveBackendClient {
 
         public static AppConfigResult fromJson(JSONObject data) {
             if (data == null) {
-                return new AppConfigResult(false, "", 1, "paused", "Announcements", "", "", "", "auto", "", "");
+                return new AppConfigResult(false, "", 1, "draft", "Announcements", "", "", "", "auto", "", "");
             }
             boolean maint = data.has("maintenanceMode")
                     ? data.optBoolean("maintenanceMode", false)
@@ -195,11 +246,28 @@ public final class EveBackendClient {
             String msg = optCleanString(data, "maintenanceMessage",
                     optCleanString(data, "maintenance_message",
                             "Eve Mock Test is currently undergoing scheduled maintenance. Please check back shortly."));
+            String eta = optCleanString(data, "maintenanceEta", optCleanString(data, "maintenance_eta", ""));
+            long startAt = data.has("maintenanceStartAt")
+                    ? data.optLong("maintenanceStartAt", 0L)
+                    : data.optLong("maintenance_start_at", 0L);
+            long endAt = data.has("maintenanceEndAt")
+                    ? data.optLong("maintenanceEndAt", 0L)
+                    : data.optLong("maintenance_end_at", 0L);
+            String bannerType = optCleanString(data, "maintenanceBannerType",
+                    optCleanString(data, "maintenance_banner_type", "info"));
+            boolean adminBypass = data.has("maintenanceAdminBypass")
+                    ? data.optBoolean("maintenanceAdminBypass", true)
+                    : data.optBoolean("maintenance_admin_bypass", true);
             int minVer = data.has("minSupportedVersionCode")
                     ? data.optInt("minSupportedVersionCode", 1)
                     : data.optInt("minimum_supported_version_code", 1);
+            int latestVer = data.has("latestVersionCode")
+                    ? data.optInt("latestVersionCode", Math.max(1, minVer))
+                    : data.optInt("latest_version_code", Math.max(1, minVer));
+            String updUrl = optCleanString(data, "updateUrl", optCleanString(data, "update_url", ""));
+            String updMsg = optCleanString(data, "updateMessage", optCleanString(data, "update_message", ""));
             String pub = optCleanString(data, "defaultPublishMode",
-                    optCleanString(data, "default_publish_mode", "paused"));
+                    optCleanString(data, "default_publish_mode", "draft"));
             String chName = optCleanString(data, "announcementChannelName",
                     optCleanString(data, "announcement_channel_name", "Announcements"));
             String chAvatar = optCleanString(data, "announcementChannelAvatarUrl",
@@ -214,7 +282,9 @@ public final class EveBackendClient {
                     optCleanString(data, "ai_provider", "auto"));
             String aiModel = optCleanString(data, "aiModel",
                     optCleanString(data, "ai_model", ""));
-            return new AppConfigResult(maint, msg, minVer, pub, chName, chAvatar, tgChannel, tgSupport, aiProvider, aiModel, chAvatarEmoji);
+            return new AppConfigResult(maint, msg, eta, startAt, endAt, bannerType, adminBypass,
+                    minVer, latestVer, updUrl, updMsg, pub, chName, chAvatar, chAvatarEmoji,
+                    tgChannel, tgSupport, aiProvider, aiModel);
         }
     }
 
@@ -310,7 +380,8 @@ public final class EveBackendClient {
             this.accountDisabled = this.kind == ErrorKind.ACCOUNT_DISABLED;
             this.unauthorized = this.kind == ErrorKind.UNAUTHORIZED;
             this.maintenanceMode = this.kind == ErrorKind.MAINTENANCE_MODE
-                    || "MAINTENANCE_MODE".equalsIgnoreCase(this.serverCode);
+                    || "MAINTENANCE_MODE".equalsIgnoreCase(this.serverCode)
+                    || "MAINTENANCE_ACTIVE".equalsIgnoreCase(this.serverCode);
             this.maintenanceMessage = maintenanceMessage != null && !maintenanceMessage.isEmpty()
                     ? maintenanceMessage
                     : (message != null ? message : "");
@@ -686,12 +757,12 @@ public final class EveBackendClient {
                 throw new BackendException(401, path, serverCode.isEmpty() ? "AUTH_REQUIRED" : serverCode,
                         ErrorKind.UNAUTHORIZED, errMsg.isEmpty() ? "Authentication expired." : errMsg);
             }
-            if (code == 503 && "MAINTENANCE_MODE".equalsIgnoreCase(serverCode)) {
+            if (code == 503 && ("MAINTENANCE_MODE".equalsIgnoreCase(serverCode) || "MAINTENANCE_ACTIVE".equalsIgnoreCase(serverCode))) {
                 String maintMsg = parsedErr != null
                         ? optCleanString(parsedErr, "maintenanceMessage", errMsg)
                         : errMsg;
                 notifyMaintenanceDetected(maintMsg);
-                throw new BackendException(503, path, "MAINTENANCE_MODE", ErrorKind.MAINTENANCE_MODE, maintMsg, maintMsg);
+                throw new BackendException(503, path, serverCode.isEmpty() ? "MAINTENANCE_ACTIVE" : serverCode, ErrorKind.MAINTENANCE_MODE, maintMsg, maintMsg);
             }
             if (errMsg.isEmpty()) errMsg = "Upload failed (" + code + ").";
             throw new BackendException(code, path, serverCode, ErrorKind.CLIENT_BAD_REQUEST, errMsg);
@@ -789,13 +860,13 @@ public final class EveBackendClient {
                     : "Request rejected (" + response.statusCode + ").";
             throw new BackendException(response.statusCode, path, serverCode, ErrorKind.CLIENT_BAD_REQUEST, err);
         }
-        if (response.statusCode == 503 && "MAINTENANCE_MODE".equalsIgnoreCase(serverCode)) {
+        if (response.statusCode == 503 && ("MAINTENANCE_MODE".equalsIgnoreCase(serverCode) || "MAINTENANCE_ACTIVE".equalsIgnoreCase(serverCode))) {
             String fallbackMsg = "Eve Mock Test is currently undergoing scheduled maintenance. Please check back shortly.";
             String err = parsed != null
                     ? optCleanString(parsed, "maintenanceMessage", optCleanString(parsed, "error", fallbackMsg))
                     : fallbackMsg;
             notifyMaintenanceDetected(err);
-            throw new BackendException(503, path, "MAINTENANCE_MODE", ErrorKind.MAINTENANCE_MODE, err, err);
+            throw new BackendException(503, path, serverCode.isEmpty() ? "MAINTENANCE_ACTIVE" : serverCode, ErrorKind.MAINTENANCE_MODE, err, err);
         }
         if (response.statusCode < 200 || response.statusCode >= 300) {
             String err = parsed != null

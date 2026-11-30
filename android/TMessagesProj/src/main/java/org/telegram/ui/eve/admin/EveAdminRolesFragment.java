@@ -1,19 +1,29 @@
 package org.telegram.ui.eve.admin;
 
+import static org.telegram.messenger.AndroidUtilities.dp;
+
+import android.app.Activity;
 import android.content.Context;
+import android.text.InputType;
+import android.text.TextUtils;
 import android.view.View;
+import android.widget.LinearLayout;
 
 import androidx.annotation.Nullable;
 
+import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
+import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.BulletinFactory;
+import org.telegram.ui.Components.EditTextBoldCursor;
 import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.IconBackgroundColors;
 import org.telegram.ui.Components.ItemOptions;
+import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
@@ -27,7 +37,8 @@ import java.util.Locale;
 
 /**
  * Telegram Settings-style Admin Roles & Permissions directory.
- * Tapping '+' or any member opens {@link EveAdminRoleEditFragment}.
+ * Owner rows show Owner chip and open read-only inspection; Admin rows show Name, Email,
+ * readable permission count ("All permissions" or "N of 13 permissions"), Last active, and Added by.
  */
 public class EveAdminRolesFragment extends BaseFragment {
 
@@ -113,7 +124,7 @@ public class EveAdminRolesFragment extends BaseFragment {
                         if (id == -1) {
                             finishFragment();
                         } else if (id == MENU_ADD) {
-                            presentFragment(new EveAdminRoleEditFragment(null, EveAdminRolesFragment.this::reload));
+                            promptAddAdminEmail();
                         }
                     }
                 },
@@ -123,7 +134,7 @@ public class EveAdminRolesFragment extends BaseFragment {
 
         if (simpleActionBar != null) {
             SimpleActionBarMenu menu = simpleActionBar.createMenu();
-            EveAdminUiChrome.attachSearchItem(menu, MENU_SEARCH, "Search admin email or role", getResourceProvider(), q -> {
+            EveAdminUiChrome.attachSearchItem(menu, MENU_SEARCH, "Search admin name, email or role", getResourceProvider(), q -> {
                 searchQuery = q;
                 applyFilter();
             });
@@ -196,6 +207,7 @@ public class EveAdminRolesFragment extends BaseFragment {
             if (a == null) continue;
             if (q.isEmpty()
                     || a.email.toLowerCase(Locale.US).contains(q)
+                    || a.name.toLowerCase(Locale.US).contains(q)
                     || a.customTitle.toLowerCase(Locale.US).contains(q)) {
                 filteredAdmins.add(a);
             }
@@ -270,7 +282,7 @@ public class EveAdminRolesFragment extends BaseFragment {
             for (int idx : ownerIndices) {
                 items.add(buildAdminRow(idx, filteredAdmins.get(idx)));
             }
-            items.add(UItem.asShadow(null));
+            items.add(UItem.asShadow("Built-in owner accounts hold full immutable rights."));
         }
 
         items.add(UItem.asHeader("Administrators"));
@@ -285,17 +297,69 @@ public class EveAdminRolesFragment extends BaseFragment {
     }
 
     private UItem buildAdminRow(int index, EveAdminModels.AdminMemberItem a) {
-        String permsText = a.isOwner ? "All " + EveAdminModels.ALL_RIGHTS.length + " permissions" : (a.rights.size() + " permission(s)");
-        String sub = a.email + " • " + permsText;
+        int totalRights = EveAdminModels.ALL_RIGHTS.length;
+        String permsText = (a.isOwner || a.rights.size() >= totalRights)
+                ? "All permissions"
+                : (a.rights.size() + " of " + totalRights + " permissions");
+
+        String titleName = !TextUtils.isEmpty(a.name) ? a.name : a.customTitle;
+        StringBuilder sub = new StringBuilder();
+        sub.append(a.email);
+        if (!TextUtils.isEmpty(a.name) && !TextUtils.isEmpty(a.customTitle)) {
+            sub.append(" • ").append(a.customTitle);
+        }
+        sub.append("\n").append(permsText);
+        String lastActivePart = a.lastActive > 0L
+                ? ("Last active " + EveAdminUiChrome.formatDate(a.lastActive))
+                : "Last active N/A";
+        String addedByPart = !TextUtils.isEmpty(a.addedBy)
+                ? ("Added by " + a.addedBy)
+                : (a.isOwner ? "Built-in owner" : "Added by Owner");
+        sub.append(" • ").append(lastActivePart).append("\n").append(addedByPart);
+
         EveAdminUiChrome.AvatarRowCell.Payload payload = new EveAdminUiChrome.AvatarRowCell.Payload(
                 a.email,
-                a.customTitle,
-                sub,
+                titleName,
+                sub.toString(),
                 "",
                 a.isOwner ? "Owner" : "Admin",
                 a.isOwner ? EveAdminUiChrome.AvatarRowCell.BADGE_PURPLE : EveAdminUiChrome.AvatarRowCell.BADGE_BLUE
         );
         return EveAdminUiChrome.AvatarRowCell.Factory.of(BASE_ADMIN_ID + index, a, payload);
+    }
+
+    private void promptAddAdminEmail() {
+        Activity act = getParentActivity();
+        if (act == null) return;
+        Theme.ResourcesProvider rp = getResourceProvider();
+
+        LinearLayout layout = new LinearLayout(act);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        layout.setPadding(dp(24), dp(12), dp(24), dp(8));
+
+        EditTextBoldCursor emailInput = new EditTextBoldCursor(act);
+        emailInput.setHint("Google email (e.g. moderator@gmail.com)");
+        emailInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
+        emailInput.setSingleLine(true);
+        emailInput.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
+        emailInput.setHintTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteHintText, rp));
+        emailInput.setCursorColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp));
+        layout.addView(emailInput, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        new AlertDialog.Builder(act, rp)
+                .setTitle("Add Administrator (Step 1 of 3)")
+                .setMessage("Enter the new administrator's email. Next, choose permissions (none selected by default) and confirm.")
+                .setView(layout)
+                .setPositiveButton("Next: Choose Rights", (d, w) -> {
+                    String email = emailInput.getText() != null ? emailInput.getText().toString().trim().toLowerCase(Locale.US) : "";
+                    if (TextUtils.isEmpty(email) || !email.contains("@") || !email.contains(".")) {
+                        BulletinFactory.of(this).createErrorBulletin("Enter a valid email address.").show();
+                        return;
+                    }
+                    presentFragment(new EveAdminRoleEditFragment(email, this::reload));
+                })
+                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
+                .show();
     }
 
     private void onClick(UItem item, View view, int position, float x, float y) {
@@ -315,7 +379,7 @@ public class EveAdminRolesFragment extends BaseFragment {
         }
         EveAdminModels.AdminMemberItem member = (EveAdminModels.AdminMemberItem) item.object;
         ItemOptions options = ItemOptions.makeOptions(this, view);
-        options.add(R.drawable.msg_edit, "Edit Role & Permissions", () ->
+        options.add(R.drawable.msg_edit, member.isOwner ? "Inspect Owner Permissions" : "Edit Role & Permissions", () ->
                 presentFragment(new EveAdminRoleEditFragment(member, this::reload)));
         if (!member.isOwner) {
             options.add(R.drawable.msg_delete, "Remove Admin", true, () -> confirmRemoveAdmin(member));
@@ -325,44 +389,36 @@ public class EveAdminRolesFragment extends BaseFragment {
     }
 
     private void confirmRemoveAdmin(EveAdminModels.AdminMemberItem member) {
-        if (getParentActivity() == null) return;
+        if (getParentActivity() == null || member.isOwner) return;
         new AlertDialog.Builder(getParentActivity(), getResourceProvider())
                 .setTitle("Remove Admin")
-                .setMessage("Revoke admin access for " + member.email + "?")
+                .setMessage("Revoke all admin access for " + member.email + "?")
                 .setPositiveButton("Remove", (d, w) -> {
-                    final List<EveAdminModels.AdminMemberItem> prev = new ArrayList<>(admins);
-                    List<EveAdminModels.AdminMemberItem> remaining = new ArrayList<>(admins.size());
-                    for (EveAdminModels.AdminMemberItem m : admins) {
-                        if (!member.email.equalsIgnoreCase(m.email)) remaining.add(m);
-                    }
-                    EveAdminUiChrome.runWithUndo(
-                            this,
-                            "Admin removed",
-                            () -> {
-                                admins = remaining;
-                                applyFilter();
-                            },
-                            () -> {
-                                if (destroyed) return;
-                                admins = prev;
-                                applyFilter();
-                            },
-                            () -> {
-                                EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
-                                    @Override public void onSuccess(Void data) { if (!destroyed) reload(); }
-                                    @Override public void onError(String message, int httpStatus) {
-                                        if (destroyed) return;
-                                        admins = prev;
-                                        applyFilter();
-                                        BulletinFactory.of(EveAdminRolesFragment.this)
-                                                .createErrorBulletin(message != null ? message : "Remove failed.").show();
-                                    }
-                                };
-                                repo.runWithAdminToken(cb, token -> {
-                                    repo.removeAdmin(token, member.email);
-                                    repo.postSuccess(cb, null);
-                                });
-                            });
+                    EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
+                        @Override public void onSuccess(Void data) {
+                            if (destroyed) return;
+                            BulletinFactory.of(EveAdminRolesFragment.this).createSimpleBulletin(R.raw.ic_delete, "Admin removed").show();
+                            reload();
+                        }
+
+                        @Override public void onError(String message, int httpStatus) {
+                            if (destroyed) return;
+                            String msg = !TextUtils.isEmpty(message) ? message : "Remove failed.";
+                            if (getParentActivity() != null) {
+                                new AlertDialog.Builder(getParentActivity(), getResourceProvider())
+                                        .setTitle("Cannot Remove Admin")
+                                        .setMessage(msg)
+                                        .setPositiveButton(LocaleController.getString(R.string.Close), null)
+                                        .show();
+                            } else {
+                                BulletinFactory.of(EveAdminRolesFragment.this).createErrorBulletin(msg).show();
+                            }
+                        }
+                    };
+                    repo.runWithAdminToken(cb, token -> {
+                        repo.removeAdmin(token, member.email);
+                        repo.postSuccess(cb, null);
+                    });
                 })
                 .setNegativeButton("Cancel", null)
                 .makeRed(AlertDialog.BUTTON_POSITIVE)

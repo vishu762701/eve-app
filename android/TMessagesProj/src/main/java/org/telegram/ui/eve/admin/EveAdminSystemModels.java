@@ -302,16 +302,32 @@ public final class EveAdminSystemModels {
 
     public static EveAdminModels.AppConfigModel parseAppConfig(JSONObject data) {
         if (data == null) {
-            return new EveAdminModels.AppConfigModel(1, false, "", "paused", "Announcements", "", "", "", "auto", "", "");
+            return new EveAdminModels.AppConfigModel(1, false, "", "draft", "Announcements", "", "", "", "auto", "", "");
         }
         int minVer = data.has("minSupportedVersionCode")
                 ? data.optInt("minSupportedVersionCode", 1)
                 : data.optInt("minimum_supported_version_code", 1);
+        int latestVer = data.has("latestVersionCode")
+                ? data.optInt("latestVersionCode", minVer)
+                : data.optInt("latest_version_code", minVer);
+        String updateUrl = clean(data, "updateUrl", clean(data, "update_url", ""));
+        String updateMessage = clean(data, "updateMessage", clean(data, "update_message", ""));
         boolean maint = data.has("maintenanceMode")
                 ? data.optBoolean("maintenanceMode", false)
                 : data.optBoolean("maintenance_mode", false);
         String msg = clean(data, "maintenanceMessage", clean(data, "maintenance_message", ""));
-        String pub = clean(data, "defaultPublishMode", clean(data, "default_publish_mode", "paused"));
+        String eta = clean(data, "maintenanceEta", clean(data, "maintenance_eta", ""));
+        long maintStart = data.has("maintenanceStartAt")
+                ? data.optLong("maintenanceStartAt", 0L)
+                : data.optLong("maintenance_start_at", 0L);
+        long maintEnd = data.has("maintenanceEndAt")
+                ? data.optLong("maintenanceEndAt", 0L)
+                : data.optLong("maintenance_end_at", 0L);
+        String bannerType = clean(data, "maintenanceBannerType", clean(data, "maintenance_banner_type", "info"));
+        boolean adminBypass = data.has("maintenanceAdminBypass")
+                ? data.optBoolean("maintenanceAdminBypass", true)
+                : data.optBoolean("maintenance_admin_bypass", true);
+        String pub = clean(data, "defaultPublishMode", clean(data, "default_publish_mode", "draft"));
         String chName = clean(data, "announcementChannelName", clean(data, "announcement_channel_name", "Announcements"));
         String chAvatar = clean(data, "announcementChannelAvatarUrl", clean(data, "announcement_channel_avatar_url", ""));
         String chAvatarEmoji = clean(data, "announcementChannelAvatarEmoji", clean(data, "announcement_channel_avatar_emoji", ""));
@@ -319,7 +335,46 @@ public final class EveAdminSystemModels {
         String tgSupport = clean(data, "officialTelegramSupportUsername", clean(data, "official_telegram_support_username", ""));
         String aiProvider = clean(data, "aiProvider", clean(data, "ai_provider", "auto"));
         String aiModel = clean(data, "aiModel", clean(data, "ai_model", ""));
-        return new EveAdminModels.AppConfigModel(minVer, maint, msg, pub, chName, chAvatar, tgChannel, tgSupport, aiProvider, aiModel, chAvatarEmoji);
+
+        Map<String, Boolean> enabledProviders = new java.util.LinkedHashMap<>();
+        JSONObject enabledObj = data.optJSONObject("aiEnabledProviders");
+        if (enabledObj == null) enabledObj = data.optJSONObject("ai_enabled_providers");
+        if (enabledObj != null) {
+            for (String p : new String[]{"openrouter", "groq", "openai", "gemini"}) {
+                if (enabledObj.has(p)) enabledProviders.put(p, enabledObj.optBoolean(p, true));
+            }
+        }
+        List<String> failoverOrder = new ArrayList<>();
+        JSONArray orderArr = data.optJSONArray("aiFailoverOrder");
+        if (orderArr == null) orderArr = data.optJSONArray("ai_failover_order");
+        if (orderArr != null) {
+            for (int i = 0; i < orderArr.length(); i++) {
+                String v = orderArr.optString(i, "").trim().toLowerCase(java.util.Locale.US);
+                if (!v.isEmpty()) failoverOrder.add(v);
+            }
+        }
+        int aiTimeoutMs = data.has("aiTimeoutMs")
+                ? data.optInt("aiTimeoutMs", 30000)
+                : data.optInt("ai_timeout_ms", 30000);
+        Map<String, Boolean> secrets = new java.util.LinkedHashMap<>();
+        JSONObject secObj = data.optJSONObject("configuredSecrets");
+        if (secObj != null) {
+            for (String p : new String[]{"openrouter", "groq", "openai", "gemini"}) {
+                if (secObj.has(p)) secrets.put(p, secObj.optBoolean(p, false));
+            }
+        }
+        long updatedAt = data.has("updatedAt")
+                ? data.optLong("updatedAt", 0L)
+                : data.optLong("updated_at", 0L);
+        String updatedBy = clean(data, "updatedBy", clean(data, "updated_by", ""));
+
+        return new EveAdminModels.AppConfigModel(
+                minVer, latestVer, updateUrl, updateMessage,
+                maint, msg, eta, maintStart, maintEnd, bannerType, adminBypass,
+                pub, chName, chAvatar, chAvatarEmoji,
+                tgChannel, tgSupport,
+                aiProvider, aiModel, enabledProviders, failoverOrder, aiTimeoutMs,
+                secrets, updatedAt, updatedBy);
     }
 
     public static List<EveAdminModels.GenerationJobItem> parseGenerationJobList(JSONArray arr) {

@@ -32,6 +32,7 @@ export interface AiRouterResult {
 export interface AiRouterOptions extends PromptGenerationOptions {
   aiProvider?: string;
   aiModel?: string;
+  aiTimeoutMs?: number;
 }
 
 export const AUTO_PROVIDER_PRIORITY: AiConcreteProvider[] = [
@@ -42,10 +43,10 @@ export const AUTO_PROVIDER_PRIORITY: AiConcreteProvider[] = [
 ];
 
 export const DEFAULT_MODELS_BY_PROVIDER: Record<AiConcreteProvider, string> = {
-  openrouter: "google/gemini-2.5-pro",
-  groq: "llama-3.3-70b-versatile",
+  openrouter: "openrouter/free",
+  groq: "openai/gpt-oss-120b",
   openai: "gpt-4o-mini",
-  gemini: "gemini-2.5-flash",
+  gemini: "gemini-3.5-flash-lite",
 };
 
 const OPENAI_COMPAT_ENDPOINTS: Record<Exclude<AiConcreteProvider, "gemini">, string> = {
@@ -121,7 +122,8 @@ async function generateWithOpenAiCompatible(
   customPrompt: string,
   fetchFn: typeof fetch,
   options: PromptGenerationOptions,
-  db?: D1Database
+  db?: D1Database,
+  timeoutMs: number = 30_000
 ): Promise<GeneratedQuestionItem[]> {
   const endpoint = OPENAI_COMPAT_ENDPOINTS[provider];
   const CHUNK_SIZE = 10;
@@ -164,7 +166,7 @@ async function generateWithOpenAiCompatible(
             ],
             temperature: 0.4,
           }),
-          signal: AbortSignal.timeout(30_000),
+          signal: AbortSignal.timeout(timeoutMs),
         });
 
         if (!res.ok) {
@@ -276,12 +278,18 @@ export async function generateQuestionsWithRouter(
 ): Promise<AiRouterResult> {
   let configProvider = options.aiProvider;
   let configModel = options.aiModel;
+  let enabledMap: Record<AiConcreteProvider, boolean> | null = null;
+  let failoverOrder: AiConcreteProvider[] = AUTO_PROVIDER_PRIORITY;
+  let timeoutMs = options.aiTimeoutMs || 30_000;
 
   if ((!configProvider || configModel === undefined) && env.DB) {
     try {
       const cfg = await readAppConfig(env.DB);
       if (!configProvider) configProvider = cfg.aiProvider;
       if (configModel === undefined) configModel = cfg.aiModel;
+      enabledMap = cfg.aiEnabledProviders;
+      failoverOrder = cfg.aiFailoverOrder;
+      if (!options.aiTimeoutMs && cfg.aiTimeoutMs) timeoutMs = cfg.aiTimeoutMs;
     } catch {}
   }
 
@@ -290,15 +298,25 @@ export async function generateQuestionsWithRouter(
 
   let candidateProviders: AiConcreteProvider[];
   if (mode === "auto") {
-    candidateProviders = getConfiguredProviders(env);
+    const configuredSet = new Set(getConfiguredProviders(env));
+    candidateProviders = failoverOrder.filter(
+      (p) => configuredSet.has(p) && (!enabledMap || enabledMap[p] !== false)
+    );
     if (candidateProviders.length === 0) {
       throw new GeminiProviderError(
         GeminiErrorCode.CONFIGURATION_MISSING,
         500,
-        "No AI provider API key is configured (OPENROUTER_API_KEY, GROQ_API_KEY, OPENAI_API_KEY, or GEMINI_API_KEY)."
+        "No enabled AI provider API key is configured (OPENROUTER_API_KEY, GROQ_API_KEY, OPENAI_API_KEY, or GEMINI_API_KEY)."
       );
     }
   } else {
+    if (enabledMap && enabledMap[mode] === false) {
+      throw new GeminiProviderError(
+        GeminiErrorCode.CONFIGURATION_MISSING,
+        400,
+        `Selected AI provider '${mode}' is currently disabled in AI Test Factory settings.`
+      );
+    }
     const key = getApiKeyForProvider(env, mode);
     if (!key) {
       throw new GeminiProviderError(
@@ -309,6 +327,7 @@ export async function generateQuestionsWithRouter(
     }
     candidateProviders = [mode];
   }
+  void timeoutMs;
 
   let lastError: unknown = null;
 
@@ -352,7 +371,8 @@ export async function generateQuestionsWithRouter(
         customPrompt,
         fetchFn,
         options,
-        env.DB
+        env.DB,
+        timeoutMs
       );
       return { questions, provider, model: modelForProvider };
     } catch (err) {

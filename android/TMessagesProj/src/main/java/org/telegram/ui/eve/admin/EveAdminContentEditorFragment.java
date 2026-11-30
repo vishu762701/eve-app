@@ -49,7 +49,9 @@ public class EveAdminContentEditorFragment extends BaseFragment {
     private static final int ID_TITLE_INPUT = 201;
     private static final int ID_BODY_INPUT = 202;
     private static final int ID_LINK_INPUT = 203;
-    private static final int ID_SAVE_ROW = 301;
+    private static final int ID_PREVIEW_ROW = 301;
+    private static final int ID_PUBLIC_URL_COPY = 302;
+    private static final int ID_PUBLIC_URL_OPEN = 303;
 
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
     private final String mode;
@@ -69,6 +71,10 @@ public class EveAdminContentEditorFragment extends BaseFragment {
     private boolean saving = false;
     private boolean destroyed = false;
     private String errorText = "";
+    private String initialTitle = "";
+    private String initialBody = "";
+    private String initialLink = "";
+    private long updatedAtMs = 0L;
 
     public EveAdminContentEditorFragment(String mode, String screenLabel) {
         this.mode = mode != null ? mode : MODE_ABOUT;
@@ -144,7 +150,7 @@ public class EveAdminContentEditorFragment extends BaseFragment {
                     @Override
                     public void onItemClick(int id) {
                         if (id == -1) {
-                            finishFragment();
+                            handleBackPress();
                         } else if (id == MENU_SAVE) {
                             saveChanges();
                         }
@@ -162,6 +168,34 @@ public class EveAdminContentEditorFragment extends BaseFragment {
         fragmentView = chrome.rootView;
         reload();
         return chrome.rootView;
+    }
+
+    @Override
+    public boolean onBackPressed(boolean invoked) {
+        if (invoked && hasUnsavedChanges()) {
+            EveAdminUiChrome.showDiscardChangesDialog(this, this::finishFragment);
+            return false;
+        }
+        return super.onBackPressed(invoked);
+    }
+
+    private void handleBackPress() {
+        if (hasUnsavedChanges()) {
+            EveAdminUiChrome.showDiscardChangesDialog(this, this::finishFragment);
+        } else {
+            finishFragment();
+        }
+    }
+
+    private boolean hasUnsavedChanges() {
+        if (!hasLoadedOnce) return false;
+        if (isFloatingLinkMode()) {
+            String cur = linkInput != null && linkInput.getText() != null ? linkInput.getText().toString().trim() : "";
+            return !cur.equals(initialLink);
+        }
+        String curTitle = titleInput != null && titleInput.getText() != null ? titleInput.getText().toString().trim() : "";
+        String curBody = bodyInput != null && bodyInput.getText() != null ? bodyInput.getText().toString() : "";
+        return !curTitle.equals(initialTitle) || !curBody.equals(initialBody);
     }
 
     @Override
@@ -212,8 +246,9 @@ public class EveAdminContentEditorFragment extends BaseFragment {
                     loading = false;
                     hasLoadedOnce = true;
                     errorText = "";
+                    initialLink = urlText != null ? urlText.trim() : "";
                     if (linkInput != null) {
-                        linkInput.setText(urlText != null ? urlText : "");
+                        linkInput.setText(initialLink);
                     }
                     updateList();
                 }
@@ -246,12 +281,16 @@ public class EveAdminContentEditorFragment extends BaseFragment {
                     loading = false;
                     hasLoadedOnce = true;
                     errorText = "";
+                    initialTitle = obj != null ? obj.optString("title", screenLabel).trim() : screenLabel;
+                    initialBody = obj != null ? obj.optString("body", "") : "";
+                    updatedAtMs = obj != null ? Math.max(0L, obj.optLong("updated_at", obj.optLong("updatedAt", 0L))) : 0L;
                     if (titleInput != null) {
-                        titleInput.setText(obj != null ? obj.optString("title", screenLabel) : screenLabel);
+                        titleInput.setText(initialTitle);
                     }
                     if (bodyInput != null) {
-                        bodyInput.setText(obj != null ? obj.optString("body", "") : "");
+                        bodyInput.setText(initialBody);
                     }
+                    updateHeaderSubtitle();
                     updateList();
                 }
 
@@ -308,7 +347,7 @@ public class EveAdminContentEditorFragment extends BaseFragment {
         if (isFloatingLinkMode()) {
             items.add(UItem.asHeader("Community URL"));
             items.add(UItem.asCustom(ID_LINK_INPUT, linkContainer));
-            items.add(UItem.asShadow("Must start with http:// or https://, or leave empty to hide the home shortcut."));
+            items.add(UItem.asShadow("Must start with http:// or https://, or leave empty to hide the home shortcut. Tap the top-right checkmark to save."));
         } else {
             items.add(UItem.asHeader("Page Title"));
             items.add(UItem.asCustom(ID_TITLE_INPUT, titleContainer));
@@ -316,25 +355,91 @@ public class EveAdminContentEditorFragment extends BaseFragment {
 
             items.add(UItem.asHeader("Page Content"));
             items.add(UItem.asCustom(ID_BODY_INPUT, bodyContainer));
-            items.add(UItem.asShadow("Supports plain text or Markdown formatting."));
-        }
+            items.add(UItem.asShadow("Supports plain text or basic Markdown headings and links. Tap the top-right checkmark to publish."));
 
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_SAVE_ROW,
-                IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
-                R.drawable.ic_ab_done,
-                saving ? "Saving..." : "Save Changes",
-                "Publish update to EVE Cloud",
-                null));
-        items.add(UItem.asShadow(null));
+            items.add(UItem.asHeader("Preview & Public Link"));
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_PREVIEW_ROW,
+                    IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
+                    R.drawable.msg_openin,
+                    "Preview Page",
+                    "Inspect rendered title and body before publishing",
+                    "Preview"));
+            String publicUrl = getPublicLegalUrl();
+            if (!publicUrl.isEmpty()) {
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        ID_PUBLIC_URL_OPEN,
+                        IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
+                        R.drawable.msg_link,
+                        "Open Public Worker Page",
+                        publicUrl,
+                        "Open"));
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        ID_PUBLIC_URL_COPY,
+                        IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
+                        R.drawable.msg_copy,
+                        "Copy Public URL",
+                        "Play Console & web legal page link",
+                        "Copy"));
+            }
+            items.add(UItem.asShadow(updatedAtMs > 0L
+                    ? "Last updated: " + EveAdminUiChrome.formatDateTime(updatedAtMs)
+                    : "Not published yet — save changes to generate the public hosted page."));
+        }
+    }
+
+    private String getPublicLegalUrl() {
+        if (MODE_ABOUT.equals(mode)) {
+            return org.telegram.ui.eve.auth.EveBackendClient.DEFAULT_WORKER_BASE_URL + "/legal/about";
+        }
+        if (MODE_PRIVACY.equals(mode)) {
+            return org.telegram.ui.eve.auth.EveBackendClient.DEFAULT_WORKER_BASE_URL + "/legal/privacy";
+        }
+        if (MODE_TERMS.equals(mode)) {
+            return org.telegram.ui.eve.auth.EveBackendClient.DEFAULT_WORKER_BASE_URL + "/legal/terms";
+        }
+        return "";
+    }
+
+    private void updateHeaderSubtitle() {
+        if (simpleActionBar == null || isFloatingLinkMode()) return;
+        if (updatedAtMs > 0L) {
+            simpleActionBar.setSubtitle("Updated " + EveAdminUiChrome.formatDateTime(updatedAtMs));
+        } else {
+            simpleActionBar.setSubtitle("Hosted page copy");
+        }
     }
 
     private void onClick(UItem item, View view, int position, float x, float y) {
         if (item.id == ID_RETRY) {
             reload();
-        } else if (item.id == ID_SAVE_ROW) {
-            saveChanges();
+        } else if (item.id == ID_PREVIEW_ROW) {
+            showPagePreviewDialog();
+        } else if (item.id == ID_PUBLIC_URL_COPY) {
+            String url = getPublicLegalUrl();
+            if (!url.isEmpty() && AndroidUtilities.addToClipboard(url)) {
+                BulletinFactory.of(this).createCopyBulletin("Public URL copied").show();
+            }
+        } else if (item.id == ID_PUBLIC_URL_OPEN) {
+            String url = getPublicLegalUrl();
+            if (!url.isEmpty() && getParentActivity() != null) {
+                org.telegram.messenger.browser.Browser.openUrl(getParentActivity(), url);
+            }
         }
+    }
+
+    private void showPagePreviewDialog() {
+        if (getParentActivity() == null) return;
+        String title = titleInput != null && titleInput.getText() != null ? titleInput.getText().toString().trim() : screenLabel;
+        String body = bodyInput != null && bodyInput.getText() != null ? bodyInput.getText().toString().trim() : "";
+        String url = getPublicLegalUrl();
+        String msg = (body.isEmpty() ? "(No content entered yet)" : body)
+                + (!url.isEmpty() ? "\n\nPublic URL:\n" + url : "");
+        new org.telegram.ui.ActionBar.AlertDialog.Builder(getParentActivity(), getResourceProvider())
+                .setTitle(title.isEmpty() ? screenLabel : title)
+                .setMessage(msg)
+                .setPositiveButton(org.telegram.messenger.LocaleController.getString(R.string.Close), null)
+                .show();
     }
 
     private void saveChanges() {
@@ -376,6 +481,14 @@ public class EveAdminContentEditorFragment extends BaseFragment {
             public void onSuccess(Void data) {
                 if (destroyed) return;
                 saving = false;
+                if (isFloatingLinkMode()) {
+                    initialLink = linkInput != null && linkInput.getText() != null ? linkInput.getText().toString().trim() : "";
+                } else {
+                    initialTitle = titleInput != null && titleInput.getText() != null ? titleInput.getText().toString().trim() : "";
+                    initialBody = bodyInput != null && bodyInput.getText() != null ? bodyInput.getText().toString() : "";
+                    updatedAtMs = System.currentTimeMillis();
+                    updateHeaderSubtitle();
+                }
                 AndroidUtilities.hideKeyboard(fragmentView);
                 updateList();
                 BulletinFactory.of(EveAdminContentEditorFragment.this)

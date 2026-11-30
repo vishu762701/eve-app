@@ -63,7 +63,11 @@ public final class EveAdminUserModels {
                     EveAdminSystemModels.clean(o, "dob", ""),
                     o.optLong("createdAt", 0L),
                     o.optBoolean("isPremium", false),
-                    o.optBoolean("isOnline", onlineDefault)
+                    o.optBoolean("isOnline", onlineDefault),
+                    EveAdminSystemModels.clean(o, "premiumStatus", o.optBoolean("isPremium", false) ? "ACTIVE" : "NONE"),
+                    o.optLong("premiumExpiresAt", 0L),
+                    o.optBoolean("premiumIsLifetime", false),
+                    EveAdminSystemModels.clean(o, "premiumPlanName", "")
             ));
         }
         return out;
@@ -77,6 +81,7 @@ public final class EveAdminUserModels {
             if (o == null) continue;
             out.add(new EveAdminModels.StudentAttemptItem(
                     EveAdminSystemModels.clean(o, "id", ""),
+                    EveAdminSystemModels.clean(o, "examId", ""),
                     EveAdminSystemModels.clean(o, "examName", "Mock Test"),
                     o.optDouble("score", 0.0),
                     o.optInt("total", 0),
@@ -104,6 +109,10 @@ public final class EveAdminUserModels {
             }
             out.add(new EveAdminModels.AdminMemberItem(
                     EveAdminSystemModels.clean(o, "email", ""),
+                    EveAdminSystemModels.clean(o, "name", ""),
+                    o.optLong("lastActive", 0L),
+                    EveAdminSystemModels.clean(o, "addedBy", ""),
+                    o.optLong("createdAt", 0L),
                     o.optBoolean("isOwner", false),
                     EveAdminSystemModels.clean(o, "customTitle", "Admin"),
                     rightsSet

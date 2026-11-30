@@ -216,4 +216,93 @@ public class EveAdminMasteryT7Test {
         assertTrue(EveAdminConfig.hasRight(me, EveAdminModels.RIGHT_EXPORT_DATA));
         assertFalse(EveAdminConfig.hasRight(me, EveAdminModels.RIGHT_MANAGE_PREMIUM));
     }
+
+    @Test
+    public void batch1_appConfigDefaultsToDraft_parsesAllExtendedFields_and_telegramUsernameValidation() throws Exception {
+        EveAdminModels.AppConfigModel fallback = EveAdminModels.AppConfigModel.fromJson(null);
+        assertEquals("draft", fallback.defaultPublishMode);
+        assertEquals("info", fallback.maintenanceBannerType);
+        assertTrue(fallback.maintenanceAdminBypass);
+        assertEquals(30000, fallback.aiTimeoutMs);
+
+        JSONObject adminJson = new JSONObject("{"
+                + "\"minSupportedVersionCode\":12,"
+                + "\"latestVersionCode\":18,"
+                + "\"updateUrl\":\"https://eve.example.com/update\","
+                + "\"updateMessage\":\"Important fixes\","
+                + "\"maintenanceMode\":true,"
+                + "\"maintenanceMessage\":\"Back soon\","
+                + "\"maintenanceEta\":\"30 mins\","
+                + "\"maintenanceBannerType\":\"warning\","
+                + "\"maintenanceAdminBypass\":false,"
+                + "\"defaultPublishMode\":\"live\","
+                + "\"officialTelegramChannelUsername\":\"eve_channel\","
+                + "\"officialTelegramSupportUsername\":\"eve_help\","
+                + "\"aiProvider\":\"groq\","
+                + "\"aiModel\":\"openai/gpt-oss-120b\","
+                + "\"aiTimeoutMs\":45000,"
+                + "\"aiFailoverOrder\":[\"groq\",\"openrouter\",\"openai\",\"gemini\"],"
+                + "\"configuredSecrets\":{\"groq\":true,\"openrouter\":false},"
+                + "\"updatedBy\":\"owner@eve.app\","
+                + "\"updatedAt\":1730000000000"
+                + "}");
+        EveAdminModels.AppConfigModel parsed = EveAdminModels.AppConfigModel.fromJson(adminJson);
+        assertEquals(12, parsed.minSupportedVersionCode);
+        assertEquals(18, parsed.latestVersionCode);
+        assertEquals("https://eve.example.com/update", parsed.updateUrl);
+        assertEquals("30 mins", parsed.maintenanceEta);
+        assertEquals("warning", parsed.maintenanceBannerType);
+        assertFalse(parsed.maintenanceAdminBypass);
+        assertEquals("live", parsed.defaultPublishMode);
+        assertEquals("groq", parsed.aiProvider);
+        assertEquals(45000, parsed.aiTimeoutMs);
+        assertEquals("groq", parsed.aiFailoverOrder.get(0));
+        assertTrue(parsed.hasConfiguredSecret("groq"));
+        assertFalse(parsed.hasConfiguredSecret("openrouter"));
+        assertEquals("owner@eve.app", parsed.updatedBy);
+
+        assertEquals("eve_updates", EveAdminConfigSubScreens.normalizeTelegramUsername(" @eve_updates "));
+        assertTrue(EveAdminConfigSubScreens.isValidTelegramUsernameOrEmpty("eve_updates_1"));
+        assertFalse(EveAdminConfigSubScreens.isValidTelegramUsernameOrEmpty("1invalid"));
+        assertFalse(EveAdminConfigSubScreens.isValidTelegramUsernameOrEmpty("abc"));
+    }
+
+    @Test
+    public void batch1_studentPerformanceUnitsAndDecliningTrendAreAccurate() {
+        List<EveAdminModels.StudentAttemptItem> declineAttempts = Arrays.asList(
+                new EveAdminModels.StudentAttemptItem("a1", "ex1", "Mock 1", 0.2, 25, 1, 3, 1000L),
+                new EveAdminModels.StudentAttemptItem("a2", "ex1", "Mock 2", 0.0, 25, 0, 2, 2000L)
+        );
+        EveAdminStudentDetailFragment.PerformanceSummary summary =
+                EveAdminStudentDetailFragment.PerformanceSummary.compute(declineAttempts, 2000L);
+        assertEquals(2, summary.totalTests);
+        assertEquals(6, summary.totalAttemptedQuestions);
+        assertEquals(50, summary.totalQuestions);
+        assertTrue(summary.progressHeadline.contains("Slight Dip"));
+        assertTrue(summary.progressSubtitle.contains("pts"));
+    }
+
+    @Test
+    public void batch1_premiumTransactionsAndUsersParseHonestSnapshot() throws Exception {
+        JSONArray txArr = new JSONArray("[{"
+                + "\"orderId\":\"ORD_1\",\"userEmail\":\"s@eve.app\",\"planName\":\"Eve Premium\","
+                + "\"amount\":199,\"currency\":\"INR\",\"durationDays\":30,\"isLifetime\":false,"
+                + "\"paymentMethod\":\"upi\",\"providerOrderId\":\"po_1\",\"providerPaymentId\":\"pp_1\","
+                + "\"status\":\"FAILED\",\"failureReason\":\"Bank declined\",\"createdAt\":1000,\"expiresAt\":2000,\"paidAt\":0"
+                + "}]");
+        List<EveAdminModels.PaymentTransactionItem> txs = EveAdminModels.PaymentTransactionItem.parseList(txArr);
+        assertEquals(1, txs.size());
+        assertEquals("FAILED", txs.get(0).status);
+        assertEquals("Bank declined", txs.get(0).failureReason);
+        assertEquals("pp_1", txs.get(0).providerPaymentId);
+
+        JSONArray subArr = new JSONArray("[{"
+                + "\"userId\":\"u1\",\"email\":\"s@eve.app\",\"displayName\":\"Aarav\","
+                + "\"planName\":\"Eve Premium\",\"expiresAt\":9999999999999,\"isLifetime\":false,\"status\":\"REVOKED\""
+                + "}]");
+        List<EveAdminModels.PremiumUserItem> subs = EveAdminModels.PremiumUserItem.parseList(subArr);
+        assertEquals(1, subs.size());
+        assertFalse(subs.get(0).active);
+        assertEquals("REVOKED", subs.get(0).status);
+    }
 }

@@ -389,7 +389,11 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         org.telegram.ui.eve.auth.EveBackendClient.setMaintenanceSignalListener(message -> AndroidUtilities.runOnUIThread(() -> {
             if (getParentActivity() == null) return;
             if (!org.telegram.ui.eve.admin.EveAdminConfig.isAdminAvailable()) {
-                presentEveMaintenanceBlocker(message);
+                org.telegram.ui.eve.auth.EveBackendClient.AppConfigResult c = EveExamRepository.getInstance().getCachedAppConfig();
+                presentEveMaintenanceBlocker(
+                        message,
+                        c != null ? c.maintenanceEta : "",
+                        c != null ? c.maintenanceBannerType : "info");
             } else {
                 updateEveMaintenanceNoticeBar(true);
             }
@@ -411,7 +415,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         boolean isAdmin = org.telegram.ui.eve.admin.EveAdminConfig.isAdminAvailable();
         updateEveMaintenanceNoticeBar(maintOn && isAdmin);
         if (maintOn && !isAdmin) {
-            presentEveMaintenanceBlocker(cfg.maintenanceMessage);
+            presentEveMaintenanceBlocker(cfg.maintenanceMessage, cfg.maintenanceEta, cfg.maintenanceBannerType);
         }
     }
 
@@ -426,16 +430,16 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         }
     }
 
-    private void presentEveMaintenanceBlocker(String message) {
+    private void presentEveMaintenanceBlocker(String message, String eta, String bannerType) {
         if (parentLayout == null || getParentActivity() == null) {
             return;
         }
         BaseFragment top = parentLayout.getLastFragment();
         if (top instanceof org.telegram.ui.eve.auth.EveMaintenanceFragment) {
-            ((org.telegram.ui.eve.auth.EveMaintenanceFragment) top).updateMessage(message);
+            ((org.telegram.ui.eve.auth.EveMaintenanceFragment) top).updateStatus(message, eta, bannerType);
             return;
         }
-        presentFragment(new org.telegram.ui.eve.auth.EveMaintenanceFragment(message, () -> {
+        presentFragment(new org.telegram.ui.eve.auth.EveMaintenanceFragment(message, eta, bannerType, () -> {
             checkEveMaintenanceMode();
             EveExamRepository.getInstance().loadExams(true);
             loadEveHomeBanners();

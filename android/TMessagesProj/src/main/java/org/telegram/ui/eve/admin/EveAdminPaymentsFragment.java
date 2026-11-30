@@ -1,10 +1,18 @@
 package org.telegram.ui.eve.admin;
 
+import static org.telegram.messenger.AndroidUtilities.dp;
+
 import android.app.Activity;
 import android.content.Context;
+import android.content.Intent;
 import android.text.TextUtils;
+import android.util.TypedValue;
+import android.view.Gravity;
 import android.view.View;
 import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 
 import androidx.annotation.Nullable;
 
@@ -15,9 +23,11 @@ import org.telegram.ui.ActionBar.ActionBarMenuItem;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
+import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.IconBackgroundColors;
+import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
@@ -26,18 +36,22 @@ import org.telegram.ui.SettingsActivity;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 
 /**
- * Edge-to-Edge Payment Orders & Transactions screen replacing AlertDialog transaction lists.
+ * Edge-to-Edge Payment Orders screen with Telegram filter icon, status color coding,
+ * non-wrapping right-aligned amount rows, CSV export + totals, and Telegram Order Detail screen.
  */
 public class EveAdminPaymentsFragment extends BaseFragment {
 
     private static final int MENU_SEARCH = 1;
     private static final int MENU_FILTER = 2;
+    private static final int MENU_EXPORT_CSV = 3;
 
     private static final int ID_RETRY = 101;
+    private static final int ID_TOTALS = 102;
     private static final int BASE_TX_ID = 1000;
 
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
@@ -119,6 +133,8 @@ public class EveAdminPaymentsFragment extends BaseFragment {
                             finishFragment();
                         } else if (id == MENU_FILTER) {
                             showStatusFilterPicker();
+                        } else if (id == MENU_EXPORT_CSV) {
+                            exportOrdersCsv();
                         }
                     }
                 },
@@ -148,7 +164,8 @@ public class EveAdminPaymentsFragment extends BaseFragment {
                         }
                     });
             searchItem.setSearchFieldHint("Search order ID or student email");
-            menu.addItem(MENU_FILTER, R.drawable.msg_select, getResourceProvider());
+            menu.addItem(MENU_FILTER, R.drawable.menu_tag_filter, getResourceProvider());
+            menu.addItem(MENU_EXPORT_CSV, R.drawable.msg_share, getResourceProvider());
         }
 
         fragmentView = chrome.rootView;
@@ -209,7 +226,7 @@ public class EveAdminPaymentsFragment extends BaseFragment {
                         updateList();
                     }
                 };
-        repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.fetchTransactions(token, 100, serverFilter)));
+        repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.fetchTransactions(token, 200, serverFilter)));
     }
 
     private void applyLocalSearch(String query) {
@@ -221,7 +238,8 @@ public class EveAdminPaymentsFragment extends BaseFragment {
                     || tx.orderId.toLowerCase(Locale.US).contains(q)
                     || tx.userEmail.toLowerCase(Locale.US).contains(q)
                     || tx.planName.toLowerCase(Locale.US).contains(q)
-                    || tx.status.toLowerCase(Locale.US).contains(q)) {
+                    || tx.status.toLowerCase(Locale.US).contains(q)
+                    || tx.failureReason.toLowerCase(Locale.US).contains(q)) {
                 filteredTransactions.add(tx);
             }
         }
@@ -279,40 +297,52 @@ public class EveAdminPaymentsFragment extends BaseFragment {
             return;
         }
 
+        long paidRevenueInr = 0L;
+        int successCount = 0;
+        int pendingCount = 0;
+        int failedCount = 0;
+        int refundedCount = 0;
+        for (EveAdminModels.PaymentTransactionItem tx : filteredTransactions) {
+            String st = tx.status.toUpperCase(Locale.US);
+            if (isSuccessStatus(st)) {
+                successCount++;
+                paidRevenueInr += tx.amount;
+            } else if (isRefundedStatus(st)) {
+                refundedCount++;
+            } else if (isFailedStatus(st)) {
+                failedCount++;
+            } else {
+                pendingCount++;
+            }
+        }
+
+        items.add(UItem.asHeader("Order Summary"));
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_TOTALS,
+                IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
+                R.drawable.msg_payment_card,
+                "Paid Total: ₹" + paidRevenueInr,
+                successCount + " success • " + pendingCount + " pending • " + failedCount + " failed • " + refundedCount + " refunded",
+                filteredTransactions.size() + " orders"));
+        items.add(UItem.asShadow("Orders reflect checkout state and gateway webhooks. Export CSV from the share icon above."));
+
+        items.add(UItem.asHeader("Orders"));
         for (int i = 0; i < filteredTransactions.size(); i++) {
             EveAdminModels.PaymentTransactionItem tx = filteredTransactions.get(i);
-            String st = tx.status.toUpperCase(Locale.US);
-            int topColor;
-            int bottomColor;
-            int iconRes;
-            if (st.contains("PAID") || st.contains("SUCCESS") || st.contains("CAPTUR")) {
-                topColor = IconBackgroundColors.GREEN.top;
-                bottomColor = IconBackgroundColors.GREEN.bottom;
-                iconRes = R.drawable.settings_premium;
-            } else if (st.contains("FAIL") || st.contains("CANCEL") || st.contains("EXPIRE")) {
-                topColor = IconBackgroundColors.RED.top;
-                bottomColor = IconBackgroundColors.RED.bottom;
-                iconRes = R.drawable.msg_warning;
-            } else {
-                topColor = IconBackgroundColors.ORANGE.top;
-                bottomColor = IconBackgroundColors.ORANGE.bottom;
-                iconRes = R.drawable.msg_stats;
-            }
-
-            String currencyPrefix = "INR".equalsIgnoreCase(tx.currency) ? "₹" : (tx.currency + " ");
-            String title = currencyPrefix + tx.amount + " — " + (!TextUtils.isEmpty(tx.userEmail) ? tx.userEmail : tx.orderId);
-            String sub = (!TextUtils.isEmpty(tx.planName) ? tx.planName : "EVE Premium")
-                    + " • " + tx.paymentMethod
-                    + " • " + EveAdminUiChrome.formatDateTime(tx.createdAt);
-
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    BASE_TX_ID + i,
-                    topColor, bottomColor,
-                    iconRes,
-                    title,
-                    sub,
-                    st));
+            items.add(OrderRowCell.Factory.of(BASE_TX_ID + i, tx));
         }
+    }
+
+    private static boolean isSuccessStatus(String st) {
+        return st.contains("PAID") || st.contains("SUCCESS") || st.contains("CAPTUR");
+    }
+
+    private static boolean isRefundedStatus(String st) {
+        return st.contains("REFUND");
+    }
+
+    private static boolean isFailedStatus(String st) {
+        return st.contains("FAIL") || st.contains("CANCEL");
     }
 
     private void onClick(UItem item, View view, int position, float x, float y) {
@@ -322,15 +352,15 @@ public class EveAdminPaymentsFragment extends BaseFragment {
         }
         int idx = item.id - BASE_TX_ID;
         if (idx >= 0 && idx < filteredTransactions.size()) {
-            showOrderDetailDialog(filteredTransactions.get(idx));
+            presentFragment(new OrderDetailFragment(filteredTransactions.get(idx)));
         }
     }
 
     private void showStatusFilterPicker() {
         Activity activity = getParentActivity();
         if (activity == null) return;
-        final String[] labels = new String[] { "All Orders", "Paid", "Pending", "Failed" };
-        final String[] values = new String[] { "ALL", "PAID", "PENDING", "FAILED" };
+        final String[] labels = new String[]{"All Orders", "Success", "Pending", "Failed", "Refunded"};
+        final String[] values = new String[]{"ALL", "SUCCESS", "PENDING", "FAILED", "REFUNDED"};
         AlertDialog.Builder builder = new AlertDialog.Builder(activity, getResourceProvider());
         builder.setTitle("Filter Payment Orders");
         builder.setItems(labels, (d, which) -> {
@@ -341,26 +371,277 @@ public class EveAdminPaymentsFragment extends BaseFragment {
         showDialog(builder.create());
     }
 
-    private void showOrderDetailDialog(EveAdminModels.PaymentTransactionItem tx) {
-        Activity activity = getParentActivity();
-        if (activity == null) return;
-        String currencyPrefix = "INR".equalsIgnoreCase(tx.currency) ? "₹" : (tx.currency + " ");
-        String details = "Order ID: " + tx.orderId
-                + "\nStudent: " + (!TextUtils.isEmpty(tx.userEmail) ? tx.userEmail : "-")
-                + "\nPlan: " + (!TextUtils.isEmpty(tx.planName) ? tx.planName : "EVE Premium")
-                + "\nAmount: " + currencyPrefix + tx.amount
-                + "\nMethod: " + tx.paymentMethod
-                + "\nStatus: " + tx.status
-                + "\nCreated: " + EveAdminUiChrome.formatDateTime(tx.createdAt);
+    private void exportOrdersCsv() {
+        if (filteredTransactions.isEmpty()) {
+            BulletinFactory.of(this).createErrorBulletin("No orders available to export.").show();
+            return;
+        }
+        StringBuilder csv = new StringBuilder();
+        csv.append("orderId,userEmail,planName,amount,currency,paymentMethod,providerOrderId,providerPaymentId,status,failureReason,createdAt,expiresAt,paidAt\n");
+        for (EveAdminModels.PaymentTransactionItem tx : filteredTransactions) {
+            csv.append(csvCell(tx.orderId)).append(',')
+                    .append(csvCell(tx.userEmail)).append(',')
+                    .append(csvCell(tx.planName)).append(',')
+                    .append(tx.amount).append(',')
+                    .append(csvCell(tx.currency)).append(',')
+                    .append(csvCell(tx.paymentMethod)).append(',')
+                    .append(csvCell(tx.providerOrderId)).append(',')
+                    .append(csvCell(tx.providerPaymentId)).append(',')
+                    .append(csvCell(tx.status)).append(',')
+                    .append(csvCell(tx.failureReason)).append(',')
+                    .append(tx.createdAt).append(',')
+                    .append(tx.expiresAt).append(',')
+                    .append(tx.paidAt).append('\n');
+        }
+        String content = csv.toString();
+        Activity act = getParentActivity();
+        if (act != null) {
+            try {
+                Intent share = new Intent(Intent.ACTION_SEND);
+                share.setType("text/csv");
+                share.putExtra(Intent.EXTRA_SUBJECT, "EVE Payment Orders (" + filteredTransactions.size() + ")");
+                share.putExtra(Intent.EXTRA_TEXT, content);
+                act.startActivity(Intent.createChooser(share, "Export Payment Orders CSV"));
+                return;
+            } catch (Throwable ignored) {
+            }
+        }
+        if (AndroidUtilities.addToClipboard(content)) {
+            BulletinFactory.of(this).createCopyBulletin("Orders CSV copied to clipboard").show();
+        }
+    }
 
-        AlertDialog.Builder builder = new AlertDialog.Builder(activity, getResourceProvider());
-        builder.setTitle("Order Detail");
-        builder.setMessage(details);
-        builder.setPositiveButton("Copy Order ID", (d, w) -> {
-            AndroidUtilities.addToClipboard(tx.orderId);
-            BulletinFactory.of(this).createSimpleBulletin(R.raw.info, "Order ID copied").show();
-        });
-        builder.setNegativeButton("Close", null);
-        showDialog(builder.create());
+    private static String csvCell(@Nullable String value) {
+        if (value == null) return "\"\"";
+        String safe = value.replace("\"", "\"\"");
+        if (safe.startsWith("=") || safe.startsWith("+") || safe.startsWith("-") || safe.startsWith("@")) {
+            safe = "'" + safe;
+        }
+        return "\"" + safe + "\"";
+    }
+
+    // Bind custom OrderRowCell cleanly via UItem.Factory? Keep Factory explicit so UniversalAdapter handles recycling cleanly.
+    //Wait: Let's bind custom rows cleanly via OrderRowCell.Factory inside fillItems!
+    private static final class OrderRowCell extends FrameLayout implements Theme.Colorable {
+        private final Theme.ResourcesProvider rp;
+        private final TextView emailView;
+        private final TextView amountView;
+        private final TextView detailView;
+        private final TextView statusPill;
+        private String currentStatus = "";
+
+        OrderRowCell(Context context, Theme.ResourcesProvider rp) {
+            super(context);
+            this.rp = rp;
+            setPadding(dp(18), dp(12), dp(18), dp(12));
+
+            LinearLayout root = new LinearLayout(context);
+            root.setOrientation(LinearLayout.VERTICAL);
+
+            LinearLayout topRow = new LinearLayout(context);
+            topRow.setOrientation(LinearLayout.HORIZONTAL);
+            topRow.setGravity(Gravity.CENTER_VERTICAL);
+
+            emailView = new TextView(context);
+            emailView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15.5f);
+            emailView.setTypeface(AndroidUtilities.bold());
+            emailView.setSingleLine(true);
+            emailView.setEllipsize(TextUtils.TruncateAt.END);
+
+            amountView = new TextView(context);
+            amountView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15.5f);
+            amountView.setTypeface(AndroidUtilities.bold());
+            amountView.setSingleLine(true);
+
+            topRow.addView(emailView, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, 0, 0, 12, 0));
+            topRow.addView(amountView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+            root.addView(topRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+            LinearLayout bottomRow = new LinearLayout(context);
+            bottomRow.setOrientation(LinearLayout.HORIZONTAL);
+            bottomRow.setGravity(Gravity.TOP);
+
+            detailView = new TextView(context);
+            detailView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13f);
+            detailView.setMaxLines(3);
+            detailView.setEllipsize(TextUtils.TruncateAt.END);
+            detailView.setLineSpacing(dp(1.5f), 1f);
+
+            statusPill = new TextView(context);
+            statusPill.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
+            statusPill.setTypeface(AndroidUtilities.bold());
+            statusPill.setSingleLine(true);
+            statusPill.setPadding(dp(8), dp(3), dp(8), dp(3));
+
+            bottomRow.addView(detailView, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, 0, 4, 10, 0));
+            bottomRow.addView(statusPill, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 4, 0, 0));
+            root.addView(bottomRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+            addView(root, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+            updateColors();
+        }
+
+        void bind(EveAdminModels.PaymentTransactionItem tx) {
+            String topEmail = !TextUtils.isEmpty(tx.userEmail) ? tx.userEmail : tx.orderId;
+            emailView.setText(topEmail);
+            String curPrefix = "INR".equalsIgnoreCase(tx.currency) ? "₹" : (tx.currency + " ");
+            amountView.setText(curPrefix + tx.amount);
+
+            String st = tx.status != null ? tx.status.toUpperCase(Locale.US) : "PENDING";
+            currentStatus = st;
+            statusPill.setText(st);
+
+            StringBuilder sub = new StringBuilder();
+            sub.append(!TextUtils.isEmpty(tx.planName) ? tx.planName : "Eve Premium")
+                    .append(" • ").append(tx.paymentMethod)
+                    .append(" • ").append(EveAdminUiChrome.formatDateTime(tx.createdAt));
+            if (!TextUtils.isEmpty(tx.failureReason)) {
+                sub.append("\n").append(tx.failureReason);
+            }
+            detailView.setText(sub.toString());
+            updateColors();
+        }
+
+        @Override
+        public void updateColors() {
+            emailView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
+            amountView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
+            detailView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp));
+            int badgeColor;
+            if (isSuccessStatus(currentStatus)) {
+                badgeColor = Theme.getColor(Theme.key_windowBackgroundWhiteGreenText, rp);
+            } else if (isRefundedStatus(currentStatus)) {
+                badgeColor = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
+            } else if (isFailedStatus(currentStatus)) {
+                badgeColor = Theme.getColor(Theme.key_text_RedRegular, rp);
+            } else {
+                badgeColor = Theme.getColor(Theme.key_color_orange, rp);
+            }
+            statusPill.setTextColor(badgeColor);
+            statusPill.setBackground(Theme.createRoundRectDrawable(dp(10), Theme.multAlpha(badgeColor, 0.14f)));
+        }
+
+        @Override
+        public void addColorKeys(HashSet<Integer> colors) {
+            colors.add(Theme.key_windowBackgroundWhiteBlackText);
+            colors.add(Theme.key_windowBackgroundWhiteGrayText);
+            colors.add(Theme.key_windowBackgroundWhiteGreenText);
+            colors.add(Theme.key_text_RedRegular);
+            colors.add(Theme.key_color_orange);
+        }
+
+        public static final class Factory extends UItem.UItemFactory<OrderRowCell> {
+            static {
+                setup(new Factory());
+            }
+
+            static UItem of(int id, EveAdminModels.PaymentTransactionItem tx) {
+                UItem item = UItem.ofFactory(Factory.class);
+                item.id = id;
+                item.object = tx;
+                return item;
+            }
+
+            @Override
+            public OrderRowCell createView(Context context, RecyclerListView listView, int currentAccount, int classGuid, Theme.ResourcesProvider rp) {
+                return new OrderRowCell(context, rp);
+            }
+
+            @Override
+            public void bindView(View view, UItem item, boolean divider, UniversalAdapter adapter, UniversalRecyclerView listView) {
+                if (item.object instanceof EveAdminModels.PaymentTransactionItem) {
+                    ((OrderRowCell) view).bind((EveAdminModels.PaymentTransactionItem) item.object);
+                }
+            }
+
+            @Override
+            public boolean equals(UItem a, UItem b) {
+                return a.id == b.id;
+            }
+
+            @Override
+            public boolean contentsEquals(UItem a, UItem b) {
+                return a.object == b.object;
+            }
+        }
+    }
+
+    /**
+     * Telegram-style Order Detail screen showing full persisted order snapshot without fake actions.
+     */
+    public static final class OrderDetailFragment extends BaseFragment {
+        private static final int ID_COPY_ORDER_ID = 101;
+        private final EveAdminModels.PaymentTransactionItem tx;
+        private UniversalRecyclerView listView;
+
+        public OrderDetailFragment(EveAdminModels.PaymentTransactionItem tx) {
+            this.tx = tx;
+        }
+
+        @Override public boolean onFragmentCreate() { return EveAdminConfig.isAdminAvailable() && tx != null && super.onFragmentCreate(); }
+        @Override protected boolean useSimpleActionBar() { return true; }
+        @Override protected boolean useFadeDrawableForActionBar() { return false; }
+        @Nullable @Override protected RecyclerListView getListViewForSimpleGlass() { return listView; }
+        @Override public boolean isSupportEdgeToEdge() { return true; }
+        @Override public boolean drawEdgeNavigationBar() { return false; }
+
+        @Override
+        public View createView(Context context) {
+            setHasOwnBackground(true);
+            EveAdminUiChrome.Chrome chrome = EveAdminUiChrome.setup(
+                    this, context, simpleActionBar, getBaseSimpleGlass(), glassEngine, getResourceProvider(),
+                    "Order Detail", tx.orderId, true, true,
+                    this::fillItems,
+                    (item, v, pos, x, y) -> {
+                        if (item.id == ID_COPY_ORDER_ID && AndroidUtilities.addToClipboard(tx.orderId)) {
+                            BulletinFactory.of(this).createCopyBulletin("Order ID copied").show();
+                        }
+                    },
+                    new ActionBar.ActionBarMenuOnItemClick() {
+                        @Override public void onItemClick(int id) {
+                            if (id == -1) finishFragment();
+                        }
+                    }, null);
+            listView = chrome.listView;
+            fragmentView = chrome.rootView;
+            return chrome.rootView;
+        }
+
+        private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
+            EveAdminUiChrome.addTopSpace(items);
+            String curPrefix = "INR".equalsIgnoreCase(tx.currency) ? "₹" : (tx.currency + " ");
+            String validity = tx.isLifetime ? "Lifetime" : (tx.durationDays > 0 ? tx.durationDays + " days" : "Standard");
+            String planSnapshot = (!TextUtils.isEmpty(tx.planName) ? tx.planName : "Eve Premium") + " (" + validity + ")";
+
+            items.add(UItem.asHeader("Order Snapshot"));
+            items.add(SettingsActivity.SettingCell.Factory.of(1, IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
+                    R.drawable.msg_log, "Order ID", tx.orderId, null));
+            items.add(SettingsActivity.SettingCell.Factory.of(2, IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
+                    R.drawable.settings_account, "Student", !TextUtils.isEmpty(tx.userEmail) ? tx.userEmail : "-", null));
+            items.add(SettingsActivity.SettingCell.Factory.of(3, IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
+                    R.drawable.settings_premium, "Plan Snapshot", planSnapshot, curPrefix + tx.amount));
+            items.add(SettingsActivity.SettingCell.Factory.of(4, IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
+                    R.drawable.msg_payment_card, "Method & Status", tx.paymentMethod, tx.status.toUpperCase(Locale.US)));
+            items.add(UItem.asShadow(null));
+
+            items.add(UItem.asHeader("Gateway & Timestamps"));
+            items.add(SettingsActivity.SettingCell.Factory.of(5, IconBackgroundColors.GRAY.top, IconBackgroundColors.GRAY.bottom,
+                    R.drawable.msg_info, "Provider Payment ID",
+                    !TextUtils.isEmpty(tx.providerPaymentId) ? tx.providerPaymentId : (!TextUtils.isEmpty(tx.providerOrderId) ? tx.providerOrderId : "Not yet assigned"), null));
+            items.add(SettingsActivity.SettingCell.Factory.of(6, IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
+                    R.drawable.msg_calendar2, "Created", EveAdminUiChrome.formatDateTime(tx.createdAt), null));
+            items.add(SettingsActivity.SettingCell.Factory.of(7, IconBackgroundColors.ORANGE_DEEP.top, IconBackgroundColors.ORANGE_DEEP.bottom,
+                    R.drawable.msg_recent, "Expires", tx.expiresAt > 0L ? EveAdminUiChrome.formatDateTime(tx.expiresAt) : "-", null));
+            items.add(SettingsActivity.SettingCell.Factory.of(8, IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
+                    R.drawable.ic_ab_done, "Paid At", tx.paidAt > 0L ? EveAdminUiChrome.formatDateTime(tx.paidAt) : "Not paid", null));
+            if (!TextUtils.isEmpty(tx.failureReason)) {
+                items.add(SettingsActivity.SettingCell.Factory.of(9, IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
+                        R.drawable.msg_warning, "Reason / Note", tx.failureReason, null));
+            }
+            items.add(UItem.asShadow(null));
+
+            items.add(UItem.asButton(ID_COPY_ORDER_ID, R.drawable.msg_copy, "Copy Order ID").accent());
+            items.add(UItem.asShadow("Payments update only via verified server webhooks."));
+        }
     }
 }

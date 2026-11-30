@@ -154,8 +154,8 @@ test("App config returns maintenance & channel metadata publicly and admin maint
   assert.equal(publicJson.data.maintenanceMessage, "Server database upgrade in progress");
   assert.equal(publicJson.data.announcementChannelName, "EVE Official Updates");
 
-  // Verify authMiddleware blocks unprivileged students on guarded routes with 503 MAINTENANCE_MODE
-  // while leaving /api/app-config and public avatar GETs open.
+  // Verify authMiddleware blocks unprivileged students on guarded routes (including /api/users/sync)
+  // with 503 MAINTENANCE_ACTIVE while leaving /api/app-config and /api/admin/config unguarded.
   const guardedApp = new Hono();
   const originalFetch = globalThis.fetch;
   // Stub token verification path indirectly via middleware check using invalid JWT -> 401 still happens before auth!
@@ -166,7 +166,7 @@ test("App config returns maintenance & channel metadata publicly and admin maint
   assert.equal(isStudentMaintenanceGuardedPath("/api/attempts/start"), true);
   assert.equal(isStudentMaintenanceGuardedPath("/api/leaderboard"), true);
   assert.equal(isStudentMaintenanceGuardedPath("/api/polls"), true);
-  assert.equal(isStudentMaintenanceGuardedPath("/api/users/sync"), false);
+  assert.equal(isStudentMaintenanceGuardedPath("/api/users/sync"), true);
   assert.equal(isStudentMaintenanceGuardedPath("/api/app-config"), false);
   assert.equal(isStudentMaintenanceGuardedPath("/api/admin/config"), false);
 
@@ -184,7 +184,7 @@ test("App config returns maintenance & channel metadata publicly and admin maint
   const blockedRes = await studentGuardedApp.request("http://localhost/api/exams");
   assert.equal(blockedRes.status, 503);
   const blockedJson = await blockedRes.json();
-  assert.equal(blockedJson.code, "MAINTENANCE_MODE");
+  assert.equal(blockedJson.code, "MAINTENANCE_ACTIVE");
   assert.equal(blockedJson.maintenanceMessage, "Server database upgrade in progress");
   assert.equal((await studentGuardedApp.request("http://localhost/api/polls")).status, 503);
 

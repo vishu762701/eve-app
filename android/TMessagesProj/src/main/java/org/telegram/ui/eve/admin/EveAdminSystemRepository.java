@@ -356,9 +356,21 @@ public final class EveAdminSystemRepository {
     }
 
     public EveAdminModels.AppConfigModel fetchAppConfig(String token) throws EveBackendClient.BackendException {
-        JSONObject root = core.client.getJsonRoot("/api/app-config", token);
+        JSONObject root = core.client.getJsonRoot("/api/admin/app-config", token);
         JSONObject data = root.optJSONObject("data");
         if (data != null) core.putSwrJson("app_config", data.toString());
+        return EveAdminModels.AppConfigModel.fromJson(data);
+    }
+
+    public EveAdminModels.AppConfigModel updateAppConfigPatch(String token, JSONObject payload) throws EveBackendClient.BackendException {
+        JSONObject body = payload != null ? payload : new JSONObject();
+        JSONObject root = core.client.putJsonRoot("/api/admin/config", token, body);
+        JSONObject data = root.optJSONObject("data");
+        core.invalidateConfigCaches();
+        if (data != null) {
+            core.putSwrJson("app_config", data.toString());
+            org.telegram.ui.eve.exams.EveExamRepository.getInstance().updateCachedAppConfig(data);
+        }
         return EveAdminModels.AppConfigModel.fromJson(data);
     }
 
@@ -377,7 +389,7 @@ public final class EveAdminSystemRepository {
             payload.put("minimum_supported_version_code", Math.max(1, minVersionCode));
             payload.put("maintenance_mode", maintenanceMode);
             payload.put("maintenance_message", maintenanceMessage != null ? maintenanceMessage : "");
-            payload.put("default_publish_mode", defaultPublishMode != null ? defaultPublishMode : "paused");
+            payload.put("default_publish_mode", defaultPublishMode != null ? defaultPublishMode : "draft");
             if (officialTelegramChannelUsername != null) {
                 payload.put("officialTelegramChannelUsername", officialTelegramChannelUsername.trim());
             }
@@ -393,14 +405,7 @@ public final class EveAdminSystemRepository {
         } catch (JSONException ignored) {
             // Literal JSON keys with primitive/String values cannot throw JSONException.
         }
-        JSONObject root = core.client.putJsonRoot("/api/admin/config", token, payload);
-        JSONObject data = root.optJSONObject("data");
-        core.invalidateConfigCaches();
-        if (data != null) {
-            core.putSwrJson("app_config", data.toString());
-            org.telegram.ui.eve.exams.EveExamRepository.getInstance().updateCachedAppConfig(data);
-        }
-        return EveAdminModels.AppConfigModel.fromJson(data);
+        return updateAppConfigPatch(token, payload);
     }
 
     public List<EveAdminModels.AuditLogEntry> getCachedAuditLogs() {
@@ -532,7 +537,21 @@ public final class EveAdminSystemRepository {
     }
 
     public JSONObject checkAiHealth(String token) throws EveBackendClient.BackendException {
-        return core.client.postJsonRoot("/api/admin/ai-health", token, new JSONObject()).optJSONObject("data");
+        return checkAiHealth(token, null, null);
+    }
+
+    public JSONObject checkAiHealth(String token, String provider, String model) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            if (provider != null && !provider.trim().isEmpty()) {
+                payload.put("provider", provider.trim());
+            }
+            if (model != null && !model.trim().isEmpty()) {
+                payload.put("model", model.trim());
+            }
+        } catch (JSONException ignored) {
+        }
+        return core.client.postJsonRoot("/api/admin/ai-health", token, payload).optJSONObject("data");
     }
 
     public String reformatExplanation(String token, String questionText, String explanation) throws EveBackendClient.BackendException {

@@ -11,6 +11,24 @@ import { AdminAppEnv, adminError } from "./common";
 
 export const adminPremiumRoutes = new Hono<AdminAppEnv>();
 
+const UPI_VPA_REGEX = /^[a-zA-Z0-9._-]{2,64}@[a-zA-Z0-9]{2,32}$/;
+const BLOCKED_TEXT_PATTERNS = [
+  /\blorem\s+ipsum\b/i,
+  /\basdf+\b/i,
+  /\bqwerty+\b/i,
+  /\bplaceholder\b/i,
+  /\bsample\s+description\b/i,
+  /\bdummy\b/i,
+  /\btest123\b/i,
+  /\b(fuck|shit|bitch|asshole|bastard)\b/i,
+];
+
+function containsBlockedText(value: string): boolean {
+  const normalized = value.trim();
+  if (!normalized) return false;
+  return BLOCKED_TEXT_PATTERNS.some((re) => re.test(normalized));
+}
+
 // GET /api/admin/premium/config - Get current premium plan & payment configuration
 adminPremiumRoutes.get("/premium/config", requirePermission("manage_premium"), async (c) => {
   const db = c.env.DB;
@@ -61,12 +79,34 @@ adminPremiumRoutes.put("/premium/config", requirePermission("manage_premium"), a
     typeof body.currency !== "string" ||
     body.currency.trim().toUpperCase() !== "INR" ||
     !nonblank(body.description) ||
+    body.description.trim().length > 400 ||
     !nonblank(body.merchantVpa) ||
     !nonblank(body.merchantName) ||
+    body.merchantName.trim().length > 100 ||
     !Array.isArray(body.benefits) ||
-    !body.benefits.every(nonblank)
+    body.benefits.length > 20 ||
+    !body.benefits.every((item) => nonblank(item) && item.trim().length <= 160)
   ) {
     return adminError(c, 400, "INVALID_PREMIUM_CONFIG", "Invalid or incomplete premium configuration");
+  }
+
+  if (!UPI_VPA_REGEX.test(body.merchantVpa.trim())) {
+    return adminError(c, 400, "INVALID_UPI_VPA", "Merchant UPI VPA must match a valid ID like name@bank");
+  }
+
+  const allTextFields = [
+    body.planName.trim(),
+    body.description.trim(),
+    body.merchantName.trim(),
+    ...body.benefits.map((b) => String(b).trim()),
+  ];
+  if (allTextFields.some(containsBlockedText)) {
+    return adminError(
+      c,
+      400,
+      "BLOCKED_PLACEHOLDER_TEXT",
+      "Remove placeholder, dummy, or inappropriate words before saving"
+    );
   }
 
   const now = Date.now();
@@ -145,6 +185,97 @@ adminPremiumRoutes.put("/premium/config", requirePermission("manage_premium"), a
   return c.json({ success: true });
 });
 
+// POST /api/admin/premium/demo/reset - Reset premium plan copy to neutral baseline
+adminPremiumRoutes.post("/premium/demo/reset", requirePermission("manage_premium"), async (c) => {
+  const db = c.env.DB;
+  const user = c.get("user");
+  const now = Date.now();
+  const updatedBy = user?.email || "admin";
+  const current = await getPremiumConfig(db);
+
+  const planName = "Eve Premium";
+  const description = "Unlock eligible mock tests and additional exam practice attempts.";
+  const benefitsJson = "[]";
+
+  const resetStmt = db
+    .prepare(
+      `INSERT INTO premium_config (
+         id, is_enabled, plan_name, price_inr, currency, duration_days, is_lifetime,
+         description, benefits_json, qr_enabled, upi_enabled, session_expiry_minutes,
+         merchant_vpa, merchant_name, webhook_secret, updated_at, updated_by
+       ) VALUES ('default', ?, ?, ?, 'INR', ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         plan_name = excluded.plan_name,
+         description = excluded.description,
+         benefits_json = excluded.benefits_json,
+         updated_at = excluded.updated_at,
+         updated_by = excluded.updated_by`
+    )
+    .bind(
+      current.is_enabled,
+      planName,
+      current.price_inr,
+      current.duration_days,
+      current.is_lifetime,
+      description,
+      benefitsJson,
+      current.qr_enabled,
+      current.upi_enabled,
+      current.session_expiry_minutes,
+      current.merchant_vpa,
+      current.merchant_name,
+      now,
+      updatedBy
+    );
+
+  const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
+    actionType: "PREMIUM_DEMO_RESET",
+    description: "Reset premium plan copy to neutral defaults with empty benefits list",
+    targetType: "premium_config",
+    targetId: "default",
+    metadata: { planName, benefitsCount: 0 },
+  });
+
+  await runBatch(db, [resetStmt, auditStmt]);
+
+  return c.json({
+    success: true,
+    data: { planName, description, benefits: [] },
+  });
+});
+
+// POST /api/admin/premium/orders/clear-test - Remove sandbox / incomplete test payment orders
+adminPremiumRoutes.post("/premium/orders/clear-test", requirePermission("manage_premium"), async (c) => {
+  const db = c.env.DB;
+  const user = c.get("user");
+
+  const whereClause =
+    "payment_method = 'sandbox' OR UPPER(id) LIKE 'SANDBOX_%' OR UPPER(id) LIKE 'TEST_%' " +
+    "OR LOWER(provider_order_id) LIKE 'sandbox%' OR LOWER(provider_payment_id) LIKE 'sandbox%' " +
+    "OR status IN ('CREATED', 'PENDING', 'EXPIRED', 'FAILED')";
+
+  const countRow = await db
+    .prepare(`SELECT COUNT(*) as cnt FROM premium_orders WHERE ${whereClause}`)
+    .first<{ cnt: number }>();
+  const targetCount = Number(countRow?.cnt || 0);
+
+  const delStmt = db.prepare(`DELETE FROM premium_orders WHERE ${whereClause}`);
+  const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
+    actionType: "PREMIUM_TEST_ORDERS_CLEARED",
+    description: `Cleared ${targetCount} sandbox or incomplete test payment order(s)`,
+    targetType: "premium_orders",
+    targetId: "cleanup",
+    metadata: { deletedCount: targetCount },
+  });
+
+  await runBatch(db, [delStmt, auditStmt]);
+
+  return c.json({
+    success: true,
+    data: { deletedCount: targetCount },
+  });
+});
+
 // GET /api/admin/premium/transactions - List all payment orders / transactions
 adminPremiumRoutes.get("/premium/transactions", requirePermission("manage_premium"), async (c) => {
   const db = c.env.DB;
@@ -163,26 +294,51 @@ adminPremiumRoutes.get("/premium/transactions", requirePermission("manage_premiu
   const stmt = db.prepare(query);
   const { results } = await (params.length === 1 ? stmt.bind(params[0]) : stmt.bind(params[0], params[1])).all<PremiumOrderRow>();
 
+  const now = Date.now();
   return c.json({
     success: true,
-    data: (results || []).map((o) => ({
-      orderId: o.id,
-      userId: o.user_id,
-      userEmail: o.user_email,
-      planId: o.plan_id,
-      planName: o.plan_name,
-      amount: o.amount,
-      currency: o.currency,
-      durationDays: o.duration_days,
-      isLifetime: Boolean(o.is_lifetime),
-      paymentMethod: o.payment_method,
-      providerOrderId: o.provider_order_id,
-      providerPaymentId: o.provider_payment_id,
-      status: o.status,
-      createdAt: o.created_at,
-      expiresAt: o.expires_at,
-      paidAt: o.paid_at,
-    })),
+    data: (results || []).map((o) => {
+      let failureReason = "";
+      try {
+        const meta = o.metadata_json ? JSON.parse(o.metadata_json) : null;
+        if (meta && typeof meta === "object") {
+          failureReason = String(
+            meta.failureReason || meta.failure_reason || meta.errorDescription || meta.reason || ""
+          ).trim();
+        }
+      } catch {
+        failureReason = "";
+      }
+      const upperStatus = String(o.status || "").toUpperCase();
+      if (!failureReason) {
+        if (upperStatus === "EXPIRED" || ((upperStatus === "CREATED" || upperStatus === "PENDING") && o.expires_at > 0 && o.expires_at <= now)) {
+          failureReason = "Payment session expired before confirmation";
+        } else if (upperStatus === "FAILED") {
+          failureReason = "Payment failed or declined";
+        } else if (upperStatus === "REFUNDED") {
+          failureReason = "Marked refunded by payment gateway";
+        }
+      }
+      return {
+        orderId: o.id,
+        userId: o.user_id,
+        userEmail: o.user_email,
+        planId: o.plan_id,
+        planName: o.plan_name,
+        amount: o.amount,
+        currency: o.currency,
+        durationDays: o.duration_days,
+        isLifetime: Boolean(o.is_lifetime),
+        paymentMethod: o.payment_method,
+        providerOrderId: o.provider_order_id,
+        providerPaymentId: o.provider_payment_id,
+        status: o.status,
+        failureReason,
+        createdAt: o.created_at,
+        expiresAt: o.expires_at,
+        paidAt: o.paid_at,
+      };
+    }),
   });
 });
 
@@ -303,15 +459,20 @@ adminPremiumRoutes.post("/premium/users/grant", requirePermission("manage_premiu
   return c.json({ success: true, data: entitlement });
 });
 
-// POST /api/admin/premium/users/extend - Extend existing Premium expiry
+// POST /api/admin/premium/users/extend - Extend existing Premium expiry (idempotent via requestId)
 adminPremiumRoutes.post("/premium/users/extend", requirePermission("manage_premium"), async (c) => {
   const db = c.env.DB;
   const user = c.get("user");
   const body = await c.req.json().catch(() => ({}));
   const userId = String(body.userId || "").trim();
+  const requestId = typeof body.requestId === "string" ? body.requestId.trim() : "";
+  const reason = typeof body.reason === "string" ? body.reason.trim().slice(0, 240) : "";
 
   if (!userId) {
     return adminError(c, 400, "USER_ID_REQUIRED", "userId is required");
+  }
+  if (requestId.length > 128) {
+    return adminError(c, 400, "INVALID_REQUEST_ID", "requestId cannot exceed 128 characters");
   }
 
   const rawAdditionalDays = body.additionalDays;
@@ -323,6 +484,19 @@ adminPremiumRoutes.post("/premium/users/extend", requirePermission("manage_premi
     return adminError(c, 400, "INVALID_ADDITIONAL_DAYS", "additionalDays must be an integer between 1 and 3650");
   }
   const additionalDays = parsedDays;
+
+  if (requestId) {
+    const prior = await db
+      .prepare("SELECT request_id, user_id, new_expires_at FROM premium_extend_requests WHERE request_id = ?")
+      .bind(requestId)
+      .first<{ request_id: string; user_id: string; new_expires_at: number }>();
+    if (prior) {
+      return c.json({
+        success: true,
+        data: { userId: prior.user_id, expiresAt: prior.new_expires_at, deduplicated: true },
+      });
+    }
+  }
 
   const existing = await db
     .prepare("SELECT * FROM premium_entitlements WHERE user_id = ?")
@@ -347,15 +521,27 @@ adminPremiumRoutes.post("/premium/users/extend", requirePermission("manage_premi
 
   const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
     actionType: "PREMIUM_EXTENDED",
-    description: `Extended premium for user '${userId}' by ${additionalDays} days`,
+    description: `Extended premium for user '${userId}' by ${additionalDays} days` + (reason ? ` (${reason})` : ""),
     targetType: "user",
     targetId: userId,
-    metadata: { additionalDays, newExpiresAt },
+    metadata: { additionalDays, newExpiresAt, ...(reason ? { reason } : {}), ...(requestId ? { requestId } : {}) },
   });
 
-  await runBatch(db, [updateStmt, auditStmt]);
+  const batch: D1PreparedStatement[] = [updateStmt, auditStmt];
+  if (requestId) {
+    batch.push(
+      db
+        .prepare(
+          `INSERT INTO premium_extend_requests (request_id, user_id, additional_days, reason, new_expires_at, admin_email, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`
+        )
+        .bind(requestId, userId, additionalDays, reason, newExpiresAt, user.email || "admin", now)
+    );
+  }
 
-  return c.json({ success: true, data: { userId, expiresAt: newExpiresAt } });
+  await runBatch(db, batch);
+
+  return c.json({ success: true, data: { userId, expiresAt: newExpiresAt, deduplicated: false } });
 });
 
 // POST /api/admin/premium/users/revoke - Revoke Premium
@@ -364,6 +550,7 @@ adminPremiumRoutes.post("/premium/users/revoke", requirePermission("manage_premi
   const user = c.get("user");
   const body = await c.req.json().catch(() => ({}));
   const userId = String(body.userId || "").trim();
+  const reason = typeof body.reason === "string" ? body.reason.trim().slice(0, 240) : "";
 
   if (!userId) {
     return adminError(c, 400, "USER_ID_REQUIRED", "userId is required");
@@ -385,9 +572,10 @@ adminPremiumRoutes.post("/premium/users/revoke", requirePermission("manage_premi
 
   const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
     actionType: "PREMIUM_REVOKED",
-    description: `Revoked premium for user '${userId}'`,
+    description: `Revoked premium for user '${userId}'` + (reason ? ` (${reason})` : ""),
     targetType: "user",
     targetId: userId,
+    metadata: reason ? { reason } : {},
   });
 
   await runBatch(db, [revokeStmt, auditStmt]);

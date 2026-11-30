@@ -35,30 +35,56 @@ import org.telegram.ui.eve.exams.EveExamRepository;
 public class EveMaintenanceFragment extends BaseFragment {
 
     private String maintenanceMessage;
+    private String maintenanceEta;
+    private String maintenanceBannerType;
     private Runnable onResolved;
     private boolean checking = false;
     private boolean destroyed = false;
 
     private TextView titleView;
     private TextView messageView;
+    private TextView etaBadgeView;
     private TextView checkButton;
     private RadialProgressView progressView;
     private ImageView iconView;
     private FrameLayout iconBadge;
 
     public EveMaintenanceFragment(String maintenanceMessage, Runnable onResolved) {
+        this(maintenanceMessage, "", "info", onResolved);
+    }
+
+    public EveMaintenanceFragment(String maintenanceMessage, String maintenanceEta, String maintenanceBannerType, Runnable onResolved) {
         this.maintenanceMessage = maintenanceMessage != null && !maintenanceMessage.trim().isEmpty()
                 ? maintenanceMessage.trim()
                 : "Eve Mock Test is currently undergoing scheduled maintenance. Please check back shortly.";
+        this.maintenanceEta = maintenanceEta != null ? maintenanceEta.trim() : "";
+        this.maintenanceBannerType = "warning".equalsIgnoreCase(maintenanceBannerType) ? "warning" : "info";
         this.onResolved = onResolved;
     }
 
     public void updateMessage(String message) {
+        updateStatus(message, this.maintenanceEta, this.maintenanceBannerType);
+    }
+
+    public void updateStatus(String message, String eta, String bannerType) {
         if (message != null && !message.trim().isEmpty()) {
             this.maintenanceMessage = message.trim();
             if (messageView != null) {
                 messageView.setText(this.maintenanceMessage);
             }
+        }
+        this.maintenanceEta = eta != null ? eta.trim() : "";
+        this.maintenanceBannerType = "warning".equalsIgnoreCase(bannerType) ? "warning" : "info";
+        if (etaBadgeView != null) {
+            if (TextUtils.isEmpty(this.maintenanceEta)) {
+                etaBadgeView.setVisibility(View.GONE);
+            } else {
+                etaBadgeView.setText("Estimated return: " + this.maintenanceEta);
+                etaBadgeView.setVisibility(View.VISIBLE);
+            }
+        }
+        if (fragmentView != null) {
+            applyColors(getResourceProvider());
         }
     }
 
@@ -127,7 +153,20 @@ public class EveMaintenanceFragment extends BaseFragment {
         messageView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
         messageView.setLineSpacing(dp(3), 1f);
         messageView.setGravity(Gravity.CENTER);
-        center.addView(messageView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 28));
+        center.addView(messageView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 14));
+
+        etaBadgeView = new TextView(context);
+        etaBadgeView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+        etaBadgeView.setTypeface(AndroidUtilities.bold());
+        etaBadgeView.setGravity(Gravity.CENTER);
+        etaBadgeView.setPadding(dp(12), dp(6), dp(12), dp(6));
+        if (TextUtils.isEmpty(maintenanceEta)) {
+            etaBadgeView.setVisibility(View.GONE);
+        } else {
+            etaBadgeView.setText("Estimated return: " + maintenanceEta);
+            etaBadgeView.setVisibility(View.VISIBLE);
+        }
+        center.addView(etaBadgeView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL, 0, 0, 0, 24));
 
         FrameLayout btnWrapper = new FrameLayout(context);
         checkButton = new TextView(context);
@@ -160,15 +199,26 @@ public class EveMaintenanceFragment extends BaseFragment {
         int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
         int blue = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
         int blueText = Theme.getColor(Theme.key_featuredStickers_buttonText, rp);
+        int accent = "warning".equalsIgnoreCase(maintenanceBannerType)
+                ? Theme.getColor(Theme.key_text_RedBold, rp)
+                : blue;
 
         if (fragmentView != null) {
             fragmentView.setBackgroundColor(bg);
         }
         GradientDrawable circle = new GradientDrawable();
         circle.setShape(GradientDrawable.OVAL);
-        circle.setColor(Theme.multAlpha(blue, 0.14f));
+        circle.setColor(Theme.multAlpha(accent, 0.14f));
         iconBadge.setBackground(circle);
-        iconView.setColorFilter(new PorterDuffColorFilter(blue, PorterDuff.Mode.SRC_IN));
+        iconView.setColorFilter(new PorterDuffColorFilter(accent, PorterDuff.Mode.SRC_IN));
+
+        if (etaBadgeView != null) {
+            GradientDrawable etaBg = new GradientDrawable();
+            etaBg.setCornerRadius(dp(12));
+            etaBg.setColor(Theme.multAlpha(accent, 0.12f));
+            etaBadgeView.setBackground(etaBg);
+            etaBadgeView.setTextColor(accent);
+        }
 
         titleView.setTextColor(black);
         messageView.setTextColor(gray);
@@ -209,7 +259,7 @@ public class EveMaintenanceFragment extends BaseFragment {
                 }
                 finishFragment();
             } else {
-                updateMessage(cfg.maintenanceMessage);
+                updateStatus(cfg.maintenanceMessage, cfg.maintenanceEta, cfg.maintenanceBannerType);
                 BulletinFactory.of(this).createSimpleBulletin(R.raw.info, "Maintenance is still ongoing.").show();
             }
         });

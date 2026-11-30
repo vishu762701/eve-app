@@ -2,6 +2,7 @@ package org.telegram.ui.eve.admin;
 
 import static org.telegram.messenger.AndroidUtilities.dp;
 
+import android.app.Activity;
 import android.content.Context;
 import android.text.TextUtils;
 import android.util.TypedValue;
@@ -38,16 +39,20 @@ import org.telegram.ui.SettingsActivity;
 
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 
 /**
  * Full-screen Telegram-native Student Directory with Overview Stats card,
- * 1-tap quick filters (All, Online, Premium, Banned), live search, and pagination.
+ * quick filters (All, Online, Premium, Suspended), exam category filter, sorting, and bulk actions.
  */
 public class EveAdminStudentsFragment extends BaseFragment {
 
     private static final int MENU_SEARCH = 1;
+    private static final int MENU_CATEGORY = 2;
+    private static final int MENU_SORT = 3;
     private static final int ACTION_BULK_ENABLE = 10;
     private static final int ACTION_BULK_SUSPEND = 11;
 
@@ -60,7 +65,11 @@ public class EveAdminStudentsFragment extends BaseFragment {
     public static final String FILTER_ALL = "all";
     public static final String FILTER_ONLINE = "online";
     public static final String FILTER_PREMIUM = "premium";
-    public static final String FILTER_BANNED = "banned";
+    public static final String FILTER_SUSPENDED = "banned";
+
+    private static final String SORT_LAST_ACTIVE = "last_active";
+    private static final String SORT_NEWEST_JOINED = "newest";
+    private static final String SORT_NAME = "name";
 
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
     private UniversalRecyclerView listView;
@@ -70,12 +79,15 @@ public class EveAdminStudentsFragment extends BaseFragment {
 
     private final List<EveAdminModels.AdminStudentItem> students = new ArrayList<>();
     private final HashSet<String> selectedIds = new HashSet<>();
+    private final LinkedHashSet<String> knownCategories = new LinkedHashSet<>();
     private String currentQuery = "";
     private String currentFilter = FILTER_ALL;
+    private String currentCategory = "all";
+    private String currentSort = SORT_LAST_ACTIVE;
     private int summaryTotal = 0;
     private int summaryPremium = 0;
     private int summaryOnline = 0;
-    private int summaryBanned = 0;
+    private int summarySuspended = 0;
     private int currentPage = 1;
     private boolean loading = true;
     private boolean loadingMore = false;
@@ -137,6 +149,7 @@ public class EveAdminStudentsFragment extends BaseFragment {
         destroyed = false;
         setHasOwnBackground(true);
 
+        knownCategories.add("General");
         EveAdminModels.DashboardSnapshot cached = repo.getCachedSnapshot();
         if (cached != null) {
             summaryTotal = cached.totalStudents;
@@ -147,21 +160,22 @@ public class EveAdminStudentsFragment extends BaseFragment {
         if (cachedStudents != null && !cachedStudents.users.isEmpty()) {
             students.clear();
             students.addAll(cachedStudents.users);
+            collectCategories(students);
             summaryTotal = cachedStudents.totalCount;
             summaryPremium = cachedStudents.premiumCount;
             summaryOnline = cachedStudents.onlineCount;
-            summaryBanned = cachedStudents.bannedCount;
+            summarySuspended = cachedStudents.bannedCount;
             loading = false;
         }
 
         overviewHeader = new StudentsOverviewView(context, getResourceProvider(), filter -> {
             if (!Objects.equals(currentFilter, filter)) {
                 currentFilter = filter;
-                overviewHeader.bind(summaryTotal, summaryPremium, summaryOnline, summaryBanned, currentFilter);
+                overviewHeader.bind(summaryTotal, summaryPremium, summaryOnline, summarySuspended, currentFilter);
                 loadPage(1, false);
             }
         });
-        overviewHeader.bind(summaryTotal, summaryPremium, summaryOnline, summaryBanned, currentFilter);
+        overviewHeader.bind(summaryTotal, summaryPremium, summaryOnline, summarySuspended, currentFilter);
 
         chrome = EveAdminUiChrome.setup(
                 this,
@@ -186,6 +200,10 @@ public class EveAdminStudentsFragment extends BaseFragment {
                             } else {
                                 finishFragment();
                             }
+                        } else if (id == MENU_CATEGORY) {
+                            showCategoryFilterPicker();
+                        } else if (id == MENU_SORT) {
+                            showSortPicker();
                         } else if (id == ACTION_BULK_ENABLE) {
                             confirmBulkStatus(false);
                         } else if (id == ACTION_BULK_SUSPEND) {
@@ -225,7 +243,9 @@ public class EveAdminStudentsFragment extends BaseFragment {
                             scheduleSearch(next);
                         }
                     });
-            searchItem.setSearchFieldHint("Search name, @username, phone, email");
+            searchItem.setSearchFieldHint("Search name, @username, email");
+            menu.addItem(MENU_CATEGORY, R.drawable.menu_tag_filter, getResourceProvider());
+            menu.addItem(MENU_SORT, R.drawable.menu_sort_date, getResourceProvider());
         }
 
         fragmentView = chrome.rootView;
@@ -258,6 +278,15 @@ public class EveAdminStudentsFragment extends BaseFragment {
         loadPage(1, false);
     }
 
+    private void collectCategories(List<EveAdminModels.AdminStudentItem> list) {
+        if (list == null) return;
+        for (EveAdminModels.AdminStudentItem item : list) {
+            if (item != null && !TextUtils.isEmpty(item.category)) {
+                knownCategories.add(item.category.trim());
+            }
+        }
+    }
+
     private void scheduleSearch(String query) {
         String normalized = query != null ? query.trim() : "";
         if (TextUtils.equals(normalized, currentQuery) && !loading) {
@@ -275,6 +304,8 @@ public class EveAdminStudentsFragment extends BaseFragment {
         final int seq = ++searchSeq;
         final String querySnapshot = currentQuery;
         final String filterSnapshot = currentFilter;
+        final String categorySnapshot = currentCategory;
+        final String sortSnapshot = currentSort;
         if (append) {
             loadingMore = true;
             updateList();
@@ -303,13 +334,14 @@ public class EveAdminStudentsFragment extends BaseFragment {
                         }
                         if (data != null) {
                             students.addAll(data.users);
+                            collectCategories(data.users);
                             summaryTotal = data.totalCount;
                             summaryPremium = data.premiumCount;
                             summaryOnline = data.onlineCount;
-                            summaryBanned = data.bannedCount;
+                            summarySuspended = data.bannedCount;
                         }
                         if (overviewHeader != null) {
-                            overviewHeader.bind(summaryTotal, summaryPremium, summaryOnline, summaryBanned, currentFilter);
+                            overviewHeader.bind(summaryTotal, summaryPremium, summaryOnline, summarySuspended, currentFilter);
                         }
                         updateHeaderSubtitle();
                         updateList();
@@ -333,19 +365,22 @@ public class EveAdminStudentsFragment extends BaseFragment {
                     }
                 };
         repo.runWithAdminToken(cb, token -> repo.postSuccess(cb,
-                repo.searchStudentsWithSummary(token, querySnapshot, filterSnapshot, page, PAGE_SIZE)));
+                repo.searchStudentsWithSummary(token, querySnapshot, filterSnapshot, categorySnapshot, sortSnapshot, page, PAGE_SIZE)));
     }
 
     private void updateHeaderSubtitle() {
         if (simpleActionBar == null) {
             return;
         }
+        String sortSuffix = SORT_NEWEST_JOINED.equals(currentSort) ? " • Newest"
+                : (SORT_NAME.equals(currentSort) ? " • Name" : "");
+        String catSuffix = !"all".equalsIgnoreCase(currentCategory) ? (" • " + currentCategory) : "";
         if (!errorText.isEmpty() && students.isEmpty()) {
             simpleActionBar.setSubtitle("Unable to load");
-        } else if (!currentQuery.isEmpty() || !FILTER_ALL.equals(currentFilter)) {
-            simpleActionBar.setSubtitle(students.size() + " matching");
+        } else if (!currentQuery.isEmpty() || !FILTER_ALL.equals(currentFilter) || !"all".equalsIgnoreCase(currentCategory)) {
+            simpleActionBar.setSubtitle(students.size() + " matching" + catSuffix + sortSuffix);
         } else {
-            simpleActionBar.setSubtitle(summaryTotal + " registered");
+            simpleActionBar.setSubtitle(summaryTotal + " registered" + sortSuffix);
         }
     }
 
@@ -387,7 +422,7 @@ public class EveAdminStudentsFragment extends BaseFragment {
 
         if (students.isEmpty()) {
             items.add(UItem.asHeader("Students"));
-            items.add(UItem.asShadow(FILTER_ALL.equals(currentFilter)
+            items.add(UItem.asShadow(FILTER_ALL.equals(currentFilter) && "all".equalsIgnoreCase(currentCategory)
                     ? "No students found"
                     : "No students match this filter"));
             return;
@@ -396,8 +431,11 @@ public class EveAdminStudentsFragment extends BaseFragment {
         String listTitle;
         if (FILTER_ONLINE.equals(currentFilter)) listTitle = "Online Students";
         else if (FILTER_PREMIUM.equals(currentFilter)) listTitle = "Premium Subscribers";
-        else if (FILTER_BANNED.equals(currentFilter)) listTitle = "Suspended / Banned Students";
+        else if (FILTER_SUSPENDED.equals(currentFilter)) listTitle = "Suspended Students";
         else listTitle = currentQuery.isEmpty() ? "Registered Students" : "Search Results";
+        if (!"all".equalsIgnoreCase(currentCategory)) {
+            listTitle += " • " + currentCategory;
+        }
 
         items.add(UItem.asHeader(listTitle));
         for (int i = 0; i < students.size(); i++) {
@@ -453,8 +491,44 @@ public class EveAdminStudentsFragment extends BaseFragment {
         updateList();
     }
 
+    private void showCategoryFilterPicker() {
+        Activity act = getParentActivity();
+        if (act == null) return;
+        ArrayList<String> labels = new ArrayList<>();
+        ArrayList<String> values = new ArrayList<>();
+        labels.add("All Categories");
+        values.add("all");
+        for (String cat : knownCategories) {
+            labels.add(cat);
+            values.add(cat);
+        }
+        new AlertDialog.Builder(act, getResourceProvider())
+                .setTitle("Filter by Exam Category")
+                .setItems(labels.toArray(new String[0]), (d, which) -> {
+                    currentCategory = values.get(which);
+                    loadPage(1, false);
+                })
+                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
+                .show();
+    }
+
+    private void showSortPicker() {
+        Activity act = getParentActivity();
+        if (act == null) return;
+        final String[] labels = new String[]{"Last Active", "Newest Joined", "Name (A–Z)"};
+        final String[] values = new String[]{SORT_LAST_ACTIVE, SORT_NEWEST_JOINED, SORT_NAME};
+        new AlertDialog.Builder(act, getResourceProvider())
+                .setTitle("Sort Students")
+                .setItems(labels, (d, which) -> {
+                    currentSort = values[which];
+                    loadPage(1, false);
+                })
+                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
+                .show();
+    }
+
     private void confirmBulkStatus(boolean suspend) {
-        android.app.Activity act = getParentActivity();
+        Activity act = getParentActivity();
         if (act == null || selectedIds.isEmpty()) return;
         final List<String> ids = new ArrayList<>(selectedIds);
         AlertDialog.Builder builder = new AlertDialog.Builder(act, getResourceProvider())
@@ -492,6 +566,18 @@ public class EveAdminStudentsFragment extends BaseFragment {
         showDialog(builder.create());
     }
 
+    private static String formatLastSeen(long lastActiveMs) {
+        if (lastActiveMs <= 0L) return "last seen N/A";
+        long diff = Math.max(0L, System.currentTimeMillis() - lastActiveMs);
+        long mins = diff / 60_000L;
+        if (mins < 60L) return "last seen " + Math.max(1L, mins) + "m ago";
+        long hrs = mins / 60L;
+        if (hrs < 24L) return "last seen " + hrs + "h ago";
+        long days = hrs / 24L;
+        if (days < 7L) return "last seen " + days + "d ago";
+        return "last seen " + EveAdminUiChrome.formatDate(lastActiveMs);
+    }
+
     private interface FilterSelectListener {
         void onSelect(String filter);
     }
@@ -507,11 +593,11 @@ public class EveAdminStudentsFragment extends BaseFragment {
         private final TextView premiumLbl;
         private final TextView onlineVal;
         private final TextView onlineLbl;
-        private final TextView bannedVal;
-        private final TextView bannedLbl;
+        private final TextView suspendedVal;
+        private final TextView suspendedLbl;
         private final TextView[] chips = new TextView[4];
-        private final String[] chipKeys = new String[] { FILTER_ALL, FILTER_ONLINE, FILTER_PREMIUM, FILTER_BANNED };
-        private final String[] chipLabels = new String[] { "All", "Online", "Premium", "Banned" };
+        private final String[] chipKeys = new String[]{FILTER_ALL, FILTER_ONLINE, FILTER_PREMIUM, FILTER_SUSPENDED};
+        private final String[] chipLabels = new String[]{"All", "Online", "Premium", "Suspended"};
         private String activeFilter = FILTER_ALL;
 
         StudentsOverviewView(Context context, Theme.ResourcesProvider resourcesProvider, FilterSelectListener listener) {
@@ -541,9 +627,9 @@ public class EveAdminStudentsFragment extends BaseFragment {
             onlineLbl.setText("Online Now");
 
             TextView[] b = addStatColumn(context, statsCard);
-            bannedVal = b[0];
-            bannedLbl = b[1];
-            bannedLbl.setText("Banned");
+            suspendedVal = b[0];
+            suspendedLbl = b[1];
+            suspendedLbl.setText("Suspended");
 
             addView(statsCard, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 10));
 
@@ -584,19 +670,19 @@ public class EveAdminStudentsFragment extends BaseFragment {
             lbl.setGravity(Gravity.CENTER);
             col.addView(lbl, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 0));
             row.addView(col, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
-            return new TextView[] { val, lbl };
+            return new TextView[]{val, lbl};
         }
 
-        void bind(int total, int premium, int online, int banned, String filter) {
+        void bind(int total, int premium, int online, int suspended, String filter) {
             this.activeFilter = filter != null ? filter : FILTER_ALL;
             totalVal.setText(String.valueOf(Math.max(0, total)));
             premiumVal.setText(String.valueOf(Math.max(0, premium)));
             onlineVal.setText(String.valueOf(Math.max(0, online)));
-            bannedVal.setText(String.valueOf(Math.max(0, banned)));
+            suspendedVal.setText(String.valueOf(Math.max(0, suspended)));
             chips[0].setText(chipLabels[0] + " (" + Math.max(0, total) + ")");
             chips[1].setText(chipLabels[1] + " (" + Math.max(0, online) + ")");
             chips[2].setText(chipLabels[2] + " (" + Math.max(0, premium) + ")");
-            chips[3].setText(chipLabels[3] + " (" + Math.max(0, banned) + ")");
+            chips[3].setText(chipLabels[3] + " (" + Math.max(0, suspended) + ")");
             updateColors();
         }
 
@@ -611,12 +697,12 @@ public class EveAdminStudentsFragment extends BaseFragment {
             totalVal.setTextColor(black);
             premiumVal.setTextColor(Theme.getColor(Theme.key_color_purple, resourcesProvider));
             onlineVal.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGreenText, resourcesProvider));
-            bannedVal.setTextColor(red);
+            suspendedVal.setTextColor(red);
 
             totalLbl.setTextColor(gray);
             premiumLbl.setTextColor(gray);
             onlineLbl.setTextColor(gray);
-            bannedLbl.setTextColor(gray);
+            suspendedLbl.setTextColor(gray);
 
             for (int i = 0; i < chips.length; i++) {
                 boolean selected = Objects.equals(chipKeys[i], activeFilter);
@@ -640,8 +726,8 @@ public class EveAdminStudentsFragment extends BaseFragment {
     }
 
     /**
-     * Telegram-native UserCell-style student row with 44dp circular avatar, bold name,
-     * metadata, and clear Online / Premium / Suspended badge.
+     * Telegram-native UserCell-style student row: Name on top, "@username or email - category" +
+     * joined date on line 2, Online/Premium/Suspended chips or plain "last seen" text on right.
      */
     public static final class StudentRowCell extends FrameLayout implements Theme.Colorable {
 
@@ -651,6 +737,7 @@ public class EveAdminStudentsFragment extends BaseFragment {
         private final TextView nameView;
         private final TextView subtitleView;
         private final TextView statusView;
+        private boolean isSelected;
         private boolean isDisabled;
         private boolean isPremium;
         private boolean isOnline;
@@ -658,6 +745,7 @@ public class EveAdminStudentsFragment extends BaseFragment {
         public StudentRowCell(Context context, Theme.ResourcesProvider resourcesProvider) {
             super(context);
             this.resourcesProvider = resourcesProvider;
+            setMinimumHeight(dp(64));
 
             avatarDrawable = new AvatarDrawable();
             avatarView = new BackupImageView(context);
@@ -675,7 +763,8 @@ public class EveAdminStudentsFragment extends BaseFragment {
 
             subtitleView = new TextView(context);
             subtitleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
-            subtitleView.setSingleLine(true);
+            subtitleView.setSingleLine(false);
+            subtitleView.setMaxLines(2);
             subtitleView.setEllipsize(TextUtils.TruncateAt.END);
             textColumn.addView(subtitleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 0));
 
@@ -703,6 +792,7 @@ public class EveAdminStudentsFragment extends BaseFragment {
         }
 
         public void setStudent(EveAdminModels.AdminStudentItem student, boolean selected) {
+            this.isSelected = selected;
             this.isDisabled = student.disabled;
             this.isPremium = student.isPremium;
             this.isOnline = student.isOnline;
@@ -710,22 +800,20 @@ public class EveAdminStudentsFragment extends BaseFragment {
 
             nameView.setText((selected ? "\u2713 " : "") + student.displayName);
 
-            String baseSub;
-            if (!student.username.isEmpty() && !student.phone.isEmpty()) {
-                baseSub = "@" + student.username + " • " + student.phone;
-            } else if (!student.username.isEmpty()) {
-                baseSub = "@" + student.username + (!student.category.isEmpty() ? " • " + student.category : "");
-            } else if (!student.phone.isEmpty()) {
-                baseSub = student.phone + (!student.category.isEmpty() ? " • " + student.category : "");
-            } else {
-                baseSub = !student.email.isEmpty()
-                        ? (student.email + (!student.category.isEmpty() ? " • " + student.category : ""))
-                        : student.category;
+            String identity = !student.username.isEmpty()
+                    ? ("@" + student.username)
+                    : (!student.email.isEmpty() ? student.email : "Student");
+            StringBuilder sub = new StringBuilder(identity);
+            if (!student.category.isEmpty()) {
+                sub.append(" - ").append(student.category);
+            }
+            if (student.createdAt > 0L) {
+                sub.append("\nJoined ").append(EveAdminUiChrome.formatDate(student.createdAt));
             }
             if (student.isOnline && student.isPremium) {
-                baseSub = "● Online • " + baseSub;
+                sub.insert(0, "● Online • ");
             }
-            subtitleView.setText(baseSub);
+            subtitleView.setText(sub.toString());
 
             if (selected) {
                 statusView.setText("Selected");
@@ -736,7 +824,7 @@ public class EveAdminStudentsFragment extends BaseFragment {
             } else if (student.isOnline) {
                 statusView.setText("Online");
             } else {
-                statusView.setText("Active");
+                statusView.setText(formatLastSeen(student.lastActive));
             }
             updateColors();
             setBackgroundColor(selected
@@ -748,7 +836,11 @@ public class EveAdminStudentsFragment extends BaseFragment {
         public void updateColors() {
             nameView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, resourcesProvider));
             subtitleView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, resourcesProvider));
-            if (isDisabled) {
+            if (isSelected) {
+                int blue = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, resourcesProvider);
+                statusView.setTextColor(blue);
+                statusView.setBackground(Theme.createRoundRectDrawable(dp(10), Theme.multAlpha(blue, 0.12f)));
+            } else if (isDisabled) {
                 int red = Theme.getColor(Theme.key_text_RedRegular, resourcesProvider);
                 statusView.setTextColor(red);
                 statusView.setBackground(Theme.createRoundRectDrawable(dp(10), Theme.multAlpha(red, 0.12f)));
@@ -761,9 +853,8 @@ public class EveAdminStudentsFragment extends BaseFragment {
                 statusView.setTextColor(green);
                 statusView.setBackground(Theme.createRoundRectDrawable(dp(10), Theme.multAlpha(green, 0.12f)));
             } else {
-                int subtle = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, resourcesProvider);
-                statusView.setTextColor(subtle);
-                statusView.setBackground(Theme.createRoundRectDrawable(dp(10), Theme.multAlpha(subtle, 0.10f)));
+                statusView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, resourcesProvider));
+                statusView.setBackground(null);
             }
         }
 
@@ -772,6 +863,7 @@ public class EveAdminStudentsFragment extends BaseFragment {
             colors.add(Theme.key_windowBackgroundWhiteBlackText);
             colors.add(Theme.key_windowBackgroundWhiteGrayText);
             colors.add(Theme.key_windowBackgroundWhiteGreenText);
+            colors.add(Theme.key_windowBackgroundWhiteBlueText);
             colors.add(Theme.key_color_purple);
             colors.add(Theme.key_text_RedRegular);
         }
@@ -780,7 +872,10 @@ public class EveAdminStudentsFragment extends BaseFragment {
         protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
             super.onMeasure(
                     MeasureSpec.makeMeasureSpec(MeasureSpec.getSize(widthMeasureSpec), MeasureSpec.EXACTLY),
-                    MeasureSpec.makeMeasureSpec(dp(64), MeasureSpec.EXACTLY));
+                    MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
+            if (getMeasuredHeight() < dp(64)) {
+                setMeasuredDimension(getMeasuredWidth(), dp(64));
+            }
         }
 
         public static final class Factory extends UItem.UItemFactory<StudentRowCell> {
@@ -821,6 +916,9 @@ public class EveAdminStudentsFragment extends BaseFragment {
                             && TextUtils.equals(sa.displayName, sb.displayName)
                             && TextUtils.equals(sa.username, sb.username)
                             && TextUtils.equals(sa.email, sb.email)
+                            && TextUtils.equals(sa.category, sb.category)
+                            && sa.lastActive == sb.lastActive
+                            && sa.createdAt == sb.createdAt
                             && TextUtils.equals(sa.photoUrl, sb.photoUrl);
                 }
                 return Objects.equals(a.object, b.object);

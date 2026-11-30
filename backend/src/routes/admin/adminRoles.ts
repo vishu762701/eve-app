@@ -42,12 +42,47 @@ adminRolesRoutes.get("/admins", requirePermission("manage_admins_rights"), async
       });
     }
 
+    const userMetaMap = new Map<string, { name: string; lastActive: number }>();
+    try {
+      const { results: userRows } = await db
+        .prepare("SELECT LOWER(email) AS norm_email, COALESCE(display_name, '') AS display_name, COALESCE(last_active, 0) AS last_active FROM users WHERE LOWER(email) IN (SELECT LOWER(email) FROM admins)")
+        .all<{ norm_email: string; display_name: string; last_active: number }>();
+      for (const u of userRows || []) {
+        userMetaMap.set(String(u.norm_email || "").trim(), {
+          name: String(u.display_name || "").trim(),
+          lastActive: Number(u.last_active || 0),
+        });
+      }
+    } catch {
+      // Optional enrichment if users table lacks columns in a minimal fixture.
+    }
+
+    const addedByMap = new Map<string, string>();
+    try {
+      const { results: addedRows } = await db
+        .prepare("SELECT LOWER(target_id) AS norm_email, admin_email FROM admin_audit_log WHERE action_type = 'ADMIN_ADDED' ORDER BY timestamp DESC LIMIT 200")
+        .all<{ norm_email: string; admin_email: string }>();
+      for (const row of addedRows || []) {
+        const target = String(row.norm_email || "").trim();
+        if (target && !addedByMap.has(target)) {
+          addedByMap.set(target, String(row.admin_email || "").trim());
+        }
+      }
+    } catch {
+      // Optional audit lookup in minimal fixtures.
+    }
+
     const data = (admins || []).map((a) => {
       const norm = a.email.toLowerCase();
       const isOwner = isOwnerEmail(norm, c.env);
       const rightsInfo = rightsMap.get(norm);
+      const userMeta = userMetaMap.get(norm);
+      const addedBy = isOwner ? "Built-in owner" : (addedByMap.get(norm) || "");
       return {
         email: a.email,
+        name: userMeta?.name || "",
+        lastActive: userMeta?.lastActive || 0,
+        addedBy,
         isOwner,
         rights: isOwner ? [...ALL_ADMIN_RIGHTS] : (rightsInfo?.rights || []),
         customTitle: isOwner ? "Owner" : (rightsInfo?.customTitle || "Admin"),
