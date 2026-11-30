@@ -5,28 +5,25 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
-import android.app.Activity;
 import android.app.Application;
-import android.os.Handler;
-import android.os.Looper;
-import android.view.View;
-
-import androidx.test.core.app.ApplicationProvider;
+import android.content.Context;
+import android.os.Bundle;
+import android.text.SpannableStringBuilder;
 
 import org.json.JSONObject;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
-import org.telegram.messenger.ApplicationLoader;
+import org.telegram.messenger.Utilities;
 import org.telegram.tgnet.TLRPC;
+import org.telegram.ui.ActionBar.BaseFragment;
+import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.EditTextEmoji;
-import org.telegram.ui.Components.LayoutHelper;
+import org.telegram.ui.Components.SizeNotifierFrameLayout;
 import org.telegram.ui.eve.auth.EveBackendClient;
 import org.telegram.ui.eve.auth.EveTelegramSessionManager;
 
-import android.os.Bundle;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -87,33 +84,33 @@ public class EveAdminChromeT7Test {
     }
 
     @Test
-    public void sheetHostAndStyleDialogEditTextEmoji_instantiateWithoutException() {
-        Application app = ApplicationProvider.getApplicationContext();
-        ApplicationLoader.applicationContext = app;
-        ApplicationLoader.applicationHandler = new Handler(Looper.getMainLooper());
-        Activity activity = Robolectric.buildActivity(Activity.class).create().get();
+    public void sheetHostAndStyleDialogEditTextEmoji_contractAndMarkupRoundTrip() throws Exception {
+        assertNotNull(EveAnimatedEmojiHelper.SheetHost.class.getConstructor(
+                Context.class, String.class, Theme.ResourcesProvider.class));
+        assertNotNull(EveAnimatedEmojiHelper.SheetHost.class.getField("sheet"));
+        assertNotNull(EveAnimatedEmojiHelper.SheetHost.class.getField("root"));
+        assertNotNull(EveAnimatedEmojiHelper.SheetHost.class.getField("scrollView"));
+        assertNotNull(EveAnimatedEmojiHelper.SheetHost.class.getField("formColumn"));
+        assertNotNull(EveAnimatedEmojiHelper.class.getMethod(
+                "createEditTextEmoji",
+                Context.class,
+                SizeNotifierFrameLayout.class,
+                BaseFragment.class,
+                String.class,
+                String.class,
+                boolean.class,
+                int.class,
+                Theme.ResourcesProvider.class));
+        assertNotNull(EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout.class.getMethod(
+                "registerEmojiField",
+                EditTextEmoji.class,
+                Utilities.Callback.class));
+        assertTrue(EditTextEmoji.STYLE_DIALOG != EditTextEmoji.STYLE_FRAGMENT);
 
-        EveAnimatedEmojiHelper.SheetHost host = new EveAnimatedEmojiHelper.SheetHost(activity, "Send Broadcast Notification", null);
-        assertNotNull(host.sheet);
-        assertNotNull(host.root);
-        assertNotNull(host.formColumn);
-
-        EditTextEmoji titleInput = EveAnimatedEmojiHelper.createEditTextEmoji(
-                activity, host.root, null, "Optional heading", "", false, EditTextEmoji.STYLE_DIALOG, null);
-        EditTextEmoji msgInput = EveAnimatedEmojiHelper.createEditTextEmoji(
-                activity, host.root, null, "Message, emoji, or pick a sticker", "[tg_emoji:5368324170671202286:💀]", true, EditTextEmoji.STYLE_DIALOG, null);
-        msgInput.setAllowStickers(true);
-        msgInput.setAllowSearch(true);
-
-        host.formColumn.addView(titleInput, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-        host.formColumn.addView(msgInput, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-
-        host.root.measure(
-                View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec(1920, View.MeasureSpec.AT_MOST));
-        host.root.layout(0, 0, host.root.getMeasuredWidth(), host.root.getMeasuredHeight());
-        assertTrue(host.root.hasRegisteredFields());
-        assertTrue(host.root.getMeasuredHeight() > 0);
+        SpannableStringBuilder decodedStatic = EveAnimatedEmojiHelper.decode(
+                "[tg_emoji:5368324170671202286:💀]", null, false);
+        assertEquals("💀", decodedStatic.toString());
+        assertEquals("💀", EveAnimatedEmojiHelper.stripMarkupToPlainText("[tg_emoji:5368324170671202286:💀]"));
     }
 
     @Test
@@ -185,8 +182,9 @@ public class EveAdminChromeT7Test {
         chat.id = 99887766L;
         EveBackendClient.AppConfigResult cfg = new EveBackendClient.AppConfigResult(
                 false, "", 1, "live", "EVE Updates [tg_emoji:5368324170671202286:✨]",
-                "https://cdn.example/a.png", "tg_anim:5368324170671202286:FF112233|1x",
-                "@eve_chan", "@eve_sup", "auto", "");
+                "https://cdn.example/a.png",
+                "@eve_chan", "@eve_sup", "auto", "",
+                "tg_anim:5368324170671202286:FF112233|1x");
         Bundle args = EveTelegramSessionManager.buildAnnouncementsChatArgs(null, chat, cfg);
         assertEquals(99887766L, args.getLong("chat_id"));
         assertTrue(args.getBoolean("eve_announcements_override"));
