@@ -3316,17 +3316,25 @@ public class DialogCell extends BaseCell implements Theme.Colorable {
             if (isShareToStoryCell) {
                 avatarImage.setImage(null, "50_50", repostStoryDrawable, null, 0);
             } else if (canRenderAnimatedAvatar) {
-                VectorAvatarThumbDrawable vectorDrawable = new VectorAvatarThumbDrawable(animMarkup, true, VectorAvatarThumbDrawable.TYPE_PROFILE);
+                boolean animateEnabled = animSpec != null && animSpec.isAnimationEnabled();
+                int repeatCount = animSpec != null ? animSpec.getRepeatCount() : -1;
+                VectorAvatarThumbDrawable vectorDrawable = new VectorAvatarThumbDrawable(
+                        animMarkup,
+                        true,
+                        animateEnabled ? VectorAvatarThumbDrawable.TYPE_PROFILE : VectorAvatarThumbDrawable.TYPE_STATIC);
+                vectorDrawable.setPlaybackMode(animSpec != null ? animSpec.playbackMode : null);
                 vectorDrawable.setRoundRadius(avatarRadiusPx);
-                avatarImage.setAllowStartAnimation(true);
-                avatarImage.setAllowStartLottieAnimation(true);
-                avatarImage.setAutoRepeat(1);
+                avatarImage.setAllowStartAnimation(animateEnabled);
+                avatarImage.setAllowStartLottieAnimation(animateEnabled);
+                avatarImage.setAutoRepeat(animateEnabled ? 1 : 0);
+                avatarImage.setAutoRepeatCount(Math.max(0, repeatCount));
                 vectorDrawable.setParent(avatarImage);
                 avatarImage.setImageBitmap(vectorDrawable);
                 Drawable activeThumb = avatarImage.getStaticThumb();
                 VectorAvatarThumbDrawable activeVector = activeThumb instanceof VectorAvatarThumbDrawable
                         ? (VectorAvatarThumbDrawable) activeThumb
                         : vectorDrawable;
+                activeVector.setPlaybackMode(animSpec != null ? animSpec.playbackMode : null);
                 activeVector.setParent(avatarImage);
                 if (isAttachedToWindow()) {
                     avatarImage.onAttachedToWindow();

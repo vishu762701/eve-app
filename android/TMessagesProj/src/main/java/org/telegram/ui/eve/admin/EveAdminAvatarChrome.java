@@ -159,17 +159,25 @@ public final class EveAdminAvatarChrome {
         EveAnimatedEmojiHelper.AnimatedAvatarSpec animSpec = EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(emoji);
         TLRPC.VideoSize animMarkup = EveAnimatedEmojiHelper.toVideoSizeMarkup(animSpec);
         if (animMarkup != null && EveAnimatedEmojiHelper.isMtprotoAvailable()) {
-            VectorAvatarThumbDrawable vectorDrawable = new VectorAvatarThumbDrawable(animMarkup, true, VectorAvatarThumbDrawable.TYPE_PROFILE);
+            boolean animateEnabled = animSpec != null && animSpec.isAnimationEnabled();
+            int repeatCount = animSpec != null ? animSpec.getRepeatCount() : -1;
+            VectorAvatarThumbDrawable vectorDrawable = new VectorAvatarThumbDrawable(
+                    animMarkup,
+                    true,
+                    animateEnabled ? VectorAvatarThumbDrawable.TYPE_PROFILE : VectorAvatarThumbDrawable.TYPE_STATIC);
+            vectorDrawable.setPlaybackMode(animSpec != null ? animSpec.playbackMode : null);
             vectorDrawable.setRoundRadius(roundRadiusPx);
-            avatarView.getImageReceiver().setAllowStartAnimation(true);
-            avatarView.getImageReceiver().setAllowStartLottieAnimation(true);
-            avatarView.getImageReceiver().setAutoRepeat(1);
+            avatarView.getImageReceiver().setAllowStartAnimation(animateEnabled);
+            avatarView.getImageReceiver().setAllowStartLottieAnimation(animateEnabled);
+            avatarView.getImageReceiver().setAutoRepeat(animateEnabled ? 1 : 0);
+            avatarView.getImageReceiver().setAutoRepeatCount(Math.max(0, repeatCount));
             vectorDrawable.setParent(avatarView.getImageReceiver());
             avatarView.setImageDrawable(vectorDrawable);
             android.graphics.drawable.Drawable activeThumb = avatarView.getImageReceiver().getStaticThumb();
             VectorAvatarThumbDrawable activeVector = activeThumb instanceof VectorAvatarThumbDrawable
                     ? (VectorAvatarThumbDrawable) activeThumb
                     : vectorDrawable;
+            activeVector.setPlaybackMode(animSpec != null ? animSpec.playbackMode : null);
             activeVector.setParent(avatarView.getImageReceiver());
             View.OnAttachStateChangeListener attachListener = new View.OnAttachStateChangeListener() {
                 @Override

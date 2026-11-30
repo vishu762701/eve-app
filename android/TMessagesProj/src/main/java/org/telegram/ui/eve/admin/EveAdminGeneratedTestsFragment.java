@@ -25,6 +25,8 @@ import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
 import org.telegram.ui.ActionBar.Theme;
+import org.telegram.ui.Cells.TextCheckCell;
+import org.telegram.ui.Cells.TextSettingsCell;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.EditTextBoldCursor;
 import org.telegram.ui.Components.FlickerLoadingView;
@@ -51,6 +53,7 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
 
     private static final int ID_RETRY = 101;
     private static final int ID_OPEN_REVIEW_QUEUE = 102;
+    private static final int BASE_EXAM_ID = 500;
     private static final int BASE_TEST_ID = 1000;
 
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
@@ -69,6 +72,7 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
     private String searchQuery = "";
     private List<EveAdminModels.AdminExamItem> exams = Collections.emptyList();
     private List<EveAdminModels.AdminGeneratedTestItem> allTests = Collections.emptyList();
+    private final List<EveAdminModels.AdminExamItem> filteredDirectoryExams = new ArrayList<>();
     private final List<EveAdminModels.AdminGeneratedTestItem> filteredTests = new ArrayList<>();
     private final EveAdminUiChrome.AutoSyncController autoSync = new EveAdminUiChrome.AutoSyncController(this::reload);
 
@@ -251,7 +255,7 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
                             applyFilter();
                         }
                     });
-            searchItem.setSearchFieldHint("Search mock tests");
+            searchItem.setSearchFieldHint(scopedExam != null ? "Search mock tests" : "Search exams");
             menu.addItem(MENU_ADD, R.drawable.msg_add, getResourceProvider());
         }
 
@@ -310,7 +314,7 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
         if (destroyed) {
             return;
         }
-        loading = allTests.isEmpty();
+        loading = scopedExam == null ? exams.isEmpty() : allTests.isEmpty();
         errorText = "";
         if (loading) {
             updateList();
@@ -348,25 +352,39 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
     }
 
     private void applyFilter() {
+        filteredDirectoryExams.clear();
         filteredTests.clear();
         String q = searchQuery != null ? searchQuery.trim().toLowerCase(Locale.US) : "";
+        if (scopedExam == null) {
+            for (EveAdminModels.AdminExamItem exam : exams) {
+                if (exam == null) continue;
+                String plainName = EveAnimatedEmojiHelper.stripMarkupToPlainText(exam.examName).toLowerCase(Locale.US);
+                String cat = exam.category != null ? exam.category.toLowerCase(Locale.US) : "";
+                if (q.isEmpty() || plainName.contains(q) || cat.contains(q)) {
+                    filteredDirectoryExams.add(exam);
+                }
+            }
+            if (simpleActionBar != null) {
+                simpleActionBar.setSubtitle(filteredDirectoryExams.size() + " exams \u2022 " + allTests.size() + " tests");
+            }
+            updateList();
+            return;
+        }
         for (EveAdminModels.AdminGeneratedTestItem test : allTests) {
-            if (scopedExam != null && !scopedExam.id.equals(test.examId)) {
+            if (!scopedExam.id.equals(test.examId)) {
                 continue;
             }
+            String plainTitle = EveAnimatedEmojiHelper.stripMarkupToPlainText(test.title).toLowerCase(Locale.US);
             if (q.isEmpty()
-                    || test.title.toLowerCase(Locale.US).contains(q)
+                    || plainTitle.contains(q)
                     || test.examName.toLowerCase(Locale.US).contains(q)
                     || test.testNumber.toLowerCase(Locale.US).contains(q)) {
                 filteredTests.add(test);
             }
         }
         if (simpleActionBar != null) {
-            if (scopedExam != null) {
-                simpleActionBar.setSubtitle(scopedExam.examName + " • " + filteredTests.size() + " tests");
-            } else {
-                simpleActionBar.setSubtitle(filteredTests.size() + " tests");
-            }
+            simpleActionBar.setSubtitle(EveAnimatedEmojiHelper.decode(
+                    scopedExam.examName + " \u2022 " + filteredTests.size() + " tests", null));
         }
         updateList();
     }
@@ -376,7 +394,8 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
             listView.adapter.update(true);
         }
         if (chrome != null) {
-            if (!loading && allTests.isEmpty() && !errorText.isEmpty()) {
+            boolean isEmptyData = scopedExam == null ? exams.isEmpty() : allTests.isEmpty();
+            if (!loading && isEmptyData && !errorText.isEmpty()) {
                 chrome.showErrorState("Couldn't Load Mock Tests", errorText, this::reload);
             } else {
                 chrome.hideEmptyState();
@@ -405,6 +424,53 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
                     "Open Review Queue",
                     "Approve, reject, regenerate & inspect AI errors",
                     null));
+
+            if (loading && exams.isEmpty()) {
+                for (int i = 0; i < 6; i++) {
+                    items.add(UItem.asFlicker(FlickerLoadingView.DIALOG_CELL_TYPE));
+                }
+                return;
+            }
+
+            items.add(UItem.asHeader("Select Exam (" + filteredDirectoryExams.size() + ")"));
+            if (filteredDirectoryExams.isEmpty()) {
+                items.add(UItem.asShadow(searchQuery.trim().isEmpty()
+                        ? "No exams created yet. Create an exam first or tap + to generate a test."
+                        : "No exams matched \"" + searchQuery.trim() + "\"."));
+                return;
+            }
+
+            for (int i = 0; i < filteredDirectoryExams.size(); i++) {
+                EveAdminModels.AdminExamItem exam = filteredDirectoryExams.get(i);
+                int totalForExam = 0;
+                int liveForExam = 0;
+                for (EveAdminModels.AdminGeneratedTestItem test : allTests) {
+                    if (test != null && exam.id.equals(test.examId)) {
+                        totalForExam++;
+                        if (test.isLive()) {
+                            liveForExam++;
+                        }
+                    }
+                }
+                String categoryPart = !TextUtils.isEmpty(exam.category) ? exam.category + " \u2022 " : "";
+                String subtitle = categoryPart + liveForExam + " live / " + totalForExam + " total";
+                String badge = totalForExam == 1 ? "1 test" : (totalForExam + " tests");
+                items.add(EveAdminUiChrome.AvatarRowCell.Factory.of(
+                        BASE_EXAM_ID + i,
+                        exam,
+                        new EveAdminUiChrome.AvatarRowCell.Payload(
+                                exam.id,
+                                exam.examName,
+                                subtitle,
+                                exam.avatarUrl,
+                                exam.avatarEmoji,
+                                exam.avatarColor,
+                                badge,
+                                liveForExam > 0
+                                        ? EveAdminUiChrome.AvatarRowCell.BADGE_BLUE
+                                        : EveAdminUiChrome.AvatarRowCell.BADGE_NEUTRAL)));
+            }
+            return;
         }
 
         if (loading && allTests.isEmpty()) {
@@ -416,7 +482,7 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
 
         if (filteredTests.isEmpty()) {
             items.add(UItem.asShadow(searchQuery.trim().isEmpty()
-                    ? "No mock tests found. Tap + above to generate an AI mock test."
+                    ? "No mock tests for this exam yet. Tap + above to generate one."
                     : "No mock tests matched \"" + searchQuery.trim() + "\"."));
             return;
         }
@@ -424,8 +490,8 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
         for (int i = 0; i < filteredTests.size(); i++) {
             EveAdminModels.AdminGeneratedTestItem test = filteredTests.get(i);
             boolean live = test.isLive();
-            String examLabel = !test.examName.isEmpty() ? test.examName : (scopedExam != null ? scopedExam.examName : "Mock Test");
-            String subtitle = examLabel + " • " + test.questionCount + " Qs";
+            String examLabel = !test.examName.isEmpty() ? test.examName : scopedExam.examName;
+            String subtitle = examLabel + " \u2022 " + test.questionCount + " Qs";
             String badge = live ? "Live" : "Draft";
             items.add(EveAdminUiChrome.AvatarRowCell.Factory.of(
                     BASE_TEST_ID + i,
@@ -449,6 +515,11 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
             reload();
         } else if (item.id == ID_OPEN_REVIEW_QUEUE) {
             presentFragment(new EveAdminGeneratedTestsReviewFragment());
+        } else if (item.id >= BASE_EXAM_ID && item.id < BASE_TEST_ID) {
+            int idx = item.id - BASE_EXAM_ID;
+            if (idx >= 0 && idx < filteredDirectoryExams.size()) {
+                presentFragment(new EveAdminGeneratedTestsFragment(filteredDirectoryExams.get(idx)));
+            }
         } else if (item.id >= BASE_TEST_ID) {
             int idx = item.id - BASE_TEST_ID;
             if (idx >= 0 && idx < filteredTests.size()) {
@@ -461,39 +532,130 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
         Activity activity = getParentActivity();
         if (activity == null) return;
         boolean live = test.isLive();
-        String[] actions = new String[]{
-                live ? "Move to Draft / Pause" : "Publish Live",
-                "Set Test Avatar",
-                "Schedule Release",
-                "View Questions",
-                "Delete Test"
-        };
+        boolean hasAnimDp = EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(test.avatarEmoji) != null;
+        ArrayList<String> actionList = new ArrayList<>();
+        actionList.add(live ? "Move to Draft / Pause" : "Publish Live");
+        actionList.add("Set Test Avatar");
+        if (hasAnimDp) {
+            actionList.add("DP Animation & Playback");
+        }
+        actionList.add("Schedule Release");
+        actionList.add("View Questions");
+        actionList.add("Delete Test");
+        String[] actions = actionList.toArray(new String[0]);
         showDialog(new AlertDialog.Builder(activity, getResourceProvider())
                 .setTitle(EveAnimatedEmojiHelper.decode(test.title, null))
                 .setItems(actions, (d, which) -> {
-                    switch (which) {
-                        case 0:
-                            updateTestStatus(test, live ? "paused" : "live");
-                            break;
-                        case 1:
-                            pendingAvatarTest = test;
-                            if (testAvatarPicker != null) {
-                                testAvatarPicker.open(!TextUtils.isEmpty(test.avatarUrl));
-                            }
-                            break;
-                        case 2:
-                            showScheduleDialog(test);
-                            break;
-                        case 3:
-                            previewQuestions(test);
-                            break;
-                        case 4:
-                            confirmDeleteTest(test);
-                            break;
+                    String picked = which >= 0 && which < actions.length ? actions[which] : "";
+                    if (picked.startsWith("Publish") || picked.startsWith("Move to Draft")) {
+                        updateTestStatus(test, live ? "paused" : "live");
+                    } else if ("Set Test Avatar".equals(picked)) {
+                        pendingAvatarTest = test;
+                        if (testAvatarPicker != null) {
+                            testAvatarPicker.open(!TextUtils.isEmpty(test.avatarUrl) || !TextUtils.isEmpty(test.avatarEmoji));
+                        }
+                    } else if ("DP Animation & Playback".equals(picked)) {
+                        showTestAvatarAnimationDialog(test);
+                    } else if ("Schedule Release".equals(picked)) {
+                        showScheduleDialog(test);
+                    } else if ("View Questions".equals(picked)) {
+                        previewQuestions(test);
+                    } else if ("Delete Test".equals(picked)) {
+                        confirmDeleteTest(test);
                     }
                 })
                 .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
                 .create());
+    }
+
+    private void showTestAvatarAnimationDialog(EveAdminModels.AdminGeneratedTestItem initialTest) {
+        Activity activity = getParentActivity();
+        if (activity == null || initialTest == null) return;
+        Theme.ResourcesProvider rp = getResourceProvider();
+        final String[] currentEmoji = new String[] { initialTest.avatarEmoji != null ? initialTest.avatarEmoji : "" };
+        LinearLayout container = new LinearLayout(activity);
+        container.setOrientation(LinearLayout.VERTICAL);
+
+        TextCheckCell animateCheck = new TextCheckCell(activity, rp);
+        TextSettingsCell playbackCell = new TextSettingsCell(activity, rp);
+
+        Runnable syncUi = () -> {
+            EveAnimatedEmojiHelper.AnimatedAvatarSpec spec = EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(currentEmoji[0]);
+            boolean enabled = spec != null && spec.isAnimationEnabled();
+            animateCheck.setTextAndCheck("Animate DP", enabled, enabled);
+            playbackCell.setVisibility(enabled ? View.VISIBLE : View.GONE);
+            playbackCell.setTextAndValue(
+                    "Animation Playback",
+                    EveAnimatedEmojiHelper.getPlaybackModeLabel(spec != null ? spec.playbackMode : null),
+                    false);
+        };
+        syncUi.run();
+
+        animateCheck.setBackground(Theme.getSelectorDrawable(false));
+        animateCheck.setOnClickListener(v -> {
+            EveAnimatedEmojiHelper.AnimatedAvatarSpec spec = EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(currentEmoji[0]);
+            if (spec == null) return;
+            String nextMode = spec.isAnimationEnabled()
+                    ? EveAnimatedEmojiHelper.PLAYBACK_OFF
+                    : EveAnimatedEmojiHelper.PLAYBACK_LOOP;
+            String nextDescriptor = EveAnimatedEmojiHelper.withAvatarPlaybackMode(currentEmoji[0], nextMode);
+            if (!nextDescriptor.isEmpty()) {
+                currentEmoji[0] = nextDescriptor;
+                syncUi.run();
+                saveTestAvatarPlayback(initialTest, nextDescriptor);
+            }
+        });
+        playbackCell.setBackground(Theme.getSelectorDrawable(false));
+        playbackCell.setOnClickListener(v -> EveAdminDialogUi.showAvatarPlaybackPickerDialog(
+                this,
+                currentEmoji[0],
+                nextDescriptor -> {
+                    currentEmoji[0] = nextDescriptor;
+                    syncUi.run();
+                    saveTestAvatarPlayback(initialTest, nextDescriptor);
+                }));
+
+        container.addView(animateCheck, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        container.addView(playbackCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        showDialog(new AlertDialog.Builder(activity, rp)
+                .setTitle("Test DP Animation")
+                .setView(container)
+                .setPositiveButton("Done", null)
+                .create());
+    }
+
+    private void saveTestAvatarPlayback(EveAdminModels.AdminGeneratedTestItem test, @NonNull String nextDescriptor) {
+        if (destroyed || test == null || TextUtils.isEmpty(nextDescriptor)) return;
+        EveAdminRepository.ResultCallback<JSONObject> cb = new EveAdminRepository.ResultCallback<JSONObject>() {
+            @Override
+            public void onSuccess(JSONObject data) {
+                if (destroyed) return;
+                String nextUrl = data != null ? data.optString("avatarUrl", test.avatarUrl) : test.avatarUrl;
+                String nextEmoji = data != null ? data.optString("avatarEmoji", nextDescriptor) : nextDescriptor;
+                int nextColor = data != null && !data.isNull("avatarColor")
+                        ? data.optInt("avatarColor", test.avatarColor)
+                        : test.avatarColor;
+                applyOptimisticAvatar(test.id, nextUrl, nextEmoji, nextColor);
+                repo.invalidateCache();
+                EveAnimatedEmojiHelper.AnimatedAvatarSpec spec = EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(nextEmoji);
+                String msg = spec != null && !spec.isAnimationEnabled()
+                        ? "Test DP animation turned OFF"
+                        : ("Test DP playback: " + EveAnimatedEmojiHelper.getPlaybackModeLabel(spec != null ? spec.playbackMode : null));
+                BulletinFactory.of(EveAdminGeneratedTestsFragment.this)
+                        .createSimpleBulletin(R.raw.contact_check, msg).show();
+            }
+
+            @Override
+            public void onError(String message, int httpStatus) {
+                if (destroyed) return;
+                BulletinFactory.of(EveAdminGeneratedTestsFragment.this)
+                        .createErrorBulletin(message != null ? message : "Failed to update test animation setting.").show();
+            }
+        };
+        Integer colorArg = test.avatarColor >= 0 ? test.avatarColor : null;
+        repo.runWithAdminToken(cb, token -> repo.postSuccess(cb,
+                repo.setGeneratedTestAvatarEmoji(token, test.id, nextDescriptor, colorArg, true)));
     }
 
     private void uploadTestAvatar(EveAdminModels.AdminGeneratedTestItem test, byte[] bytes, String mimeType, @Nullable String avatarEmojiDescriptor) {

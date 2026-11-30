@@ -232,7 +232,10 @@ public class EveAdminContentEditorFragment extends BaseFragment {
             };
             repo.runWithAdminToken(cb, token -> {
                 JSONObject obj = repo.fetchFloatingLink(token);
-                String currentUrl = obj != null ? obj.optString("url", "") : "";
+                JSONObject dataObj = obj != null ? obj.optJSONObject("data") : null;
+                String currentUrl = dataObj != null
+                        ? dataObj.optString("url", obj.optString("url", ""))
+                        : (obj != null ? obj.optString("url", "") : "");
                 repo.postSuccess(cb, currentUrl);
             });
         } else {

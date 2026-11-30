@@ -6,6 +6,9 @@ import { Hono } from "hono";
 import { bannerRoutes } from "../src/routes/banners.ts";
 import { pollRoutes } from "../src/routes/polls.ts";
 import { broadcastRoutes } from "../src/routes/broadcasts.ts";
+import { adminConfigRoutes } from "../src/routes/admin/adminConfig.ts";
+import { examRoutes } from "../src/routes/exams.ts";
+import { generatedTestRoutes } from "../src/routes/generatedTests.ts";
 import { isolatedD1 } from "./support/sqliteD1.mjs";
 
 function wrapSqliteAsD1(sqlite) {
@@ -252,6 +255,22 @@ test("Broadcast animated sticker fields persist, validate, and serialize cleanly
     });
     assert.equal(emojiOnlyRes.status, 201);
 
+    // Explicit general/All Users animated emoji-only payload (Phase 3 regression)
+    const skullEmojiRes = await app.request("/api/broadcasts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: "",
+        message: "[tg_emoji:5368324170671202286:💀]",
+        type: "general",
+        targetCategory: "All Users",
+      }),
+    });
+    assert.equal(skullEmojiRes.status, 201);
+    const skullEmojiBody = await skullEmojiRes.json();
+    assert.equal(skullEmojiBody.data.title, "");
+    assert.equal(skullEmojiBody.data.message, "[tg_emoji:5368324170671202286:💀]");
+
     // Empty-title sticker-only broadcast
     const stickerOnlyRes = await app.request("/api/broadcasts", {
       method: "POST",
@@ -270,15 +289,202 @@ test("Broadcast animated sticker fields persist, validate, and serialize cleanly
     const listAfterRes = await app.request("/api/broadcasts");
     assert.equal(listAfterRes.status, 200);
     const listAfterBody = await listAfterRes.json();
-    assert.equal(listAfterBody.data.length, 3);
+    assert.equal(listAfterBody.data.length, 4);
     const emptyTitleRows = listAfterBody.data.filter(r => r.title === "");
-    assert.equal(emptyTitleRows.length, 2);
+    assert.equal(emptyTitleRows.length, 3);
 
     const auditRows = sqlite.prepare("SELECT description FROM admin_audit_log").all();
     const descriptions = auditRows.map(r => r.description);
     assert.ok(descriptions.some(d => d.includes("Announcement")), "expected Announcement audit fallback");
     assert.ok(descriptions.some(d => d.includes("Animated Sticker")), "expected Animated Sticker audit fallback");
     assert.ok(!descriptions.some(d => d.includes("''")), "must never log empty broadcast ''");
+  } finally {
+    sqlite.close();
+  }
+});
+
+test("POST /api/broadcasts respects dispatchedToTelegram flag and Bot API fallback converts custom emoji HTML", async () => {
+  const { sqlite, d1 } = isolatedD1();
+  const originalFetch = globalThis.fetch;
+  const botCalls = [];
+  globalThis.fetch = async (url, init) => {
+    botCalls.push({ url: String(url), body: init?.body ? JSON.parse(String(init.body)) : null });
+    return new Response(JSON.stringify({ ok: true, result: { message_id: 99 } }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+  try {
+    sqlite.prepare("INSERT INTO admins (email, created_at) VALUES (?, ?)").run("owner@test", 1);
+    sqlite.prepare("INSERT INTO admin_rights (email, rights, updated_at) VALUES (?, ?, ?)")
+      .run("owner@test", JSON.stringify(["send_broadcasts", "manage_exams", "manage_generated_tests", "manage_config"]), 1);
+    sqlite.prepare(
+      "INSERT INTO app_content (id, title, body, updated_at, updated_by) VALUES ('app_config', 'App Configuration', ?, ?, ?)"
+    ).run(
+      JSON.stringify({
+        announcementChannelName: "EVE Official",
+        officialTelegramChannelUsername: "@eve_official_chan",
+      }),
+      1000,
+      "owner@test"
+    );
+
+    const app = new Hono();
+    app.use("*", async (c, next) => {
+      c.env = {
+        DB: d1,
+        OWNER_EMAILS: "owner@test",
+        TELEGRAM_BOT_TOKEN: "123456:TEST_BOT_TOKEN",
+      };
+      c.set("user", { uid: "owner-1", email: "owner@test", isAdmin: true });
+      await next();
+    });
+    app.route("/api/broadcasts", broadcastRoutes);
+
+    // 1. Android already dispatched via MTProto -> Bot API must NOT be called (avoid duplicates).
+    const alreadyDispatchedRes = await app.request("/api/broadcasts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: "Notice",
+        message: "Sent directly",
+        dispatchedToTelegram: true,
+      }),
+    });
+    assert.equal(alreadyDispatchedRes.status, 201);
+    const alreadyBody = await alreadyDispatchedRes.json();
+    assert.equal(alreadyBody.data.dispatchedToTelegram, true);
+    assert.equal(botCalls.length, 0);
+
+    // 2. Client did NOT dispatch -> Bot API fallback fires and converts [tg_emoji:...] to <tg-emoji>.
+    const fallbackRes = await app.request("/api/broadcasts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: "Alert <1>",
+        message: "Live now [tg_emoji:5368324170671202286:🔥]",
+      }),
+    });
+    assert.equal(fallbackRes.status, 201);
+    const fallbackBody = await fallbackRes.json();
+    assert.equal(fallbackBody.data.dispatchedToTelegram, true);
+    assert.equal(botCalls.length, 1);
+    assert.equal(botCalls[0].body.chat_id, "@eve_official_chan");
+    assert.equal(botCalls[0].body.parse_mode, "HTML");
+    assert.ok(botCalls[0].body.text.includes("<b>Alert &lt;1&gt;</b>"));
+    assert.ok(botCalls[0].body.text.includes('<tg-emoji emoji-id="5368324170671202286">🔥</tg-emoji>'));
+  } finally {
+    globalThis.fetch = originalFetch;
+    sqlite.close();
+  }
+});
+
+test("Avatar endpoints preserve fallback avatarUrl when preserveAvatarUrl=true updates playback mode", async () => {
+  const { sqlite, d1 } = isolatedD1();
+  const deletedKeys = [];
+  const fakeBucket = {
+    async delete(keys) {
+      if (Array.isArray(keys)) deletedKeys.push(...keys);
+      else deletedKeys.push(keys);
+    },
+  };
+  try {
+    sqlite.prepare("INSERT INTO admins (email, created_at) VALUES (?, ?)").run("owner@test", 1);
+    sqlite.prepare("INSERT INTO admin_rights (email, rights, updated_at) VALUES (?, ?, ?)")
+      .run("owner@test", JSON.stringify(["send_broadcasts", "manage_exams", "manage_generated_tests", "manage_config"]), 1);
+    sqlite.prepare(
+      "INSERT INTO app_content (id, title, body, updated_at, updated_by) VALUES ('app_config', 'App Configuration', ?, ?, ?)"
+    ).run(
+      JSON.stringify({
+        announcementChannelName: "Announcements",
+        announcementChannelAvatarUrl: "/api/announcement-channel/avatar?key=channel-avatars%2Fchan.png",
+        announcementChannelAvatarEmoji: "tg_anim:5368324170671202286:FF5A8FBB,FF3E709C",
+      }),
+      1000,
+      "owner@test"
+    );
+    sqlite.prepare(
+      "INSERT INTO exams (id, exam_name, time_limit_minutes, category, syllabus, question_count, negative_marking_text, negative_marking_value, avatar_url, avatar_emoji, avatar_color) VALUES (?,?,?,?,?,?,?,?,?,?,?)"
+    ).run(
+      "exam-1",
+      "UPSC Prelims",
+      60,
+      "Civil",
+      "",
+      100,
+      "-1/3",
+      0.33,
+      "/api/exams/exam-1/avatar?key=exam-avatars%2Fex.png",
+      "tg_anim:5368324170671202286:FF5A8FBB",
+      3
+    );
+    sqlite.prepare(
+      "INSERT INTO generated_tests (id, exam_id, exam_name, test_number, title, generated_at, status, question_count, avatar_url, avatar_emoji, avatar_color) VALUES (?,?,?,?,?,?,?,?,?,?,?)"
+    ).run(
+      "test-1",
+      "exam-1",
+      "UPSC Prelims",
+      "Test 1",
+      "Mock Test 1",
+      1000,
+      "live",
+      25,
+      "/api/generated-tests/test-1/avatar?key=test-avatars%2Ft1.png",
+      "tg_anim:5368324170671202286:FF5A8FBB",
+      2
+    );
+
+    const app = new Hono();
+    app.use("*", async (c, next) => {
+      c.env = { DB: d1, EMOJI_BUCKET: fakeBucket, OWNER_EMAILS: "owner@test" };
+      c.set("user", { uid: "owner-1", email: "owner@test", isAdmin: true });
+      await next();
+    });
+    app.route("/api/admin", adminConfigRoutes);
+    app.route("/api/exams", examRoutes);
+    app.route("/api/generated-tests", generatedTestRoutes);
+
+    const chanRes = await app.request("/api/admin/announcement-channel/avatar", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        avatarEmoji: "tg_anim:5368324170671202286:FF5A8FBB,FF3E709C|2x",
+        preserveAvatarUrl: true,
+      }),
+    });
+    assert.equal(chanRes.status, 200);
+    const chanBody = await chanRes.json();
+    assert.equal(chanBody.data.announcementChannelAvatarUrl, "/api/announcement-channel/avatar?key=channel-avatars%2Fchan.png");
+    assert.equal(chanBody.data.announcementChannelAvatarEmoji, "tg_anim:5368324170671202286:FF5A8FBB,FF3E709C|2x");
+
+    const examRes = await app.request("/api/exams/exam-1/avatar", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        avatarEmoji: "tg_anim:5368324170671202286:FF5A8FBB|1x",
+        preserveAvatarUrl: true,
+      }),
+    });
+    assert.equal(examRes.status, 200);
+    const examBody = await examRes.json();
+    assert.equal(examBody.data.avatarUrl, "/api/exams/exam-1/avatar?key=exam-avatars%2Fex.png");
+    assert.equal(examBody.data.avatarEmoji, "tg_anim:5368324170671202286:FF5A8FBB|1x");
+    assert.equal(examBody.data.avatarColor, 3);
+
+    const testRes = await app.request("/api/generated-tests/test-1/avatar", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        avatarEmoji: "tg_anim:5368324170671202286:FF5A8FBB|off",
+        preserveAvatarUrl: true,
+      }),
+    });
+    assert.equal(testRes.status, 200);
+    const testBody = await testRes.json();
+    assert.equal(testBody.data.avatarUrl, "/api/generated-tests/test-1/avatar?key=test-avatars%2Ft1.png");
+    assert.equal(testBody.data.avatarEmoji, "tg_anim:5368324170671202286:FF5A8FBB|off");
+    assert.equal(testBody.data.avatarColor, 2);
+    assert.equal(deletedKeys.length, 0);
   } finally {
     sqlite.close();
   }

@@ -406,7 +406,15 @@ public final class EveAdminRepository {
     }
 
     public JSONObject setExamAvatarEmoji(String token, String examId, String emoji, Integer colorIndex) throws EveBackendClient.BackendException {
-        return exams.setExamAvatarEmoji(token, examId, emoji, colorIndex);
+        return exams.setExamAvatarEmoji(token, examId, emoji, colorIndex, false);
+    }
+
+    public JSONObject setExamAvatarEmoji(String token, String examId, String emoji, Integer colorIndex, boolean preserveAvatarUrl) throws EveBackendClient.BackendException {
+        return exams.setExamAvatarEmoji(token, examId, emoji, colorIndex, preserveAvatarUrl);
+    }
+
+    public JSONObject setGeneratedTestAvatarEmoji(String token, String testId, String emoji, Integer colorIndex, boolean preserveAvatarUrl) throws EveBackendClient.BackendException {
+        return exams.setGeneratedTestAvatarEmoji(token, testId, emoji, colorIndex, preserveAvatarUrl);
     }
 
     public JSONObject deleteExamAvatar(String token, String examId) throws EveBackendClient.BackendException {
@@ -557,6 +565,10 @@ public final class EveAdminRepository {
 
     public EveAdminModels.AppConfigModel uploadAnnouncementChannelAvatar(String token, byte[] imageBytes, String mimeType, String avatarEmojiDescriptor) throws EveBackendClient.BackendException {
         return content.uploadAnnouncementChannelAvatar(token, imageBytes, mimeType, avatarEmojiDescriptor);
+    }
+
+    public EveAdminModels.AppConfigModel updateAnnouncementChannelAvatarEmoji(String token, String avatarEmojiDescriptor, boolean preserveAvatarUrl) throws EveBackendClient.BackendException {
+        return content.updateAnnouncementChannelAvatarEmoji(token, avatarEmojiDescriptor, preserveAvatarUrl);
     }
 
     public EveAdminModels.AppConfigModel deleteAnnouncementChannelAvatar(String token) throws EveBackendClient.BackendException {
@@ -731,7 +743,20 @@ public final class EveAdminRepository {
             int stickerDcId,
             String stickerEmoji,
             long scheduledAtMs) throws EveBackendClient.BackendException {
-        content.sendBroadcast(token, title, message, stickerDocId, stickerAccessHash, stickerDcId, stickerEmoji, scheduledAtMs);
+        content.sendBroadcast(token, title, message, stickerDocId, stickerAccessHash, stickerDcId, stickerEmoji, scheduledAtMs, false);
+    }
+
+    public void sendBroadcast(
+            String token,
+            String title,
+            String message,
+            String stickerDocId,
+            String stickerAccessHash,
+            int stickerDcId,
+            String stickerEmoji,
+            long scheduledAtMs,
+            boolean dispatchedToTelegram) throws EveBackendClient.BackendException {
+        content.sendBroadcast(token, title, message, stickerDocId, stickerAccessHash, stickerDcId, stickerEmoji, scheduledAtMs, dispatchedToTelegram);
     }
 
     public void updateScheduledBroadcast(

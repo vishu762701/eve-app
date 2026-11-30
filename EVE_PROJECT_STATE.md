@@ -1,7 +1,7 @@
 # EVE Project State
 
 ## Current Work Position
-**NEXT ACTION:** Confirm T7 CI green (with `Eve-debug-apk` artifact), deploy Cloudflare Worker secrets + D1 migrations (`0001`–`0039`, especially `0039_admin_mastery_t6.sql`), and complete the on-device Phone Test Checklist (`UNVERIFIED` visual checks).
+**NEXT ACTION:** Confirm CI green on `main` (single push for Phases 1–7, producing `Eve-debug-apk`), deploy updated `backend/` Cloudflare Worker (including `TELEGRAM_BOT_TOKEN` & `OWNER_EMAILS` + D1 `0001`–`0039`), and run on-device Phone Test Checklist (`UNVERIFIED`).
 
 ## A. Project Identity
 - Repository: https://github.com/vishu762701/eve-app ; branch: `main`.
@@ -18,7 +18,15 @@
 - **`T4` DONE** (`79532d33`, CI [run 46269910852](https://github.com/vishu762701/eve-app/actions/runs/46269910852)): Restructured Admin Dashboard into 5 clean cards, single Maintenance Mode editor, searchable Exam Picker for AI Prompt & Question Bank, domain-split admin repositories (`EveAdminRepoCore`, `EveAdminExamsRepository`, `EveAdminStudentsRepository`, `EveAdminRevenueRepository`, `EveAdminContentRepository`, `EveAdminSystemRepository`), models, dialogs (`EveAdminDialogUi`, `EveAdminExamDialogs`, `EveAdminQuestionDialogs`, `EveAdminOperationsDialogs`), and chrome (`EveAdminFormatting`, `EveAdminAvatarChrome`).
 - **`T5` DONE** (`354048e9`, `168d0e2c`, CI [run 46272737717](https://github.com/vishu762701/eve-app/actions/runs/46272737717)): Pure Telegram UI polish across `org/telegram/ui/eve/admin/` (`SimpleActionBar`/`ActionBar`, `ActionBarMenuItem` search, `ItemOptions`, `UniversalRecyclerView` + `UItem`, `FlickerLoadingView`, `StickerEmptyView`, `AlertDialog`, `BulletinFactory` Undo, `Theme.key_*`, zero `"EVE ID"`, English-only).
 - **`T6` DONE** (`5ecfaf43`, `be6e650d`, CI [run 46276462269](https://github.com/vishu762701/eve-app/actions/runs/46276462269)): 10 Telegram-native Admin features + `backend/migrations/0039_admin_mastery_t6.sql`: (1) Global Admin Search, (2) Multi-Select ActionMode Bulk Actions (Questions, Broadcasts, Students, Reports), (3) Student Suspend/Enable + Reset Attempt Lock + audit, (4) Generated-Test Review Queue (`EveAdminGeneratedTestsReviewFragment` Approve/Reject/Regenerate), (5) Scheduled Broadcasts (schedule/edit/cancel + cron send), (6) Unified Moderation Inbox (`EveAdminModerationInboxFragment`), (7) Health & Incidents Board (`EveAdminIncidentsBoardFragment`), (8) Per-Admin Recent Actions filter & CSV export, (9) Config Safety before/after confirm dialogs (Maintenance, Premium, AI Prompt), (10) CSV Export (`export_data` right) for students/attempts/questions.
-- **`T7` CURRENT COMMIT**: Backend sweep (`npm run build && npm test`), T7 Android JVM & Robolectric tests (`EveAdminMasteryT7Test.java`, `EveAdminChromeT7Test.java`), `.github/scripts/verify_telegram_port.py` `verify_admin_ui_purity` CI guard + tests, updated `PORT_MANIFEST.json`, `EVE_PROJECT_STATE.md`, and `HANDOFF.md`.
+- **`T7` DONE** (`b8118267`): Backend sweep, T7 Android JVM & Robolectric tests, `verify_admin_ui_purity` CI guard + tests, updated state docs.
+- **`PHASES 1–7` CURRENT COMMIT**:
+  - Phase 1: Exams tab fake unread counters removed (`EveExamDialogsMapper.toCustomDialog` `unread_count = 0`; `EveSubExamsFragment` `BADGE_NEUTRAL` test-count pill).
+  - Phase 2: `EveExamTestsFragment.openTestLaunchDialog` refactored to native `AlertDialog.Builder` button bar; Admin bottom sheet buttons unified to 48dp `EveAdminDialogUi.makeSheetButton`.
+  - Phase 3: Fixed `SheetHost` & sticker picker `setAllowNestedScroll(false)` NPE (`containerView` guard + `onCreate`), `STYLE_DIALOG` `EditTextEmoji` bounds guard, `EveAdminContentRepository` + `broadcasts.ts` empty-title animated-emoji broadcast handling.
+  - Phase 4: Suppressed remote `/api/crashes` spam for transient `0`/`4xx` responses in `EveErrorReporter`; defensive `data.url` parsing for floating-link in `EveAdminContentEditorFragment`.
+  - Phase 5: Immediate broadcast auto-route to linked Telegram channel via `SendMessagesHelper` (`dispatchedToTelegram` + Bot API HTML `<tg-emoji>` fallback); `eve_announcements_override` floating pill header in `ChatActivity` & `ChatAvatarContainer`; matching `dp(23)` glass pill in `SimpleActionBar` + `EveAdminUiChrome`.
+  - Phase 6: Per-item `Animate DP` toggle + `Animation Playback` (`loop`/`off`/`1x`/`2x`/`3x`) encoded in `EveAnimatedEmojiHelper` (`<=128` chars), enforced in `VectorAvatarThumbDrawable`, `AnimatedEmojiDrawable`, `DialogCell`, `EveAdminAvatarChrome`; `preserveAvatarUrl` backend support + Admin toggles in `EveAdminBroadcastsFragment`, `EveAdminExamDetailFragment`, `EveAdminGeneratedTestsFragment`.
+  - Phase 7: Exam-first smart directory navigation in `EveAdminGeneratedTestsFragment`.
 
 ## C. Deployment & Archive Policy
 - **Cloudflare D1 migrations**: ensure `0001`–`0039` (`0039_admin_mastery_t6.sql`) are applied remotely (`npx wrangler d1 migrations apply eve-database --remote`).

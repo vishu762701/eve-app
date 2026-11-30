@@ -393,22 +393,22 @@ public class EveAdminFeedbackFragment extends BaseFragment {
 
         LinearLayout actions = new LinearLayout(act);
         actions.setOrientation(LinearLayout.HORIZONTAL);
-        TextView sendBtn = makeSheetActionButton(act, "Send Reply", true, false, rp);
-        actions.addView(sendBtn, LayoutHelper.createLinear(0, 42, 1f, 0, 0, 6, 0));
+        TextView sendBtn = EveAdminDialogUi.makeSheetButton(act, "Send Reply", true, false, rp);
+        actions.addView(sendBtn, LayoutHelper.createLinear(0, 48, 1f, 0, 0, 6, 0));
         if (!msg.read) {
-            TextView readBtn = makeSheetActionButton(act, "Mark Read", false, false, rp);
+            TextView readBtn = EveAdminDialogUi.makeSheetButton(act, "Mark Read", false, false, rp);
             readBtn.setOnClickListener(v -> {
                 host.sheet.dismiss();
                 runMutation(token -> repo.markFeedbackRead(token, msg.id), "Marked as read");
             });
-            actions.addView(readBtn, LayoutHelper.createLinear(0, 42, 1f, 4, 0, 4, 0));
+            actions.addView(readBtn, LayoutHelper.createLinear(0, 48, 1f, 4, 0, 4, 0));
         }
-        TextView deleteBtn = makeSheetActionButton(act, "Delete", false, true, rp);
+        TextView deleteBtn = EveAdminDialogUi.makeSheetButton(act, "Delete", false, true, rp);
         deleteBtn.setOnClickListener(v -> {
             host.sheet.dismiss();
             confirmDeleteMessage(msg);
         });
-        actions.addView(deleteBtn, LayoutHelper.createLinear(0, 42, 1f, 6, 0, 0, 0));
+        actions.addView(deleteBtn, LayoutHelper.createLinear(0, 48, 1f, 6, 0, 0, 0));
         host.formColumn.addView(actions, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
         sendBtn.setOnClickListener(v -> {
@@ -460,10 +460,10 @@ public class EveAdminFeedbackFragment extends BaseFragment {
 
         LinearLayout actions = new LinearLayout(act);
         actions.setOrientation(LinearLayout.HORIZONTAL);
-        TextView cancelBtn = makeSheetActionButton(act, "Cancel", false, false, rp);
-        TextView createBtn = makeSheetActionButton(act, "Create", true, false, rp);
-        actions.addView(cancelBtn, LayoutHelper.createLinear(0, 42, 1f, 0, 0, 8, 0));
-        actions.addView(createBtn, LayoutHelper.createLinear(0, 42, 1f, 8, 0, 0, 0));
+        TextView cancelBtn = EveAdminDialogUi.makeSheetButton(act, "Cancel", false, false, rp);
+        TextView createBtn = EveAdminDialogUi.makeSheetButton(act, "Create", true, false, rp);
+        actions.addView(cancelBtn, LayoutHelper.createLinear(0, 48, 1f, 0, 0, 8, 0));
+        actions.addView(createBtn, LayoutHelper.createLinear(0, 48, 1f, 8, 0, 0, 0));
         host.formColumn.addView(actions, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
         cancelBtn.setOnClickListener(v -> host.sheet.dismiss());
@@ -488,23 +488,6 @@ public class EveAdminFeedbackFragment extends BaseFragment {
             bodyInput.onDestroy();
         });
         showDialog(host.sheet);
-    }
-
-    private TextView makeSheetActionButton(Context ctx, String label, boolean primary, boolean destructive, Theme.ResourcesProvider rp) {
-        TextView tv = new TextView(ctx);
-        tv.setText(label);
-        tv.setGravity(Gravity.CENTER);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
-        tv.setTypeface(AndroidUtilities.bold());
-        int bgColor = primary
-                ? Theme.getColor(Theme.key_featuredStickers_addButton, rp)
-                : Theme.multAlpha(Theme.getColor(destructive ? Theme.key_text_RedRegular : Theme.key_windowBackgroundWhiteGrayText, rp), 0.14f);
-        int fgColor = primary
-                ? Theme.getColor(Theme.key_featuredStickers_buttonText, rp)
-                : Theme.getColor(destructive ? Theme.key_text_RedRegular : Theme.key_windowBackgroundWhiteBlackText, rp);
-        tv.setBackground(Theme.createRoundRectDrawable(dp(10), bgColor));
-        tv.setTextColor(fgColor);
-        return tv;
     }
 
     private void showPostDetailDialog(EveAdminModels.FeedbackPostItem post) {

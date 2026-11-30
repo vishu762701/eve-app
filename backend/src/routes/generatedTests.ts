@@ -267,16 +267,20 @@ generatedTestRoutes.post("/:id/avatar", requirePermission("manage_generated_test
     return c.json({ success: false, error: "Provide an image file or emoji/color avatar (use DELETE to reset)" }, 400);
   }
 
+  const preserveAvatarUrl = parsedBody?.preserveAvatarUrl === true;
   const sets: string[] = [];
   const binds: Array<string | number | null> = [];
-  if (hasAvatarUrl) sets.push("avatar_url = ''");
+  if (hasAvatarUrl && !preserveAvatarUrl) sets.push("avatar_url = ''");
   if (hasAvatarEmoji) {
     sets.push("avatar_emoji = ?");
     binds.push(emojiRaw);
   }
-  if (hasAvatarColor) {
+  if (hasAvatarColor && (!preserveAvatarUrl || parsedBody?.avatarColor !== undefined)) {
     sets.push("avatar_color = ?");
     binds.push(avatarColor);
+  }
+  if (sets.length === 0) {
+    return c.json({ success: false, error: "Nothing to update on test avatar" }, 400);
   }
   binds.push(id);
 
@@ -286,14 +290,21 @@ generatedTestRoutes.post("/:id/avatar", requirePermission("manage_generated_test
     description: `Set emoji/color avatar for test '${existing.title}'`,
     targetType: "generated_test",
     targetId: id,
-    metadata: { mode: "emoji", avatarEmoji: emojiRaw, avatarColor },
+    metadata: { mode: "emoji", avatarEmoji: emojiRaw, avatarColor, preserveAvatarUrl },
   });
   await db.batch([updateStmt, auditStmt]);
   await purgeEdgeCache(c, ["/api/generated-tests"]);
-  if (oldKey) {
+  if (oldKey && !preserveAvatarUrl) {
     try { await storage.deleteFiles([oldKey]); } catch {}
   }
-  return c.json({ success: true, data: { avatarUrl: "", avatarEmoji: emojiRaw, avatarColor } });
+  return c.json({
+    success: true,
+    data: {
+      avatarUrl: preserveAvatarUrl ? String(existing.avatar_url || "") : "",
+      avatarEmoji: emojiRaw,
+      avatarColor: preserveAvatarUrl && parsedBody?.avatarColor === undefined ? (existing.avatar_color ?? null) : avatarColor,
+    },
+  });
 });
 
 // DELETE /api/generated-tests/:id/avatar - Clear mock test avatar (Admin)

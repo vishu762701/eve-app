@@ -117,6 +117,19 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
 
     private SharedMediaLayout.SharedMediaPreloader sharedMediaPreloader;
     private Theme.ResourcesProvider resourcesProvider;
+    @Nullable
+    private Runnable eveAvatarOverride;
+
+    public void setEveAvatarOverride(@Nullable Runnable override) {
+        this.eveAvatarOverride = override;
+        if (override != null) {
+            override.run();
+        }
+    }
+
+    public AvatarDrawable getAvatarDrawable() {
+        return avatarDrawable;
+    }
 
     public boolean allowShorterStatus = false;
     public boolean premiumIconHiddable = false;
@@ -1387,6 +1400,10 @@ TLRPC.User user = parentFragment.getCurrentUser();
     }
 
     public void checkAndUpdateAvatar() {
+        if (eveAvatarOverride != null) {
+            eveAvatarOverride.run();
+            return;
+        }
         if (parentFragment == null) {
             return;
         }

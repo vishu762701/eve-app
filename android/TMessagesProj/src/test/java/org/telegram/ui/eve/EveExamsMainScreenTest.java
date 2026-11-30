@@ -84,7 +84,7 @@ public class EveExamsMainScreenTest {
 
         DialogCell.CustomDialog dialog = EveExamDialogsMapper.toCustomDialog(parsed.get(0));
         assertEquals("SSC CGL Tier 1", dialog.name);
-        assertEquals(2, dialog.unread_count);
+        assertEquals(0, dialog.unread_count);
         assertTrue(dialog.message.contains("SSC"));
         assertTrue(dialog.message.contains("60 min"));
         assertTrue(dialog.message.contains("100 Qs"));

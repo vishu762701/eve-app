@@ -351,14 +351,16 @@ adminConfigRoutes.post("/announcement-channel/avatar", async (c) => {
     if (!emojiRaw) {
       return adminError(c, 400, "AVATAR_PAYLOAD_REQUIRED", "Provide an avatar image file, base64 payload, or avatarEmoji");
     }
+    const preserveAvatarUrl = parsed.parsedBody?.preserveAvatarUrl === true;
+    const nextAvatarUrl = preserveAvatarUrl ? (prev.announcementChannelAvatarUrl || "") : "";
     const updated = normalizeAppConfigObject({
       ...prev,
-      announcement_channel_avatar_url: "",
+      announcement_channel_avatar_url: nextAvatarUrl,
       announcement_channel_avatar_emoji: emojiRaw,
     });
     const patch = {
-      announcement_channel_avatar_url: "",
-      announcementChannelAvatarUrl: "",
+      announcement_channel_avatar_url: nextAvatarUrl,
+      announcementChannelAvatarUrl: nextAvatarUrl,
       announcement_channel_avatar_emoji: emojiRaw,
       announcementChannelAvatarEmoji: emojiRaw,
     };
@@ -372,10 +374,10 @@ adminConfigRoutes.post("/announcement-channel/avatar", async (c) => {
       description: "Updated Announcements channel emoji avatar",
       targetType: "app_content",
       targetId: "app_config",
-      metadata: { mode: "emoji", avatarEmoji: emojiRaw },
+      metadata: { mode: "emoji", avatarEmoji: emojiRaw, preserveAvatarUrl },
     });
     await runBatch(db, [saveStmt, auditStmt]);
-    if (oldKey) {
+    if (oldKey && !preserveAvatarUrl) {
       try {
         await storage.deleteFiles([oldKey]);
       } catch {}

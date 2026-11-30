@@ -92,6 +92,10 @@ public final class EveErrorReporter {
 
         logLocal(cleanScreen, cleanCause, throwable);
 
+        if (isExpectedTransientBackendFailure(throwable)) {
+            return;
+        }
+
         long now = System.currentTimeMillis();
         String signature = buildSignature(cleanScreen, exceptionClass, cleanCause);
         if (!shouldSend(signature, now)) {
@@ -113,8 +117,30 @@ public final class EveErrorReporter {
     }
 
     public static void reportAsyncFailure(@NonNull String screenTag, @NonNull String operation, @Nullable String errorMessage, int httpStatus) {
-        String cause = operation + " failed (http=" + httpStatus + "): " + (errorMessage != null ? errorMessage : "");
+        String cleanScreen = cleanTag(screenTag, "UnknownScreen");
+        String cause = redactSensitiveData(operation + " failed (http=" + httpStatus + "): " + (errorMessage != null ? errorMessage : ""));
+        if (shouldSuppressRemoteReportForStatus(httpStatus)) {
+            logLocal(cleanScreen, cause, null);
+            return;
+        }
         report(screenTag, cause, null);
+    }
+
+    public static boolean shouldSuppressRemoteReportForStatus(int httpStatus) {
+        return httpStatus <= 0 || (httpStatus >= 400 && httpStatus < 500);
+    }
+
+    private static boolean isExpectedTransientBackendFailure(@Nullable Throwable throwable) {
+        Throwable cur = throwable;
+        int depth = 0;
+        while (cur != null && depth < 8) {
+            if (cur instanceof EveBackendClient.BackendException) {
+                return shouldSuppressRemoteReportForStatus(((EveBackendClient.BackendException) cur).httpStatus);
+            }
+            cur = cur.getCause();
+            depth++;
+        }
+        return false;
     }
 
     static boolean shouldSend(@NonNull String signature, long nowMs) {

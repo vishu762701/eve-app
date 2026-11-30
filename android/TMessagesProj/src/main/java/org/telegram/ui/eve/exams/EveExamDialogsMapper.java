@@ -100,7 +100,7 @@ public final class EveExamDialogsMapper {
         String plainName = org.telegram.ui.eve.admin.EveAnimatedEmojiHelper.stripMarkupToPlainText(exam.examName).trim();
         custom.name = plainName.isEmpty() ? "Untitled Exam" : exam.examName.trim();
         custom.message = buildExamSubtitle(exam);
-        custom.unread_count = exam.liveTestCount;
+        custom.unread_count = 0;
         custom.date = exam.latestTestTimestampSec;
         custom.type = 1;
         custom.verified = false;

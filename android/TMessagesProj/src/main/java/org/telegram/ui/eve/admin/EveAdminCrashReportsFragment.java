@@ -529,9 +529,9 @@ public class EveAdminCrashReportsFragment extends BaseFragment {
         buttonsRow.setOrientation(LinearLayout.HORIZONTAL);
         buttonsRow.setPadding(0, dp(16), 0, 0);
 
-        TextView copyBtn = makeSheetButton(act, "Copy Full Report",
-                Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp), rp);
-        buttonsRow.addView(copyBtn, LayoutHelper.createLinear(0, 44, 1f, 0, 0, 6, 0));
+        TextView copyBtn = EveAdminDialogUi.makeTintedSheetButton(act, "Copy Full Report",
+                Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp));
+        buttonsRow.addView(copyBtn, LayoutHelper.createLinear(0, 48, 1f, 0, 0, 6, 0));
 
         BottomSheet sheet = new BottomSheet(act, false, rp);
         copyBtn.setOnClickListener(v -> {
@@ -540,19 +540,19 @@ public class EveAdminCrashReportsFragment extends BaseFragment {
         });
 
         if (!crash.isResolved()) {
-            TextView resolveBtn = makeSheetButton(act, "Mark Fixed", Theme.getColor(Theme.key_windowBackgroundWhiteGreenText, rp), rp);
+            TextView resolveBtn = EveAdminDialogUi.makeTintedSheetButton(act, "Mark Fixed", Theme.getColor(Theme.key_windowBackgroundWhiteGreenText, rp));
             resolveBtn.setOnClickListener(v -> {
                 sheet.dismiss();
                 markCrashResolved(crash);
             });
-            buttonsRow.addView(resolveBtn, LayoutHelper.createLinear(0, 44, 1f, 6, 0, 0, 0));
+            buttonsRow.addView(resolveBtn, LayoutHelper.createLinear(0, 48, 1f, 6, 0, 0, 0));
         } else if (profile != null && profile.isOwner) {
-            TextView deleteBtn = makeSheetButton(act, "Delete", Theme.getColor(Theme.key_text_RedRegular, rp), rp);
+            TextView deleteBtn = EveAdminDialogUi.makeTintedSheetButton(act, "Delete", Theme.getColor(Theme.key_text_RedRegular, rp));
             deleteBtn.setOnClickListener(v -> {
                 sheet.dismiss();
                 deleteCrashSignature(crash);
             });
-            buttonsRow.addView(deleteBtn, LayoutHelper.createLinear(0, 44, 1f, 6, 0, 0, 0));
+            buttonsRow.addView(deleteBtn, LayoutHelper.createLinear(0, 48, 1f, 6, 0, 0, 0));
         }
 
         root.addView(buttonsRow);
@@ -695,17 +695,6 @@ public class EveAdminCrashReportsFragment extends BaseFragment {
         val.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
         parent.addView(val);
         return val;
-    }
-
-    private static TextView makeSheetButton(Context ctx, String text, int color, Theme.ResourcesProvider rp) {
-        TextView btn = new TextView(ctx);
-        btn.setText(text);
-        btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14.5f);
-        btn.setTypeface(AndroidUtilities.bold());
-        btn.setGravity(Gravity.CENTER);
-        btn.setTextColor(color);
-        btn.setBackground(Theme.createRoundRectDrawable(dp(10), Theme.multAlpha(color, 0.14f)));
-        return btn;
     }
 
     private static String buildFallbackCrashTitle(EveAdminModels.CrashSignatureItem c) {

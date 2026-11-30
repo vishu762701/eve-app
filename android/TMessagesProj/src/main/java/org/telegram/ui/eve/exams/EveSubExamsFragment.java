@@ -375,10 +375,10 @@ public class EveSubExamsFragment extends BaseFragment {
         for (int i = 0; i < filtered.size(); i++) {
             EveExamModels.ExamSummary sub = filtered.get(i);
             String subtitle = EveExamDialogsMapper.buildExamSubtitle(sub);
-            String badge = sub.liveTestCount > 0 ? String.valueOf(sub.liveTestCount) : "";
-            int badgeStyle = sub.liveTestCount > 0
-                    ? EveExamChatRowCell.BADGE_SOLID_COUNTER
-                    : EveExamChatRowCell.BADGE_NEUTRAL;
+            String badge = sub.liveTestCount > 0
+                    ? (sub.liveTestCount + (sub.liveTestCount == 1 ? " test" : " tests"))
+                    : "";
+            int badgeStyle = EveExamChatRowCell.BADGE_NEUTRAL;
             items.add(EveExamChatRowCell.Factory.of(
                     BASE_SUB_ID + i,
                     sub,

@@ -1029,18 +1029,25 @@ examRoutes.post("/:id/avatar", requirePermission("manage_exams"), async (c) => {
     return c.json({ success: false, error: "Provide avatarEmoji or avatarColor (use DELETE to reset)" }, 400);
   }
 
-  const sets: string[] = ["image_url = ''"];
+  const preserveAvatarUrl = parsedBody?.preserveAvatarUrl === true;
+  const sets: string[] = [];
   const binds: Array<string | number | null> = [];
-  if (hasAvatarUrl) {
-    sets.push("avatar_url = ''");
+  if (!preserveAvatarUrl) {
+    sets.push("image_url = ''");
+    if (hasAvatarUrl) {
+      sets.push("avatar_url = ''");
+    }
   }
   if (hasAvatarEmoji) {
     sets.push("avatar_emoji = ?");
     binds.push(emojiRaw);
   }
-  if (hasAvatarColor) {
+  if (hasAvatarColor && (!preserveAvatarUrl || parsedBody?.avatarColor !== undefined)) {
     sets.push("avatar_color = ?");
     binds.push(avatarColor);
+  }
+  if (sets.length === 0) {
+    return c.json({ success: false, error: "Nothing to update on exam avatar" }, 400);
   }
   binds.push(id);
 
@@ -1050,21 +1057,21 @@ examRoutes.post("/:id/avatar", requirePermission("manage_exams"), async (c) => {
     description: `Set emoji/color avatar for exam '${existing.exam_name}'`,
     targetType: "exam",
     targetId: id,
-    metadata: { mode: "emoji", avatarEmoji: emojiRaw, avatarColor },
+    metadata: { mode: "emoji", avatarEmoji: emojiRaw, avatarColor, preserveAvatarUrl },
   });
   await db.batch([updateStmt, auditStmt]);
   await purgeEdgeCache(c, ["/api/exams"]);
 
-  if (oldKey) {
+  if (oldKey && !preserveAvatarUrl) {
     try { await storage.deleteFiles([oldKey]); } catch {}
   }
 
   return c.json({
     success: true,
     data: {
-      avatarUrl: "",
+      avatarUrl: preserveAvatarUrl ? String(existing.avatar_url || "") : "",
       avatarEmoji: emojiRaw,
-      avatarColor,
+      avatarColor: preserveAvatarUrl && parsedBody?.avatarColor === undefined ? (existing.avatar_color ?? null) : avatarColor,
     },
   });
 });

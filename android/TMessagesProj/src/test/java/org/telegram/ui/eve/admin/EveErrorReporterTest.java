@@ -77,4 +77,27 @@ public class EveErrorReporterTest {
         assertTrue(msg.contains("[REDACTED_EMAIL]"));
         assertEquals(1, EveErrorReporter.getReportedCountForTest());
     }
+
+    @Test
+    public void reportAsyncFailure_suppressesTransient404_401_andOffline_butEscalates5xx() throws Exception {
+        CountDownLatch latch5xx = new CountDownLatch(1);
+        AtomicReference<String> sentPayload = new AtomicReference<>();
+        EveErrorReporter.setTransportForTest((token, jsonPayload) -> {
+            sentPayload.set(jsonPayload);
+            latch5xx.countDown();
+        });
+
+        EveErrorReporter.reportAsyncFailure("EveAdminContentEditorFragment", "loadAppContent", "Not found", 404);
+        EveErrorReporter.reportAsyncFailure("EveAdminIncidentsBoardFragment", "reload", "Unauthorized", 401);
+        EveErrorReporter.reportAsyncFailure("EveAdminModerationInboxFragment", "reload", "Offline", 0);
+        EveErrorReporter.reportAsyncFailure("EveAdminRepository", "repoRequest", "Forbidden", 403);
+        assertEquals("Expected 404/401/403/0 failures must stay local without remote NonFatalError spam",
+                0, EveErrorReporter.getReportedCountForTest());
+
+        EveErrorReporter.reportAsyncFailure("EveAdminIncidentsBoardFragment", "reload", "D1 failure", 500);
+        assertTrue("5xx server errors must still escalate to remote crash reporter",
+                latch5xx.await(3, TimeUnit.SECONDS));
+        assertEquals(1, EveErrorReporter.getReportedCountForTest());
+        assertTrue(sentPayload.get().contains("http=500"));
+    }
 }

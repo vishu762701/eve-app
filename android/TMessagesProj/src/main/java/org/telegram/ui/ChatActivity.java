@@ -691,6 +691,10 @@ public class ChatActivity extends BaseFragment implements
     private String reportTitle;
     private byte[] reportOption;
     private String reportMessage;
+    private boolean eveAnnouncementsOverride;
+    private String eveChannelName;
+    private String eveChannelAvatarUrl;
+    private String eveChannelAvatarEmoji;
     public boolean isReport() {
         return !TextUtils.isEmpty(reportTitle);
     }
@@ -2614,6 +2618,10 @@ public class ChatActivity extends BaseFragment implements
         reportTitle = arguments.getString("reportTitle", null);
         reportOption = arguments.getByteArray("reportOption");
         reportMessage = arguments.getString("reportMessage", null);
+        eveAnnouncementsOverride = arguments.getBoolean("eve_announcements_override", false);
+        eveChannelName = arguments.getString("eve_channel_name", null);
+        eveChannelAvatarUrl = arguments.getString("eve_channel_avatar_url", null);
+        eveChannelAvatarEmoji = arguments.getString("eve_channel_avatar_emoji", null);
         pulled = arguments.getBoolean("pulled", false);
         historyPreloaded = arguments.getBoolean("historyPreloaded", false);
         if (highlightMessageId != 0 && highlightMessageId != Integer.MAX_VALUE) {
@@ -4026,6 +4034,21 @@ public class ChatActivity extends BaseFragment implements
         avatarContainer.premiumIconHiddable = true;
         avatarContainer.allowDrawStories = dialog_id < 0 && !isTopic;
         avatarContainer.setClipChildren(false);
+        if (eveAnnouncementsOverride && avatarContainer.getAvatarImageView() != null) {
+            avatarContainer.setEveAvatarOverride(() -> {
+                String title = !TextUtils.isEmpty(eveChannelName) ? eveChannelName : "Announcements";
+                org.telegram.ui.eve.admin.EveAdminAvatarChrome.bindExamAvatar(
+                        avatarContainer.getAvatarImageView(),
+                        avatarContainer.getAvatarDrawable(),
+                        "eve_announcements_channel",
+                        title,
+                        eveChannelAvatarUrl,
+                        eveChannelAvatarEmoji,
+                        -1,
+                        42,
+                        themeDelegate);
+            });
+        }
         updateTopicTitleIcon();
         if (inPreviewMode || inBubbleMode || isInsideContainer) {
             avatarContainer.setOccupyStatusBar(false);
@@ -19913,6 +19936,13 @@ public class ChatActivity extends BaseFragment implements
 
     public void updateTitle(boolean animated) {
         if (avatarContainer == null) {
+            return;
+        }
+        if (eveAnnouncementsOverride) {
+            String title = !TextUtils.isEmpty(eveChannelName) ? eveChannelName : "Announcements";
+            Paint.FontMetricsInt fm = avatarContainer.getTitleTextView() != null ? avatarContainer.getTitleTextView().getPaint().getFontMetricsInt() : null;
+            CharSequence decodedTitle = org.telegram.ui.eve.admin.EveAnimatedEmojiHelper.decode(title, fm);
+            avatarContainer.setTitle(decodedTitle, false, false, true, false, null, animated);
             return;
         }
         if (chatMode == MODE_SUGGESTIONS && currentChat != null) {

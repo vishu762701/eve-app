@@ -4,13 +4,14 @@ import static org.telegram.messenger.AndroidUtilities.dp;
 
 import android.app.Activity;
 import android.content.Context;
+import android.graphics.Typeface;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
 import android.text.TextUtils;
-import android.util.TypedValue;
-import android.view.Gravity;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.StyleSpan;
 import android.view.View;
 import android.widget.EditText;
-import android.widget.LinearLayout;
-import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -817,90 +818,31 @@ public class EveExamTestsFragment extends BaseFragment {
         String metadata = qCount + " Qs • " + mins + " min • " + negMeta;
         EveExamModels.AttemptResult pastAttempt = latestAttemptsByKey.get(attemptKey);
 
-        LinearLayout content = new LinearLayout(activity);
-        content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(AndroidUtilities.dp(22), AndroidUtilities.dp(4), AndroidUtilities.dp(22), AndroidUtilities.dp(14));
-
-        TextView metaView = new TextView(activity);
-        metaView.setText(metadata);
-        metaView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
-        metaView.setTextColor(Theme.getColor(Theme.key_dialogTextGray3, rp));
-        content.addView(metaView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, pastAttempt != null ? 4 : 16));
-
+        SpannableStringBuilder messageBuilder = new SpannableStringBuilder(metadata);
         if (pastAttempt != null) {
-            TextView prevView = new TextView(activity);
             String scoreStr = (pastAttempt.score == Math.rint(pastAttempt.score))
                     ? String.valueOf((long) pastAttempt.score)
                     : String.format(Locale.US, "%.1f", pastAttempt.score);
             int pct = pastAttempt.total > 0
                     ? Math.max(0, (int) Math.round((pastAttempt.score * 100.0) / pastAttempt.total))
                     : Math.max(0, pastAttempt.getAccuracyPercent());
-            prevView.setText(String.format(Locale.US, "\u2713 Previous: Scored %s/%d (%d%%)", scoreStr, pastAttempt.total, pct));
-            prevView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
-            prevView.setTypeface(AndroidUtilities.bold());
-            prevView.setTextColor(0xFF27B434);
-            content.addView(prevView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 14));
+            String prevText = String.format(Locale.US, "\n\u2713 Previous: Scored %s/%d (%d%%)", scoreStr, pastAttempt.total, pct);
+            int start = messageBuilder.length();
+            messageBuilder.append(prevText);
+            int end = messageBuilder.length();
+            messageBuilder.setSpan(new ForegroundColorSpan(0xFF27B434), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            messageBuilder.setSpan(new StyleSpan(Typeface.BOLD), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
-
-        int blue = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
-        int blueFg = Theme.getColor(Theme.key_featuredStickers_buttonText, rp);
-        int blueSecondary = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp);
-        int redFg = Theme.getColor(Theme.key_text_RedBold, rp);
-
-        final AlertDialog[] dialogHolder = new AlertDialog[1];
-
-        TextView startBtn = new TextView(activity);
-        startBtn.setText(LocaleController.getString(R.string.EveStartTest));
-        startBtn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15.5f);
-        startBtn.setTypeface(AndroidUtilities.bold());
-        startBtn.setTextColor(blueFg);
-        startBtn.setGravity(Gravity.CENTER);
-        startBtn.setBackground(Theme.createSimpleSelectorRoundRectDrawable(
-                AndroidUtilities.dp(10),
-                blue,
-                Theme.multAlpha(blue, 0.85f)));
-        startBtn.setOnClickListener(v -> {
-            if (dialogHolder[0] != null) dialogHolder[0].dismiss();
-            presentFragment(new EveTestPlayerFragment(exam, selected));
-        });
-        content.addView(startBtn, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 46, 0, 0, 0, 8));
-
-        TextView leaderboardBtn = new TextView(activity);
-        leaderboardBtn.setText(LocaleController.getString(R.string.EveLeaderboard));
-        leaderboardBtn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
-        leaderboardBtn.setTypeface(AndroidUtilities.bold());
-        leaderboardBtn.setTextColor(blueSecondary);
-        leaderboardBtn.setGravity(Gravity.CENTER);
-        leaderboardBtn.setBackground(Theme.createSimpleSelectorRoundRectDrawable(
-                AndroidUtilities.dp(10),
-                Theme.multAlpha(blueSecondary, 0.11f),
-                Theme.multAlpha(blueSecondary, 0.22f)));
-        leaderboardBtn.setOnClickListener(v -> {
-            if (dialogHolder[0] != null) dialogHolder[0].dismiss();
-            presentFragment(new EveLeaderboardFragment(attemptKey, selected.getDisplayTitle()));
-        });
-        content.addView(leaderboardBtn, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 44, 0, 0, 0, 6));
-
-        TextView cancelBtn = new TextView(activity);
-        cancelBtn.setText(LocaleController.getString(R.string.Cancel));
-        cancelBtn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
-        cancelBtn.setTypeface(AndroidUtilities.bold());
-        cancelBtn.setTextColor(redFg);
-        cancelBtn.setGravity(Gravity.CENTER);
-        cancelBtn.setBackground(Theme.createSimpleSelectorRoundRectDrawable(
-                AndroidUtilities.dp(10),
-                0,
-                Theme.multAlpha(redFg, 0.10f)));
-        cancelBtn.setOnClickListener(v -> {
-            if (dialogHolder[0] != null) dialogHolder[0].dismiss();
-        });
-        content.addView(cancelBtn, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 42));
 
         AlertDialog dialog = new AlertDialog.Builder(activity, rp)
                 .setTitle(EveAnimatedEmojiHelper.decode(selected.getDisplayTitle(), null))
-                .setView(content)
+                .setMessage(messageBuilder)
+                .setPositiveButton(LocaleController.getString(R.string.EveStartTest), (d, w) ->
+                        presentFragment(new EveTestPlayerFragment(exam, selected)))
+                .setNeutralButton(LocaleController.getString(R.string.EveLeaderboard), (d, w) ->
+                        presentFragment(new EveLeaderboardFragment(attemptKey, selected.getDisplayTitle())))
+                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
                 .create();
-        dialogHolder[0] = dialog;
         showDialog(dialog);
     }
 }

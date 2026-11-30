@@ -66,6 +66,8 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
     private static final int ID_CHANNEL_NAME = 103;
     private static final int ID_STUDENT_QUIZZES = 104;
     private static final int ID_OFFICIAL_TG_CHANNEL = 105;
+    private static final int ID_CHANNEL_ANIMATE_DP = 106;
+    private static final int ID_CHANNEL_PLAYBACK_MODE = 107;
     private static final int BASE_ITEM_ID = 1000;
 
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
@@ -409,6 +411,20 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                         4,
                         "Photo",
                         EveAdminUiChrome.AvatarRowCell.BADGE_BLUE)));
+        EveAnimatedEmojiHelper.AnimatedAvatarSpec chAnimSpec = EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(chAvatarEmoji);
+        if (chAnimSpec != null) {
+            items.add(UItem.asCheck(ID_CHANNEL_ANIMATE_DP, "Animate DP")
+                    .setChecked(chAnimSpec.isAnimationEnabled()));
+            if (chAnimSpec.isAnimationEnabled()) {
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        ID_CHANNEL_PLAYBACK_MODE,
+                        IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
+                        R.drawable.msg_emoji_activities,
+                        "Animation Playback",
+                        "When students open Announcements",
+                        EveAnimatedEmojiHelper.getPlaybackModeLabel(chAnimSpec.playbackMode)));
+            }
+        }
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_CHANNEL_NAME,
                 IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
@@ -541,6 +557,22 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                 FileLog.e("EveAdminBroadcastsFragment: avatar picker failed", t);
                 BulletinFactory.of(this).createErrorBulletin("Unable to open photo editor.").show();
             }
+            return;
+        }
+        if (item.id == ID_CHANNEL_ANIMATE_DP) {
+            String curEmoji = appConfig != null ? appConfig.announcementChannelAvatarEmoji : "";
+            EveAnimatedEmojiHelper.AnimatedAvatarSpec spec = EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(curEmoji);
+            if (spec != null) {
+                String nextMode = spec.isAnimationEnabled()
+                        ? EveAnimatedEmojiHelper.PLAYBACK_OFF
+                        : EveAnimatedEmojiHelper.PLAYBACK_LOOP;
+                saveChannelAvatarPlayback(EveAnimatedEmojiHelper.withAvatarPlaybackMode(curEmoji, nextMode));
+            }
+            return;
+        }
+        if (item.id == ID_CHANNEL_PLAYBACK_MODE) {
+            String curEmoji = appConfig != null ? appConfig.announcementChannelAvatarEmoji : "";
+            EveAdminDialogUi.showAvatarPlaybackPickerDialog(this, curEmoji, this::saveChannelAvatarPlayback);
             return;
         }
         if (item.id == ID_CHANNEL_NAME) {
@@ -816,6 +848,37 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
         }
     }
 
+    private void saveChannelAvatarPlayback(@NonNull String nextDescriptor) {
+        if (destroyed || TextUtils.isEmpty(nextDescriptor)) return;
+        EveAdminRepository.ResultCallback<EveAdminModels.AppConfigModel> cb =
+                new EveAdminRepository.ResultCallback<EveAdminModels.AppConfigModel>() {
+                    @Override
+                    public void onSuccess(EveAdminModels.AppConfigModel updated) {
+                        if (destroyed) return;
+                        if (updated != null) {
+                            appConfig = updated;
+                        }
+                        updateList();
+                        EveAnimatedEmojiHelper.AnimatedAvatarSpec spec =
+                                EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(nextDescriptor);
+                        String msg = spec != null && !spec.isAnimationEnabled()
+                                ? "Channel DP animation turned OFF"
+                                : ("Channel DP playback: " + EveAnimatedEmojiHelper.getPlaybackModeLabel(spec != null ? spec.playbackMode : null));
+                        BulletinFactory.of(EveAdminBroadcastsFragment.this)
+                                .createSimpleBulletin(R.raw.contact_check, msg).show();
+                    }
+
+                    @Override
+                    public void onError(String message, int httpStatus) {
+                        if (destroyed) return;
+                        BulletinFactory.of(EveAdminBroadcastsFragment.this)
+                                .createErrorBulletin(message != null ? message : "Failed to update animation setting.").show();
+                    }
+                };
+        repo.runWithAdminToken(cb, token -> repo.postSuccess(cb,
+                repo.updateAnnouncementChannelAvatarEmoji(token, nextDescriptor, true)));
+    }
+
     private void showEditChannelNameDialog() {
         Activity activity = getParentActivity();
         if (destroyed || activity == null) return;
@@ -831,10 +894,10 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
 
             LinearLayout actions = new LinearLayout(activity);
             actions.setOrientation(LinearLayout.HORIZONTAL);
-            TextView cancelBtn = buildSheetButton(activity, "Cancel", false, rp);
-            TextView saveBtn = buildSheetButton(activity, "Save", true, rp);
-            actions.addView(cancelBtn, LayoutHelper.createLinear(0, 42, 1f, 0, 0, 8, 0));
-            actions.addView(saveBtn, LayoutHelper.createLinear(0, 42, 1f, 8, 0, 0, 0));
+            TextView cancelBtn = EveAdminDialogUi.makeSheetButton(activity, "Cancel", false, rp);
+            TextView saveBtn = EveAdminDialogUi.makeSheetButton(activity, "Save", true, rp);
+            actions.addView(cancelBtn, LayoutHelper.createLinear(0, 48, 1f, 0, 0, 8, 0));
+            actions.addView(saveBtn, LayoutHelper.createLinear(0, 48, 1f, 8, 0, 0, 0));
             host.formColumn.addView(actions, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
             cancelBtn.setOnClickListener(v -> {
@@ -845,7 +908,10 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
             saveBtn.setOnClickListener(v -> {
                 String nextName = EveAnimatedEmojiHelper.encode(input.getText()).trim();
                 if (nextName.isEmpty()) {
-                    BulletinFactory.of(host.root, rp).createErrorBulletin("Channel name cannot be empty.").show();
+                    BulletinFactory bf = host.sheet.topBulletinContainer != null
+                            ? BulletinFactory.of(host.sheet.topBulletinContainer, rp)
+                            : BulletinFactory.of(EveAdminBroadcastsFragment.this);
+                    bf.createErrorBulletin("Channel name cannot be empty.").show();
                     return;
                 }
                 input.hidePopup(false);
@@ -1044,10 +1110,10 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
 
             LinearLayout actions = new LinearLayout(activity);
             actions.setOrientation(LinearLayout.HORIZONTAL);
-            TextView cancelBtn = buildSheetButton(activity, "Cancel", false, rp);
-            TextView sendBtn = buildSheetButton(activity, "Send Broadcast", true, rp);
-            actions.addView(cancelBtn, LayoutHelper.createLinear(0, 42, 1f, 0, 0, 8, 0));
-            actions.addView(sendBtn, LayoutHelper.createLinear(0, 42, 1f, 8, 0, 0, 0));
+            TextView cancelBtn = EveAdminDialogUi.makeSheetButton(activity, "Cancel", false, rp);
+            TextView sendBtn = EveAdminDialogUi.makeSheetButton(activity, "Send Broadcast", true, rp);
+            actions.addView(cancelBtn, LayoutHelper.createLinear(0, 48, 1f, 0, 0, 8, 0));
+            actions.addView(sendBtn, LayoutHelper.createLinear(0, 48, 1f, 8, 0, 0, 0));
             host.formColumn.addView(actions, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
             cancelBtn.setOnClickListener(v -> {
@@ -1058,46 +1124,64 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                 host.sheet.dismiss();
             });
             sendBtn.setOnClickListener(v -> {
-                String title = EveAnimatedEmojiHelper.encode(titleInput.getText()).trim();
-                String msg = EveAnimatedEmojiHelper.encode(msgInput.getText()).trim();
-                if (title.isEmpty() && msg.isEmpty() && pickedSticker[0] == null) {
-                    BulletinFactory.of(host.root, rp).createErrorBulletin("Enter a message, emoji, or pick a sticker.").show();
-                    return;
+                try {
+                    String title = EveAnimatedEmojiHelper.encode(titleInput.getText()).trim();
+                    String msg = EveAnimatedEmojiHelper.encode(msgInput.getText()).trim();
+                    if (title.isEmpty() && msg.isEmpty() && pickedSticker[0] == null) {
+                        BulletinFactory bf = host.sheet.topBulletinContainer != null
+                                ? BulletinFactory.of(host.sheet.topBulletinContainer, rp)
+                                : BulletinFactory.of(EveAdminBroadcastsFragment.this);
+                        bf.createErrorBulletin("Enter a message, emoji, or pick a sticker.").show();
+                        return;
+                    }
+                    TLRPC.Document doc = pickedSticker[0];
+                    String docId = doc != null ? String.valueOf(doc.id) : "";
+                    String accessHash = doc != null ? String.valueOf(doc.access_hash) : "";
+                    int dcId = doc != null ? Math.max(0, doc.dc_id) : 0;
+                    String stEmoji = pickedStickerEmoji[0] != null ? pickedStickerEmoji[0] : "";
+                    long scheduledAtMs = scheduleDelayMin[0] > 0L
+                            ? System.currentTimeMillis() + scheduleDelayMin[0] * 60_000L
+                            : 0L;
+                    titleInput.hidePopup(false);
+                    msgInput.hidePopup(false);
+                    titleInput.closeKeyboard();
+                    msgInput.closeKeyboard();
+                    host.sheet.dismiss();
+
+                    EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
+                        @Override
+                        public void onSuccess(Void data) {
+                            if (destroyed) return;
+                            BulletinFactory.of(EveAdminBroadcastsFragment.this)
+                                    .createSimpleBulletin(R.raw.contact_check, scheduledAtMs > 0L ? "Broadcast scheduled" : "Broadcast delivered").show();
+                            reload();
+                        }
+
+                        @Override
+                        public void onError(String message, int httpStatus) {
+                            if (destroyed) return;
+                            BulletinFactory.of(EveAdminBroadcastsFragment.this)
+                                    .createErrorBulletin(message != null ? message : "Send failed.").show();
+                        }
+                    };
+                    if (scheduledAtMs > 0L) {
+                        repo.runWithAdminToken(cb, token -> {
+                            repo.sendBroadcast(token, title, msg, docId, accessHash, dcId, stEmoji, scheduledAtMs, false);
+                            repo.postSuccess(cb, null);
+                        });
+                    } else {
+                        org.telegram.ui.eve.auth.EveTelegramSessionManager.getInstance().dispatchOfficialChannelBroadcastIfConnected(
+                                title, msg, doc, stEmoji,
+                                dispatchedToTelegram -> repo.runWithAdminToken(cb, token -> {
+                                    repo.sendBroadcast(token, title, msg, docId, accessHash, dcId, stEmoji, 0L, dispatchedToTelegram);
+                                    repo.postSuccess(cb, null);
+                                }));
+                    }
+                } catch (Throwable t) {
+                    FileLog.e("EveAdminBroadcastsFragment: sendBroadcast click failed", t);
+                    BulletinFactory.of(EveAdminBroadcastsFragment.this)
+                            .createErrorBulletin("Unable to send broadcast.").show();
                 }
-                TLRPC.Document doc = pickedSticker[0];
-                String docId = doc != null ? String.valueOf(doc.id) : "";
-                String accessHash = doc != null ? String.valueOf(doc.access_hash) : "";
-                int dcId = doc != null ? Math.max(0, doc.dc_id) : 0;
-                String stEmoji = pickedStickerEmoji[0];
-                long scheduledAtMs = scheduleDelayMin[0] > 0L
-                        ? System.currentTimeMillis() + scheduleDelayMin[0] * 60_000L
-                        : 0L;
-                titleInput.hidePopup(false);
-                msgInput.hidePopup(false);
-                titleInput.closeKeyboard();
-                msgInput.closeKeyboard();
-                host.sheet.dismiss();
-
-                EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
-                    @Override
-                    public void onSuccess(Void data) {
-                        if (destroyed) return;
-                        BulletinFactory.of(EveAdminBroadcastsFragment.this)
-                                .createSimpleBulletin(R.raw.contact_check, scheduledAtMs > 0L ? "Broadcast scheduled" : "Broadcast delivered").show();
-                        reload();
-                    }
-
-                    @Override
-                    public void onError(String message, int httpStatus) {
-                        if (destroyed) return;
-                        BulletinFactory.of(EveAdminBroadcastsFragment.this)
-                                .createErrorBulletin(message != null ? message : "Send failed.").show();
-                    }
-                };
-                repo.runWithAdminToken(cb, token -> {
-                    repo.sendBroadcast(token, title, msg, docId, accessHash, dcId, stEmoji, scheduledAtMs);
-                    repo.postSuccess(cb, null);
-                });
             });
 
             host.sheet.setOnShowListener(d -> {
@@ -1125,11 +1209,18 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
             @Nullable Theme.ResourcesProvider rp,
             @NonNull StickerPickCallback callback) {
         try {
-            BottomSheet pickerSheet = new BottomSheet(activity, false, rp);
+            BottomSheet pickerSheet = new BottomSheet(activity, false, rp) {
+                @Override
+                protected void onCreate(android.os.Bundle savedInstanceState) {
+                    super.onCreate(savedInstanceState);
+                    if (containerView != null) {
+                        setAllowNestedScroll(false);
+                    }
+                }
+            };
             pickerSheet.setApplyTopPadding(false);
             pickerSheet.setApplyBottomPadding(false);
             pickerSheet.setCanDismissWithSwipe(false);
-            pickerSheet.setAllowNestedScroll(false);
 
             FrameLayout container = new FrameLayout(activity) {
                 @Override
@@ -1173,22 +1264,6 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
             FileLog.e("EveAdminBroadcastsFragment: openAnimatedStickerPicker failed", t);
             BulletinFactory.of(this).createErrorBulletin("Unable to open sticker picker.").show();
         }
-    }
-
-    private TextView buildSheetButton(Context context, String label, boolean primary, Theme.ResourcesProvider rp) {
-        TextView tv = new TextView(context);
-        tv.setText(label);
-        tv.setGravity(Gravity.CENTER);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
-        tv.setTypeface(AndroidUtilities.bold());
-        int accent = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
-        tv.setBackground(Theme.createRoundRectDrawable(
-                dp(10),
-                primary ? accent : Theme.multAlpha(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp), 0.14f)));
-        tv.setTextColor(primary
-                ? Theme.getColor(Theme.key_featuredStickers_buttonText, rp)
-                : Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
-        return tv;
     }
 
     private void showBroadcastDetail(EveAdminModels.BroadcastItem b) {

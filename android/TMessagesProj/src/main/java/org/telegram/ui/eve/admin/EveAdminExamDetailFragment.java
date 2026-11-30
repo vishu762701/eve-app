@@ -53,6 +53,8 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     private static final int REQ_PICK_SYLLABUS_PDF = 6402;
     private static final int MAX_SYLLABUS_BYTES = 18 * 1024 * 1024;
 
+    private static final int ID_ANIMATE_DP = 97;
+    private static final int ID_PLAYBACK_MODE = 98;
     private static final int ID_AVATAR_ACTION = 99;
 
     private static final int ID_MOCK_TESTS = 101;
@@ -363,6 +365,20 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 "Set Exam Photo or Emoji",
                 uploadingAvatar ? "Uploading avatar..." : "Upload photo/GIF/WebP or pick emoji & color",
                 null));
+        EveAnimatedEmojiHelper.AnimatedAvatarSpec examAnimSpec = EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(exam.avatarEmoji);
+        if (examAnimSpec != null) {
+            items.add(UItem.asCheck(ID_ANIMATE_DP, "Animate DP")
+                    .setChecked(examAnimSpec.isAnimationEnabled()));
+            if (examAnimSpec.isAnimationEnabled()) {
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        ID_PLAYBACK_MODE,
+                        IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
+                        R.drawable.msg_emoji_activities,
+                        "Animation Playback",
+                        "When students open this exam",
+                        EveAnimatedEmojiHelper.getPlaybackModeLabel(examAnimSpec.playbackMode)));
+            }
+        }
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_MOCK_TESTS,
                 IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
@@ -515,6 +531,19 @@ public class EveAdminExamDetailFragment extends BaseFragment {
         switch (item.id) {
             case ID_AVATAR_ACTION:
                 showAvatarPickerDialog();
+                break;
+            case ID_ANIMATE_DP: {
+                EveAnimatedEmojiHelper.AnimatedAvatarSpec spec = EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(exam.avatarEmoji);
+                if (spec != null) {
+                    String nextMode = spec.isAnimationEnabled()
+                            ? EveAnimatedEmojiHelper.PLAYBACK_OFF
+                            : EveAnimatedEmojiHelper.PLAYBACK_LOOP;
+                    saveExamAvatarPlayback(EveAnimatedEmojiHelper.withAvatarPlaybackMode(exam.avatarEmoji, nextMode));
+                }
+                break;
+            }
+            case ID_PLAYBACK_MODE:
+                EveAdminDialogUi.showAvatarPlaybackPickerDialog(this, exam.avatarEmoji, this::saveExamAvatarPlayback);
                 break;
             case ID_MOCK_TESTS:
                 presentFragment(new EveAdminGeneratedTestsFragment(exam));
@@ -896,6 +925,40 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     private void showAvatarPickerDialog() {
         if (avatarPicker == null || exam == null) return;
         avatarPicker.open(exam.hasCustomAvatar());
+    }
+
+    private void saveExamAvatarPlayback(@NonNull String nextDescriptor) {
+        if (destroyed || exam == null || TextUtils.isEmpty(nextDescriptor)) return;
+        EveAdminRepository.ResultCallback<JSONObject> cb = new EveAdminRepository.ResultCallback<JSONObject>() {
+            @Override
+            public void onSuccess(JSONObject data) {
+                if (destroyed) return;
+                String nextUrl = data != null ? data.optString("avatarUrl", exam.avatarUrl) : exam.avatarUrl;
+                String nextEmoji = data != null ? data.optString("avatarEmoji", nextDescriptor) : nextDescriptor;
+                int nextColor = data != null && !data.isNull("avatarColor")
+                        ? data.optInt("avatarColor", exam.avatarColor)
+                        : exam.avatarColor;
+                exam = exam.withAvatar(nextUrl, nextEmoji, nextColor);
+                updateList();
+                EveAnimatedEmojiHelper.AnimatedAvatarSpec spec = EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(nextEmoji);
+                String msg = spec != null && !spec.isAnimationEnabled()
+                        ? "Exam DP animation turned OFF"
+                        : ("Exam DP playback: " + EveAnimatedEmojiHelper.getPlaybackModeLabel(spec != null ? spec.playbackMode : null));
+                BulletinFactory.of(EveAdminExamDetailFragment.this)
+                        .createSimpleBulletin(R.raw.contact_check, msg).show();
+                notifyParentAndReload();
+            }
+
+            @Override
+            public void onError(String message, int httpStatus) {
+                if (destroyed) return;
+                BulletinFactory.of(EveAdminExamDetailFragment.this)
+                        .createErrorBulletin(message != null ? message : "Failed to update animation setting.").show();
+            }
+        };
+        Integer colorArg = exam.avatarColor >= 0 ? exam.avatarColor : null;
+        repo.runWithAdminToken(cb, token -> repo.postSuccess(cb,
+                repo.setExamAvatarEmoji(token, exam.id, nextDescriptor, colorArg, true)));
     }
 
     private void uploadAvatarBytes(byte[] bytes, String mimeType, @Nullable String avatarEmojiDescriptor) {

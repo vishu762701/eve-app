@@ -44,6 +44,7 @@ public class VectorAvatarThumbDrawable extends Drawable implements AnimatedEmoji
     final int currentAccount = org.telegram.ui.eve.admin.EveAnimatedEmojiHelper.resolveActiveMtprotoAccount();
     boolean imageSeted;
     TLRPC.TL_videoSizeStickerMarkup sizeStickerMarkup;
+    private String playbackMode = org.telegram.ui.eve.admin.EveAnimatedEmojiHelper.PLAYBACK_LOOP;
 
     public VectorAvatarThumbDrawable(TLRPC.VideoSize vectorImageMarkup, boolean isPremiumUser, int type) {
         this.type = type;
@@ -174,6 +175,62 @@ public class VectorAvatarThumbDrawable extends Drawable implements AnimatedEmoji
         this.roundRadius = roundRadius;
     }
 
+    public void setPlaybackMode(@Nullable String mode) {
+        this.playbackMode = org.telegram.ui.eve.admin.EveAnimatedEmojiHelper.normalizePlaybackMode(mode);
+        applyPlaybackSettings(false);
+    }
+
+    private int resolveRepeatCount() {
+        switch (playbackMode) {
+            case org.telegram.ui.eve.admin.EveAnimatedEmojiHelper.PLAYBACK_OFF:
+                return 0;
+            case org.telegram.ui.eve.admin.EveAnimatedEmojiHelper.PLAYBACK_ONCE:
+                return 1;
+            case org.telegram.ui.eve.admin.EveAnimatedEmojiHelper.PLAYBACK_TWICE:
+                return 2;
+            case org.telegram.ui.eve.admin.EveAnimatedEmojiHelper.PLAYBACK_THRICE:
+                return 3;
+            default:
+                return -1;
+        }
+    }
+
+    private void applyPlaybackSettings(boolean restart) {
+        int repeat = resolveRepeatCount();
+        if (animatedEmojiDrawable != null) {
+            animatedEmojiDrawable.setCustomRepeatCount(repeat);
+            if (restart) {
+                animatedEmojiDrawable.restartAnimation();
+            }
+        }
+        if (imageReceiver != null) {
+            if (repeat == 0) {
+                imageReceiver.setAllowStartAnimation(false);
+                imageReceiver.setAllowStartLottieAnimation(false);
+                imageReceiver.setAutoRepeat(0);
+                imageReceiver.stopAnimation();
+            } else {
+                imageReceiver.setAllowStartAnimation(true);
+                imageReceiver.setAllowStartLottieAnimation(true);
+                imageReceiver.setAutoRepeat(1);
+                imageReceiver.setAutoRepeatCount(repeat > 0 ? repeat : 0);
+                if (restart && repeat > 0) {
+                    RLottieDrawable lottie = imageReceiver.getLottieAnimation();
+                    if (lottie != null) {
+                        lottie.setCurrentFrame(0, false);
+                        lottie.setAutoRepeatCount(repeat);
+                        lottie.start();
+                    } else if (imageReceiver.getAnimation() != null) {
+                        imageReceiver.getAnimation().repeatCount = 0;
+                        imageReceiver.getAnimation().start();
+                    } else {
+                        imageReceiver.startAnimation();
+                    }
+                }
+            }
+        }
+    }
+
     static int attachedToWindowCount = 0;
     @Override
     public void onAttachedToWindow(ImageReceiver parent) {
@@ -193,6 +250,9 @@ public class VectorAvatarThumbDrawable extends Drawable implements AnimatedEmoji
             if (stickerPreloadImageReceiver != null) {
                 stickerPreloadImageReceiver.onAttachedToWindow();
             }
+            applyPlaybackSettings(true);
+        } else if (resolveRepeatCount() > 0) {
+            applyPlaybackSettings(true);
         }
         if (sizeStickerMarkup != null) {
             NotificationCenter.getInstance(currentAccount).addWeakObserver(this, NotificationCenter.groupStickersDidLoad);
@@ -234,7 +294,7 @@ public class VectorAvatarThumbDrawable extends Drawable implements AnimatedEmoji
         if (this == o) return true;
         if (o == null || getClass() != o.getClass()) return false;
         VectorAvatarThumbDrawable that = (VectorAvatarThumbDrawable) o;
-        if (type == that.type && gradientTools.color1 == that.gradientTools.color1 && gradientTools.color2 == that.gradientTools.color2 && gradientTools.color3 == that.gradientTools.color3 && gradientTools.color4 == that.gradientTools.color4) {
+        if (type == that.type && java.util.Objects.equals(playbackMode, that.playbackMode) && gradientTools.color1 == that.gradientTools.color1 && gradientTools.color2 == that.gradientTools.color2 && gradientTools.color3 == that.gradientTools.color3 && gradientTools.color4 == that.gradientTools.color4) {
             if (animatedEmojiDrawable != null && that.animatedEmojiDrawable != null) {
                 return animatedEmojiDrawable.getDocumentId() == that.animatedEmojiDrawable.getDocumentId();
             }

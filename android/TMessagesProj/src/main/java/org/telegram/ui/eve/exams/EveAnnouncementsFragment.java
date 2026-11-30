@@ -391,7 +391,7 @@ public class EveAnnouncementsFragment extends BaseFragment {
             BulletinFactory.of(this).createErrorBulletin("Type a message or pick an emoji.").show();
             return;
         }
-        dispatchChannelBroadcast(encoded, "", "", 0, "", true);
+        dispatchChannelBroadcast(encoded, "", "", 0, "", null, true);
     }
 
     private void sendStickerPost(@NonNull TLRPC.Document sticker) {
@@ -402,7 +402,7 @@ public class EveAnnouncementsFragment extends BaseFragment {
         String accessHash = String.valueOf(sticker.access_hash);
         int dcId = Math.max(0, sticker.dc_id);
         String stEmoji = MessageObject.findAnimatedEmojiEmoticon(sticker, "");
-        dispatchChannelBroadcast("", docId, accessHash, dcId, stEmoji, false);
+        dispatchChannelBroadcast("", docId, accessHash, dcId, stEmoji, sticker, false);
     }
 
     private void dispatchChannelBroadcast(
@@ -411,6 +411,7 @@ public class EveAnnouncementsFragment extends BaseFragment {
             @NonNull String stickerAccessHash,
             int stickerDcId,
             @NonNull String stickerEmoji,
+            @Nullable TLRPC.Document stickerDocument,
             boolean clearTextOnSuccess) {
         if (sendingPost) {
             return;
@@ -443,10 +444,12 @@ public class EveAnnouncementsFragment extends BaseFragment {
                         .createErrorBulletin(message != null ? message : "Failed to post announcement.").show();
             }
         };
-        adminRepo.runWithAdminToken(cb, token -> {
-            adminRepo.sendBroadcast(token, "", message, stickerDocId, stickerAccessHash, stickerDcId, stickerEmoji);
-            adminRepo.postSuccess(cb, null);
-        });
+        org.telegram.ui.eve.auth.EveTelegramSessionManager.getInstance().dispatchOfficialChannelBroadcastIfConnected(
+                "", message, stickerDocument, stickerEmoji,
+                dispatchedToTelegram -> adminRepo.runWithAdminToken(cb, token -> {
+                    adminRepo.sendBroadcast(token, "", message, stickerDocId, stickerAccessHash, stickerDcId, stickerEmoji, 0L, dispatchedToTelegram);
+                    adminRepo.postSuccess(cb, null);
+                }));
     }
 
     private void hydrateCachedChannelData() {

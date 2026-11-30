@@ -7,6 +7,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.Paint;
 import android.net.Uri;
 import android.text.TextUtils;
@@ -622,8 +623,10 @@ public final class EveAdminUiChrome {
             if (verifiedBadgeView != null) {
                 verifiedBadgeView.invalidate();
             }
-            container.setBackground(Theme.createSelectorDrawable(
-                    Theme.multAlpha(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp), 0.12f), 2));
+            container.setBackground(Theme.createSimpleSelectorRoundRectDrawable(
+                    dp(23),
+                    Color.TRANSPARENT,
+                    Theme.multAlpha(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp), 0.12f)));
         }
 
         public void setOnClickListener(@Nullable View.OnClickListener listener) {
@@ -651,7 +654,7 @@ public final class EveAdminUiChrome {
         LinearLayout container = new LinearLayout(context);
         container.setOrientation(LinearLayout.HORIZONTAL);
         container.setGravity(Gravity.CENTER_VERTICAL);
-        container.setPadding(dp(6), dp(3), dp(8), dp(3));
+        container.setPadding(dp(5), dp(4), dp(14), dp(4));
 
         AvatarDrawable avatarDrawable = new AvatarDrawable();
         BackupImageView avatarView = new BackupImageView(context);
@@ -681,23 +684,24 @@ public final class EveAdminUiChrome {
         verifiedBadgeView.setVisibility(View.GONE);
         titleRow.addView(verifiedBadgeView, LayoutHelper.createLinear(16, 16, Gravity.CENTER_VERTICAL, 5, 1, 0, 0));
 
-        textCol.addView(titleRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        textCol.addView(titleRow, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
 
         TextView subtitleView = new TextView(context);
         subtitleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
         subtitleView.setSingleLine(true);
         subtitleView.setEllipsize(TextUtils.TruncateAt.END);
         subtitleView.setVisibility(View.GONE);
-        textCol.addView(subtitleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 1, 0, 0));
+        textCol.addView(subtitleView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 1, 0, 0));
 
-        container.addView(textCol, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, Gravity.CENTER_VERTICAL));
+        container.addView(textCol, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL));
         simpleActionBar.addView(
                 container,
                 LayoutHelper.createFrame(
-                        LayoutHelper.MATCH_PARENT,
-                        44,
+                        LayoutHelper.WRAP_CONTENT,
+                        46,
                         Gravity.LEFT | Gravity.TOP,
-                        56, 0, Math.max(12, rightMarginDp), 0));
+                        58, 0, Math.max(12, rightMarginDp), 0));
+        simpleActionBar.setCenterPillView(container);
 
         AvatarHeaderHandle handle = new AvatarHeaderHandle(container, avatarView, avatarDrawable, titleView, verifiedBadgeView, subtitleView, rp);
         handle.updateColors();

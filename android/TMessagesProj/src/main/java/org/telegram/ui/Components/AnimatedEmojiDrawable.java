@@ -674,7 +674,7 @@ public class AnimatedEmojiDrawable extends Drawable {
             imageReceiver.setLayerNum(6656);
         }
         imageReceiver.setAspectFit(true);
-        if (cacheType == CACHE_TYPE_RENDERING_VIDEO || cacheType == CACHE_TYPE_NOANIMATE_FOLDER || cacheType == CACHE_TYPE_SAVED_REACTION || cacheType == STANDARD_LOTTIE_FRAME || cacheType == CACHE_TYPE_TAB_STRIP || cacheType == CACHE_TYPE_ALERT_PREVIEW_TAB_STRIP || cacheType == CACHE_TYPE_TOGGLEABLE_EDIT && disabledToggleableAnimations) {
+        if (customRepeatCount == 0 || cacheType == CACHE_TYPE_RENDERING_VIDEO || cacheType == CACHE_TYPE_NOANIMATE_FOLDER || cacheType == CACHE_TYPE_SAVED_REACTION || cacheType == STANDARD_LOTTIE_FRAME || cacheType == CACHE_TYPE_TAB_STRIP || cacheType == CACHE_TYPE_ALERT_PREVIEW_TAB_STRIP || cacheType == CACHE_TYPE_TOGGLEABLE_EDIT && disabledToggleableAnimations) {
             imageReceiver.setAllowStartAnimation(false);
             imageReceiver.setAllowStartLottieAnimation(false);
             imageReceiver.setAutoRepeat(0);
@@ -758,6 +758,58 @@ public class AnimatedEmojiDrawable extends Drawable {
         }
     }
 
+    private int customRepeatCount = -1;
+
+    public void setCustomRepeatCount(int count) {
+        this.customRepeatCount = count;
+        if (imageReceiver == null) {
+            return;
+        }
+        if (count == 0) {
+            imageReceiver.setAllowStartAnimation(false);
+            imageReceiver.setAllowStartLottieAnimation(false);
+            imageReceiver.setAutoRepeat(0);
+            imageReceiver.stopAnimation();
+        } else {
+            imageReceiver.setAllowStartLottieAnimation(true);
+            imageReceiver.setAllowStartAnimation(true);
+            imageReceiver.setAutoRepeat(1);
+            imageReceiver.setAutoRepeatCount(Math.max(0, count));
+        }
+    }
+
+    public void restartAnimation() {
+        if (imageReceiver == null) {
+            return;
+        }
+        if (customRepeatCount == 0) {
+            imageReceiver.stopAnimation();
+            return;
+        }
+        imageReceiver.setAllowStartLottieAnimation(true);
+        imageReceiver.setAllowStartAnimation(true);
+        imageReceiver.setAutoRepeat(1);
+        if (customRepeatCount > 0) {
+            imageReceiver.setAutoRepeatCount(customRepeatCount);
+        }
+        RLottieDrawable lottie = imageReceiver.getLottieAnimation();
+        if (lottie != null) {
+            lottie.setCurrentFrame(0, false);
+            if (customRepeatCount > 0) {
+                lottie.setAutoRepeatCount(customRepeatCount);
+            }
+            lottie.start();
+        } else {
+            AnimatedFileDrawable af = imageReceiver.getAnimation();
+            if (af != null) {
+                af.repeatCount = 0;
+                af.start();
+            } else {
+                imageReceiver.startAnimation();
+            }
+        }
+    }
+
     public boolean preloading;
     public void preload() {
         this.preloading = true;
@@ -765,6 +817,10 @@ public class AnimatedEmojiDrawable extends Drawable {
     }
 
     private void updateAutoRepeat(ImageReceiver imageReceiver) {
+        if (customRepeatCount >= 0) {
+            imageReceiver.setAutoRepeatCount(customRepeatCount);
+            return;
+        }
         if (cacheType == CACHE_TYPE_EMOJI_STATUS || cacheType == CACHE_TYPE_ALERT_EMOJI_STATUS || cacheType == CACHE_TYPE_FORUM_TOPIC) {
             imageReceiver.setAutoRepeatCount(2);
         } else if (cacheType == CACHE_TYPE_FORUM_TOPIC_LARGE || cacheType == CACHE_TYPE_SAVED_REACTION || cacheType == CACHE_TYPE_AVATAR_CONSTRUCTOR_PREVIEW || cacheType == CACHE_TYPE_TAB_STRIP || cacheType == CACHE_TYPE_ALERT_PREVIEW_TAB_STRIP || cacheType == CACHE_TYPE_FORUM_TOPIC_PULL_DOWN) {

@@ -195,8 +195,8 @@ public final class EveAdminExamDialogs {
         actionRow.setPadding(0, AndroidUtilities.dp(10), 0, 0);
         TextView cancelBtn = EveAdminDialogUi.makeSheetButton(activity, "Cancel", false, rp);
         TextView saveBtn = EveAdminDialogUi.makeSheetButton(activity, existing == null ? "Create" : "Save Settings", true, rp);
-        actionRow.addView(cancelBtn, LayoutHelper.createLinear(0, 42, 1f, 0, 0, 8, 0));
-        actionRow.addView(saveBtn, LayoutHelper.createLinear(0, 42, 1f, 8, 0, 0, 0));
+        actionRow.addView(cancelBtn, LayoutHelper.createLinear(0, 48, 1f, 0, 0, 8, 0));
+        actionRow.addView(saveBtn, LayoutHelper.createLinear(0, 48, 1f, 8, 0, 0, 0));
         container.addView(actionRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
         cancelBtn.setOnClickListener(v -> host.sheet.dismiss());
@@ -280,7 +280,7 @@ public final class EveAdminExamDialogs {
                         .setNegativeButton("Cancel", null)
                         .show();
             });
-            container.addView(dupPauseBtn, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 40, 0, 8, 0, 0));
+            container.addView(dupPauseBtn, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48, 0, 8, 0, 0));
         }
         host.sheet.setOnShowListener(d -> nameInput.onResume());
         host.sheet.setOnDismissListener(d -> {
@@ -313,8 +313,8 @@ public final class EveAdminExamDialogs {
         actionRow.setPadding(0, AndroidUtilities.dp(10), 0, 0);
         TextView cancelBtn = EveAdminDialogUi.makeSheetButton(activity, "Cancel", false, rp);
         TextView copyBtn = EveAdminDialogUi.makeSheetButton(activity, "Create Copy", true, rp);
-        actionRow.addView(cancelBtn, LayoutHelper.createLinear(0, 42, 1f, 0, 0, 8, 0));
-        actionRow.addView(copyBtn, LayoutHelper.createLinear(0, 42, 1f, 8, 0, 0, 0));
+        actionRow.addView(cancelBtn, LayoutHelper.createLinear(0, 48, 1f, 0, 0, 8, 0));
+        actionRow.addView(copyBtn, LayoutHelper.createLinear(0, 48, 1f, 8, 0, 0, 0));
         container.addView(actionRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
         cancelBtn.setOnClickListener(v -> host.sheet.dismiss());
@@ -517,8 +517,8 @@ public final class EveAdminExamDialogs {
         actionRow.setOrientation(LinearLayout.HORIZONTAL);
         TextView cancelBtn = EveAdminDialogUi.makeSheetButton(activity, "Cancel", false, rp);
         TextView createBtn = EveAdminDialogUi.makeSheetButton(activity, "Create Sub-Exam", true, rp);
-        actionRow.addView(cancelBtn, LayoutHelper.createLinear(0, 42, 1f, 0, 0, 8, 0));
-        actionRow.addView(createBtn, LayoutHelper.createLinear(0, 42, 1f, 8, 0, 0, 0));
+        actionRow.addView(cancelBtn, LayoutHelper.createLinear(0, 48, 1f, 0, 0, 8, 0));
+        actionRow.addView(createBtn, LayoutHelper.createLinear(0, 48, 1f, 8, 0, 0, 0));
         container.addView(actionRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
         cancelBtn.setOnClickListener(v -> host.sheet.dismiss());

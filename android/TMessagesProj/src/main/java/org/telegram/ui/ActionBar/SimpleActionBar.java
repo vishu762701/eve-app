@@ -84,6 +84,8 @@ public class SimpleActionBar extends FrameLayout implements FactorAnimator.Targe
     private BlurredBackgroundDrawable glassBack;
     private BlurredBackgroundDrawable glassMenu;
     private BlurredBackgroundDrawable glassDone;
+    private BlurredBackgroundDrawable glassCenterPill;
+    private View centerPillView;
     private float glassMenuRadius = -1;
     private BlurredBackgroundDrawableViewFactory glassFactory;
     private BlurredBackgroundColorProvider glassColorProvider;
@@ -152,8 +154,17 @@ public class SimpleActionBar extends FrameLayout implements FactorAnimator.Targe
         glassBack = factory.create(this).setColorProvider(buttonsColors).setRadius(dp(23)).setPadding(dp(6));
         glassMenu = factory.create(this).setColorProvider(buttonsColors).setRadius(dp(23)).setPadding(dp(6));
         glassDone = factory.create(this).setColorProvider(buttonsColors).setRadius(dp(23)).setPadding(dp(6));
+        glassCenterPill = factory.create(this).setColorProvider(buttonsColors).setRadius(dp(23)).setPadding(dp(6));
         glassMenuRadius = dp(23);
         invalidate();
+    }
+
+    public void setCenterPillView(@Nullable View view) {
+        if (centerPillView != view) {
+            centerPillView = view;
+            requestLayout();
+            invalidate();
+        }
     }
 
     /**
@@ -178,6 +189,9 @@ public class SimpleActionBar extends FrameLayout implements FactorAnimator.Targe
             glassBack.setColorProvider(colors);
             glassMenu.setColorProvider(colors);
             glassDone.setColorProvider(colors);
+            if (glassCenterPill != null) {
+                glassCenterPill.setColorProvider(colors);
+            }
         }
         invalidate();
     }
@@ -187,6 +201,9 @@ public class SimpleActionBar extends FrameLayout implements FactorAnimator.Targe
             glassBack.updateColors();
             glassMenu.updateColors();
             glassDone.updateColors();
+            if (glassCenterPill != null) {
+                glassCenterPill.updateColors();
+            }
         }
         invalidate();
         if (openMenuOverlay != null) {
@@ -368,6 +385,20 @@ public class SimpleActionBar extends FrameLayout implements FactorAnimator.Targe
             }
         }
 
+        if (glassCenterPill != null && centerPillView != null && centerPillView.getVisibility() == VISIBLE && centerPillView.getAlpha() > 0 && getSearchFactor() < 1f && getActionModeFactor() < 1f) {
+            final float cy = getRowTop() + ActionBar.getCurrentActionBarHeight() / 2f;
+            final float half = dp(23);
+            final float pLeft = centerPillView.getX();
+            final float pRight = pLeft + centerPillView.getWidth();
+            final float alpha = centerPillView.getAlpha() * (1f - Math.max(getSearchFactor(), getActionModeFactor()));
+            if (pRight > pLeft && alpha > 0) {
+                glassCenterPill.setRadius(half);
+                glassCenterPill.setBounds((int) pLeft - p, (int) (cy - half) - p, (int) pRight + p, (int) (cy + half) + p);
+                glassCenterPill.setAlpha((int) (255 * alpha));
+                glassCenterPill.draw(canvas);
+            }
+        }
+
         super.dispatchDraw(canvas);
     }
 
@@ -543,6 +574,19 @@ public class SimpleActionBar extends FrameLayout implements FactorAnimator.Targe
         }
 
         super.onMeasure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY));
+
+        if (centerPillView != null && centerPillView.getVisibility() != GONE) {
+            final MarginLayoutParams clp = (MarginLayoutParams) centerPillView.getLayoutParams();
+            final int minL = Math.max(hasBack ? dp(6 + 46 + 6) : dp(6), clp.leftMargin);
+            final int rightMenuReserve = menuWidth > 0 || doneSpace > 0 ? (int) (menuWidth + doneSpace) + dp(6 + 12) : 0;
+            final int maxR = width - Math.max(clp.rightMargin, rightMenuReserve > 0 ? rightMenuReserve : dp(12));
+            final int avail = Math.max(dp(46), maxR - minL);
+            if (centerPillView.getMeasuredWidth() > avail) {
+                centerPillView.measure(
+                        MeasureSpec.makeMeasureSpec(avail, MeasureSpec.AT_MOST),
+                        MeasureSpec.makeMeasureSpec(dp(46), MeasureSpec.EXACTLY));
+            }
+        }
     }
 
     private boolean isOwnChild(View child) {
@@ -563,14 +607,24 @@ public class SimpleActionBar extends FrameLayout implements FactorAnimator.Targe
             }
             final LayoutParams lp = (LayoutParams) child.getLayoutParams();
             final int w = child.getMeasuredWidth(), h = child.getMeasuredHeight();
-            final int horizontal = Gravity.getAbsoluteGravity(lp.gravity, getLayoutDirection()) & Gravity.HORIZONTAL_GRAVITY_MASK;
             final int l;
-            if (horizontal == Gravity.RIGHT) {
-                l = width - w - lp.rightMargin;
-            } else if (horizontal == Gravity.CENTER_HORIZONTAL) {
-                l = (width - w) / 2 + lp.leftMargin - lp.rightMargin;
+            if (child == centerPillView) {
+                final float menuWidth = menu != null && menu.getVisibility() != GONE ? menu.getTargetPillWidth() : 0;
+                final float doneSpace = getDoneButtonSpace(true);
+                final int rightMenuReserve = menuWidth > 0 || doneSpace > 0 ? (int) (menuWidth + doneSpace) + dp(6 + 12) : 0;
+                final int minL = Math.max(hasBackButton() ? dp(6 + 46 + 6) : dp(6), lp.leftMargin);
+                final int maxR = width - Math.max(lp.rightMargin, rightMenuReserve > 0 ? rightMenuReserve : dp(12));
+                final int avail = Math.max(w, maxR - minL);
+                l = minL + Math.max(0, (avail - w) / 2);
             } else {
-                l = lp.leftMargin;
+                final int horizontal = Gravity.getAbsoluteGravity(lp.gravity, getLayoutDirection()) & Gravity.HORIZONTAL_GRAVITY_MASK;
+                if (horizontal == Gravity.RIGHT) {
+                    l = width - w - lp.rightMargin;
+                } else if (horizontal == Gravity.CENTER_HORIZONTAL) {
+                    l = (width - w) / 2 + lp.leftMargin - lp.rightMargin;
+                } else {
+                    l = lp.leftMargin;
+                }
             }
             final int t = rowTop + (rowHeight - h) / 2 + lp.topMargin - lp.bottomMargin;
             child.layout(l, t, l + w, t + h);
@@ -641,6 +695,12 @@ public class SimpleActionBar extends FrameLayout implements FactorAnimator.Targe
         }
         if (glassMenu != null) {
             glassMenu.updateColors();
+        }
+        if (glassDone != null) {
+            glassDone.updateColors();
+        }
+        if (glassCenterPill != null) {
+            glassCenterPill.updateColors();
         }
         invalidate();
     }

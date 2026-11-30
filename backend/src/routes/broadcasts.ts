@@ -7,6 +7,7 @@ import { requireAdmin, requirePermission } from "../middleware/authMiddleware";
 import { AuthUser, EmojiPlacementPublic, Env, NotificationRow } from "../types";
 import { prepareAdminAuditLog } from "../util/auditLog";
 import { getAdminPermissions } from "../auth";
+import { readAppConfig } from "../util/appConfig";
 import { getActiveEmojiPlacements } from "./emoji";
 
 export const broadcastRoutes = new Hono<{ Bindings: Env; Variables: { user: AuthUser } }>();
@@ -100,6 +101,79 @@ broadcastRoutes.get("/", async (c) => {
   return c.json({ success: true, data: list });
 });
 
+function escapeTelegramHtml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function formatTelegramHtmlText(rawTitle: string, rawMessage: string, fallbackStickerEmoji: string): string {
+  const toHtml = (input: string) => {
+    const tagRegex = /\[tg_emoji:(-?[0-9]+):([^\]]*)\]/g;
+    let out = "";
+    let last = 0;
+    let match: RegExpExecArray | null;
+    while ((match = tagRegex.exec(input)) !== null) {
+      out += escapeTelegramHtml(input.slice(last, match.index));
+      const docId = match[1];
+      const fallback = escapeTelegramHtml(match[2] || "✨");
+      out += `<tg-emoji emoji-id="${docId}">${fallback}</tg-emoji>`;
+      last = match.index + match[0].length;
+    }
+    out += escapeTelegramHtml(input.slice(last));
+    return out;
+  };
+  const titlePart = rawTitle ? `<b>${toHtml(rawTitle)}</b>` : "";
+  const msgPart = rawMessage ? toHtml(rawMessage) : "";
+  if (titlePart && msgPart) {
+    return `${titlePart}\n\n${msgPart}`;
+  }
+  return titlePart || msgPart || escapeTelegramHtml(fallbackStickerEmoji);
+}
+
+async function tryForwardBroadcastToTelegramBot(
+  db: D1Database,
+  env: Env,
+  title: string,
+  message: string,
+  stickerEmoji: string,
+): Promise<boolean> {
+  if (!env.TELEGRAM_BOT_TOKEN) {
+    return false;
+  }
+  let target = "";
+  try {
+    const cfg = await readAppConfig(db);
+    target = typeof cfg?.officialTelegramChannelUsername === "string"
+      ? cfg.officialTelegramChannelUsername.trim().replace(/^@+/, "")
+      : "";
+  } catch {
+    return false;
+  }
+  if (!target || !/^[A-Za-z0-9_]{3,64}$/.test(target)) {
+    return false;
+  }
+  const html = formatTelegramHtmlText(title, message, stickerEmoji).trim();
+  if (!html) {
+    return false;
+  }
+  try {
+    const resp = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        chat_id: `@${target}`,
+        text: html,
+        parse_mode: "HTML",
+      }),
+    });
+    return resp.ok;
+  } catch {
+    return false;
+  }
+}
+
 // POST /api/broadcasts - Create broadcast (Admin)
 broadcastRoutes.post("/", requirePermission("send_broadcasts"), async (c) => {
   const user = c.get("user");
@@ -114,13 +188,20 @@ broadcastRoutes.post("/", requirePermission("send_broadcasts"), async (c) => {
     return c.json({ success: false, error: "Invalid broadcast title, message, type or audience" }, 400);
   }
   const message = typeof rawMessage === "string" ? rawMessage.trim() : "";
-  const rawType = body.type ?? "general";
-  const rawTarget = body.targetCategory ?? body.target_category ?? "All Users";
+  const typeInput = body.type;
+  if (typeInput !== undefined && typeInput !== null && typeof typeInput !== "string") {
+    return c.json({ success: false, error: "Invalid broadcast title, message, type or audience" }, 400);
+  }
+  const rawType = typeof typeInput === "string" && typeInput.trim() ? typeInput.trim() : "general";
+  const targetInput = body.targetCategory ?? body.target_category;
+  if (targetInput !== undefined && targetInput !== null && typeof targetInput !== "string") {
+    return c.json({ success: false, error: "Invalid broadcast title, message, type or audience" }, 400);
+  }
+  const rawTarget = typeof targetInput === "string" && targetInput.trim() ? targetInput.trim() : "All Users";
   const stickerDocId = typeof body.stickerDocId === "string" ? body.stickerDocId.trim() : "";
   const hasContent = Boolean(title || message || stickerDocId);
   if (!hasContent || title.length > 120 || message.length > 4000 ||
-      typeof rawType !== "string" || !rawType.trim() || rawType.length > 40 ||
-      typeof rawTarget !== "string" || !rawTarget.trim() || rawTarget.length > 100) {
+      rawType.length > 40 || rawTarget.length > 100) {
     return c.json({ success: false, error: "Invalid broadcast title, message, type or audience" }, 400);
   }
   const stickerAccessHash = typeof body.stickerAccessHash === "string" ? body.stickerAccessHash.trim() : "";
@@ -201,6 +282,11 @@ broadcastRoutes.post("/", requirePermission("send_broadcasts"), async (c) => {
     }, 503);
   }
 
+  let botDispatched = false;
+  if (!isScheduledFuture && body.dispatchedToTelegram !== true) {
+    botDispatched = await tryForwardBroadcastToTelegramBot(db, c.env, title, message, stickerEmoji);
+  }
+
   return c.json({
     success: true,
     data: {
@@ -212,6 +298,7 @@ broadcastRoutes.post("/", requirePermission("send_broadcasts"), async (c) => {
       scheduledAt,
       updatedAt: now,
       targetCategory,
+      dispatchedToTelegram: body.dispatchedToTelegram === true || botDispatched,
       ...(stickerDocId ? { stickerDocId, stickerAccessHash, stickerDcId, stickerEmoji } : {}),
     },
   }, 201);

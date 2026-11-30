@@ -269,6 +269,31 @@ public final class EveAdminExamsRepository {
         return root != null ? root.optJSONObject("data") : null;
     }
 
+    public JSONObject setGeneratedTestAvatarEmoji(
+            String token,
+            String testId,
+            String emoji,
+            Integer colorIndex,
+            boolean preserveAvatarUrl) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("avatarEmoji", emoji != null ? emoji.trim() : "");
+            if (colorIndex != null && colorIndex >= 0) {
+                payload.put("avatarColor", colorIndex.intValue());
+            } else if (!preserveAvatarUrl) {
+                payload.put("avatarColor", JSONObject.NULL);
+            }
+            if (preserveAvatarUrl) {
+                payload.put("preserveAvatarUrl", true);
+            }
+        } catch (JSONException ignored) {
+            // Literal JSON keys cannot throw JSONException.
+        }
+        JSONObject root = core.client.postJsonRoot("/api/generated-tests/" + EveAdminRepoCore.encode(testId) + "/avatar", token, payload);
+        core.invalidateExamAndTestCaches(null);
+        return root != null ? root.optJSONObject("data") : null;
+    }
+
     public void updateGeneratedTestStatus(String token, String testId, String status) throws EveBackendClient.BackendException {
         JSONObject payload = new JSONObject();
         try {
@@ -388,13 +413,20 @@ public final class EveAdminExamsRepository {
     }
 
     public JSONObject setExamAvatarEmoji(String token, String examId, String emoji, Integer colorIndex) throws EveBackendClient.BackendException {
+        return setExamAvatarEmoji(token, examId, emoji, colorIndex, false);
+    }
+
+    public JSONObject setExamAvatarEmoji(String token, String examId, String emoji, Integer colorIndex, boolean preserveAvatarUrl) throws EveBackendClient.BackendException {
         JSONObject payload = new JSONObject();
         try {
             payload.put("avatarEmoji", emoji != null ? emoji.trim() : "");
             if (colorIndex != null && colorIndex >= 0) {
                 payload.put("avatarColor", colorIndex.intValue());
-            } else {
+            } else if (!preserveAvatarUrl) {
                 payload.put("avatarColor", JSONObject.NULL);
+            }
+            if (preserveAvatarUrl) {
+                payload.put("preserveAvatarUrl", true);
             }
         } catch (JSONException ignored) {
             // Literal JSON keys with primitive/String/JSONObject values cannot throw JSONException.

@@ -1,13 +1,10 @@
 # EVE App Handoff (Authoritative Base = `android/` & `backend/`)
-- **Branch / Workflow**: `main`, Admin Mastery series `T0 -> T7` implemented with one-commit-per-task + green CI verification.
-- **Completed (`T0 -> T6`)**:
-  - `T0` (`46673748`, `fb4fc641`, CI `46251955354`): End-to-end animated emoji/sticker DPs (`tg_anim:`, `tg_anim_st:`), blank white fallback guard, Robolectric Google Maven cache.
-  - `T1a`–`T1b` (`184d9db8`, `2ce9dc94`, CI `46253240113` / `46254687989`): Keystore moved to `android/TMessagesProj/config/`; legacy `app/`, `functions/`, `firestore.*`, `EveDebugDiagnosticsFragment` deleted.
-  - `T2`–`T3` (`12ed39e9`, `2d91eb40`, `883b561f`, CI `46258092565` / `46263588641`, Worker `46266847016`): `OWNER_EMAILS` auth, split `routes/admin/*`, unified error envelope, `EveErrorReporter`, empty-catch cleanup, `StickerEmptyView` error states.
-  - `T4`–`T5` (`79532d33`, `354048e9`, `168d0e2c`, CI `46269910852` / `46272737717`): 5-card Admin Dashboard, single Maintenance Mode editor, Exam Picker, domain-split Admin repos/models/dialogs/chrome, Telegram UI polish.
-  - `T6` (`5ecfaf43`, `be6e650d`, CI `46276462269`): 10 Telegram-native Admin features + D1 migration `0039_admin_mastery_t6.sql` + Worker routes.
-- **`T7` (current commit)**: Backend tests (`npm run build && npm test`), Android JVM tests (`EveAdminMasteryT7Test`, `EveAdminChromeT7Test`), `verify_admin_ui_purity` CI guard in `.github/scripts/verify_telegram_port.py`, updated state docs.
+- **Branch / Workflow**: `main`, consolidated single-push release covering Phases 1–7 (`Android` UI/MTProto/Playback polish + `backend/` Bot fallback & `preserveAvatarUrl`).
+- **Completed (`T0 -> T7` + Phases 1–7)**:
+  - `T0`–`T6`: Animated emoji/sticker DPs, keystore migration, hardened Worker auth/routes, 5-card Admin Center, Telegram UI polish, Review Queue, Scheduled Broadcasts, Moderation Inbox, Incidents Board.
+  - **Phases 1–4**: Removed blue unread counters on Exams tab (`EveExamDialogsMapper`, `EveSubExamsFragment`); native Telegram `AlertDialog.Builder` on `EveExamTestsFragment` + unified 48dp sheet CTAs in `EveAdminDialogUi`; fixed `SheetHost` & sticker picker `setAllowNestedScroll` NPE + empty-title animated-emoji broadcast payload defaults; suppressed `0`/`4xx` remote `NonFatalError` noise in `EveErrorReporter`.
+  - **Phases 5–7**: Auto-routed immediate Admin broadcasts to linked Telegram channel via `SendMessagesHelper` (`dispatchedToTelegram` + Bot API fallback); `eve_announcements_override` pill header in `ChatActivity` & `SimpleActionBar` floating glass pill in `EveAnnouncementsFragment`; per-item `Animate DP` & `Animation Playback` (`loop`/`off`/`1x`/`2x`/`3x`) in descriptor, `VectorAvatarThumbDrawable`, `AnimatedEmojiDrawable`, `DialogCell`, & Admin UI; exam-first Mock Tests directory in `EveAdminGeneratedTestsFragment`.
 - **Next for Owner**:
-  1. Confirm T7 CI green & download `Eve-debug-apk` artifact.
-  2. Apply D1 migrations (`0039_admin_mastery_t6.sql`) and verify Cloudflare Worker secrets (`OWNER_EMAILS`, `GEMINI_API_KEY`, `TELEGRAM_BOT_TOKEN`, etc.), then deploy Worker.
-  3. Install `Eve-debug-apk` on phone and check animated emoji/sticker DPs + new T6 Admin screens (`UNVERIFIED` on device).
+  1. Confirm single GitHub Actions CI run green (`Telegram Port Integrity`, `backend`, `Build New Android App`) & download `Eve-debug-apk`.
+  2. Deploy updated `backend/` Cloudflare Worker (`dispatchedToTelegram` + Bot API fallback & `preserveAvatarUrl` avatar endpoints).
+  3. Install `Eve-debug-apk` on phone and verify all 8 UI/MTProto/DP playback checks (`UNVERIFIED` on device).

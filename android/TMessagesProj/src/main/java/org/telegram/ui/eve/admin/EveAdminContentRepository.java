@@ -239,12 +239,30 @@ public final class EveAdminContentRepository {
             int stickerDcId,
             String stickerEmoji,
             long scheduledAtMs) throws EveBackendClient.BackendException {
+        sendBroadcast(token, title, message, stickerDocId, stickerAccessHash, stickerDcId, stickerEmoji, scheduledAtMs, false);
+    }
+
+    public void sendBroadcast(
+            String token,
+            String title,
+            String message,
+            String stickerDocId,
+            String stickerAccessHash,
+            int stickerDcId,
+            String stickerEmoji,
+            long scheduledAtMs,
+            boolean dispatchedToTelegram) throws EveBackendClient.BackendException {
         JSONObject payload = new JSONObject();
         try {
-            payload.put("title", title);
-            payload.put("message", message);
+            payload.put("title", title != null ? title.trim() : "");
+            payload.put("message", message != null ? message.trim() : "");
+            payload.put("type", "general");
+            payload.put("targetCategory", "All Users");
             if (scheduledAtMs > 0L) {
                 payload.put("scheduledAt", scheduledAtMs);
+            }
+            if (dispatchedToTelegram) {
+                payload.put("dispatchedToTelegram", true);
             }
             if (stickerDocId != null && !stickerDocId.trim().isEmpty()) {
                 payload.put("stickerDocId", stickerDocId.trim());
@@ -391,6 +409,26 @@ public final class EveAdminContentRepository {
             headers = Collections.singletonMap("X-Eve-Avatar-Emoji", avatarEmojiDescriptor.trim());
         }
         JSONObject root = core.client.postBinaryRoot("/api/admin/announcement-channel/avatar", token, effectiveMime, imageBytes, headers);
+        JSONObject data = root != null ? root.optJSONObject("data") : null;
+        core.invalidateConfigCaches();
+        if (data != null) core.putSwrJson("app_config", data.toString());
+        return EveAdminModels.AppConfigModel.fromJson(data);
+    }
+
+    public EveAdminModels.AppConfigModel updateAnnouncementChannelAvatarEmoji(
+            String token,
+            String avatarEmojiDescriptor,
+            boolean preserveAvatarUrl) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("avatarEmoji", avatarEmojiDescriptor != null ? avatarEmojiDescriptor.trim() : "");
+            if (preserveAvatarUrl) {
+                payload.put("preserveAvatarUrl", true);
+            }
+        } catch (JSONException ignored) {
+            // Literal JSON keys cannot throw JSONException.
+        }
+        JSONObject root = core.client.postJsonRoot("/api/admin/announcement-channel/avatar", token, payload);
         JSONObject data = root != null ? root.optJSONObject("data") : null;
         core.invalidateConfigCaches();
         if (data != null) core.putSwrJson("app_config", data.toString());

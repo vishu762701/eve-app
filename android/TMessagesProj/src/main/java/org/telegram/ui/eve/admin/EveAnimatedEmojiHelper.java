@@ -289,7 +289,8 @@ public final class EveAnimatedEmojiHelper {
                         ? field.getEditText().getPaint().getFontMetricsInt()
                         : null;
                 field.setText(decode(initialMarkup, fm));
-                field.setSelection(field.length());
+                int selLen = field.getText() != null ? field.getText().length() : 0;
+                field.setSelection(Math.max(0, Math.min(field.length(), selLen)));
             }
         }
         GradientDrawable bg = new GradientDrawable();
@@ -304,6 +305,48 @@ public final class EveAnimatedEmojiHelper {
     public static final String ANIMATED_AVATAR_PREFIX = "tg_anim:";
     public static final String ANIMATED_STICKER_AVATAR_PREFIX = "tg_anim_st:";
 
+    public static final String PLAYBACK_LOOP = "loop";
+    public static final String PLAYBACK_OFF = "off";
+    public static final String PLAYBACK_ONCE = "1x";
+    public static final String PLAYBACK_TWICE = "2x";
+    public static final String PLAYBACK_THRICE = "3x";
+
+    @NonNull
+    public static String normalizePlaybackMode(@Nullable String mode) {
+        if (mode == null) {
+            return PLAYBACK_LOOP;
+        }
+        String trimmed = mode.trim().toLowerCase(Locale.US);
+        switch (trimmed) {
+            case PLAYBACK_OFF:
+                return PLAYBACK_OFF;
+            case PLAYBACK_ONCE:
+                return PLAYBACK_ONCE;
+            case PLAYBACK_TWICE:
+                return PLAYBACK_TWICE;
+            case PLAYBACK_THRICE:
+                return PLAYBACK_THRICE;
+            default:
+                return PLAYBACK_LOOP;
+        }
+    }
+
+    @NonNull
+    public static String getPlaybackModeLabel(@Nullable String mode) {
+        switch (normalizePlaybackMode(mode)) {
+            case PLAYBACK_OFF:
+                return "Off (Static)";
+            case PLAYBACK_ONCE:
+                return "Once on Open (1x)";
+            case PLAYBACK_TWICE:
+                return "2 Times (2x)";
+            case PLAYBACK_THRICE:
+                return "3 Times (3x)";
+            default:
+                return "Always (Loop)";
+        }
+    }
+
     public static final class AnimatedAvatarSpec {
         public final boolean isSticker;
         public final long documentId;
@@ -311,14 +354,21 @@ public final class EveAnimatedEmojiHelper {
         public final long stickersetAccessHash;
         public final long stickerId;
         public final int[] backgroundColors;
+        @NonNull
+        public final String playbackMode;
 
         public AnimatedAvatarSpec(long documentId, int[] backgroundColors) {
+            this(documentId, backgroundColors, PLAYBACK_LOOP);
+        }
+
+        public AnimatedAvatarSpec(long documentId, int[] backgroundColors, @Nullable String playbackMode) {
             this.isSticker = false;
             this.documentId = documentId;
             this.stickersetId = 0L;
             this.stickersetAccessHash = 0L;
             this.stickerId = 0L;
             this.backgroundColors = backgroundColors != null ? backgroundColors : new int[0];
+            this.playbackMode = normalizePlaybackMode(playbackMode);
         }
 
         public AnimatedAvatarSpec(
@@ -326,25 +376,61 @@ public final class EveAnimatedEmojiHelper {
                 long stickersetAccessHash,
                 long stickerId,
                 int[] backgroundColors) {
+            this(stickersetId, stickersetAccessHash, stickerId, backgroundColors, PLAYBACK_LOOP);
+        }
+
+        public AnimatedAvatarSpec(
+                long stickersetId,
+                long stickersetAccessHash,
+                long stickerId,
+                int[] backgroundColors,
+                @Nullable String playbackMode) {
             this.isSticker = true;
             this.documentId = stickerId;
             this.stickersetId = stickersetId;
             this.stickersetAccessHash = stickersetAccessHash;
             this.stickerId = stickerId;
             this.backgroundColors = backgroundColors != null ? backgroundColors : new int[0];
+            this.playbackMode = normalizePlaybackMode(playbackMode);
+        }
+
+        public boolean isAnimationEnabled() {
+            return !PLAYBACK_OFF.equals(playbackMode);
+        }
+
+        public int getRepeatCount() {
+            switch (playbackMode) {
+                case PLAYBACK_OFF:
+                    return 0;
+                case PLAYBACK_ONCE:
+                    return 1;
+                case PLAYBACK_TWICE:
+                    return 2;
+                case PLAYBACK_THRICE:
+                    return 3;
+                default:
+                    return -1;
+            }
         }
     }
 
     @NonNull
     public static String encodeAnimatedAvatarDescriptor(long documentId, @Nullable int[] backgroundColors) {
+        return encodeAnimatedAvatarDescriptor(documentId, backgroundColors, PLAYBACK_LOOP);
+    }
+
+    @NonNull
+    public static String encodeAnimatedAvatarDescriptor(
+            long documentId,
+            @Nullable int[] backgroundColors,
+            @Nullable String playbackMode) {
         if (documentId == 0L) {
             return "";
         }
         StringBuilder sb = new StringBuilder(64);
         sb.append(ANIMATED_AVATAR_PREFIX).append(documentId).append(':');
         appendAvatarColorsHex(sb, backgroundColors, false);
-        String res = sb.toString();
-        return res.length() > 128 ? res.substring(0, 128) : res;
+        return finalizeAvatarDescriptorWithPlayback(sb.toString(), playbackMode);
     }
 
     @NonNull
@@ -353,6 +439,16 @@ public final class EveAnimatedEmojiHelper {
             long stickersetAccessHash,
             long stickerId,
             @Nullable int[] backgroundColors) {
+        return encodeAnimatedStickerAvatarDescriptor(stickersetId, stickersetAccessHash, stickerId, backgroundColors, PLAYBACK_LOOP);
+    }
+
+    @NonNull
+    public static String encodeAnimatedStickerAvatarDescriptor(
+            long stickersetId,
+            long stickersetAccessHash,
+            long stickerId,
+            @Nullable int[] backgroundColors,
+            @Nullable String playbackMode) {
         if (stickerId == 0L) {
             return "";
         }
@@ -363,8 +459,34 @@ public final class EveAnimatedEmojiHelper {
                 .append(stickerId).append(':');
         // Use compact 6-hex RGB so full 64-bit ids + 4 colors stay within the 128-char backend cap.
         appendAvatarColorsHex(sb, backgroundColors, true);
-        String res = sb.toString();
-        return res.length() > 128 ? res.substring(0, 128) : res;
+        return finalizeAvatarDescriptorWithPlayback(sb.toString(), playbackMode);
+    }
+
+    @NonNull
+    private static String finalizeAvatarDescriptorWithPlayback(@NonNull String base, @Nullable String playbackMode) {
+        String norm = normalizePlaybackMode(playbackMode);
+        String suffix = PLAYBACK_LOOP.equals(norm) ? "" : "|" + norm;
+        int maxBase = 128 - suffix.length();
+        String trimmedBase = base.length() > maxBase ? base.substring(0, Math.max(0, maxBase)) : base;
+        // Trim any partial trailing color token only if we had to chop mid-list.
+        if (base.length() > maxBase && trimmedBase.lastIndexOf(',') > trimmedBase.lastIndexOf(':')) {
+            int lastComma = trimmedBase.lastIndexOf(',');
+            trimmedBase = trimmedBase.substring(0, lastComma);
+        }
+        return trimmedBase + suffix;
+    }
+
+    @NonNull
+    public static String withAvatarPlaybackMode(@Nullable String rawDescriptor, @Nullable String playbackMode) {
+        AnimatedAvatarSpec spec = parseAnimatedAvatarDescriptor(rawDescriptor);
+        if (spec == null) {
+            return "";
+        }
+        if (spec.isSticker) {
+            return encodeAnimatedStickerAvatarDescriptor(
+                    spec.stickersetId, spec.stickersetAccessHash, spec.stickerId, spec.backgroundColors, playbackMode);
+        }
+        return encodeAnimatedAvatarDescriptor(spec.documentId, spec.backgroundColors, playbackMode);
     }
 
     private static void appendAvatarColorsHex(
@@ -399,6 +521,12 @@ public final class EveAnimatedEmojiHelper {
             return null;
         }
         String trimmed = raw.trim();
+        String playbackMode = PLAYBACK_LOOP;
+        int pipeIdx = trimmed.lastIndexOf('|');
+        if (pipeIdx > 0) {
+            playbackMode = normalizePlaybackMode(trimmed.substring(pipeIdx + 1));
+            trimmed = trimmed.substring(0, pipeIdx).trim();
+        }
         if (trimmed.startsWith(ANIMATED_STICKER_AVATAR_PREFIX)) {
             String body = trimmed.substring(ANIMATED_STICKER_AVATAR_PREFIX.length());
             String[] parts = body.split(":", 4);
@@ -420,7 +548,7 @@ public final class EveAnimatedEmojiHelper {
                 return null;
             }
             String colorsPart = parts.length >= 4 ? parts[3] : "";
-            return new AnimatedAvatarSpec(setId, accessHash, stickerId, parseAvatarColorsHex(colorsPart));
+            return new AnimatedAvatarSpec(setId, accessHash, stickerId, parseAvatarColorsHex(colorsPart), playbackMode);
         }
         if (!trimmed.startsWith(ANIMATED_AVATAR_PREFIX)) {
             return null;
@@ -439,7 +567,7 @@ public final class EveAnimatedEmojiHelper {
         if (docId == 0L) {
             return null;
         }
-        return new AnimatedAvatarSpec(docId, parseAvatarColorsHex(colorsPart));
+        return new AnimatedAvatarSpec(docId, parseAvatarColorsHex(colorsPart), playbackMode);
     }
 
     private static int[] parseAvatarColorsHex(@Nullable String colorsPart) {
@@ -836,6 +964,14 @@ public final class EveAnimatedEmojiHelper {
         public SheetHost(@NonNull Context context, @NonNull String title, @Nullable Theme.ResourcesProvider rp) {
             sheet = new BottomSheet(context, true, rp) {
                 @Override
+                protected void onCreate(android.os.Bundle savedInstanceState) {
+                    super.onCreate(savedInstanceState);
+                    if (containerView != null) {
+                        setAllowNestedScroll(false);
+                    }
+                }
+
+                @Override
                 public void onBackPressed() {
                     if (root != null && root.isAnyPopupShowing()) {
                         root.hideAllPopups(true);
@@ -847,7 +983,6 @@ public final class EveAnimatedEmojiHelper {
             sheet.setApplyTopPadding(false);
             sheet.setApplyBottomPadding(false);
             sheet.setCanDismissWithSwipe(false);
-            sheet.setAllowNestedScroll(false);
             sheet.smoothKeyboardAnimationEnabled = false;
 
             LinearLayout wrapper = new LinearLayout(context);
@@ -858,7 +993,8 @@ public final class EveAnimatedEmojiHelper {
                 @Override
                 protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
                     int w = MeasureSpec.getSize(widthMeasureSpec);
-                    int maxH = Math.max(AndroidUtilities.dp(460), (int) (AndroidUtilities.displaySize.y * 0.86f));
+                    int displayY = AndroidUtilities.displaySize != null ? AndroidUtilities.displaySize.y : 0;
+                    int maxH = Math.max(AndroidUtilities.dp(460), (int) (displayY * 0.86f));
                     int targetH;
                     if (isAnyPopupShowing()) {
                         targetH = maxH;
