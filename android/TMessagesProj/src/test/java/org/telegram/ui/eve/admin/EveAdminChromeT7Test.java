@@ -9,13 +9,13 @@ import android.app.Application;
 import android.content.Context;
 import android.os.Bundle;
 import android.text.SpannableStringBuilder;
+import android.view.View;
 
 import org.json.JSONObject;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
-import org.telegram.messenger.Utilities;
 import org.telegram.tgnet.TLRPC;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.Theme;
@@ -102,9 +102,8 @@ public class EveAdminChromeT7Test {
                 int.class,
                 Theme.ResourcesProvider.class));
         assertNotNull(EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout.class.getMethod(
-                "registerEmojiField",
-                EditTextEmoji.class,
-                Utilities.Callback.class));
+                "setScrollContentTarget",
+                View.class));
         assertTrue(EditTextEmoji.STYLE_DIALOG != EditTextEmoji.STYLE_FRAGMENT);
 
         SpannableStringBuilder decodedStatic = EveAnimatedEmojiHelper.decode(
