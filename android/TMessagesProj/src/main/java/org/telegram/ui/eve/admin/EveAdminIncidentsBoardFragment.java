@@ -306,7 +306,7 @@ public class EveAdminIncidentsBoardFragment extends BaseFragment {
                     BASE_GEN_ERR_ID + i,
                     IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
                     R.drawable.msg_warning,
-                    err.examName,
+                    EveAnimatedEmojiHelper.decode(err.examName, null),
                     err.error + (err.timestamp > 0 ? (" • " + EveAdminUiChrome.formatDateTime(err.timestamp)) : ""),
                     "Open details"));
         }

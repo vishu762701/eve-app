@@ -56,9 +56,9 @@ import java.util.Locale;
  */
 public class EveAdminControlCenterActivity extends BaseFragment {
 
-    private static final String PREFS_ADMIN_UI = "eve_admin_ui";
-    private static final String KEY_LAST_PROMPT_EXAM_ID = "last_ai_prompt_exam_id";
-    private static final String KEY_LAST_QUESTIONS_EXAM_ID = "last_questions_exam_id";
+    public static final String PREFS_ADMIN_UI = "eve_admin_ui";
+    public static final String KEY_LAST_PROMPT_EXAM_ID = "last_ai_prompt_exam_id";
+    public static final String KEY_LAST_QUESTIONS_EXAM_ID = "last_questions_exam_id";
 
     private static final int ID_ADMIN_REFRESH = 1001;
     private static final int ID_ADMIN_SIGN_IN = 1002;
@@ -910,7 +910,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                             BASE_SEARCH_EXAM_ID + i,
                             IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
                             R.drawable.msg_folders,
-                            ex.examName,
+                            EveAnimatedEmojiHelper.decode(ex.examName, null),
                             ex.category + " • " + ex.questionCount + " Qs",
                             ex.publishMode));
                 }
@@ -925,8 +925,8 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                             BASE_SEARCH_TEST_ID + i,
                             IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
                             R.drawable.msg_list,
-                            t.title,
-                            t.examName + " • " + t.questionCount + " Qs",
+                            EveAnimatedEmojiHelper.decode(t.title, null),
+                            EveAnimatedEmojiHelper.stripMarkupToPlainText(t.examName) + " • " + t.questionCount + " Qs",
                             t.status));
                 }
                 items.add(UItem.asShadow(null));
@@ -1030,23 +1030,27 @@ public class EveAdminControlCenterActivity extends BaseFragment {
 
     private void openAiPromptStudio() {
         openExamPicker(
-                "AI Prompt Studio — Pick Exam",
+                "AI Prompt Studio",
+                "Pick exam",
                 KEY_LAST_PROMPT_EXAM_ID,
-                (examItem, allExams) -> presentFragment(new EveAdminExamPromptFragment(examItem, allExams, this::refreshDashboard)));
+                (pickerFragment, examItem, allExams) -> pickerFragment.presentFragment(
+                        new EveAdminExamPromptFragment(examItem, allExams, this::refreshDashboard), true));
     }
 
     private void openQuestionsPicker() {
         openExamPicker(
-                "Question Bank — Pick Exam",
+                "Question Bank",
+                "Pick exam",
                 KEY_LAST_QUESTIONS_EXAM_ID,
-                (examItem, allExams) -> presentFragment(new EveAdminQuestionsFragment(examItem)));
+                (pickerFragment, examItem, allExams) -> pickerFragment.presentFragment(
+                        new EveAdminQuestionsFragment(examItem), true));
     }
 
-    private interface ExamPickerCallback {
-        void onPicked(EveAdminModels.AdminExamItem exam, List<EveAdminModels.AdminExamItem> allExams);
-    }
-
-    private void openExamPicker(String title, String prefKey, ExamPickerCallback onPicked) {
+    private void openExamPicker(
+            String title,
+            String subtitle,
+            String prefKey,
+            EveAdminExamPickerFragment.PickDelegate onPicked) {
         List<EveAdminModels.AdminExamItem> examList = snapshot != null && !snapshot.exams.isEmpty()
                 ? snapshot.exams
                 : null;
@@ -1056,113 +1060,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                 examList = cat.exams;
             }
         }
-        if (examList == null || examList.isEmpty()) {
-            BulletinFactory.of(this).createErrorBulletin("Create an exam first under Exams & Syllabus.").show();
-            presentFragment(new EveAdminExamsFragment());
-            return;
-        }
-
-        Activity activity = getParentActivity();
-        if (activity == null) {
-            onPicked.onPicked(examList.get(0), examList);
-            return;
-        }
-
-        final List<EveAdminModels.AdminExamItem> allExams = examList;
-        final SharedPreferences prefs = activity.getSharedPreferences(PREFS_ADMIN_UI, Context.MODE_PRIVATE);
-        final String lastExamId = prefs.getString(prefKey, "");
-        final Theme.ResourcesProvider rp = getResourceProvider();
-
-        BottomSheet sheet = new BottomSheet(activity, true, rp);
-        sheet.setApplyTopPadding(false);
-        sheet.setApplyBottomPadding(false);
-
-        LinearLayout root = new LinearLayout(activity);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Theme.getColor(Theme.key_dialogBackground, rp));
-        root.setPadding(dp(20), dp(16), dp(20), dp(16));
-
-        TextView titleView = new TextView(activity);
-        titleView.setText(title);
-        titleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18);
-        titleView.setTypeface(AndroidUtilities.bold());
-        titleView.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, rp));
-        root.addView(titleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 10));
-
-        EditTextBoldCursor searchBox = new EditTextBoldCursor(activity);
-        searchBox.setHint("Search exam name or category");
-        searchBox.setSingleLine(true);
-        searchBox.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
-        searchBox.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, rp));
-        searchBox.setHintTextColor(Theme.getColor(Theme.key_dialogTextHint, rp));
-        searchBox.setCursorColor(Theme.getColor(Theme.key_dialogTextLink, rp));
-        searchBox.setBackground(Theme.createRoundRectDrawable(dp(10), Theme.getColor(Theme.key_windowBackgroundGray, rp)));
-        searchBox.setPadding(dp(12), dp(10), dp(12), dp(10));
-        root.addView(searchBox, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 10));
-
-        ScrollView scrollView = new ScrollView(activity);
-        LinearLayout rowsContainer = new LinearLayout(activity);
-        rowsContainer.setOrientation(LinearLayout.VERTICAL);
-        scrollView.addView(rowsContainer, LayoutHelper.createScroll(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP));
-        root.addView(scrollView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, dp(320)));
-
-        Runnable[] renderRows = new Runnable[1];
-        renderRows[0] = () -> {
-            rowsContainer.removeAllViews();
-            String q = searchBox.getText() != null ? searchBox.getText().toString() : "";
-            List<EveAdminModels.AdminExamItem> visible = sortAndFilterPromptExams(allExams, q, lastExamId);
-            if (visible.isEmpty()) {
-                TextView empty = new TextView(activity);
-                empty.setText("No exams matching \"" + q.trim() + "\"");
-                empty.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
-                empty.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp));
-                empty.setPadding(dp(8), dp(20), dp(8), dp(20));
-                rowsContainer.addView(empty);
-                return;
-            }
-            for (EveAdminModels.AdminExamItem examItem : visible) {
-                boolean isLastUsed = !TextUtils.isEmpty(lastExamId) && lastExamId.equals(examItem.id);
-                LinearLayout row = new LinearLayout(activity);
-                row.setOrientation(LinearLayout.VERTICAL);
-                row.setPadding(dp(12), dp(10), dp(12), dp(10));
-                row.setBackground(Theme.createSelectorDrawable(Theme.getColor(Theme.key_listSelector, rp), 2));
-
-                TextView nameTv = new TextView(activity);
-                nameTv.setText(EveAnimatedEmojiHelper.decode(examItem.examName, nameTv.getPaint().getFontMetricsInt()));
-                nameTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15.5f);
-                nameTv.setTypeface(AndroidUtilities.bold());
-                nameTv.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, rp));
-                row.addView(nameTv);
-
-                String meta = examItem.category + " \u2022 " + examItem.questionCount + " Qs \u2022 " + examItem.timeLimitMinutes + "m"
-                        + (isLastUsed ? " \u2022 Last used" : "");
-                TextView subTv = new TextView(activity);
-                subTv.setText(meta);
-                subTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
-                subTv.setTextColor(Theme.getColor(isLastUsed ? Theme.key_dialogTextLink : Theme.key_windowBackgroundWhiteGrayText, rp));
-                row.addView(subTv);
-
-                row.setOnClickListener(v -> {
-                    prefs.edit().putString(prefKey, examItem.id).apply();
-                    sheet.dismiss();
-                    onPicked.onPicked(examItem, allExams);
-                });
-                rowsContainer.addView(row, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-            }
-        };
-
-        searchBox.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
-            @Override
-            public void afterTextChanged(Editable s) {
-                renderRows[0].run();
-            }
-        });
-        renderRows[0].run();
-
-        sheet.setCustomView(root);
-        showDialog(sheet);
+        presentFragment(new EveAdminExamPickerFragment(title, subtitle, prefKey, examList, onPicked));
     }
 
     private static final class MaintenanceStatusChipView extends LinearLayout {

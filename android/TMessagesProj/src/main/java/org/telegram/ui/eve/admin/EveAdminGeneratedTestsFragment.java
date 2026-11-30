@@ -375,17 +375,18 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
                 continue;
             }
             String plainTitle = EveAnimatedEmojiHelper.stripMarkupToPlainText(test.title).toLowerCase(Locale.US);
+            String plainExamName = EveAnimatedEmojiHelper.stripMarkupToPlainText(test.examName).toLowerCase(Locale.US);
             if (q.isEmpty()
                     || plainTitle.contains(q)
-                    || test.examName.toLowerCase(Locale.US).contains(q)
+                    || plainExamName.contains(q)
                     || test.testNumber.toLowerCase(Locale.US).contains(q)) {
                 filteredTests.add(test);
             }
         }
-        if (simpleActionBar != null) {
-            simpleActionBar.setSubtitle(EveAnimatedEmojiHelper.decode(
-                    scopedExam.examName + " \u2022 " + filteredTests.size() + " tests", null));
-        }
+        EveAdminUiChrome.setHeaderTitleAndSubtitle(
+                simpleActionBar,
+                "Mock Tests",
+                scopedExam.examName + " \u2022 " + filteredTests.size() + " tests");
         updateList();
     }
 
@@ -808,7 +809,7 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
                         Activity activity = getParentActivity();
                         if (activity == null) return;
                         StringBuilder sb = new StringBuilder();
-                        sb.append(test.examName.isEmpty() ? "Mock Test" : test.examName)
+                        sb.append(EveAnimatedEmojiHelper.stripMarkupToPlainText(test.examName.isEmpty() ? "Mock Test" : test.examName))
                                 .append(" • ").append(qs.size()).append(" questions\n\n");
                         for (int i = 0; i < Math.min(qs.size(), 20); i++) {
                             EveAdminModels.AdminQuestionItem q = qs.get(i);
@@ -819,7 +820,7 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
                             sb.append("...and ").append(qs.size() - 20).append(" more questions.");
                         }
                         showDialog(new AlertDialog.Builder(activity, getResourceProvider())
-                                .setTitle("Questions: " + test.title)
+                                .setTitle("Questions: " + EveAnimatedEmojiHelper.stripMarkupToPlainText(test.title))
                                 .setMessage(sb.toString().trim())
                                 .setPositiveButton(LocaleController.getString(R.string.Close), null)
                                 .create());

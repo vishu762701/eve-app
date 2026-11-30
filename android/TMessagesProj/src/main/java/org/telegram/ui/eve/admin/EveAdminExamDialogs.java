@@ -249,39 +249,6 @@ public final class EveAdminExamDialogs {
             });
         });
 
-        if (existing != null) {
-            TextView dupPauseBtn = EveAdminDialogUi.makeSheetButton(activity, "Duplicate / Pause", false, rp);
-            dupPauseBtn.setOnClickListener(v -> {
-                host.sheet.dismiss();
-                new AlertDialog.Builder(activity, rp)
-                        .setTitle(EveAnimatedEmojiHelper.stripMarkupToPlainText(existing.examName))
-                        .setItems(new String[] {
-                                "Duplicate Exam as Copy",
-                                "Pause Exam & Unpublish All Tests"
-                        }, (d2, action) -> {
-                            EveAdminRepository.ResultCallback<String> cb = EveAdminDialogUi.callback(fragment, msg -> {
-                                EveAdminDialogUi.showInfo(fragment, msg);
-                                if (onSaved != null) onSaved.run();
-                            });
-                            repo.runWithAdminToken(cb, token -> {
-                                if (action == 0) {
-                                    String copyId = repo.createExam(token, existing.examName + " (Copy)", existing.category,
-                                            existing.timeLimitMinutes, existing.questionCount, existing.testNumber,
-                                            existing.negativeMarkingText, "paused", existing.generationPrompt);
-                                    repo.postSuccess(cb, "Duplicated as draft exam (" + copyId + ").");
-                                } else {
-                                    repo.updateExam(token, existing.id, existing.examName, existing.category,
-                                            existing.timeLimitMinutes, existing.questionCount, existing.negativeMarkingText, "paused");
-                                    repo.unpublishExamTests(token, existing.id);
-                                    repo.postSuccess(cb, "Exam paused & tests unpublished.");
-                                }
-                            });
-                        })
-                        .setNegativeButton("Cancel", null)
-                        .show();
-            });
-            container.addView(dupPauseBtn, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48, 0, 8, 0, 0));
-        }
         host.sheet.setOnShowListener(d -> nameInput.onResume());
         host.sheet.setOnDismissListener(d -> {
             nameInput.onPause();
@@ -349,23 +316,14 @@ public final class EveAdminExamDialogs {
             EveAdminRepository repo,
             List<EveAdminModels.AdminExamItem> exams,
             Runnable onGenerated) {
-        Activity activity = fragment.getParentActivity();
-        if (activity == null) return;
-        if (exams == null || exams.isEmpty()) {
-            EveAdminDialogUi.showError(fragment, "Create an exam first before generating mock tests.");
-            return;
-        }
-        String[] labels = new String[exams.size()];
-        for (int i = 0; i < exams.size(); i++) {
-            EveAdminModels.AdminExamItem ex = exams.get(i);
-            labels[i] = ex.examName + " (" + ex.category + " • " + ex.questionCount + " Qs)";
-        }
-        new AlertDialog.Builder(activity)
-                .setTitle("Select Exam to Generate Mock Test")
-                .setItems(labels, (d, which) -> fragment.presentFragment(
-                        new EveAdminExamPromptFragment(exams.get(which), exams, onGenerated)))
-                .setNegativeButton("Cancel", null)
-                .show();
+        if (fragment == null) return;
+        fragment.presentFragment(new EveAdminExamPickerFragment(
+                "Generate Mock Test",
+                "Pick exam",
+                EveAdminControlCenterActivity.KEY_LAST_PROMPT_EXAM_ID,
+                exams,
+                (pickerFragment, picked, allExams) -> pickerFragment.presentFragment(
+                        new EveAdminExamPromptFragment(picked, allExams, onGenerated), true)));
     }
 
     public static void showGeneratedTestsManager(
@@ -382,7 +340,9 @@ public final class EveAdminExamDialogs {
         String[] labels = new String[tests.size()];
         for (int i = 0; i < tests.size(); i++) {
             EveAdminModels.AdminGeneratedTestItem t = tests.get(i);
-            labels[i] = t.title + " • " + t.examName + " [" + t.status.toUpperCase(Locale.US) + "] (" + t.questionCount + " Qs)";
+            labels[i] = EveAnimatedEmojiHelper.stripMarkupToPlainText(t.title)
+                    + " • " + EveAnimatedEmojiHelper.stripMarkupToPlainText(t.examName)
+                    + " [" + t.status.toUpperCase(Locale.US) + "] (" + t.questionCount + " Qs)";
         }
         new AlertDialog.Builder(activity)
                 .setTitle("Mock Tests (" + tests.size() + ")")

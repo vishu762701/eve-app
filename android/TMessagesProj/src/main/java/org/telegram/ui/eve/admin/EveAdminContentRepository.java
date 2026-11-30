@@ -53,11 +53,22 @@ public final class EveAdminContentRepository {
             String mimeType,
             String linkUrl,
             String linkLabel) throws EveBackendClient.BackendException {
+        return uploadBannerMedia(token, mediaBytes, mimeType, linkUrl, linkLabel, true);
+    }
+
+    public EveAdminModels.BannerItem uploadBannerMedia(
+            String token,
+            byte[] mediaBytes,
+            String mimeType,
+            String linkUrl,
+            String linkLabel,
+            boolean active) throws EveBackendClient.BackendException {
         if (mediaBytes == null || mediaBytes.length == 0) {
             throw new IllegalArgumentException("Banner file is empty");
         }
         String effectiveMime = mimeType != null && !mimeType.trim().isEmpty() ? mimeType.trim() : "image/jpeg";
-        JSONObject root = core.client.postBinaryRoot("/api/banners", token, effectiveMime, mediaBytes);
+        Map<String, String> headers = Collections.singletonMap("X-Eve-Banner-Active", active ? "1" : "0");
+        JSONObject root = core.client.postBinaryRoot("/api/banners", token, effectiveMime, mediaBytes, headers);
         JSONObject data = root != null ? root.optJSONObject("data") : null;
         String id = data != null ? data.optString("id", "") : "";
         String cleanLink = linkUrl != null ? linkUrl.trim() : "";
@@ -76,9 +87,24 @@ public final class EveAdminContentRepository {
                 cleanLabel,
                 data.optInt("order", 0),
                 data.optString("mediaType", effectiveMime.startsWith("video/") ? "video" : "image"),
-                data.optBoolean("active", true),
+                data.optBoolean("active", active),
                 data.optString("storagePath", "")
         );
+    }
+
+    public void reorderBanners(String token, List<String> orderedIds) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            JSONArray arr = new JSONArray();
+            if (orderedIds != null) {
+                for (String id : orderedIds) arr.put(id);
+            }
+            payload.put("orderedIds", arr);
+        } catch (JSONException ignored) {
+            // Literal JSON key cannot throw.
+        }
+        core.client.putJsonRoot("/api/banners/reorder", token, payload);
+        core.invalidateContentCaches();
     }
 
     public void setBannerActive(String token, String bannerId, boolean active) throws EveBackendClient.BackendException {

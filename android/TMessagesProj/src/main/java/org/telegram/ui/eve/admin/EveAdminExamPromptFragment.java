@@ -8,27 +8,35 @@ import android.content.Intent;
 import android.database.Cursor;
 import android.net.Uri;
 import android.provider.OpenableColumns;
+import android.text.Editable;
+import android.text.InputFilter;
 import android.text.InputType;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import org.json.JSONObject;
 import org.telegram.messenger.AndroidUtilities;
+import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
+import org.telegram.ui.ActionBar.SimpleActionBarMenu;
+import org.telegram.ui.ActionBar.SimpleActionBarMenuItem;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.EditTextBoldCursor;
 import org.telegram.ui.Components.IconBackgroundColors;
 import org.telegram.ui.Components.LayoutHelper;
+import org.telegram.ui.Components.LineProgressView;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
@@ -38,25 +46,31 @@ import org.telegram.ui.SettingsActivity;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Full-screen Telegram-native AI Exam Prompt Studio.
- * Lets Admins inspect/switch exams, author Master AI Prompts, choose Language & Difficulty defaults,
- * attach or manage Syllabus PDFs, and trigger on-demand AI Mock Test generation.
+ * Single top-bar save for Prompt Settings (with Discard Changes guard),
+ * dedicated "Generate now" section with progress & cancel, Review Queue deep link,
+ * and Syllabus PDF metadata (filename, size, upload date).
  */
 public class EveAdminExamPromptFragment extends BaseFragment {
 
     private static final int REQ_PICK_SYLLABUS_PDF = 6401;
     private static final int MAX_SYLLABUS_BYTES = 18 * 1024 * 1024;
+    private static final int MAX_PROMPT_CHARS = 4000;
+
+    private static final int MENU_SAVE = 1;
 
     private static final int ID_SELECT_EXAM = 101;
     private static final int ID_SYLLABUS_UPLOAD = 201;
     private static final int ID_SYLLABUS_REMOVE = 202;
-    private static final int ID_SAVE_SETTINGS = 301;
+    private static final int ID_LAST_GEN_STATUS = 250;
     private static final int ID_GENERATE_NOW = 302;
+    private static final int ID_CANCEL_GENERATE = 303;
+    private static final int ID_OPEN_REVIEW_QUEUE = 304;
 
     private static final String[] LANG_VALUES = new String[] { "english", "hindi", "bilingual" };
     private static final String[] LANG_LABELS = new String[] { "English", "Hindi", "Bilingual" };
@@ -70,9 +84,17 @@ public class EveAdminExamPromptFragment extends BaseFragment {
 
     private EveAdminModels.AdminExamItem exam;
     private UniversalRecyclerView listView;
-    private StudioFormView studioForm;
-    private boolean busy = false;
+    private PromptSettingsView promptForm;
+    private GenerateNowView generateForm;
+    @Nullable private SimpleActionBarMenuItem saveMenuItem;
+
+    private boolean savingPrompt = false;
+    private boolean generatingNow = false;
+    private boolean syllabusBusy = false;
     private boolean destroyed = false;
+    @Nullable private AtomicBoolean activeGenCancelFlag;
+    private String recentGenResultTitle = "";
+    private String recentGenResultStatus = "";
 
     public EveAdminExamPromptFragment(
             EveAdminModels.AdminExamItem exam,
@@ -118,12 +140,25 @@ public class EveAdminExamPromptFragment extends BaseFragment {
     }
 
     @Override
+    public boolean onBackPressed(boolean invoked) {
+        if (hasUnsavedPromptChanges()) {
+            if (invoked) {
+                EveAdminUiChrome.showDiscardChangesDialog(this, this::finishFragment);
+            }
+            return false;
+        }
+        return super.onBackPressed(invoked);
+    }
+
+    @Override
     public View createView(Context context) {
         destroyed = false;
         setHasOwnBackground(true);
 
-        studioForm = new StudioFormView(context, getResourceProvider());
-        studioForm.bindExam(exam);
+        promptForm = new PromptSettingsView(context, getResourceProvider(), this::syncSaveIcon);
+        promptForm.bindExam(exam);
+        generateForm = new GenerateNowView(context, getResourceProvider());
+        generateForm.bindExam(exam);
 
         EveAdminUiChrome.Chrome chrome = EveAdminUiChrome.setup(
                 this,
@@ -132,8 +167,8 @@ public class EveAdminExamPromptFragment extends BaseFragment {
                 getBaseSimpleGlass(),
                 glassEngine,
                 getResourceProvider(),
-                "AI Exam Prompt Studio",
-                exam.examName,
+                "AI Prompt Studio",
+                exam.examName + " \u2022 " + exam.questionCount + " Qs",
                 true,
                 true,
                 this::fillItems,
@@ -142,15 +177,31 @@ public class EveAdminExamPromptFragment extends BaseFragment {
                     @Override
                     public void onItemClick(int id) {
                         if (id == -1) {
-                            finishFragment();
+                            if (hasUnsavedPromptChanges()) {
+                                EveAdminUiChrome.showDiscardChangesDialog(
+                                        EveAdminExamPromptFragment.this,
+                                        EveAdminExamPromptFragment.this::finishFragment);
+                            } else {
+                                finishFragment();
+                            }
+                        } else if (id == MENU_SAVE) {
+                            savePromptSettingsOnly();
                         }
                     }
                 },
                 () -> {
-                    if (studioForm != null) studioForm.updateColors();
+                    if (promptForm != null) promptForm.updateColors();
+                    if (generateForm != null) generateForm.updateColors();
                 }
         );
         listView = chrome.listView;
+
+        if (simpleActionBar != null) {
+            SimpleActionBarMenu menu = simpleActionBar.createMenu();
+            saveMenuItem = menu.addItem(MENU_SAVE, R.drawable.ic_ab_done, getResourceProvider());
+            syncSaveIcon();
+        }
+
         fragmentView = chrome.rootView;
         return chrome.rootView;
     }
@@ -158,13 +209,45 @@ public class EveAdminExamPromptFragment extends BaseFragment {
     @Override
     public void onFragmentDestroy() {
         destroyed = true;
+        if (activeGenCancelFlag != null) {
+            activeGenCancelFlag.set(true);
+        }
         super.onFragmentDestroy();
     }
 
-    private void updateList() {
-        if (simpleActionBar != null && exam != null) {
-            simpleActionBar.setSubtitle(exam.examName + " • " + exam.questionCount + " Qs");
+    private boolean isBusy() {
+        return savingPrompt || syllabusBusy;
+    }
+
+    private boolean hasUnsavedPromptChanges() {
+        if (promptForm == null || exam == null) {
+            return false;
         }
+        String savedPrompt = (!TextUtils.isEmpty(exam.aiPrompt) ? exam.aiPrompt : exam.generationPrompt).trim();
+        String curPrompt = promptForm.getPromptText().trim();
+        return !TextUtils.equals(savedPrompt, curPrompt)
+                || !TextUtils.equals(exam.aiLanguage, promptForm.getSelectedLanguage())
+                || !TextUtils.equals(exam.aiDifficulty, promptForm.getSelectedDifficulty());
+    }
+
+    private void syncSaveIcon() {
+        if (saveMenuItem != null) {
+            boolean dirty = hasUnsavedPromptChanges();
+            saveMenuItem.setAlpha(savingPrompt ? 0.45f : (dirty ? 1.0f : 0.65f));
+        }
+    }
+
+    private void updateList() {
+        if (exam != null) {
+            EveAdminUiChrome.setHeaderTitleAndSubtitle(
+                    simpleActionBar,
+                    "AI Prompt Studio",
+                    exam.examName + " \u2022 " + exam.questionCount + " Qs");
+        }
+        if (generateForm != null) {
+            generateForm.setProgressVisible(generatingNow);
+        }
+        syncSaveIcon();
         if (listView != null && listView.adapter != null) {
             listView.adapter.update(true);
         }
@@ -181,7 +264,7 @@ public class EveAdminExamPromptFragment extends BaseFragment {
                     new EveAdminUiChrome.AvatarRowCell.Payload(
                             exam.id,
                             exam.examName,
-                            exam.category + " • " + exam.timeLimitMinutes + " min • Tap to switch exam",
+                            exam.category + " \u2022 " + exam.timeLimitMinutes + " min \u2022 " + exam.questionCount + " Qs",
                             exam.avatarUrl,
                             exam.avatarEmoji,
                             exam.avatarColor,
@@ -190,14 +273,15 @@ public class EveAdminExamPromptFragment extends BaseFragment {
             items.add(UItem.asShadow(null));
         }
 
-        items.add(UItem.asHeader("Prompt & Generation Profile"));
-        items.add(UItem.asCustom(studioForm));
-        items.add(UItem.asShadow("Master Prompt applies both to scheduled cron generation and instant manual generation below."));
+        items.add(UItem.asHeader("Prompt Settings"));
+        items.add(UItem.asCustom(promptForm));
+        items.add(UItem.asShadow(
+                "Tap the top checkmark to save prompt settings. "
+                        + "Prompt fields passed to generator.ts: exam name, syllabus text/PDF, question count, "
+                        + "language, difficulty, and your plain-English instructions (no {{variable}} syntax needed)."));
 
         items.add(UItem.asHeader("Syllabus PDF Context"));
-        String syllabusSub = !TextUtils.isEmpty(exam.syllabusFileName)
-                ? "Attached: " + exam.syllabusFileName
-                : "No PDF attached — attach official syllabus for grounded AI questions";
+        String syllabusSub = buildSyllabusSubtitle(exam);
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_SYLLABUS_UPLOAD,
                 IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
@@ -216,58 +300,126 @@ public class EveAdminExamPromptFragment extends BaseFragment {
         }
         items.add(UItem.asShadow(null));
 
-        items.add(UItem.asHeader("Studio Actions"));
+        items.add(UItem.asHeader("Generate now"));
+        items.add(UItem.asCustom(generateForm));
+        if (!generatingNow) {
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_GENERATE_NOW,
+                    IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
+                    R.drawable.msg_send,
+                    "Generate AI Mock Test Now",
+                    "Generates with the configured AI provider; new tests wait in Review Queue",
+                    null));
+        } else {
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_CANCEL_GENERATE,
+                    IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
+                    R.drawable.msg_block,
+                    "Cancel Generation Request",
+                    "Generating test on EVE Cloud — tap to stop waiting",
+                    "Running"));
+        }
+
+        String lastStatus = !TextUtils.isEmpty(exam.lastGenerationStatus) ? exam.lastGenerationStatus : "idle";
+        String lastTimeText = exam.lastGenerationTimeMs > 0L
+                ? EveAdminUiChrome.formatDateTime(exam.lastGenerationTimeMs)
+                : exam.lastGeneratedDate;
+        String lastSub;
+        if ("failed".equalsIgnoreCase(lastStatus) && !TextUtils.isEmpty(exam.lastGenerationError)) {
+            lastSub = exam.lastGenerationError + (!TextUtils.isEmpty(lastTimeText) ? (" \u2022 " + lastTimeText) : "");
+        } else if (!TextUtils.isEmpty(lastTimeText)) {
+            lastSub = "Recorded " + lastTimeText;
+        } else {
+            lastSub = "No generation run recorded yet for this exam";
+        }
         items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_SAVE_SETTINGS,
-                IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
-                R.drawable.msg_select,
-                busy ? "Working..." : "Save Prompt Settings",
-                "Persists prompt, language (" + studioForm.getSelectedLanguageLabel() + ") & difficulty (" + studioForm.getSelectedDifficultyLabel() + ")",
-                null));
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_GENERATE_NOW,
-                IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
-                R.drawable.msg_send,
-                busy ? "Generating AI Mock Test..." : "Generate AI Mock Test Now",
-                "Saves prompt settings and calls Gemini generator on EVE Cloud",
-                null));
+                ID_LAST_GEN_STATUS,
+                "failed".equalsIgnoreCase(lastStatus) ? IconBackgroundColors.RED.top : IconBackgroundColors.BLUE.top,
+                "failed".equalsIgnoreCase(lastStatus) ? IconBackgroundColors.RED.bottom : IconBackgroundColors.BLUE.bottom,
+                "failed".equalsIgnoreCase(lastStatus) ? R.drawable.msg_warning : R.drawable.msg_info,
+                "Last Generation Result",
+                lastSub,
+                lastStatus.toUpperCase(Locale.US)));
+
+        if (!TextUtils.isEmpty(recentGenResultTitle)) {
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_OPEN_REVIEW_QUEUE,
+                    IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
+                    R.drawable.msg_list,
+                    "Open Test Review Queue",
+                    "Created \"" + EveAnimatedEmojiHelper.stripMarkupToPlainText(recentGenResultTitle)
+                            + "\" (" + recentGenResultStatus + ") \u2022 pending approval",
+                    "Review"));
+        } else {
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_OPEN_REVIEW_QUEUE,
+                    IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
+                    R.drawable.msg_list,
+                    "Open Test Review Queue",
+                    "Generated tests stay pending in Review Queue until approved",
+                    null));
+        }
         items.add(UItem.asShadow(null));
     }
 
+    private static String buildSyllabusSubtitle(@NonNull EveAdminModels.AdminExamItem exam) {
+        if (TextUtils.isEmpty(exam.syllabusFileName)) {
+            return "No PDF attached \u2014 attach syllabus for grounded AI questions";
+        }
+        StringBuilder sb = new StringBuilder(exam.syllabusFileName);
+        if (exam.syllabusSizeBytes > 0L) {
+            sb.append(" \u2022 ").append(AndroidUtilities.formatFileSize(exam.syllabusSizeBytes));
+        }
+        if (exam.syllabusUploadedAtMs > 0L) {
+            sb.append(" \u2022 Uploaded ").append(EveAdminUiChrome.formatDateTime(exam.syllabusUploadedAtMs));
+        }
+        return sb.toString();
+    }
+
     private void onClick(UItem item, View view, int position, float x, float y) {
-        if (busy) return;
+        if (item.id == ID_OPEN_REVIEW_QUEUE) {
+            presentFragment(new EveAdminGeneratedTestsReviewFragment());
+            return;
+        }
+        if (item.id == ID_CANCEL_GENERATE) {
+            cancelGenerationWait();
+            return;
+        }
+        if (isBusy()) return;
         if (item.id == ID_SELECT_EXAM) {
-            showExamSwitcher();
+            openSharedExamSwitcher();
         } else if (item.id == ID_SYLLABUS_UPLOAD) {
             launchSyllabusPdfPicker();
         } else if (item.id == ID_SYLLABUS_REMOVE) {
             confirmRemoveSyllabus();
-        } else if (item.id == ID_SAVE_SETTINGS) {
-            savePromptSettingsOnly();
         } else if (item.id == ID_GENERATE_NOW) {
-            saveAndGenerateNow();
+            triggerGenerateNow();
+        } else if (item.id == ID_LAST_GEN_STATUS && "failed".equalsIgnoreCase(exam.lastGenerationStatus)) {
+            presentFragment(new EveAdminGeneratedTestsReviewFragment(EveAdminGeneratedTestsReviewFragment.TAB_FAILED));
         }
     }
 
-    private void showExamSwitcher() {
-        Activity activity = getParentActivity();
-        if (activity == null || availableExams.size() < 2) return;
-        String[] labels = new String[availableExams.size()];
-        for (int i = 0; i < availableExams.size(); i++) {
-            EveAdminModels.AdminExamItem item = availableExams.get(i);
-            labels[i] = item.examName + " (" + item.category + ")";
+    private void openSharedExamSwitcher() {
+        if (availableExams.size() < 2) return;
+        Runnable proceed = () -> presentFragment(new EveAdminExamPickerFragment(
+                "Switch Exam",
+                "AI Prompt Studio",
+                EveAdminControlCenterActivity.KEY_LAST_PROMPT_EXAM_ID,
+                availableExams,
+                (pickerFragment, picked, all) -> {
+                    this.exam = picked;
+                    this.recentGenResultTitle = "";
+                    this.recentGenResultStatus = "";
+                    if (promptForm != null) promptForm.bindExam(picked);
+                    if (generateForm != null) generateForm.bindExam(picked);
+                    updateList();
+                    pickerFragment.finishFragment();
+                }));
+        if (hasUnsavedPromptChanges()) {
+            EveAdminUiChrome.showDiscardChangesDialog(this, proceed);
+        } else {
+            proceed.run();
         }
-        AlertDialog.Builder builder = new AlertDialog.Builder(activity, getResourceProvider());
-        builder.setTitle("Select Exam for AI Studio");
-        builder.setItems(labels, (d, which) -> {
-            if (which >= 0 && which < availableExams.size()) {
-                exam = availableExams.get(which);
-                studioForm.bindExam(exam);
-                updateList();
-            }
-        });
-        builder.setNegativeButton("Cancel", null);
-        showDialog(builder.create());
     }
 
     private void launchSyllabusPdfPicker() {
@@ -291,7 +443,7 @@ public class EveAdminExamPromptFragment extends BaseFragment {
     private void handlePickedPdf(Uri uri) {
         Activity activity = getParentActivity();
         if (activity == null || uri == null) return;
-        busy = true;
+        syllabusBusy = true;
         updateList();
 
         final EveAdminRepository.ResultCallback<EveAdminModels.AdminExamItem> cb =
@@ -299,7 +451,7 @@ public class EveAdminExamPromptFragment extends BaseFragment {
                     @Override
                     public void onSuccess(EveAdminModels.AdminExamItem updated) {
                         if (destroyed) return;
-                        busy = false;
+                        syllabusBusy = false;
                         if (updated != null) {
                             replaceCurrentExam(updated);
                         }
@@ -313,7 +465,7 @@ public class EveAdminExamPromptFragment extends BaseFragment {
                     @Override
                     public void onError(String message, int httpStatus) {
                         if (destroyed) return;
-                        busy = false;
+                        syllabusBusy = false;
                         updateList();
                         BulletinFactory.of(EveAdminExamPromptFragment.this)
                                 .createErrorBulletin(message != null ? message : "Syllabus upload failed.").show();
@@ -335,34 +487,28 @@ public class EveAdminExamPromptFragment extends BaseFragment {
             JSONObject data = repo.uploadExamSyllabusPdf(token, exam.id, fileName, bytes);
             String url = data != null ? data.optString("syllabusUrl", exam.syllabusUrl) : exam.syllabusUrl;
             String savedName = data != null ? data.optString("syllabusFileName", fileName) : fileName;
-            EveAdminModels.AdminExamItem updated = new EveAdminModels.AdminExamItem(
-                    exam.id, exam.examName, exam.category, exam.timeLimitMinutes, exam.questionCount,
-                    exam.testNumber, exam.negativeMarkingText, exam.publishMode, exam.generationPrompt,
-                    exam.parentExamId, savedName, url, exam.imageUrl, exam.avatarUrl, exam.avatarEmoji,
-                    exam.avatarColor, exam.aiPrompt, exam.aiLanguage, exam.aiDifficulty);
-            repo.postSuccess(cb, updated);
+            long sizeBytes = data != null ? data.optLong("syllabusSizeBytes", bytes.length) : bytes.length;
+            long uploadedAt = data != null ? data.optLong("syllabusUploadedAt", System.currentTimeMillis()) : System.currentTimeMillis();
+            repo.postSuccess(cb, exam.withSyllabus(url, savedName, sizeBytes, uploadedAt));
         });
     }
 
     private void confirmRemoveSyllabus() {
         Activity activity = getParentActivity();
         if (activity == null) return;
+        String safeName = EveAnimatedEmojiHelper.stripMarkupToPlainText(exam.examName);
         AlertDialog.Builder builder = new AlertDialog.Builder(activity, getResourceProvider());
         builder.setTitle("Remove Syllabus PDF");
-        builder.setMessage("Detach \"" + exam.syllabusFileName + "\" from " + exam.examName + "?");
+        builder.setMessage("Detach \"" + exam.syllabusFileName + "\" from " + safeName + "?");
         builder.setPositiveButton("Remove", (d, w) -> {
-            busy = true;
+            syllabusBusy = true;
             updateList();
             EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
                 @Override
                 public void onSuccess(Void data) {
                     if (destroyed) return;
-                    busy = false;
-                    replaceCurrentExam(new EveAdminModels.AdminExamItem(
-                            exam.id, exam.examName, exam.category, exam.timeLimitMinutes, exam.questionCount,
-                            exam.testNumber, exam.negativeMarkingText, exam.publishMode, exam.generationPrompt,
-                            exam.parentExamId, "", "", exam.imageUrl, exam.avatarUrl, exam.avatarEmoji,
-                            exam.avatarColor, exam.aiPrompt, exam.aiLanguage, exam.aiDifficulty));
+                    syllabusBusy = false;
+                    replaceCurrentExam(exam.withSyllabus("", "", 0L, 0L));
                     repo.invalidateCache();
                     BulletinFactory.of(EveAdminExamPromptFragment.this)
                             .createSimpleBulletin(R.raw.info, "Syllabus removed").show();
@@ -373,7 +519,7 @@ public class EveAdminExamPromptFragment extends BaseFragment {
                 @Override
                 public void onError(String message, int httpStatus) {
                     if (destroyed) return;
-                    busy = false;
+                    syllabusBusy = false;
                     updateList();
                     BulletinFactory.of(EveAdminExamPromptFragment.this)
                             .createErrorBulletin(message != null ? message : "Remove failed.").show();
@@ -384,14 +530,20 @@ public class EveAdminExamPromptFragment extends BaseFragment {
                 repo.postSuccess(cb, null);
             });
         });
-        builder.setNegativeButton("Cancel", null);
+        builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
+        builder.makeRed(AlertDialog.BUTTON_POSITIVE);
         showDialog(builder.create());
     }
 
     private void savePromptSettingsOnly() {
-        final String prompt = studioForm.getPromptText();
-        final String lang = studioForm.getSelectedLanguage();
-        final String diff = studioForm.getSelectedDifficulty();
+        if (savingPrompt || promptForm == null) return;
+        final String prompt = promptForm.getPromptText();
+        if (prompt.length() > MAX_PROMPT_CHARS) {
+            BulletinFactory.of(this).createErrorBulletin("Master AI Prompt cannot exceed " + MAX_PROMPT_CHARS + " characters.").show();
+            return;
+        }
+        final String lang = promptForm.getSelectedLanguage();
+        final String diff = promptForm.getSelectedDifficulty();
         String prevPrompt = !TextUtils.isEmpty(exam.aiPrompt) ? exam.aiPrompt : exam.generationPrompt;
         StringBuilder diffSummary = new StringBuilder();
         EveAdminUiChrome.appendConfigDiffLine(diffSummary, "AI Language", exam.aiLanguage, lang);
@@ -400,18 +552,17 @@ public class EveAdminExamPromptFragment extends BaseFragment {
 
         EveAdminUiChrome.showConfigSafetyConfirmDialog(
                 this,
-                "Confirm AI Prompt Changes",
+                "Save AI Prompt Settings?",
                 diffSummary.toString(),
                 "Save Prompt",
                 () -> {
-                    busy = true;
+                    savingPrompt = true;
                     updateList();
-
                     EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
                         @Override
                         public void onSuccess(Void data) {
                             if (destroyed) return;
-                            busy = false;
+                            savingPrompt = false;
                             replaceCurrentExam(exam.withAiSettings(prompt, lang, diff));
                             repo.invalidateCache();
                             BulletinFactory.of(EveAdminExamPromptFragment.this)
@@ -423,7 +574,7 @@ public class EveAdminExamPromptFragment extends BaseFragment {
                         @Override
                         public void onError(String message, int httpStatus) {
                             if (destroyed) return;
-                            busy = false;
+                            savingPrompt = false;
                             updateList();
                             BulletinFactory.of(EveAdminExamPromptFragment.this)
                                     .createErrorBulletin(message != null ? message : "Save failed.").show();
@@ -436,61 +587,77 @@ public class EveAdminExamPromptFragment extends BaseFragment {
                 });
     }
 
-    private void saveAndGenerateNow() {
-        final String prompt = studioForm.getPromptText();
-        final String lang = studioForm.getSelectedLanguage();
-        final String diff = studioForm.getSelectedDifficulty();
-        final String label = studioForm.getTestLabel();
-        final int count = studioForm.getQuestionCount(exam.questionCount);
-        String prevPrompt = !TextUtils.isEmpty(exam.aiPrompt) ? exam.aiPrompt : exam.generationPrompt;
-        StringBuilder diffSummary = new StringBuilder();
-        EveAdminUiChrome.appendConfigDiffLine(diffSummary, "AI Language", exam.aiLanguage, lang);
-        EveAdminUiChrome.appendConfigDiffLine(diffSummary, "AI Difficulty", exam.aiDifficulty, diff);
-        EveAdminUiChrome.appendConfigDiffLine(diffSummary, "Master AI Prompt", prevPrompt, prompt);
-        EveAdminUiChrome.appendConfigDiffLine(diffSummary, "Generate Draft", "None", label + " (" + count + " Qs)");
+    private void triggerGenerateNow() {
+        if (generatingNow || savingPrompt || promptForm == null || generateForm == null) {
+            return;
+        }
+        final String prompt = promptForm.getPromptText();
+        if (prompt.length() > MAX_PROMPT_CHARS) {
+            BulletinFactory.of(this).createErrorBulletin("Master AI Prompt cannot exceed " + MAX_PROMPT_CHARS + " characters.").show();
+            return;
+        }
+        final String lang = promptForm.getSelectedLanguage();
+        final String diff = promptForm.getSelectedDifficulty();
+        final String label = generateForm.getTestLabel();
+        final int count = generateForm.getQuestionCount(exam.questionCount);
 
-        EveAdminUiChrome.showConfigSafetyConfirmDialog(
-                this,
-                "Save Prompt & Generate Test?",
-                diffSummary.toString(),
-                "Save & Generate",
-                () -> performSaveAndGenerate(prompt, lang, diff, label, count));
-    }
-
-    private void performSaveAndGenerate(String prompt, String lang, String diff, String label, int count) {
-        busy = true;
+        generatingNow = true;
+        recentGenResultTitle = "";
+        recentGenResultStatus = "";
+        final AtomicBoolean cancelledFlag = new AtomicBoolean(false);
+        activeGenCancelFlag = cancelledFlag;
         updateList();
 
-        EveAdminRepository.ResultCallback<String> cb = new EveAdminRepository.ResultCallback<String>() {
+        EveAdminRepository.ResultCallback<JSONObject> cb = new EveAdminRepository.ResultCallback<JSONObject>() {
             @Override
-            public void onSuccess(String summary) {
-                if (destroyed) return;
-                busy = false;
-                replaceCurrentExam(exam.withAiSettings(prompt, lang, diff));
+            public void onSuccess(JSONObject res) {
+                if (destroyed || cancelledFlag.get()) return;
+                generatingNow = false;
+                JSONObject data = res != null ? res.optJSONObject("data") : null;
+                String title = data != null ? data.optString("title", label) : label;
+                String status = data != null ? data.optString("status", "draft") : "draft";
+                recentGenResultTitle = title;
+                recentGenResultStatus = status;
+                if (hasUnsavedPromptChanges()) {
+                    replaceCurrentExam(exam.withAiSettings(prompt, lang, diff));
+                }
                 repo.invalidateCache();
                 BulletinFactory.of(EveAdminExamPromptFragment.this)
-                        .createSimpleBulletin(R.raw.contact_check, summary).show();
+                        .createSimpleBulletin(
+                                R.raw.contact_check,
+                                "Generated \"" + EveAnimatedEmojiHelper.stripMarkupToPlainText(title)
+                                        + "\" (pending in Review Queue)").show();
                 if (onChanged != null) onChanged.run();
                 updateList();
             }
 
             @Override
             public void onError(String message, int httpStatus) {
-                if (destroyed) return;
-                busy = false;
+                if (destroyed || cancelledFlag.get()) return;
+                generatingNow = false;
                 updateList();
                 BulletinFactory.of(EveAdminExamPromptFragment.this)
                         .createErrorBulletin(message != null ? message : "Generation failed.").show();
             }
         };
         repo.runWithAdminToken(cb, token -> {
-            repo.saveExamAiSettings(token, exam.id, prompt, lang, diff);
+            if (cancelledFlag.get()) return;
             JSONObject res = repo.generateTestNow(token, exam.id, count, label, prompt, lang, diff);
-            JSONObject data = res != null ? res.optJSONObject("data") : null;
-            String title = data != null ? data.optString("title", label) : label;
-            String status = data != null ? data.optString("status", "draft") : "draft";
-            repo.postSuccess(cb, "Generated \"" + title + "\" (" + status + ")");
+            if (!cancelledFlag.get()) {
+                repo.postSuccess(cb, res);
+            }
         });
+    }
+
+    private void cancelGenerationWait() {
+        if (!generatingNow) return;
+        if (activeGenCancelFlag != null) {
+            activeGenCancelFlag.set(true);
+        }
+        generatingNow = false;
+        BulletinFactory.of(this).createSimpleBulletin(R.raw.info,
+                "Stopped waiting. If the server job completes, it will appear in Review Queue.").show();
+        updateList();
     }
 
     private void replaceCurrentExam(EveAdminModels.AdminExamItem updated) {
@@ -539,35 +706,59 @@ public class EveAdminExamPromptFragment extends BaseFragment {
         return name;
     }
 
-    private static final class StudioFormView extends LinearLayout {
+    private static final class PromptSettingsView extends LinearLayout {
         private final Theme.ResourcesProvider rp;
         private final EditTextBoldCursor promptInput;
-        private final EditTextBoldCursor testLabelInput;
-        private final EditTextBoldCursor countInput;
+        private final TextView charCounterView;
         private final TextView[] langChips = new TextView[LANG_VALUES.length];
         private final TextView[] diffChips = new TextView[DIFF_VALUES.length];
         private final ArrayList<TextView> sectionHeaders = new ArrayList<>();
+        private final Runnable onDirtyChanged;
 
         private String selectedLang = "english";
         private String selectedDiff = "mixed";
+        private boolean binding = false;
 
-        StudioFormView(Context context, Theme.ResourcesProvider rp) {
+        PromptSettingsView(Context context, Theme.ResourcesProvider rp, Runnable onDirtyChanged) {
             super(context);
             this.rp = rp;
+            this.onDirtyChanged = onDirtyChanged;
             setOrientation(VERTICAL);
             setPadding(dp(16), dp(12), dp(16), dp(14));
 
-            TextView promptLbl = addLabel(context, "Master AI Prompt");
+            LinearLayout headerRow = new LinearLayout(context);
+            headerRow.setOrientation(HORIZONTAL);
+            headerRow.setGravity(Gravity.CENTER_VERTICAL);
+            TextView promptLbl = new TextView(context);
+            promptLbl.setText("Master AI Prompt");
+            promptLbl.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+            promptLbl.setTypeface(AndroidUtilities.bold());
+            sectionHeaders.add(promptLbl);
+            charCounterView = new TextView(context);
+            charCounterView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
+            headerRow.addView(promptLbl, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
+            headerRow.addView(charCounterView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+            addView(headerRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 6));
+
             promptInput = new EditTextBoldCursor(context);
-            promptInput.setHint("Specify topic weights, exam tier difficulty, previous-year trends, bilingual rules, or exact formatting requirements...");
+            promptInput.setHint("Write subject emphasis, question style, exam tier difficulty, or recent pattern focus...");
             promptInput.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14.5f);
             promptInput.setPadding(dp(12), dp(10), dp(12), dp(10));
             promptInput.setCursorSize(dp(20));
             promptInput.setCursorWidth(1.5f);
+            promptInput.setFilters(new InputFilter[] { new InputFilter.LengthFilter(MAX_PROMPT_CHARS) });
             promptInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
             promptInput.setSingleLine(false);
             promptInput.setMinLines(5);
             promptInput.setGravity(Gravity.TOP | Gravity.START);
+            promptInput.addTextChangedListener(new TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+                @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+                @Override public void afterTextChanged(Editable s) {
+                    updateCounter();
+                    if (!binding && onDirtyChanged != null) onDirtyChanged.run();
+                }
+            });
             addView(promptInput, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
             addLabel(context, "Question Language Mode");
@@ -584,6 +775,7 @@ public class EveAdminExamPromptFragment extends BaseFragment {
                 chip.setOnClickListener(v -> {
                     selectedLang = LANG_VALUES[idx];
                     updateChipStyles();
+                    if (onDirtyChanged != null) onDirtyChanged.run();
                 });
                 langChips[i] = chip;
                 langRow.addView(chip, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, i == 0 ? 0 : 4, 0, i == LANG_VALUES.length - 1 ? 0 : 4, 0));
@@ -604,37 +796,14 @@ public class EveAdminExamPromptFragment extends BaseFragment {
                 chip.setOnClickListener(v -> {
                     selectedDiff = DIFF_VALUES[idx];
                     updateChipStyles();
+                    if (onDirtyChanged != null) onDirtyChanged.run();
                 });
                 diffChips[i] = chip;
                 diffRow.addView(chip, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, i == 0 ? 0 : 3, 0, i == DIFF_VALUES.length - 1 ? 0 : 3, 0));
             }
             addView(diffRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
-            addLabel(context, "On-Demand Test Generation");
-            LinearLayout genRow = new LinearLayout(context);
-            genRow.setOrientation(HORIZONTAL);
-
-            testLabelInput = new EditTextBoldCursor(context);
-            testLabelInput.setHint("Test label (e.g. Mock Test)");
-            testLabelInput.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14.5f);
-            testLabelInput.setPadding(dp(12), dp(10), dp(12), dp(10));
-            testLabelInput.setCursorSize(dp(20));
-            testLabelInput.setCursorWidth(1.5f);
-            testLabelInput.setSingleLine(true);
-
-            countInput = new EditTextBoldCursor(context);
-            countInput.setHint("Qs (1-200)");
-            countInput.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14.5f);
-            countInput.setPadding(dp(12), dp(10), dp(12), dp(10));
-            countInput.setCursorSize(dp(20));
-            countInput.setCursorWidth(1.5f);
-            countInput.setSingleLine(true);
-            countInput.setInputType(InputType.TYPE_CLASS_NUMBER);
-
-            genRow.addView(testLabelInput, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 2f, 0, 0, 8, 0));
-            genRow.addView(countInput, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, 0, 0, 0, 0));
-            addView(genRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-
+            updateCounter();
             updateColors();
         }
 
@@ -643,20 +812,30 @@ public class EveAdminExamPromptFragment extends BaseFragment {
             tv.setText(text);
             tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
             tv.setTypeface(AndroidUtilities.bold());
-            addView(tv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, sectionHeaders.isEmpty() ? 0 : 12, 0, 6));
+            addView(tv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 12, 0, 6));
             sectionHeaders.add(tv);
             return tv;
         }
 
         void bindExam(EveAdminModels.AdminExamItem exam) {
             if (exam == null) return;
+            binding = true;
             String bestPrompt = !TextUtils.isEmpty(exam.aiPrompt) ? exam.aiPrompt : exam.generationPrompt;
             promptInput.setText(bestPrompt != null ? bestPrompt : "");
             selectedLang = normalize(exam.aiLanguage, LANG_VALUES, "english");
             selectedDiff = normalize(exam.aiDifficulty, DIFF_VALUES, "mixed");
-            testLabelInput.setText(!TextUtils.isEmpty(exam.testNumber) ? exam.testNumber : "Mock Test");
-            countInput.setText(String.valueOf(Math.max(5, Math.min(200, exam.questionCount > 0 ? exam.questionCount : 25))));
+            binding = false;
+            updateCounter();
             updateChipStyles();
+        }
+
+        private void updateCounter() {
+            int len = promptInput.getText() != null ? promptInput.getText().length() : 0;
+            charCounterView.setText(len + " / " + MAX_PROMPT_CHARS);
+            int color = len >= MAX_PROMPT_CHARS
+                    ? Theme.getColor(Theme.key_text_RedRegular, rp)
+                    : Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
+            charCounterView.setTextColor(color);
         }
 
         void updateColors() {
@@ -670,12 +849,11 @@ public class EveAdminExamPromptFragment extends BaseFragment {
             for (TextView tv : sectionHeaders) {
                 tv.setTextColor(blue);
             }
-            for (EditTextBoldCursor et : new EditTextBoldCursor[] { promptInput, testLabelInput, countInput }) {
-                et.setTextColor(text);
-                et.setHintTextColor(hint);
-                et.setCursorColor(cursor);
-                et.setBackground(Theme.createRoundRectDrawable(dp(10), fieldBg));
-            }
+            promptInput.setTextColor(text);
+            promptInput.setHintTextColor(hint);
+            promptInput.setCursorColor(cursor);
+            promptInput.setBackground(Theme.createRoundRectDrawable(dp(10), fieldBg));
+            updateCounter();
             updateChipStyles();
         }
 
@@ -705,38 +883,8 @@ public class EveAdminExamPromptFragment extends BaseFragment {
             return selectedLang;
         }
 
-        String getSelectedLanguageLabel() {
-            for (int i = 0; i < LANG_VALUES.length; i++) {
-                if (LANG_VALUES[i].equals(selectedLang)) return LANG_LABELS[i];
-            }
-            return "English";
-        }
-
         String getSelectedDifficulty() {
             return selectedDiff;
-        }
-
-        String getSelectedDifficultyLabel() {
-            for (int i = 0; i < DIFF_VALUES.length; i++) {
-                if (DIFF_VALUES[i].equals(selectedDiff)) return DIFF_LABELS[i];
-            }
-            return "Mixed";
-        }
-
-        String getTestLabel() {
-            String v = testLabelInput.getText() != null ? testLabelInput.getText().toString().trim() : "";
-            return v.isEmpty() ? "Mock Test" : v;
-        }
-
-        int getQuestionCount(int fallback) {
-            try {
-                String raw = countInput.getText() != null ? countInput.getText().toString().trim() : "";
-                int val = Integer.parseInt(raw);
-                return Math.max(1, Math.min(200, val));
-            } catch (Throwable ignored) {
-                // Invalid integer in EditText safely falls back to the clamped default count.
-                return Math.max(1, Math.min(200, fallback));
-            }
         }
 
         private static String normalize(String raw, String[] valid, String fallback) {
@@ -745,6 +893,118 @@ public class EveAdminExamPromptFragment extends BaseFragment {
                 if (v.equals(clean)) return v;
             }
             return fallback;
+        }
+    }
+
+    private static final class GenerateNowView extends LinearLayout {
+        private final Theme.ResourcesProvider rp;
+        private final TextView nameHeader;
+        private final TextView countHeader;
+        private final EditTextBoldCursor testNameInput;
+        private final EditTextBoldCursor countInput;
+        private final LineProgressView progressView;
+
+        GenerateNowView(Context context, Theme.ResourcesProvider rp) {
+            super(context);
+            this.rp = rp;
+            setOrientation(VERTICAL);
+            setPadding(dp(16), dp(12), dp(16), dp(14));
+
+            LinearLayout labels = new LinearLayout(context);
+            labels.setOrientation(HORIZONTAL);
+            nameHeader = new TextView(context);
+            nameHeader.setText("Test name");
+            nameHeader.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+            nameHeader.setTypeface(AndroidUtilities.bold());
+
+            countHeader = new TextView(context);
+            countHeader.setText("Number of questions");
+            countHeader.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+            countHeader.setTypeface(AndroidUtilities.bold());
+
+            labels.addView(nameHeader, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1.8f, 0, 0, 8, 0));
+            labels.addView(countHeader, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1.2f));
+            addView(labels, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 6));
+
+            LinearLayout genRow = new LinearLayout(context);
+            genRow.setOrientation(HORIZONTAL);
+
+            testNameInput = new EditTextBoldCursor(context);
+            testNameInput.setHint("Test name (e.g. Test 4)");
+            testNameInput.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14.5f);
+            testNameInput.setPadding(dp(12), dp(10), dp(12), dp(10));
+            testNameInput.setCursorSize(dp(20));
+            testNameInput.setCursorWidth(1.5f);
+            testNameInput.setSingleLine(true);
+
+            countInput = new EditTextBoldCursor(context);
+            countInput.setHint("1-200");
+            countInput.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14.5f);
+            countInput.setPadding(dp(12), dp(10), dp(12), dp(10));
+            countInput.setCursorSize(dp(20));
+            countInput.setCursorWidth(1.5f);
+            countInput.setSingleLine(true);
+            countInput.setInputType(InputType.TYPE_CLASS_NUMBER);
+
+            genRow.addView(testNameInput, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1.8f, 0, 0, 8, 0));
+            genRow.addView(countInput, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1.2f));
+            addView(genRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+            progressView = new LineProgressView(context);
+            progressView.setVisibility(GONE);
+            addView(progressView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 4, 0, 12, 0, 0));
+
+            updateColors();
+        }
+
+        void bindExam(EveAdminModels.AdminExamItem exam) {
+            if (exam == null) return;
+            testNameInput.setText(!TextUtils.isEmpty(exam.testNumber) ? exam.testNumber : "Test 1");
+            int q = exam.questionCount > 0 ? Math.max(1, Math.min(200, exam.questionCount)) : 25;
+            countInput.setText(String.valueOf(q));
+        }
+
+        void setProgressVisible(boolean visible) {
+            progressView.setVisibility(visible ? VISIBLE : GONE);
+            if (visible) {
+                progressView.setProgress(0.65f, true);
+            } else {
+                progressView.setProgress(0f, false);
+            }
+        }
+
+        void updateColors() {
+            setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite, rp));
+            int blue = Theme.getColor(Theme.key_windowBackgroundWhiteBlueHeader, rp);
+            int text = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
+            int hint = Theme.getColor(Theme.key_windowBackgroundWhiteHintText, rp);
+            int cursor = Theme.getColor(Theme.key_windowBackgroundWhiteValueText, rp);
+            int fieldBg = Theme.getColor(Theme.key_windowBackgroundGray, rp);
+
+            nameHeader.setTextColor(blue);
+            countHeader.setTextColor(blue);
+            for (EditTextBoldCursor et : new EditTextBoldCursor[] { testNameInput, countInput }) {
+                et.setTextColor(text);
+                et.setHintTextColor(hint);
+                et.setCursorColor(cursor);
+                et.setBackground(Theme.createRoundRectDrawable(dp(10), fieldBg));
+            }
+            progressView.setProgressColor(Theme.getColor(Theme.key_featuredStickers_addButton, rp));
+        }
+
+        String getTestLabel() {
+            String v = testNameInput.getText() != null ? testNameInput.getText().toString().trim() : "";
+            return v.isEmpty() ? "Test 1" : v;
+        }
+
+        int getQuestionCount(int fallback) {
+            try {
+                String raw = countInput.getText() != null ? countInput.getText().toString().trim() : "";
+                int val = Integer.parseInt(raw);
+                return Math.max(1, Math.min(200, val));
+            } catch (Throwable ignored) {
+                return Math.max(1, Math.min(200, fallback > 0 ? fallback : 25));
+            }
         }
     }
 }

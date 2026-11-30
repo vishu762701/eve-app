@@ -1,23 +1,35 @@
 package org.telegram.ui.eve.admin;
 
+import static org.telegram.messenger.AndroidUtilities.dp;
+
 import android.content.Context;
+import android.text.TextUtils;
+import android.util.TypedValue;
 import android.view.View;
 import android.widget.EditText;
+import android.widget.HorizontalScrollView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 
+import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.ActionBarMenuItem;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
+import org.telegram.ui.ActionBar.SimpleActionBarMenuItem;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.IconBackgroundColors;
 import org.telegram.ui.Components.ItemOptions;
+import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
+import org.telegram.ui.Components.StickerEmptyView;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalRecyclerView;
@@ -30,12 +42,20 @@ import java.util.Locale;
 
 /**
  * Edge-to-Edge Exam Directory for EVE Admin Control Center.
- * Tapping any exam opens {@link EveAdminExamDetailFragment}.
+ * Supports status filter (All / Live / Paused / Draft / Archived),
+ * clean non-truncating sub-exam/test/question counts, and persisted drag-to-reorder.
  */
 public class EveAdminExamsFragment extends BaseFragment {
 
     private static final int MENU_SEARCH = 1;
-    private static final int MENU_ADD = 2;
+    private static final int MENU_REORDER = 2;
+    private static final int MENU_ADD = 3;
+
+    private static final int FILTER_ALL = 0;
+    private static final int FILTER_LIVE = 1;
+    private static final int FILTER_PAUSED = 2;
+    private static final int FILTER_DRAFT = 3;
+    private static final int FILTER_ARCHIVED = 4;
 
     private static final int ID_RETRY = 101;
     private static final int BASE_EXAM_ID = 1000;
@@ -43,11 +63,17 @@ public class EveAdminExamsFragment extends BaseFragment {
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
     private UniversalRecyclerView listView;
     private EveAdminUiChrome.Chrome chrome;
-    private ActionBarMenuItem searchItem;
+    @Nullable private ActionBarMenuItem searchItem;
+    @Nullable private SimpleActionBarMenuItem reorderMenuItem;
+    private StatusFilterBar filterBar;
+
     private boolean loading = true;
     private boolean destroyed = false;
+    private boolean reorderMode = false;
+    private int statusFilter = FILTER_ALL;
     private String errorText = "";
     private String searchQuery = "";
+
     private List<EveAdminModels.AdminExamItem> exams = Collections.emptyList();
     private final List<EveAdminModels.AdminExamItem> filteredExams = new ArrayList<>();
     private List<EveAdminModels.AdminGeneratedTestItem> generatedTests = Collections.emptyList();
@@ -86,6 +112,10 @@ public class EveAdminExamsFragment extends BaseFragment {
 
     @Override
     public boolean onBackPressed(boolean invoked) {
+        if (reorderMode) {
+            if (invoked) toggleReorderMode(false);
+            return false;
+        }
         if (simpleActionBar != null && simpleActionBar.isSearchFieldVisible()) {
             if (invoked) {
                 simpleActionBar.closeSearchField();
@@ -99,6 +129,14 @@ public class EveAdminExamsFragment extends BaseFragment {
     public View createView(Context context) {
         destroyed = false;
         setHasOwnBackground(true);
+
+        filterBar = new StatusFilterBar(context, getResourceProvider(), filter -> {
+            if (statusFilter != filter) {
+                if (reorderMode) toggleReorderMode(false);
+                statusFilter = filter;
+                applyFilter();
+            }
+        });
 
         EveAdminRepository.ExamsCatalogData cachedCatalog = repo.getCachedExamsCatalog();
         if (cachedCatalog != null && !cachedCatalog.exams.isEmpty()) {
@@ -131,16 +169,23 @@ public class EveAdminExamsFragment extends BaseFragment {
                     @Override
                     public void onItemClick(int id) {
                         if (id == -1) {
-                            finishFragment();
+                            if (reorderMode) toggleReorderMode(false);
+                            else finishFragment();
+                        } else if (id == MENU_REORDER) {
+                            toggleReorderMode(!reorderMode);
                         } else if (id == MENU_ADD) {
                             EveAdminDialogs.showCreateOrEditExamDialog(
                                     EveAdminExamsFragment.this, repo, null, EveAdminExamsFragment.this::reload);
                         }
                     }
                 },
-                null
+                () -> {
+                    if (filterBar != null) filterBar.updateColors();
+                }
         );
         listView = chrome.listView;
+        listView.setReorderLongPressEnabled(true);
+        listView.listenReorder(this::handleExamsReorder);
 
         if (simpleActionBar != null) {
             SimpleActionBarMenu menu = simpleActionBar.createMenu();
@@ -149,6 +194,7 @@ public class EveAdminExamsFragment extends BaseFragment {
                     .setActionBarMenuItemSearchListener(new ActionBarMenuItem.ActionBarMenuItemSearchListener() {
                         @Override
                         public void onSearchExpand() {
+                            if (reorderMode) toggleReorderMode(false);
                             searchQuery = "";
                             applyFilter();
                         }
@@ -166,6 +212,7 @@ public class EveAdminExamsFragment extends BaseFragment {
                         }
                     });
             searchItem.setSearchFieldHint("Search exams or category");
+            reorderMenuItem = menu.addItem(MENU_REORDER, R.drawable.msg_list, getResourceProvider());
             menu.addItem(MENU_ADD, R.drawable.msg_add, getResourceProvider());
         }
 
@@ -192,6 +239,21 @@ public class EveAdminExamsFragment extends BaseFragment {
         destroyed = true;
         autoSync.destroy();
         super.onFragmentDestroy();
+    }
+
+    private void toggleReorderMode(boolean enable) {
+        if (enable && (!searchQuery.trim().isEmpty() || statusFilter != FILTER_ALL || filteredExams.size() < 2)) {
+            BulletinFactory.of(this).createSimpleBulletin(R.raw.info, "Clear search & set filter to All to reorder exams.").show();
+            return;
+        }
+        reorderMode = enable;
+        if (reorderMenuItem != null) {
+            reorderMenuItem.setIcon(reorderMode ? R.drawable.ic_ab_done : R.drawable.msg_list);
+        }
+        if (listView != null) {
+            listView.allowReorder(reorderMode);
+        }
+        applyFilter();
     }
 
     public void reload() {
@@ -229,24 +291,52 @@ public class EveAdminExamsFragment extends BaseFragment {
         });
     }
 
+    private static boolean matchesStatusFilter(@NonNull EveAdminModels.AdminExamItem exam, int filter) {
+        if (filter == FILTER_ALL) return true;
+        if (filter == FILTER_LIVE) return !exam.isPaused() && !exam.isArchived() && !exam.isDraft();
+        if (filter == FILTER_PAUSED) return exam.isPaused();
+        if (filter == FILTER_DRAFT) return exam.isDraft();
+        if (filter == FILTER_ARCHIVED) return exam.isArchived();
+        return true;
+    }
+
     private void applyFilter() {
         filteredExams.clear();
         String q = searchQuery != null ? searchQuery.trim().toLowerCase(Locale.US) : "";
         for (EveAdminModels.AdminExamItem exam : exams) {
             boolean isTopLevel = exam.parentExamId.trim().isEmpty();
+            if (!matchesStatusFilter(exam, statusFilter)) continue;
             if (q.isEmpty()) {
                 if (isTopLevel) {
                     filteredExams.add(exam);
                 }
-            } else if (exam.examName.toLowerCase(Locale.US).contains(q)
-                    || exam.category.toLowerCase(Locale.US).contains(q)) {
-                filteredExams.add(exam);
+            } else {
+                String plainName = EveAnimatedEmojiHelper.stripMarkupToPlainText(exam.examName).toLowerCase(Locale.US);
+                if (plainName.contains(q)
+                        || exam.examName.toLowerCase(Locale.US).contains(q)
+                        || exam.category.toLowerCase(Locale.US).contains(q)) {
+                    filteredExams.add(exam);
+                }
             }
         }
+        if (filterBar != null) {
+            filterBar.setSelectedFilter(statusFilter);
+        }
+        if (searchItem != null) {
+            searchItem.setVisibility(exams.isEmpty() ? View.GONE : View.VISIBLE);
+        }
+        if (reorderMenuItem != null) {
+            boolean canReorder = q.isEmpty() && statusFilter == FILTER_ALL && filteredExams.size() > 1;
+            reorderMenuItem.setVisibility(canReorder || reorderMode ? View.VISIBLE : View.GONE);
+        }
         if (simpleActionBar != null) {
-            simpleActionBar.setSubtitle(q.isEmpty()
-                    ? filteredExams.size() + " exams"
-                    : filteredExams.size() + " matching");
+            if (reorderMode) {
+                simpleActionBar.setSubtitle("Hold & drag exams to reorder Home order");
+            } else {
+                simpleActionBar.setSubtitle(q.isEmpty()
+                        ? filteredExams.size() + " exams"
+                        : filteredExams.size() + " matching");
+            }
         }
         updateList();
     }
@@ -261,6 +351,23 @@ public class EveAdminExamsFragment extends BaseFragment {
         return count;
     }
 
+    private int countTestsForExamTree(String examId) {
+        int total = 0;
+        for (EveAdminModels.AdminGeneratedTestItem t : generatedTests) {
+            if (examId.equals(t.examId)) {
+                total++;
+                continue;
+            }
+            for (EveAdminModels.AdminExamItem child : exams) {
+                if (examId.equals(child.parentExamId.trim()) && child.id.equals(t.examId)) {
+                    total++;
+                    break;
+                }
+            }
+        }
+        return total;
+    }
+
     private void updateList() {
         if (listView != null && listView.adapter != null) {
             listView.adapter.update(true);
@@ -268,6 +375,13 @@ public class EveAdminExamsFragment extends BaseFragment {
         if (chrome != null) {
             if (!loading && exams.isEmpty() && !errorText.isEmpty()) {
                 chrome.showErrorState("Couldn't Load Exams", errorText, this::reload);
+            } else if (!loading && exams.isEmpty()) {
+                chrome.showEmptyState(
+                        "No Exams Yet",
+                        "Tap + in the top bar to create your first exam.",
+                        StickerEmptyView.STICKER_TYPE_NO_CONTACTS,
+                        null,
+                        null);
             } else {
                 chrome.hideEmptyState();
             }
@@ -294,57 +408,118 @@ public class EveAdminExamsFragment extends BaseFragment {
             return;
         }
 
+        if (!exams.isEmpty()) {
+            items.add(UItem.asCustom(filterBar));
+            items.add(UItem.asShadow(null));
+        }
+
         if (filteredExams.isEmpty()) {
             items.add(UItem.asShadow(searchQuery.trim().isEmpty()
-                    ? "No exams found. Tap + above to create an exam."
+                    ? "No exams in this status."
                     : "No exams matched \"" + searchQuery.trim() + "\"."));
             return;
         }
 
+        if (reorderMode && adapter != null) {
+            adapter.reorderSectionStart();
+        }
         for (int i = 0; i < filteredExams.size(); i++) {
             EveAdminModels.AdminExamItem exam = filteredExams.get(i);
             String statusLabel;
-            IconBackgroundColors iconBg;
-            int iconRes;
+            int badgeStyle;
             if (exam.isArchived()) {
                 statusLabel = "Archived";
-                iconBg = IconBackgroundColors.GRAY;
-                iconRes = R.drawable.msg_archive;
+                badgeStyle = EveAdminUiChrome.AvatarRowCell.BADGE_NEUTRAL;
             } else if (exam.isPaused()) {
                 statusLabel = "Paused";
-                iconBg = IconBackgroundColors.ORANGE;
-                iconRes = R.drawable.msg_recent;
+                badgeStyle = EveAdminUiChrome.AvatarRowCell.BADGE_RED;
+            } else if (exam.isDraft()) {
+                statusLabel = "Draft";
+                badgeStyle = EveAdminUiChrome.AvatarRowCell.BADGE_ORANGE;
             } else {
                 statusLabel = "Live";
-                iconBg = IconBackgroundColors.GREEN;
-                iconRes = R.drawable.msg_folders;
+                badgeStyle = EveAdminUiChrome.AvatarRowCell.BADGE_GREEN;
             }
             int subCount = exam.parentExamId.trim().isEmpty() ? countSubExams(exam.id) : 0;
-            String subTag = subCount > 0 ? (" • " + subCount + (subCount == 1 ? " sub-exam" : " sub-exams")) : "";
-            String parentTag = !exam.parentExamId.trim().isEmpty() ? "Sub-exam • " : "";
-            String syllabusTag = !exam.syllabusFileName.isEmpty() ? " • PDF: " + exam.syllabusFileName : "";
-            String sub = String.format(Locale.US, "%s%s • %d min • %d Qs%s%s",
-                    parentTag, exam.category, exam.timeLimitMinutes, exam.questionCount, subTag, syllabusTag);
+            int testCount = countTestsForExamTree(exam.id);
+
+            StringBuilder sub = new StringBuilder();
+            if (!exam.parentExamId.trim().isEmpty()) {
+                sub.append("Sub-exam \u2022 ");
+            }
+            sub.append(exam.category).append(" \u2022 ")
+                    .append(testCount).append(testCount == 1 ? " test" : " tests")
+                    .append(" \u2022 ").append(exam.questionCount).append(" Qs");
+            if (subCount > 0) {
+                sub.append(" \u2022 ").append(subCount).append(subCount == 1 ? " sub-exam" : " sub-exams");
+            }
             items.add(EveAdminUiChrome.AvatarRowCell.Factory.of(
                     BASE_EXAM_ID + i,
                     exam,
                     new EveAdminUiChrome.AvatarRowCell.Payload(
                             exam.id,
                             exam.examName,
-                            sub,
+                            sub.toString(),
                             exam.avatarUrl,
                             exam.avatarEmoji,
                             exam.avatarColor,
                             statusLabel,
-                            exam.isArchived()
-                                    ? EveAdminUiChrome.AvatarRowCell.BADGE_NEUTRAL
-                                    : (exam.isPaused()
-                                            ? EveAdminUiChrome.AvatarRowCell.BADGE_RED
-                                            : EveAdminUiChrome.AvatarRowCell.BADGE_GREEN))));
+                            badgeStyle)));
+        }
+        if (reorderMode && adapter != null) {
+            adapter.reorderSectionEnd();
         }
     }
 
+    private void handleExamsReorder(int sectionId, ArrayList<UItem> reorderedItems) {
+        if (destroyed || !reorderMode || reorderedItems == null || reorderedItems.size() < 2) return;
+        final List<EveAdminModels.AdminExamItem> prevExams = new ArrayList<>(exams);
+        List<EveAdminModels.AdminExamItem> nextTop = new ArrayList<>(reorderedItems.size());
+        List<String> orderedIds = new ArrayList<>(reorderedItems.size());
+        for (UItem u : reorderedItems) {
+            if (u != null && u.object instanceof EveAdminModels.AdminExamItem) {
+                EveAdminModels.AdminExamItem ex = (EveAdminModels.AdminExamItem) u.object;
+                nextTop.add(ex);
+                orderedIds.add(ex.id);
+            }
+        }
+        if (orderedIds.isEmpty()) return;
+
+        List<EveAdminModels.AdminExamItem> merged = new ArrayList<>(nextTop);
+        for (EveAdminModels.AdminExamItem e : prevExams) {
+            if (!e.parentExamId.trim().isEmpty()) {
+                merged.add(e);
+            }
+        }
+        exams = merged;
+        filteredExams.clear();
+        filteredExams.addAll(nextTop);
+
+        EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
+            @Override
+            public void onSuccess(Void data) {
+                if (destroyed) return;
+                BulletinFactory.of(EveAdminExamsFragment.this)
+                        .createSimpleBulletin(R.raw.contact_check, "Exam order saved").show();
+            }
+
+            @Override
+            public void onError(String message, int httpStatus) {
+                if (destroyed) return;
+                exams = prevExams;
+                applyFilter();
+                BulletinFactory.of(EveAdminExamsFragment.this)
+                        .createErrorBulletin(message != null ? message : "Could not save exam order.").show();
+            }
+        };
+        repo.runWithAdminToken(cb, token -> {
+            repo.reorderExams(token, orderedIds);
+            repo.postSuccess(cb, null);
+        });
+    }
+
     private void onClick(UItem item, View view, int position, float x, float y) {
+        if (reorderMode) return;
         if (item.id == ID_RETRY) {
             reload();
         } else if (item.id >= BASE_EXAM_ID) {
@@ -357,7 +532,7 @@ public class EveAdminExamsFragment extends BaseFragment {
     }
 
     private boolean onLongClick(UItem item, View view, int position, float x, float y) {
-        if (item == null || item.id < BASE_EXAM_ID || view == null) {
+        if (reorderMode || item == null || item.id < BASE_EXAM_ID || view == null) {
             return false;
         }
         int idx = item.id - BASE_EXAM_ID;
@@ -368,11 +543,11 @@ public class EveAdminExamsFragment extends BaseFragment {
         ItemOptions options = ItemOptions.makeOptions(this, view);
         options.add(R.drawable.msg_openin, "Open Details", () ->
                 presentFragment(new EveAdminExamDetailFragment(exam, generatedTests, this::reload)));
-        options.add(R.drawable.msg_edit, "Edit Exam", () ->
+        options.add(R.drawable.msg_edit, "Edit Settings", () ->
                 EveAdminDialogs.showCreateOrEditExamDialog(this, repo, exam, this::reload));
         options.add(R.drawable.msg_copy, "Duplicate Exam", () ->
                 EveAdminDialogs.showDuplicateExamDialog(this, repo, exam, this::reload));
-        options.add(R.drawable.msg_list, "Questions Bank", () ->
+        options.add(R.drawable.msg_list, "Question Bank", () ->
                 presentFragment(new EveAdminQuestionsFragment(exam)));
         options.add(R.drawable.msg_delete, "Delete Exam", true, () -> confirmDeleteExamWithUndo(exam));
         options.show();
@@ -422,5 +597,60 @@ public class EveAdminExamsFragment extends BaseFragment {
                 .setNegativeButton("Cancel", null)
                 .makeRed(AlertDialog.BUTTON_POSITIVE)
                 .show();
+    }
+
+    private static final class StatusFilterBar extends LinearLayout {
+        interface Delegate {
+            void onFilterChanged(int filter);
+        }
+
+        private final Theme.ResourcesProvider rp;
+        private final TextView[] chips = new TextView[5];
+        private int selected = FILTER_ALL;
+
+        StatusFilterBar(Context context, Theme.ResourcesProvider rp, Delegate delegate) {
+            super(context);
+            this.rp = rp;
+            setOrientation(HORIZONTAL);
+            setPadding(dp(12), dp(8), dp(12), dp(8));
+
+            HorizontalScrollView scroller = new HorizontalScrollView(context);
+            scroller.setHorizontalScrollBarEnabled(false);
+
+            LinearLayout row = new LinearLayout(context);
+            row.setOrientation(HORIZONTAL);
+            String[] labels = new String[] { "All", "Live", "Paused", "Draft", "Archived" };
+            for (int i = 0; i < 5; i++) {
+                final int idx = i;
+                TextView tv = new TextView(context);
+                tv.setText(labels[i]);
+                tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+                tv.setTypeface(AndroidUtilities.bold());
+                tv.setPadding(dp(12), dp(6), dp(12), dp(6));
+                tv.setOnClickListener(v -> delegate.onFilterChanged(idx));
+                chips[i] = tv;
+                row.addView(tv, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 8, 0));
+            }
+            scroller.addView(row);
+            addView(scroller, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+            updateColors();
+        }
+
+        void setSelectedFilter(int filter) {
+            this.selected = filter;
+            updateColors();
+        }
+
+        void updateColors() {
+            setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite, rp));
+            int blue = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp);
+            int text = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
+            int grayBg = Theme.getColor(Theme.key_windowBackgroundGray, rp);
+            for (int i = 0; i < 5; i++) {
+                boolean active = i == selected;
+                chips[i].setTextColor(active ? blue : text);
+                chips[i].setBackground(Theme.createRoundRectDrawable(dp(12), active ? Theme.multAlpha(blue, 0.16f) : grayBg));
+            }
+        }
     }
 }

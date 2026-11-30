@@ -260,6 +260,7 @@ public final class EveAdminUiChrome {
         listView.setClipToPadding(false);
 
         final View actionBarFadeView = new View(context);
+        actionBarFadeView.setClickable(false);
         final android.graphics.drawable.Drawable headerBackdropDrawable = createOpaqueHeaderBackdropDrawable(bgColorKey, resourcesProvider);
         actionBarFadeView.setBackground(headerBackdropDrawable);
 
@@ -308,16 +309,7 @@ public final class EveAdminUiChrome {
 
         if (simpleActionBar != null) {
             simpleActionBar.setBackButtonImage(R.drawable.ic_ab_back);
-            if (title instanceof String) {
-                simpleActionBar.setTitle(EveAnimatedEmojiHelper.decode((String) title, simpleActionBar.getTitleFontMetricsInt()));
-            } else {
-                simpleActionBar.setTitle(title);
-            }
-            if (subtitle instanceof String) {
-                simpleActionBar.setSubtitle(EveAnimatedEmojiHelper.decode((String) subtitle, null));
-            } else if (subtitle != null) {
-                simpleActionBar.setSubtitle(subtitle);
-            }
+            setHeaderTitleAndSubtitle(simpleActionBar, title, subtitle);
             simpleActionBar.setBackground(null);
             if (menuClick != null) {
                 simpleActionBar.setActionBarMenuOnItemClick(menuClick);
@@ -326,7 +318,7 @@ public final class EveAdminUiChrome {
             contentView.addView(simpleActionBar, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.FILL_HORIZONTAL | Gravity.TOP));
             simpleActionBar.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
                 int measuredH = bottom - top;
-                int insetTop = holder[0] != null ? holder[0].topInset : AndroidUtilities.statusBarHeight;
+                int insetTop = Math.max(holder[0] != null ? holder[0].topInset : 0, AndroidUtilities.statusBarHeight);
                 updateActionBarFadeHeight(actionBarFadeView, insetTop, measuredH);
             });
         }
@@ -337,9 +329,10 @@ public final class EveAdminUiChrome {
         updateActionBarFadeHeight(actionBarFadeView, AndroidUtilities.statusBarHeight, simpleActionBar != null ? simpleActionBar.getMeasuredHeight() : 0);
         ViewCompat.setOnApplyWindowInsetsListener(contentView, (v, insets) -> {
             final Insets systemInsets = AndroidUtilities.getDefaultWindowInsets(insets, false);
-            chrome.syncInsets(systemInsets.top, systemInsets.bottom);
-            updateActionBarFadeHeight(actionBarFadeView, systemInsets.top, simpleActionBar != null ? simpleActionBar.getMeasuredHeight() : 0);
-            BaseFragmentSimpleGlass.setListViewParams(listView, systemInsets.top, systemInsets.bottom, horizontalPadTop, 0);
+            int effectiveTop = Math.max(systemInsets.top, AndroidUtilities.statusBarHeight);
+            chrome.syncInsets(effectiveTop, systemInsets.bottom);
+            updateActionBarFadeHeight(actionBarFadeView, effectiveTop, simpleActionBar != null ? simpleActionBar.getMeasuredHeight() : 0);
+            BaseFragmentSimpleGlass.setListViewParams(listView, effectiveTop, systemInsets.bottom, horizontalPadTop, 0);
             return WindowInsetsCompat.CONSUMED;
         });
 
@@ -555,6 +548,31 @@ public final class EveAdminUiChrome {
         }
     }
 
+    public static Paint.FontMetricsInt subtitleFontMetrics() {
+        android.text.TextPaint tp = new android.text.TextPaint();
+        tp.setTextSize(dp(13.5f));
+        return tp.getFontMetricsInt();
+    }
+
+    public static void setHeaderTitleAndSubtitle(
+            @Nullable SimpleActionBar simpleActionBar,
+            @Nullable CharSequence title,
+            @Nullable CharSequence subtitle) {
+        if (simpleActionBar == null) {
+            return;
+        }
+        if (title instanceof String) {
+            simpleActionBar.setTitle(EveAnimatedEmojiHelper.decode((String) title, simpleActionBar.getTitleFontMetricsInt()));
+        } else {
+            simpleActionBar.setTitle(title);
+        }
+        if (subtitle instanceof String) {
+            simpleActionBar.setSubtitle(EveAnimatedEmojiHelper.decode((String) subtitle, subtitleFontMetrics()));
+        } else {
+            simpleActionBar.setSubtitle(subtitle);
+        }
+    }
+
     public static void updateActionBarFadeHeight(@Nullable View actionBarFadeView, int insetTop) {
         updateActionBarFadeHeight(actionBarFadeView, insetTop, 0);
     }
@@ -563,11 +581,21 @@ public final class EveAdminUiChrome {
         if (actionBarFadeView == null) {
             return;
         }
-        int height = Math.max(insetTop + ActionBar.getCurrentActionBarHeight() + dp(6), measuredActionBarHeight);
+        final int height = Math.max(Math.max(insetTop, AndroidUtilities.statusBarHeight) + ActionBar.getCurrentActionBarHeight() + dp(6), measuredActionBarHeight);
         ViewGroup.LayoutParams params = actionBarFadeView.getLayoutParams();
         if (params != null && params.height != height) {
             params.height = height;
-            actionBarFadeView.setLayoutParams(params);
+            if (actionBarFadeView.isInLayout()) {
+                actionBarFadeView.post(() -> {
+                    ViewGroup.LayoutParams p = actionBarFadeView.getLayoutParams();
+                    if (p != null) {
+                        p.height = height;
+                        actionBarFadeView.requestLayout();
+                    }
+                });
+            } else {
+                actionBarFadeView.setLayoutParams(params);
+            }
         }
     }
 
@@ -1017,7 +1045,7 @@ public final class EveAdminUiChrome {
         private final AvatarDrawable avatarDrawable;
         private final BackupImageView avatarView;
         private final AnimatedEmojiSpan.TextViewEmojis titleView;
-        private final TextView subtitleView;
+        private final AnimatedEmojiSpan.TextViewEmojis subtitleView;
         private final TextView badgeView;
         private int badgeStyle = BADGE_NEUTRAL;
 
@@ -1040,7 +1068,7 @@ public final class EveAdminUiChrome {
             titleView.setEllipsize(TextUtils.TruncateAt.END);
             textColumn.addView(titleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
-            subtitleView = new TextView(context);
+            subtitleView = EveAnimatedEmojiHelper.createEmojiTextView(context);
             subtitleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
             subtitleView.setSingleLine(false);
             subtitleView.setMaxLines(3);
@@ -1084,7 +1112,7 @@ public final class EveAdminUiChrome {
             }
             EveAnimatedEmojiHelper.bindText(titleView, title != null ? title.toString() : "");
             subtitleView.setVisibility(TextUtils.isEmpty(subtitle) ? View.GONE : View.VISIBLE);
-            subtitleView.setText(subtitle);
+            EveAnimatedEmojiHelper.bindText(subtitleView, subtitle != null ? subtitle.toString() : "");
             badgeView.setVisibility(TextUtils.isEmpty(badge) ? View.GONE : View.VISIBLE);
             badgeView.setText(badge);
             updateColors();

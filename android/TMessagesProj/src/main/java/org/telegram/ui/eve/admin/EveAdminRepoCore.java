@@ -302,6 +302,29 @@ final class EveAdminRepoCore {
             String correctAnswer,
             String explanation,
             String topic) {
+        return buildQuestionPayloadFull(examId, questionText, optionA, optionB, optionC, optionD,
+                correctAnswer, explanation, topic, false, 0, "", "", "", "", "", "", "");
+    }
+
+    static JSONObject buildQuestionPayloadFull(
+            String examId,
+            String questionText,
+            String optionA,
+            String optionB,
+            String optionC,
+            String optionD,
+            String correctAnswer,
+            String explanation,
+            String topic,
+            boolean isPyq,
+            int pyqYear,
+            String pyqPaper,
+            String questionTextHi,
+            String optionAHi,
+            String optionBHi,
+            String optionCHi,
+            String optionDHi,
+            String explanationHi) {
         JSONObject payload = new JSONObject();
         try {
             payload.put("examId", examId);
@@ -313,6 +336,15 @@ final class EveAdminRepoCore {
             payload.put("correctAnswer", correctAnswer != null ? correctAnswer.trim().toUpperCase(Locale.US) : "A");
             payload.put("explanation", explanation != null ? explanation : "");
             payload.put("topic", topic != null ? topic : "");
+            payload.put("isPyq", isPyq);
+            payload.put("pyqYear", isPyq && pyqYear > 0 ? pyqYear : 0);
+            payload.put("pyqPaper", isPyq && pyqPaper != null ? pyqPaper.trim() : "");
+            payload.put("questionTextHi", questionTextHi != null ? questionTextHi.trim() : "");
+            payload.put("optionAHi", optionAHi != null ? optionAHi.trim() : "");
+            payload.put("optionBHi", optionBHi != null ? optionBHi.trim() : "");
+            payload.put("optionCHi", optionCHi != null ? optionCHi.trim() : "");
+            payload.put("optionDHi", optionDHi != null ? optionDHi.trim() : "");
+            payload.put("explanationHi", explanationHi != null ? explanationHi.trim() : "");
         } catch (JSONException ignored) {
             // Literal JSON keys with primitive/String/JSONObject values cannot throw JSONException.
         }

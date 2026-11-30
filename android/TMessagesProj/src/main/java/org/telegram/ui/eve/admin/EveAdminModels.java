@@ -96,6 +96,9 @@ public final class EveAdminModels {
         public final String lastGenerationStatus;
         public final String lastGenerationError;
         public final long lastGenerationTimeMs;
+        public final long syllabusSizeBytes;
+        public final long syllabusUploadedAtMs;
+        public final int displayOrder;
 
         public AdminExamItem(
                 String id,
@@ -208,6 +211,44 @@ public final class EveAdminModels {
                 String lastGenerationStatus,
                 String lastGenerationError,
                 long lastGenerationTimeMs) {
+            this(id, examName, category, timeLimitMinutes, questionCount, testNumber,
+                    negativeMarkingText, publishMode, generationPrompt, parentExamId,
+                    syllabusFileName, syllabusUrl, imageUrl, avatarUrl, avatarEmoji, avatarColor,
+                    aiPrompt, aiLanguage, aiDifficulty, cutoffs, autoGenerationEnabled, autoGenTime,
+                    lastGeneratedDate, lastGenerationStatus, lastGenerationError, lastGenerationTimeMs,
+                    0L, 0L, 0);
+        }
+
+        public AdminExamItem(
+                String id,
+                String examName,
+                String category,
+                int timeLimitMinutes,
+                int questionCount,
+                String testNumber,
+                String negativeMarkingText,
+                String publishMode,
+                String generationPrompt,
+                String parentExamId,
+                String syllabusFileName,
+                String syllabusUrl,
+                String imageUrl,
+                String avatarUrl,
+                String avatarEmoji,
+                int avatarColor,
+                String aiPrompt,
+                String aiLanguage,
+                String aiDifficulty,
+                Map<String, Double> cutoffs,
+                boolean autoGenerationEnabled,
+                String autoGenTime,
+                String lastGeneratedDate,
+                String lastGenerationStatus,
+                String lastGenerationError,
+                long lastGenerationTimeMs,
+                long syllabusSizeBytes,
+                long syllabusUploadedAtMs,
+                int displayOrder) {
             this.id = id != null ? id : "";
             this.examName = examName != null ? examName : "Untitled Exam";
             this.category = category != null && !category.isEmpty() ? category : "General";
@@ -240,6 +281,9 @@ public final class EveAdminModels {
             this.lastGenerationStatus = lastGenerationStatus != null && !lastGenerationStatus.trim().isEmpty() ? lastGenerationStatus.trim() : "idle";
             this.lastGenerationError = lastGenerationError != null ? lastGenerationError.trim() : "";
             this.lastGenerationTimeMs = Math.max(0L, lastGenerationTimeMs);
+            this.syllabusSizeBytes = Math.max(0L, syllabusSizeBytes);
+            this.syllabusUploadedAtMs = Math.max(0L, syllabusUploadedAtMs);
+            this.displayOrder = Math.max(0, displayOrder);
         }
 
         private static String normalizeLanguage(String raw) {
@@ -271,7 +315,8 @@ public final class EveAdminModels {
                     negativeMarkingText, publishMode, generationPrompt, parentExamId,
                     syllabusFileName, syllabusUrl, cleanUrl, cleanUrl, nextAvatarEmoji, nextAvatarColor,
                     aiPrompt, aiLanguage, aiDifficulty, cutoffs, autoGenerationEnabled, autoGenTime,
-                    lastGeneratedDate, lastGenerationStatus, lastGenerationError, lastGenerationTimeMs);
+                    lastGeneratedDate, lastGenerationStatus, lastGenerationError, lastGenerationTimeMs,
+                    syllabusSizeBytes, syllabusUploadedAtMs, displayOrder);
         }
 
         public AdminExamItem withAiSettings(String nextPrompt, String nextLanguage, String nextDifficulty) {
@@ -281,7 +326,18 @@ public final class EveAdminModels {
                     negativeMarkingText, publishMode, p, parentExamId,
                     syllabusFileName, syllabusUrl, imageUrl, avatarUrl, avatarEmoji, avatarColor,
                     p, nextLanguage, nextDifficulty, cutoffs, autoGenerationEnabled, autoGenTime,
-                    lastGeneratedDate, lastGenerationStatus, lastGenerationError, lastGenerationTimeMs);
+                    lastGeneratedDate, lastGenerationStatus, lastGenerationError, lastGenerationTimeMs,
+                    syllabusSizeBytes, syllabusUploadedAtMs, displayOrder);
+        }
+
+        public AdminExamItem withSyllabus(String nextUrl, String nextFileName, long nextSizeBytes, long nextUploadedAtMs) {
+            return new AdminExamItem(
+                    id, examName, category, timeLimitMinutes, questionCount, testNumber,
+                    negativeMarkingText, publishMode, generationPrompt, parentExamId,
+                    nextFileName, nextUrl, imageUrl, avatarUrl, avatarEmoji, avatarColor,
+                    aiPrompt, aiLanguage, aiDifficulty, cutoffs, autoGenerationEnabled, autoGenTime,
+                    lastGeneratedDate, lastGenerationStatus, lastGenerationError, lastGenerationTimeMs,
+                    nextSizeBytes, nextUploadedAtMs, displayOrder);
         }
 
         public AdminExamItem withExtendedSettings(
@@ -299,7 +355,8 @@ public final class EveAdminModels {
                     nextNegMarking, nextPublishMode, generationPrompt, parentExamId,
                     syllabusFileName, syllabusUrl, imageUrl, avatarUrl, avatarEmoji, avatarColor,
                     aiPrompt, aiLanguage, aiDifficulty, nextCutoffs, nextAutoGenEnabled, nextAutoGenTime,
-                    lastGeneratedDate, lastGenerationStatus, lastGenerationError, lastGenerationTimeMs);
+                    lastGeneratedDate, lastGenerationStatus, lastGenerationError, lastGenerationTimeMs,
+                    syllabusSizeBytes, syllabusUploadedAtMs, displayOrder);
         }
 
         public boolean hasCustomAvatar() {
@@ -336,6 +393,10 @@ public final class EveAdminModels {
         public final String avatarUrl;
         public final String avatarEmoji;
         public final int avatarColor;
+        public final String promptUsed;
+        public final String syllabusUsed;
+        public final String aiProvider;
+        public final String aiModel;
 
         public AdminGeneratedTestItem(
                 String id,
@@ -363,6 +424,27 @@ public final class EveAdminModels {
                 String avatarUrl,
                 String avatarEmoji,
                 int avatarColor) {
+            this(id, examId, examName, testNumber, title, status, questionCount, generatedAtMs, validationError,
+                    avatarUrl, avatarEmoji, avatarColor, "", "", "", "");
+        }
+
+        public AdminGeneratedTestItem(
+                String id,
+                String examId,
+                String examName,
+                String testNumber,
+                String title,
+                String status,
+                int questionCount,
+                long generatedAtMs,
+                String validationError,
+                String avatarUrl,
+                String avatarEmoji,
+                int avatarColor,
+                String promptUsed,
+                String syllabusUsed,
+                String aiProvider,
+                String aiModel) {
             this.id = id != null ? id : "";
             this.examId = examId != null ? examId : "";
             this.examName = examName != null ? examName : "";
@@ -375,24 +457,75 @@ public final class EveAdminModels {
             this.avatarUrl = avatarUrl != null ? avatarUrl.trim() : "";
             this.avatarEmoji = avatarEmoji != null ? avatarEmoji.trim() : "";
             this.avatarColor = avatarColor;
+            this.promptUsed = promptUsed != null ? promptUsed : "";
+            this.syllabusUsed = syllabusUsed != null ? syllabusUsed : "";
+            this.aiProvider = aiProvider != null ? aiProvider.trim() : "";
+            this.aiModel = aiModel != null ? aiModel.trim() : "";
         }
 
         public AdminGeneratedTestItem withStatus(String nextStatus) {
             return new AdminGeneratedTestItem(id, examId, examName, testNumber, title, nextStatus, questionCount,
-                    generatedAtMs, validationError, avatarUrl, avatarEmoji, avatarColor);
+                    generatedAtMs, validationError, avatarUrl, avatarEmoji, avatarColor,
+                    promptUsed, syllabusUsed, aiProvider, aiModel);
         }
 
         public AdminGeneratedTestItem withAvatar(String nextUrl, String nextEmoji, int nextColor) {
             return new AdminGeneratedTestItem(id, examId, examName, testNumber, title, status, questionCount,
-                    generatedAtMs, validationError, nextUrl, nextEmoji, nextColor);
+                    generatedAtMs, validationError, nextUrl, nextEmoji, nextColor,
+                    promptUsed, syllabusUsed, aiProvider, aiModel);
         }
 
         public boolean isLive() {
             return "live".equalsIgnoreCase(status) || "published".equalsIgnoreCase(status);
         }
 
+        public boolean isRejected() {
+            return "rejected".equalsIgnoreCase(status);
+        }
+
+        public String providerDisplayLabel() {
+            if ("assembled_from_question_bank".equalsIgnoreCase(promptUsed)) {
+                return "Question Bank";
+            }
+            if (!aiProvider.isEmpty()) {
+                return !aiModel.isEmpty() ? (aiProvider + " (" + aiModel + ")") : aiProvider;
+            }
+            return "AI Provider";
+        }
+
         public static List<AdminGeneratedTestItem> parseList(JSONArray arr) {
             return EveAdminExamModels.parseGeneratedTestList(arr);
+        }
+    }
+
+    public static final class FailedGenerationItem {
+        public final String id;
+        public final String examId;
+        public final String examName;
+        public final String errorMessage;
+        public final String source;
+        public final int questionCount;
+        public final long timestampMs;
+
+        public FailedGenerationItem(
+                String id,
+                String examId,
+                String examName,
+                String errorMessage,
+                String source,
+                int questionCount,
+                long timestampMs) {
+            this.id = id != null ? id : "";
+            this.examId = examId != null ? examId : "";
+            this.examName = examName != null ? examName : "Exam";
+            this.errorMessage = errorMessage != null && !errorMessage.isEmpty() ? errorMessage : "Generation failed";
+            this.source = source != null ? source : "manual";
+            this.questionCount = Math.max(0, questionCount);
+            this.timestampMs = Math.max(0L, timestampMs);
+        }
+
+        public static List<FailedGenerationItem> parseList(JSONArray arr) {
+            return EveAdminExamModels.parseFailedGenerationList(arr);
         }
     }
 
@@ -407,6 +540,17 @@ public final class EveAdminModels {
         public final String correctAnswer;
         public final String explanation;
         public final String topic;
+        public final boolean isPyq;
+        public final int pyqYear;
+        public final String pyqPaper;
+        public final String questionTextHi;
+        public final String optionAHi;
+        public final String optionBHi;
+        public final String optionCHi;
+        public final String optionDHi;
+        public final String explanationHi;
+        public final boolean isFlagged;
+        public final int flagCount;
 
         public AdminQuestionItem(
                 String id,
@@ -419,6 +563,32 @@ public final class EveAdminModels {
                 String correctAnswer,
                 String explanation,
                 String topic) {
+            this(id, examId, questionText, optionA, optionB, optionC, optionD, correctAnswer, explanation, topic,
+                    false, 0, "", "", "", "", "", "", "", false, 0);
+        }
+
+        public AdminQuestionItem(
+                String id,
+                String examId,
+                String questionText,
+                String optionA,
+                String optionB,
+                String optionC,
+                String optionD,
+                String correctAnswer,
+                String explanation,
+                String topic,
+                boolean isPyq,
+                int pyqYear,
+                String pyqPaper,
+                String questionTextHi,
+                String optionAHi,
+                String optionBHi,
+                String optionCHi,
+                String optionDHi,
+                String explanationHi,
+                boolean isFlagged,
+                int flagCount) {
             this.id = id != null ? id : "";
             this.examId = examId != null ? examId : "";
             this.questionText = questionText != null ? questionText : "";
@@ -429,6 +599,37 @@ public final class EveAdminModels {
             this.correctAnswer = correctAnswer != null ? correctAnswer : "";
             this.explanation = explanation != null ? explanation : "";
             this.topic = topic != null ? topic : "";
+            this.isPyq = isPyq;
+            this.pyqYear = Math.max(0, pyqYear);
+            this.pyqPaper = pyqPaper != null ? pyqPaper : "";
+            this.questionTextHi = questionTextHi != null ? questionTextHi : "";
+            this.optionAHi = optionAHi != null ? optionAHi : "";
+            this.optionBHi = optionBHi != null ? optionBHi : "";
+            this.optionCHi = optionCHi != null ? optionCHi : "";
+            this.optionDHi = optionDHi != null ? optionDHi : "";
+            this.explanationHi = explanationHi != null ? explanationHi : "";
+            this.isFlagged = isFlagged || flagCount > 0;
+            this.flagCount = Math.max(0, flagCount);
+        }
+
+        public boolean hasHindiTranslation() {
+            return !questionTextHi.trim().isEmpty()
+                    || !optionAHi.trim().isEmpty()
+                    || !optionBHi.trim().isEmpty()
+                    || !optionCHi.trim().isEmpty()
+                    || !optionDHi.trim().isEmpty();
+        }
+
+        public boolean hasEnglishText() {
+            return !questionText.trim().isEmpty();
+        }
+
+        public String languageBadge() {
+            boolean hasHi = hasHindiTranslation();
+            boolean hasEn = hasEnglishText();
+            if (hasHi && hasEn) return "EN+HI";
+            if (hasHi) return "HI";
+            return "EN";
         }
 
         public static List<AdminQuestionItem> parseList(JSONArray arr) {

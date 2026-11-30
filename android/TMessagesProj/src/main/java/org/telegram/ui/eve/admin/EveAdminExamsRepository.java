@@ -501,6 +501,113 @@ public final class EveAdminExamsRepository {
         return root != null ? root.optInt("count", ids != null ? ids.size() : 0) : 0;
     }
 
+    public String createQuestionFull(
+            String token,
+            String examId,
+            String questionText,
+            String optionA,
+            String optionB,
+            String optionC,
+            String optionD,
+            String correctAnswer,
+            String explanation,
+            String topic,
+            boolean isPyq,
+            int pyqYear,
+            String pyqPaper,
+            String questionTextHi,
+            String optionAHi,
+            String optionBHi,
+            String optionCHi,
+            String optionDHi,
+            String explanationHi) throws EveBackendClient.BackendException {
+        JSONObject payload = EveAdminRepoCore.buildQuestionPayloadFull(
+                examId, questionText, optionA, optionB, optionC, optionD,
+                correctAnswer, explanation, topic, isPyq, pyqYear, pyqPaper,
+                questionTextHi, optionAHi, optionBHi, optionCHi, optionDHi, explanationHi);
+        JSONObject root = core.client.postJsonRoot("/api/questions", token, payload);
+        core.invalidateExamAndTestCaches(examId);
+        JSONObject data = root.optJSONObject("data");
+        return data != null ? data.optString("id", "") : "";
+    }
+
+    public void updateQuestionFull(
+            String token,
+            String questionId,
+            String examId,
+            String questionText,
+            String optionA,
+            String optionB,
+            String optionC,
+            String optionD,
+            String correctAnswer,
+            String explanation,
+            String topic,
+            boolean isPyq,
+            int pyqYear,
+            String pyqPaper,
+            String questionTextHi,
+            String optionAHi,
+            String optionBHi,
+            String optionCHi,
+            String optionDHi,
+            String explanationHi) throws EveBackendClient.BackendException {
+        JSONObject payload = EveAdminRepoCore.buildQuestionPayloadFull(
+                examId, questionText, optionA, optionB, optionC, optionD,
+                correctAnswer, explanation, topic, isPyq, pyqYear, pyqPaper,
+                questionTextHi, optionAHi, optionBHi, optionCHi, optionDHi, explanationHi);
+        core.client.putJsonRoot("/api/questions/" + EveAdminRepoCore.encode(questionId), token, payload);
+        core.invalidateExamAndTestCaches(examId);
+    }
+
+    public int bulkUpdateQuestionTopic(String token, List<String> ids, String topic) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            JSONArray arr = new JSONArray();
+            if (ids != null) {
+                for (String id : ids) arr.put(id);
+            }
+            payload.put("ids", arr);
+            payload.put("topic", topic != null ? topic.trim() : "");
+        } catch (JSONException ignored) {}
+        JSONObject root = core.client.postJsonRoot("/api/questions/bulk-topic", token, payload);
+        core.invalidateExamAndTestCaches(null);
+        return root != null ? root.optInt("count", ids != null ? ids.size() : 0) : 0;
+    }
+
+    public void reorderExams(String token, List<String> orderedIds) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            JSONArray arr = new JSONArray();
+            if (orderedIds != null) {
+                for (String id : orderedIds) arr.put(id);
+            }
+            payload.put("orderedIds", arr);
+        } catch (JSONException ignored) {}
+        core.client.putJsonRoot("/api/exams/reorder", token, payload);
+        core.invalidateExamAndTestCaches(null);
+    }
+
+    public List<EveAdminModels.FailedGenerationItem> fetchFailedGenerations(String token) throws EveBackendClient.BackendException {
+        JSONObject root = core.client.getJsonRoot("/api/generated-tests/failures", token);
+        return EveAdminModels.FailedGenerationItem.parseList(root != null ? root.optJSONArray("data") : null);
+    }
+
+    public int bulkUpdateGeneratedTestsStatus(String token, List<String> ids, String status) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            JSONArray arr = new JSONArray();
+            if (ids != null) {
+                for (String id : ids) arr.put(id);
+            }
+            payload.put("ids", arr);
+            payload.put("status", status);
+        } catch (JSONException ignored) {}
+        JSONObject root = core.client.postJsonRoot("/api/generated-tests/bulk-status", token, payload);
+        core.invalidateExamAndTestCaches(null);
+        return root != null ? root.optInt("count", ids != null ? ids.size() : 0) : 0;
+    }
+
     public JSONObject regenerateGeneratedTest(String token, String testId) throws EveBackendClient.BackendException {
         JSONObject root = core.client.postJsonRoot(
                 "/api/generated-tests/" + EveAdminRepoCore.encode(testId) + "/regenerate",

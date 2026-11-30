@@ -31,7 +31,7 @@ function normalizeBannerLink(urlValue: unknown, labelValue: unknown): { url: str
   try {
     const url = new URL(urlText);
     if (
-      (url.protocol !== "https:" && url.protocol !== "http:") ||
+      url.protocol !== "https:" ||
       !url.hostname ||
       url.username ||
       url.password
@@ -168,6 +168,7 @@ bannerRoutes.post("/", requirePermission("manage_content"), async (c) => {
   let declaredMime = "";
   let linkUrl: unknown = "";
   let linkLabel: unknown = "";
+  let activeFlag = 1;
 
   if (contentType.includes("multipart/form-data")) {
     const formData = await c.req.formData();
@@ -185,9 +186,17 @@ bannerRoutes.post("/", requirePermission("manage_content"), async (c) => {
     declaredMime = file.type || "";
     linkUrl = formData.get("linkUrl") ?? "";
     linkLabel = formData.get("linkLabel") ?? "";
+    const activeRaw = formData.get("active");
+    if (typeof activeRaw === "string" && (activeRaw.trim().toLowerCase() === "false" || activeRaw.trim() === "0")) {
+      activeFlag = 0;
+    }
   } else if (contentType.startsWith("image/") || contentType.startsWith("video/")) {
     declaredMime = contentType.split(";")[0];
     mediaBytes = new Uint8Array(await c.req.arrayBuffer());
+    const activeHeader = (c.req.header("x-eve-banner-active") || "").trim().toLowerCase();
+    if (activeHeader === "false" || activeHeader === "0") {
+      activeFlag = 0;
+    }
   } else {
     const parsedBody = await c.req.json().catch(() => ({}));
     const body = parsedBody && typeof parsedBody === "object" && !Array.isArray(parsedBody)
@@ -213,6 +222,9 @@ bannerRoutes.post("/", requirePermission("manage_content"), async (c) => {
     declaredMime = typeof body.mimeType === "string" ? body.mimeType : "";
     linkUrl = body.linkUrl ?? "";
     linkLabel = body.linkLabel ?? "";
+    if (body.active === false || body.active === 0 || String(body.active || "").trim().toLowerCase() === "false") {
+      activeFlag = 0;
+    }
   }
 
   const detected = detectBannerMedia(mediaBytes, declaredMime);
@@ -234,7 +246,7 @@ bannerRoutes.post("/", requirePermission("manage_content"), async (c) => {
 
   const link = normalizeBannerLink(linkUrl, linkLabel);
   if (!link) {
-    return c.json({ success: false, error: "Provide a valid HTTP(S) link URL or leave it empty" }, 400);
+    return c.json({ success: false, error: "Provide a valid https:// link URL or leave it empty" }, 400);
   }
 
   const id = crypto.randomUUID();
@@ -253,19 +265,20 @@ bannerRoutes.post("/", requirePermission("manage_content"), async (c) => {
   const cols = await getBannerColumnNames(db);
   const hasMediaType = cols.has("media_type");
 
+  const activeLit = activeFlag === 0 ? 0 : 1;
   const insertStmt = hasMediaType
     ? db
         .prepare(
           `INSERT INTO home_banners (
              id, image_url, storage_path, order_index, uploaded_at, uploaded_by, active, link_url, link_label, media_type
-           ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`
+           ) VALUES (?, ?, ?, ?, ?, ?, ${activeLit}, ?, ?, ?)`
         )
         .bind(id, imageUrl, persistedStoragePath, nextOrder, now, user.email, link.url, link.label, detected.mediaType)
     : db
         .prepare(
           `INSERT INTO home_banners (
              id, image_url, storage_path, order_index, uploaded_at, uploaded_by, active, link_url, link_label
-           ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)`
+           ) VALUES (?, ?, ?, ?, ?, ?, ${activeLit}, ?, ?)`
         )
         .bind(id, imageUrl, persistedStoragePath, nextOrder, now, user.email, link.url, link.label);
 
@@ -274,7 +287,7 @@ bannerRoutes.post("/", requirePermission("manage_content"), async (c) => {
     description: `Added ${detected.mediaType} banner '${id}'`,
     targetType: "banner",
     targetId: id,
-    metadata: { order: nextOrder, mediaType: detected.mediaType, linkUrl: link.url, linkLabel: link.label },
+    metadata: { order: nextOrder, mediaType: detected.mediaType, linkUrl: link.url, linkLabel: link.label, active: Boolean(activeFlag) },
   });
 
   try {
@@ -296,7 +309,7 @@ bannerRoutes.post("/", requirePermission("manage_content"), async (c) => {
         order: nextOrder,
         uploadedAt: now,
         uploadedBy: user.email,
-        active: true,
+        active: Boolean(activeFlag),
         linkUrl: link.url,
         linkLabel: link.label,
       },
@@ -312,7 +325,7 @@ bannerRoutes.put("/:id/link", requirePermission("manage_content"), async (c) => 
   const body = await c.req.json().catch(() => ({})) as Record<string, unknown>;
   const link = normalizeBannerLink(body.linkUrl, body.linkLabel);
   if (!link) {
-    return c.json({ success: false, error: "Provide a valid HTTP(S) link URL or leave it empty" }, 400);
+    return c.json({ success: false, error: "Provide a valid https:// link URL or leave it empty" }, 400);
   }
 
   const db = c.env.DB;
@@ -390,6 +403,47 @@ bannerRoutes.delete("/:id", requirePermission("manage_content"), async (c) => {
     return c.json({ success: true, message: 'Banner removed. Media cleanup was not completed; check System Monitor.' });
   }
   return c.json({ success: true });
+});
+
+// PUT /api/banners/reorder - Persist drag-reordered banner order (Admin)
+bannerRoutes.put("/reorder", requirePermission("manage_content"), async (c) => {
+  const user = c.get("user");
+  const body = await c.req.json().catch(() => null) as Record<string, unknown> | null;
+  const rawIds = body && !Array.isArray(body) ? body.orderedIds : null;
+  if (
+    !Array.isArray(rawIds) ||
+    rawIds.length < 1 ||
+    rawIds.length > 100 ||
+    rawIds.some((id) => typeof id !== "string" || !id.trim() || id.length > 128) ||
+    new Set(rawIds.map((id) => String(id).trim())).size !== rawIds.length
+  ) {
+    return c.json({ success: false, error: "Provide 1 to 100 unique banner IDs in orderedIds" }, 400);
+  }
+  const orderedIds = rawIds.map((id) => String(id).trim());
+  const db = c.env.DB;
+
+  const { results: existing } = await db
+    .prepare("SELECT id FROM home_banners")
+    .all<{ id: string }>();
+  const existingSet = new Set((existing || []).map((r) => r.id));
+  if (orderedIds.some((id) => !existingSet.has(id))) {
+    return c.json({ success: false, error: "One or more banners do not exist" }, 404);
+  }
+
+  const updateStmts = orderedIds.map((bannerId, index) =>
+    db.prepare("UPDATE home_banners SET order_index = ? WHERE id = ?").bind(index, bannerId)
+  );
+  const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
+    actionType: "BANNERS_REORDERED",
+    description: `Reordered ${orderedIds.length} home banner(s)`,
+    targetType: "banner",
+    targetId: "batch",
+    metadata: { count: orderedIds.length },
+  });
+
+  await db.batch([...updateStmts, auditStmt]);
+  await purgeEdgeCache(c, ["/api/banners"]);
+  return c.json({ success: true, data: { orderedIds } });
 });
 
 // PUT /api/banners/:id/reorder - Swap order with adjacent banner (Admin)

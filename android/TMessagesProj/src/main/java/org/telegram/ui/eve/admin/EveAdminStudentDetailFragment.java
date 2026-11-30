@@ -445,7 +445,7 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
                         BASE_INLINE_ATTEMPT_ID + i,
                         IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
                         R.drawable.msg_stats,
-                        a.examName,
+                        EveAnimatedEmojiHelper.decode(a.examName, null),
                         sub,
                         scoreVal));
             }
@@ -808,7 +808,7 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
         labels.add("All Exams (Clear every attempt lock)");
         examIds.add("");
         for (Map.Entry<String, String> e : examMap.entrySet()) {
-            labels.add(e.getValue() + " (" + e.getKey() + ")");
+            labels.add(EveAnimatedEmojiHelper.stripMarkupToPlainText(e.getValue()) + " (" + e.getKey() + ")");
             examIds.add(e.getKey());
         }
 
@@ -1147,7 +1147,7 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
                                     1000 + i,
                                     IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
                                     R.drawable.msg_stats,
-                                    a.examName,
+                                    EveAnimatedEmojiHelper.decode(a.examName, null),
                                     sub,
                                     scoreVal));
                         }

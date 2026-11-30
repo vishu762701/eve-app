@@ -481,6 +481,14 @@ public final class EveAdminRepository {
         return content.uploadBannerMedia(token, mediaBytes, mimeType, linkUrl, linkLabel);
     }
 
+    public EveAdminModels.BannerItem uploadBannerMedia(String token, byte[] mediaBytes, String mimeType, String linkUrl, String linkLabel, boolean active) throws EveBackendClient.BackendException {
+        return content.uploadBannerMedia(token, mediaBytes, mimeType, linkUrl, linkLabel, active);
+    }
+
+    public void reorderBanners(String token, List<String> orderedIds) throws EveBackendClient.BackendException {
+        content.reorderBanners(token, orderedIds);
+    }
+
     public void setBannerActive(String token, String bannerId, boolean active) throws EveBackendClient.BackendException {
         content.setBannerActive(token, bannerId, active);
     }
@@ -756,6 +764,42 @@ public final class EveAdminRepository {
 
     public int bulkDeleteQuestions(String token, List<String> ids) throws EveBackendClient.BackendException {
         return exams.bulkDeleteQuestions(token, ids);
+    }
+
+    public int bulkUpdateQuestionTopic(String token, List<String> ids, String topic) throws EveBackendClient.BackendException {
+        return exams.bulkUpdateQuestionTopic(token, ids, topic);
+    }
+
+    public String createQuestionFull(
+            String token, String examId, String questionText, String optionA, String optionB,
+            String optionC, String optionD, String correctAnswer, String explanation, String topic,
+            boolean isPyq, int pyqYear, String pyqPaper,
+            String questionTextHi, String optionAHi, String optionBHi, String optionCHi, String optionDHi, String explanationHi) throws EveBackendClient.BackendException {
+        return exams.createQuestionFull(token, examId, questionText, optionA, optionB, optionC, optionD,
+                correctAnswer, explanation, topic, isPyq, pyqYear, pyqPaper,
+                questionTextHi, optionAHi, optionBHi, optionCHi, optionDHi, explanationHi);
+    }
+
+    public void updateQuestionFull(
+            String token, String questionId, String examId, String questionText, String optionA,
+            String optionB, String optionC, String optionD, String correctAnswer, String explanation, String topic,
+            boolean isPyq, int pyqYear, String pyqPaper,
+            String questionTextHi, String optionAHi, String optionBHi, String optionCHi, String optionDHi, String explanationHi) throws EveBackendClient.BackendException {
+        exams.updateQuestionFull(token, questionId, examId, questionText, optionA, optionB, optionC, optionD,
+                correctAnswer, explanation, topic, isPyq, pyqYear, pyqPaper,
+                questionTextHi, optionAHi, optionBHi, optionCHi, optionDHi, explanationHi);
+    }
+
+    public void reorderExams(String token, List<String> orderedIds) throws EveBackendClient.BackendException {
+        exams.reorderExams(token, orderedIds);
+    }
+
+    public List<EveAdminModels.FailedGenerationItem> fetchFailedGenerations(String token) throws EveBackendClient.BackendException {
+        return exams.fetchFailedGenerations(token);
+    }
+
+    public int bulkUpdateGeneratedTestsStatus(String token, List<String> ids, String status) throws EveBackendClient.BackendException {
+        return exams.bulkUpdateGeneratedTestsStatus(token, ids, status);
     }
 
     public JSONObject regenerateGeneratedTest(String token, String testId) throws EveBackendClient.BackendException {

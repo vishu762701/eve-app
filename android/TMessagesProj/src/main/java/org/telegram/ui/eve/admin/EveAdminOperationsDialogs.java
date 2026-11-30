@@ -90,7 +90,7 @@ public final class EveAdminOperationsDialogs {
                                 sb.append("No recorded test attempts.");
                             } else {
                                 for (EveAdminModels.StudentAttemptItem a : attempts) {
-                                    sb.append("• ").append(a.examName).append(": ")
+                                    sb.append("• ").append(EveAnimatedEmojiHelper.stripMarkupToPlainText(a.examName)).append(": ")
                                             .append(String.format(Locale.US, "%.1f", a.score)).append("/").append(a.total)
                                             .append(" (✓").append(a.correct).append(" ✗").append(a.wrong).append(")\n");
                                 }

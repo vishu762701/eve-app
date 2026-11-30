@@ -187,10 +187,25 @@ export async function runGeneration(
     const nextTestNumber = incrementTestNumber(testNumber);
     const status = options.forceStatus || (await resolvePublishStatus(db, exam));
 
+    const testCols = new Set<string>();
+    try {
+      const { results: colRows } = await db.prepare("PRAGMA table_info(generated_tests)").all<{ name: string }>();
+      for (const r of colRows || []) {
+        if (r?.name) testCols.add(r.name.toLowerCase());
+      }
+    } catch {}
+    const hasAiProvCols = testCols.has("ai_provider") && testCols.has("ai_model");
+
     const statements = [
       db
         .prepare(
-          `INSERT INTO generated_tests
+          hasAiProvCols
+            ? `INSERT INTO generated_tests
+        (id, exam_id, exam_name, test_number, title, generated_at, status, question_count, syllabus_used, prompt_used, questions_json, ai_provider, ai_model)
+        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        WHERE EXISTS (SELECT 1 FROM exams WHERE id = ? AND generating_lock_until = ?)
+          AND EXISTS (SELECT 1 FROM generation_jobs WHERE id = ? AND exam_id = ? AND status = 'running')`
+            : `INSERT INTO generated_tests
         (id, exam_id, exam_name, test_number, title, generated_at, status, question_count, syllabus_used, prompt_used, questions_json)
         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
         WHERE EXISTS (SELECT 1 FROM exams WHERE id = ? AND generating_lock_until = ?)
@@ -208,6 +223,7 @@ export async function runGeneration(
           exam.syllabus || "",
           prompt,
           JSON.stringify(dedupedQuestions),
+          ...(hasAiProvCols ? [aiResult.provider, aiResult.model] : []),
           exam.id,
           now + 180_000,
           id,

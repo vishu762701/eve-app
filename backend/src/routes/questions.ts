@@ -139,14 +139,30 @@ questionRoutes.get("/exam/:examId", async (c) => {
   const canReadAnswers = user?.isAdmin === true &&
     (await getAdminPermissions(db, user.email, c.env))?.rights.includes("manage_questions") === true;
   const shouldHide = !canReadAnswers || hideAnswers(c);
+  const flagCounts = new Map<string, number>();
+  if (canReadAnswers) {
+    try {
+      const { results: flags } = await db
+        .prepare("SELECT question_id, COUNT(*) as flag_count FROM question_reports WHERE exam_id = ? AND status = 'pending' GROUP BY question_id")
+        .bind(examId)
+        .all<{ question_id: string; flag_count: number }>();
+      for (const f of flags || []) {
+        if (f?.question_id) {
+          flagCounts.set(f.question_id, Number(f.flag_count || 0));
+        }
+      }
+    } catch {}
+  }
   const list = (results || []).map((row) => {
     const q = mapQuestionRow(row);
+    const flags = flagCounts.get(row.id) || 0;
+    const enriched = canReadAnswers ? { ...q, isFlagged: flags > 0, flagCount: flags } : q;
     if (shouldHide) {
-      q.correctAnswer = "";
-      q.explanation = "";
-      q.explanationHi = "";
+      enriched.correctAnswer = "";
+      enriched.explanation = "";
+      enriched.explanationHi = "";
     }
-    return q;
+    return enriched;
   });
   return c.json({ success: true, data: list });
 });
@@ -471,4 +487,44 @@ questionRoutes.post("/bulk-delete", requirePermission("manage_questions"), async
     return c.json({ success: false, error: "No matching questions remain" }, 404);
   }
   return c.json({ success: true, count: deletedCount, data: { count: deletedCount, requested: ids.length } });
+});
+
+// POST /api/questions/bulk-topic - Multi-select bulk topic reassignment (Admin)
+questionRoutes.post("/bulk-topic", requirePermission("manage_questions"), async (c) => {
+  const user = c.get("user");
+  const body = await c.req.json().catch(() => null) as Record<string, unknown> | null;
+  const rawIds = body && !Array.isArray(body) ? body.ids : null;
+  const rawTopic = body && !Array.isArray(body) && typeof body.topic === "string" ? body.topic.trim() : "";
+  if (
+    !Array.isArray(rawIds) ||
+    rawIds.length < 1 ||
+    rawIds.length > 100 ||
+    rawIds.some((id) => typeof id !== "string" || !id.trim() || id.length > 128) ||
+    new Set(rawIds.map((id) => String(id).trim())).size !== rawIds.length
+  ) {
+    return c.json({ success: false, error: "Provide 1 to 100 distinct valid question IDs" }, 400);
+  }
+  if (rawTopic.length > 120) {
+    return c.json({ success: false, error: "Topic cannot exceed 120 characters" }, 400);
+  }
+  const ids = rawIds.map((id) => String(id).trim());
+  const db = c.env.DB;
+  const jsonIds = JSON.stringify(ids);
+  const updateStmt = db
+    .prepare("UPDATE questions SET topic = ? WHERE id IN (SELECT value FROM json_each(?))")
+    .bind(rawTopic, jsonIds);
+  const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
+    actionType: "QUESTION_BULK_TOPIC_UPDATED",
+    description: `Bulk updated topic to '${rawTopic || "(empty)"}' for ${ids.length} question(s)`,
+    targetType: "question",
+    targetId: "batch",
+    metadata: { requested: ids.length, topic: rawTopic },
+    condition: { sql: "changes() > 0", bindings: [] },
+  });
+  const results = await db.batch([updateStmt, auditStmt]);
+  const updatedCount = Number(results[0]?.meta?.changes || 0);
+  if (updatedCount < 1) {
+    return c.json({ success: false, error: "No matching questions remain" }, 404);
+  }
+  return c.json({ success: true, count: updatedCount, data: { count: updatedCount, topic: rawTopic } });
 });

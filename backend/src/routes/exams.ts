@@ -125,6 +125,18 @@ function examNameCascades(db: D1Database, id: string, name: string, auditId: str
   ];
 }
 
+function resolveSyllabusUploadedAt(row: ExamRow): number {
+  const direct = Number(row.syllabus_uploaded_at || 0);
+  if (direct > 0) return direct;
+  const rawUrl = String(row.syllabus_url || "");
+  const match = rawUrl.match(/[?&]v=(\d{10,16})/);
+  if (match) {
+    const parsed = Number(match[1]);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return 0;
+}
+
 function mapExamRow(row: ExamRow, emojiPlacement?: EmojiPlacementPublic) {
   return {
     id: row.id,
@@ -141,6 +153,8 @@ function mapExamRow(row: ExamRow, emojiPlacement?: EmojiPlacementPublic) {
     testNumber: row.test_number,
     syllabusUrl: row.syllabus_url || "",
     syllabusFileName: row.syllabus_file_name || "",
+    syllabusSizeBytes: Number(row.syllabus_size_bytes || 0),
+    syllabusUploadedAt: resolveSyllabusUploadedAt(row),
     generationPrompt: row.generation_prompt || "",
     aiPrompt: String(row.ai_prompt ?? row.generation_prompt ?? "").trim(),
     aiLanguage: normalizeAiLanguage(row.ai_language),
@@ -157,6 +171,7 @@ function mapExamRow(row: ExamRow, emojiPlacement?: EmojiPlacementPublic) {
     negativeMarkingValue: row.negative_marking_value ?? 0,
     parentExamId: row.parent_exam_id || "",
     publishMode: row.publish_mode || "inherit",
+    displayOrder: Number(row.display_order || 0),
     ...(emojiPlacement ? { emoji: emojiPlacement } : {}),
   };
 }
@@ -166,8 +181,12 @@ examRoutes.get("/", async (c) => {
   const cached = await matchStudentEdgeCache(c);
   if (cached) return cached;
   const db = getReadDb(c.env.DB);
+  const examCols = await getTableColumns(db, "exams");
+  const orderSql = examCols.has("display_order")
+    ? "ORDER BY display_order ASC, exam_name ASC"
+    : "ORDER BY exam_name ASC";
   const { results } = await db
-    .prepare("SELECT * FROM exams ORDER BY exam_name ASC")
+    .prepare(`SELECT * FROM exams ${orderSql}`)
     .all<ExamRow>();
 
   let examPlacements = new Map<string, EmojiPlacementPublic>();
@@ -345,6 +364,11 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
     insertCols.push("cutoffs_json");
     insertVals.push(cutoffsJson);
   }
+  if (examCols.has("display_order")) {
+    const maxOrder = await db.prepare("SELECT MAX(display_order) as m FROM exams").first<{ m: number | null }>();
+    insertCols.push("display_order");
+    insertVals.push((maxOrder?.m ?? -1) + 1);
+  }
 
   const insertStmt = db
     .prepare(
@@ -377,6 +401,47 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
     },
     201
   );
+});
+
+// PUT /api/exams/reorder - Persist Home & Admin exam display order (Admin)
+examRoutes.put("/reorder", requirePermission("manage_exams"), async (c) => {
+  const user = c.get("user");
+  const body = await c.req.json().catch(() => null) as Record<string, unknown> | null;
+  const rawIds = body && !Array.isArray(body) ? body.orderedIds : null;
+  if (
+    !Array.isArray(rawIds) ||
+    rawIds.length < 1 ||
+    rawIds.length > 200 ||
+    rawIds.some((id) => typeof id !== "string" || !id.trim() || id.length > 128) ||
+    new Set(rawIds.map((id) => String(id).trim())).size !== rawIds.length
+  ) {
+    return c.json({ success: false, error: "Provide 1 to 200 unique exam IDs in orderedIds" }, 400);
+  }
+  const orderedIds = rawIds.map((id) => String(id).trim());
+  const db = c.env.DB;
+  const examCols = await getTableColumns(db, "exams");
+  if (!examCols.has("display_order")) {
+    await db.prepare("ALTER TABLE exams ADD COLUMN display_order INTEGER NOT NULL DEFAULT 0").run().catch(() => {});
+  }
+  const { results: existing } = await db.prepare("SELECT id FROM exams").all<{ id: string }>();
+  const existingSet = new Set((existing || []).map((r) => r.id));
+  if (orderedIds.some((id) => !existingSet.has(id))) {
+    return c.json({ success: false, error: "One or more exams do not exist" }, 404);
+  }
+
+  const updateStmts = orderedIds.map((examId, idx) =>
+    db.prepare("UPDATE exams SET display_order = ? WHERE id = ?").bind(idx, examId)
+  );
+  const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
+    actionType: "EXAMS_REORDERED",
+    description: `Reordered ${orderedIds.length} exam(s)`,
+    targetType: "exam",
+    targetId: "batch",
+    metadata: { count: orderedIds.length },
+  });
+  await db.batch([...updateStmts, auditStmt]);
+  await purgeEdgeCache(c, ["/api/exams"]);
+  return c.json({ success: true, data: { orderedIds } });
 });
 
 // PUT /api/exams/:id - Full settings update (Admin)
@@ -839,12 +904,27 @@ examRoutes.post("/:id/syllabus", requirePermission("manage_syllabus"), async (c)
   // Non-user-controlled keys avoid path injection and timestamp collisions.
   const path = `syllabi/${crypto.randomUUID()}.pdf`;
   const storedLocation = await storage.uploadFile(path, pdfBytes, "application/pdf");
+  const uploadedAt = Date.now();
+  const syllabusSizeBytes = pdfBytes.byteLength;
   const refForUrl = storedLocation.startsWith("tg:") ? storedLocation : path;
-  const downloadUrl = `/api/exams/${encodeURIComponent(id)}/syllabus?k=${encodeURIComponent(refForUrl)}&v=${Date.now()}`;
+  const downloadUrl = `/api/exams/${encodeURIComponent(id)}/syllabus?k=${encodeURIComponent(refForUrl)}&v=${uploadedAt}`;
+
+  const examCols = await getTableColumns(db, "exams");
+  const setClauses = ["syllabus_url = ?", "syllabus_file_name = ?"];
+  const setBinds: Array<string | number> = [downloadUrl, fileName];
+  if (examCols.has("syllabus_size_bytes")) {
+    setClauses.push("syllabus_size_bytes = ?");
+    setBinds.push(syllabusSizeBytes);
+  }
+  if (examCols.has("syllabus_uploaded_at")) {
+    setClauses.push("syllabus_uploaded_at = ?");
+    setBinds.push(uploadedAt);
+  }
+  setBinds.push(id);
 
   const updateStmt = db
-    .prepare("UPDATE exams SET syllabus_url = ?, syllabus_file_name = ? WHERE id = ?")
-    .bind(downloadUrl, fileName, id);
+    .prepare(`UPDATE exams SET ${setClauses.join(", ")} WHERE id = ?`)
+    .bind(...setBinds);
 
   const user = c.get("user");
   const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
@@ -852,7 +932,7 @@ examRoutes.post("/:id/syllabus", requirePermission("manage_syllabus"), async (c)
     description: `Uploaded syllabus '${fileName}' for exam '${id}'`,
     targetType: "exam",
     targetId: id,
-    metadata: { fileName },
+    metadata: { fileName, syllabusSizeBytes, uploadedAt },
   });
 
   try {
@@ -868,7 +948,7 @@ examRoutes.post("/:id/syllabus", requirePermission("manage_syllabus"), async (c)
   }
 
   await purgeEdgeCache(c, ["/api/exams"]);
-  return c.json({ success: true, data: { syllabusUrl: downloadUrl, syllabusFileName: fileName } });
+  return c.json({ success: true, data: { syllabusUrl: downloadUrl, syllabusFileName: fileName, syllabusSizeBytes, syllabusUploadedAt: uploadedAt } });
 });
 
 // DELETE /api/exams/:id/syllabus - Remove syllabus PDF (Admin)
@@ -880,7 +960,11 @@ examRoutes.delete("/:id/syllabus", requirePermission("manage_syllabus"), async (
   const exam = await db.prepare("SELECT syllabus_url FROM exams WHERE id = ?").bind(id).first<ExamRow>();
   if (!exam) return c.json({ success: false, error: 'Exam not found' }, 404);
 
-  const updateStmt = db.prepare("UPDATE exams SET syllabus_url = '', syllabus_file_name = '' WHERE id = ?").bind(id);
+  const examCols = await getTableColumns(db, "exams");
+  const clearClauses = ["syllabus_url = ''", "syllabus_file_name = ''"];
+  if (examCols.has("syllabus_size_bytes")) clearClauses.push("syllabus_size_bytes = 0");
+  if (examCols.has("syllabus_uploaded_at")) clearClauses.push("syllabus_uploaded_at = 0");
+  const updateStmt = db.prepare(`UPDATE exams SET ${clearClauses.join(", ")} WHERE id = ?`).bind(id);
   const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
     actionType: "SYLLABUS_DELETED",
     description: `Removed syllabus for exam '${id}'`,

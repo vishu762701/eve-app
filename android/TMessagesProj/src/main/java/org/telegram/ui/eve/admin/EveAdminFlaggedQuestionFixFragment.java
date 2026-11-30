@@ -434,7 +434,7 @@ public class EveAdminFlaggedQuestionFixFragment extends BaseFragment {
         void bind(EveAdminModels.QuestionReportItem report) {
             String reason = !TextUtils.isEmpty(report.reason) ? report.reason : "Flagged Issue";
             titleView.setText(reason + " • " + report.status.toUpperCase(Locale.US));
-            String exam = !TextUtils.isEmpty(report.examName) ? report.examName : "Exam";
+            String exam = !TextUtils.isEmpty(report.examName) ? EveAnimatedEmojiHelper.stripMarkupToPlainText(report.examName) : "Exam";
             String reporter = !TextUtils.isEmpty(report.studentEmail) ? report.studentEmail : "Student";
             String when = EveAdminUiChrome.formatDateTime(report.timestamp);
             metaView.setText(exam + " • Reported by " + reporter + " • " + when);

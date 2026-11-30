@@ -95,6 +95,12 @@ generatedTestRoutes.get("/", async (c) => {
       avatarUrl: String(r.avatar_url || "").trim(),
       avatarEmoji: String(r.avatar_emoji || "").trim(),
       avatarColor: typeof r.avatar_color === "number" ? r.avatar_color : null,
+      ...(canManage ? {
+        promptUsed: String(r.prompt_used || ""),
+        syllabusUsed: String(r.syllabus_used || ""),
+        aiProvider: String(r.ai_provider || ""),
+        aiModel: String(r.ai_model || ""),
+      } : {}),
       questions: [],
     };
   });
@@ -103,6 +109,141 @@ generatedTestRoutes.get("/", async (c) => {
     return await storeStudentEdgeCache(c, c.json({ success: true, serverNow, data: list }));
   }
   return c.json({ success: true, serverNow, data: list });
+});
+
+// GET /api/generated-tests/failures - Recent failed generation attempts for Review Queue (Admin)
+generatedTestRoutes.get("/failures", requirePermission("manage_generated_tests"), async (c) => {
+  const db = getReadDb(c.env.DB);
+  const items: Array<{
+    id: string;
+    examId: string;
+    examName: string;
+    errorMessage: string;
+    source: string;
+    questionCount: number;
+    timestamp: number;
+  }> = [];
+
+  try {
+    const { results: jobs } = await db
+      .prepare(
+        `SELECT j.id, j.exam_id,
+                COALESCE(NULLIF(j.exam_name, ''), e.exam_name, '') as exam_name,
+                COALESCE(NULLIF(e.last_generation_error, ''), NULLIF(j.error_category, ''), 'Generation failed') as error_message,
+                j.source, j.requested_count as question_count,
+                COALESCE(j.completed_at, j.started_at) as ts
+         FROM generation_jobs j
+         LEFT JOIN exams e ON e.id = j.exam_id
+         WHERE j.status = 'failed'
+         ORDER BY ts DESC
+         LIMIT 50`
+      )
+      .all<{
+        id: string;
+        exam_id: string;
+        exam_name: string;
+        error_message: string;
+        source: string;
+        question_count: number;
+        ts: number;
+      }>();
+    for (const r of jobs || []) {
+      items.push({
+        id: r.id,
+        examId: r.exam_id,
+        examName: r.exam_name || "Exam",
+        errorMessage: r.error_message || "Generation failed",
+        source: r.source || "manual",
+        questionCount: Number(r.question_count || 0),
+        timestamp: Number(r.ts || 0),
+      });
+    }
+  } catch {}
+
+  if (items.length === 0) {
+    try {
+      const { results: logs } = await db
+        .prepare(
+          `SELECT id, exam_id, exam_name, message, timestamp
+           FROM generation_logs
+           WHERE status = 'failed'
+           ORDER BY timestamp DESC
+           LIMIT 50`
+        )
+        .all<{ id: string; exam_id: string; exam_name: string; message: string; timestamp: number }>();
+      for (const r of logs || []) {
+        items.push({
+          id: r.id,
+          examId: r.exam_id,
+          examName: r.exam_name || "Exam",
+          errorMessage: r.message || "Generation failed",
+          source: "log",
+          questionCount: 0,
+          timestamp: Number(r.timestamp || 0),
+        });
+      }
+    } catch {}
+  }
+
+  return c.json({ success: true, data: items });
+});
+
+// POST /api/generated-tests/bulk-status - Bulk approve/reject generated tests (Admin)
+generatedTestRoutes.post("/bulk-status", requirePermission("manage_generated_tests"), async (c) => {
+  const user = c.get("user");
+  const body = await c.req.json().catch(() => null) as Record<string, unknown> | null;
+  const rawIds = body && !Array.isArray(body) ? body.ids : null;
+  const rawStatus = body && !Array.isArray(body) && typeof body.status === "string" ? body.status.trim().toLowerCase() : "";
+  const status = rawStatus === "approved" ? "live" : rawStatus;
+  if (!["live", "rejected", "paused", "draft"].includes(status)) {
+    return c.json({ success: false, error: "Invalid bulk test status" }, 400);
+  }
+  if (
+    !Array.isArray(rawIds) ||
+    rawIds.length < 1 ||
+    rawIds.length > 100 ||
+    rawIds.some((id) => typeof id !== "string" || !id.trim() || id.length > 128) ||
+    new Set(rawIds.map((id) => String(id).trim())).size !== rawIds.length
+  ) {
+    return c.json({ success: false, error: "Provide 1 to 100 distinct valid test IDs" }, 400);
+  }
+  const ids = rawIds.map((id) => String(id).trim());
+  const db = c.env.DB;
+
+  if (status === "live") {
+    const placeholders = ids.map(() => "?").join(",");
+    const { results: rows } = await db
+      .prepare(`SELECT id, question_count, questions_json FROM generated_tests WHERE id IN (${placeholders})`)
+      .bind(...ids)
+      .all<{ id: string; question_count: number; questions_json: string }>();
+    for (const r of rows || []) {
+      try {
+        const validated = parseAndValidateQuestions(r.questions_json);
+        if (validated.length !== r.question_count) throw new Error();
+      } catch {
+        return c.json({ success: false, error: `Test '${r.id}' has invalid questions; repair before publishing` }, 400);
+      }
+    }
+  }
+
+  const updateStmt = db
+    .prepare("UPDATE generated_tests SET status = ? WHERE id IN (SELECT value FROM json_each(?))")
+    .bind(status, JSON.stringify(ids));
+  const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
+    actionType: "GENERATED_TESTS_BULK_STATUS_UPDATED",
+    description: `Bulk updated ${ids.length} generated test(s) to '${status}'`,
+    targetType: "generated_test",
+    targetId: "batch",
+    metadata: { count: ids.length, status },
+    condition: { sql: "changes() > 0", bindings: [] },
+  });
+  const results = await db.batch([updateStmt, auditStmt]);
+  const updatedCount = Number(results[0]?.meta?.changes || 0);
+  if (updatedCount < 1) {
+    return c.json({ success: false, error: "No matching generated tests found" }, 404);
+  }
+  await purgeEdgeCache(c, ["/api/generated-tests", "/api/exams"]);
+  return c.json({ success: true, count: updatedCount, data: { count: updatedCount, status } });
 });
 
 // GET /api/generated-tests/:id - Single generated test details
@@ -157,6 +298,12 @@ generatedTestRoutes.get("/:id", async (c) => {
       avatarUrl: String(row.avatar_url || "").trim(),
       avatarEmoji: String(row.avatar_emoji || "").trim(),
       avatarColor: typeof row.avatar_color === "number" ? row.avatar_color : null,
+      ...(canManage ? {
+        promptUsed: String(row.prompt_used || ""),
+        syllabusUsed: String(row.syllabus_used || ""),
+        aiProvider: String(row.ai_provider || ""),
+        aiModel: String(row.ai_model || ""),
+      } : {}),
       questions: (!canManage || hideAnswers(c)) ? questions.map((q) => ({ ...q, correctAnswer: "", correct_answer: "", answer: "", explanation: "", explanationHi: "", explanation_hi: "" })) : questions,
     },
   });

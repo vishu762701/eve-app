@@ -366,7 +366,7 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
                     item.attemptCount > 0 ? IconBackgroundColors.CYAN.top : IconBackgroundColors.GRAY.top,
                     item.attemptCount > 0 ? IconBackgroundColors.CYAN.bottom : IconBackgroundColors.GRAY.bottom,
                     R.drawable.msg_stats,
-                    item.examName,
+                    EveAnimatedEmojiHelper.decode(item.examName, null),
                     sub,
                     item.attemptCount > 0 ? String.format(Locale.US, "%.1f", item.highestScore) : "0"));
         }
@@ -387,7 +387,7 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
                     qTitle = qTitle.substring(0, 67) + "...";
                 }
                 String qSub = String.format(Locale.US, "%s • Q%d • %d attempts • %.0f%% acc",
-                        !TextUtils.isEmpty(q.examName) ? q.examName : "Exam",
+                        !TextUtils.isEmpty(q.examName) ? EveAnimatedEmojiHelper.stripMarkupToPlainText(q.examName) : "Exam",
                         q.questionNumber, q.attempts, q.accuracy);
                 items.add(SettingsActivity.SettingCell.Factory.of(
                         BASE_QUESTION_ID + i,
@@ -408,6 +408,7 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
         List<EveAdminModels.ExamAnalyticsItem> out = new ArrayList<>();
         for (EveAdminModels.ExamAnalyticsItem item : analytics) {
             if (item.examName.toLowerCase(Locale.US).contains(q)
+                    || EveAnimatedEmojiHelper.stripMarkupToPlainText(item.examName).toLowerCase(Locale.US).contains(q)
                     || item.category.toLowerCase(Locale.US).contains(q)) {
                 out.add(item);
             }

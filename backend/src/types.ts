@@ -74,6 +74,9 @@ export interface ExamRow {
   ai_prompt?: string;
   ai_language?: string;
   ai_difficulty?: string;
+  display_order?: number;
+  syllabus_size_bytes?: number;
+  syllabus_uploaded_at?: number;
 }
 
 export interface QuestionRow {
@@ -249,6 +252,8 @@ export interface GeneratedTestRow {
   avatar_url?: string;
   avatar_emoji?: string;
   avatar_color?: number | null;
+  ai_provider?: string;
+  ai_model?: string;
 }
 
 export interface AttemptSessionRow {

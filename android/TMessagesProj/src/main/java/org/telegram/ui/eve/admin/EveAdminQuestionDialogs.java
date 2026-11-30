@@ -1,97 +1,324 @@
 package org.telegram.ui.eve.admin;
 
 import android.app.Activity;
-import android.text.InputType;
-import android.widget.EditText;
-import android.widget.LinearLayout;
-import android.widget.TextView;
+import android.text.TextUtils;
 
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+
+import org.json.JSONArray;
 import org.json.JSONObject;
-import org.telegram.messenger.AndroidUtilities;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
-import org.telegram.ui.ActionBar.Theme;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 
 /**
- * Question Bank picker, CSV/JSON bulk import parser & dialog, and question editor dialogs.
+ * Question Bank picker, pure CSV/JSON bulk import validator/chunker,
+ * question field validation, and navigation helpers to native Question Editor
+ * and 2-step Bulk Import fragments.
  */
 public final class EveAdminQuestionDialogs {
 
+    public static final int MAX_QUESTION_LEN = 2000;
+    public static final int MAX_OPTION_LEN = 500;
+    public static final int MAX_EXPLANATION_LEN = 3000;
+    public static final int MAX_TOPIC_LEN = 120;
+    public static final int BATCH_CHUNK_LIMIT = 300;
+
     private EveAdminQuestionDialogs() {
+    }
+
+    public static final class QuestionValidationErrors {
+        public String questionError = "";
+        public String optionAError = "";
+        public String optionBError = "";
+        public String optionCError = "";
+        public String optionDError = "";
+        public String answerError = "";
+        public String topicError = "";
+        public String explanationError = "";
+        public String pyqError = "";
+
+        public boolean isValid() {
+            return questionError.isEmpty()
+                    && optionAError.isEmpty()
+                    && optionBError.isEmpty()
+                    && optionCError.isEmpty()
+                    && optionDError.isEmpty()
+                    && answerError.isEmpty()
+                    && topicError.isEmpty()
+                    && explanationError.isEmpty()
+                    && pyqError.isEmpty();
+        }
+
+        @NonNull
+        public String firstSummary() {
+            for (String e : new String[] {
+                    questionError, optionAError, optionBError, optionCError, optionDError,
+                    answerError, topicError, explanationError, pyqError }) {
+                if (!e.isEmpty()) return e;
+            }
+            return "";
+        }
+    }
+
+    @NonNull
+    public static QuestionValidationErrors validateQuestionFields(
+            @Nullable String questionText,
+            @Nullable String optA,
+            @Nullable String optB,
+            @Nullable String optC,
+            @Nullable String optD,
+            @Nullable String correctAnswer,
+            @Nullable String topic,
+            @Nullable String explanation,
+            boolean isPyq,
+            @Nullable String pyqYearRaw) {
+        QuestionValidationErrors errs = new QuestionValidationErrors();
+        String q = questionText != null ? questionText.trim() : "";
+        String a = optA != null ? optA.trim() : "";
+        String b = optB != null ? optB.trim() : "";
+        String c = optC != null ? optC.trim() : "";
+        String d = optD != null ? optD.trim() : "";
+        String ans = correctAnswer != null ? correctAnswer.trim().toUpperCase(Locale.US) : "";
+        String top = topic != null ? topic.trim() : "";
+        String exp = explanation != null ? explanation.trim() : "";
+
+        if (q.isEmpty()) {
+            errs.questionError = "Question text is required.";
+        } else if (q.length() > MAX_QUESTION_LEN) {
+            errs.questionError = "Question text cannot exceed " + MAX_QUESTION_LEN + " characters.";
+        }
+
+        if (a.isEmpty()) errs.optionAError = "Option A is required.";
+        else if (a.length() > MAX_OPTION_LEN) errs.optionAError = "Option A max " + MAX_OPTION_LEN + " chars.";
+
+        if (b.isEmpty()) errs.optionBError = "Option B is required.";
+        else if (b.length() > MAX_OPTION_LEN) errs.optionBError = "Option B max " + MAX_OPTION_LEN + " chars.";
+
+        if (c.isEmpty()) errs.optionCError = "Option C is required.";
+        else if (c.length() > MAX_OPTION_LEN) errs.optionCError = "Option C max " + MAX_OPTION_LEN + " chars.";
+
+        if (d.isEmpty()) errs.optionDError = "Option D is required.";
+        else if (d.length() > MAX_OPTION_LEN) errs.optionDError = "Option D max " + MAX_OPTION_LEN + " chars.";
+
+        if (errs.optionAError.isEmpty() && errs.optionBError.isEmpty()
+                && errs.optionCError.isEmpty() && errs.optionDError.isEmpty()) {
+            Map<String, String> seen = new HashMap<>();
+            String[] keys = new String[] { a, b, c, d };
+            String[] labels = new String[] { "A", "B", "C", "D" };
+            for (int i = 0; i < 4; i++) {
+                String norm = keys[i].toLowerCase(Locale.US);
+                if (seen.containsKey(norm)) {
+                    String msg = "Must be distinct from Option " + seen.get(norm) + ".";
+                    if (i == 1) errs.optionBError = msg;
+                    else if (i == 2) errs.optionCError = msg;
+                    else if (i == 3) errs.optionDError = msg;
+                } else {
+                    seen.put(norm, labels[i]);
+                }
+            }
+        }
+
+        if (!"A".equals(ans) && !"B".equals(ans) && !"C".equals(ans) && !"D".equals(ans)) {
+            errs.answerError = "Select correct answer A, B, C, or D.";
+        }
+        if (top.length() > MAX_TOPIC_LEN) {
+            errs.topicError = "Topic cannot exceed " + MAX_TOPIC_LEN + " characters.";
+        }
+        if (exp.length() > MAX_EXPLANATION_LEN) {
+            errs.explanationError = "Explanation cannot exceed " + MAX_EXPLANATION_LEN + " characters.";
+        }
+        if (isPyq && pyqYearRaw != null && !pyqYearRaw.trim().isEmpty()) {
+            try {
+                int yr = Integer.parseInt(pyqYearRaw.trim());
+                if (yr < 1950 || yr > 2035) {
+                    errs.pyqError = "Enter a PYQ year between 1950 and 2035.";
+                }
+            } catch (NumberFormatException ex) {
+                errs.pyqError = "PYQ year must be a 4-digit number.";
+            }
+        }
+        return errs;
+    }
+
+    public static final class BulkImportAnalysis {
+        public final String format;
+        public final int totalRows;
+        public final JSONArray uniqueValidQuestions;
+        public final List<String> invalidRows;
+        public final List<String> inFileDuplicates;
+        public final List<String> existingBankDuplicates;
+
+        public BulkImportAnalysis(
+                String format,
+                int totalRows,
+                JSONArray uniqueValidQuestions,
+                List<String> invalidRows,
+                List<String> inFileDuplicates,
+                List<String> existingBankDuplicates) {
+            this.format = format;
+            this.totalRows = totalRows;
+            this.uniqueValidQuestions = uniqueValidQuestions != null ? uniqueValidQuestions : new JSONArray();
+            this.invalidRows = invalidRows != null ? invalidRows : Collections.emptyList();
+            this.inFileDuplicates = inFileDuplicates != null ? inFileDuplicates : Collections.emptyList();
+            this.existingBankDuplicates = existingBankDuplicates != null ? existingBankDuplicates : Collections.emptyList();
+        }
+    }
+
+    @NonNull
+    public static String normalizeQuestionStem(@Nullable String raw) {
+        if (raw == null) return "";
+        return raw.trim()
+                .toLowerCase(Locale.US)
+                .replaceAll("^\\s*(?:q\\.?\\s*)?\\d+\\s*[.):-]\\s*", "")
+                .replaceAll("\\s+", " ")
+                .trim();
+    }
+
+    @NonNull
+    public static BulkImportAnalysis analyzeBulkImportWithDuplicates(
+            @Nullable String rawInput,
+            @Nullable String examId,
+            @Nullable Set<String> existingNormalizedStems) {
+        EveAdminDialogs.BulkImportParseResult parsed = parseBulkQuestionsInput(rawInput, examId);
+        Set<String> bankSet = existingNormalizedStems != null ? existingNormalizedStems : Collections.emptySet();
+        Set<String> inFileSet = new HashSet<>();
+        JSONArray uniqueOut = new JSONArray();
+        List<String> inFileDupes = new ArrayList<>();
+        List<String> existingDupes = new ArrayList<>();
+
+        for (int i = 0; i < parsed.validQuestions.length(); i++) {
+            JSONObject obj = parsed.validQuestions.optJSONObject(i);
+            if (obj == null) continue;
+            int rowNum = obj.optInt("_sourceRow", i + 1);
+            String qText = obj.optString("questionText", "");
+            String norm = normalizeQuestionStem(qText);
+            if (norm.isEmpty()) continue;
+            String preview = qText.length() > 48 ? qText.substring(0, 48) + "..." : qText;
+            if (inFileSet.contains(norm)) {
+                inFileDupes.add("Row #" + rowNum + " duplicate in input: " + preview);
+                continue;
+            }
+            if (bankSet.contains(norm)) {
+                existingDupes.add("Row #" + rowNum + " already exists in exam bank: " + preview);
+                continue;
+            }
+            inFileSet.add(norm);
+            JSONObject clean = new JSONObject();
+            try {
+                for (java.util.Iterator<String> it = obj.keys(); it.hasNext();) {
+                    String k = it.next();
+                    if (!"_sourceRow".equals(k)) {
+                        clean.put(k, obj.get(k));
+                    }
+                }
+            } catch (Exception ignored) {}
+            uniqueOut.put(clean);
+        }
+
+        int total = parsed.validQuestions.length() + parsed.errors.size();
+        return new BulkImportAnalysis(
+                parsed.format,
+                total,
+                uniqueOut,
+                parsed.errors,
+                inFileDupes,
+                existingDupes);
+    }
+
+    @NonNull
+    public static List<JSONArray> splitIntoChunks(@Nullable JSONArray questions, int maxChunkSize) {
+        List<JSONArray> chunks = new ArrayList<>();
+        if (questions == null || questions.length() == 0) {
+            return chunks;
+        }
+        int limit = Math.max(1, Math.min(BATCH_CHUNK_LIMIT, maxChunkSize));
+        JSONArray current = new JSONArray();
+        for (int i = 0; i < questions.length(); i++) {
+            JSONObject obj = questions.optJSONObject(i);
+            if (obj == null) continue;
+            current.put(obj);
+            if (current.length() >= limit) {
+                chunks.add(current);
+                current = new JSONArray();
+            }
+        }
+        if (current.length() > 0) {
+            chunks.add(current);
+        }
+        return chunks;
+    }
+
+    @NonNull
+    public static String buildCsvTemplate() {
+        return "questionText,optionA,optionB,optionC,optionD,correctAnswer,explanation,topic,isPyq,pyqYear,pyqPaper,questionTextHi,optionAHi,optionBHi,optionCHi,optionDHi,explanationHi\n"
+                + "\"Which Article guarantees Equality before Law?\",\"Article 14\",\"Article 19\",\"Article 21\",\"Article 32\",\"A\",\"Article 14 ensures equality before law.\",\"Polity\",true,2022,\"SSC CGL Tier 1\",\"विधि के समक्ष समता किस अनुच्छेद में है?\",\"अनुच्छेद 14\",\"अनुच्छेद 19\",\"अनुच्छेद 21\",\"अनुच्छेद 32\",\"अनुच्छेद 14 विधि के समक्ष समता प्रदान करता है।\"\n";
+    }
+
+    @NonNull
+    public static String buildJsonTemplate() {
+        return "[\n"
+                + "  {\n"
+                + "    \"questionText\": \"Which Article guarantees Equality before Law?\",\n"
+                + "    \"optionA\": \"Article 14\",\n"
+                + "    \"optionB\": \"Article 19\",\n"
+                + "    \"optionC\": \"Article 21\",\n"
+                + "    \"optionD\": \"Article 32\",\n"
+                + "    \"correctAnswer\": \"A\",\n"
+                + "    \"explanation\": \"Article 14 ensures equality before law.\",\n"
+                + "    \"topic\": \"Polity\",\n"
+                + "    \"isPyq\": true,\n"
+                + "    \"pyqYear\": 2022,\n"
+                + "    \"pyqPaper\": \"SSC CGL Tier 1\",\n"
+                + "    \"questionTextHi\": \"विधि के समक्ष समता किस अनुच्छेद में है?\",\n"
+                + "    \"optionAHi\": \"अनुच्छेद 14\",\n"
+                + "    \"optionBHi\": \"अनुच्छेद 19\",\n"
+                + "    \"optionCHi\": \"अनुच्छेद 21\",\n"
+                + "    \"optionDHi\": \"अनुच्छेद 32\",\n"
+                + "    \"explanationHi\": \"अनुच्छेद 14 विधि के समक्ष समता प्रदान करता है।\"\n"
+                + "  }\n"
+                + "]\n";
     }
 
     public static void showQuestionBankPicker(
             BaseFragment fragment,
             EveAdminRepository repo,
             List<EveAdminModels.AdminExamItem> exams) {
-        Activity activity = fragment.getParentActivity();
-        if (activity == null) return;
-        if (exams == null || exams.isEmpty()) {
-            EveAdminDialogUi.showError(fragment, "No exams available for Question Bank.");
-            return;
-        }
-        String[] labels = new String[exams.size()];
-        for (int i = 0; i < exams.size(); i++) {
-            labels[i] = exams.get(i).examName + " (" + exams.get(i).category + ")";
-        }
-        new AlertDialog.Builder(activity)
-                .setTitle("Question Bank — Pick Exam")
-                .setItems(labels, (d, which) -> loadAndShowExamQuestions(fragment, repo, exams.get(which)))
-                .setNegativeButton("Cancel", null)
-                .show();
-    }
-
-    private static void loadAndShowExamQuestions(
-            BaseFragment fragment,
-            EveAdminRepository repo,
-            EveAdminModels.AdminExamItem exam) {
-        EveAdminRepository.ResultCallback<List<EveAdminModels.AdminQuestionItem>> cb = EveAdminDialogUi.callback(fragment, questions -> {
-            Activity activity = fragment.getParentActivity();
-            if (activity == null) return;
-            String[] items = new String[questions.size() + 2];
-            items[0] = "+ Add New Question to " + exam.examName;
-            items[1] = "+ Bulk Import Questions (JSON)";
-            for (int i = 0; i < questions.size(); i++) {
-                EveAdminModels.AdminQuestionItem q = questions.get(i);
-                String snippet = q.questionText.length() > 64 ? q.questionText.substring(0, 64) + "..." : q.questionText;
-                items[i + 2] = (i + 1) + ". [" + q.correctAnswer + "] " + snippet;
-            }
-            new AlertDialog.Builder(activity)
-                    .setTitle(exam.examName + " Questions (" + questions.size() + ")")
-                    .setItems(items, (d, which) -> {
-                        if (which == 0) {
-                            showEditQuestionDialog(fragment, repo, exam, null, () -> loadAndShowExamQuestions(fragment, repo, exam));
-                        } else if (which == 1) {
-                            showBulkImportQuestionsDialog(fragment, repo, exam, () -> loadAndShowExamQuestions(fragment, repo, exam));
-                        } else {
-                            showQuestionActions(fragment, repo, exam, questions.get(which - 2), () -> loadAndShowExamQuestions(fragment, repo, exam));
-                        }
-                    })
-                    .setNegativeButton("Close", null)
-                    .show();
-        });
-        repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.fetchQuestions(token, exam.id)));
+        if (fragment == null) return;
+        fragment.presentFragment(new EveAdminExamPickerFragment(
+                "Question Bank",
+                "Pick exam",
+                EveAdminControlCenterActivity.KEY_LAST_QUESTIONS_EXAM_ID,
+                exams,
+                (pickerFragment, picked, allExams) -> pickerFragment.presentFragment(
+                        new EveAdminQuestionsFragment(picked), true)));
     }
 
     public static EveAdminDialogs.BulkImportParseResult parseBulkQuestionsInput(String rawInput, String examId) {
         String raw = rawInput != null ? rawInput.trim() : "";
         List<String> errors = new ArrayList<>();
-        org.json.JSONArray out = new org.json.JSONArray();
+        JSONArray out = new JSONArray();
         if (raw.isEmpty()) {
             errors.add("Input is empty.");
             return new EveAdminDialogs.BulkImportParseResult(out, errors, "empty");
         }
         if (raw.startsWith("[")) {
             try {
-                org.json.JSONArray arr = new org.json.JSONArray(raw);
+                JSONArray arr = new JSONArray(raw);
                 for (int i = 0; i < arr.length(); i++) {
                     JSONObject q = arr.optJSONObject(i);
                     if (q == null) {
-                        errors.add("Item #" + (i + 1) + " is not an object.");
+                        errors.add("Row #" + (i + 1) + ": item is not a JSON object.");
                         continue;
                     }
                     String qText = q.optString("questionText", "").trim();
@@ -100,12 +327,14 @@ public final class EveAdminQuestionDialogs {
                     String optC = q.optString("optionC", "").trim();
                     String optD = q.optString("optionD", "").trim();
                     String ans = q.optString("correctAnswer", "A").trim().toUpperCase(Locale.US);
-                    if (qText.isEmpty() || optA.isEmpty() || optB.isEmpty() || optC.isEmpty() || optD.isEmpty()) {
-                        errors.add("Item #" + (i + 1) + " missing questionText or options.");
-                        continue;
-                    }
-                    if (!"A".equals(ans) && !"B".equals(ans) && !"C".equals(ans) && !"D".equals(ans)) {
-                        errors.add("Item #" + (i + 1) + " invalid correctAnswer (" + ans + ").");
+                    String topic = q.optString("topic", "").trim();
+                    String exp = q.optString("explanation", "").trim();
+                    boolean isPyq = q.optBoolean("isPyq", q.optInt("isPyq", 0) == 1);
+                    String pyqYearStr = q.optInt("pyqYear", 0) > 0 ? String.valueOf(q.optInt("pyqYear")) : "";
+                    QuestionValidationErrors val = validateQuestionFields(
+                            qText, optA, optB, optC, optD, ans, topic, exp, isPyq, pyqYearStr);
+                    if (!val.isValid()) {
+                        errors.add("Row #" + (i + 1) + ": " + val.firstSummary());
                         continue;
                     }
                     JSONObject copy = new JSONObject(q.toString());
@@ -113,6 +342,7 @@ public final class EveAdminQuestionDialogs {
                         copy.put("examId", examId != null ? examId : "");
                     }
                     copy.put("correctAnswer", ans);
+                    copy.put("_sourceRow", i + 1);
                     out.put(copy);
                 }
                 return new EveAdminDialogs.BulkImportParseResult(out, errors, "JSON");
@@ -134,8 +364,9 @@ public final class EveAdminQuestionDialogs {
         }
         for (int r = startIdx; r < rows.size(); r++) {
             List<String> cols = rows.get(r);
+            int displayRow = r + 1;
             if (cols.size() < 6) {
-                errors.add("CSV row " + (r + 1) + " has fewer than 6 columns.");
+                errors.add("CSV row #" + displayRow + ": expected at least 6 columns (question, A, B, C, D, answer).");
                 continue;
             }
             String qText = cols.get(0).trim();
@@ -146,13 +377,26 @@ public final class EveAdminQuestionDialogs {
             String ans = cols.get(5).trim().toUpperCase(Locale.US);
             String explanation = cols.size() > 6 ? cols.get(6).trim() : "";
             String topic = cols.size() > 7 ? cols.get(7).trim() : "";
-            if (qText.isEmpty() || optA.isEmpty() || optB.isEmpty() || optC.isEmpty() || optD.isEmpty()) {
-                errors.add("CSV row " + (r + 1) + " missing question or options.");
+            String isPyqRaw = cols.size() > 8 ? cols.get(8).trim().toLowerCase(Locale.US) : "";
+            boolean isPyq = "true".equals(isPyqRaw) || "1".equals(isPyqRaw) || "yes".equals(isPyqRaw);
+            String pyqYearRaw = cols.size() > 9 ? cols.get(9).trim() : "";
+            String pyqPaper = cols.size() > 10 ? cols.get(10).trim() : "";
+            String qHi = cols.size() > 11 ? cols.get(11).trim() : "";
+            String aHi = cols.size() > 12 ? cols.get(12).trim() : "";
+            String bHi = cols.size() > 13 ? cols.get(13).trim() : "";
+            String cHi = cols.size() > 14 ? cols.get(14).trim() : "";
+            String dHi = cols.size() > 15 ? cols.get(15).trim() : "";
+            String expHi = cols.size() > 16 ? cols.get(16).trim() : "";
+
+            QuestionValidationErrors val = validateQuestionFields(
+                    qText, optA, optB, optC, optD, ans, topic, explanation, isPyq, pyqYearRaw);
+            if (!val.isValid()) {
+                errors.add("CSV row #" + displayRow + ": " + val.firstSummary());
                 continue;
             }
-            if (!"A".equals(ans) && !"B".equals(ans) && !"C".equals(ans) && !"D".equals(ans)) {
-                errors.add("CSV row " + (r + 1) + " invalid correctAnswer (" + ans + ").");
-                continue;
+            int pyqYear = 0;
+            if (!pyqYearRaw.isEmpty()) {
+                try { pyqYear = Integer.parseInt(pyqYearRaw); } catch (NumberFormatException ignored) {}
             }
             try {
                 JSONObject obj = new JSONObject();
@@ -165,9 +409,18 @@ public final class EveAdminQuestionDialogs {
                 obj.put("correctAnswer", ans);
                 obj.put("explanation", explanation);
                 obj.put("topic", topic);
+                obj.put("isPyq", isPyq);
+                obj.put("pyqYear", isPyq ? pyqYear : 0);
+                obj.put("pyqPaper", isPyq ? pyqPaper : "");
+                obj.put("questionTextHi", qHi);
+                obj.put("optionAHi", aHi);
+                obj.put("optionBHi", bHi);
+                obj.put("optionCHi", cHi);
+                obj.put("optionDHi", dHi);
+                obj.put("explanationHi", expHi);
+                obj.put("_sourceRow", displayRow);
                 out.put(obj);
             } catch (Exception ignored) {
-                // Literal JSON keys with trimmed String values cannot throw JSONException.
             }
         }
         return new EveAdminDialogs.BulkImportParseResult(out, errors, "CSV");
@@ -246,87 +499,8 @@ public final class EveAdminQuestionDialogs {
             String prefillText,
             Runnable onPickFile,
             Runnable onImported) {
-        Activity activity = fragment.getParentActivity();
-        if (activity == null) return;
-        Theme.ResourcesProvider rp = fragment.getResourceProvider();
-        LinearLayout container = EveAdminDialogUi.makeFormContainer(activity);
-        TextView previewBanner = new TextView(activity);
-        previewBanner.setTextSize(13);
-        previewBanner.setTextColor(Theme.getColor(Theme.key_dialogTextGray3, rp));
-        previewBanner.setPadding(0, AndroidUtilities.dp(4), 0, AndroidUtilities.dp(6));
-        previewBanner.setText("Paste JSON array or CSV (questionText,optionA,optionB,optionC,optionD,correctAnswer,explanation,topic).");
-        container.addView(previewBanner);
-
-        EditText input = EveAdminDialogUi.addField(activity, container,
-                "JSON array [...] or CSV rows",
-                prefillText != null ? prefillText : "",
-                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE,
-                rp);
-
-        Runnable refreshPreview = () -> {
-            EveAdminDialogs.BulkImportParseResult res = parseBulkQuestionsInput(EveAdminDialogUi.text(input), exam.id);
-            previewBanner.setText(String.format(Locale.US,
-                    "%s Preview: %d valid question(s), %d warning(s)%s",
-                    res.format,
-                    res.validQuestions.length(),
-                    res.errors.size(),
-                    res.errors.isEmpty() ? "" : (" — " + res.errors.get(0))));
-        };
-        if (prefillText != null && !prefillText.trim().isEmpty()) {
-            refreshPreview.run();
-        }
-        input.addTextChangedListener(new android.text.TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
-            @Override public void afterTextChanged(android.text.Editable s) { refreshPreview.run(); }
-        });
-
-        AlertDialog.Builder builder = new AlertDialog.Builder(activity, rp)
-                .setTitle("Bulk Import (JSON / CSV): " + exam.examName)
-                .setView(EveAdminDialogUi.wrapScroll(activity, container))
-                .setPositiveButton("Validate & Upload", (d, w) -> {
-                    EveAdminDialogs.BulkImportParseResult parsedRes = parseBulkQuestionsInput(EveAdminDialogUi.text(input), exam.id);
-                    if (parsedRes.validQuestions.length() == 0) {
-                        EveAdminDialogUi.showError(fragment, parsedRes.errors.isEmpty() ? "No valid questions found." : parsedRes.errors.get(0));
-                        return;
-                    }
-                    org.json.JSONArray parsed = parsedRes.validQuestions;
-                    EveAdminRepository.ResultCallback<String> cb = EveAdminDialogUi.callback(fragment, msg -> {
-                        EveAdminDialogUi.showInfo(fragment, msg);
-                        if (onImported != null) onImported.run();
-                    });
-                    repo.runWithAdminToken(cb, token -> {
-                        List<EveAdminModels.AdminQuestionItem> existing = repo.fetchQuestions(token, exam.id);
-                        java.util.Set<String> seenTexts = new java.util.HashSet<>();
-                        for (EveAdminModels.AdminQuestionItem ex : existing) {
-                            seenTexts.add(ex.questionText.trim().toLowerCase(Locale.US));
-                        }
-                        org.json.JSONArray deduped = new org.json.JSONArray();
-                        int skipped = 0;
-                        for (int i = 0; i < parsed.length(); i++) {
-                            JSONObject q = parsed.optJSONObject(i);
-                            if (q == null) continue;
-                            String qt = q.optString("questionText", "").trim().toLowerCase(Locale.US);
-                            if (qt.isEmpty() || seenTexts.contains(qt)) {
-                                skipped++;
-                                continue;
-                            }
-                            seenTexts.add(qt);
-                            deduped.put(q);
-                        }
-                        if (deduped.length() == 0) {
-                            repo.postSuccess(cb, "All " + skipped + " questions were empty or duplicates.");
-                            return;
-                        }
-                        int count = repo.batchImportQuestions(token, deduped);
-                        repo.postSuccess(cb, "Uploaded " + count + " " + parsedRes.format + " questions" + (skipped > 0 ? " (" + skipped + " duplicates skipped)." : "."));
-                    });
-                })
-                .setNegativeButton("Cancel", null);
-        if (onPickFile != null) {
-            builder.setNeutralButton("Pick .json / .csv", (d, w) -> onPickFile.run());
-        }
-        builder.show();
+        if (fragment == null) return;
+        fragment.presentFragment(new EveAdminBulkImportFragment(exam, prefillText, onImported));
     }
 
     public static void showQuestionActions(
@@ -335,24 +509,7 @@ public final class EveAdminQuestionDialogs {
             EveAdminModels.AdminExamItem exam,
             EveAdminModels.AdminQuestionItem q,
             Runnable onMutated) {
-        Activity activity = fragment.getParentActivity();
-        if (activity == null) return;
-        new AlertDialog.Builder(activity)
-                .setTitle("Question (" + q.topic + ")")
-                .setMessage(q.questionText + "\n\nA) " + q.optionA + "\nB) " + q.optionB + "\nC) " + q.optionC + "\nD) " + q.optionD + "\n\nAnswer: " + q.correctAnswer)
-                .setPositiveButton("Edit", (d, w) -> showEditQuestionDialog(fragment, repo, exam, q, onMutated))
-                .setNeutralButton("Delete", (d, w) -> {
-                    EveAdminRepository.ResultCallback<String> cb = EveAdminDialogUi.callback(fragment, msg -> {
-                        EveAdminDialogUi.showInfo(fragment, msg);
-                        if (onMutated != null) onMutated.run();
-                    });
-                    repo.runWithAdminToken(cb, token -> {
-                        repo.deleteQuestion(token, q.id);
-                        repo.postSuccess(cb, "Question deleted.");
-                    });
-                })
-                .setNegativeButton("Close", null)
-                .show();
+        showEditQuestionDialog(fragment, repo, exam, q, onMutated);
     }
 
     public static void showEditQuestionDialog(
@@ -361,60 +518,7 @@ public final class EveAdminQuestionDialogs {
             EveAdminModels.AdminExamItem exam,
             EveAdminModels.AdminQuestionItem existing,
             Runnable onSaved) {
-        Activity activity = fragment.getParentActivity();
-        if (activity == null) return;
-        LinearLayout container = EveAdminDialogUi.makeFormContainer(activity);
-        EditText qInput = EveAdminDialogUi.addField(activity, container, "Question Text", existing != null ? existing.questionText : "", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
-        EditText aInput = EveAdminDialogUi.addField(activity, container, "Option A", existing != null ? existing.optionA : "", InputType.TYPE_CLASS_TEXT);
-        EditText bInput = EveAdminDialogUi.addField(activity, container, "Option B", existing != null ? existing.optionB : "", InputType.TYPE_CLASS_TEXT);
-        EditText cInput = EveAdminDialogUi.addField(activity, container, "Option C", existing != null ? existing.optionC : "", InputType.TYPE_CLASS_TEXT);
-        EditText dInput = EveAdminDialogUi.addField(activity, container, "Option D", existing != null ? existing.optionD : "", InputType.TYPE_CLASS_TEXT);
-        EditText ansInput = EveAdminDialogUi.addField(activity, container, "Correct Answer (A, B, C or D)", existing != null ? existing.correctAnswer : "A", InputType.TYPE_CLASS_TEXT);
-        EditText topicInput = EveAdminDialogUi.addField(activity, container, "Topic", existing != null ? existing.topic : exam.category, InputType.TYPE_CLASS_TEXT);
-        EditText expInput = EveAdminDialogUi.addField(activity, container, "Explanation", existing != null ? existing.explanation : "", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
-
-        new AlertDialog.Builder(activity)
-                .setTitle(existing == null ? "Add Question" : "Edit Question")
-                .setView(EveAdminDialogUi.wrapScroll(activity, container))
-                .setPositiveButton("Save", (d, w) -> {
-                    String qText = EveAdminDialogUi.text(qInput);
-                    String a = EveAdminDialogUi.text(aInput);
-                    String b = EveAdminDialogUi.text(bInput);
-                    String c = EveAdminDialogUi.text(cInput);
-                    String dOpt = EveAdminDialogUi.text(dInput);
-                    String ans = EveAdminDialogUi.textOr(ansInput, "A").toUpperCase(Locale.US);
-                    String topic = EveAdminDialogUi.text(topicInput);
-                    String exp = EveAdminDialogUi.text(expInput);
-                    if (qText.isEmpty() || a.isEmpty() || b.isEmpty() || c.isEmpty() || dOpt.isEmpty()) {
-                        EveAdminDialogUi.showError(fragment, "Question and all four options are required.");
-                        return;
-                    }
-                    EveAdminRepository.ResultCallback<String> cb = EveAdminDialogUi.callback(fragment, msg -> {
-                        EveAdminDialogUi.showInfo(fragment, msg);
-                        if (onSaved != null) onSaved.run();
-                    });
-                    repo.runWithAdminToken(cb, token -> {
-                        if (existing == null) {
-                            repo.createQuestion(token, exam.id, qText, a, b, c, dOpt, ans, exp, topic);
-                            repo.postSuccess(cb, "Question added.");
-                        } else {
-                            repo.updateQuestion(token, existing.id, exam.id, qText, a, b, c, dOpt, ans, exp, topic);
-                            repo.postSuccess(cb, "Question updated.");
-                        }
-                    });
-                })
-                .setNegativeButton("Cancel", null)
-                .setNeutralButton("AI Format Explanation", (d, w) -> {
-                    String qText = EveAdminDialogUi.text(qInput);
-                    String exp = EveAdminDialogUi.text(expInput);
-                    if (qText.isEmpty()) {
-                        EveAdminDialogUi.showError(fragment, "Enter question text first.");
-                        return;
-                    }
-                    EveAdminRepository.ResultCallback<String> cb = EveAdminDialogUi.callback(fragment, formatted ->
-                            EveAdminDialogUi.showTextDialog(activity, "AI Formatted Explanation", formatted));
-                    repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.reformatExplanation(token, qText, exp)));
-                })
-                .show();
+        if (fragment == null) return;
+        fragment.presentFragment(new EveAdminQuestionEditorFragment(exam, existing, null, onSaved));
     }
 }

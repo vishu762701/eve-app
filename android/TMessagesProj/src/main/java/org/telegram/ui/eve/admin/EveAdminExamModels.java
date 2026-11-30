@@ -67,7 +67,10 @@ public final class EveAdminExamModels {
                     EveAdminSystemModels.clean(o, "lastGeneratedDate", ""),
                     EveAdminSystemModels.clean(o, "lastGenerationStatus", "idle"),
                     EveAdminSystemModels.clean(o, "lastGenerationError", ""),
-                    o.optLong("lastGenerationTime", 0L)
+                    o.optLong("lastGenerationTime", 0L),
+                    o.optLong("syllabusSizeBytes", 0L),
+                    o.optLong("syllabusUploadedAt", 0L),
+                    o.optInt("displayOrder", 0)
             ));
         }
         return out;
@@ -91,7 +94,30 @@ public final class EveAdminExamModels {
                     EveAdminSystemModels.clean(o, "validationError", ""),
                     EveAdminSystemModels.clean(o, "avatarUrl", ""),
                     EveAdminSystemModels.clean(o, "avatarEmoji", ""),
-                    o.isNull("avatarColor") ? -1 : o.optInt("avatarColor", -1)
+                    o.isNull("avatarColor") ? -1 : o.optInt("avatarColor", -1),
+                    EveAdminSystemModels.clean(o, "promptUsed", ""),
+                    EveAdminSystemModels.clean(o, "syllabusUsed", ""),
+                    EveAdminSystemModels.clean(o, "aiProvider", ""),
+                    EveAdminSystemModels.clean(o, "aiModel", "")
+            ));
+        }
+        return out;
+    }
+
+    public static List<EveAdminModels.FailedGenerationItem> parseFailedGenerationList(JSONArray arr) {
+        List<EveAdminModels.FailedGenerationItem> out = new ArrayList<>();
+        if (arr == null) return out;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            out.add(new EveAdminModels.FailedGenerationItem(
+                    EveAdminSystemModels.clean(o, "id", ""),
+                    EveAdminSystemModels.clean(o, "examId", ""),
+                    EveAdminSystemModels.clean(o, "examName", "Exam"),
+                    EveAdminSystemModels.clean(o, "errorMessage", "Generation failed"),
+                    EveAdminSystemModels.clean(o, "source", "manual"),
+                    o.optInt("questionCount", 0),
+                    o.optLong("timestamp", 0L)
             ));
         }
         return out;
@@ -113,7 +139,18 @@ public final class EveAdminExamModels {
                     EveAdminSystemModels.clean(o, "optionD", ""),
                     EveAdminSystemModels.clean(o, "correctAnswer", ""),
                     EveAdminSystemModels.clean(o, "explanation", ""),
-                    EveAdminSystemModels.clean(o, "topic", "")
+                    EveAdminSystemModels.clean(o, "topic", ""),
+                    o.optBoolean("isPyq", o.optInt("isPyq", 0) == 1),
+                    o.optInt("pyqYear", 0),
+                    EveAdminSystemModels.clean(o, "pyqPaper", ""),
+                    EveAdminSystemModels.clean(o, "questionTextHi", ""),
+                    EveAdminSystemModels.clean(o, "optionAHi", ""),
+                    EveAdminSystemModels.clean(o, "optionBHi", ""),
+                    EveAdminSystemModels.clean(o, "optionCHi", ""),
+                    EveAdminSystemModels.clean(o, "optionDHi", ""),
+                    EveAdminSystemModels.clean(o, "explanationHi", ""),
+                    o.optBoolean("isFlagged", false),
+                    o.optInt("flagCount", 0)
             ));
         }
         return out;

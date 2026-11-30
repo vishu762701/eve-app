@@ -164,7 +164,8 @@ public class EveAdminAttemptsBarChartView extends View implements Theme.Colorabl
 
             canvas.drawText(String.valueOf(val), cx, barTop - AndroidUtilities.dp(5), valuePaint);
 
-            String label = !TextUtils.isEmpty(item.examName) ? item.examName.trim() : "Exam";
+            String rawName = EveAnimatedEmojiHelper.stripMarkupToPlainText(item.examName).trim();
+            String label = !rawName.isEmpty() ? rawName : "Exam";
             int maxChars = count <= 4 ? 10 : 7;
             if (label.length() > maxChars) {
                 label = label.substring(0, maxChars - 1) + "…";

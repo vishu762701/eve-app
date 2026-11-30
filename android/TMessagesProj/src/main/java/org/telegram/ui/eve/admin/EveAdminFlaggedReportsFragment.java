@@ -301,7 +301,8 @@ public class EveAdminFlaggedReportsFragment extends BaseFragment {
             IconBackgroundColors badge = selected
                     ? IconBackgroundColors.BLUE
                     : (dismissed ? IconBackgroundColors.GREEN : IconBackgroundColors.ORANGE_DEEP);
-            String title = (selected ? "\u2713 " : "") + (!TextUtils.isEmpty(r.examName) ? r.examName : "Exam") + " • " + r.reason;
+            String examLabel = !TextUtils.isEmpty(r.examName) ? EveAnimatedEmojiHelper.stripMarkupToPlainText(r.examName) : "Exam";
+            String title = (selected ? "\u2713 " : "") + examLabel + " • " + r.reason;
             String sub = (!TextUtils.isEmpty(r.questionText) ? r.questionText : "No question snippet")
                     + (!TextUtils.isEmpty(r.studentEmail) ? (" • " + r.studentEmail) : "");
 
@@ -452,7 +453,7 @@ public class EveAdminFlaggedReportsFragment extends BaseFragment {
     private void showReportDetail(EveAdminModels.QuestionReportItem r) {
         Activity activity = getParentActivity();
         if (activity == null) return;
-        String msg = "Exam: " + (!TextUtils.isEmpty(r.examName) ? r.examName : "-")
+        String msg = "Exam: " + (!TextUtils.isEmpty(r.examName) ? EveAnimatedEmojiHelper.stripMarkupToPlainText(r.examName) : "-")
                 + "\nReason: " + r.reason
                 + "\nStatus: " + r.status
                 + "\nReporter: " + (!TextUtils.isEmpty(r.studentEmail) ? r.studentEmail : "-")
