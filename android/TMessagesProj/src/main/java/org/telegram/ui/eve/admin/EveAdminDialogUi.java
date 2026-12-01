@@ -24,7 +24,7 @@ import org.telegram.ui.Components.LayoutHelper;
  * Shared Telegram dialog/sheet form builders, text extractors, and error-aware callbacks
  * used across split Admin dialog helpers.
  */
-final class EveAdminDialogUi {
+public final class EveAdminDialogUi {
 
     interface Consumer<T> {
         void accept(T value);
