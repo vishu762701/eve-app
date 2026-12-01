@@ -1092,7 +1092,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
 
     private void showApplyDpToAllTestsDialog() {
         if (destroyed || exam == null) return;
-        int directCount = countTestsForExam(exam.id);
+        int directCount = computeExamTestSummary(exam.id, Collections.emptyList(), allTests).directTests;
         EveAdminDialogUi.showBulkApplyDpChooserDialog(
                 this,
                 repo,
@@ -1109,7 +1109,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
 
     private void applyCustomDpToAllTests(byte[] bytes, String mimeType, @Nullable String avatarEmojiDescriptor) {
         if (destroyed || exam == null || bytes == null || bytes.length == 0) return;
-        int directCount = countTestsForExam(exam.id);
+        int directCount = computeExamTestSummary(exam.id, Collections.emptyList(), allTests).directTests;
         EveAdminDialogUi.confirmAndUploadBulkMockTestDp(
                 this,
                 repo,
