@@ -52,6 +52,7 @@ export interface ExamRow {
   custom_prompt_notes: string;
   auto_generation_enabled: number;
   auto_gen_time: string;
+  auto_gen_count?: number;
   timezone: string;
   test_number: string;
   syllabus_url: string;
@@ -176,6 +177,9 @@ export interface NotificationRow {
   sticker_access_hash?: string | null;
   sticker_dc_id?: number | null;
   sticker_emoji?: string | null;
+  sticker_set_id?: string | null;
+  sticker_set_access_hash?: string | null;
+  sticker_mime_type?: string | null;
   image_url?: string | null;
   media_key?: string | null;
 }

@@ -251,6 +251,17 @@ public final class EveAdminExamsRepository {
         core.invalidateExamAndTestCaches(examId);
     }
 
+    public void updateExamAutoGenCount(String token, String examId, int autoGenCount) throws EveBackendClient.BackendException {
+        int clamped = Math.max(1, Math.min(10, autoGenCount));
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("autoGenCount", clamped);
+        } catch (JSONException ignored) {
+        }
+        core.client.putJsonRoot("/api/exams/" + EveAdminRepoCore.encode(examId), token, payload);
+        core.invalidateExamAndTestCaches(examId);
+    }
+
     public JSONObject uploadGeneratedTestAvatarImage(String token, String testId, byte[] imageBytes, String mimeType, String avatarEmojiDescriptor) throws EveBackendClient.BackendException {
         if (imageBytes == null || imageBytes.length == 0) {
             throw new IllegalArgumentException("Avatar image is empty");
@@ -324,6 +335,22 @@ public final class EveAdminExamsRepository {
         JSONObject root = core.client.postBinaryRoot(
                 "/api/exams/" + EveAdminRepoCore.encode(examId) + "/tests/avatar",
                 token, effectiveMime, imageBytes, headers);
+        core.invalidateExamAndTestCaches(examId);
+        return root != null ? root.optJSONObject("data") : null;
+    }
+
+    public JSONObject bulkSetExamTestsAvatarPlayback(
+            String token,
+            String examId,
+            String playbackMode) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("playbackMode", EveAnimatedEmojiHelper.normalizePlaybackMode(playbackMode));
+        } catch (JSONException ignored) {
+        }
+        JSONObject root = core.client.postJsonRoot(
+                "/api/exams/" + EveAdminRepoCore.encode(examId) + "/tests/avatar",
+                token, payload);
         core.invalidateExamAndTestCaches(examId);
         return root != null ? root.optJSONObject("data") : null;
     }

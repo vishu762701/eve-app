@@ -154,25 +154,55 @@ public final class EveAdminDialogUi {
             BaseFragment fragment,
             String currentDescriptor,
             Consumer<String> onNewDescriptorSelected) {
+        EveAnimatedEmojiHelper.AnimatedAvatarSpec spec = EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(currentDescriptor);
+        String currentMode = spec != null ? spec.playbackMode : EveAnimatedEmojiHelper.PLAYBACK_LOOP;
+        showPlaybackModeDialog(fragment, "Animation Playback", currentMode, false, mode -> {
+            String nextDescriptor = EveAnimatedEmojiHelper.withAvatarPlaybackMode(currentDescriptor, mode);
+            if (!nextDescriptor.isEmpty() && onNewDescriptorSelected != null) {
+                onNewDescriptorSelected.accept(nextDescriptor);
+            }
+        });
+    }
+
+    private static void showPlaybackModeDialog(
+            BaseFragment fragment,
+            String title,
+            String selectedMode,
+            boolean includeOffOption,
+            Consumer<String> onModeSelected) {
         if (fragment == null || fragment.getParentActivity() == null) {
             return;
         }
         Activity activity = fragment.getParentActivity();
         Theme.ResourcesProvider rp = fragment.getResourceProvider();
-        EveAnimatedEmojiHelper.AnimatedAvatarSpec spec = EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(currentDescriptor);
-        String currentMode = spec != null ? spec.playbackMode : EveAnimatedEmojiHelper.PLAYBACK_LOOP;
-        final String[] modes = new String[] {
-                EveAnimatedEmojiHelper.PLAYBACK_LOOP,
-                EveAnimatedEmojiHelper.PLAYBACK_ONCE,
-                EveAnimatedEmojiHelper.PLAYBACK_TWICE,
-                EveAnimatedEmojiHelper.PLAYBACK_THRICE
-        };
-        final String[] labels = new String[] {
-                "Always (Loop)",
-                "Once on Open (1x)",
-                "2 Times (2x)",
-                "3 Times (3x)"
-        };
+        final String[] modes = includeOffOption
+                ? new String[] {
+                        EveAnimatedEmojiHelper.PLAYBACK_LOOP,
+                        EveAnimatedEmojiHelper.PLAYBACK_ONCE,
+                        EveAnimatedEmojiHelper.PLAYBACK_TWICE,
+                        EveAnimatedEmojiHelper.PLAYBACK_THRICE,
+                        EveAnimatedEmojiHelper.PLAYBACK_OFF
+                }
+                : new String[] {
+                        EveAnimatedEmojiHelper.PLAYBACK_LOOP,
+                        EveAnimatedEmojiHelper.PLAYBACK_ONCE,
+                        EveAnimatedEmojiHelper.PLAYBACK_TWICE,
+                        EveAnimatedEmojiHelper.PLAYBACK_THRICE
+                };
+        final String[] labels = includeOffOption
+                ? new String[] {
+                        "Always (Loop)",
+                        "Once on Open (1x)",
+                        "2 Times on Open (2x)",
+                        "3 Times on Open (3x)",
+                        "Off (Static)"
+                }
+                : new String[] {
+                        "Always (Loop)",
+                        "Once on Open (1x)",
+                        "2 Times (2x)",
+                        "3 Times (3x)"
+                };
 
         LinearLayout list = new LinearLayout(activity);
         list.setOrientation(LinearLayout.VERTICAL);
@@ -181,25 +211,48 @@ public final class EveAdminDialogUi {
             final String mode = modes[i];
             DialogRadioCell cell = new DialogRadioCell(activity, true);
             cell.setBackground(Theme.getSelectorDrawable(false));
-            cell.setText(labels[i], mode.equals(currentMode), i < modes.length - 1);
+            cell.setText(labels[i], mode.equals(selectedMode), i < modes.length - 1);
             cell.setOnClickListener(v -> {
                 if (holder[0] != null) {
                     holder[0].dismiss();
                 }
-                String nextDescriptor = EveAnimatedEmojiHelper.withAvatarPlaybackMode(currentDescriptor, mode);
-                if (!nextDescriptor.isEmpty() && onNewDescriptorSelected != null) {
-                    onNewDescriptorSelected.accept(nextDescriptor);
+                if (onModeSelected != null) {
+                    onModeSelected.accept(mode);
                 }
             });
             list.addView(cell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
         }
         AlertDialog dialog = new AlertDialog.Builder(activity, rp)
-                .setTitle("Animation Playback")
+                .setTitle(title)
                 .setView(list)
                 .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
                 .create();
         holder[0] = dialog;
         fragment.showDialog(dialog);
+    }
+
+    static void showBulkMockTestsPlaybackDialog(
+            BaseFragment fragment,
+            EveAdminRepository repo,
+            EveAdminModels.AdminExamItem exam,
+            int animatedTestCount,
+            Runnable onUpdated) {
+        if (fragment == null || repo == null || exam == null) {
+            return;
+        }
+        String scopeLabel = animatedTestCount > 0
+                ? (animatedTestCount + " animated mock test" + (animatedTestCount == 1 ? "" : "s"))
+                : "all animated mock tests of '" + EveAnimatedEmojiHelper.stripMarkupToPlainText(exam.examName) + "'";
+        showPlaybackModeDialog(fragment, "DP Animation for All Tests", null, true, mode -> {
+            String modeLabel = EveAnimatedEmojiHelper.getPlaybackModeLabel(mode);
+            confirmAndRunBulkDpApply(
+                    fragment,
+                    "Set DP animation playback to '" + modeLabel + "' for " + scopeLabel + "?",
+                    cb -> repo.runWithAdminToken(cb, token ->
+                            repo.postSuccess(cb, repo.bulkSetExamTestsAvatarPlayback(token, exam.id, mode))),
+                    repo,
+                    onUpdated);
+        });
     }
 
     public static boolean isNotificationsSwitchTap(View rowView, float x) {
@@ -287,11 +340,13 @@ public final class EveAdminDialogUi {
             options.add("Use This Exam's Current DP");
         }
         options.add("Pick New Photo / Animated Emoji / Sticker");
+        options.add("Set DP Animation Playback (All Tests)");
 
         AlertDialog.Builder builder = new AlertDialog.Builder(activity, fragment.getResourceProvider());
         builder.setTitle("Apply DP to Mock Tests");
         builder.setItems(options.toArray(new CharSequence[0]), (d, which) -> {
-            if (canCopy && which == 0) {
+            String picked = which >= 0 && which < options.size() ? options.get(which) : "";
+            if ("Use This Exam's Current DP".equals(picked)) {
                 confirmAndRunBulkDpApply(
                         fragment,
                         "Apply this exam's current DP to " + countLabel + "?",
@@ -299,6 +354,8 @@ public final class EveAdminDialogUi {
                                 repo.postSuccess(cb, repo.bulkCopyExamAvatarToTests(token, exam.id))),
                         repo,
                         onUpdated);
+            } else if ("Set DP Animation Playback (All Tests)".equals(picked)) {
+                showBulkMockTestsPlaybackDialog(fragment, repo, exam, -1, onUpdated);
             } else if (onPickCustom != null) {
                 onPickCustom.run();
             }
@@ -351,7 +408,15 @@ public final class EveAdminDialogUi {
                         public void onSuccess(org.json.JSONObject data) {
                             repo.invalidateCache();
                             int updated = data != null ? data.optInt("updatedCount", 0) : 0;
-                            showInfo(fragment, "Applied DP to " + updated + " mock test" + (updated == 1 ? "" : "s") + ".");
+                            String playbackMode = data != null ? data.optString("playbackMode", "") : "";
+                            if (!playbackMode.isEmpty() && !data.has("avatarUrl")) {
+                                String label = EveAnimatedEmojiHelper.getPlaybackModeLabel(playbackMode);
+                                showInfo(fragment, updated > 0
+                                        ? ("Updated DP animation (" + label + ") on " + updated + " mock test" + (updated == 1 ? "" : "s") + ".")
+                                        : "No animated DP mock tests found to update.");
+                            } else {
+                                showInfo(fragment, "Applied DP to " + updated + " mock test" + (updated == 1 ? "" : "s") + ".");
+                            }
                             if (onUpdated != null) {
                                 onUpdated.run();
                             }

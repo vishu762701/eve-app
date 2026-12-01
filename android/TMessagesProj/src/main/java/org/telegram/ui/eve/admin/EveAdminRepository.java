@@ -230,6 +230,10 @@ public final class EveAdminRepository {
                 negativeMarkingText, publishMode, cutoffs, autoGenEnabled, autoGenTime);
     }
 
+    public void updateExamAutoGenCount(String token, String examId, int autoGenCount) throws EveBackendClient.BackendException {
+        exams.updateExamAutoGenCount(token, examId, autoGenCount);
+    }
+
     public JSONObject generateTestNow(
             String token, String examId, int questionCount, String testNumber, String customPromptNotes) throws EveBackendClient.BackendException {
         return exams.generateTestNow(token, examId, questionCount, testNumber, customPromptNotes, null, null);
@@ -439,6 +443,10 @@ public final class EveAdminRepository {
 
     public JSONObject bulkUploadExamTestsAvatarImage(String token, String examId, byte[] imageBytes, String mimeType, String avatarEmojiDescriptor) throws EveBackendClient.BackendException {
         return exams.bulkUploadExamTestsAvatarImage(token, examId, imageBytes, mimeType, avatarEmojiDescriptor);
+    }
+
+    public JSONObject bulkSetExamTestsAvatarPlayback(String token, String examId, String playbackMode) throws EveBackendClient.BackendException {
+        return exams.bulkSetExamTestsAvatarPlayback(token, examId, playbackMode);
     }
 
     public JSONObject bulkSetExamTestsAvatarEmoji(String token, String examId, String emoji, Integer colorIndex, boolean preserveAvatarUrl) throws EveBackendClient.BackendException {
@@ -849,6 +857,22 @@ public final class EveAdminRepository {
             long scheduledAtMs,
             boolean dispatchedToTelegram) throws EveBackendClient.BackendException {
         content.sendBroadcast(token, title, message, stickerDocId, stickerAccessHash, stickerDcId, stickerEmoji, scheduledAtMs, dispatchedToTelegram);
+    }
+
+    public void sendBroadcast(
+            String token,
+            String title,
+            String message,
+            String stickerDocId,
+            String stickerAccessHash,
+            int stickerDcId,
+            String stickerEmoji,
+            @Nullable String stickerSetId,
+            @Nullable String stickerSetAccessHash,
+            @Nullable String stickerMimeType,
+            long scheduledAtMs,
+            boolean dispatchedToTelegram) throws EveBackendClient.BackendException {
+        content.sendBroadcast(token, title, message, stickerDocId, stickerAccessHash, stickerDcId, stickerEmoji, stickerSetId, stickerSetAccessHash, stickerMimeType, scheduledAtMs, dispatchedToTelegram, null, null);
     }
 
     public void sendBroadcastWithImage(

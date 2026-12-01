@@ -92,6 +92,7 @@ public final class EveAdminModels {
         public final Map<String, Double> cutoffs;
         public final boolean autoGenerationEnabled;
         public final String autoGenTime;
+        public final int autoGenCount;
         public final String lastGeneratedDate;
         public final String lastGenerationStatus;
         public final String lastGenerationError;
@@ -216,7 +217,7 @@ public final class EveAdminModels {
                     syllabusFileName, syllabusUrl, imageUrl, avatarUrl, avatarEmoji, avatarColor,
                     aiPrompt, aiLanguage, aiDifficulty, cutoffs, autoGenerationEnabled, autoGenTime,
                     lastGeneratedDate, lastGenerationStatus, lastGenerationError, lastGenerationTimeMs,
-                    0L, 0L, 0);
+                    0L, 0L, 0, 1);
         }
 
         public AdminExamItem(
@@ -249,6 +250,45 @@ public final class EveAdminModels {
                 long syllabusSizeBytes,
                 long syllabusUploadedAtMs,
                 int displayOrder) {
+            this(id, examName, category, timeLimitMinutes, questionCount, testNumber,
+                    negativeMarkingText, publishMode, generationPrompt, parentExamId,
+                    syllabusFileName, syllabusUrl, imageUrl, avatarUrl, avatarEmoji, avatarColor,
+                    aiPrompt, aiLanguage, aiDifficulty, cutoffs, autoGenerationEnabled, autoGenTime,
+                    lastGeneratedDate, lastGenerationStatus, lastGenerationError, lastGenerationTimeMs,
+                    syllabusSizeBytes, syllabusUploadedAtMs, displayOrder, 1);
+        }
+
+        public AdminExamItem(
+                String id,
+                String examName,
+                String category,
+                int timeLimitMinutes,
+                int questionCount,
+                String testNumber,
+                String negativeMarkingText,
+                String publishMode,
+                String generationPrompt,
+                String parentExamId,
+                String syllabusFileName,
+                String syllabusUrl,
+                String imageUrl,
+                String avatarUrl,
+                String avatarEmoji,
+                int avatarColor,
+                String aiPrompt,
+                String aiLanguage,
+                String aiDifficulty,
+                Map<String, Double> cutoffs,
+                boolean autoGenerationEnabled,
+                String autoGenTime,
+                String lastGeneratedDate,
+                String lastGenerationStatus,
+                String lastGenerationError,
+                long lastGenerationTimeMs,
+                long syllabusSizeBytes,
+                long syllabusUploadedAtMs,
+                int displayOrder,
+                int autoGenCount) {
             this.id = id != null ? id : "";
             this.examName = examName != null ? examName : "Untitled Exam";
             this.category = category != null && !category.isEmpty() ? category : "General";
@@ -277,6 +317,7 @@ public final class EveAdminModels {
                     : Collections.emptyMap();
             this.autoGenerationEnabled = autoGenerationEnabled;
             this.autoGenTime = autoGenTime != null && !autoGenTime.trim().isEmpty() ? autoGenTime.trim() : "00:00";
+            this.autoGenCount = Math.max(1, Math.min(10, autoGenCount));
             this.lastGeneratedDate = lastGeneratedDate != null ? lastGeneratedDate.trim() : "";
             this.lastGenerationStatus = lastGenerationStatus != null && !lastGenerationStatus.trim().isEmpty() ? lastGenerationStatus.trim() : "idle";
             this.lastGenerationError = lastGenerationError != null ? lastGenerationError.trim() : "";
@@ -316,7 +357,7 @@ public final class EveAdminModels {
                     syllabusFileName, syllabusUrl, cleanUrl, cleanUrl, nextAvatarEmoji, nextAvatarColor,
                     aiPrompt, aiLanguage, aiDifficulty, cutoffs, autoGenerationEnabled, autoGenTime,
                     lastGeneratedDate, lastGenerationStatus, lastGenerationError, lastGenerationTimeMs,
-                    syllabusSizeBytes, syllabusUploadedAtMs, displayOrder);
+                    syllabusSizeBytes, syllabusUploadedAtMs, displayOrder, autoGenCount);
         }
 
         public AdminExamItem withAiSettings(String nextPrompt, String nextLanguage, String nextDifficulty) {
@@ -327,7 +368,7 @@ public final class EveAdminModels {
                     syllabusFileName, syllabusUrl, imageUrl, avatarUrl, avatarEmoji, avatarColor,
                     p, nextLanguage, nextDifficulty, cutoffs, autoGenerationEnabled, autoGenTime,
                     lastGeneratedDate, lastGenerationStatus, lastGenerationError, lastGenerationTimeMs,
-                    syllabusSizeBytes, syllabusUploadedAtMs, displayOrder);
+                    syllabusSizeBytes, syllabusUploadedAtMs, displayOrder, autoGenCount);
         }
 
         public AdminExamItem withSyllabus(String nextUrl, String nextFileName, long nextSizeBytes, long nextUploadedAtMs) {
@@ -337,7 +378,7 @@ public final class EveAdminModels {
                     nextFileName, nextUrl, imageUrl, avatarUrl, avatarEmoji, avatarColor,
                     aiPrompt, aiLanguage, aiDifficulty, cutoffs, autoGenerationEnabled, autoGenTime,
                     lastGeneratedDate, lastGenerationStatus, lastGenerationError, lastGenerationTimeMs,
-                    nextSizeBytes, nextUploadedAtMs, displayOrder);
+                    nextSizeBytes, nextUploadedAtMs, displayOrder, autoGenCount);
         }
 
         public AdminExamItem withExtendedSettings(
@@ -356,7 +397,17 @@ public final class EveAdminModels {
                     syllabusFileName, syllabusUrl, imageUrl, avatarUrl, avatarEmoji, avatarColor,
                     aiPrompt, aiLanguage, aiDifficulty, nextCutoffs, nextAutoGenEnabled, nextAutoGenTime,
                     lastGeneratedDate, lastGenerationStatus, lastGenerationError, lastGenerationTimeMs,
-                    syllabusSizeBytes, syllabusUploadedAtMs, displayOrder);
+                    syllabusSizeBytes, syllabusUploadedAtMs, displayOrder, autoGenCount);
+        }
+
+        public AdminExamItem withAutoGenCount(int nextAutoGenCount) {
+            return new AdminExamItem(
+                    id, examName, category, timeLimitMinutes, questionCount, testNumber,
+                    negativeMarkingText, publishMode, generationPrompt, parentExamId,
+                    syllabusFileName, syllabusUrl, imageUrl, avatarUrl, avatarEmoji, avatarColor,
+                    aiPrompt, aiLanguage, aiDifficulty, cutoffs, autoGenerationEnabled, autoGenTime,
+                    lastGeneratedDate, lastGenerationStatus, lastGenerationError, lastGenerationTimeMs,
+                    syllabusSizeBytes, syllabusUploadedAtMs, displayOrder, nextAutoGenCount);
         }
 
         public boolean hasCustomAvatar() {

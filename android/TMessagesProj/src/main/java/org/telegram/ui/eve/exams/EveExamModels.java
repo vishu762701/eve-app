@@ -43,6 +43,7 @@ public final class EveExamModels {
         public final String syllabusUrl;
         public final String syllabusFileName;
         public final Map<String, Double> cutoffs;
+        public final int autoGenCount;
 
         public ExamSummary(
                 String id,
@@ -128,6 +129,34 @@ public final class EveExamModels {
                 String syllabusUrl,
                 String syllabusFileName,
                 Map<String, Double> cutoffs) {
+            this(id, examName, timeLimitMinutes, category, questionCount, testNumber,
+                    negativeMarkingText, parentExamId, publishMode, lastGenerationTimeMs,
+                    liveTestCount, nextTestLabel, latestTestTimestampSec, isPinned,
+                    avatarUrl, avatarEmoji, avatarColor, syllabusUrl, syllabusFileName, cutoffs, 1);
+        }
+
+        public ExamSummary(
+                String id,
+                String examName,
+                int timeLimitMinutes,
+                String category,
+                int questionCount,
+                String testNumber,
+                String negativeMarkingText,
+                String parentExamId,
+                String publishMode,
+                long lastGenerationTimeMs,
+                int liveTestCount,
+                String nextTestLabel,
+                int latestTestTimestampSec,
+                boolean isPinned,
+                String avatarUrl,
+                String avatarEmoji,
+                int avatarColor,
+                String syllabusUrl,
+                String syllabusFileName,
+                Map<String, Double> cutoffs,
+                int autoGenCount) {
             this.id = id != null ? id : "";
             this.examName = examName != null ? examName : "";
             this.timeLimitMinutes = timeLimitMinutes;
@@ -150,6 +179,7 @@ public final class EveExamModels {
             this.cutoffs = cutoffs != null && !cutoffs.isEmpty()
                     ? Collections.unmodifiableMap(new LinkedHashMap<>(cutoffs))
                     : Collections.emptyMap();
+            this.autoGenCount = Math.max(1, Math.min(10, autoGenCount));
         }
 
         public ExamSummary withPinned(boolean nextPinned) {
@@ -157,7 +187,7 @@ public final class EveExamModels {
                     id, examName, timeLimitMinutes, category, questionCount, testNumber,
                     negativeMarkingText, parentExamId, publishMode, lastGenerationTimeMs,
                     liveTestCount, nextTestLabel, latestTestTimestampSec, nextPinned,
-                    avatarUrl, avatarEmoji, avatarColor, syllabusUrl, syllabusFileName, cutoffs);
+                    avatarUrl, avatarEmoji, avatarColor, syllabusUrl, syllabusFileName, cutoffs, autoGenCount);
         }
 
         public boolean hasSyllabus() {
@@ -582,9 +612,12 @@ public final class EveExamModels {
         public final int stickerDcId;
         public final String stickerEmoji;
         public final String imageUrl;
+        public final String stickerSetId;
+        public final String stickerSetAccessHash;
+        public final String stickerMimeType;
 
         public BroadcastItem(String id, String title, String message, String type, long sentAtMs) {
-            this(id, title, message, type, sentAtMs, "", "", 0, "", "");
+            this(id, title, message, type, sentAtMs, "", "", 0, "", "", "", "", "");
         }
 
         public BroadcastItem(
@@ -597,7 +630,7 @@ public final class EveExamModels {
                 String stickerAccessHash,
                 int stickerDcId,
                 String stickerEmoji) {
-            this(id, title, message, type, sentAtMs, stickerDocId, stickerAccessHash, stickerDcId, stickerEmoji, "");
+            this(id, title, message, type, sentAtMs, stickerDocId, stickerAccessHash, stickerDcId, stickerEmoji, "", "", "", "");
         }
 
         public BroadcastItem(
@@ -611,6 +644,23 @@ public final class EveExamModels {
                 int stickerDcId,
                 String stickerEmoji,
                 String imageUrl) {
+            this(id, title, message, type, sentAtMs, stickerDocId, stickerAccessHash, stickerDcId, stickerEmoji, imageUrl, "", "", "");
+        }
+
+        public BroadcastItem(
+                String id,
+                String title,
+                String message,
+                String type,
+                long sentAtMs,
+                String stickerDocId,
+                String stickerAccessHash,
+                int stickerDcId,
+                String stickerEmoji,
+                String imageUrl,
+                String stickerSetId,
+                String stickerSetAccessHash,
+                String stickerMimeType) {
             this.id = id != null ? id : "";
             this.title = title != null ? title : "";
             this.message = message != null ? message : "";
@@ -621,6 +671,9 @@ public final class EveExamModels {
             this.stickerDcId = Math.max(0, stickerDcId);
             this.stickerEmoji = stickerEmoji != null ? stickerEmoji : "";
             this.imageUrl = imageUrl != null ? imageUrl.trim() : "";
+            this.stickerSetId = stickerSetId != null ? stickerSetId.trim() : "";
+            this.stickerSetAccessHash = stickerSetAccessHash != null ? stickerSetAccessHash.trim() : "";
+            this.stickerMimeType = stickerMimeType != null ? stickerMimeType.trim() : "";
         }
 
         public boolean hasSticker() {

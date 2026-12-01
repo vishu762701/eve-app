@@ -48,7 +48,6 @@ public class EveSubExamsFragment extends BaseFragment {
     private static final int MENU_MORE = 2;
     private static final int SUB_LEADERBOARD = 101;
     private static final int SUB_HISTORY = 102;
-    private static final int SUB_ANNOUNCEMENTS = 103;
     private static final int SUB_EXAM_INFO = 104;
     private static final int SUB_DOWNLOAD_SYLLABUS = 105;
     private static final int SUB_MANAGE_EXAM = 106;
@@ -139,8 +138,6 @@ public class EveSubExamsFragment extends BaseFragment {
                             openParentLeaderboard();
                         } else if (id == SUB_HISTORY) {
                             presentFragment(new EveResultHistoryFragment());
-                        } else if (id == SUB_ANNOUNCEMENTS) {
-                            EveTelegramSessionManager.getInstance().openAnnouncementsDestination(EveSubExamsFragment.this);
                         } else if (id == SUB_EXAM_INFO) {
                             showExamInfoDialog();
                         } else if (id == SUB_DOWNLOAD_SYLLABUS) {
@@ -197,7 +194,6 @@ public class EveSubExamsFragment extends BaseFragment {
             SimpleActionBarMenuItem moreItem = menu.addItem(MENU_MORE, R.drawable.ic_ab_other, getResourceProvider());
             moreItem.addSubItem(SUB_LEADERBOARD, R.drawable.msg_stats, LocaleController.getString(R.string.EveLeaderboard));
             moreItem.addSubItem(SUB_HISTORY, R.drawable.msg_recent, LocaleController.getString(R.string.EveResultHistory));
-            moreItem.addSubItem(SUB_ANNOUNCEMENTS, R.drawable.msg_notifications, "Announcements & Polls");
             moreItem.addSubItem(SUB_EXAM_INFO, R.drawable.msg_info, "Exam Info");
             if (parentExam.hasSyllabus()) {
                 moreItem.addSubItem(SUB_DOWNLOAD_SYLLABUS, R.drawable.msg_view_file, "Download Syllabus PDF");

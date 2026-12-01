@@ -3,8 +3,36 @@
 // ============================================================================
 
 import { runGeneration, GenerationBusyError } from "../services/generation";
-import { getIstTimeAndDate, GeminiProviderError } from "../ai/generator";
+import { getIstTimeAndDate, GeminiProviderError, incrementTestNumber } from "../ai/generator";
 import { Env, ExamRow } from "../types";
+
+async function resolveInitialScheduledTestNumber(db: D1Database, exam: ExamRow): Promise<string> {
+  const configured = String(exam.test_number || "Test 1").trim() || "Test 1";
+  const match = configured.match(/^(.*?)(\d+)$/);
+  if (!match) {
+    return configured;
+  }
+  const prefix = match[1];
+  let nextNum = parseInt(match[2], 10);
+  try {
+    const { results } = await db
+      .prepare("SELECT test_number FROM generated_tests WHERE exam_id = ?")
+      .bind(exam.id)
+      .all<{ test_number?: string }>();
+    for (const row of results || []) {
+      const m = String(row?.test_number || "").trim().match(/(\d+)$/);
+      if (m) {
+        const existingNum = parseInt(m[1], 10);
+        if (Number.isFinite(existingNum) && existingNum >= nextNum) {
+          nextNum = existingNum + 1;
+        }
+      }
+    }
+  } catch {
+    // Fallback to configured exam.test_number if query fails.
+  }
+  return `${prefix}${nextNum}`;
+}
 
 export async function handleScheduledTestGeneration(event: ScheduledEvent, env: Env, ctx: ExecutionContext) {
   const db = env.DB;
@@ -99,18 +127,31 @@ export async function handleScheduledTestGeneration(event: ScheduledEvent, env: 
       continue;
     }
 
-    try {
-      await runGeneration(
-        env,
-        exam,
-        Number(exam.question_count || 20),
-        exam.test_number || "Test 1",
-        exam.ai_prompt || exam.generation_prompt || exam.custom_prompt_notes || "",
-        "scheduled",
-        `scheduled:${exam.id}:${todayDate}`
-      );
-    } catch (err) {
-      console.warn("Scheduled generation:", err instanceof GenerationBusyError ? "BUSY" : err instanceof GeminiProviderError ? err.code : "GENERATION_FAILED");
+    const count = Math.max(1, Math.min(10, Number((exam as any).auto_gen_count || 1)));
+    let currentTestNumber = await resolveInitialScheduledTestNumber(db, exam);
+    const prompt = exam.ai_prompt || exam.generation_prompt || exam.custom_prompt_notes || "";
+
+    for (let i = 0; i < count; i++) {
+      const runTestNumber = currentTestNumber;
+      const examForRun: ExamRow = { ...exam, test_number: runTestNumber };
+      try {
+        const result = await runGeneration(
+          env,
+          examForRun,
+          Number(exam.question_count || 20),
+          runTestNumber,
+          prompt,
+          "scheduled",
+          `scheduled:${exam.id}:${todayDate}:${i + 1}`
+        );
+        currentTestNumber = result?.nextTestNumber || incrementTestNumber(runTestNumber);
+      } catch (err) {
+        console.warn(
+          `Scheduled generation (${i + 1}/${count}) for ${examId}:`,
+          err instanceof GenerationBusyError ? "BUSY" : err instanceof GeminiProviderError ? err.code : "GENERATION_FAILED"
+        );
+        currentTestNumber = incrementTestNumber(runTestNumber);
+      }
     }
   }
 }

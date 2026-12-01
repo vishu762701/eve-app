@@ -912,7 +912,10 @@ public final class EveExamRepository {
                         cleanOptString(obj, "stickerAccessHash", cleanOptString(obj, "sticker_access_hash", "")),
                         obj.optInt("stickerDcId", obj.optInt("sticker_dc_id", 0)),
                         cleanOptString(obj, "stickerEmoji", cleanOptString(obj, "sticker_emoji", "")),
-                        cleanOptString(obj, "imageUrl", cleanOptString(obj, "image_url", ""))
+                        cleanOptString(obj, "imageUrl", cleanOptString(obj, "image_url", "")),
+                        cleanOptString(obj, "stickerSetId", cleanOptString(obj, "sticker_set_id", "")),
+                        cleanOptString(obj, "stickerSetAccessHash", cleanOptString(obj, "sticker_set_access_hash", "")),
+                        cleanOptString(obj, "stickerMimeType", cleanOptString(obj, "sticker_mime_type", ""))
                 ));
             }
         }
@@ -1765,7 +1768,8 @@ public final class EveExamRepository {
                     obj.isNull("avatarColor") ? -1 : obj.optInt("avatarColor", -1),
                     firstNonEmpty(obj, "syllabusUrl", "syllabus_url"),
                     firstNonEmpty(obj, "syllabusFileName", "syllabus_file_name"),
-                    parseCutoffsMap(obj.optJSONObject("cutoffs"))
+                    parseCutoffsMap(obj.optJSONObject("cutoffs")),
+                    Math.max(1, Math.min(10, obj.optInt("autoGenCount", obj.optInt("auto_gen_count", 1))))
             );
             if (!mainExamsOnly || summary.isMainExam()) {
                 list.add(summary);

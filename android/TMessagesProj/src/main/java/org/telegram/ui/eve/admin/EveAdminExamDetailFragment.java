@@ -68,6 +68,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
 
     private static final int ID_AUTO_GEN_SWITCH = 208;
     private static final int ID_PICK_DAILY_TIME = 209;
+    private static final int ID_AUTO_GEN_COUNT = 212;
     private static final int ID_LAST_RUN_STATUS = 210;
     private static final int ID_GENERATE_TEST = 202;
     private static final int ID_OPEN_REVIEW_QUEUE = 211;
@@ -529,6 +530,10 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                         ? ("Scheduled daily at " + exam.autoGenTime + " IST")
                         : "Daily auto-generation is currently off",
                 exam.autoGenTime + " IST"));
+        items.add(UItem.asButton(
+                ID_AUTO_GEN_COUNT,
+                "Tests per Run",
+                formatAutoGenCountLabel(exam.autoGenCount)));
         String lastRunLabel = !TextUtils.isEmpty(exam.lastGenerationStatus) ? exam.lastGenerationStatus : "idle";
         String lastRunTime = exam.lastGenerationTimeMs > 0L
                 ? EveAdminUiChrome.formatDateTime(exam.lastGenerationTimeMs)
@@ -676,6 +681,9 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 break;
             case ID_PICK_DAILY_TIME:
                 openDailyTimePicker();
+                break;
+            case ID_AUTO_GEN_COUNT:
+                openTestsPerRunPicker();
                 break;
             case ID_LAST_RUN_STATUS:
                 if ("failed".equalsIgnoreCase(exam.lastGenerationStatus)) {
@@ -826,6 +834,107 @@ public class EveAdminExamDetailFragment extends BaseFragment {
             String formatted = String.format(Locale.US, "%02d:%02d", h, m);
             saveAutoGenSchedule(exam.autoGenerationEnabled, formatted);
         }, hour, min, true).show();
+    }
+
+    private static String formatAutoGenCountLabel(int count) {
+        int clamped = Math.max(1, Math.min(10, count));
+        return clamped == 1 ? "1 test" : (clamped + " tests (back-to-back)");
+    }
+
+    private void openTestsPerRunPicker() {
+        Activity act = getParentActivity();
+        if (act == null || exam == null) return;
+        final String[] options = new String[] {
+                "1 test",
+                "2 tests (back-to-back)",
+                "3 tests (back-to-back)",
+                "4 tests (back-to-back)",
+                "5 tests (back-to-back)",
+                "Custom (1–10)..."
+        };
+        showDialog(new AlertDialog.Builder(act, getResourceProvider())
+                .setTitle("Tests per Run")
+                .setItems(options, (d, which) -> {
+                    if (which >= 0 && which <= 4) {
+                        saveAutoGenCount(which + 1);
+                    } else if (which == 5) {
+                        openCustomTestsPerRunDialog();
+                    }
+                })
+                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
+                .create());
+    }
+
+    private void openCustomTestsPerRunDialog() {
+        Activity act = getParentActivity();
+        if (act == null || exam == null) return;
+        Theme.ResourcesProvider rp = getResourceProvider();
+        LinearLayout container = new LinearLayout(act);
+        container.setOrientation(LinearLayout.VERTICAL);
+        container.setPadding(dp(24), dp(8), dp(24), dp(4));
+
+        EditTextBoldCursor input = new EditTextBoldCursor(act);
+        input.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        input.setText(String.valueOf(exam.autoGenCount));
+        input.setSelection(input.getText() != null ? input.getText().length() : 0);
+        input.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
+        input.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, rp));
+        input.setHintTextColor(Theme.getColor(Theme.key_dialogTextHint, rp));
+        input.setHint("Enter 1 to 10");
+        input.setLineColors(
+                Theme.getColor(Theme.key_windowBackgroundWhiteInputField, rp),
+                Theme.getColor(Theme.key_windowBackgroundWhiteInputFieldActivated, rp),
+                Theme.getColor(Theme.key_text_RedRegular, rp));
+        container.addView(input, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        AlertDialog dialog = new AlertDialog.Builder(act, rp)
+                .setTitle("Custom Tests per Run (1–10)")
+                .setView(container)
+                .setPositiveButton("Save", (d, w) -> {
+                    String raw = input.getText() != null ? input.getText().toString().trim() : "";
+                    int parsed;
+                    try {
+                        parsed = Integer.parseInt(raw);
+                    } catch (Throwable ignored) {
+                        BulletinFactory.of(this).createErrorBulletin("Enter a number between 1 and 10.").show();
+                        return;
+                    }
+                    if (parsed < 1 || parsed > 10) {
+                        BulletinFactory.of(this).createErrorBulletin("Enter a number between 1 and 10.").show();
+                        return;
+                    }
+                    saveAutoGenCount(parsed);
+                })
+                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
+                .create();
+        showDialog(dialog);
+    }
+
+    private void saveAutoGenCount(int nextCount) {
+        if (destroyed || exam == null) return;
+        int clamped = Math.max(1, Math.min(10, nextCount));
+        EveAdminRepository.ResultCallback<String> cb = new EveAdminRepository.ResultCallback<String>() {
+            @Override
+            public void onSuccess(String msg) {
+                if (destroyed) return;
+                exam = exam.withAutoGenCount(clamped);
+                updateList();
+                BulletinFactory.of(EveAdminExamDetailFragment.this)
+                        .createSimpleBulletin(R.raw.contact_check, msg).show();
+                notifyParentAndReload();
+            }
+
+            @Override
+            public void onError(String message, int httpStatus) {
+                if (destroyed) return;
+                BulletinFactory.of(EveAdminExamDetailFragment.this)
+                        .createErrorBulletin(!TextUtils.isEmpty(message) ? message : "Failed to save Tests per Run.").show();
+            }
+        };
+        repo.runWithAdminToken(cb, token -> {
+            repo.updateExamAutoGenCount(token, exam.id, clamped);
+            repo.postSuccess(cb, "Tests per run: " + formatAutoGenCountLabel(clamped));
+        });
     }
 
     private void showSyllabusActions() {

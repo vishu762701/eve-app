@@ -36,6 +36,17 @@ function normalizeAiDifficulty(raw: unknown): string {
   return VALID_AI_DIFFICULTIES.has(value) ? value : "mixed";
 }
 
+function parseAutoGenCount(raw: unknown): { provided: boolean; value: number; valid: boolean } {
+  if (raw === undefined || raw === null || raw === "") {
+    return { provided: false, value: 1, valid: true };
+  }
+  const num = Number(raw);
+  if (!Number.isInteger(num) || num < 1 || num > 10) {
+    return { provided: true, value: 1, valid: false };
+  }
+  return { provided: true, value: num, valid: true };
+}
+
 export const examRoutes = new Hono<{ Bindings: Env; Variables: { user: AuthUser } }>();
 
 /** Same bounded PDF header/trailer contract as the Android picker. */
@@ -149,6 +160,7 @@ function mapExamRow(row: ExamRow, emojiPlacement?: EmojiPlacementPublic) {
     customPromptNotes: row.custom_prompt_notes || "",
     autoGenerationEnabled: Boolean(row.auto_generation_enabled),
     autoGenTime: row.auto_gen_time,
+    autoGenCount: Math.max(1, Math.min(10, Number(row.auto_gen_count ?? 1) || 1)),
     timezone: row.timezone,
     testNumber: row.test_number,
     syllabusUrl: row.syllabus_url || "",
@@ -230,6 +242,11 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
   const questionCount = Number(body.questionCount) || 20;
   const autoGenEnabled = body.autoGenEnabled !== false && body.autoGenerationEnabled !== false ? 1 : 0;
   const autoGenTime = String(body.autoGenTime || "00:00").trim();
+  const parsedAutoGenCount = parseAutoGenCount(body.autoGenCount ?? body.auto_gen_count);
+  if (!parsedAutoGenCount.valid) {
+    return c.json({ success: false, error: "autoGenCount must be an integer between 1 and 10" }, 400);
+  }
+  const autoGenCount = parsedAutoGenCount.value;
   const timezone = String(body.timezone || "Asia/Kolkata").trim();
   const rawAiPrompt = body.aiPrompt !== undefined ? String(body.aiPrompt).trim() : "";
   const rawGenPrompt = body.generationPrompt !== undefined ? String(body.generationPrompt).trim() : "";
@@ -364,6 +381,10 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
     insertCols.push("cutoffs_json");
     insertVals.push(cutoffsJson);
   }
+  if (examCols.has("auto_gen_count")) {
+    insertCols.push("auto_gen_count");
+    insertVals.push(autoGenCount);
+  }
   if (examCols.has("display_order")) {
     const maxOrder = await db.prepare("SELECT MAX(display_order) as m FROM exams").first<{ m: number | null }>();
     insertCols.push("display_order");
@@ -397,6 +418,7 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
         cutoffs: JSON.parse(cutoffsJson),
         autoGenerationEnabled: autoGenEnabled === 1,
         autoGenTime,
+        autoGenCount,
       },
     },
     201
@@ -494,6 +516,13 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
     ? (body.autoGenEnabled ? 1 : 0)
     : (body.autoGenerationEnabled !== undefined ? (body.autoGenerationEnabled ? 1 : 0) : existing.auto_generation_enabled);
   const autoGenTime = body.autoGenTime !== undefined ? String(body.autoGenTime).trim() : existing.auto_gen_time;
+  const parsedAutoGenCount = parseAutoGenCount(body.autoGenCount ?? body.auto_gen_count);
+  if (!parsedAutoGenCount.valid) {
+    return c.json({ success: false, error: "autoGenCount must be an integer between 1 and 10" }, 400);
+  }
+  const autoGenCount = parsedAutoGenCount.provided
+    ? parsedAutoGenCount.value
+    : Math.max(1, Math.min(10, Number(existing.auto_gen_count ?? 1) || 1));
   const syllabusUrl = body.syllabusUrl !== undefined ? String(body.syllabusUrl).trim() : (existing.syllabus_url || "");
   const syllabusFileName = body.syllabusFileName !== undefined ? String(body.syllabusFileName).trim() : (existing.syllabus_file_name || "");
   const hasPromptUpdate = body.generationPrompt !== undefined || body.aiPrompt !== undefined;
@@ -580,6 +609,7 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
   add("question_count", questionCount, body.questionCount !== undefined);
   add("auto_generation_enabled", autoGenEnabled, body.autoGenEnabled !== undefined || body.autoGenerationEnabled !== undefined);
   add("auto_gen_time", autoGenTime, body.autoGenTime !== undefined);
+  add("auto_gen_count", autoGenCount, parsedAutoGenCount.provided && examCols.has("auto_gen_count"));
   add("syllabus_url", syllabusUrl, body.syllabusUrl !== undefined);
   add("syllabus_file_name", syllabusFileName, body.syllabusFileName !== undefined);
   add("generation_prompt", generationPrompt, hasPromptUpdate);
@@ -1213,7 +1243,35 @@ examRoutes.get("/:id/tests/avatar", async (c) => {
   return serveStoredAvatarResponse(c, "", "generated-test-avatars/");
 });
 
-// POST /api/exams/:id/tests/avatar - Bulk apply an avatar/animated emoji to all mock tests of an exam (Admin)
+const VALID_AVATAR_PLAYBACK_MODES = new Set(["loop", "1x", "2x", "3x", "off"]);
+
+export function applyAvatarPlaybackMode(rawDescriptor: string, playbackMode: string): string | null {
+  const trimmed = String(rawDescriptor || "").trim();
+  if (!trimmed.startsWith("tg_anim:") && !trimmed.startsWith("tg_anim_st:")) {
+    return null;
+  }
+  const pipeIdx = trimmed.lastIndexOf("|");
+  const base = pipeIdx > 0 ? trimmed.slice(0, pipeIdx).trim() : trimmed;
+  if (!base.startsWith("tg_anim:") && !base.startsWith("tg_anim_st:")) {
+    return null;
+  }
+  const norm = String(playbackMode || "").trim().toLowerCase();
+  if (!VALID_AVATAR_PLAYBACK_MODES.has(norm)) {
+    return null;
+  }
+  if (norm === "loop") {
+    return base.slice(0, 128);
+  }
+  const suffix = `|${norm}`;
+  const maxBase = 128 - suffix.length;
+  let trimmedBase = base.length > maxBase ? base.slice(0, Math.max(0, maxBase)) : base;
+  if (base.length > maxBase && trimmedBase.lastIndexOf(",") > trimmedBase.lastIndexOf(":")) {
+    trimmedBase = trimmedBase.slice(0, trimmedBase.lastIndexOf(","));
+  }
+  return `${trimmedBase}${suffix}`;
+}
+
+// POST /api/exams/:id/tests/avatar - Bulk apply an avatar/animated emoji or playback mode to all mock tests of an exam (Admin)
 examRoutes.post("/:id/tests/avatar", requirePermission("manage_exams"), async (c) => {
   const user = c.get("user");
   const id = c.req.param("id") || "";
@@ -1236,6 +1294,19 @@ examRoutes.post("/:id/tests/avatar", requirePermission("manage_exams"), async (c
     return c.json({ success: false, error: parsedPayload.error }, 400);
   }
   const { imageBytes, declaredMime, parsedBody } = parsedPayload;
+  const rawPlayback =
+    parsedBody?.playbackMode !== undefined && parsedBody?.playbackMode !== null
+      ? String(parsedBody.playbackMode).trim()
+      : String(c.req.header("x-eve-avatar-playback-mode") || "").trim();
+  let requestedPlaybackMode: string | null = null;
+  if (rawPlayback !== "") {
+    const lowerPlayback = rawPlayback.toLowerCase();
+    if (!VALID_AVATAR_PLAYBACK_MODES.has(lowerPlayback)) {
+      return c.json({ success: false, error: "playbackMode must be 'loop', '1x', '2x', '3x', or 'off'" }, 400);
+    }
+    requestedPlaybackMode = lowerPlayback;
+  }
+
   const storage = new AssetStorage(c.env);
 
   let nextAvatarUrl = "";
@@ -1261,6 +1332,10 @@ examRoutes.post("/:id/tests/avatar", requirePermission("manage_exams"), async (c
       storedLocation
     );
     nextAvatarEmoji = extractAvatarEmojiFromRequest(c, parsedBody);
+    if (requestedPlaybackMode && nextAvatarEmoji) {
+      const patched = applyAvatarPlaybackMode(nextAvatarEmoji, requestedPlaybackMode);
+      if (patched) nextAvatarEmoji = patched;
+    }
     nextAvatarColor = null;
     mode = nextAvatarEmoji ? "animated_emoji" : "image";
 
@@ -1278,6 +1353,10 @@ examRoutes.post("/:id/tests/avatar", requirePermission("manage_exams"), async (c
   } else if (parsedBody?.copyFromExam === true) {
     nextAvatarUrl = String(existing.avatar_url || existing.image_url || "").trim();
     nextAvatarEmoji = String(existing.avatar_emoji || "").trim();
+    if (requestedPlaybackMode && nextAvatarEmoji) {
+      const patched = applyAvatarPlaybackMode(nextAvatarEmoji, requestedPlaybackMode);
+      if (patched) nextAvatarEmoji = patched;
+    }
     nextAvatarColor = existing.avatar_color !== undefined && existing.avatar_color !== null
       ? Number(existing.avatar_color)
       : null;
@@ -1302,18 +1381,79 @@ examRoutes.post("/:id/tests/avatar", requirePermission("manage_exams"), async (c
     if (emojiRaw.length > 128) {
       return c.json({ success: false, error: "avatarEmoji must be 128 characters or fewer" }, 400);
     }
+    let hasColorInput = false;
     if (parsedBody?.avatarColor !== undefined && parsedBody.avatarColor !== null && parsedBody.avatarColor !== "") {
       const num = Number(parsedBody.avatarColor);
       if (!Number.isInteger(num) || num < 0 || num > 31) {
         return c.json({ success: false, error: "avatarColor must be an integer between 0 and 31" }, 400);
       }
       nextAvatarColor = num;
+      hasColorInput = true;
     }
+
+    if (!emojiRaw && !hasColorInput && requestedPlaybackMode) {
+      if (!hasAvatarEmoji) {
+        return c.json({ success: false, error: "Mock test avatar columns require migration 0033 first" }, 503);
+      }
+      const { results: testRows } = await db
+        .prepare("SELECT id, avatar_emoji FROM generated_tests WHERE exam_id = ?")
+        .bind(id)
+        .all<{ id: string; avatar_emoji?: string }>();
+      const rows = testRows || [];
+      const updateStmts: D1PreparedStatement[] = [];
+      for (const row of rows) {
+        const patched = applyAvatarPlaybackMode(String(row.avatar_emoji || ""), requestedPlaybackMode);
+        if (patched !== null) {
+          updateStmts.push(
+            db.prepare("UPDATE generated_tests SET avatar_emoji = ? WHERE id = ? AND exam_id = ?")
+              .bind(patched, row.id, id)
+          );
+        }
+      }
+      let updatedCount = 0;
+      try {
+        if (updateStmts.length > 0) {
+          const updateResults = await db.batch(updateStmts);
+          for (const res of updateResults) {
+            updatedCount += Number(res?.meta?.changes ?? 0);
+          }
+        }
+        const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
+          actionType: "EXAM_TESTS_BULK_AVATAR_UPDATED",
+          description: `Bulk updated DP animation playback (${requestedPlaybackMode}) on ${updatedCount} animated mock test(s) of '${existing.exam_name}'`,
+          targetType: "exam",
+          targetId: id,
+          metadata: {
+            mode: "playback",
+            playbackMode: requestedPlaybackMode,
+            updatedCount,
+            totalTests: rows.length,
+          },
+        });
+        await db.batch([auditStmt]);
+      } catch {
+        return c.json({ success: false, error: "Could not update mock test DP playback; please retry" }, 500);
+      }
+      await purgeEdgeCache(c, ["/api/exams", "/api/generated-tests"]);
+      return c.json({
+        success: true,
+        data: {
+          updatedCount,
+          totalTests: rows.length,
+          playbackMode: requestedPlaybackMode,
+        },
+      });
+    }
+
     if (!emojiRaw && nextAvatarColor === null) {
-      return c.json({ success: false, error: "Provide copyFromExam, avatar image, avatarEmoji, or avatarColor" }, 400);
+      return c.json({ success: false, error: "Provide copyFromExam, playbackMode, avatar image, avatarEmoji, or avatarColor" }, 400);
     }
     const preserveAvatarUrl = parsedBody?.preserveAvatarUrl === true;
     nextAvatarEmoji = emojiRaw;
+    if (requestedPlaybackMode && nextAvatarEmoji) {
+      const patched = applyAvatarPlaybackMode(nextAvatarEmoji, requestedPlaybackMode);
+      if (patched) nextAvatarEmoji = patched;
+    }
     if (!preserveAvatarUrl && hasAvatarUrl) {
       sets.push("avatar_url = ''");
     }

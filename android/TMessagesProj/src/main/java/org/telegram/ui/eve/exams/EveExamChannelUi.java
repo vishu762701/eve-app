@@ -34,9 +34,32 @@ public final class EveExamChannelUi {
         int fallback = dark ? 0xFF1E2C3A : 0xFFFFFFFF;
         int chatIn = resolveColor(Theme.key_chat_inBubble, rp, 0);
         if (chatIn != 0) {
+            if (!dark) {
+                int pageBg = resolveColor(Theme.key_windowBackgroundWhite, rp, 0xFFFFFFFF);
+                if (chatIn == pageBg) {
+                    return 0xFFF7F9FC;
+                }
+            }
             return chatIn;
         }
-        return resolveColor(Theme.key_windowBackgroundWhite, rp, fallback);
+        return fallback;
+    }
+
+    public static int resolveBubbleBorderColor(@Nullable Theme.ResourcesProvider rp) {
+        return isDarkThemeSafe() ? 0x22FFFFFF : 0x18000000;
+    }
+
+    public static int resolveGlassPillColor(@Nullable Theme.ResourcesProvider rp) {
+        boolean dark = isDarkThemeSafe();
+        int panelBg = resolveColor(Theme.key_chat_messagePanelBackground, rp, 0);
+        if (panelBg != 0) {
+            return panelBg;
+        }
+        return dark ? 0xFF1E2A38 : 0xFFFFFFFF;
+    }
+
+    public static int resolveGlassPillBorderColor(@Nullable Theme.ResourcesProvider rp) {
+        return isDarkThemeSafe() ? 0x1FFFFFFF : 0x14000000;
     }
 
     public static int resolveServicePillColor(@Nullable Theme.ResourcesProvider rp) {

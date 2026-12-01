@@ -1048,6 +1048,118 @@ public final class EveAnimatedEmojiHelper {
         return sb.toString();
     }
 
+    /**
+     * Returns 1..3 when {@code raw} contains ONLY 1 to 3 standalone emojis
+     * (standard Unicode emoji clusters or {@code [tg_emoji:...]} tags) and no other text.
+     * Returns 0 otherwise.
+     */
+    public static int countStandaloneEmojis(@Nullable String raw) {
+        if (raw == null) {
+            return 0;
+        }
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty() || trimmed.indexOf('\n') >= 0 || trimmed.indexOf('\r') >= 0) {
+            return 0;
+        }
+        int count = 0;
+        int len = trimmed.length();
+        int i = 0;
+        while (i < len) {
+            char ch = trimmed.charAt(i);
+            if (Character.isWhitespace(ch)) {
+                i++;
+                continue;
+            }
+            if (ch == '[') {
+                Matcher m = TAG_PATTERN.matcher(trimmed);
+                if (m.find(i) && m.start() == i) {
+                    count++;
+                    if (count > 3) {
+                        return 0;
+                    }
+                    i = m.end();
+                    continue;
+                }
+                return 0;
+            }
+            int consumed = consumeEmojiCluster(trimmed, i, len);
+            if (consumed <= 0) {
+                return 0;
+            }
+            count++;
+            if (count > 3) {
+                return 0;
+            }
+            i += consumed;
+        }
+        return count;
+    }
+
+    private static int consumeEmojiCluster(@NonNull String s, int start, int len) {
+        int cp = s.codePointAt(start);
+        int charCount = Character.charCount(cp);
+        int idx = start + charCount;
+
+        // Regional indicator pair (flags)
+        if (cp >= 0x1F1E6 && cp <= 0x1F1FF) {
+            if (idx < len) {
+                int nextCp = s.codePointAt(idx);
+                if (nextCp >= 0x1F1E6 && nextCp <= 0x1F1FF) {
+                    return (idx + Character.charCount(nextCp)) - start;
+                }
+            }
+            return 0;
+        }
+
+        // Keycap sequence: [0-9#*] + optional FE0F + 20E3
+        if ((cp >= '0' && cp <= '9') || cp == '#' || cp == '*') {
+            int probe = idx;
+            if (probe < len && s.charAt(probe) == '\uFE0F') {
+                probe++;
+            }
+            if (probe < len && s.charAt(probe) == '\u20E3') {
+                return (probe + 1) - start;
+            }
+            return 0;
+        }
+
+        if (!isEmojiBaseCodePoint(cp)) {
+            return 0;
+        }
+
+        // Consume optional variation selector, skin tone modifier, and ZWJ chains
+        while (idx < len) {
+            int next = s.codePointAt(idx);
+            if (next == 0xFE0F || next == 0xFE0E || (next >= 0x1F3FB && next <= 0x1F3FF)) {
+                idx += Character.charCount(next);
+            } else if (next == 0x200D) {
+                int afterZwj = idx + 1;
+                if (afterZwj >= len) {
+                    break;
+                }
+                int joined = s.codePointAt(afterZwj);
+                if (!isEmojiBaseCodePoint(joined) && joined != 0x2640 && joined != 0x2642 && joined != 0x2695 && joined != 0x2696 && joined != 0x2708) {
+                    break;
+                }
+                idx = afterZwj + Character.charCount(joined);
+            } else {
+                break;
+            }
+        }
+        return idx - start;
+    }
+
+    private static boolean isEmojiBaseCodePoint(int cp) {
+        return (cp >= 0x1F300 && cp <= 0x1FAFF)
+                || (cp >= 0x2600 && cp <= 0x27BF)
+                || (cp >= 0x2300 && cp <= 0x23FF)
+                || (cp >= 0x2B00 && cp <= 0x2BFF)
+                || (cp >= 0x2194 && cp <= 0x21AA)
+                || cp == 0x00A9 || cp == 0x00AE || cp == 0x203C || cp == 0x2049
+                || cp == 0x2122 || cp == 0x2139 || cp == 0x24C2 || cp == 0x3030
+                || cp == 0x303D || cp == 0x3297 || cp == 0x3299;
+    }
+
     public static int resolveActiveMtprotoAccount() {
         try {
             int selected = UserConfig.selectedAccount;

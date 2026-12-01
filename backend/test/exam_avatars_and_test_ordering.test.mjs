@@ -424,3 +424,77 @@ test("POST /api/exams/:id/tests/avatar supports copyFromExam, animated emoji pla
     .get();
   assert.equal(auditRow?.action_type, "EXAM_TESTS_BULK_AVATAR_UPDATED");
 });
+
+test("POST /api/exams/:id/tests/avatar bulk playbackMode updates existing animated DPs without re-uploading", async () => {
+  const { sqlite, d1 } = isolatedD1();
+  seedAdminsAndExam(sqlite);
+  const qJson = JSON.stringify([
+    { id: "q-1", questionText: "Q1?", optionA: "A", optionB: "B", optionC: "C", optionD: "D", correctAnswer: "A", explanation: "Exp" },
+  ]);
+  const insTest = sqlite.prepare(
+    `INSERT INTO generated_tests (id, exam_id, exam_name, test_number, title, generated_at, status, question_count, questions_json, available_from, avatar_url, avatar_emoji)
+     VALUES (?, ?, ?, ?, ?, ?, 'live', 1, ?, 0, ?, ?)`
+  );
+  insTest.run("gt-anim-1", "ex-1", "UPSC Prelims", "Test 1", "Test 1", 1000, qJson, "/api/generated-tests/gt-anim-1/avatar?k=x", "tg_anim:111222:AABBCCDD,11223344");
+  insTest.run("gt-anim-2", "ex-1", "UPSC Prelims", "Test 2", "Test 2", 2000, qJson, "/api/generated-tests/gt-anim-2/avatar?k=y", "tg_anim_st:99:88:77:112233,445566|off");
+  insTest.run("gt-static", "ex-1", "UPSC Prelims", "Test 3", "Test 3", 3000, qJson, "/api/generated-tests/gt-static/avatar?k=z", "\uD83D\uDCDA");
+
+  const r2 = createMockR2Bucket();
+  const ownerApp = buildApp(d1, { uid: "owner-1", email: "pronlike9@gmail.com", isAdmin: true }, r2);
+  const studentApp = buildApp(d1, { uid: "stu-1", email: "student@example.com", isAdmin: false }, r2);
+
+  // Invalid playbackMode returns 400
+  const badRes = await ownerApp.request("http://localhost/api/exams/ex-1/tests/avatar", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ playbackMode: "5x" }),
+  });
+  assert.equal(badRes.status, 400);
+
+  // Set playbackMode = "2x" across all existing animated DPs
+  const set2xRes = await ownerApp.request("http://localhost/api/exams/ex-1/tests/avatar", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ playbackMode: "2x" }),
+  });
+  assert.equal(set2xRes.status, 200);
+  const set2xJson = await set2xRes.json();
+  assert.equal(set2xJson.data.updatedCount, 2);
+  assert.equal(set2xJson.data.totalTests, 3);
+  assert.equal(set2xJson.data.playbackMode, "2x");
+
+  const testsAfter2x = (await (await studentApp.request("http://localhost/api/generated-tests?examId=ex-1")).json()).data;
+  const byId2x = Object.fromEntries(testsAfter2x.map((t) => [t.id, t]));
+  assert.equal(byId2x["gt-anim-1"].avatarEmoji, "tg_anim:111222:AABBCCDD,11223344|2x");
+  assert.equal(byId2x["gt-anim-1"].avatarUrl, "/api/generated-tests/gt-anim-1/avatar?k=x");
+  assert.equal(byId2x["gt-anim-2"].avatarEmoji, "tg_anim_st:99:88:77:112233,445566|2x");
+  assert.equal(byId2x["gt-static"].avatarEmoji, "\uD83D\uDCDA");
+
+  // Set playbackMode = "loop" -> removes pipe suffix
+  const setLoopRes = await ownerApp.request("http://localhost/api/exams/ex-1/tests/avatar", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ playbackMode: "loop" }),
+  });
+  assert.equal(setLoopRes.status, 200);
+  const testsAfterLoop = (await (await studentApp.request("http://localhost/api/generated-tests?examId=ex-1")).json()).data;
+  const byIdLoop = Object.fromEntries(testsAfterLoop.map((t) => [t.id, t]));
+  assert.equal(byIdLoop["gt-anim-1"].avatarEmoji, "tg_anim:111222:AABBCCDD,11223344");
+  assert.equal(byIdLoop["gt-anim-2"].avatarEmoji, "tg_anim_st:99:88:77:112233,445566");
+
+  // Supports playbackMode alongside copyFromExam
+  sqlite.prepare("UPDATE exams SET avatar_emoji = 'tg_anim:555666:11223344' WHERE id = 'ex-1'").run();
+  const copy3xRes = await ownerApp.request("http://localhost/api/exams/ex-1/tests/avatar", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ copyFromExam: true, playbackMode: "3x" }),
+  });
+  assert.equal(copy3xRes.status, 200);
+  const copy3xJson = await copy3xRes.json();
+  assert.equal(copy3xJson.data.avatarEmoji, "tg_anim:555666:11223344|3x");
+
+  const auditRow = sqlite
+    .prepare("SELECT metadata FROM admin_audit_log WHERE action_type = 'EXAM_TESTS_BULK_AVATAR_UPDATED' ORDER BY timestamp DESC LIMIT 1")
+    .get();
+  assert.ok(auditRow?.metadata);
+});

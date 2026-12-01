@@ -22,7 +22,7 @@ export const broadcastRoutes = new Hono<{ Bindings: Env; Variables: { user: Auth
 
 async function getNotificationColumnFlags(
   db: D1Database
-): Promise<{ hasStickers: boolean; hasSchedule: boolean; hasMedia: boolean }> {
+): Promise<{ hasStickers: boolean; hasStickerMeta: boolean; hasSchedule: boolean; hasMedia: boolean }> {
   try {
     const { results } = await db
       .prepare("PRAGMA table_info(notifications)")
@@ -35,6 +35,10 @@ async function getNotificationColumnFlags(
         names.has("sticker_access_hash") &&
         names.has("sticker_dc_id") &&
         names.has("sticker_emoji"),
+      hasStickerMeta:
+        names.has("sticker_set_id") &&
+        names.has("sticker_set_access_hash") &&
+        names.has("sticker_mime_type"),
       hasSchedule:
         names.has("scheduled_at") &&
         names.has("status") &&
@@ -42,7 +46,7 @@ async function getNotificationColumnFlags(
       hasMedia: names.has("image_url") && names.has("media_key"),
     };
   } catch {
-    return { hasStickers: false, hasSchedule: false, hasMedia: false };
+    return { hasStickers: false, hasStickerMeta: false, hasSchedule: false, hasMedia: false };
   }
 }
 
@@ -104,6 +108,9 @@ broadcastRoutes.get("/", async (c) => {
           stickerAccessHash: String(r.sticker_access_hash || ""),
           stickerDcId: Number(r.sticker_dc_id || 0),
           stickerEmoji: String(r.sticker_emoji || ""),
+          ...(r.sticker_set_id ? { stickerSetId: String(r.sticker_set_id) } : {}),
+          ...(r.sticker_set_access_hash ? { stickerSetAccessHash: String(r.sticker_set_access_hash) } : {}),
+          ...(r.sticker_mime_type ? { stickerMimeType: String(r.sticker_mime_type) } : {}),
         }
       : {}),
     ...(r.image_url ? { imageUrl: String(r.image_url) } : {}),
@@ -284,10 +291,15 @@ broadcastRoutes.post("/", requirePermission("send_broadcasts"), async (c) => {
   const stickerAccessHash = typeof body.stickerAccessHash === "string" ? body.stickerAccessHash.trim() : "";
   const stickerDcId = body.stickerDcId === undefined || body.stickerDcId === null ? 0 : Number(body.stickerDcId);
   const stickerEmoji = typeof body.stickerEmoji === "string" ? body.stickerEmoji.trim().slice(0, 32) : "";
+  const stickerSetId = typeof body.stickerSetId === "string" ? body.stickerSetId.trim() : "";
+  const stickerSetAccessHash = typeof body.stickerSetAccessHash === "string" ? body.stickerSetAccessHash.trim() : "";
+  const stickerMimeType = typeof body.stickerMimeType === "string" ? body.stickerMimeType.trim().slice(0, 64) : "";
   if (
     stickerDocId &&
     (!/^-?[0-9]{1,32}$/.test(stickerDocId) ||
       (stickerAccessHash && !/^-?[0-9]{1,32}$/.test(stickerAccessHash)) ||
+      (stickerSetId && !/^-?[0-9]{1,32}$/.test(stickerSetId)) ||
+      (stickerSetAccessHash && !/^-?[0-9]{1,32}$/.test(stickerSetAccessHash)) ||
       !Number.isSafeInteger(stickerDcId) ||
       stickerDcId < 0)
   ) {
@@ -301,6 +313,7 @@ broadcastRoutes.post("/", requirePermission("send_broadcasts"), async (c) => {
   const db = c.env.DB;
   const {
     hasStickers: hasStickerColumns,
+    hasStickerMeta: hasStickerMetaColumns,
     hasSchedule: hasScheduleColumns,
     hasMedia: hasMediaColumns,
   } = await getNotificationColumnFlags(db);
@@ -352,6 +365,10 @@ broadcastRoutes.post("/", requirePermission("send_broadcasts"), async (c) => {
     if (hasStickerColumns) {
       cols = cols.concat(["sticker_doc_id", "sticker_access_hash", "sticker_dc_id", "sticker_emoji"]);
       vals = vals.concat([stickerDocId, stickerAccessHash, stickerDcId, stickerEmoji]);
+    }
+    if (hasStickerMetaColumns) {
+      cols = cols.concat(["sticker_set_id", "sticker_set_access_hash", "sticker_mime_type"]);
+      vals = vals.concat([stickerSetId, stickerSetAccessHash, stickerMimeType]);
     }
     if (hasScheduleColumns) {
       cols = cols.concat(["scheduled_at", "status", "updated_at"]);

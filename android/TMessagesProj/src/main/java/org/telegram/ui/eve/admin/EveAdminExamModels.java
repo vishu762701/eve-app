@@ -70,7 +70,8 @@ public final class EveAdminExamModels {
                     o.optLong("lastGenerationTime", 0L),
                     o.optLong("syllabusSizeBytes", 0L),
                     o.optLong("syllabusUploadedAt", 0L),
-                    o.optInt("displayOrder", 0)
+                    o.optInt("displayOrder", 0),
+                    Math.max(1, Math.min(10, o.optInt("autoGenCount", o.optInt("auto_gen_count", 1))))
             ));
         }
         return out;

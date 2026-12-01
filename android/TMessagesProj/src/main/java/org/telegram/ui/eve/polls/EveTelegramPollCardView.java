@@ -9,6 +9,7 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.RectF;
 import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -32,6 +33,7 @@ import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalRecyclerView;
 import org.telegram.ui.eve.admin.EveAnimatedEmojiHelper;
 import org.telegram.ui.eve.admin.EveAdminUiChrome;
+import org.telegram.ui.eve.exams.EveExamChannelUi;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -81,11 +83,15 @@ public class EveTelegramPollCardView extends FrameLayout implements Theme.Colora
     public EveTelegramPollCardView(Context context, @Nullable Theme.ResourcesProvider resourcesProvider) {
         super(context);
         this.resourcesProvider = resourcesProvider;
+        setTag(RecyclerListView.TAG_NOT_SECTION);
         setPadding(dp(12), dp(6), dp(12), dp(6));
 
         bubbleContainer = new LinearLayout(context);
         bubbleContainer.setOrientation(LinearLayout.VERTICAL);
         bubbleContainer.setPadding(dp(16), dp(14), dp(16), dp(12));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            bubbleContainer.setElevation(dp(1.5f));
+        }
         addView(bubbleContainer, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
         questionView = EveAnimatedEmojiHelper.createEmojiTextView(context);
@@ -295,8 +301,7 @@ public class EveTelegramPollCardView extends FrameLayout implements Theme.Colora
 
     @Override
     public void updateColors() {
-        int chatBubble = Theme.getColor(Theme.key_chat_inBubble, resourcesProvider);
-        int bubbleColor = chatBubble != 0 ? chatBubble : Theme.getColor(Theme.key_windowBackgroundWhite, resourcesProvider);
+        int bubbleColor = EveExamChannelUi.resolveBubbleColor(resourcesProvider);
         int dividerColor = Theme.getColor(Theme.key_divider, resourcesProvider);
         int blackText = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, resourcesProvider);
         int grayText = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, resourcesProvider);
@@ -306,7 +311,7 @@ public class EveTelegramPollCardView extends FrameLayout implements Theme.Colora
         GradientDrawable bubbleBg = new GradientDrawable();
         bubbleBg.setCornerRadius(dp(16));
         bubbleBg.setColor(bubbleColor);
-        bubbleBg.setStroke(Math.max(1, dp(0.75f)), Theme.multAlpha(dividerColor, 0.85f));
+        bubbleBg.setStroke(Math.max(1, dp(0.75f)), EveExamChannelUi.resolveBubbleBorderColor(resourcesProvider));
         bubbleContainer.setBackground(bubbleBg);
 
         questionView.setTextColor(blackText);

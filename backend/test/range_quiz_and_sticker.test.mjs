@@ -231,6 +231,9 @@ test("Broadcast animated sticker fields persist, validate, and serialize cleanly
         stickerAccessHash: "9876543210",
         stickerDcId: 2,
         stickerEmoji: "🎉",
+        stickerSetId: "123456789",
+        stickerSetAccessHash: "555666777",
+        stickerMimeType: "application/x-tgsticker",
       }),
     });
     assert.equal(okRes.status, 201);
@@ -243,6 +246,9 @@ test("Broadcast animated sticker fields persist, validate, and serialize cleanly
     assert.equal(listBody.data[0].stickerAccessHash, "9876543210");
     assert.equal(listBody.data[0].stickerDcId, 2);
     assert.equal(listBody.data[0].stickerEmoji, "🎉");
+    assert.equal(listBody.data[0].stickerSetId, "123456789");
+    assert.equal(listBody.data[0].stickerSetAccessHash, "555666777");
+    assert.equal(listBody.data[0].stickerMimeType, "application/x-tgsticker");
 
     // Empty-title emoji-only broadcast
     const emojiOnlyRes = await app.request("/api/broadcasts", {

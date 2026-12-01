@@ -1,7 +1,7 @@
 # EVE Project State
 
 ## Current Work Position
-**NEXT ACTION:** Confirm single GitHub Actions CI run green on `main` (5-Phase Deep-Fix push producing `Eve-debug-apk`), deploy updated `backend/` Cloudflare Worker + D1 migrations (`0001`–`0042`), and run on-device Phone Test Checklist (`UNVERIFIED`).
+**NEXT ACTION:** Confirm single GitHub Actions CI run green on `main` (5-Phase Bulk Playback + Announcements Sticker/Telegram UX + `auto_gen_count` + `Test Backend`/`SUB_ANNOUNCEMENTS` cleanup producing `Eve-debug-apk`), deploy updated `backend/` Cloudflare Worker + D1 migrations (`0001`–`0044`), and run on-device Phone Test Checklist (`UNVERIFIED`).
 
 ## A. Project Identity
 - Repository: https://github.com/vishu762701/eve-app ; branch: `main`.
@@ -43,8 +43,14 @@
   - Phase 3: Fixed infinite DP loop clamping (`-1` instead of `0`) & update restarts across `AnimatedEmojiDrawable`, `VectorAvatarThumbDrawable`, `DialogCell`, `EveAdminAvatarChrome`; converted all `Animate DP` rows (`EveAdminExamDetailFragment`, `EveAdminGeneratedTestsFragment`, `EveAdminBroadcastsFragment`, `EveAdminDialogUi`) to `NotificationsCheckCell` split-row hit area.
   - Phase 4: Telegram-exact `EveAnnouncementsFragment` (white/dark no wallpaper, `EditTextBoldCursor.setHideLine(true)` removing grey underline, `R.raw.utyan_empty` duck empty state, photo attachment upload via `0042_broadcast_media.sql` + `broadcasts.ts`, read-only student view), clipped giant DP (`703.jpg`) in `VectorAvatarThumbDrawable` / `EveAdminAvatarChrome` / `EveAdminUiChrome` / `ChatAvatarContainer` / `ChatActivity` (with student header/bottom lock), fixed stacked ghost screens (`611.jpg`) across `EveAdminUiChrome` / `BaseFragment` / `EveAdminConfigSubScreens` / `EveAdminMaintenanceConfigFragment` / `EveAdminControlCenterActivity`.
   - Phase 5: Bulk `"Apply DP to All Mock Tests"` (`POST`/`GET /api/exams/:id/tests/avatar`, `EveAdminExamsRepository`, `EveAdminDialogUi`, `EveAdminExamDetailFragment`, `EveAdminGeneratedTestsFragment`), backend & Android unit tests.
+- **`5-PHASE UX & SCHEDULER POLISH` CURRENT COMMIT**:
+  - Phase 1: Bulk Mock Tests DP Animation Playback Control (`loop | 1x | 2x | 3x | off`) in `POST /api/exams/:id/tests/avatar`, `EveAdminExamsRepository`, `EveAdminDialogUi`, and single-exam `EveAdminGeneratedTestsFragment` (`"DP Animation for All Tests"`).
+  - Phase 2: Native Telegram Announcements UX & invisible sticker fix (`0043_broadcast_sticker_metadata.sql`, `broadcasts.ts`, `EveAnnouncementsFragment`, `EveExamChannelUi`, `EveTelegramPollCardView`): `resolveActiveMtprotoAccount()`, `getStickerSet` + `DocumentFetcher` + emoji fallback, `TAG_NOT_SECTION` divider removal, `1-3` big floating emoji mode (`EveAnimatedEmojiHelper.countStandaloneEmojis`), crisp light/dark bubbles, `setStackFromEnd(true)`, and soft-elevated glass composer pill.
+  - Phase 3: Scheduled `auto_gen_count` (`1..10`) via `0044_exam_auto_gen_count.sql`, `exams.ts`, sequential `scheduledTestGeneration.ts` loop with isolated per-test `try/catch`, and `"Tests per Run"` `TextSettingsCell` + picker in `EveAdminExamDetailFragment`.
+  - Phase 4: Removed `Test Backend` checkbox UI from `LoginActivity` and removed `SUB_ANNOUNCEMENTS` (`"Announcements & Polls"`) from `EveSubExamsFragment` & `EveExamTestsFragment` 3-dot menus.
+  - Phase 5: Added `auto_gen_count.test.ts`, bulk playback & sticker metadata backend tests, `EveFivePhaseFixesTest.java`, verified backend (`441/441`) & Python purity gates (`0` errors), and updated docs.
 
 ## C. Deployment & Archive Policy
-- **Cloudflare D1 migrations**: ensure `0001`–`0042` (`0042_broadcast_media.sql`) are applied remotely (`npx wrangler d1 migrations apply eve-database --remote`).
+- **Cloudflare D1 migrations**: ensure `0001`–`0044` (`0043_broadcast_sticker_metadata.sql`, `0044_exam_auto_gen_count.sql`) are applied remotely (`npx wrangler d1 migrations apply eve-database --remote`).
 - **Cloudflare Worker secrets**: verify `OWNER_EMAILS`, `GEMINI_API_KEY` (and optional `GEMINI_API_KEY_1..4` / `GROQ_API_KEY` / `OPENAI_API_KEY` / `OPENROUTER_API_KEY`), `TELEGRAM_BOT_TOKEN`, `TELEGRAM_MEDIA_CHANNEL_ID`, `TELEGRAM_OWNER_ID`, `TELEGRAM_WEBHOOK_SECRET`, `PREMIUM_WEBHOOK_SECRET`, `DIAGNOSTIC_KEY` are configured in Cloudflare / GitHub Actions.
 - Prior history before `T0` is in [docs/archive/EVE_PROJECT_STATE_ARCHIVE.md](docs/archive/EVE_PROJECT_STATE_ARCHIVE.md). Keep this file under 300 lines and `HANDOFF.md` at most 30 lines.

@@ -53,6 +53,7 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
     private static final int MENU_ADD = 2;
     private static final int MENU_MORE = 3;
     private static final int SUB_APPLY_DP_ALL = 4;
+    private static final int SUB_BULK_DP_PLAYBACK = 5;
 
     private static final int ID_RETRY = 101;
     private static final int ID_OPEN_REVIEW_QUEUE = 102;
@@ -241,6 +242,8 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
                             }
                         } else if (id == SUB_APPLY_DP_ALL && scopedExam != null) {
                             showApplyDpToAllScopedTestsDialog();
+                        } else if (id == SUB_BULK_DP_PLAYBACK && scopedExam != null) {
+                            showBulkDpPlaybackForScopedTestsDialog();
                         }
                     }
                 },
@@ -276,6 +279,7 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
             if (scopedExam != null) {
                 ActionBarMenuItem moreItem = menu.addItem(MENU_MORE, R.drawable.ic_ab_other, getResourceProvider());
                 moreItem.addSubItem(SUB_APPLY_DP_ALL, R.drawable.msg_photos, "Apply DP to All Mock Tests");
+                moreItem.addSubItem(SUB_BULK_DP_PLAYBACK, R.drawable.msg_emoji_activities, "DP Animation for All Tests");
             }
         }
 
@@ -738,6 +742,23 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
                         testAvatarPicker.open(false);
                     }
                 },
+                this::reload);
+    }
+
+    private void showBulkDpPlaybackForScopedTestsDialog() {
+        if (destroyed || scopedExam == null) return;
+        int animatedCount = 0;
+        for (EveAdminModels.AdminGeneratedTestItem t : allTests) {
+            if (t != null && scopedExam.id.equals(t.examId)
+                    && EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(t.avatarEmoji) != null) {
+                animatedCount++;
+            }
+        }
+        EveAdminDialogUi.showBulkMockTestsPlaybackDialog(
+                this,
+                repo,
+                scopedExam,
+                animatedCount,
                 this::reload);
     }
 

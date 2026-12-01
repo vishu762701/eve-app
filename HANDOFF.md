@@ -1,20 +1,19 @@
 # EVE App Handoff (Authoritative Base = `android/` & `backend/`)
-- **Branch / Release**: `main`, consolidated 5-Phase Deep-Fix push (`Dump Canvas` removal, per-account Gmail isolation, DP animation loop/switch fixes, Telegram-exact Announcements + clipping + ghost stack fix, bulk mock-test DP apply).
-- **Phase 1 — Dump Canvas Removal**:
-  - Removed user-visible `"Dump Canvas"` items from `MainTabsActivity` account switcher popup and `ChatActivity` header submenu (`id == 888`).
-- **Phase 2 — Official `Add Account` + Strict Per-Account Gmail Isolation**:
-  - Added per-Telegram-UID Gmail binding (`tg_uid_<tgUserId>_bound_email`) in `EveTelegramSessionManager`; stopped auto-binding Admin Gmail on 2nd Telegram phone login or account switch (`EveAuthManager.onActiveTelegramAccountChanged`).
-  - Added stuck Test DC recovery in `LoginActivity`, guarded `switchToAccount` on slot 0, forced Google account chooser on sign-in (`GoogleSignInClient.signOut()`), fixed `SettingsActivity` account info & logout binding cleanup, and bound `GlassTabView` avatar `ImageReceiver` to `currentAccount`.
-- **Phase 3 — DP Animation Loop & Split-Row `Animate DP` Toggle**:
-  - Preserved `-1` infinite repeat count (`PLAYBACK_LOOP`) across `AnimatedEmojiDrawable`, `VectorAvatarThumbDrawable`, `DialogCell`, and `EveAdminAvatarChrome`; prevented `update()`/`bindExamAvatar()` from recreating/restarting already-running loops.
-  - Converted all `Animate DP` rows in `EveAdminExamDetailFragment`, `EveAdminGeneratedTestsFragment`, and `EveAdminBroadcastsFragment` to Telegram `NotificationsCheckCell` split rows (`dp(76)` right switch vs left playback picker).
-- **Phase 4 — Built-in Announcements Channel, Giant DP Clip (`703.jpg`), Stacked Ghost Screens (`611.jpg`)**:
-  - `EveAnnouncementsFragment`: removed `EditTextBoldCursor` grey underline (`setHideLine(true)`), added `R.raw.utyan_empty` duck empty state card, added admin composer Photo attachment (`0042_broadcast_media.sql` + `POST /api/broadcasts` & `GET /api/broadcasts/:id/media` + `ChannelPostBubbleView` image render), enforced student read-only lock.
-  - Clipped `VectorAvatarThumbDrawable`, `EveAdminAvatarChrome`, `EveAdminUiChrome.attachAvatarActionBarHeader`, `ChatAvatarContainer`, and `ChatActivity` announcements header (`setClipToOutline(true)`, circular `ViewOutlineProvider`, canvas round clip path, student header click lock + `forceNoBottom`).
-  - Fixed `611.jpg` stacked ghost screens: removed per-frame `glassEngine.invalidate()` from `EveAdminUiChrome.dispatchDraw`, added `safePresentFragment` debounce, `BaseFragment.finishFragment` re-entry guard, parent-hosted `safeFinishWithBulletin`, and `skipNextResumeReload`.
-- **Phase 5 — Bulk "Apply DP to All Mock Tests"**:
-  - Added `GET`/`POST /api/exams/:id/tests/avatar` (`manage_exams`) + `EXAM_TESTS_BULK_AVATAR_UPDATED` audit log + UI actions in `EveAdminExamDetailFragment` & single-exam `EveAdminGeneratedTestsFragment`.
+- **Branch / Release**: `main`, consolidated 5-Phase Push (Bulk Mock Test DP Playback, Telegram-exact Announcements + Sticker Fix, Scheduled `auto_gen_count`, Remove `Test Backend` & `Announcements & Polls` Exam Overflow Item).
+- **Phase 1 — Bulk Mock Tests DP Animation Playback Control**:
+  - Backend: `POST /api/exams/:id/tests/avatar` supports standalone `playbackMode` (`loop | 1x | 2x | 3x | off`) updating `tg_anim:`/`tg_anim_st:` descriptors on `generated_tests WHERE exam_id = ?`, writes audit log, purges `/api/exams` & `/api/generated-tests`.
+  - Android: `EveAdminExamsRepository`, `EveAdminDialogUi` (`"Set DP Animation Playback (All Tests)"`), and single-exam `EveAdminGeneratedTestsFragment` menu (`"DP Animation for All Tests"`).
+- **Phase 2 — Built-in Announcements = Native Telegram Channel UX + Sticker Fix**:
+  - Fixed invisible stickers (`ChannelPostBubbleView` + `sendStickerPost` + `0043_broadcast_sticker_metadata.sql` + `broadcasts.ts`): persists `stickerSetId`/`stickerSetAccessHash`/`stickerMimeType`, uses `EveAnimatedEmojiHelper.resolveActiveMtprotoAccount()`, `setAllowLoadingOnAttachedOnly(false)`, `MediaDataController.getStickerSet` + `DocumentFetcher` fallback, and emoji fallback view.
+  - Added `TAG_NOT_SECTION` on `ChannelPostBubbleView` & `EveTelegramPollCardView` (no divider lines), big floating emoji mode (`1-3` standalone emojis via `countStandaloneEmojis`), crisp incoming bubbles, `setStackFromEnd(true)` bottom-stacked list, and soft-elevated glass composer pill.
+- **Phase 3 — Back-to-Back Test Count per Scheduled Run (`auto_gen_count`)**:
+  - Migration `0044_exam_auto_gen_count.sql` + `exams.ts` (`1..10` validation) + `scheduledTestGeneration.ts` sequential loop with unique `scheduled:<id>:<date>:<i>` keys and isolated per-run `try/catch`.
+  - Android: `EveAdminExamDetailFragment` `"Tests per Run"` `TextSettingsCell` + `AlertDialog` picker (`1..5`, `Custom 1-10`).
+- **Phase 4 — Remove `Test Backend` & Exam 3-Dot `Announcements & Polls`**:
+  - Removed `testBackendCheckBox` UI from `LoginActivity` and `SUB_ANNOUNCEMENTS` from `EveSubExamsFragment` & `EveExamTestsFragment`.
+- **Phase 5 — Verification & Single Push**:
+  - Local `backend` (`npm run build && npm test`: 441/441 pass), Python CI suite (32/32 OK), `verify_admin_ui_purity('.')` (0 errors). Android `:TMessagesProj:testDebugUnitTest` + `:TMessagesProj_App:assembleAfatDebug` run on GitHub Actions CI.
 - **Next for Owner**:
   1. Confirm single GitHub Actions CI run green & download `Eve-debug-apk`.
-  2. Deploy updated `backend/` Worker & apply `0042_broadcast_media.sql` (`npx wrangler d1 migrations apply eve-database --remote`).
+  2. Apply D1 migrations `0043_broadcast_sticker_metadata.sql` & `0044_exam_auto_gen_count.sql` (`npx wrangler d1 migrations apply eve-database --remote`) and deploy `backend/` Worker.
   3. Run on-device Phone Test Checklist (`UNVERIFIED` on physical device).
