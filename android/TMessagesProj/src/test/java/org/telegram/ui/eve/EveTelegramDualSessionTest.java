@@ -3,6 +3,7 @@ package org.telegram.ui.eve;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import android.app.Application;
@@ -228,7 +229,7 @@ public class EveTelegramDualSessionTest {
 
         mgr.bindEmailToTelegramUser(tgAdmin, "pronlike9@gmail.com");
         assertEquals("pronlike9@gmail.com", mgr.getBoundEmailForTelegramUser(tgAdmin));
-        assertEquals("", mgr.getBoundEmailForTelegramUser(tgSecond));
+        assertNull(mgr.getBoundEmailForTelegramUser(tgSecond));
 
         assertTrue(mgr.isEmailBoundToAnyOtherTelegramUser("pronlike9@gmail.com", tgSecond));
         assertFalse(mgr.isEmailBoundToAnyOtherTelegramUser("pronlike9@gmail.com", tgAdmin));
@@ -238,7 +239,7 @@ public class EveTelegramDualSessionTest {
         assertEquals("pronlike9@gmail.com", mgr.getBoundEmailForTelegramUser(tgAdmin));
 
         mgr.bindEmailToTelegramUser(tgSecond, null);
-        assertEquals("", mgr.getBoundEmailForTelegramUser(tgSecond));
+        assertNull(mgr.getBoundEmailForTelegramUser(tgSecond));
         assertEquals("pronlike9@gmail.com", mgr.getBoundEmailForTelegramUser(tgAdmin));
     }
 
