@@ -1374,7 +1374,7 @@ public class EveAnnouncementsFragment extends BaseFragment {
             addView(floatingEmojiBox, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.START, 4, 2, 0, 2));
 
             bigEmojiView = EveAnimatedEmojiHelper.createEmojiTextView(context);
-            bigEmojiView.setCacheType(AnimatedEmojiDrawable.CACHE_TYPE_EMOJI_PACK);
+            bigEmojiView.setCacheType(AnimatedEmojiDrawable.CACHE_TYPE_MESSAGES_LARGE);
             bigEmojiView.setPadding(dp(2), dp(2), dp(46), dp(8));
             floatingEmojiBox.addView(bigEmojiView, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.START | Gravity.TOP));
 
