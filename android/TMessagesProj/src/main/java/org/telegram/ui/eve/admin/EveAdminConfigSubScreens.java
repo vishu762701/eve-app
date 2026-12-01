@@ -122,17 +122,18 @@ public final class EveAdminConfigSubScreens {
                 new EveAdminRepository.ResultCallback<EveAdminModels.AppConfigModel>() {
                     @Override
                     public void onSuccess(EveAdminModels.AppConfigModel data) {
+                        if (host == null || host.isFragmentFinishing()) return;
                         if (onAfterSuccess != null) onAfterSuccess.run();
                         AndroidUtilities.hideKeyboard(host.getFragmentView());
                         if (callback != null && data != null) {
                             callback.onSaved(data);
                         }
-                        BulletinFactory.of(host).createSimpleBulletin(R.raw.contact_check, okMessage).show();
-                        host.finishFragment();
+                        EveAdminUiChrome.safeFinishWithBulletin(host, okMessage);
                     }
 
                     @Override
                     public void onError(String message, int httpStatus) {
+                        if (host == null || host.isFragmentFinishing()) return;
                         if (onAfterError != null) onAfterError.run();
                         BulletinFactory.of(host).createErrorBulletin(
                                 !TextUtils.isEmpty(message) ? message : "Unable to save settings.").show();
@@ -1328,13 +1329,13 @@ public final class EveAdminConfigSubScreens {
 
         private void onClick(UItem item, View view, int pos, float x, float y) {
             if (item.id == ID_ABOUT) {
-                presentFragment(new EveAdminContentEditorFragment(EveAdminContentEditorFragment.MODE_ABOUT, "About EVE"));
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminContentEditorFragment(EveAdminContentEditorFragment.MODE_ABOUT, "About EVE"));
             } else if (item.id == ID_PRIVACY) {
-                presentFragment(new EveAdminContentEditorFragment(EveAdminContentEditorFragment.MODE_PRIVACY, "Privacy Policy"));
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminContentEditorFragment(EveAdminContentEditorFragment.MODE_PRIVACY, "Privacy Policy"));
             } else if (item.id == ID_TERMS) {
-                presentFragment(new EveAdminContentEditorFragment(EveAdminContentEditorFragment.MODE_TERMS, "Terms of Service"));
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminContentEditorFragment(EveAdminContentEditorFragment.MODE_TERMS, "Terms of Service"));
             } else if (item.id == ID_FLOATING) {
-                presentFragment(new EveAdminContentEditorFragment(EveAdminContentEditorFragment.MODE_FLOATING_LINK, "Floating Community Link"));
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminContentEditorFragment(EveAdminContentEditorFragment.MODE_FLOATING_LINK, "Floating Community Link"));
             }
         }
     }

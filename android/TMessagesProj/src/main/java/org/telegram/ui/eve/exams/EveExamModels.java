@@ -581,9 +581,10 @@ public final class EveExamModels {
         public final String stickerAccessHash;
         public final int stickerDcId;
         public final String stickerEmoji;
+        public final String imageUrl;
 
         public BroadcastItem(String id, String title, String message, String type, long sentAtMs) {
-            this(id, title, message, type, sentAtMs, "", "", 0, "");
+            this(id, title, message, type, sentAtMs, "", "", 0, "", "");
         }
 
         public BroadcastItem(
@@ -596,6 +597,20 @@ public final class EveExamModels {
                 String stickerAccessHash,
                 int stickerDcId,
                 String stickerEmoji) {
+            this(id, title, message, type, sentAtMs, stickerDocId, stickerAccessHash, stickerDcId, stickerEmoji, "");
+        }
+
+        public BroadcastItem(
+                String id,
+                String title,
+                String message,
+                String type,
+                long sentAtMs,
+                String stickerDocId,
+                String stickerAccessHash,
+                int stickerDcId,
+                String stickerEmoji,
+                String imageUrl) {
             this.id = id != null ? id : "";
             this.title = title != null ? title : "";
             this.message = message != null ? message : "";
@@ -605,10 +620,15 @@ public final class EveExamModels {
             this.stickerAccessHash = stickerAccessHash != null ? stickerAccessHash : "";
             this.stickerDcId = Math.max(0, stickerDcId);
             this.stickerEmoji = stickerEmoji != null ? stickerEmoji : "";
+            this.imageUrl = imageUrl != null ? imageUrl.trim() : "";
         }
 
         public boolean hasSticker() {
             return !stickerDocId.trim().isEmpty();
+        }
+
+        public boolean hasImage() {
+            return !imageUrl.isEmpty();
         }
     }
 

@@ -136,10 +136,13 @@ public class EveAdminMaintenanceConfigFragment extends BaseFragment {
     @Override
     public void onResume() {
         super.onResume();
-        if (hasLoadedOnce) {
+        if (hasLoadedOnce && !skipNextResumeReload) {
             reload(true);
         }
+        skipNextResumeReload = false;
     }
+
+    private boolean skipNextResumeReload;
 
     @Override
     public void onFragmentDestroy() {
@@ -198,6 +201,7 @@ public class EveAdminMaintenanceConfigFragment extends BaseFragment {
     }
 
     private void onSubConfigSaved(EveAdminModels.AppConfigModel updated) {
+        skipNextResumeReload = true;
         if (updated != null) {
             config = updated;
         }
@@ -307,19 +311,19 @@ public class EveAdminMaintenanceConfigFragment extends BaseFragment {
         if (item.id == ID_RETRY) {
             reload(false);
         } else if (item.id == ID_HUB_MAINTENANCE) {
-            presentFragment(new EveAdminConfigSubScreens.MaintenanceSubFragment(config, this::onSubConfigSaved));
+            EveAdminUiChrome.safePresentFragment(this, new EveAdminConfigSubScreens.MaintenanceSubFragment(config, this::onSubConfigSaved));
         } else if (item.id == ID_HUB_UPDATES) {
-            presentFragment(new EveAdminConfigSubScreens.AppUpdatesSubFragment(config, this::onSubConfigSaved));
+            EveAdminUiChrome.safePresentFragment(this, new EveAdminConfigSubScreens.AppUpdatesSubFragment(config, this::onSubConfigSaved));
         } else if (item.id == ID_HUB_PUBLISHING) {
-            presentFragment(new EveAdminConfigSubScreens.ExamPublishingSubFragment(config, this::onSubConfigSaved));
+            EveAdminUiChrome.safePresentFragment(this, new EveAdminConfigSubScreens.ExamPublishingSubFragment(config, this::onSubConfigSaved));
         } else if (item.id == ID_HUB_AI_FACTORY) {
-            presentFragment(new EveAdminConfigSubScreens.AiFactorySubFragment(config, this::onSubConfigSaved));
+            EveAdminUiChrome.safePresentFragment(this, new EveAdminConfigSubScreens.AiFactorySubFragment(config, this::onSubConfigSaved));
         } else if (item.id == ID_HUB_TELEGRAM_LINKS) {
-            presentFragment(new EveAdminConfigSubScreens.TelegramLinksSubFragment(config, this::onSubConfigSaved));
+            EveAdminUiChrome.safePresentFragment(this, new EveAdminConfigSubScreens.TelegramLinksSubFragment(config, this::onSubConfigSaved));
         } else if (item.id == ID_HUB_LEGAL_COPY) {
-            presentFragment(new EveAdminConfigSubScreens.LegalCopyHubSubFragment());
+            EveAdminUiChrome.safePresentFragment(this, new EveAdminConfigSubScreens.LegalCopyHubSubFragment());
         } else if (item.id == ID_HUB_CHANGE_HISTORY) {
-            presentFragment(new EveAdminAuditLogFragment(true));
+            EveAdminUiChrome.safePresentFragment(this, new EveAdminAuditLogFragment(true));
         }
     }
 

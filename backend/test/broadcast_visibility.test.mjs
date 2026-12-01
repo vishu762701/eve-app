@@ -251,3 +251,63 @@ test("limited admins cannot read targeted broadcasts or sender identity without 
     assert.equal(Object.hasOwn(list[0], "sentBy"), false);
   } finally { sqlite.close(); }
 });
+
+test("POST /api/broadcasts supports base64 photo attachment and GET /api/broadcasts/:id/media serves bytes", async () => {
+  const { sqlite, d1 } = isolatedD1();
+  try {
+    sqlite.prepare("INSERT INTO admins (email, created_at) VALUES (?, ?)").run(ownerEmail, 1);
+    const objects = new Map();
+    const r2Bucket = {
+      async put(key, body, opts = {}) {
+        const buf = body instanceof ArrayBuffer ? new Uint8Array(body) : new Uint8Array(body);
+        objects.set(key, { bytes: buf, httpMetadata: opts.httpMetadata || {} });
+      },
+      async get(key) {
+        const entry = objects.get(key);
+        if (!entry) return null;
+        return {
+          httpMetadata: entry.httpMetadata,
+          async arrayBuffer() {
+            return entry.bytes.buffer.slice(entry.bytes.byteOffset, entry.bytes.byteOffset + entry.bytes.byteLength);
+          },
+        };
+      },
+      async delete(keys) {
+        for (const k of Array.isArray(keys) ? keys : [keys]) objects.delete(k);
+      },
+    };
+    const app = new Hono();
+    app.use("*", async (c, next) => {
+      c.env = { DB: d1, OWNER_EMAILS: ownerEmail, EMOJI_BUCKET: r2Bucket };
+      c.set("user", { uid: "admin-1", email: ownerEmail, isAdmin: true });
+      await next();
+    });
+    app.route("/api/broadcasts", broadcastRoutes);
+
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 1, 2, 3, 4, 5]);
+    const b64 = Buffer.from(pngBytes).toString("base64");
+    const createRes = await app.request("http://localhost/api/broadcasts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: "",
+        message: "Admit card notice",
+        base64: b64,
+        mimeType: "image/png",
+      }),
+    });
+    assert.equal(createRes.status, 201);
+    const created = (await createRes.json()).data;
+    assert.match(created.imageUrl, /^\/api\/broadcasts\/.+\/media\?/);
+
+    const listRes = await app.request("http://localhost/api/broadcasts");
+    assert.equal(listRes.status, 200);
+    const listed = (await listRes.json()).data;
+    assert.equal(listed[0].imageUrl, created.imageUrl);
+
+    const mediaRes = await app.request(`http://localhost${created.imageUrl}`);
+    assert.equal(mediaRes.status, 200);
+    const served = new Uint8Array(await mediaRes.arrayBuffer());
+    assert.deepEqual(served, pngBytes);
+  } finally { sqlite.close(); }
+});

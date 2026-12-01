@@ -3,8 +3,11 @@ package org.telegram.ui.Components;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorFilter;
+import android.graphics.Outline;
+import android.graphics.Path;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
+import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
 
 import androidx.annotation.NonNull;
@@ -34,6 +37,8 @@ public class VectorAvatarThumbDrawable extends Drawable implements AnimatedEmoji
     private final int type;
     float roundRadius;
     boolean isPremium;
+    private final Path clipPath = new Path();
+    private final RectF clipRect = new RectF();
 
     ImageReceiver currentParent;
     HashSet<ImageReceiver> parents = new HashSet<>();
@@ -126,19 +131,35 @@ public class VectorAvatarThumbDrawable extends Drawable implements AnimatedEmoji
 
     @Override
     public void draw(@NonNull Canvas canvas) {
-        gradientTools.setBounds(getBounds().left, getBounds().top, getBounds().right, getBounds().bottom);
+        android.graphics.Rect bounds = getBounds();
+        if (bounds.isEmpty()) {
+            return;
+        }
+        gradientTools.setBounds(bounds.left, bounds.top, bounds.right, bounds.bottom);
 
         if (currentParent != null) {
-            roundRadius = currentParent.getRoundRadius()[0];
+            int parentRadius = currentParent.getRoundRadius()[0];
+            if (parentRadius > 0) {
+                roundRadius = parentRadius;
+            }
+        }
+        int saveCount = -1;
+        if (roundRadius > 0) {
+            clipRect.set(bounds);
+            clipPath.rewind();
+            clipPath.addRoundRect(clipRect, roundRadius, roundRadius, Path.Direction.CW);
+            saveCount = canvas.save();
+            canvas.clipPath(clipPath);
         }
         if (roundRadius == 0) {
-            canvas.drawRect(getBounds(), gradientTools.paint);
+            canvas.drawRect(bounds, gradientTools.paint);
         } else {
             canvas.drawRoundRect(gradientTools.bounds, roundRadius, roundRadius, gradientTools.paint);
         }
-        int cx = getBounds().centerX();
-        int cy = getBounds().centerY();
-        int size = (int) (getBounds().width() * AvatarConstructorFragment.STICKER_DEFAULT_SCALE) >> 1;
+        int cx = bounds.centerX();
+        int cy = bounds.centerY();
+        int minDim = Math.min(bounds.width(), bounds.height());
+        int size = (int) (minDim * AvatarConstructorFragment.STICKER_DEFAULT_SCALE) >> 1;
         if (animatedEmojiDrawable != null) {
             if (animatedEmojiDrawable.getImageReceiver() != null) {
                 animatedEmojiDrawable.getImageReceiver().setRoundRadius((int) (size * 2 * AvatarConstructorFragment.STICKER_DEFAULT_ROUND_RADIUS));
@@ -150,6 +171,9 @@ public class VectorAvatarThumbDrawable extends Drawable implements AnimatedEmoji
             imageReceiver.setRoundRadius((int) (size * 2 * AvatarConstructorFragment.STICKER_DEFAULT_ROUND_RADIUS));
             imageReceiver.setImageCoords(cx - size, cy - size, size * 2, size * 2);
             imageReceiver.draw(canvas);
+        }
+        if (saveCount >= 0) {
+            canvas.restoreToCount(saveCount);
         }
     }
 
@@ -176,8 +200,10 @@ public class VectorAvatarThumbDrawable extends Drawable implements AnimatedEmoji
     }
 
     public void setPlaybackMode(@Nullable String mode) {
-        this.playbackMode = org.telegram.ui.eve.admin.EveAnimatedEmojiHelper.normalizePlaybackMode(mode);
-        applyPlaybackSettings(false);
+        String normalized = org.telegram.ui.eve.admin.EveAnimatedEmojiHelper.normalizePlaybackMode(mode);
+        boolean changed = !java.util.Objects.equals(this.playbackMode, normalized);
+        this.playbackMode = normalized;
+        applyPlaybackSettings(changed && !parents.isEmpty());
     }
 
     private int resolveRepeatCount() {
@@ -199,7 +225,7 @@ public class VectorAvatarThumbDrawable extends Drawable implements AnimatedEmoji
         int repeat = resolveRepeatCount();
         if (animatedEmojiDrawable != null) {
             animatedEmojiDrawable.setCustomRepeatCount(repeat);
-            if (restart) {
+            if (restart && repeat != 0) {
                 animatedEmojiDrawable.restartAnimation();
             }
         }
@@ -208,24 +234,33 @@ public class VectorAvatarThumbDrawable extends Drawable implements AnimatedEmoji
                 imageReceiver.setAllowStartAnimation(false);
                 imageReceiver.setAllowStartLottieAnimation(false);
                 imageReceiver.setAutoRepeat(0);
+                imageReceiver.setAutoRepeatCount(0);
                 imageReceiver.stopAnimation();
             } else {
+                int effectiveRepeat = repeat > 0 ? repeat : -1;
                 imageReceiver.setAllowStartAnimation(true);
                 imageReceiver.setAllowStartLottieAnimation(true);
                 imageReceiver.setAutoRepeat(1);
-                imageReceiver.setAutoRepeatCount(repeat > 0 ? repeat : 0);
-                if (restart && repeat > 0) {
-                    RLottieDrawable lottie = imageReceiver.getLottieAnimation();
-                    if (lottie != null) {
+                imageReceiver.setAutoRepeatCount(effectiveRepeat);
+                RLottieDrawable lottie = imageReceiver.getLottieAnimation();
+                if (lottie != null) {
+                    lottie.setAutoRepeat(1);
+                    lottie.setAutoRepeatCount(effectiveRepeat);
+                    if (restart && repeat > 0) {
                         lottie.setCurrentFrame(0, false);
-                        lottie.setAutoRepeatCount(repeat);
-                        lottie.start();
-                    } else if (imageReceiver.getAnimation() != null) {
-                        imageReceiver.getAnimation().repeatCount = 0;
-                        imageReceiver.getAnimation().start();
-                    } else {
-                        imageReceiver.startAnimation();
                     }
+                    if (restart || !lottie.isRunning()) {
+                        lottie.start();
+                    }
+                } else if (imageReceiver.getAnimation() != null) {
+                    if (restart && repeat > 0) {
+                        imageReceiver.getAnimation().repeatCount = 0;
+                    }
+                    if (restart || !imageReceiver.getAnimation().isRunning()) {
+                        imageReceiver.getAnimation().start();
+                    }
+                } else if (restart) {
+                    imageReceiver.startAnimation();
                 }
             }
         }
@@ -253,6 +288,8 @@ public class VectorAvatarThumbDrawable extends Drawable implements AnimatedEmoji
             applyPlaybackSettings(true);
         } else if (resolveRepeatCount() > 0) {
             applyPlaybackSettings(true);
+        } else if (resolveRepeatCount() < 0) {
+            applyPlaybackSettings(false);
         }
         if (sizeStickerMarkup != null) {
             NotificationCenter.getInstance(currentAccount).addWeakObserver(this, NotificationCenter.groupStickersDidLoad);

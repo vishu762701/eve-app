@@ -1201,3 +1201,174 @@ examRoutes.delete("/:id/avatar", requirePermission("manage_exams"), async (c) =>
     },
   });
 });
+
+// GET /api/exams/:id/tests/avatar - Public asset reader for bulk-applied mock test avatars
+examRoutes.get("/:id/tests/avatar", async (c) => {
+  const id = c.req.param("id") || "";
+  const db = c.env.DB;
+  const existing = await db.prepare("SELECT id FROM exams WHERE id = ?").bind(id).first<{ id: string }>();
+  if (!existing) {
+    return c.json({ success: false, error: "Exam not found" }, 404);
+  }
+  return serveStoredAvatarResponse(c, "", "generated-test-avatars/");
+});
+
+// POST /api/exams/:id/tests/avatar - Bulk apply an avatar/animated emoji to all mock tests of an exam (Admin)
+examRoutes.post("/:id/tests/avatar", requirePermission("manage_exams"), async (c) => {
+  const user = c.get("user");
+  const id = c.req.param("id") || "";
+  const db = c.env.DB;
+  const existing = await db.prepare("SELECT * FROM exams WHERE id = ?").bind(id).first<ExamRow>();
+  if (!existing) {
+    return c.json({ success: false, error: "Exam not found" }, 404);
+  }
+
+  const testCols = await getTableColumns(db, "generated_tests");
+  const hasAvatarUrl = testCols.has("avatar_url");
+  const hasAvatarEmoji = testCols.has("avatar_emoji");
+  const hasAvatarColor = testCols.has("avatar_color");
+  if (!hasAvatarUrl && !hasAvatarEmoji && !hasAvatarColor) {
+    return c.json({ success: false, error: "Mock test avatar columns require migration 0033 first" }, 503);
+  }
+
+  const parsedPayload = await parseAvatarUploadPayload(c);
+  if (parsedPayload.error) {
+    return c.json({ success: false, error: parsedPayload.error }, 400);
+  }
+  const { imageBytes, declaredMime, parsedBody } = parsedPayload;
+  const storage = new AssetStorage(c.env);
+
+  let nextAvatarUrl = "";
+  let nextAvatarEmoji = "";
+  let nextAvatarColor: number | null = null;
+  let mode = "emoji";
+  let cleanupRef = "";
+
+  const sets: string[] = [];
+  const binds: Array<string | number | null> = [];
+
+  if (imageBytes !== null) {
+    const detected = detectAvatarImage(imageBytes, declaredMime);
+    if (!detected) {
+      return c.json({ success: false, error: "Supported avatar formats: JPEG, PNG, WebP, GIF (max 5MB)" }, 400);
+    }
+    const storagePath = `generated-test-avatars/exam-${id}/${crypto.randomUUID()}.${detected.ext}`;
+    const storedLocation = await storage.uploadFile(storagePath, imageBytes, detected.mime);
+    cleanupRef = storedLocation.startsWith("tg:") ? storedLocation : storagePath;
+    nextAvatarUrl = buildAvatarProxyUrl(
+      `/api/exams/${encodeURIComponent(id)}/tests/avatar`,
+      storagePath,
+      storedLocation
+    );
+    nextAvatarEmoji = extractAvatarEmojiFromRequest(c, parsedBody);
+    nextAvatarColor = null;
+    mode = nextAvatarEmoji ? "animated_emoji" : "image";
+
+    if (hasAvatarUrl) {
+      sets.push("avatar_url = ?");
+      binds.push(nextAvatarUrl);
+    }
+    if (hasAvatarEmoji) {
+      sets.push("avatar_emoji = ?");
+      binds.push(nextAvatarEmoji);
+    }
+    if (hasAvatarColor) {
+      sets.push("avatar_color = NULL");
+    }
+  } else if (parsedBody?.copyFromExam === true) {
+    nextAvatarUrl = String(existing.avatar_url || existing.image_url || "").trim();
+    nextAvatarEmoji = String(existing.avatar_emoji || "").trim();
+    nextAvatarColor = existing.avatar_color !== undefined && existing.avatar_color !== null
+      ? Number(existing.avatar_color)
+      : null;
+    if (!nextAvatarUrl && !nextAvatarEmoji && nextAvatarColor === null) {
+      return c.json({ success: false, error: "This exam does not have a custom DP set yet" }, 400);
+    }
+    mode = "copy_from_exam";
+    if (hasAvatarUrl) {
+      sets.push("avatar_url = ?");
+      binds.push(nextAvatarUrl);
+    }
+    if (hasAvatarEmoji) {
+      sets.push("avatar_emoji = ?");
+      binds.push(nextAvatarEmoji);
+    }
+    if (hasAvatarColor) {
+      sets.push("avatar_color = ?");
+      binds.push(nextAvatarColor);
+    }
+  } else {
+    const emojiRaw = typeof parsedBody?.avatarEmoji === "string" ? parsedBody.avatarEmoji.trim() : "";
+    if (emojiRaw.length > 128) {
+      return c.json({ success: false, error: "avatarEmoji must be 128 characters or fewer" }, 400);
+    }
+    if (parsedBody?.avatarColor !== undefined && parsedBody.avatarColor !== null && parsedBody.avatarColor !== "") {
+      const num = Number(parsedBody.avatarColor);
+      if (!Number.isInteger(num) || num < 0 || num > 31) {
+        return c.json({ success: false, error: "avatarColor must be an integer between 0 and 31" }, 400);
+      }
+      nextAvatarColor = num;
+    }
+    if (!emojiRaw && nextAvatarColor === null) {
+      return c.json({ success: false, error: "Provide copyFromExam, avatar image, avatarEmoji, or avatarColor" }, 400);
+    }
+    const preserveAvatarUrl = parsedBody?.preserveAvatarUrl === true;
+    nextAvatarEmoji = emojiRaw;
+    if (!preserveAvatarUrl && hasAvatarUrl) {
+      sets.push("avatar_url = ''");
+    }
+    if (hasAvatarEmoji) {
+      sets.push("avatar_emoji = ?");
+      binds.push(nextAvatarEmoji);
+    }
+    if (hasAvatarColor && (!preserveAvatarUrl || parsedBody?.avatarColor !== undefined)) {
+      sets.push("avatar_color = ?");
+      binds.push(nextAvatarColor);
+    }
+  }
+
+  if (sets.length === 0) {
+    if (cleanupRef) {
+      try { await storage.deleteFiles([cleanupRef]); } catch {}
+    }
+    return c.json({ success: false, error: "Nothing to update on mock test avatars" }, 400);
+  }
+
+  binds.push(id);
+  const updateStmt = db.prepare(`UPDATE generated_tests SET ${sets.join(", ")} WHERE exam_id = ?`).bind(...binds);
+  let updatedCount = 0;
+  try {
+    const updateRes = await updateStmt.run();
+    updatedCount = Number(updateRes?.meta?.changes ?? 0);
+    const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
+      actionType: "EXAM_TESTS_BULK_AVATAR_UPDATED",
+      description: `Bulk applied DP (${mode}) to ${updatedCount} mock test(s) of '${existing.exam_name}'`,
+      targetType: "exam",
+      targetId: id,
+      metadata: {
+        mode,
+        updatedCount,
+        avatarEmoji: nextAvatarEmoji,
+        avatarColor: nextAvatarColor,
+        hasAvatarUrl: Boolean(nextAvatarUrl),
+      },
+    });
+    await db.batch([auditStmt]);
+  } catch {
+    if (cleanupRef) {
+      try { await storage.deleteFiles([cleanupRef]); } catch {}
+    }
+    return c.json({ success: false, error: "Could not bulk update mock test avatars; please retry" }, 500);
+  }
+
+  await purgeEdgeCache(c, ["/api/exams", "/api/generated-tests"]);
+  return c.json({
+    success: true,
+    data: {
+      updatedCount,
+      avatarUrl: nextAvatarUrl,
+      avatarEmoji: nextAvatarEmoji,
+      avatarColor: nextAvatarColor,
+    },
+  });
+});

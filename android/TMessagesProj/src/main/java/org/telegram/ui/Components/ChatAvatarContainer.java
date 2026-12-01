@@ -120,11 +120,22 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
     private Theme.ResourcesProvider resourcesProvider;
     @Nullable
     private Runnable eveAvatarOverride;
+    private boolean eveHeaderLocked;
 
     public void setEveAvatarOverride(@Nullable Runnable override) {
         this.eveAvatarOverride = override;
         if (override != null) {
+            setClipChildren(true);
+            org.telegram.ui.eve.admin.EveAdminAvatarChrome.enforceCircularOutline(avatarImageView, 42);
             override.run();
+        }
+    }
+
+    public void setEveHeaderLocked(boolean locked) {
+        this.eveHeaderLocked = locked;
+        setClickable(!locked);
+        if (avatarImageView != null) {
+            avatarImageView.setClickable(!locked);
         }
     }
 
@@ -380,6 +391,9 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
     private boolean pressed;
     @Override
     public boolean onTouchEvent(MotionEvent ev) {
+        if (eveHeaderLocked) {
+            return false;
+        }
         if (ev.getAction() == MotionEvent.ACTION_DOWN && canSearch()) {
             pressed = true;
             bounce.setPressed(true);
@@ -542,6 +556,9 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
     }
 
     public void openProfile(boolean byAvatar, boolean fromChatAnimation, boolean removeLast) {
+        if (eveHeaderLocked) {
+            return;
+        }
         if (byAvatar && (AndroidUtilities.isTablet() || AndroidUtilities.displaySize.x > AndroidUtilities.displaySize.y || !avatarImageView.getImageReceiver().hasNotThumb())) {
             byAvatar = false;
         }

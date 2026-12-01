@@ -306,3 +306,121 @@ test("Animated emoji (tg_anim) and sticker (tg_anim_st) avatars persist across m
   const publicCfg = await (await studentApp.request("http://localhost/api/app-config")).json();
   assert.equal(publicCfg.data.announcementChannelAvatarEmoji, emojiDescriptor);
 });
+
+test("POST /api/exams/:id/tests/avatar supports copyFromExam, animated emoji playback, image upload, and RBAC 403", async () => {
+  const { sqlite, d1 } = isolatedD1();
+  seedAdminsAndExam(sqlite);
+  sqlite
+    .prepare(
+      `INSERT INTO exams (id, exam_name, category, time_limit_minutes, question_count, test_number, negative_marking_text, publish_mode)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run("ex-2", "SSC CGL", "SSC", 60, 50, "Test 1", "0.5", "live");
+
+  const qJson = JSON.stringify([
+    {
+      id: "q-1",
+      questionText: "Q1?",
+      optionA: "A",
+      optionB: "B",
+      optionC: "C",
+      optionD: "D",
+      correctAnswer: "A",
+      explanation: "Exp",
+    },
+  ]);
+  const insTest = sqlite.prepare(
+    `INSERT INTO generated_tests (id, exam_id, exam_name, test_number, title, generated_at, status, question_count, questions_json, available_from)
+     VALUES (?, ?, ?, ?, ?, ?, 'live', 1, ?, 0)`
+  );
+  insTest.run("gt-1", "ex-1", "UPSC Prelims", "Test 1", "Test 1", 1000, qJson);
+  insTest.run("gt-2", "ex-1", "UPSC Prelims", "Test 2", "Test 2", 2000, qJson);
+  insTest.run("gt-other", "ex-2", "SSC CGL", "Test 1", "Test 1", 3000, qJson);
+
+  const r2 = createMockR2Bucket();
+  const ownerApp = buildApp(d1, { uid: "owner-1", email: "pronlike9@gmail.com", isAdmin: true }, r2);
+  const noPermApp = buildApp(d1, { uid: "viewer-1", email: "noperm@eve.app", isAdmin: true }, r2);
+  const studentApp = buildApp(d1, { uid: "stu-1", email: "student@example.com", isAdmin: false }, r2);
+
+  // 1. RBAC 403 without manage_exams
+  const forbiddenRes = await noPermApp.request("http://localhost/api/exams/ex-1/tests/avatar", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ copyFromExam: true }),
+  });
+  assert.equal(forbiddenRes.status, 403);
+
+  // 2. Upload exam DP then bulk copyFromExam -> applies to gt-1 & gt-2 only, not gt-other
+  const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 1, 9, 8, 7, 6]);
+  const emojiDescriptor = "tg_anim:777888:112233,445566:loop";
+  const examRes = await ownerApp.request("http://localhost/api/exams/ex-1/avatar", {
+    method: "POST",
+    headers: {
+      "Content-Type": "image/png",
+      "X-Eve-Avatar-Emoji": emojiDescriptor,
+    },
+    body: pngBytes,
+  });
+  assert.equal(examRes.status, 200);
+  const examData = (await examRes.json()).data;
+
+  const copyRes = await ownerApp.request("http://localhost/api/exams/ex-1/tests/avatar", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ copyFromExam: true }),
+  });
+  assert.equal(copyRes.status, 200);
+  const copyJson = await copyRes.json();
+  assert.equal(copyJson.data.updatedCount, 2);
+  assert.equal(copyJson.data.avatarUrl, examData.avatarUrl);
+  assert.equal(copyJson.data.avatarEmoji, emojiDescriptor);
+
+  const ex1Tests = (await (await studentApp.request("http://localhost/api/generated-tests?examId=ex-1")).json()).data;
+  assert.equal(ex1Tests.length, 2);
+  assert.equal(ex1Tests[0].avatarUrl, examData.avatarUrl);
+  assert.equal(ex1Tests[0].avatarEmoji, emojiDescriptor);
+  assert.equal(ex1Tests[1].avatarUrl, examData.avatarUrl);
+  assert.equal(ex1Tests[1].avatarEmoji, emojiDescriptor);
+
+  const ex2Tests = (await (await studentApp.request("http://localhost/api/generated-tests?examId=ex-2")).json()).data;
+  assert.equal(ex2Tests[0].avatarUrl, "");
+  assert.equal(ex2Tests[0].avatarEmoji, "");
+
+  // 3. Playback/emoji-only update preserving existing image URL
+  const nextDescriptor = "tg_anim:777888:112233,445566:1x";
+  const playRes = await ownerApp.request("http://localhost/api/exams/ex-1/tests/avatar", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ avatarEmoji: nextDescriptor, preserveAvatarUrl: true }),
+  });
+  assert.equal(playRes.status, 200);
+  const ex1TestsAfter = (await (await studentApp.request("http://localhost/api/generated-tests?examId=ex-1")).json()).data;
+  assert.equal(ex1TestsAfter[0].avatarUrl, examData.avatarUrl);
+  assert.equal(ex1TestsAfter[0].avatarEmoji, nextDescriptor);
+  assert.equal(ex1TestsAfter[1].avatarEmoji, nextDescriptor);
+
+  // 4. Direct image upload once -> updates all tests and serves media bytes
+  const bulkUploadRes = await ownerApp.request("http://localhost/api/exams/ex-1/tests/avatar", {
+    method: "POST",
+    headers: {
+      "Content-Type": "image/png",
+      "X-Eve-Avatar-Emoji": "tg_anim:999000:FF0000:loop",
+    },
+    body: pngBytes,
+  });
+  assert.equal(bulkUploadRes.status, 200);
+  const bulkUploadJson = await bulkUploadRes.json();
+  assert.equal(bulkUploadJson.data.updatedCount, 2);
+  assert.match(bulkUploadJson.data.avatarUrl, /\/api\/exams\/ex-1\/tests\/avatar\?/);
+
+  const mediaRes = await studentApp.request(`http://localhost${bulkUploadJson.data.avatarUrl}`);
+  assert.equal(mediaRes.status, 200);
+  const served = new Uint8Array(await mediaRes.arrayBuffer());
+  assert.deepEqual(served, pngBytes);
+
+  // Audit log entry recorded
+  const auditRow = sqlite
+    .prepare("SELECT action_type FROM admin_audit_log WHERE action_type = 'EXAM_TESTS_BULK_AVATAR_UPDATED' LIMIT 1")
+    .get();
+  assert.equal(auditRow?.action_type, "EXAM_TESTS_BULK_AVATAR_UPDATED");
+});

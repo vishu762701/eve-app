@@ -2,6 +2,7 @@ package org.telegram.ui.eve.auth;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.ConnectivityManager;
 import android.net.Network;
@@ -10,6 +11,7 @@ import android.os.Build;
 import android.os.CancellationSignal;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.TextUtils;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -25,6 +27,13 @@ import androidx.credentials.exceptions.GetCredentialCancellationException;
 import androidx.credentials.exceptions.GetCredentialException;
 import androidx.credentials.exceptions.NoCredentialException;
 
+import com.google.android.gms.auth.api.signin.GoogleSignIn;
+import com.google.android.gms.auth.api.signin.GoogleSignInAccount;
+import com.google.android.gms.auth.api.signin.GoogleSignInClient;
+import com.google.android.gms.auth.api.signin.GoogleSignInOptions;
+import com.google.android.gms.auth.api.signin.GoogleSignInStatusCodes;
+import com.google.android.gms.common.api.ApiException;
+import com.google.android.gms.common.api.CommonStatusCodes;
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption;
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption;
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential;
@@ -46,6 +55,7 @@ import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.UserConfig;
 import org.telegram.tgnet.TLRPC;
 import org.telegram.tgnet.tl.TL_account;
+import org.telegram.ui.BasePermissionsActivity;
 
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -93,6 +103,8 @@ public final class EveAuthManager {
     private volatile boolean offlineRetryQueued;
     @Nullable
     private ConnectivityManager.NetworkCallback connectivityCallback;
+    @Nullable
+    private NotificationCenter.NotificationCenterDelegate activeGoogleResultObserver;
 
     public interface AuthCallback {
         void onSuccess(@NonNull EveUserProfile profile, @NonNull EveAuthCoordinator.SyncOutcome syncOutcome);
@@ -129,6 +141,10 @@ public final class EveAuthManager {
             if (profile == null || !user.getUid().equals(profile.uid)) {
                 profile = buildLocalProfile(user, null);
                 saveCachedProfile(profile);
+            }
+            if (!isSessionMatchedForAccount(UserConfig.selectedAccount)) {
+                notifyListeners(false, null, EveAuthCoordinator.SyncState.SIGNED_IN, "");
+                return;
             }
             if (profile.syncedWithBackend && !profile.eveId.isEmpty()) {
                 currentSyncState = EveAuthCoordinator.SyncState.CLOUD_SYNCHRONIZED;
@@ -186,13 +202,70 @@ public final class EveAuthManager {
         return firebaseAuth != null ? firebaseAuth.getCurrentUser() : null;
     }
 
+    public boolean isFirebaseSignedInGlobally() {
+        FirebaseUser user = getCurrentUser();
+        return user != null && !user.isAnonymous();
+    }
+
+    @Nullable
+    public String getCurrentFirebaseEmail() {
+        FirebaseUser user = getCurrentUser();
+        if (user == null || user.isAnonymous()) {
+            return null;
+        }
+        return EveTelegramSessionManager.normalizeEmail(user.getEmail());
+    }
+
+    public boolean isSessionMatchedForAccount(int account) {
+        FirebaseUser user = getCurrentUser();
+        if (user == null || user.isAnonymous()) {
+            return false;
+        }
+        EveTelegramSessionManager tg = EveTelegramSessionManager.getInstance();
+        if (!tg.isRealMtprotoSession(account)) {
+            return true;
+        }
+        String boundEmail = tg.getBoundEmailForAccount(account);
+        String fbEmail = EveTelegramSessionManager.normalizeEmail(user.getEmail());
+        return boundEmail != null && fbEmail != null && boundEmail.equals(fbEmail);
+    }
+
+    public void onActiveTelegramAccountChanged(int account) {
+        lastEnsuredUiSignature = "";
+        if (!isSessionMatchedForAccount(account)) {
+            org.telegram.ui.eve.admin.EveAdminConfig.clearAdminPortalUnlocked();
+            syncInFlight.set(false);
+            currentSyncState = EveAuthCoordinator.SyncState.SIGNED_IN;
+            lastSyncDiagnostic = "";
+            unregisterConnectivityRetry();
+            try {
+                EveLocalDiskCache.getInstance().clearAll();
+            } catch (Throwable ignored) {
+            }
+            try {
+                org.telegram.ui.eve.exams.EveExamRepository.getInstance().clearCacheOnSignOut();
+            } catch (Throwable ignored) {
+            }
+            try {
+                org.telegram.ui.eve.admin.EveAdminRepository.getInstance().invalidateCache();
+            } catch (Throwable ignored) {
+            }
+            notifyListeners(false, null, EveAuthCoordinator.SyncState.SIGNED_IN, "");
+        } else {
+            EveUserProfile profile = getCachedProfile();
+            if (!org.telegram.ui.eve.admin.EveAdminConfig.isServerAdminProfile(profile)) {
+                org.telegram.ui.eve.admin.EveAdminConfig.clearAdminPortalUnlocked();
+            }
+            notifyListeners(true, profile, currentSyncState, lastSyncDiagnostic);
+        }
+    }
+
     public boolean isAuthenticated() {
-        return getCurrentUser() != null;
+        return getCurrentUser() != null && isSessionMatchedForAccount(UserConfig.selectedAccount);
     }
 
     public boolean isSignedInAccount() {
-        FirebaseUser user = getCurrentUser();
-        return user != null && !user.isAnonymous();
+        return isFirebaseSignedInGlobally() && isSessionMatchedForAccount(UserConfig.selectedAccount);
     }
 
     public boolean hasEvePremiumOwnerAccess() {
@@ -202,8 +275,7 @@ public final class EveAuthManager {
 
     public void refreshSessionSilentlyIfSignedIn() {
         ensureInitialized();
-        FirebaseUser user = getCurrentUser();
-        if (user == null || user.isAnonymous()) {
+        if (!isSignedInAccount()) {
             return;
         }
         reloadUserAndSync(new AuthCallback() {
@@ -245,7 +317,7 @@ public final class EveAuthManager {
     public EveUserProfile getCachedProfile() {
         ensureInitialized();
         FirebaseUser user = getCurrentUser();
-        if (user == null) {
+        if (user == null || user.isAnonymous() || !isSessionMatchedForAccount(UserConfig.selectedAccount)) {
             return null;
         }
         EveUserProfile local = cachedProfile;
@@ -361,6 +433,8 @@ public final class EveAuthManager {
             @NonNull FirebaseUser user,
             @Nullable String overrideDisplayName,
             @NonNull AuthCallback callback) {
+        org.telegram.ui.eve.admin.EveAdminConfig.clearAdminPortalUnlocked();
+        EveTelegramSessionManager.getInstance().bindEmailToAccountIfReal(UserConfig.selectedAccount, user.getEmail());
         EveUserProfile localProfile = buildLocalProfile(user, overrideDisplayName);
         saveCachedProfile(localProfile);
         currentSyncState = EveAuthCoordinator.SyncState.SYNCING;
@@ -405,8 +479,8 @@ public final class EveAuthManager {
 
     public void reloadUserAndSync(@NonNull AuthCallback callback) {
         FirebaseUser user = getCurrentUser();
-        if (user == null) {
-            postError(callback, "No active session found. Please sign in.", false);
+        if (user == null || user.isAnonymous() || !isSessionMatchedForAccount(UserConfig.selectedAccount)) {
+            postError(callback, "Link a Google account to this Telegram account first.", false);
             return;
         }
         if (!syncInFlight.compareAndSet(false, true)) {
@@ -446,10 +520,10 @@ public final class EveAuthManager {
     }
 
     /**
-     * Initiates Google Sign-In via Android Credential Manager using the official 3-stage fallback:
-     *   Stage 1: GetGoogleIdOption(filterByAuthorizedAccounts = true)
-     *   Stage 2: GetGoogleIdOption(filterByAuthorizedAccounts = false, autoSelectEnabled = false)
-     *   Stage 3: GetSignInWithGoogleOption (explicit Google account picker sheet)
+     * Initiates Google Sign-In with an explicit Google Account Picker by calling
+     * {@link GoogleSignInClient#signOut()} first so Android always shows the Gmail chooser.
+     * Falls back to Android Credential Manager explicit picker only if Play Services Sign-In
+     * fails to launch or return an ID token.
      */
     public void signInWithGoogle(@NonNull Activity activity, @NonNull AuthCallback callback) {
         ensureInitialized();
@@ -464,12 +538,110 @@ public final class EveAuthManager {
         }
         pendingLinkCredential = null;
         pendingLinkEmail = null;
-        launchGoogleCredentialStage(
-                activity,
-                webClientId,
-                EveAuthCoordinator.GoogleSignInStage.AUTHORIZED_ACCOUNTS_ONLY,
-                callback
-        );
+
+        try {
+            GoogleSignInOptions gso = new GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
+                    .requestIdToken(webClientId)
+                    .requestEmail()
+                    .build();
+            GoogleSignInClient googleClient = GoogleSignIn.getClient(activity, gso);
+            googleClient.signOut().addOnCompleteListener(activity, signOutTask -> {
+                if (activity.isFinishing() || activity.isDestroyed()) {
+                    return;
+                }
+                if (activeGoogleResultObserver != null) {
+                    NotificationCenter.getGlobalInstance().removeObserver(activeGoogleResultObserver, NotificationCenter.onActivityResultReceived);
+                    activeGoogleResultObserver = null;
+                }
+                NotificationCenter.NotificationCenterDelegate resultObserver = new NotificationCenter.NotificationCenterDelegate() {
+                    @Override
+                    public void didReceivedNotification(int id, int account, Object... args) {
+                        if (args == null || args.length < 3 || !(args[0] instanceof Integer)) {
+                            return;
+                        }
+                        int requestCode = (Integer) args[0];
+                        if (requestCode != BasePermissionsActivity.REQUEST_CODE_EVE_GOOGLE_SIGN_IN) {
+                            return;
+                        }
+                        NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.onActivityResultReceived);
+                        if (activeGoogleResultObserver == this) {
+                            activeGoogleResultObserver = null;
+                        }
+                        int resultCode = args[1] instanceof Integer ? (Integer) args[1] : Activity.RESULT_CANCELED;
+                        Intent data = args[2] instanceof Intent ? (Intent) args[2] : null;
+                        handleLegacyGooglePickerResult(activity, webClientId, resultCode, data, callback);
+                    }
+                };
+                activeGoogleResultObserver = resultObserver;
+                NotificationCenter.getGlobalInstance().addObserver(resultObserver, NotificationCenter.onActivityResultReceived);
+                try {
+                    activity.startActivityForResult(googleClient.getSignInIntent(), BasePermissionsActivity.REQUEST_CODE_EVE_GOOGLE_SIGN_IN);
+                } catch (Throwable launchErr) {
+                    NotificationCenter.getGlobalInstance().removeObserver(resultObserver, NotificationCenter.onActivityResultReceived);
+                    if (activeGoogleResultObserver == resultObserver) {
+                        activeGoogleResultObserver = null;
+                    }
+                    FileLog.e("EveAuthManager: GoogleSignInClient intent launch failed; falling back to Credential Manager picker", launchErr);
+                    launchGoogleCredentialStage(
+                            activity,
+                            webClientId,
+                            EveAuthCoordinator.GoogleSignInStage.EXPLICIT_SIGN_IN_WITH_GOOGLE_PICKER,
+                            callback);
+                }
+            });
+        } catch (Throwable t) {
+            FileLog.e("EveAuthManager: GoogleSignInClient setup failed; falling back to Credential Manager picker", t);
+            launchGoogleCredentialStage(
+                    activity,
+                    webClientId,
+                    EveAuthCoordinator.GoogleSignInStage.EXPLICIT_SIGN_IN_WITH_GOOGLE_PICKER,
+                    callback);
+        }
+    }
+
+    private void handleLegacyGooglePickerResult(
+            @NonNull Activity activity,
+            @NonNull String webClientId,
+            int resultCode,
+            @Nullable Intent data,
+            @NonNull AuthCallback callback) {
+        if (data == null && resultCode == Activity.RESULT_CANCELED) {
+            postError(callback, EveAuthValidator.mapAuthErrorMessage("ERROR_CREDENTIAL_CANCELLED", null), false);
+            return;
+        }
+        try {
+            GoogleSignInAccount account = GoogleSignIn.getSignedInAccountFromIntent(data).getResult(ApiException.class);
+            String idToken = account != null ? account.getIdToken() : null;
+            if (TextUtils.isEmpty(idToken)) {
+                FileLog.e("EveAuthManager: GoogleSignIn returned empty ID token; falling back to Credential Manager picker");
+                launchGoogleCredentialStage(
+                        activity,
+                        webClientId,
+                        EveAuthCoordinator.GoogleSignInStage.EXPLICIT_SIGN_IN_WITH_GOOGLE_PICKER,
+                        callback);
+                return;
+            }
+            signInWithGoogleIdToken(idToken, account.getDisplayName(), account.getEmail(), callback);
+        } catch (ApiException e) {
+            int code = e.getStatusCode();
+            if (code == GoogleSignInStatusCodes.SIGN_IN_CANCELLED || code == CommonStatusCodes.CANCELED) {
+                postError(callback, EveAuthValidator.mapAuthErrorMessage("ERROR_CREDENTIAL_CANCELLED", null), false);
+                return;
+            }
+            if (code == CommonStatusCodes.NETWORK_ERROR) {
+                postError(callback, "Network error while signing in with Google. Please try again.", false);
+                return;
+            }
+            FileLog.e("EveAuthManager: GoogleSignInApi failed with status " + code + "; trying Credential Manager picker", e);
+            launchGoogleCredentialStage(
+                    activity,
+                    webClientId,
+                    EveAuthCoordinator.GoogleSignInStage.EXPLICIT_SIGN_IN_WITH_GOOGLE_PICKER,
+                    callback);
+        } catch (Throwable t) {
+            FileLog.e("EveAuthManager: GoogleSignIn result handling failed", t);
+            postError(callback, "Failed to verify Google account credential. Please try again.", false);
+        }
     }
 
     private void launchGoogleCredentialStage(
@@ -547,37 +719,48 @@ public final class EveAuthManager {
         );
     }
 
+    private void signInWithGoogleIdToken(
+            @NonNull String idToken,
+            @Nullable String displayName,
+            @Nullable String emailHint,
+            @NonNull AuthCallback callback) {
+        AuthCredential firebaseCredential = GoogleAuthProvider.getCredential(idToken, null);
+        if (firebaseAuth == null) {
+            postError(callback, "Authentication service is unavailable.", false);
+            return;
+        }
+        firebaseAuth.signInWithCredential(firebaseCredential)
+                .addOnSuccessListener(authResult -> {
+                    FirebaseUser user = authResult.getUser();
+                    if (user == null) {
+                        postError(callback, "Google Sign-In completed but user session was empty.", false);
+                        return;
+                    }
+                    completeLocalLoginAndStartSync(user, displayName, callback);
+                })
+                .addOnFailureListener(e -> {
+                    if (e instanceof FirebaseAuthUserCollisionException) {
+                        pendingLinkCredential = firebaseCredential;
+                        pendingLinkEmail = emailHint;
+                        postError(callback, EveAuthValidator.mapAuthErrorMessage(
+                                "ERROR_ACCOUNT_EXISTS_WITH_DIFFERENT_CREDENTIAL", e.getMessage()), false);
+                    } else {
+                        postError(callback, mapFirebaseError(e), isDisabledError(e));
+                    }
+                });
+    }
+
     private void handleGoogleCredentialResponse(@NonNull GetCredentialResponse response, @NonNull AuthCallback callback) {
         Credential credential = response.getCredential();
         if (credential instanceof CustomCredential
                 && GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL.equals(credential.getType())) {
             try {
                 GoogleIdTokenCredential googleIdTokenCredential = GoogleIdTokenCredential.createFrom(credential.getData());
-                String idToken = googleIdTokenCredential.getIdToken();
-                AuthCredential firebaseCredential = GoogleAuthProvider.getCredential(idToken, null);
-                if (firebaseAuth == null) {
-                    postError(callback, "Authentication service is unavailable.", false);
-                    return;
-                }
-                firebaseAuth.signInWithCredential(firebaseCredential)
-                        .addOnSuccessListener(authResult -> {
-                            FirebaseUser user = authResult.getUser();
-                            if (user == null) {
-                                postError(callback, "Google Sign-In completed but user session was empty.", false);
-                                return;
-                            }
-                            completeLocalLoginAndStartSync(user, googleIdTokenCredential.getDisplayName(), callback);
-                        })
-                        .addOnFailureListener(e -> {
-                            if (e instanceof FirebaseAuthUserCollisionException) {
-                                pendingLinkCredential = firebaseCredential;
-                                pendingLinkEmail = googleIdTokenCredential.getId();
-                                postError(callback, EveAuthValidator.mapAuthErrorMessage(
-                                        "ERROR_ACCOUNT_EXISTS_WITH_DIFFERENT_CREDENTIAL", e.getMessage()), false);
-                            } else {
-                                postError(callback, mapFirebaseError(e), isDisabledError(e));
-                            }
-                        });
+                signInWithGoogleIdToken(
+                        googleIdTokenCredential.getIdToken(),
+                        googleIdTokenCredential.getDisplayName(),
+                        googleIdTokenCredential.getId(),
+                        callback);
             } catch (Throwable t) {
                 FileLog.e("EveAuthManager: Failed to parse Google ID token credential", t);
                 postError(callback, "Failed to verify Google account credential. Please try again.", false);
@@ -589,8 +772,8 @@ public final class EveAuthManager {
 
     public void getFreshIdToken(boolean forceRefresh, @NonNull TokenCallback callback) {
         FirebaseUser user = getCurrentUser();
-        if (user == null) {
-            mainHandler.post(() -> callback.onToken(null, "Not signed in."));
+        if (user == null || user.isAnonymous() || !isSessionMatchedForAccount(UserConfig.selectedAccount)) {
+            mainHandler.post(() -> callback.onToken(null, "No Google account is linked to this Telegram account."));
             return;
         }
         user.getIdToken(forceRefresh)
@@ -602,6 +785,10 @@ public final class EveAuthManager {
             @NonNull FirebaseUser user,
             @Nullable String overrideDisplayName,
             @NonNull AuthCallback callback) {
+        if (!isSessionMatchedForAccount(UserConfig.selectedAccount)) {
+            postError(callback, "Link a Google account to this Telegram account first.", false);
+            return;
+        }
         if (!syncInFlight.compareAndSet(false, true)) {
             EveUserProfile local = getCachedProfile();
             if (local != null) {
@@ -619,6 +806,12 @@ public final class EveAuthManager {
             @Nullable String overrideDisplayName,
             boolean allowRetryOn401,
             @NonNull AuthCallback callback) {
+        final int syncAccount = UserConfig.selectedAccount;
+        if (!isSessionMatchedForAccount(syncAccount)) {
+            syncInFlight.set(false);
+            postError(callback, "Link a Google account to this Telegram account first.", false);
+            return;
+        }
         final EveUserProfile baseProfile = buildLocalProfile(user, overrideDisplayName);
         // Preserve any previously confirmed eveId while syncing so we never regress UI state.
         final EveUserProfile existing = cachedProfile;
@@ -650,13 +843,17 @@ public final class EveAuthManager {
                         return;
                     }
                     ioExecutor.execute(() -> {
+                        if (!isSessionMatchedForAccount(syncAccount)) {
+                            syncInFlight.set(false);
+                            postError(callback, "Active Telegram account changed before sync completed.", false);
+                            return;
+                        }
                         EveTelegramSessionManager tgSession = EveTelegramSessionManager.getInstance();
-                        int account = UserConfig.selectedAccount;
-                        String tgUserId = tgSession.getLinkedTelegramUserId(account);
-                        String tgUsername = tgSession.getLinkedTelegramUsername(account);
-                        String tgPhone = tgSession.getLinkedTelegramPhone(account);
-                        String tgDisplayName = tgSession.getLinkedTelegramDisplayName(account);
-                        String tgBio = tgSession.getLinkedTelegramBio(account);
+                        String tgUserId = tgSession.getLinkedTelegramUserId(syncAccount);
+                        String tgUsername = tgSession.getLinkedTelegramUsername(syncAccount);
+                        String tgPhone = tgSession.getLinkedTelegramPhone(syncAccount);
+                        String tgDisplayName = tgSession.getLinkedTelegramDisplayName(syncAccount);
+                        String tgBio = tgSession.getLinkedTelegramBio(syncAccount);
                         EveAuthCoordinator.SyncOutcome outcome = EveAuthCoordinator.executeCloudSync(
                                 backendClient, workingProfile, idToken,
                                 tgUserId, tgUsername, tgPhone, tgDisplayName, tgBio);
@@ -948,11 +1145,15 @@ public final class EveAuthManager {
     }
 
     public long getEffectiveUiUserId() {
-        EveUserProfile profile = getCachedProfile();
-        if (!isSignedInAccount() || profile == null || profile.uid.isEmpty()) {
+        FirebaseUser user = getCurrentUser();
+        if (user == null || user.isAnonymous()) {
             return 0L;
         }
-        return 1_000_000L + (Math.abs((long) profile.uid.hashCode()) % 899_000_000L);
+        String uid = user.getUid();
+        if (uid == null || uid.isEmpty()) {
+            return 0L;
+        }
+        return 1_000_000L + (Math.abs((long) uid.hashCode()) % 899_000_000L);
     }
 
     /**
@@ -1033,8 +1234,8 @@ public final class EveAuthManager {
     private void updateEveProfileFieldsInternal(@NonNull JSONObject updates, boolean allowRetryOn401, @NonNull SimpleCallback callback) {
         ensureInitialized();
         FirebaseUser user = getCurrentUser();
-        if (user == null || user.isAnonymous()) {
-            mainHandler.post(() -> callback.onError("Sign in to EVE with Google first."));
+        if (user == null || user.isAnonymous() || !isSessionMatchedForAccount(UserConfig.selectedAccount)) {
+            mainHandler.post(() -> callback.onError("Sign in to EVE with Google for this account first."));
             return;
         }
         user.getIdToken(!allowRetryOn401)
@@ -1091,8 +1292,8 @@ public final class EveAuthManager {
     public void deleteEveAccount(@Nullable Activity activity, @NonNull SimpleCallback callback) {
         ensureInitialized();
         FirebaseUser user = getCurrentUser();
-        if (user == null || user.isAnonymous()) {
-            mainHandler.post(() -> callback.onError("Please sign in to EVE first."));
+        if (user == null || user.isAnonymous() || !isSessionMatchedForAccount(UserConfig.selectedAccount)) {
+            mainHandler.post(() -> callback.onError("Please sign in to EVE for this account first."));
             return;
         }
         user.getIdToken(true)

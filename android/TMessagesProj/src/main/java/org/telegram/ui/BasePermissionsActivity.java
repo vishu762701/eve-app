@@ -33,7 +33,8 @@ public class BasePermissionsActivity extends FragmentActivity {
             REQUEST_CODE_EXTERNAL_STORAGE_FOR_AVATAR = 151,
             REQUEST_CODE_SIGN_IN_WITH_GOOGLE = 200,
             REQUEST_CODE_PAYMENT_FORM = 210,
-            REQUEST_CODE_MEDIA_GEO = 211;
+            REQUEST_CODE_MEDIA_GEO = 211,
+            REQUEST_CODE_EVE_GOOGLE_SIGN_IN = 220;
 
     protected int currentAccount = -1;
 

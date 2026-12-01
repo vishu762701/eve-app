@@ -4,6 +4,9 @@ import static org.telegram.messenger.AndroidUtilities.dp;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
@@ -11,6 +14,7 @@ import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
 import android.graphics.RectF;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.os.Build;
 import android.text.TextUtils;
 import android.text.util.Linkify;
@@ -52,6 +56,7 @@ import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.IconBackgroundColors;
 import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.LayoutHelper;
+import org.telegram.ui.Components.RLottieImageView;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
@@ -69,6 +74,8 @@ import org.telegram.ui.eve.polls.EvePollModel;
 import org.telegram.ui.eve.polls.EveTelegramPollCardView;
 import org.telegram.utils.glass.BaseFragmentSimpleGlass;
 
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Calendar;
@@ -89,6 +96,8 @@ public class EveAnnouncementsFragment extends BaseFragment {
 
     private static final int ID_RETRY = 101;
     private static final int BASE_FEED_ID = 1000;
+    private static final int REQ_PICK_PHOTO = 2401;
+    private static final int MAX_PHOTO_BYTES = 5 * 1024 * 1024;
 
     private final EveExamRepository repo = EveExamRepository.getInstance();
     private UniversalRecyclerView listView;
@@ -100,13 +109,31 @@ public class EveAnnouncementsFragment extends BaseFragment {
     @Nullable
     private LinearLayout composerBar;
     @Nullable
+    private LinearLayout composerRow;
+    @Nullable
+    private LinearLayout pendingPhotoBar;
+    @Nullable
+    private ImageView pendingPhotoThumb;
+    @Nullable
+    private TextView pendingPhotoLabel;
+    @Nullable
+    private ImageView pendingPhotoClearBtn;
+    @Nullable
     private LinearLayout composerPill;
     @Nullable
     private EditTextEmoji composerInput;
     @Nullable
+    private ImageView photoAttachBtn;
+    @Nullable
     private ImageView quizBtn;
     @Nullable
     private ImageView sendBtn;
+    @Nullable
+    private byte[] pendingPhotoBytes;
+    @Nullable
+    private String pendingPhotoMime;
+    @Nullable
+    private String pendingPhotoName;
     private int topInsetPx = 0;
     private int bottomInsetPx = 0;
     private boolean sendingPost = false;
@@ -292,11 +319,48 @@ public class EveAnnouncementsFragment extends BaseFragment {
         }
         Theme.ResourcesProvider rp = getResourceProvider();
         composerBar = new LinearLayout(context);
-        composerBar.setOrientation(LinearLayout.HORIZONTAL);
-        composerBar.setGravity(Gravity.BOTTOM);
+        composerBar.setOrientation(LinearLayout.VERTICAL);
         composerBar.setClipToPadding(false);
         composerBar.setClipChildren(false);
         composerBar.setPadding(dp(10), dp(4), dp(10), bottomInsetPx + dp(8));
+
+        pendingPhotoBar = new LinearLayout(context);
+        pendingPhotoBar.setOrientation(LinearLayout.HORIZONTAL);
+        pendingPhotoBar.setGravity(Gravity.CENTER_VERTICAL);
+        pendingPhotoBar.setPadding(dp(10), dp(6), dp(8), dp(6));
+        pendingPhotoBar.setVisibility(View.GONE);
+
+        pendingPhotoThumb = new ImageView(context);
+        pendingPhotoThumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        pendingPhotoThumb.setClipToOutline(true);
+        pendingPhotoThumb.setOutlineProvider(new android.view.ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view, android.graphics.Outline outline) {
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(8));
+            }
+        });
+        pendingPhotoBar.addView(pendingPhotoThumb, LayoutHelper.createLinear(38, 38, Gravity.CENTER_VERTICAL, 0, 0, 10, 0));
+
+        pendingPhotoLabel = new TextView(context);
+        pendingPhotoLabel.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
+        pendingPhotoLabel.setSingleLine(true);
+        pendingPhotoLabel.setEllipsize(TextUtils.TruncateAt.END);
+        pendingPhotoBar.addView(pendingPhotoLabel, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, Gravity.CENTER_VERTICAL));
+
+        pendingPhotoClearBtn = new ImageView(context);
+        pendingPhotoClearBtn.setScaleType(ImageView.ScaleType.CENTER);
+        pendingPhotoClearBtn.setImageResource(R.drawable.msg_close);
+        pendingPhotoClearBtn.setContentDescription("Remove Photo");
+        pendingPhotoClearBtn.setOnClickListener(v -> clearPendingPhoto());
+        pendingPhotoBar.addView(pendingPhotoClearBtn, LayoutHelper.createLinear(34, 34, Gravity.CENTER_VERTICAL));
+
+        composerBar.addView(pendingPhotoBar, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 6));
+
+        composerRow = new LinearLayout(context);
+        composerRow.setOrientation(LinearLayout.HORIZONTAL);
+        composerRow.setGravity(Gravity.BOTTOM);
+        composerRow.setClipToPadding(false);
+        composerRow.setClipChildren(false);
 
         composerPill = new LinearLayout(context);
         composerPill.setOrientation(LinearLayout.HORIZONTAL);
@@ -315,19 +379,29 @@ public class EveAnnouncementsFragment extends BaseFragment {
         if (composerInput.getEditText() != null) {
             composerInput.getEditText().setMaxLines(4);
             composerInput.getEditText().setMinLines(1);
+            composerInput.getEditText().setHideLine(true);
+            composerInput.getEditText().setBackground(null);
+            composerInput.getEditText().setPadding(dp(4), dp(8), dp(4), dp(8));
         }
         composerInput.setBackground(null);
         composerInput.setPadding(0, 0, 0, 0);
         composerPill.addView(composerInput, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, Gravity.CENTER_VERTICAL));
 
+        photoAttachBtn = new ImageView(context);
+        photoAttachBtn.setScaleType(ImageView.ScaleType.CENTER);
+        photoAttachBtn.setImageResource(R.drawable.msg_photos);
+        photoAttachBtn.setContentDescription("Attach Photo");
+        photoAttachBtn.setOnClickListener(v -> launchPhotoPicker());
+        composerPill.addView(photoAttachBtn, LayoutHelper.createLinear(38, 40, Gravity.BOTTOM | Gravity.RIGHT, 0, 0, 0, 4));
+
         quizBtn = new ImageView(context);
         quizBtn.setScaleType(ImageView.ScaleType.CENTER);
         quizBtn.setImageResource(R.drawable.msg_stats);
         quizBtn.setContentDescription("Create Quiz");
-        quizBtn.setOnClickListener(v -> presentFragment(new EveAdminPollCreateFragment(this::reload)));
-        composerPill.addView(quizBtn, LayoutHelper.createLinear(40, 40, Gravity.BOTTOM | Gravity.RIGHT, 0, 0, 4, 4));
+        quizBtn.setOnClickListener(v -> EveAdminUiChrome.safePresentFragment(this, new EveAdminPollCreateFragment(this::reload)));
+        composerPill.addView(quizBtn, LayoutHelper.createLinear(38, 40, Gravity.BOTTOM | Gravity.RIGHT, 0, 0, 4, 4));
 
-        composerBar.addView(composerPill, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, Gravity.BOTTOM));
+        composerRow.addView(composerPill, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, Gravity.BOTTOM));
 
         sendBtn = new ImageView(context);
         sendBtn.setScaleType(ImageView.ScaleType.CENTER);
@@ -337,8 +411,9 @@ public class EveAnnouncementsFragment extends BaseFragment {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             sendBtn.setElevation(dp(2));
         }
-        composerBar.addView(sendBtn, LayoutHelper.createLinear(48, 48, Gravity.BOTTOM, 8, 0, 0, 0));
+        composerRow.addView(sendBtn, LayoutHelper.createLinear(48, 48, Gravity.BOTTOM, 8, 0, 0, 0));
 
+        composerBar.addView(composerRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
         chatRoot.addView(composerBar, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.BOTTOM));
         attachBaseInsetsListener();
         applyComposerThemeColors();
@@ -347,14 +422,154 @@ public class EveAnnouncementsFragment extends BaseFragment {
 
     private void applyListPaddingForComposer() {
         if (listView == null) return;
-        int extraBottom = composerBar != null ? dp(66) : 0;
+        int extraBottom = 0;
+        if (composerBar != null) {
+            extraBottom = dp(pendingPhotoBytes != null ? 118 : 66);
+        }
         BaseFragmentSimpleGlass.setListViewParams(listView, topInsetPx, bottomInsetPx + extraBottom, 0, 0);
+    }
+
+    private void launchPhotoPicker() {
+        if (sendingPost) return;
+        try {
+            Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+            intent.setType("image/*");
+            intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[] {
+                    "image/jpeg", "image/png", "image/webp", "image/gif"
+            });
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            startActivityForResult(Intent.createChooser(intent, "Attach Photo"), REQ_PICK_PHOTO);
+        } catch (Throwable t) {
+            BulletinFactory.of(this).createErrorBulletin("Unable to open gallery picker.").show();
+        }
+    }
+
+    private void clearPendingPhoto() {
+        pendingPhotoBytes = null;
+        pendingPhotoMime = null;
+        pendingPhotoName = null;
+        if (pendingPhotoThumb != null) {
+            pendingPhotoThumb.setImageBitmap(null);
+        }
+        if (pendingPhotoBar != null) {
+            pendingPhotoBar.setVisibility(View.GONE);
+        }
+        applyListPaddingForComposer();
+    }
+
+    @Override
+    public void onActivityResultFragment(int requestCode, int resultCode, Intent data) {
+        super.onActivityResultFragment(requestCode, resultCode, data);
+        if (requestCode != REQ_PICK_PHOTO || resultCode != Activity.RESULT_OK || data == null || data.getData() == null) {
+            return;
+        }
+        Context ctx = getParentActivity();
+        if (ctx == null) return;
+        final Uri uri = data.getData();
+        org.telegram.messenger.Utilities.globalQueue.postRunnable(() -> {
+            try (InputStream is = ctx.getContentResolver().openInputStream(uri);
+                 ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+                if (is == null) throw new IllegalStateException("Cannot read selected image.");
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = is.read(buf)) != -1) {
+                    bos.write(buf, 0, n);
+                    if (bos.size() > MAX_PHOTO_BYTES * 2) {
+                        throw new IllegalArgumentException("Image exceeds maximum upload size.");
+                    }
+                }
+                byte[] bytes = bos.toByteArray();
+                String mime = ctx.getContentResolver().getType(uri);
+                String lower = uri.toString().toLowerCase(Locale.US);
+                if (mime == null || mime.isEmpty() || "application/octet-stream".equals(mime)) {
+                    if (lower.endsWith(".png")) mime = "image/png";
+                    else if (lower.endsWith(".webp")) mime = "image/webp";
+                    else if (lower.endsWith(".gif")) mime = "image/gif";
+                    else mime = "image/jpeg";
+                }
+                boolean isGifOrWebp = "image/gif".equalsIgnoreCase(mime) || "image/webp".equalsIgnoreCase(mime);
+                if (!isGifOrWebp && bytes.length > 1500 * 1024) {
+                    Bitmap decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+                    if (decoded != null) {
+                        int maxDim = 1600;
+                        int w = decoded.getWidth();
+                        int h = decoded.getHeight();
+                        if (w > maxDim || h > maxDim) {
+                            float scale = Math.min((float) maxDim / w, (float) maxDim / h);
+                            Bitmap scaled = Bitmap.createScaledBitmap(decoded, Math.max(1, Math.round(w * scale)), Math.max(1, Math.round(h * scale)), true);
+                            if (scaled != decoded) decoded.recycle();
+                            decoded = scaled;
+                        }
+                        ByteArrayOutputStream out = new ByteArrayOutputStream();
+                        decoded.compress(Bitmap.CompressFormat.JPEG, 86, out);
+                        decoded.recycle();
+                        bytes = out.toByteArray();
+                        mime = "image/jpeg";
+                    }
+                }
+                if (bytes.length > MAX_PHOTO_BYTES) {
+                    throw new IllegalArgumentException("Image must be 5MB or smaller.");
+                }
+                final byte[] finalBytes = bytes;
+                final String finalMime = mime;
+                final Bitmap previewBmp = BitmapFactory.decodeByteArray(finalBytes, 0, finalBytes.length);
+                final String displayName = uri.getLastPathSegment() != null ? uri.getLastPathSegment() : "Photo attached";
+                AndroidUtilities.runOnUIThread(() -> {
+                    if (destroyed) {
+                        if (previewBmp != null) previewBmp.recycle();
+                        return;
+                    }
+                    pendingPhotoBytes = finalBytes;
+                    pendingPhotoMime = finalMime;
+                    pendingPhotoName = displayName;
+                    if (pendingPhotoThumb != null && previewBmp != null) {
+                        pendingPhotoThumb.setImageBitmap(previewBmp);
+                    }
+                    if (pendingPhotoLabel != null) {
+                        pendingPhotoLabel.setText("Photo ready • " + Math.max(1, finalBytes.length / 1024) + " KB");
+                    }
+                    if (pendingPhotoBar != null) {
+                        pendingPhotoBar.setVisibility(View.VISIBLE);
+                    }
+                    applyListPaddingForComposer();
+                });
+            } catch (Throwable t) {
+                AndroidUtilities.runOnUIThread(() -> {
+                    if (!destroyed) {
+                        BulletinFactory.of(EveAnnouncementsFragment.this)
+                                .createErrorBulletin(t.getMessage() != null ? t.getMessage() : "Could not attach photo.").show();
+                    }
+                });
+            }
+        });
     }
 
     private void applyComposerThemeColors() {
         Theme.ResourcesProvider rp = getResourceProvider();
         if (composerBar != null) {
             composerBar.setBackgroundColor(Color.TRANSPARENT);
+        }
+        if (composerInput != null && composerInput.getEditText() != null) {
+            composerInput.getEditText().setHideLine(true);
+            composerInput.getEditText().setBackground(null);
+        }
+        if (pendingPhotoBar != null) {
+            int panelBg = EveExamChannelUi.resolveColor(Theme.key_chat_messagePanelBackground, rp, 0);
+            if (panelBg == 0) {
+                panelBg = EveExamChannelUi.resolveColor(Theme.key_windowBackgroundWhite, rp, 0xFFFFFFFF);
+            }
+            GradientDrawable previewBg = new GradientDrawable();
+            previewBg.setCornerRadius(dp(16));
+            previewBg.setColor(panelBg);
+            previewBg.setStroke(Math.max(1, dp(0.75f)), Theme.multAlpha(Theme.getColor(Theme.key_divider, rp), 0.7f));
+            pendingPhotoBar.setBackground(previewBg);
+        }
+        if (pendingPhotoLabel != null) {
+            pendingPhotoLabel.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
+        }
+        if (pendingPhotoClearBtn != null) {
+            pendingPhotoClearBtn.setColorFilter(new PorterDuffColorFilter(
+                    Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp), PorterDuff.Mode.MULTIPLY));
         }
         if (composerPill != null) {
             int panelBg = EveExamChannelUi.resolveColor(Theme.key_chat_messagePanelBackground, rp, 0);
@@ -368,11 +583,15 @@ public class EveAnnouncementsFragment extends BaseFragment {
             pillBg.setStroke(Math.max(1, dp(0.75f)), strokeColor);
             composerPill.setBackground(pillBg);
         }
+        int iconTint = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
+        int iconRipple = Theme.multAlpha(iconTint, 0.14f);
+        if (photoAttachBtn != null) {
+            photoAttachBtn.setColorFilter(new PorterDuffColorFilter(iconTint, PorterDuff.Mode.MULTIPLY));
+            photoAttachBtn.setBackground(Theme.createSelectorDrawable(iconRipple, 1));
+        }
         if (quizBtn != null) {
-            quizBtn.setColorFilter(new PorterDuffColorFilter(
-                    Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp), PorterDuff.Mode.MULTIPLY));
-            quizBtn.setBackground(Theme.createSelectorDrawable(
-                    Theme.multAlpha(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp), 0.14f), 1));
+            quizBtn.setColorFilter(new PorterDuffColorFilter(iconTint, PorterDuff.Mode.MULTIPLY));
+            quizBtn.setBackground(Theme.createSelectorDrawable(iconRipple, 1));
         }
         if (sendBtn != null) {
             int blue = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
@@ -387,11 +606,55 @@ public class EveAnnouncementsFragment extends BaseFragment {
             return;
         }
         String encoded = EveAnimatedEmojiHelper.encode(composerInput.getText()).trim();
+        if (pendingPhotoBytes != null && pendingPhotoBytes.length > 0) {
+            dispatchChannelImageBroadcast(encoded, pendingPhotoBytes, pendingPhotoMime);
+            return;
+        }
         if (encoded.isEmpty()) {
-            BulletinFactory.of(this).createErrorBulletin("Type a message or pick an emoji.").show();
+            BulletinFactory.of(this).createErrorBulletin("Type a message, attach a photo, or pick a sticker.").show();
             return;
         }
         dispatchChannelBroadcast(encoded, "", "", 0, "", null, true);
+    }
+
+    private void dispatchChannelImageBroadcast(
+            @NonNull String caption,
+            @NonNull byte[] photoBytes,
+            @Nullable String photoMime) {
+        if (sendingPost) {
+            return;
+        }
+        sendingPost = true;
+        if (sendBtn != null) sendBtn.setAlpha(0.5f);
+        EveAdminRepository adminRepo = EveAdminRepository.getInstance();
+        EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
+            @Override
+            public void onSuccess(Void data) {
+                sendingPost = false;
+                if (destroyed) return;
+                if (sendBtn != null) sendBtn.setAlpha(1f);
+                clearPendingPhoto();
+                if (composerInput != null) {
+                    composerInput.setText("");
+                    composerInput.hidePopup(true);
+                }
+                scrolledInitial = false;
+                reload();
+            }
+
+            @Override
+            public void onError(String message, int httpStatus) {
+                sendingPost = false;
+                if (destroyed) return;
+                if (sendBtn != null) sendBtn.setAlpha(1f);
+                BulletinFactory.of(EveAnnouncementsFragment.this)
+                        .createErrorBulletin(message != null ? message : "Failed to upload photo announcement.").show();
+            }
+        };
+        adminRepo.runWithAdminToken(cb, token -> {
+            adminRepo.sendBroadcastWithImage(token, "", caption, photoBytes, photoMime, false);
+            adminRepo.postSuccess(cb, null);
+        });
     }
 
     private void sendStickerPost(@NonNull TLRPC.Document sticker) {
@@ -675,7 +938,7 @@ public class EveAnnouncementsFragment extends BaseFragment {
         }
 
         if (feedEntries.isEmpty()) {
-            items.add(ChannelDatePillCell.Factory.of(900, "No announcements or polls posted yet"));
+            items.add(ChannelEmptyCardView.Factory.of(900));
             return;
         }
 
@@ -996,6 +1259,7 @@ public class EveAnnouncementsFragment extends BaseFragment {
                         && TextUtils.equals(broadcast.id, other.broadcast.id)
                         && TextUtils.equals(broadcast.title, other.broadcast.title)
                         && TextUtils.equals(broadcast.message, other.broadcast.message)
+                        && TextUtils.equals(broadcast.imageUrl, other.broadcast.imageUrl)
                         && TextUtils.equals(broadcast.stickerDocId, other.broadcast.stickerDocId)
                         && broadcast.sentAtMs == other.broadcast.sentAtMs;
             }
@@ -1014,6 +1278,7 @@ public class EveAnnouncementsFragment extends BaseFragment {
         private final TextView floatingTimePill;
         private final BackupImageView stickerView;
         private final TextView stickerFallbackEmojiView;
+        private final BackupImageView photoView;
         private final TextView authorView;
         private final TextView titleView;
         private final TextView bodyView;
@@ -1092,6 +1357,12 @@ public class EveAnnouncementsFragment extends BaseFragment {
             stickerFallbackEmojiView.setVisibility(GONE);
             bubble.addView(stickerFallbackEmojiView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.START, 0, 2, 0, 8));
 
+            photoView = new BackupImageView(context);
+            photoView.setRoundRadius(dp(12));
+            photoView.setAspectFit(true);
+            photoView.setVisibility(GONE);
+            bubble.addView(photoView, LayoutHelper.createLinear(248, 176, Gravity.START, 0, 4, 0, 8));
+
             authorView = EveAnimatedEmojiHelper.createEmojiTextView(context);
             authorView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
             authorView.setTypeface(AndroidUtilities.bold());
@@ -1122,6 +1393,7 @@ public class EveAnnouncementsFragment extends BaseFragment {
         void bind(Payload payload) {
             EveExamModels.BroadcastItem b = payload.broadcast;
             boolean stickerOnly = b != null && b.hasSticker()
+                    && !b.hasImage()
                     && TextUtils.isEmpty(b.title)
                     && TextUtils.isEmpty(b.message);
             String formattedTime = (b != null && b.sentAtMs > 0L)
@@ -1130,6 +1402,7 @@ public class EveAnnouncementsFragment extends BaseFragment {
 
             if (stickerOnly) {
                 bubble.setVisibility(GONE);
+                photoView.setVisibility(GONE);
                 floatingStickerBox.setVisibility(VISIBLE);
                 bindStickerTarget(b, floatingStickerView, floatingStickerFallbackView, "156_156");
                 floatingTimePill.setVisibility(!formattedTime.isEmpty() ? VISIBLE : GONE);
@@ -1142,6 +1415,14 @@ public class EveAnnouncementsFragment extends BaseFragment {
             bubble.setVisibility(VISIBLE);
             EveAnimatedEmojiHelper.bindText(authorView, payload.channelName);
             bindStickerTarget(b, stickerView, stickerFallbackEmojiView, "132_132");
+            if (b != null && b.hasImage()) {
+                photoView.setVisibility(VISIBLE);
+                String mediaUrl = EveBackendClient.resolveMediaUrl(b.imageUrl);
+                photoView.setImage(mediaUrl, null, null);
+            } else {
+                photoView.setVisibility(GONE);
+                photoView.setImageBitmap(null);
+            }
             if (b != null && !TextUtils.isEmpty(b.title)) {
                 titleView.setVisibility(VISIBLE);
                 EveAnimatedEmojiHelper.bindText(titleView, b.title);
@@ -1331,6 +1612,106 @@ public class EveAnnouncementsFragment extends BaseFragment {
             @Override
             public void bindView(View view, UItem item, boolean divider, UniversalAdapter adapter, UniversalRecyclerView listView) {
                 ((ChannelPostBubbleView) view).bind((Payload) item.object);
+            }
+
+            @Override
+            public boolean isClickable() {
+                return false;
+            }
+        }
+    }
+
+    private static final class ChannelEmptyCardView extends FrameLayout implements Theme.Colorable {
+        private final Theme.ResourcesProvider rp;
+        private final LinearLayout card;
+        private final RLottieImageView duckView;
+        private final TextView titleView;
+        private final TextView subtitleView;
+
+        ChannelEmptyCardView(Context context, Theme.ResourcesProvider rp) {
+            super(context);
+            this.rp = rp;
+            setTag(RecyclerListView.TAG_NOT_SECTION);
+            setLayoutParams(new RecyclerView.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT));
+            setPadding(dp(24), dp(52), dp(24), dp(36));
+
+            card = new LinearLayout(context);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setGravity(Gravity.CENTER_HORIZONTAL);
+            card.setPadding(dp(24), dp(24), dp(24), dp(22));
+
+            duckView = new RLottieImageView(context);
+            duckView.setAutoRepeat(true);
+            duckView.setAnimation(R.raw.utyan_empty, 108, 108);
+            duckView.playAnimation();
+            card.addView(duckView, LayoutHelper.createLinear(108, 108, Gravity.CENTER_HORIZONTAL, 0, 0, 0, 12));
+
+            titleView = new TextView(context);
+            titleView.setText("Announcements");
+            titleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 17f);
+            titleView.setTypeface(AndroidUtilities.bold());
+            titleView.setGravity(Gravity.CENTER);
+            card.addView(titleView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL, 0, 0, 0, 6));
+
+            subtitleView = new TextView(context);
+            subtitleView.setText("Updates, exam alerts, photos and quizzes posted in this channel will appear here.");
+            subtitleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
+            subtitleView.setLineSpacing(dp(2), 1f);
+            subtitleView.setGravity(Gravity.CENTER);
+            card.addView(subtitleView, LayoutHelper.createLinear(232, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL));
+
+            addView(card, LayoutHelper.createFrame(280, LayoutHelper.WRAP_CONTENT, Gravity.CENTER));
+            updateColors();
+        }
+
+        @Override
+        protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            if (duckView != null) {
+                duckView.playAnimation();
+            }
+        }
+
+        @Override
+        public void updateColors() {
+            GradientDrawable bg = new GradientDrawable();
+            bg.setCornerRadius(dp(18));
+            bg.setColor(EveExamChannelUi.resolveBubbleColor(rp));
+            bg.setStroke(Math.max(1, dp(0.75f)), Theme.multAlpha(Theme.getColor(Theme.key_divider, rp), 0.7f));
+            card.setBackground(bg);
+            titleView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
+            subtitleView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp));
+        }
+
+        @Override
+        public void addColorKeys(HashSet<Integer> colors) {
+            colors.add(Theme.key_chat_inBubble);
+            colors.add(Theme.key_divider);
+            colors.add(Theme.key_windowBackgroundWhiteBlackText);
+            colors.add(Theme.key_windowBackgroundWhiteGrayText);
+        }
+
+        static class Factory extends UItem.UItemFactory<ChannelEmptyCardView> {
+            static {
+                setup(new Factory());
+            }
+
+            static UItem of(int id) {
+                UItem item = UItem.ofFactory(Factory.class);
+                item.id = id;
+                item.selectable = false;
+                return item;
+            }
+
+            @Override
+            public ChannelEmptyCardView createView(Context context, RecyclerListView listView, int currentAccount, int classGuid, Theme.ResourcesProvider resourcesProvider) {
+                return new ChannelEmptyCardView(context, resourcesProvider);
+            }
+
+            @Override
+            public void bindView(View view, UItem item, boolean divider, UniversalAdapter adapter, UniversalRecyclerView listView) {
             }
 
             @Override

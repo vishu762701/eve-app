@@ -582,7 +582,9 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
 
     public void setInfo() {
         TLRPC.User current = null;
-        if (org.telegram.ui.eve.auth.EveAuthManager.getInstance().isSignedInAccount()) {
+        if (org.telegram.ui.eve.auth.EveTelegramSessionManager.getInstance().isRealMtprotoSession(currentAccount)) {
+            current = getUserConfig().getCurrentUser();
+        } else if (org.telegram.ui.eve.auth.EveAuthManager.getInstance().isSignedInAccount()) {
             long uiId = org.telegram.ui.eve.auth.EveAuthManager.getInstance().ensureLocalUiUser(currentAccount);
             current = uiId != 0 ? getMessagesController().getUser(uiId) : null;
         }
@@ -1019,28 +1021,11 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
                 break;
             }
             case EVE_SETTINGS_ITEM_ADD_ACCOUNT: {
-                Integer availableAccount = null;
-                for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
-                    UserConfig uc = UserConfig.getInstance(a);
-                    if (!uc.isClientActivated()
-                            || !org.telegram.ui.eve.auth.EveTelegramSessionManager.getInstance().isRealMtprotoSession(a)) {
-                        availableAccount = a;
-                        break;
-                    }
-                }
-                if (availableAccount != null) {
-                    try {
-                        ConnectionsManager cm = ConnectionsManager.getInstance(availableAccount);
-                        if (cm != null && cm.isTestBackend()) {
-                            cm.switchBackend(false);
-                        }
-                        UserConfig uc = UserConfig.getInstance(availableAccount);
-                        if (uc.isClientActivated()
-                                && !org.telegram.ui.eve.auth.EveTelegramSessionManager.getInstance().isRealMtprotoSession(availableAccount)) {
-                            uc.clearConfig();
-                        }
-                    } catch (Throwable ignored) {
-                    }
+                org.telegram.ui.eve.auth.EveTelegramSessionManager tgManager =
+                        org.telegram.ui.eve.auth.EveTelegramSessionManager.getInstance();
+                int availableAccount = tgManager.findAvailableAccountSlotForLogin();
+                if (availableAccount >= 0) {
+                    tgManager.prepareFreeSlotForLogin(availableAccount);
                     presentSettingFragment(new LoginActivity(availableAccount));
                 } else {
                     BulletinFactory.of(this).createSimpleBulletin(R.raw.info, "Maximum Telegram accounts already added.").show();
@@ -1169,9 +1154,12 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
                             BulletinFactory.of(SettingsActivity.this).createErrorBulletin(message).show();
                         }
                     }))
-                    .setNeutralButton(getString(R.string.LogOut), (d, w) -> auth.signOut(activity, () -> {
-                        presentFragment(new org.telegram.ui.eve.auth.EveSignInFragment(), true);
-                    }))
+                    .setNeutralButton(getString(R.string.LogOut), (d, w) -> {
+                        org.telegram.ui.eve.auth.EveTelegramSessionManager.getInstance().clearBoundEmailForAccount(currentAccount);
+                        auth.signOut(activity, () -> {
+                            presentFragment(new org.telegram.ui.eve.auth.EveSignInFragment(), true);
+                        });
+                    })
                     .setNegativeButton(getString(R.string.Cancel), null)
                     .create());
             return;

@@ -652,37 +652,16 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         ItemOptions o = ItemOptions.makeOptions(this, button);
         if (freeAccountSlot >= 0 || accountNumbers.size() < UserConfig.MAX_ACCOUNT_COUNT) {
             o.add(R.drawable.msg_addbot, getString(R.string.AddAccount), () -> {
-                Integer availableAccount = null;
-                for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
-                    UserConfig uc = UserConfig.getInstance(a);
-                    if (!uc.isClientActivated()
-                            || !org.telegram.ui.eve.auth.EveTelegramSessionManager.getInstance().isRealMtprotoSession(a)) {
-                        availableAccount = a;
-                        break;
-                    }
-                }
-                if (availableAccount != null) {
-                    try {
-                        org.telegram.tgnet.ConnectionsManager cm = org.telegram.tgnet.ConnectionsManager.getInstance(availableAccount);
-                        if (cm != null && cm.isTestBackend()) {
-                            cm.switchBackend(false);
-                        }
-                        UserConfig uc = UserConfig.getInstance(availableAccount);
-                        if (uc.isClientActivated()
-                                && !org.telegram.ui.eve.auth.EveTelegramSessionManager.getInstance().isRealMtprotoSession(availableAccount)) {
-                            uc.clearConfig();
-                        }
-                    } catch (Throwable ignored) {
-                    }
+                org.telegram.ui.eve.auth.EveTelegramSessionManager tgManager =
+                        org.telegram.ui.eve.auth.EveTelegramSessionManager.getInstance();
+                int availableAccount = tgManager.findAvailableAccountSlotForLogin();
+                if (availableAccount >= 0) {
+                    tgManager.prepareFreeSlotForLogin(availableAccount);
                     presentFragment(createAddAccountLoginFragment(availableAccount));
                 } else if (!UserConfig.hasPremiumOnAccounts()) {
                     showDialog(new LimitReachedBottomSheet(this, getContext(), TYPE_ACCOUNTS, currentAccount, null));
                 }
             });
-        }
-
-        if (BuildConfig.DEBUG_PRIVATE_VERSION) {
-            o.add(R.drawable.menu_download_round, "Dump Canvas", () -> AndroidUtilities.runOnUIThread(this::dumpCanvas, 1000));
         }
 
         if (!accountNumbers.isEmpty()) {

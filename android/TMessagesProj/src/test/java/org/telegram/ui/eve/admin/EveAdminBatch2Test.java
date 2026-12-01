@@ -146,5 +146,13 @@ public class EveAdminBatch2Test {
 
         assertTrue(EveAdminExamDetailFragment.doesDeleteConfirmationMatch(parent.examName, "\uD83C\uDFAF REET"));
         assertFalse(EveAdminExamDetailFragment.doesDeleteConfirmationMatch(parent.examName, "REET"));
+
+        String specLoop = EveAnimatedEmojiHelper.encodeAnimatedAvatarDescriptor(123456L, new int[] { 0xFF001122 });
+        EveAnimatedEmojiHelper.AnimatedAvatarSpec parsed = EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(specLoop);
+        assertEquals(-1, parsed.getRepeatCount());
+        assertEquals("Always (Loop)", EveAdminDialogUi.formatAnimateDpRowSubtitle(parsed));
+        String specOff = EveAnimatedEmojiHelper.withAvatarPlaybackMode(specLoop, EveAnimatedEmojiHelper.PLAYBACK_OFF);
+        assertEquals("Off (Static) \u2022 Tap switch to enable",
+                EveAdminDialogUi.formatAnimateDpRowSubtitle(EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(specOff)));
     }
 }

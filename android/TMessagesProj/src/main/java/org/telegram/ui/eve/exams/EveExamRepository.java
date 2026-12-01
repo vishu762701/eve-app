@@ -911,7 +911,8 @@ public final class EveExamRepository {
                         cleanOptString(obj, "stickerDocId", cleanOptString(obj, "sticker_doc_id", "")),
                         cleanOptString(obj, "stickerAccessHash", cleanOptString(obj, "sticker_access_hash", "")),
                         obj.optInt("stickerDcId", obj.optInt("sticker_dc_id", 0)),
-                        cleanOptString(obj, "stickerEmoji", cleanOptString(obj, "sticker_emoji", ""))
+                        cleanOptString(obj, "stickerEmoji", cleanOptString(obj, "sticker_emoji", "")),
+                        cleanOptString(obj, "imageUrl", cleanOptString(obj, "image_url", ""))
                 ));
             }
         }

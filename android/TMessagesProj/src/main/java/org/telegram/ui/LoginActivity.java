@@ -553,6 +553,7 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
 
     @Override
     public boolean onFragmentCreate() {
+        org.telegram.ui.eve.auth.EveTelegramSessionManager.getInstance().recoverStuckTestDcIfNeeded(currentAccount);
         getNotificationCenter().addWeakObserver(this, NotificationCenter.didUpdateConnectionState);
         getNotificationCenter().addWeakObserver(this, NotificationCenter.newSuggestionsAvailable);
         return super.onFragmentCreate();
@@ -1688,7 +1689,7 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
         }
         clearCurrentState();
         if (getParentActivity() instanceof LaunchActivity) {
-            if (newAccount) {
+            if (newAccount && currentAccount != UserConfig.selectedAccount) {
                 newAccount = false;
                 pendingSwitchingAccount = true;
                 ((LaunchActivity) getParentActivity()).switchToAccount(currentAccount, true, obj -> {
@@ -1701,6 +1702,7 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
                 pendingSwitchingAccount = false;
                 finishFragment();
             } else {
+                newAccount = false;
                 if (afterSignup && showSetPasswordConfirm) {
                     TwoStepVerificationSetupActivity twoStepVerification = new TwoStepVerificationSetupActivity(TwoStepVerificationSetupActivity.TYPE_INTRO, null);
                     twoStepVerification.setBlockingAlert(otherwiseRelogin);

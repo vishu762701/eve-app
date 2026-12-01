@@ -580,7 +580,7 @@ public abstract class BaseFragment {
     }
 
     public boolean finishFragment(boolean animated) {
-        if (isFinished || parentLayout == null) {
+        if (isFinished || finishing || parentLayout == null) {
             return false;
         }
         finishing = true;
@@ -609,6 +609,10 @@ public abstract class BaseFragment {
 
     protected boolean isFinishing() {
         return finishing;
+    }
+
+    public boolean isFragmentFinishing() {
+        return finishing || isFinished;
     }
 
     public boolean onFragmentCreate() {

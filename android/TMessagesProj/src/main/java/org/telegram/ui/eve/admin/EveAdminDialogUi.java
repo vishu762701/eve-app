@@ -3,6 +3,7 @@ package org.telegram.ui.eve.admin;
 import android.app.Activity;
 import android.content.Context;
 import android.view.Gravity;
+import android.view.View;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -201,12 +202,174 @@ final class EveAdminDialogUi {
         fragment.showDialog(dialog);
     }
 
+    public static boolean isNotificationsSwitchTap(View rowView, float x) {
+        if (rowView == null) {
+            return false;
+        }
+        int width = rowView.getMeasuredWidth();
+        if (width <= 0) {
+            width = rowView.getWidth();
+        }
+        if (width <= 0) {
+            return false;
+        }
+        return LocaleController.isRTL
+                ? x <= AndroidUtilities.dp(76)
+                : x >= width - AndroidUtilities.dp(76);
+    }
+
+    public static String formatAnimateDpRowSubtitle(EveAnimatedEmojiHelper.AnimatedAvatarSpec spec) {
+        if (spec != null && spec.isAnimationEnabled()) {
+            return EveAnimatedEmojiHelper.getPlaybackModeLabel(spec.playbackMode);
+        }
+        return "Off (Static) • Tap switch to enable";
+    }
+
+    static void handleAnimateDpSplitRowClick(
+            BaseFragment fragment,
+            String currentDescriptor,
+            View rowView,
+            float x,
+            Consumer<String> onSaveDescriptor) {
+        if (fragment == null) {
+            return;
+        }
+        EveAnimatedEmojiHelper.AnimatedAvatarSpec spec =
+                EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(currentDescriptor);
+        if (spec == null) {
+            return;
+        }
+        if (isNotificationsSwitchTap(rowView, x)) {
+            String nextMode = spec.isAnimationEnabled()
+                    ? EveAnimatedEmojiHelper.PLAYBACK_OFF
+                    : EveAnimatedEmojiHelper.PLAYBACK_LOOP;
+            String nextDescriptor = EveAnimatedEmojiHelper.withAvatarPlaybackMode(currentDescriptor, nextMode);
+            if (!nextDescriptor.isEmpty() && onSaveDescriptor != null) {
+                onSaveDescriptor.accept(nextDescriptor);
+            }
+            return;
+        }
+        if (spec.isAnimationEnabled()) {
+            showAvatarPlaybackPickerDialog(fragment, currentDescriptor, onSaveDescriptor);
+        } else {
+            showInfo(fragment, "Tap the switch on the right to enable DP animation.");
+        }
+    }
+
     static void showInfo(BaseFragment fragment, String msg) {
         BulletinFactory.of(fragment).createSimpleBulletin(R.raw.contact_check, msg).show();
     }
 
     static void showError(BaseFragment fragment, String msg) {
         BulletinFactory.of(fragment).createErrorBulletin(msg).show();
+    }
+
+    static void showBulkApplyDpChooserDialog(
+            BaseFragment fragment,
+            EveAdminRepository repo,
+            EveAdminModels.AdminExamItem exam,
+            int testCount,
+            Runnable onPickCustom,
+            Runnable onUpdated) {
+        if (fragment == null || exam == null) {
+            return;
+        }
+        Activity activity = fragment.getParentActivity();
+        if (activity == null) {
+            return;
+        }
+        String countLabel = testCount > 0
+                ? (testCount + " mock test" + (testCount == 1 ? "" : "s"))
+                : "all mock tests of this exam";
+        java.util.ArrayList<String> options = new java.util.ArrayList<>();
+        boolean canCopy = exam.hasCustomAvatar();
+        if (canCopy) {
+            options.add("Use This Exam's Current DP");
+        }
+        options.add("Pick New Photo / Animated Emoji / Sticker");
+
+        AlertDialog.Builder builder = new AlertDialog.Builder(activity, fragment.getResourceProvider());
+        builder.setTitle("Apply DP to Mock Tests");
+        builder.setItems(options.toArray(new CharSequence[0]), (d, which) -> {
+            if (canCopy && which == 0) {
+                confirmAndRunBulkDpApply(
+                        fragment,
+                        "Apply this exam's current DP to " + countLabel + "?",
+                        cb -> repo.runWithAdminToken(cb, token ->
+                                repo.postSuccess(cb, repo.bulkCopyExamAvatarToTests(token, exam.id))),
+                        repo,
+                        onUpdated);
+            } else if (onPickCustom != null) {
+                onPickCustom.run();
+            }
+        });
+        builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
+        fragment.showDialog(builder.create());
+    }
+
+    static void confirmAndUploadBulkMockTestDp(
+            BaseFragment fragment,
+            EveAdminRepository repo,
+            String examId,
+            int testCount,
+            byte[] imageBytes,
+            String mimeType,
+            String avatarEmojiDescriptor,
+            Runnable onUpdated) {
+        if (fragment == null || repo == null || examId == null || examId.trim().isEmpty()) {
+            return;
+        }
+        String countLabel = testCount > 0
+                ? ("all " + testCount + " mock test" + (testCount == 1 ? "" : "s"))
+                : "all mock tests of this exam";
+        confirmAndRunBulkDpApply(
+                fragment,
+                "Apply selected DP to " + countLabel + "?",
+                cb -> repo.runWithAdminToken(cb, token -> repo.postSuccess(cb,
+                        repo.bulkUploadExamTestsAvatarImage(token, examId, imageBytes, mimeType, avatarEmojiDescriptor))),
+                repo,
+                onUpdated);
+    }
+
+    private static void confirmAndRunBulkDpApply(
+            BaseFragment fragment,
+            String message,
+            Consumer<EveAdminRepository.ResultCallback<org.json.JSONObject>> runner,
+            EveAdminRepository repo,
+            Runnable onUpdated) {
+        Activity activity = fragment.getParentActivity();
+        if (activity == null) {
+            return;
+        }
+        AlertDialog.Builder builder = new AlertDialog.Builder(activity, fragment.getResourceProvider());
+        builder.setTitle("Confirm Bulk DP Update");
+        builder.setMessage(message);
+        builder.setPositiveButton("Apply", (d, w) -> {
+            EveAdminRepository.ResultCallback<org.json.JSONObject> cb =
+                    new EveAdminRepository.ResultCallback<org.json.JSONObject>() {
+                        @Override
+                        public void onSuccess(org.json.JSONObject data) {
+                            repo.invalidateCache();
+                            int updated = data != null ? data.optInt("updatedCount", 0) : 0;
+                            showInfo(fragment, "Applied DP to " + updated + " mock test" + (updated == 1 ? "" : "s") + ".");
+                            if (onUpdated != null) {
+                                onUpdated.run();
+                            }
+                        }
+
+                        @Override
+                        public void onError(String errMsg, int httpStatus) {
+                            String safeMsg = errMsg != null && !errMsg.trim().isEmpty()
+                                    ? errMsg
+                                    : "Failed to apply DP to mock tests.";
+                            EveErrorReporter.reportAsyncFailure("EveAdminDialogs", "bulkApplyDp", safeMsg, httpStatus);
+                            showError(fragment, safeMsg);
+                        }
+                    };
+            runner.accept(cb);
+        });
+        builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
+        fragment.showDialog(builder.create());
     }
 
     static <T> EveAdminRepository.ResultCallback<T> callback(BaseFragment fragment, Consumer<T> onSuccess) {

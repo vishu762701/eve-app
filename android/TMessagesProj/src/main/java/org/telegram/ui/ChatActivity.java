@@ -3938,8 +3938,6 @@ public class ChatActivity extends BaseFragment implements
                     openTopicsPanel();
                 } else if (id == chat_menu_topic_create) {
                     presentFragment(TopicCreateFragment.create(-dialog_id, 0).setOpenInChatActivity(ChatActivity.this));
-                } else if (id == 888) {
-                    dumpCanvas();
                 } else if (id == 889) {
                     sendDebugRichMessage();
                 }
@@ -4033,8 +4031,11 @@ public class ChatActivity extends BaseFragment implements
         avatarContainer.allowShorterStatus = true;
         avatarContainer.premiumIconHiddable = true;
         avatarContainer.allowDrawStories = dialog_id < 0 && !isTopic;
-        avatarContainer.setClipChildren(false);
+        avatarContainer.setClipChildren(eveAnnouncementsOverride);
         if (eveAnnouncementsOverride && avatarContainer.getAvatarImageView() != null) {
+            boolean isEveChannelAdmin = org.telegram.ui.eve.admin.EveAdminUiChrome.hasCachedAdminRight(
+                    org.telegram.ui.eve.admin.EveAdminModels.RIGHT_SEND_BROADCASTS);
+            avatarContainer.setEveHeaderLocked(!isEveChannelAdmin);
             avatarContainer.setEveAvatarOverride(() -> {
                 String title = !TextUtils.isEmpty(eveChannelName) ? eveChannelName : "Announcements";
                 org.telegram.ui.eve.admin.EveAdminAvatarChrome.bindExamAvatar(
@@ -4398,10 +4399,6 @@ public class ChatActivity extends BaseFragment implements
             if (attachItem != null) {
                 attachItem.setAlpha(0.0f);
             }
-        }
-
-        if (BuildConfig.DEBUG_PRIVATE_VERSION && headerItem != null) {
-            headerItem.lazilyAddSubItem(888, R.drawable.menu_download_round, "Dump Canvas");
         }
 
         actionModeViews.clear();
@@ -28186,7 +28183,9 @@ public class ChatActivity extends BaseFragment implements
 
         boolean accentTextButton = false;
         boolean forceVisible = false;
-        boolean forceNoBottom = false;
+        boolean forceNoBottom = eveAnnouncementsOverride
+                && !org.telegram.ui.eve.admin.EveAdminUiChrome.hasCachedAdminRight(
+                        org.telegram.ui.eve.admin.EveAdminModels.RIGHT_SEND_BROADCASTS);
         boolean showGiftButton = false;
         boolean showSuggestButton = false;
         boolean showSearchButton = chatMode == MODE_DEFAULT && ChatObject.isChannelOrGiga(currentChat);

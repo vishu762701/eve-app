@@ -236,6 +236,7 @@ public final class EveAdminUiChrome {
 
         final int bgColorKey = useSectionCards ? Theme.key_windowBackgroundGray : Theme.key_windowBackgroundWhite;
         final int horizontalPadTop = useSectionCards ? dp(12) : 0;
+        fragment.setHasOwnBackground(true);
 
         final Chrome[] holder = new Chrome[1];
         final UniversalRecyclerView listView = new UniversalRecyclerView(fragment, fillItems, onClick, onLongClick);
@@ -273,9 +274,6 @@ public final class EveAdminUiChrome {
             @Override
             protected void dispatchDraw(Canvas canvas) {
                 super.dispatchDraw(canvas);
-                if (glassEngine != null) {
-                    glassEngine.invalidate();
-                }
                 if (holder[0] != null && holder[0].navigationBarHeight > 0) {
                     AndroidUtilities.drawNavigationBarProtection(
                             canvas, this,
@@ -294,6 +292,9 @@ public final class EveAdminUiChrome {
                         simpleActionBar.updateColors();
                     }
                     listView.invalidate();
+                    if (glassEngine != null && !fragment.isFragmentFinishing()) {
+                        glassEngine.invalidate();
+                    }
                     if (onUpdateColors != null) {
                         onUpdateColors.run();
                     }
@@ -302,7 +303,16 @@ public final class EveAdminUiChrome {
                 }
             }
         };
+        contentView.setClickable(true);
         contentView.setBackgroundColor(Theme.getColor(bgColorKey, resourcesProvider));
+        listView.addOnScrollListener(new RecyclerView.OnScrollListener() {
+            @Override
+            public void onScrolled(@NonNull RecyclerView recyclerView, int dx, int dy) {
+                if (glassEngine != null && !fragment.isFragmentFinishing()) {
+                    glassEngine.invalidate();
+                }
+            }
+        });
 
         contentView.addView(listView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.FILL));
         contentView.addView(actionBarFadeView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 0, Gravity.TOP));
@@ -375,6 +385,48 @@ public final class EveAdminUiChrome {
 
     public static void addTopSpace(ArrayList<UItem> items) {
         items.add(UItem.asSpace(ActionBar.getCurrentActionBarHeight() + dp(6)));
+    }
+
+    private static long lastFragmentNavUptimeMs;
+
+    public static boolean safePresentFragment(@Nullable BaseFragment host, @Nullable BaseFragment target) {
+        if (host == null || target == null || host.isFragmentFinishing()) {
+            return false;
+        }
+        org.telegram.ui.ActionBar.INavigationLayout layout = host.getParentLayout();
+        if (layout == null || layout.isTransitionAnimationInProgress()) {
+            return false;
+        }
+        long now = android.os.SystemClock.uptimeMillis();
+        if (now - lastFragmentNavUptimeMs < 350L) {
+            return false;
+        }
+        lastFragmentNavUptimeMs = now;
+        return host.presentFragment(target);
+    }
+
+    public static void safeFinishWithBulletin(@Nullable BaseFragment host, @NonNull String message) {
+        if (host == null || host.isFragmentFinishing()) {
+            return;
+        }
+        org.telegram.ui.ActionBar.INavigationLayout layout = host.getParentLayout();
+        BaseFragment parentHost = null;
+        if (layout != null && layout.getFragmentStack() != null) {
+            java.util.List<BaseFragment> stack = layout.getFragmentStack();
+            int idx = stack.indexOf(host);
+            if (idx > 0) {
+                parentHost = stack.get(idx - 1);
+            }
+        }
+        host.finishFragment();
+        if (parentHost != null && !parentHost.isFragmentFinishing()) {
+            final BaseFragment toastHost = parentHost;
+            AndroidUtilities.runOnUIThread(() -> {
+                if (!toastHost.isFragmentFinishing() && toastHost.getFragmentView() != null) {
+                    BulletinFactory.of(toastHost).createSimpleBulletin(R.raw.contact_check, message).show();
+                }
+            }, 220);
+        }
     }
 
     public static void showDiscardChangesDialog(@NonNull BaseFragment fragment, @NonNull Runnable onDiscard) {
@@ -740,11 +792,13 @@ public final class EveAdminUiChrome {
         LinearLayout container = new LinearLayout(context);
         container.setOrientation(LinearLayout.HORIZONTAL);
         container.setGravity(Gravity.CENTER_VERTICAL);
+        container.setClipChildren(true);
+        container.setClipToPadding(true);
         container.setPadding(dp(5), dp(4), dp(14), dp(4));
 
         AvatarDrawable avatarDrawable = new AvatarDrawable();
         BackupImageView avatarView = new BackupImageView(context);
-        avatarView.setRoundRadius(dp(18));
+        EveAdminAvatarChrome.enforceCircularOutline(avatarView, 36);
         container.addView(avatarView, LayoutHelper.createLinear(36, 36, Gravity.CENTER_VERTICAL, 0, 0, 10, 0));
 
         LinearLayout textCol = new LinearLayout(context);

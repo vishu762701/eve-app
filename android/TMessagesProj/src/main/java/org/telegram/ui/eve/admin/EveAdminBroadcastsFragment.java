@@ -413,7 +413,10 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                         EveAdminUiChrome.AvatarRowCell.BADGE_BLUE)));
         EveAnimatedEmojiHelper.AnimatedAvatarSpec chAnimSpec = EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(chAvatarEmoji);
         if (chAnimSpec != null) {
-            items.add(UItem.asCheck(ID_CHANNEL_ANIMATE_DP, "Animate DP")
+            items.add(UItem.asButtonCheck(
+                    ID_CHANNEL_ANIMATE_DP,
+                    "Animate DP",
+                    EveAdminDialogUi.formatAnimateDpRowSubtitle(chAnimSpec))
                     .setChecked(chAnimSpec.isAnimationEnabled()));
             if (chAnimSpec.isAnimationEnabled()) {
                 items.add(SettingsActivity.SettingCell.Factory.of(
@@ -561,13 +564,8 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
         }
         if (item.id == ID_CHANNEL_ANIMATE_DP) {
             String curEmoji = appConfig != null ? appConfig.announcementChannelAvatarEmoji : "";
-            EveAnimatedEmojiHelper.AnimatedAvatarSpec spec = EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(curEmoji);
-            if (spec != null) {
-                String nextMode = spec.isAnimationEnabled()
-                        ? EveAnimatedEmojiHelper.PLAYBACK_OFF
-                        : EveAnimatedEmojiHelper.PLAYBACK_LOOP;
-                saveChannelAvatarPlayback(EveAnimatedEmojiHelper.withAvatarPlaybackMode(curEmoji, nextMode));
-            }
+            EveAdminDialogUi.handleAnimateDpSplitRowClick(
+                    this, curEmoji, view, x, this::saveChannelAvatarPlayback);
             return;
         }
         if (item.id == ID_CHANNEL_PLAYBACK_MODE) {

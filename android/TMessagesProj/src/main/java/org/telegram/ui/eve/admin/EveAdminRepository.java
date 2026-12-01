@@ -433,6 +433,18 @@ public final class EveAdminRepository {
         return exams.uploadExamAvatarImage(token, examId, imageBytes, mimeType, avatarEmojiDescriptor);
     }
 
+    public JSONObject bulkCopyExamAvatarToTests(String token, String examId) throws EveBackendClient.BackendException {
+        return exams.bulkCopyExamAvatarToTests(token, examId);
+    }
+
+    public JSONObject bulkUploadExamTestsAvatarImage(String token, String examId, byte[] imageBytes, String mimeType, String avatarEmojiDescriptor) throws EveBackendClient.BackendException {
+        return exams.bulkUploadExamTestsAvatarImage(token, examId, imageBytes, mimeType, avatarEmojiDescriptor);
+    }
+
+    public JSONObject bulkSetExamTestsAvatarEmoji(String token, String examId, String emoji, Integer colorIndex, boolean preserveAvatarUrl) throws EveBackendClient.BackendException {
+        return exams.bulkSetExamTestsAvatarEmoji(token, examId, emoji, colorIndex, preserveAvatarUrl);
+    }
+
     public JSONObject setExamAvatarEmoji(String token, String examId, String emoji, Integer colorIndex) throws EveBackendClient.BackendException {
         return exams.setExamAvatarEmoji(token, examId, emoji, colorIndex, false);
     }
@@ -837,6 +849,16 @@ public final class EveAdminRepository {
             long scheduledAtMs,
             boolean dispatchedToTelegram) throws EveBackendClient.BackendException {
         content.sendBroadcast(token, title, message, stickerDocId, stickerAccessHash, stickerDcId, stickerEmoji, scheduledAtMs, dispatchedToTelegram);
+    }
+
+    public void sendBroadcastWithImage(
+            String token,
+            String title,
+            String message,
+            byte[] imageBytes,
+            String imageMime,
+            boolean dispatchedToTelegram) throws EveBackendClient.BackendException {
+        content.sendBroadcast(token, title, message, "", "", 0, "", 0L, dispatchedToTelegram, imageBytes, imageMime);
     }
 
     public void updateScheduledBroadcast(

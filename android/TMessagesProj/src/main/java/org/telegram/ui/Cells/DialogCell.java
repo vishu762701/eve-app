@@ -397,6 +397,8 @@ public class DialogCell extends BaseCell implements Theme.Colorable {
     private int currentAccount;
     private CustomDialog customDialog;
     private String eveAvatarBindKey;
+    private String eveVectorAvatarDescriptor;
+    private VectorAvatarThumbDrawable eveVectorAvatarDrawable;
     private long currentDialogId;
     private String customMessage;
     private int currentDialogFolderId;
@@ -3314,34 +3316,48 @@ public class DialogCell extends BaseCell implements Theme.Colorable {
             avatarImage.setUseRoundForThumbDrawable(true);
             avatarImage.setDelegate(null);
             if (isShareToStoryCell) {
+                eveVectorAvatarDescriptor = null;
+                eveVectorAvatarDrawable = null;
                 avatarImage.setImage(null, "50_50", repostStoryDrawable, null, 0);
             } else if (canRenderAnimatedAvatar) {
                 boolean animateEnabled = animSpec != null && animSpec.isAnimationEnabled();
                 int repeatCount = animSpec != null ? animSpec.getRepeatCount() : -1;
-                VectorAvatarThumbDrawable vectorDrawable = new VectorAvatarThumbDrawable(
-                        animMarkup,
-                        true,
-                        animateEnabled ? VectorAvatarThumbDrawable.TYPE_PROFILE : VectorAvatarThumbDrawable.TYPE_STATIC);
-                vectorDrawable.setPlaybackMode(animSpec != null ? animSpec.playbackMode : null);
-                vectorDrawable.setRoundRadius(avatarRadiusPx);
-                avatarImage.setAllowStartAnimation(animateEnabled);
-                avatarImage.setAllowStartLottieAnimation(animateEnabled);
-                avatarImage.setAutoRepeat(animateEnabled ? 1 : 0);
-                avatarImage.setAutoRepeatCount(Math.max(0, repeatCount));
-                vectorDrawable.setParent(avatarImage);
-                avatarImage.setImageBitmap(vectorDrawable);
-                Drawable activeThumb = avatarImage.getStaticThumb();
-                VectorAvatarThumbDrawable activeVector = activeThumb instanceof VectorAvatarThumbDrawable
-                        ? (VectorAvatarThumbDrawable) activeThumb
-                        : vectorDrawable;
-                activeVector.setPlaybackMode(animSpec != null ? animSpec.playbackMode : null);
-                activeVector.setParent(avatarImage);
-                if (isAttachedToWindow()) {
-                    avatarImage.onAttachedToWindow();
-                    activeVector.onAttachedToWindow(avatarImage);
-                    invalidate();
+                int effectiveRepeat = repeatCount < 0 ? -1 : repeatCount;
+                String vectorKey = bindKey + "|" + (animateEnabled ? 1 : 0);
+                if (eveVectorAvatarDrawable != null
+                        && TextUtils.equals(eveVectorAvatarDescriptor, vectorKey)
+                        && avatarImage.getStaticThumb() == eveVectorAvatarDrawable) {
+                    eveVectorAvatarDrawable.setRoundRadius(avatarRadiusPx);
+                    eveVectorAvatarDrawable.setParent(avatarImage);
+                } else {
+                    VectorAvatarThumbDrawable vectorDrawable = new VectorAvatarThumbDrawable(
+                            animMarkup,
+                            true,
+                            animateEnabled ? VectorAvatarThumbDrawable.TYPE_PROFILE : VectorAvatarThumbDrawable.TYPE_STATIC);
+                    vectorDrawable.setPlaybackMode(animSpec != null ? animSpec.playbackMode : null);
+                    vectorDrawable.setRoundRadius(avatarRadiusPx);
+                    avatarImage.setAllowStartAnimation(animateEnabled);
+                    avatarImage.setAllowStartLottieAnimation(animateEnabled);
+                    avatarImage.setAutoRepeat(animateEnabled ? 1 : 0);
+                    avatarImage.setAutoRepeatCount(effectiveRepeat);
+                    vectorDrawable.setParent(avatarImage);
+                    eveVectorAvatarDescriptor = vectorKey;
+                    eveVectorAvatarDrawable = vectorDrawable;
+                    avatarImage.setImageBitmap(vectorDrawable);
+                    Drawable activeThumb = avatarImage.getStaticThumb();
+                    VectorAvatarThumbDrawable activeVector = activeThumb instanceof VectorAvatarThumbDrawable
+                            ? (VectorAvatarThumbDrawable) activeThumb
+                            : vectorDrawable;
+                    activeVector.setParent(avatarImage);
+                    if (isAttachedToWindow()) {
+                        avatarImage.onAttachedToWindow();
+                        activeVector.onAttachedToWindow(avatarImage);
+                        invalidate();
+                    }
                 }
             } else if (hasValidAvatarUrl) {
+                eveVectorAvatarDescriptor = null;
+                eveVectorAvatarDrawable = null;
                 org.telegram.ui.eve.admin.EveAdminUiChrome.installAvatarFallbackDelegate(
                         avatarImage, avatarDrawable, () -> TextUtils.equals(eveAvatarBindKey, bindKey));
                 avatarImage.setImage(
@@ -3353,6 +3369,8 @@ public class DialogCell extends BaseCell implements Theme.Colorable {
                         0
                 );
             } else {
+                eveVectorAvatarDescriptor = null;
+                eveVectorAvatarDrawable = null;
                 avatarImage.setImageBitmap(avatarDrawable);
             }
 
@@ -3365,6 +3383,8 @@ public class DialogCell extends BaseCell implements Theme.Colorable {
             avatarImage.setRoundRadius(dp(resolveCustomDialogAvatarRoundRadiusDp(useForceThreeLines || SharedConfig.useThreeLinesLayout)));
             drawUnmute = false;
         } else {
+            eveVectorAvatarDescriptor = null;
+            eveVectorAvatarDrawable = null;
             int oldUnreadCount = unreadCount;
             boolean oldHasReactionsMentions = reactionMentionCount != 0;
             boolean oldMarkUnread = markUnread;

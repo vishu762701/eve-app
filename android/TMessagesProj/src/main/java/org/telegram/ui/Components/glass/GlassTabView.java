@@ -448,6 +448,7 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
         tab.avatarDrawable = avatarDrawable;
 
         BackupImageView backupImageView = new BackupImageView(context);
+        backupImageView.getImageReceiver().setCurrentAccount(currentAccount);
         backupImageView.setForUserOrChat(user, avatarDrawable);
         backupImageView.setRoundRadius(dp(11));
         tab.backupImageView = backupImageView;
@@ -477,6 +478,7 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
                     ? cached.displayName.trim() : "EVE";
             avatarDrawable.setInfo(5, label, null);
         }
+        backupImageView.getImageReceiver().setCurrentAccount(currentAccount);
         backupImageView.setForUserOrChat(user, avatarDrawable);
         backupImageView.invalidate();
     }

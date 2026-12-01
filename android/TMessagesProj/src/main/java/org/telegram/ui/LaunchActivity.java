@@ -536,7 +536,8 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
 
         LiteMode.addOnPowerSaverAppliedListener(onPowerSaverCallback = this::onPowerSaver);
         if (actionBarLayout.getFragmentStack().isEmpty() && (layersActionBarLayout == null || layersActionBarLayout.getFragmentStack().isEmpty())) {
-            final boolean eveSignedIn = org.telegram.ui.eve.auth.EveAuthManager.getInstance().isSignedInAccount();
+            final boolean eveSignedIn = org.telegram.ui.eve.auth.EveAuthManager.getInstance().isSignedInAccount()
+                    || org.telegram.ui.eve.auth.EveTelegramSessionManager.getInstance().isRealMtprotoSession(currentAccount);
             if (!eveSignedIn) {
                 actionBarLayout.addFragmentToStack(getClientNotActivatedFragment());
             } else {
@@ -1187,6 +1188,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
         UserConfig.getInstance(0).saveConfig(false);
 
         checkCurrentAccount();
+        org.telegram.ui.eve.auth.EveAuthManager.getInstance().onActiveTelegramAccountChanged(account);
         NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.activeAccountChanged, account);
         if (AndroidUtilities.isTablet()) {
             layersActionBarLayout.removeAllFragments();
@@ -3161,7 +3163,8 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
             }
         }
         if (!pushOpened && !isNew) {
-            final boolean eveSignedIn = org.telegram.ui.eve.auth.EveAuthManager.getInstance().isSignedInAccount();
+            final boolean eveSignedIn = org.telegram.ui.eve.auth.EveAuthManager.getInstance().isSignedInAccount()
+                    || org.telegram.ui.eve.auth.EveTelegramSessionManager.getInstance().isRealMtprotoSession(currentAccount);
             if (AndroidUtilities.isTablet()) {
                 if (!eveSignedIn) {
                     if (layersActionBarLayout.getFragmentStack().isEmpty()) {

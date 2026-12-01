@@ -56,6 +56,8 @@ public final class EveTelegramSessionManager {
     private static final String PREFS_NAME = "eve_telegram_session";
     private static final String KEY_REAL_MTPROTO_PREFIX = "real_mtproto_account_";
     private static final String KEY_REAL_USER_ID_PREFIX = "real_mtproto_uid_";
+    private static final String KEY_BOUND_EMAIL_PREFIX = "tg_uid_";
+    private static final String KEY_BOUND_EMAIL_SUFFIX = "_bound_email";
 
     private static volatile EveTelegramSessionManager instance;
 
@@ -148,6 +150,142 @@ public final class EveTelegramSessionManager {
         }
     }
 
+    @NonNull
+    private static String boundEmailKey(long tgUserId) {
+        return KEY_BOUND_EMAIL_PREFIX + tgUserId + KEY_BOUND_EMAIL_SUFFIX;
+    }
+
+    @Nullable
+    public static String normalizeEmail(@Nullable String email) {
+        if (email == null) {
+            return null;
+        }
+        String trimmed = email.trim().toLowerCase(java.util.Locale.US);
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    public void bindEmailToTelegramUser(long tgUserId, @Nullable String email) {
+        if (tgUserId <= 0L) {
+            return;
+        }
+        SharedPreferences prefs = getPrefs();
+        if (prefs == null) {
+            return;
+        }
+        String normalized = normalizeEmail(email);
+        if (normalized == null) {
+            prefs.edit().remove(boundEmailKey(tgUserId)).apply();
+        } else {
+            prefs.edit().putString(boundEmailKey(tgUserId), normalized).apply();
+        }
+    }
+
+    public void bindEmailToAccountIfReal(int account, @Nullable String email) {
+        if (!isRealMtprotoSession(account)) {
+            return;
+        }
+        TLRPC.User user = UserConfig.getInstance(account).getCurrentUser();
+        if (user != null && user.id > 0L) {
+            bindEmailToTelegramUser(user.id, email);
+        }
+    }
+
+    @Nullable
+    public String getBoundEmailForTelegramUser(long tgUserId) {
+        if (tgUserId <= 0L) {
+            return null;
+        }
+        SharedPreferences prefs = getPrefs();
+        if (prefs == null) {
+            return null;
+        }
+        return normalizeEmail(prefs.getString(boundEmailKey(tgUserId), null));
+    }
+
+    @Nullable
+    public String getBoundEmailForAccount(int account) {
+        if (!isRealMtprotoSession(account)) {
+            return null;
+        }
+        TLRPC.User user = UserConfig.getInstance(account).getCurrentUser();
+        return user != null && user.id > 0L ? getBoundEmailForTelegramUser(user.id) : null;
+    }
+
+    public void clearBoundEmailForAccount(int account) {
+        TLRPC.User user = UserConfig.getInstance(account).getCurrentUser();
+        if (user != null && user.id > 0L) {
+            bindEmailToTelegramUser(user.id, null);
+        }
+    }
+
+    public boolean isEmailBoundToAnyOtherTelegramUser(@Nullable String email, long currentTgUserId) {
+        String normalized = normalizeEmail(email);
+        if (normalized == null) {
+            return false;
+        }
+        SharedPreferences prefs = getPrefs();
+        if (prefs == null) {
+            return false;
+        }
+        String currentKey = currentTgUserId > 0L ? boundEmailKey(currentTgUserId) : null;
+        for (java.util.Map.Entry<String, ?> entry : prefs.getAll().entrySet()) {
+            String key = entry.getKey();
+            if (key == null || !key.startsWith(KEY_BOUND_EMAIL_PREFIX) || !key.endsWith(KEY_BOUND_EMAIL_SUFFIX)) {
+                continue;
+            }
+            if (key.equals(currentKey)) {
+                continue;
+            }
+            Object val = entry.getValue();
+            if (val instanceof String && normalized.equals(normalizeEmail((String) val))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public int countRealMtprotoAccountsExcluding(int excludedAccount) {
+        int count = 0;
+        for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+            if (a != excludedAccount && isRealMtprotoSession(a)) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    public int findAvailableAccountSlotForLogin() {
+        for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+            UserConfig uc = UserConfig.getInstance(a);
+            if (!uc.isClientActivated() || !isRealMtprotoSession(a)) {
+                return a;
+            }
+        }
+        return -1;
+    }
+
+    public void prepareFreeSlotForLogin(int account) {
+        if (account < 0 || account >= UserConfig.MAX_ACCOUNT_COUNT) {
+            return;
+        }
+        try {
+            ConnectionsManager cm = ConnectionsManager.getInstance(account);
+            if (cm != null) {
+                if (shouldUseTestDc() && !cm.isTestBackend()) {
+                    cm.switchBackend(false);
+                } else if (!shouldUseTestDc() && cm.isTestBackend()) {
+                    cm.switchBackend(false);
+                }
+            }
+            UserConfig uc = UserConfig.getInstance(account);
+            if (uc.isClientActivated() && !isRealMtprotoSession(account)) {
+                uc.clearConfig();
+            }
+        } catch (Throwable t) {
+            FileLog.e("EveTelegramSessionManager: prepareFreeSlotForLogin failed", t);
+        }
+    }
+
     public void onTelegramAuthSuccess(int account, @Nullable TLRPC.User user) {
         try {
             SharedPreferences prefs = getPrefs();
@@ -159,8 +297,25 @@ public final class EveTelegramSessionManager {
             }
             NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.mainUserInfoChanged);
             NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.dialogsUnreadCounterChanged);
-            // Automatically link Telegram identity in D1 via POST /api/users/sync.
-            EveAuthManager.getInstance().refreshSessionSilentlyIfSignedIn();
+
+            EveAuthManager auth = EveAuthManager.getInstance();
+            long tgUid = user != null ? user.id : 0L;
+            String existingBound = getBoundEmailForTelegramUser(tgUid);
+            String currentFbEmail = auth.getCurrentFirebaseEmail();
+            if (existingBound != null && currentFbEmail != null && existingBound.equalsIgnoreCase(currentFbEmail)) {
+                auth.refreshSessionSilentlyIfSignedIn();
+            } else if (existingBound == null
+                    && currentFbEmail != null
+                    && tgUid > 0L
+                    && countRealMtprotoAccountsExcluding(account) == 0
+                    && !isEmailBoundToAnyOtherTelegramUser(currentFbEmail, tgUid)) {
+                // First-time Telegram link right after initial Google sign-in: bind this initial account cleanly.
+                bindEmailToTelegramUser(tgUid, currentFbEmail);
+                auth.refreshSessionSilentlyIfSignedIn();
+            } else {
+                // Never auto-bind an existing Gmail (especially Admin Gmail) to a 2nd or unbound Telegram account.
+                auth.onActiveTelegramAccountChanged(account);
+            }
         } catch (Throwable t) {
             FileLog.e("EveTelegramSessionManager: onTelegramAuthSuccess failed", t);
         }
@@ -251,19 +406,7 @@ public final class EveTelegramSessionManager {
         }
         final int account = UserConfig.selectedAccount;
         try {
-            ConnectionsManager cm = ConnectionsManager.getInstance(account);
-            if (shouldUseTestDc() && !cm.isTestBackend()) {
-                cm.switchBackend(false);
-            } else if (!shouldUseTestDc() && cm.isTestBackend()) {
-                cm.switchBackend(false);
-            }
-            if (!isRealMtprotoSession(account)) {
-                UserConfig uc = UserConfig.getInstance(account);
-                if (uc.isClientActivated()) {
-                    // Only clear if an unexpected placeholder was activated.
-                    uc.clearConfig();
-                }
-            }
+            prepareFreeSlotForLogin(account);
             host.presentFragment(new LoginActivity(account));
         } catch (Throwable t) {
             FileLog.e("EveTelegramSessionManager: launchTelegramLogin failed", t);

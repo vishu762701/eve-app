@@ -61,6 +61,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     private static final int ID_PLAYBACK_MODE = 98;
 
     private static final int ID_MOCK_TESTS = 101;
+    private static final int ID_APPLY_DP_ALL_TESTS = 109;
     private static final int ID_QUESTION_BANK = 102;
     private static final int ID_SYLLABUS = 103;
     private static final int ID_EDIT_SETTINGS = 201;
@@ -90,6 +91,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     private UniversalRecyclerView listView;
     private ExamAvatarHeaderView headerView;
     private EveTelegramAvatarPicker avatarPicker;
+    private boolean avatarPickTargetsAllTests = false;
     private boolean destroyed = false;
     private final EveAdminUiChrome.AutoSyncController autoSync = new EveAdminUiChrome.AutoSyncController(this::reloadCatalog);
 
@@ -224,7 +226,12 @@ public class EveAdminExamDetailFragment extends BaseFragment {
         avatarPicker = new EveTelegramAvatarPicker(this, true, new EveTelegramAvatarPicker.Delegate() {
             @Override
             public void onAvatarCaptured(@NonNull byte[] imageBytes, @NonNull String mimeType, @Nullable Bitmap previewBitmap) {
-                uploadAvatarBytes(imageBytes, mimeType, null);
+                if (avatarPickTargetsAllTests) {
+                    avatarPickTargetsAllTests = false;
+                    applyCustomDpToAllTests(imageBytes, mimeType, null);
+                } else {
+                    uploadAvatarBytes(imageBytes, mimeType, null);
+                }
             }
 
             @Override
@@ -235,7 +242,12 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                     @NonNull String mimeType,
                     @Nullable Bitmap previewBitmap) {
                 String descriptor = EveAnimatedEmojiHelper.encodeAnimatedAvatarDescriptor(documentId, backgroundColors);
-                uploadAvatarBytes(fallbackPngBytes, mimeType, descriptor);
+                if (avatarPickTargetsAllTests) {
+                    avatarPickTargetsAllTests = false;
+                    applyCustomDpToAllTests(fallbackPngBytes, mimeType, descriptor);
+                } else {
+                    uploadAvatarBytes(fallbackPngBytes, mimeType, descriptor);
+                }
             }
 
             @Override
@@ -249,11 +261,17 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                     @Nullable Bitmap previewBitmap) {
                 String descriptor = EveAnimatedEmojiHelper.encodeAnimatedStickerAvatarDescriptor(
                         stickersetId, stickersetAccessHash, stickerId, backgroundColors);
-                uploadAvatarBytes(fallbackPngBytes, mimeType, descriptor);
+                if (avatarPickTargetsAllTests) {
+                    avatarPickTargetsAllTests = false;
+                    applyCustomDpToAllTests(fallbackPngBytes, mimeType, descriptor);
+                } else {
+                    uploadAvatarBytes(fallbackPngBytes, mimeType, descriptor);
+                }
             }
 
             @Override
             public void onAvatarRemoved() {
+                avatarPickTargetsAllTests = false;
                 resetExamAvatar();
             }
         });
@@ -441,7 +459,10 @@ public class EveAdminExamDetailFragment extends BaseFragment {
         items.add(UItem.asCustom(headerView));
         EveAnimatedEmojiHelper.AnimatedAvatarSpec examAnimSpec = EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(exam.avatarEmoji);
         if (examAnimSpec != null) {
-            items.add(UItem.asCheck(ID_ANIMATE_DP, "Animate DP")
+            items.add(UItem.asButtonCheck(
+                    ID_ANIMATE_DP,
+                    "Animate DP",
+                    EveAdminDialogUi.formatAnimateDpRowSubtitle(examAnimSpec))
                     .setChecked(examAnimSpec.isAnimationEnabled()));
             if (examAnimSpec.isAnimationEnabled()) {
                 items.add(SettingsActivity.SettingCell.Factory.of(
@@ -464,6 +485,15 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 "Mock Tests",
                 testSummary.subtitleLabel(),
                 testSummary.badgeLabel()));
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_APPLY_DP_ALL_TESTS,
+                IconBackgroundColors.BLUE_LIGHT.top, IconBackgroundColors.BLUE_LIGHT.bottom,
+                R.drawable.msg_photos,
+                "Apply DP to All Mock Tests",
+                testSummary.directTests > 0
+                        ? ("Update avatar on all " + testSummary.directTests + " mock test" + (testSummary.directTests == 1 ? "" : "s"))
+                        : "Set a shared avatar for mock tests in this exam",
+                testSummary.directTests > 0 ? String.valueOf(testSummary.directTests) : null));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_QUESTION_BANK,
                 IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
@@ -619,13 +649,8 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     private void onClick(UItem item, View view, int position, float x, float y) {
         switch (item.id) {
             case ID_ANIMATE_DP: {
-                EveAnimatedEmojiHelper.AnimatedAvatarSpec spec = EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(exam.avatarEmoji);
-                if (spec != null) {
-                    String nextMode = spec.isAnimationEnabled()
-                            ? EveAnimatedEmojiHelper.PLAYBACK_OFF
-                            : EveAnimatedEmojiHelper.PLAYBACK_LOOP;
-                    saveExamAvatarPlayback(EveAnimatedEmojiHelper.withAvatarPlaybackMode(exam.avatarEmoji, nextMode));
-                }
+                EveAdminDialogUi.handleAnimateDpSplitRowClick(
+                        this, exam.avatarEmoji, view, x, this::saveExamAvatarPlayback);
                 break;
             }
             case ID_PLAYBACK_MODE:
@@ -633,6 +658,9 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 break;
             case ID_MOCK_TESTS:
                 presentFragment(new EveAdminGeneratedTestsFragment(exam));
+                break;
+            case ID_APPLY_DP_ALL_TESTS:
+                showApplyDpToAllTestsDialog();
                 break;
             case ID_QUESTION_BANK:
                 presentFragment(new EveAdminQuestionsFragment(exam));
@@ -1058,7 +1086,39 @@ public class EveAdminExamDetailFragment extends BaseFragment {
 
     private void showAvatarPickerDialog() {
         if (avatarPicker == null || exam == null) return;
+        avatarPickTargetsAllTests = false;
         avatarPicker.open(exam.hasCustomAvatar());
+    }
+
+    private void showApplyDpToAllTestsDialog() {
+        if (destroyed || exam == null) return;
+        int directCount = countTestsForExam(exam.id);
+        EveAdminDialogUi.showBulkApplyDpChooserDialog(
+                this,
+                repo,
+                exam,
+                directCount,
+                () -> {
+                    if (avatarPicker != null) {
+                        avatarPickTargetsAllTests = true;
+                        avatarPicker.open(false);
+                    }
+                },
+                this::notifyParentAndReload);
+    }
+
+    private void applyCustomDpToAllTests(byte[] bytes, String mimeType, @Nullable String avatarEmojiDescriptor) {
+        if (destroyed || exam == null || bytes == null || bytes.length == 0) return;
+        int directCount = countTestsForExam(exam.id);
+        EveAdminDialogUi.confirmAndUploadBulkMockTestDp(
+                this,
+                repo,
+                exam.id,
+                directCount,
+                bytes,
+                mimeType,
+                avatarEmojiDescriptor,
+                this::notifyParentAndReload);
     }
 
     private void saveExamAvatarPlayback(@NonNull String nextDescriptor) {

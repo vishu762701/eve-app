@@ -294,6 +294,64 @@ public final class EveAdminExamsRepository {
         return root != null ? root.optJSONObject("data") : null;
     }
 
+    public JSONObject bulkCopyExamAvatarToTests(String token, String examId) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("copyFromExam", true);
+        } catch (JSONException ignored) {
+        }
+        JSONObject root = core.client.postJsonRoot("/api/exams/" + EveAdminRepoCore.encode(examId) + "/tests/avatar", token, payload);
+        core.invalidateExamAndTestCaches(examId);
+        return root != null ? root.optJSONObject("data") : null;
+    }
+
+    public JSONObject bulkUploadExamTestsAvatarImage(
+            String token,
+            String examId,
+            byte[] imageBytes,
+            String mimeType,
+            @Nullable String avatarEmojiDescriptor) throws EveBackendClient.BackendException {
+        if (imageBytes == null || imageBytes.length == 0) {
+            throw new IllegalArgumentException("Avatar image is empty");
+        }
+        String effectiveMime = mimeType != null && !mimeType.trim().isEmpty() ? mimeType.trim() : "image/jpeg";
+        Map<String, String> headers = null;
+        if (avatarEmojiDescriptor != null && !avatarEmojiDescriptor.trim().isEmpty()) {
+            headers = Collections.singletonMap("X-Eve-Avatar-Emoji", avatarEmojiDescriptor.trim());
+        }
+        JSONObject root = core.client.postBinaryRoot(
+                "/api/exams/" + EveAdminRepoCore.encode(examId) + "/tests/avatar",
+                token, effectiveMime, imageBytes, headers);
+        core.invalidateExamAndTestCaches(examId);
+        return root != null ? root.optJSONObject("data") : null;
+    }
+
+    public JSONObject bulkSetExamTestsAvatarEmoji(
+            String token,
+            String examId,
+            String emoji,
+            @Nullable Integer colorIndex,
+            boolean preserveAvatarUrl) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("avatarEmoji", emoji != null ? emoji.trim() : "");
+            if (colorIndex != null && colorIndex >= 0) {
+                payload.put("avatarColor", colorIndex.intValue());
+            } else if (!preserveAvatarUrl) {
+                payload.put("avatarColor", JSONObject.NULL);
+            }
+            if (preserveAvatarUrl) {
+                payload.put("preserveAvatarUrl", true);
+            }
+        } catch (JSONException ignored) {
+        }
+        JSONObject root = core.client.postJsonRoot(
+                "/api/exams/" + EveAdminRepoCore.encode(examId) + "/tests/avatar",
+                token, payload);
+        core.invalidateExamAndTestCaches(examId);
+        return root != null ? root.optJSONObject("data") : null;
+    }
+
     public void updateGeneratedTestStatus(String token, String testId, String status) throws EveBackendClient.BackendException {
         JSONObject payload = new JSONObject();
         try {

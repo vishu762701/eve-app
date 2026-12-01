@@ -25,7 +25,9 @@ import org.telegram.messenger.R;
 import org.telegram.ui.Cells.DialogCell;
 import org.telegram.ui.MainTabsActivity;
 import org.telegram.ui.eve.admin.EveAdminConfig;
+import org.telegram.ui.eve.admin.EveAdminDialogUi;
 import org.telegram.ui.eve.admin.EveAdminModels;
+import org.telegram.ui.eve.admin.EveAnimatedEmojiHelper;
 import org.telegram.ui.eve.auth.EveAuthCoordinator;
 import org.telegram.ui.eve.auth.EveBackendClient;
 import org.telegram.ui.eve.auth.EveTelegramChatOnboardingFragment;
@@ -214,5 +216,65 @@ public class EveTelegramDualSessionTest {
 
         assertFalse(EveTelegramChatOnboardingFragment.LOGIN_CAPTION.contains("999662"));
         assertFalse(EveTelegramChatOnboardingFragment.LOGIN_CAPTION.contains("22222"));
+    }
+
+    @Test
+    public void perAccountGmailIsolation_bindsAndClearsWithoutLeakingToSecondPhone() {
+        EveTelegramSessionManager mgr = EveTelegramSessionManager.getInstance();
+        long tgAdmin = 100001L;
+        long tgSecond = 200002L;
+        mgr.bindEmailToTelegramUser(tgAdmin, null);
+        mgr.bindEmailToTelegramUser(tgSecond, null);
+
+        mgr.bindEmailToTelegramUser(tgAdmin, "pronlike9@gmail.com");
+        assertEquals("pronlike9@gmail.com", mgr.getBoundEmailForTelegramUser(tgAdmin));
+        assertEquals("", mgr.getBoundEmailForTelegramUser(tgSecond));
+
+        assertTrue(mgr.isEmailBoundToAnyOtherTelegramUser("pronlike9@gmail.com", tgSecond));
+        assertFalse(mgr.isEmailBoundToAnyOtherTelegramUser("pronlike9@gmail.com", tgAdmin));
+
+        mgr.bindEmailToTelegramUser(tgSecond, "student2@gmail.com");
+        assertEquals("student2@gmail.com", mgr.getBoundEmailForTelegramUser(tgSecond));
+        assertEquals("pronlike9@gmail.com", mgr.getBoundEmailForTelegramUser(tgAdmin));
+
+        mgr.bindEmailToTelegramUser(tgSecond, null);
+        assertEquals("", mgr.getBoundEmailForTelegramUser(tgSecond));
+        assertEquals("pronlike9@gmail.com", mgr.getBoundEmailForTelegramUser(tgAdmin));
+    }
+
+    @Test
+    public void animateDpPlaybackLoopAndSplitSwitchHitbox_workAccurately() {
+        String encoded = EveAnimatedEmojiHelper.encodeAnimatedAvatarDescriptor(5368324170671202286L, new int[] { 0xFF112233, 0xFF445566 });
+        EveAnimatedEmojiHelper.AnimatedAvatarSpec loopSpec = EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(encoded);
+        assertNotNull(loopSpec);
+        assertTrue(loopSpec.isAnimationEnabled());
+        assertEquals(-1, loopSpec.getRepeatCount());
+
+        String onceEncoded = EveAnimatedEmojiHelper.withAvatarPlaybackMode(encoded, EveAnimatedEmojiHelper.PLAYBACK_ONCE);
+        EveAnimatedEmojiHelper.AnimatedAvatarSpec onceSpec = EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(onceEncoded);
+        assertNotNull(onceSpec);
+        assertTrue(onceSpec.isAnimationEnabled());
+        assertEquals(1, onceSpec.getRepeatCount());
+
+        String offEncoded = EveAnimatedEmojiHelper.withAvatarPlaybackMode(encoded, EveAnimatedEmojiHelper.PLAYBACK_OFF);
+        EveAnimatedEmojiHelper.AnimatedAvatarSpec offSpec = EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(offEncoded);
+        assertNotNull(offSpec);
+        assertFalse(offSpec.isAnimationEnabled());
+        assertEquals(0, offSpec.getRepeatCount());
+
+        android.view.View rowView = new android.view.View(appContext);
+        rowView.measure(
+                android.view.View.MeasureSpec.makeMeasureSpec(1000, android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(100, android.view.View.MeasureSpec.EXACTLY));
+        rowView.layout(0, 0, 1000, 100);
+        // Left-side text area must NOT toggle switch; only right dp(76) hit box toggles.
+        assertFalse(EveAdminDialogUi.isNotificationsSwitchTap(rowView, 120f));
+        assertFalse(EveAdminDialogUi.isNotificationsSwitchTap(rowView, 500f));
+        assertTrue(EveAdminDialogUi.isNotificationsSwitchTap(rowView, 980f));
+
+        EveExamModels.BroadcastItem imgItem = new EveExamModels.BroadcastItem(
+                "b-1", "", "Notice", "general", 1700000000000L, "", "", 0, "", "/api/broadcasts/b-1/media?v=1");
+        assertTrue(imgItem.hasImage());
+        assertFalse(imgItem.hasSticker());
     }
 }

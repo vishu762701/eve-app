@@ -4,15 +4,25 @@
 
 import { Hono } from "hono";
 import { requireAdmin, requirePermission } from "../middleware/authMiddleware";
+import { AssetStorage } from "../storage";
 import { AuthUser, EmojiPlacementPublic, Env, NotificationRow } from "../types";
 import { prepareAdminAuditLog } from "../util/auditLog";
 import { getAdminPermissions } from "../auth";
 import { readAppConfig } from "../util/appConfig";
+import {
+  MAX_AVATAR_BYTES,
+  buildAvatarProxyUrl,
+  detectAvatarImage,
+  extractStorageAvatarKey,
+} from "../util/avatarMedia";
+import { serveCachedStorageMedia } from "../util/mediaCache";
 import { getActiveEmojiPlacements } from "./emoji";
 
 export const broadcastRoutes = new Hono<{ Bindings: Env; Variables: { user: AuthUser } }>();
 
-async function getNotificationColumnFlags(db: D1Database): Promise<{ hasStickers: boolean; hasSchedule: boolean }> {
+async function getNotificationColumnFlags(
+  db: D1Database
+): Promise<{ hasStickers: boolean; hasSchedule: boolean; hasMedia: boolean }> {
   try {
     const { results } = await db
       .prepare("PRAGMA table_info(notifications)")
@@ -29,9 +39,10 @@ async function getNotificationColumnFlags(db: D1Database): Promise<{ hasStickers
         names.has("scheduled_at") &&
         names.has("status") &&
         names.has("updated_at"),
+      hasMedia: names.has("image_url") && names.has("media_key"),
     };
   } catch {
-    return { hasStickers: false, hasSchedule: false };
+    return { hasStickers: false, hasSchedule: false, hasMedia: false };
   }
 }
 
@@ -95,10 +106,32 @@ broadcastRoutes.get("/", async (c) => {
           stickerEmoji: String(r.sticker_emoji || ""),
         }
       : {}),
+    ...(r.image_url ? { imageUrl: String(r.image_url) } : {}),
     ...(broadcastPlacements.has(r.id) ? { emoji: broadcastPlacements.get(r.id) } : {}),
   }));
 
   return c.json({ success: true, data: list });
+});
+
+// GET /api/broadcasts/:id/media - Public asset reader for Worker/Telegram-Vault broadcast photos
+broadcastRoutes.get("/:id/media", async (c) => {
+  const id = c.req.param("id") || "";
+  const db = c.env.DB;
+  const row = await db.prepare("SELECT * FROM notifications WHERE id = ?").bind(id).first<NotificationRow>();
+  if (!row) {
+    return c.json({ success: false, error: "Broadcast media not found" }, 404);
+  }
+  const storedKey =
+    String(row.media_key || "").trim() ||
+    extractStorageAvatarKey(String(row.image_url || ""), "broadcast-media/") ||
+    extractStorageAvatarKey(c.req.url, "broadcast-media/");
+  if (!storedKey) {
+    return c.json({ success: false, error: "Broadcast media not found" }, 404);
+  }
+  return serveCachedStorageMedia(c, storedKey, {
+    notFoundMessage: "Broadcast media not found",
+    fallbackContentType: "image/jpeg",
+  });
 });
 
 function escapeTelegramHtml(text: string): string {
@@ -177,7 +210,51 @@ async function tryForwardBroadcastToTelegramBot(
 // POST /api/broadcasts - Create broadcast (Admin)
 broadcastRoutes.post("/", requirePermission("send_broadcasts"), async (c) => {
   const user = c.get("user");
-  const body = await c.req.json().catch(() => ({}));
+  const contentType = (c.req.header("content-type") || "").toLowerCase();
+  let body: Record<string, any> = {};
+  let imageBytes: Uint8Array | null = null;
+  let declaredMime = "";
+
+  if (contentType.includes("multipart/form-data")) {
+    const formData = await c.req.formData();
+    const getStr = (k: string) => {
+      const v = formData.get(k);
+      return typeof v === "string" ? v : undefined;
+    };
+    body = {
+      title: getStr("title"),
+      message: getStr("message") ?? getStr("body"),
+      type: getStr("type"),
+      targetCategory: getStr("targetCategory") ?? getStr("target_category"),
+      scheduledAt: getStr("scheduledAt"),
+      dispatchedToTelegram: getStr("dispatchedToTelegram") === "true",
+    };
+    const fileVal: unknown = formData.get("file");
+    if (fileVal && typeof fileVal === "object" && "arrayBuffer" in fileVal && typeof fileVal.arrayBuffer === "function") {
+      declaredMime = (fileVal as File).type || "";
+      imageBytes = new Uint8Array(await fileVal.arrayBuffer());
+    }
+  } else {
+    body = (await c.req.json().catch(() => ({}))) || {};
+    if (typeof body.base64 === "string" && body.base64.trim()) {
+      const rawB64 = body.base64.trim();
+      const commaIdx = rawB64.indexOf(",");
+      const b64Clean = rawB64.startsWith("data:") && commaIdx > 0 ? rawB64.slice(commaIdx + 1) : rawB64;
+      if (b64Clean.length > Math.ceil((MAX_AVATAR_BYTES * 4) / 3) + 16) {
+        return c.json({ success: false, error: "Attachment image exceeds 5MB limit" }, 400);
+      }
+      try {
+        const bin = atob(b64Clean);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        imageBytes = bytes;
+      } catch {
+        return c.json({ success: false, error: "Invalid base64 image encoding" }, 400);
+      }
+      declaredMime = typeof body.mimeType === "string" ? body.mimeType : "";
+    }
+  }
+
   const rawTitle = body.title;
   if (rawTitle !== undefined && rawTitle !== null && typeof rawTitle !== "string") {
     return c.json({ success: false, error: "Invalid broadcast title, message, type or audience" }, 400);
@@ -199,7 +276,7 @@ broadcastRoutes.post("/", requirePermission("send_broadcasts"), async (c) => {
   }
   const rawTarget = typeof targetInput === "string" && targetInput.trim() ? targetInput.trim() : "All Users";
   const stickerDocId = typeof body.stickerDocId === "string" ? body.stickerDocId.trim() : "";
-  const hasContent = Boolean(title || message || stickerDocId);
+  const hasContent = Boolean(title || message || stickerDocId || imageBytes !== null);
   if (!hasContent || title.length > 120 || message.length > 4000 ||
       rawType.length > 40 || rawTarget.length > 100) {
     return c.json({ success: false, error: "Invalid broadcast title, message, type or audience" }, 400);
@@ -222,7 +299,11 @@ broadcastRoutes.post("/", requirePermission("send_broadcasts"), async (c) => {
     return c.json({ success: false, error: "Category-targeted delivery is unavailable. Only All Users is supported." }, 422);
   }
   const db = c.env.DB;
-  const { hasStickers: hasStickerColumns, hasSchedule: hasScheduleColumns } = await getNotificationColumnFlags(db);
+  const {
+    hasStickers: hasStickerColumns,
+    hasSchedule: hasScheduleColumns,
+    hasMedia: hasMediaColumns,
+  } = await getNotificationColumnFlags(db);
 
   const id = crypto.randomUUID();
   const now = Date.now();
@@ -242,6 +323,27 @@ broadcastRoutes.post("/", requirePermission("send_broadcasts"), async (c) => {
   const status = isScheduledFuture ? "scheduled" : "sent";
   const effectiveSentAt = isScheduledFuture ? scheduledAt : now;
 
+  let uploadedImageUrl = "";
+  let uploadedMediaKey = "";
+  const storage = imageBytes !== null ? new AssetStorage(c.env) : null;
+  if (imageBytes !== null) {
+    if (!hasMediaColumns) {
+      return c.json({ success: false, error: "Broadcast media attachments require database migration 0042" }, 503);
+    }
+    const detected = detectAvatarImage(imageBytes, declaredMime);
+    if (!detected) {
+      return c.json({ success: false, error: "Supported image formats: JPEG, PNG, WebP, GIF (max 5MB)" }, 400);
+    }
+    const storagePath = `broadcast-media/${id}/${crypto.randomUUID()}.${detected.ext}`;
+    const storedLocation = await storage!.uploadFile(storagePath, imageBytes, detected.mime);
+    uploadedMediaKey = storedLocation.startsWith("tg:") ? storedLocation : storagePath;
+    uploadedImageUrl = buildAvatarProxyUrl(
+      `/api/broadcasts/${encodeURIComponent(id)}/media`,
+      storagePath,
+      storedLocation
+    );
+  }
+
   // The canonical migrations already define target_category. Never run DDL
   // or try a second INSERT after an arbitrary transactional failure.
   try {
@@ -255,9 +357,13 @@ broadcastRoutes.post("/", requirePermission("send_broadcasts"), async (c) => {
       cols = cols.concat(["scheduled_at", "status", "updated_at"]);
       vals = vals.concat([scheduledAt, status, now]);
     }
+    if (hasMediaColumns) {
+      cols = cols.concat(["image_url", "media_key"]);
+      vals = vals.concat([uploadedImageUrl, uploadedMediaKey]);
+    }
     const placeholders = cols.map(() => "?").join(", ");
     const insertStmt = db.prepare(`INSERT INTO notifications (${cols.join(", ")}) VALUES (${placeholders})`).bind(...vals);
-    const auditLabel = title || (stickerDocId ? "Animated Sticker" : "Announcement");
+    const auditLabel = title || (uploadedImageUrl ? "Photo Announcement" : stickerDocId ? "Animated Sticker" : "Announcement");
     const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
       actionType: isScheduledFuture ? "BROADCAST_SCHEDULED" : "BROADCAST_SENT",
       description: isScheduledFuture
@@ -265,16 +371,30 @@ broadcastRoutes.post("/", requirePermission("send_broadcasts"), async (c) => {
         : `Sent broadcast '${auditLabel}'`,
       targetType: "broadcast",
       targetId: id,
-      metadata: { title, type, targetCategory, hasSticker: Boolean(stickerDocId), status, scheduledAt },
+      metadata: {
+        title,
+        type,
+        targetCategory,
+        hasSticker: Boolean(stickerDocId),
+        hasImage: Boolean(uploadedImageUrl),
+        status,
+        scheduledAt,
+      },
     });
 
     const results = await db.batch([insertStmt, auditStmt]);
     if (results[0]?.meta?.changes !== 1 || results[1]?.meta?.changes !== 1) {
+      if (uploadedMediaKey && storage) {
+        try { await storage.deleteFiles([uploadedMediaKey]); } catch {}
+      }
       return c.json({
         success: false, error: "Broadcast publication was not confirmed; refresh before retrying"
       }, 503);
     }
   } catch {
+    if (uploadedMediaKey && storage) {
+      try { await storage.deleteFiles([uploadedMediaKey]); } catch {}
+    }
     // A timeout may be ambiguous. Do not fabricate success, mutate schema or
     // retry an irreversible broadcast without a stable idempotency contract.
     return c.json({
@@ -300,6 +420,7 @@ broadcastRoutes.post("/", requirePermission("send_broadcasts"), async (c) => {
       targetCategory,
       dispatchedToTelegram: body.dispatchedToTelegram === true || botDispatched,
       ...(stickerDocId ? { stickerDocId, stickerAccessHash, stickerDcId, stickerEmoji } : {}),
+      ...(uploadedImageUrl ? { imageUrl: uploadedImageUrl } : {}),
     },
   }, 201);
 });
@@ -403,6 +524,10 @@ broadcastRoutes.delete("/:id", requirePermission("send_broadcasts"), async (c) =
   if (!id || id.length > 128) {
     return c.json({ success: false, error: "Invalid broadcast ID" }, 400);
   }
+  const { hasMedia } = await getNotificationColumnFlags(db);
+  const existingMedia = hasMedia
+    ? await db.prepare("SELECT media_key FROM notifications WHERE id = ?").bind(id).first<{ media_key?: string | null }>()
+    : null;
   // Insert an audit entry only if the row exists, then delete it in the same
   // D1 transaction. Stale IDs produce neither a deletion nor a fake log.
   const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
@@ -416,6 +541,10 @@ broadcastRoutes.delete("/:id", requirePermission("send_broadcasts"), async (c) =
   const results = await db.batch([auditStmt, deleteStmt]);
   if ((results[1]?.meta?.changes ?? 0) < 1) {
     return c.json({ success: false, error: "Broadcast not found or already deleted" }, 404);
+  }
+  const mediaKey = String(existingMedia?.media_key || "").trim();
+  if (mediaKey) {
+    try { await new AssetStorage(c.env).deleteFiles([mediaKey]); } catch {}
   }
   return c.json({ success: true });
 });
@@ -432,12 +561,25 @@ broadcastRoutes.post("/bulk-delete", requirePermission("send_broadcasts"), async
   }
 
   const db = c.env.DB;
+  const { hasMedia } = await getNotificationColumnFlags(db);
+  const placeholders = ids.map(() => "?").join(",");
+  let mediaKeys: string[] = [];
+  if (hasMedia) {
+    try {
+      const { results: mediaRows } = await db
+        .prepare(`SELECT media_key FROM notifications WHERE id IN (${placeholders}) AND media_key != ''`)
+        .bind(...(ids as string[]))
+        .all<{ media_key?: string | null }>();
+      mediaKeys = (mediaRows || [])
+        .map((r) => String(r?.media_key || "").trim())
+        .filter(Boolean);
+    } catch {}
+  }
   const statements = ids.map((id) => db.prepare("DELETE FROM notifications WHERE id = ?").bind(id));
 
   // A single D1 batch makes the entire request atomic: no partially deleted
   // chunks, and no successful destructive mutation without a Recent Actions log.
   // The audit describes requested IDs; only the response reports actual changes.
-  const placeholders = ids.map(() => "?").join(",");
   const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
     actionType: "BROADCAST_BULK_DELETED",
     description: `Bulk broadcast deletion requested for ${ids.length} IDs`,
@@ -456,6 +598,9 @@ broadcastRoutes.post("/bulk-delete", requirePermission("send_broadcasts"), async
 
   if (deletedCount < 1) {
     return c.json({ success: false, error: "No matching broadcasts remain" }, 404);
+  }
+  if (mediaKeys.length > 0) {
+    try { await new AssetStorage(c.env).deleteFiles(mediaKeys); } catch {}
   }
   return c.json({ success: true, count: deletedCount, data: { count: deletedCount, requested: ids.length } });
 });

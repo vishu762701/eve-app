@@ -278,6 +278,21 @@ public final class EveAdminContentRepository {
             String stickerEmoji,
             long scheduledAtMs,
             boolean dispatchedToTelegram) throws EveBackendClient.BackendException {
+        sendBroadcast(token, title, message, stickerDocId, stickerAccessHash, stickerDcId, stickerEmoji, scheduledAtMs, dispatchedToTelegram, null, null);
+    }
+
+    public void sendBroadcast(
+            String token,
+            String title,
+            String message,
+            String stickerDocId,
+            String stickerAccessHash,
+            int stickerDcId,
+            String stickerEmoji,
+            long scheduledAtMs,
+            boolean dispatchedToTelegram,
+            @Nullable byte[] imageBytes,
+            @Nullable String imageMime) throws EveBackendClient.BackendException {
         JSONObject payload = new JSONObject();
         try {
             payload.put("title", title != null ? title.trim() : "");
@@ -295,6 +310,10 @@ public final class EveAdminContentRepository {
                 payload.put("stickerAccessHash", stickerAccessHash != null ? stickerAccessHash.trim() : "");
                 payload.put("stickerDcId", Math.max(0, stickerDcId));
                 payload.put("stickerEmoji", stickerEmoji != null ? stickerEmoji.trim() : "");
+            }
+            if (imageBytes != null && imageBytes.length > 0) {
+                payload.put("base64", android.util.Base64.encodeToString(imageBytes, android.util.Base64.NO_WRAP));
+                payload.put("mimeType", imageMime != null && !imageMime.trim().isEmpty() ? imageMime.trim() : "image/jpeg");
             }
         } catch (JSONException ignored) {
             // Literal JSON keys with primitive/String values cannot throw JSONException.

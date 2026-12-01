@@ -176,6 +176,8 @@ export interface NotificationRow {
   sticker_access_hash?: string | null;
   sticker_dc_id?: number | null;
   sticker_emoji?: string | null;
+  image_url?: string | null;
+  media_key?: string | null;
 }
 
 export interface FeedbackMessageRow {

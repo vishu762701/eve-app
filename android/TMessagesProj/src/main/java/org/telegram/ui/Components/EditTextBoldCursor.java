@@ -522,6 +522,15 @@ public class EditTextBoldCursor extends EditTextEffects {
         invalidate();
     }
 
+    public void setHideLine(boolean hide) {
+        lineVisible = !hide;
+        if (hide) {
+            lineColor = 0;
+            activeLineColor = 0;
+        }
+        invalidate();
+    }
+
     public void setActiveLineColor(int color) {
         activeLineColor = color;
         activeLinePaint.setColor(activeLineColor);

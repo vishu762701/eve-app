@@ -769,12 +769,27 @@ public class AnimatedEmojiDrawable extends Drawable {
             imageReceiver.setAllowStartAnimation(false);
             imageReceiver.setAllowStartLottieAnimation(false);
             imageReceiver.setAutoRepeat(0);
+            imageReceiver.setAutoRepeatCount(0);
             imageReceiver.stopAnimation();
         } else {
+            int effectiveCount = count < 0 ? -1 : count;
             imageReceiver.setAllowStartLottieAnimation(true);
             imageReceiver.setAllowStartAnimation(true);
             imageReceiver.setAutoRepeat(1);
-            imageReceiver.setAutoRepeatCount(Math.max(0, count));
+            imageReceiver.setAutoRepeatCount(effectiveCount);
+            RLottieDrawable lottie = imageReceiver.getLottieAnimation();
+            if (lottie != null) {
+                lottie.setAutoRepeat(1);
+                lottie.setAutoRepeatCount(effectiveCount);
+                if (!lottie.isRunning()) {
+                    lottie.start();
+                }
+            }
+            AnimatedFileDrawable af = imageReceiver.getAnimation();
+            if (af != null) {
+                af.checkRepeat();
+                af.start();
+            }
         }
     }
 
@@ -786,18 +801,16 @@ public class AnimatedEmojiDrawable extends Drawable {
             imageReceiver.stopAnimation();
             return;
         }
+        int effectiveCount = customRepeatCount < 0 ? -1 : customRepeatCount;
         imageReceiver.setAllowStartLottieAnimation(true);
         imageReceiver.setAllowStartAnimation(true);
         imageReceiver.setAutoRepeat(1);
-        if (customRepeatCount > 0) {
-            imageReceiver.setAutoRepeatCount(customRepeatCount);
-        }
+        imageReceiver.setAutoRepeatCount(effectiveCount);
         RLottieDrawable lottie = imageReceiver.getLottieAnimation();
         if (lottie != null) {
             lottie.setCurrentFrame(0, false);
-            if (customRepeatCount > 0) {
-                lottie.setAutoRepeatCount(customRepeatCount);
-            }
+            lottie.setAutoRepeat(1);
+            lottie.setAutoRepeatCount(effectiveCount);
             lottie.start();
         } else {
             AnimatedFileDrawable af = imageReceiver.getAnimation();
@@ -819,6 +832,10 @@ public class AnimatedEmojiDrawable extends Drawable {
     private void updateAutoRepeat(ImageReceiver imageReceiver) {
         if (customRepeatCount >= 0) {
             imageReceiver.setAutoRepeatCount(customRepeatCount);
+            return;
+        }
+        if (cacheType == CACHE_TYPE_AVATAR_CONSTRUCTOR_PREVIEW2) {
+            imageReceiver.setAutoRepeatCount(-1);
             return;
         }
         if (cacheType == CACHE_TYPE_EMOJI_STATUS || cacheType == CACHE_TYPE_ALERT_EMOJI_STATUS || cacheType == CACHE_TYPE_FORUM_TOPIC) {

@@ -731,61 +731,61 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                 openMaintenanceEditor();
                 break;
             case ID_MOD_EXAMS:
-                presentFragment(new EveAdminExamsFragment());
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminExamsFragment());
                 break;
             case ID_MOD_GENERATED_TESTS:
-                presentFragment(new EveAdminGeneratedTestsFragment());
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminGeneratedTestsFragment());
                 break;
             case ID_MOD_TEST_REVIEW_QUEUE:
-                presentFragment(new EveAdminGeneratedTestsReviewFragment());
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminGeneratedTestsReviewFragment());
                 break;
             case ID_MOD_QUESTIONS:
                 openQuestionsPicker();
                 break;
             case ID_MOD_BANNERS:
-                presentFragment(new EveAdminBannersFragment());
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminBannersFragment());
                 break;
             case ID_MOD_ANNOUNCEMENTS_QUIZZES:
-                presentFragment(new EveAdminBroadcastsFragment());
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminBroadcastsFragment());
                 break;
             case ID_MOD_AI_PROMPT_STUDIO:
                 openAiPromptStudio();
                 break;
             case ID_MOD_STUDENTS:
-                presentFragment(new EveAdminStudentsFragment());
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminStudentsFragment());
                 break;
             case ID_MOD_ADMINS:
-                presentFragment(new EveAdminRolesFragment());
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminRolesFragment());
                 break;
             case ID_MOD_PREMIUM_HUB:
-                presentFragment(new EveAdminPremiumHubFragment());
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminPremiumHubFragment());
                 break;
             case ID_MOD_MODERATION_INBOX:
-                presentFragment(new EveAdminModerationInboxFragment());
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminModerationInboxFragment());
                 break;
             case ID_MOD_REPORTS:
-                presentFragment(new EveAdminFlaggedReportsFragment());
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminFlaggedReportsFragment());
                 break;
             case ID_MOD_FEEDBACK:
-                presentFragment(new EveAdminFeedbackFragment());
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminFeedbackFragment());
                 break;
             case ID_MOD_INCIDENTS_BOARD:
-                presentFragment(new EveAdminIncidentsBoardFragment(profile));
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminIncidentsBoardFragment(profile));
                 break;
             case ID_MOD_CRASHES:
-                presentFragment(new EveAdminCrashReportsFragment(profile));
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminCrashReportsFragment(profile));
                 break;
             case ID_MOD_INSIGHTS_SYSTEM:
-                presentFragment(new EveAdminInsightsAndSystemFragment(profile));
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminInsightsAndSystemFragment(profile));
                 break;
             case ID_MOD_API_USAGE:
-                presentFragment(new EveAdminApiUsageFragment());
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminApiUsageFragment());
                 break;
             case ID_MOD_APP_CONFIG:
                 openMaintenanceEditor();
                 break;
             case ID_MOD_AUDIT:
-                presentFragment(new EveAdminAuditLogFragment());
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminAuditLogFragment());
                 break;
             default:
                 handleGlobalSearchClick(item.id);
