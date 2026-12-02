@@ -395,15 +395,16 @@ public final class EveAdminExamDialogs {
                             if (qs.size() > 15) {
                                 sb.append("\n...and ").append(qs.size() - 15).append(" more questions.");
                             }
-                            EveAdminDialogUi.showTextDialog(activity, "Test Preview: " + test.title, sb.toString().trim());
+                            EveAdminDialogUi.showTextDialog(fragment, "Test Preview: " + test.title, sb.toString().trim());
                         });
                         repo.runWithAdminToken(pcb, token -> repo.postSuccess(pcb, repo.fetchGeneratedTestQuestions(token, test.id)));
                         return;
                     }
                     if (which == 2) {
+                        Theme.ResourcesProvider rp = fragment.getResourceProvider();
                         LinearLayout box = EveAdminDialogUi.makeFormContainer(activity);
-                        EditText hoursInput = EveAdminDialogUi.addField(activity, box, "Release in how many hours? (0 = immediate)", "0", InputType.TYPE_CLASS_NUMBER);
-                        new AlertDialog.Builder(activity)
+                        EditText hoursInput = EveAdminDialogUi.addField(activity, box, "Release in how many hours? (0 = immediate)", "0", InputType.TYPE_CLASS_NUMBER, rp);
+                        AlertDialog scheduleDialog = new AlertDialog.Builder(activity, rp)
                                 .setTitle("Schedule: " + test.title)
                                 .setView(EveAdminDialogUi.wrapScroll(activity, box))
                                 .setPositiveButton("Schedule", (d2, w2) -> {
@@ -418,8 +419,10 @@ public final class EveAdminExamDialogs {
                                         repo.postSuccess(scb, hrs == 0 ? "Test scheduled for immediate availability." : "Test scheduled in " + hrs + "h.");
                                     });
                                 })
-                                .setNegativeButton("Cancel", null)
-                                .show();
+                                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
+                                .create();
+                        scheduleDialog.setOnDismissListener(d2 -> AndroidUtilities.hideKeyboard(hoursInput));
+                        fragment.showDialog(scheduleDialog);
                         return;
                     }
                     EveAdminRepository.ResultCallback<String> cb = EveAdminDialogUi.callback(fragment, msg -> {

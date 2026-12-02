@@ -448,12 +448,14 @@ public final class EveTelegramSessionManager {
         if (activity == null) {
             return;
         }
-        AlertDialog.Builder builder = new AlertDialog.Builder(activity, host.getResourceProvider());
-        builder.setTitle("Disconnect Telegram Chat");
-        builder.setMessage("Your Telegram Chat session will be signed out. Your EVE Exams, Mock Tests, and Google account remain signed in.");
-        builder.setPositiveButton("Disconnect", (d, w) -> disconnectTelegramSession(host, onDisconnected));
-        builder.setNegativeButton("Cancel", null);
-        host.showDialog(builder.create());
+        AlertDialog dialog = new AlertDialog.Builder(activity, host.getResourceProvider())
+                .setTitle("Disconnect Telegram Chat")
+                .setMessage("Your Telegram Chat session will be signed out. Your EVE Exams, Mock Tests, and Google account remain signed in.")
+                .setPositiveButton("Disconnect", (d, w) -> disconnectTelegramSession(host, onDisconnected))
+                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
+                .create();
+        host.showDialog(dialog);
+        dialog.makeRed(AlertDialog.BUTTON_POSITIVE);
     }
 
     @NonNull

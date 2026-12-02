@@ -14,6 +14,7 @@ import android.widget.TextView;
 import androidx.annotation.Nullable;
 
 import org.telegram.messenger.AndroidUtilities;
+import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.AlertDialog;
@@ -432,15 +433,11 @@ public class EveAdminFeedbackFragment extends BaseFragment {
         AlertDialog.Builder builder = new AlertDialog.Builder(act, getResourceProvider());
         builder.setTitle("Delete Feedback");
         builder.setMessage("Delete message from " + msg.userEmail + "?");
-        builder.setPositiveButton("Delete", (d, w) ->
+        builder.setPositiveButton(LocaleController.getString(R.string.Delete), (d, w) ->
                 runMutation(token -> repo.deleteFeedbackMessage(token, msg.id), "Message deleted"));
-        builder.setNegativeButton("Cancel", null);
-        AlertDialog dialog = builder.create();
-        showDialog(dialog);
-        View pos = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
-        if (pos instanceof TextView) {
-            ((TextView) pos).setTextColor(Theme.getColor(Theme.key_text_RedBold, getResourceProvider()));
-        }
+        builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
+        builder.makeRed(AlertDialog.BUTTON_POSITIVE);
+        showDialog(builder.create());
     }
 
     private void showCreatePostDialog() {
@@ -496,17 +493,20 @@ public class EveAdminFeedbackFragment extends BaseFragment {
         AlertDialog.Builder builder = new AlertDialog.Builder(act, getResourceProvider());
         builder.setTitle(post.title);
         builder.setMessage(post.message + "\n\nCreated: " + EveAdminUiChrome.formatDateTime(post.createdAt));
-        builder.setPositiveButton("Close", null);
-        builder.setNeutralButton("Delete Post", (d, w) -> {
+        builder.setPositiveButton(LocaleController.getString(R.string.Close), null);
+        builder.setNegativeButton("Delete Post", (d, w) -> {
             AlertDialog.Builder confirm = new AlertDialog.Builder(act, getResourceProvider());
             confirm.setTitle("Delete Feedback Post");
             confirm.setMessage("Remove \"" + post.title + "\"?");
-            confirm.setPositiveButton("Delete", (dd, ww) ->
+            confirm.setPositiveButton(LocaleController.getString(R.string.Delete), (dd, ww) ->
                     runMutation(token -> repo.deleteFeedbackPost(token, post.id), "Post deleted"));
-            confirm.setNegativeButton("Cancel", null);
+            confirm.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
+            confirm.makeRed(AlertDialog.BUTTON_POSITIVE);
             showDialog(confirm.create());
         });
-        showDialog(builder.create());
+        AlertDialog detailDialog = builder.create();
+        showDialog(detailDialog);
+        detailDialog.makeRed(AlertDialog.BUTTON_NEGATIVE);
     }
 
     private void runMutation(EveAdminRepository.TokenWork work, String okMessage) {

@@ -16,6 +16,7 @@ import android.widget.TextView;
 
 import org.json.JSONException;
 import org.json.JSONObject;
+import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.ActionBar;
@@ -168,8 +169,8 @@ public class EveAdminPackManagerFragment extends BaseFragment {
                             pack.rightsStatus,
                             pack.enabled ? "" : " • DISABLED");
                     items.add(UItem.asButton(ID_PACK_BASE + i,
-                            (pack.featured ? "★ " : "") + pack.title,
-                            subtitle));
+                            pack.title,
+                            subtitle + (pack.featured ? " • Featured" : "")));
                 }
             }
         }
@@ -239,7 +240,7 @@ public class EveAdminPackManagerFragment extends BaseFragment {
         box.addView(tierSpinner);
         box.addView(featuredCheck);
 
-        new AlertDialog.Builder(activity)
+        AlertDialog dialog = new AlertDialog.Builder(activity, getResourceProvider())
                 .setTitle("Create Pack")
                 .setView(box)
                 .setPositiveButton("Create Draft", (d, w) -> {
@@ -276,8 +277,10 @@ public class EveAdminPackManagerFragment extends BaseFragment {
                         }
                     });
                 })
-                .setNegativeButton("Cancel", null)
-                .show();
+                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
+                .create();
+        dialog.setOnDismissListener(d -> AndroidUtilities.hideKeyboard(titleInput));
+        showDialog(dialog);
     }
 
     private void showTelegramImportDialog() {
@@ -319,7 +322,7 @@ public class EveAdminPackManagerFragment extends BaseFragment {
         box.addView(makeLabel(activity, "Redistribution Rights Basis:"));
         box.addView(rightsSpinner);
 
-        new AlertDialog.Builder(activity)
+        AlertDialog importDialog = new AlertDialog.Builder(activity, getResourceProvider())
                 .setTitle("Import from Telegram")
                 .setView(box)
                 .setPositiveButton("Start Chunked Import", (d, w) -> {
@@ -337,8 +340,10 @@ public class EveAdminPackManagerFragment extends BaseFragment {
                             rightsSpinner.getSelectedItem().toString(),
                             evidenceInput.getText().toString().trim());
                 })
-                .setNegativeButton("Cancel", null)
-                .show();
+                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
+                .create();
+        importDialog.setOnDismissListener(d -> AndroidUtilities.hideKeyboard(urlOrSlugInput));
+        showDialog(importDialog);
     }
 
     private void runChunkedTelegramImport(
@@ -351,12 +356,12 @@ public class EveAdminPackManagerFragment extends BaseFragment {
         Activity activity = getParentActivity();
         if (activity == null) return;
 
-        AlertDialog progressDialog = new AlertDialog.Builder(activity)
+        AlertDialog progressDialog = new AlertDialog.Builder(activity, getResourceProvider())
                 .setTitle("Importing Telegram Pack")
                 .setMessage("Contacting EVE Worker Bot API...")
                 .setNegativeButton("Hide", null)
                 .create();
-        progressDialog.show();
+        showDialog(progressDialog);
 
         repo.importTelegramPackChunkedAsync(
                 packUrlOrSlug, packTypeOverride, category, accessTier, rightsBasis, evidence, 6,
@@ -365,12 +370,12 @@ public class EveAdminPackManagerFragment extends BaseFragment {
                     public void onBatch(int batchNumber, EvePackModels.AdminImportResult res, boolean finished) {
                         if (res.redistributionBlocked) {
                             progressDialog.dismiss();
-                            new AlertDialog.Builder(activity)
+                            showDialog(new AlertDialog.Builder(activity, getResourceProvider())
                                     .setTitle("Redistribution Blocked")
                                     .setMessage("Mirroring into EVE Storage was blocked because selected rightsBasis ('"
                                             + rightsBasis + "') does not permit redistribution.\n\nExternal link recorded: " + res.externalReference)
-                                    .setPositiveButton("OK", null)
-                                    .show();
+                                    .setPositiveButton(LocaleController.getString(R.string.OK), null)
+                                    .create());
                             refreshCatalog();
                             return;
                         }
@@ -466,7 +471,7 @@ public class EveAdminPackManagerFragment extends BaseFragment {
                                     pack.category, pack.featured, pack.itemCount, pack.version, pack.accessTier,
                                     false, pack.rightsStatus, pack.creatorAttribution, pack.licenseAttribution,
                                     pack.source, pack.thumbnailUrl, null, null, pack.createdAt, pack.updatedAt);
-                            new EvePackDetailBottomSheet(this, summary, true, null).show();
+                            showDialog(new EvePackDetailBottomSheet(this, summary, true, null));
                             break;
                         case 1:
                             promptAssetUpload(pack);
@@ -494,13 +499,15 @@ public class EveAdminPackManagerFragment extends BaseFragment {
                             repo.updateAdminPackAsync(pack.id, featBody, simpleRefreshCallback("Updated featured state."));
                             break;
                         case 6:
-                            new AlertDialog.Builder(activity)
+                            AlertDialog deleteDialog = new AlertDialog.Builder(activity, getResourceProvider())
                                     .setTitle("Delete '" + pack.title + "'?")
                                     .setMessage("This removes all pack items and media from storage.")
-                                    .setPositiveButton("Delete", (d2, w2) -> repo.deleteAdminPackAsync(pack.id,
+                                    .setPositiveButton(LocaleController.getString(R.string.Delete), (d2, w2) -> repo.deleteAdminPackAsync(pack.id,
                                             simpleRefreshCallback("Pack deleted.")))
-                                    .setNegativeButton("Cancel", null)
-                                    .show();
+                                    .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
+                                    .create();
+                            showDialog(deleteDialog);
+                            deleteDialog.makeRed(AlertDialog.BUTTON_POSITIVE);
                             break;
                     }
                 });
@@ -509,9 +516,9 @@ public class EveAdminPackManagerFragment extends BaseFragment {
     private void promptAssetUpload(EvePackModels.AdminPackSummary pack) {
         Activity activity = getParentActivity();
         if (activity == null) return;
-        EditText emojiInput = makeInput(activity, "Fallback Emoji (e.g., 🔥)");
+        EditText emojiInput = makeInput(activity, "Fallback Emoji (single symbol)");
         emojiInput.setText("✨");
-        new AlertDialog.Builder(activity)
+        AlertDialog uploadDialog = new AlertDialog.Builder(activity, getResourceProvider())
                 .setTitle("Upload Sticker / Emoji Asset")
                 .setMessage("Select a .json (Lottie), .tgs, .webm, .webp, or .png file (max 512KB WebM / 300KB Lottie).")
                 .setView(emojiInput)
@@ -524,8 +531,10 @@ public class EveAdminPackManagerFragment extends BaseFragment {
                     intent.addCategory(Intent.CATEGORY_OPENABLE);
                     startActivityForResult(Intent.createChooser(intent, "Select Sticker/Emoji File"), REQ_UPLOAD_ASSET);
                 })
-                .setNegativeButton("Cancel", null)
-                .show();
+                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
+                .create();
+        uploadDialog.setOnDismissListener(d -> AndroidUtilities.hideKeyboard(emojiInput));
+        showDialog(uploadDialog);
     }
 
     @Override

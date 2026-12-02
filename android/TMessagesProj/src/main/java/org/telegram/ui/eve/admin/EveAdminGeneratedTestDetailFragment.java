@@ -315,7 +315,7 @@ public class EveAdminGeneratedTestDetailFragment extends BaseFragment {
         reasonInput.setCursorColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp));
         box.addView(reasonInput, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
-        showDialog(new AlertDialog.Builder(act, rp)
+        AlertDialog dialog = new AlertDialog.Builder(act, rp)
                 .setTitle("Reject Mock Test?")
                 .setView(box)
                 .setPositiveButton("Reject", (d, w) -> {
@@ -324,7 +324,9 @@ public class EveAdminGeneratedTestDetailFragment extends BaseFragment {
                 })
                 .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
                 .makeRed(AlertDialog.BUTTON_POSITIVE)
-                .create());
+                .create();
+        dialog.setOnDismissListener(d -> AndroidUtilities.hideKeyboard(reasonInput));
+        showDialog(dialog);
     }
 
     private void updateStatus(String status, String reason) {

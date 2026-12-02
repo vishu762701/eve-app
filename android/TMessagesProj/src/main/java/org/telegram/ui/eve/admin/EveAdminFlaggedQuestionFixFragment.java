@@ -402,6 +402,7 @@ public class EveAdminFlaggedQuestionFixFragment extends BaseFragment {
         AlertDialog.Builder builder = new AlertDialog.Builder(activity, getResourceProvider());
         builder.setTitle("Delete Question Permanently?");
         builder.setMessage("This will permanently remove the flagged question from the database or generated test and close pending reports.");
+        builder.makeRed(AlertDialog.BUTTON_POSITIVE);
         builder.setPositiveButton("Delete Question", (d, w) -> {
             saving = true;
             updateList();

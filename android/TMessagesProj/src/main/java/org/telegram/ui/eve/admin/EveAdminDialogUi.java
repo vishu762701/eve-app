@@ -147,12 +147,16 @@ public final class EveAdminDialogUi {
         return tv;
     }
 
-    static void showTextDialog(Activity activity, String title, String message) {
-        new AlertDialog.Builder(activity)
+    static void showTextDialog(BaseFragment fragment, String title, String message) {
+        if (fragment == null || fragment.getParentActivity() == null) {
+            return;
+        }
+        AlertDialog dialog = new AlertDialog.Builder(fragment.getParentActivity(), fragment.getResourceProvider())
                 .setTitle(title)
                 .setMessage(message)
-                .setPositiveButton("OK", null)
-                .show();
+                .setPositiveButton(LocaleController.getString(R.string.OK), null)
+                .create();
+        fragment.showDialog(dialog);
     }
 
     static void showAvatarPlaybackPickerDialog(

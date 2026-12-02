@@ -15,6 +15,7 @@ import android.widget.TextView;
 
 import androidx.annotation.Nullable;
 
+import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.ActionBar;
@@ -594,11 +595,11 @@ public class EveAdminPremiumConfigFragment extends BaseFragment {
         methodsView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp));
         container.addView(methodsView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 8, 0, 0));
 
-        new AlertDialog.Builder(activity, rp)
+        showDialog(new AlertDialog.Builder(activity, rp)
                 .setTitle("Student Checkout Preview")
                 .setView(container)
                 .setPositiveButton(LocaleController.getString(R.string.Close), null)
-                .show();
+                .create());
     }
 
     private void markDirtyAndRefreshRow(View view, boolean checked) {
@@ -647,8 +648,10 @@ public class EveAdminPremiumConfigFragment extends BaseFragment {
             updateSubtitle();
             updateList();
         });
-        builder.setNegativeButton("Cancel", null);
-        showDialog(builder.create());
+        builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
+        AlertDialog dialog = builder.create();
+        dialog.setOnDismissListener(d -> AndroidUtilities.hideKeyboard(input));
+        showDialog(dialog);
     }
 
     private void showQrPreviewDialog() {

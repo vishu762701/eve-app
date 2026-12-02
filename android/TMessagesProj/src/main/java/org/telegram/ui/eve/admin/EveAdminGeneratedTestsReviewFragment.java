@@ -551,7 +551,7 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
         if (act == null || selectedIds.isEmpty()) return;
         final List<String> ids = new ArrayList<>(selectedIds);
         boolean isLive = "live".equals(targetStatus);
-        showDialog(new AlertDialog.Builder(act, getResourceProvider())
+        AlertDialog.Builder confirmBuilder = new AlertDialog.Builder(act, getResourceProvider())
                 .setTitle(isLive ? ("Approve " + ids.size() + " Tests?") : ("Reject " + ids.size() + " Tests?"))
                 .setMessage(isLive
                         ? ("Move " + ids.size() + " selected test(s) LIVE immediately for students?")
@@ -577,8 +577,11 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
                     };
                     repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.bulkUpdateGeneratedTestsStatus(token, ids, targetStatus)));
                 })
-                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
-                .create());
+                .setNegativeButton(LocaleController.getString(R.string.Cancel), null);
+        if (!isLive) {
+            confirmBuilder.makeRed(AlertDialog.BUTTON_POSITIVE);
+        }
+        showDialog(confirmBuilder.create());
     }
 
     private void showFailedActions(@NonNull EveAdminModels.FailedGenerationItem f) {
@@ -586,15 +589,27 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
         if (act == null) return;
         EveAdminModels.AdminExamItem ex = examMap.get(f.examId);
         String safeExam = EveAnimatedEmojiHelper.stripMarkupToPlainText(f.examName);
-        AlertDialog.Builder builder = new AlertDialog.Builder(act, getResourceProvider())
-                .setTitle("Generation Error: " + safeExam)
-                .setMessage(f.errorMessage + (f.timestampMs > 0L ? ("\n\nOccurred: " + EveAdminUiChrome.formatDateTime(f.timestampMs)) : ""))
-                .setNegativeButton(LocaleController.getString(R.string.Close), null);
-        if (ex != null) {
-            builder.setPositiveButton("Retry Generation", (d, w) -> retryFailedGeneration(ex));
-            builder.setNeutralButton("Open AI Prompt", (d, w) -> presentFragment(new EveAdminExamPromptFragment(ex, exams, this::reload)));
+        String detailText = f.errorMessage + (f.timestampMs > 0L ? ("\n\nOccurred: " + EveAdminUiChrome.formatDateTime(f.timestampMs)) : "");
+        if (ex == null) {
+            showDialog(new AlertDialog.Builder(act, getResourceProvider())
+                    .setTitle("Generation Error: " + safeExam)
+                    .setMessage(detailText)
+                    .setPositiveButton(LocaleController.getString(R.string.Close), null)
+                    .create());
+            return;
         }
-        showDialog(builder.create());
+        EveAdminDialogUi.showIconActionSheet(
+                this,
+                "Generation Error: " + safeExam + "\n" + detailText,
+                new CharSequence[] { "Retry Generation", "Open AI Prompt", LocaleController.getString(R.string.Close) },
+                new int[] { R.drawable.msg_retry, R.drawable.msg_edit, R.drawable.msg_close },
+                which -> {
+                    if (which == 0) {
+                        retryFailedGeneration(ex);
+                    } else if (which == 1) {
+                        EveAdminUiChrome.safePresentFragment(this, new EveAdminExamPromptFragment(ex, exams, this::reload));
+                    }
+                });
     }
 
     private void retryFailedGeneration(@NonNull EveAdminModels.AdminExamItem ex) {

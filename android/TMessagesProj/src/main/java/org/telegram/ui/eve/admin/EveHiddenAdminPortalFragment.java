@@ -270,35 +270,48 @@ public class EveHiddenAdminPortalFragment extends BaseFragment {
         }
         details.append("Role: ").append(EveAdminConfig.isServerAdminProfile(profile) ? "EVE Administrator" : "Student");
 
-        showDialog(new AlertDialog.Builder(activity, getResourceProvider())
-                .setTitle("EVE Cloud Account")
-                .setMessage(details.toString())
-                .setPositiveButton("Switch Gmail", (d, w) -> auth.signInWithGoogle(activity, new EveAuthManager.AuthCallback() {
-                    @Override
-                    public void onSuccess(@NonNull EveUserProfile synced, @NonNull EveAuthCoordinator.SyncOutcome syncOutcome) {
-                        if (!EveAdminConfig.isServerAdminProfile(synced)) {
-                            EveAdminConfig.clearAdminPortalUnlocked();
-                            BulletinFactory.of(EveHiddenAdminPortalFragment.this)
-                                    .createErrorBulletin(ACCESS_DENIED_MESSAGE).show();
-                            finishFragment();
-                            return;
-                        }
-                        EveAdminConfig.markAdminPortalUnlocked(synced);
-                        BulletinFactory.of(EveHiddenAdminPortalFragment.this)
-                                .createSimpleBulletin(R.raw.info, "Admin session updated: " + synced.email).show();
-                        updateList();
-                    }
+        String summary = !details.isEmpty() ? details.toString().replace("\n", " • ") : "EVE Cloud Account";
+        EveAdminDialogUi.showIconActionSheet(
+                this,
+                summary,
+                new CharSequence[] {
+                        "Switch Gmail",
+                        LocaleController.getString(R.string.LogOut),
+                        LocaleController.getString(R.string.Cancel)
+                },
+                new int[] {
+                        R.drawable.settings_account,
+                        R.drawable.msg_leave,
+                        R.drawable.msg_close
+                },
+                new boolean[] { false, true, false },
+                which -> {
+                    if (which == 0) {
+                        auth.signInWithGoogle(activity, new EveAuthManager.AuthCallback() {
+                            @Override
+                            public void onSuccess(@NonNull EveUserProfile synced, @NonNull EveAuthCoordinator.SyncOutcome syncOutcome) {
+                                if (!EveAdminConfig.isServerAdminProfile(synced)) {
+                                    EveAdminConfig.clearAdminPortalUnlocked();
+                                    BulletinFactory.of(EveHiddenAdminPortalFragment.this)
+                                            .createErrorBulletin(ACCESS_DENIED_MESSAGE).show();
+                                    finishFragment();
+                                    return;
+                                }
+                                EveAdminConfig.markAdminPortalUnlocked(synced);
+                                BulletinFactory.of(EveHiddenAdminPortalFragment.this)
+                                        .createSimpleBulletin(R.raw.info, "Admin session updated: " + synced.email).show();
+                                updateList();
+                            }
 
-                    @Override
-                    public void onError(@NonNull String message, boolean accountDisabled) {
-                        BulletinFactory.of(EveHiddenAdminPortalFragment.this).createErrorBulletin(message).show();
+                            @Override
+                            public void onError(@NonNull String message, boolean accountDisabled) {
+                                BulletinFactory.of(EveHiddenAdminPortalFragment.this).createErrorBulletin(message).show();
+                            }
+                        });
+                    } else if (which == 1) {
+                        auth.signOut(activity, () -> EveAdminUiChrome.safePresentFragment(this, new EveSignInFragment(), true));
                     }
-                }))
-                .setNeutralButton(LocaleController.getString(R.string.LogOut), (d, w) -> auth.signOut(activity, () -> {
-                    presentFragment(new EveSignInFragment(), true);
-                }))
-                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
-                .create());
+                });
     }
 
     private void openTelegramChatSyncDialog() {
@@ -310,33 +323,45 @@ public class EveHiddenAdminPortalFragment extends BaseFragment {
             return;
         }
         String statusText = tgManager.getConnectionStatusSubtitle(currentAccount);
-        showDialog(new AlertDialog.Builder(activity, getResourceProvider())
-                .setTitle("Telegram Chat & Sync")
-                .setMessage(statusText + "\n\nTelegram Chats, groups, channels, and polls are active alongside your EVE Exams account.")
-                .setPositiveButton("Open Chats", (d, w) -> {
-                    if (parentLayout != null && parentLayout.getFragmentStack() != null) {
-                        for (int i = parentLayout.getFragmentStack().size() - 1; i >= 0; i--) {
-                            BaseFragment f = parentLayout.getFragmentStack().get(i);
-                            if (f instanceof MainTabsActivity) {
-                                ((MainTabsActivity) f).onTelegramSessionStateChanged(true);
-                                if (f != this) {
-                                    finishFragment();
+        EveAdminDialogUi.showIconActionSheet(
+                this,
+                "Telegram Chat & Sync • " + statusText,
+                new CharSequence[] {
+                        "Open Chats",
+                        "Disconnect",
+                        LocaleController.getString(R.string.Cancel)
+                },
+                new int[] {
+                        R.drawable.msg_message,
+                        R.drawable.msg_leave,
+                        R.drawable.msg_close
+                },
+                new boolean[] { false, true, false },
+                which -> {
+                    if (which == 0) {
+                        if (parentLayout != null && parentLayout.getFragmentStack() != null) {
+                            for (int i = parentLayout.getFragmentStack().size() - 1; i >= 0; i--) {
+                                BaseFragment f = parentLayout.getFragmentStack().get(i);
+                                if (f instanceof MainTabsActivity) {
+                                    ((MainTabsActivity) f).onTelegramSessionStateChanged(true);
+                                    if (f != this) {
+                                        finishFragment();
+                                    }
+                                    return;
                                 }
-                                return;
                             }
                         }
+                        Bundle args = new Bundle();
+                        args.putBoolean("eve_exams_mode", false);
+                        EveAdminUiChrome.safePresentFragment(this, new DialogsActivity(args));
+                    } else if (which == 1) {
+                        tgManager.confirmAndDisconnect(this, () -> {
+                            updateList();
+                            BulletinFactory.of(this)
+                                    .createSimpleBulletin(R.raw.info, "Telegram Chat disconnected. EVE Exams remain active.")
+                                    .show();
+                        });
                     }
-                    Bundle args = new Bundle();
-                    args.putBoolean("eve_exams_mode", false);
-                    presentFragment(new DialogsActivity(args));
-                })
-                .setNeutralButton("Disconnect", (d, w) -> tgManager.confirmAndDisconnect(this, () -> {
-                    updateList();
-                    BulletinFactory.of(this)
-                            .createSimpleBulletin(R.raw.info, "Telegram Chat disconnected. EVE Exams remain active.")
-                            .show();
-                }))
-                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
-                .create());
+                });
     }
 }

@@ -5,7 +5,6 @@ import static org.telegram.messenger.AndroidUtilities.dp;
 import android.content.Context;
 import android.graphics.Color;
 import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -455,9 +454,9 @@ public class EvePackLibraryFragment extends BaseFragment {
 
     private void openPackSheet(EvePackModels.PackSummary pack) {
         if (getContext() == null) return;
-        new EvePackDetailBottomSheet(this, pack, () -> {
+        showDialog(new EvePackDetailBottomSheet(this, pack, () -> {
             rebuildVisibleList();
-        }).show();
+        }));
     }
 
     private class PackAdapter extends RecyclerView.Adapter<PackViewHolder> {
@@ -555,9 +554,10 @@ public class EvePackLibraryFragment extends BaseFragment {
         }
 
         void bind(EvePackModels.PackSummary pack) {
-            String titlePrefix = pack.featured ? "★ " : "";
-            titleView.setText(titlePrefix + pack.title);
-            subtitleView.setText(pack.countLabel() + " • " + pack.category + (pack.isPremium() ? " • EVE Premium" : ""));
+            titleView.setText(pack.title);
+            subtitleView.setText(pack.countLabel() + " • " + pack.category
+                    + (pack.featured ? " • Featured" : "")
+                    + (pack.isPremium() ? " • EVE Premium" : ""));
 
             List<EvePackModels.PackItem> previews = pack.displayPreviewItems();
             if (!previews.isEmpty()) {
@@ -577,35 +577,34 @@ public class EvePackLibraryFragment extends BaseFragment {
                 }
             }
 
-            GradientDrawable pillBg = new GradientDrawable();
-            pillBg.setCornerRadius(dp(16));
             String progress = downloadProgressByPack.get(pack.id);
             EvePackCacheManager cache = EvePackCacheManager.getInstance(getContext());
             EvePackModels.InstalledPackRecord installed = cache.getInstalledPack(pack.id);
 
+            int pillColor;
             if (progress != null) {
-                pillBg.setColor(getThemedColor(Theme.key_featuredStickers_addButton));
+                pillColor = getThemedColor(Theme.key_featuredStickers_addButton);
                 actionPill.setText(progress);
-                actionPill.setTextColor(Color.WHITE);
+                actionPill.setTextColor(getThemedColor(Theme.key_featuredStickers_buttonText));
             } else if (pack.isLockedForUser) {
-                pillBg.setColor(0xFF7C4DFF);
-                actionPill.setText("🔒 " + LocaleController.getString(R.string.EveUnlockPack));
+                pillColor = getThemedColor(Theme.key_color_purple);
+                actionPill.setText(LocaleController.getString(R.string.EveUnlockPack));
                 actionPill.setTextColor(Color.WHITE);
             } else if (installed != null && pack.version > installed.version) {
-                pillBg.setColor(getThemedColor(Theme.key_featuredStickers_addButton));
+                pillColor = getThemedColor(Theme.key_featuredStickers_addButton);
                 actionPill.setText(LocaleController.getString(R.string.EveUpdatePack));
-                actionPill.setTextColor(Color.WHITE);
+                actionPill.setTextColor(getThemedColor(Theme.key_featuredStickers_buttonText));
             } else if (installed != null) {
                 int addedColor = getThemedColor(Theme.key_windowBackgroundWhiteBlueText);
-                pillBg.setColor(addedColor & 0x1AFFFFFF);
-                actionPill.setText("✓ " + LocaleController.getString(R.string.EveInstalledPack));
+                pillColor = Theme.multAlpha(addedColor, 0.12f);
+                actionPill.setText(LocaleController.getString(R.string.EveInstalledPack));
                 actionPill.setTextColor(addedColor);
             } else {
-                pillBg.setColor(getThemedColor(Theme.key_featuredStickers_addButton));
+                pillColor = getThemedColor(Theme.key_featuredStickers_addButton);
                 actionPill.setText(LocaleController.getString(R.string.EveAddPack));
-                actionPill.setTextColor(Color.WHITE);
+                actionPill.setTextColor(getThemedColor(Theme.key_featuredStickers_buttonText));
             }
-            actionPill.setBackground(pillBg);
+            actionPill.setBackground(Theme.createRoundRectDrawable(dp(16), pillColor));
 
             setOnClickListener(v -> openPackSheet(pack));
             actionPill.setOnClickListener(v -> handlePackActionClick(pack));

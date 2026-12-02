@@ -13,6 +13,7 @@ import android.widget.TextView;
 import androidx.annotation.Nullable;
 
 import org.telegram.messenger.AndroidUtilities;
+import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.ActionBarMenuItem;
@@ -501,6 +502,22 @@ public class EveAdminPremiumUsersFragment extends BaseFragment {
         daysInput.setCursorColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp));
         layout.addView(daysInput, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
+        final AlertDialog[] grantHolder = new AlertDialog[1];
+        org.telegram.ui.Cells.TextSettingsCell lifetimeRow = new org.telegram.ui.Cells.TextSettingsCell(activity, rp);
+        lifetimeRow.setText("Or Grant Permanent Lifetime", false);
+        lifetimeRow.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp));
+        lifetimeRow.setBackground(Theme.getSelectorDrawable(false));
+        lifetimeRow.setOnClickListener(v -> {
+            String target = targetInput.getText() != null ? targetInput.getText().toString().trim() : "";
+            if (target.isEmpty()) {
+                BulletinFactory.of(this).createErrorBulletin("Enter student email or user ID.").show();
+                return;
+            }
+            if (grantHolder[0] != null) grantHolder[0].dismiss();
+            confirmLifetimeGrant(target);
+        });
+        layout.addView(lifetimeRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 8, 0, 0));
+
         AlertDialog.Builder builder = new AlertDialog.Builder(activity, rp);
         builder.setTitle("Grant Premium");
         builder.setView(layout);
@@ -521,27 +538,22 @@ public class EveAdminPremiumUsersFragment extends BaseFragment {
             }
             executeGrant(target, days, false);
         });
-        builder.setNeutralButton("Lifetime", (d, w) -> {
-            String target = targetInput.getText() != null ? targetInput.getText().toString().trim() : "";
-            if (target.isEmpty()) {
-                BulletinFactory.of(this).createErrorBulletin("Enter student email or user ID.").show();
-                return;
-            }
-            confirmLifetimeGrant(target);
-        });
-        builder.setNegativeButton("Cancel", null);
-        showDialog(builder.create());
+        builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
+        AlertDialog grantDialog = builder.create();
+        grantHolder[0] = grantDialog;
+        grantDialog.setOnDismissListener(d -> AndroidUtilities.hideKeyboard(targetInput));
+        showDialog(grantDialog);
     }
 
     private void confirmLifetimeGrant(String target) {
         Activity act = getParentActivity();
         if (act == null) return;
-        new AlertDialog.Builder(act, getResourceProvider())
+        showDialog(new AlertDialog.Builder(act, getResourceProvider())
                 .setTitle("Confirm Lifetime Grant")
                 .setMessage("Grant permanent Lifetime Premium to " + target + "?")
                 .setPositiveButton("Grant Lifetime", (d, w) -> executeGrant(target, 0, true))
-                .setNegativeButton("Cancel", null)
-                .show();
+                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
+                .create());
     }
 
     private void executeGrant(String target, int days, boolean lifetime) {
@@ -668,8 +680,10 @@ public class EveAdminPremiumUsersFragment extends BaseFragment {
             String reason = reasonInput.getText() != null ? reasonInput.getText().toString().trim() : "";
             extendMembership(user, days, requestId, reason);
         });
-        builder.setNegativeButton("Cancel", null);
-        showDialog(builder.create());
+        builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
+        AlertDialog dialog = builder.create();
+        dialog.setOnDismissListener(d -> AndroidUtilities.hideKeyboard(reasonInput));
+        showDialog(dialog);
     }
 
     private void extendMembership(EveAdminModels.PremiumUserItem user, int days, String requestId, String reason) {
@@ -747,13 +761,11 @@ public class EveAdminPremiumUsersFragment extends BaseFragment {
                 repo.postSuccess(cb, null);
             });
         });
-        builder.setNegativeButton("Cancel", null);
+        builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
+        builder.makeRed(AlertDialog.BUTTON_POSITIVE);
         AlertDialog dialog = builder.create();
+        dialog.setOnDismissListener(d -> AndroidUtilities.hideKeyboard(reasonInput));
         showDialog(dialog);
-        View positive = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
-        if (positive instanceof TextView) {
-            ((TextView) positive).setTextColor(Theme.getColor(Theme.key_text_RedBold, rp));
-        }
     }
 
     private static String filterLabel(String filter) {

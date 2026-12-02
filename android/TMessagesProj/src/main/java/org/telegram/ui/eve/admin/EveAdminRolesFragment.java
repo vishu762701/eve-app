@@ -11,6 +11,7 @@ import android.widget.LinearLayout;
 
 import androidx.annotation.Nullable;
 
+import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.ActionBar;
@@ -346,7 +347,7 @@ public class EveAdminRolesFragment extends BaseFragment {
         emailInput.setCursorColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp));
         layout.addView(emailInput, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
-        new AlertDialog.Builder(act, rp)
+        AlertDialog addDialog = new AlertDialog.Builder(act, rp)
                 .setTitle("Add Administrator (Step 1 of 3)")
                 .setMessage("Enter the new administrator's email. Next, choose permissions (none selected by default) and confirm.")
                 .setView(layout)
@@ -356,10 +357,12 @@ public class EveAdminRolesFragment extends BaseFragment {
                         BulletinFactory.of(this).createErrorBulletin("Enter a valid email address.").show();
                         return;
                     }
-                    presentFragment(new EveAdminRoleEditFragment(email, this::reload));
+                    EveAdminUiChrome.safePresentFragment(this, new EveAdminRoleEditFragment(email, this::reload));
                 })
                 .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
-                .show();
+                .create();
+        addDialog.setOnDismissListener(d -> AndroidUtilities.hideKeyboard(emailInput));
+        showDialog(addDialog);
     }
 
     private void onClick(UItem item, View view, int position, float x, float y) {
@@ -390,7 +393,7 @@ public class EveAdminRolesFragment extends BaseFragment {
 
     private void confirmRemoveAdmin(EveAdminModels.AdminMemberItem member) {
         if (getParentActivity() == null || member.isOwner) return;
-        new AlertDialog.Builder(getParentActivity(), getResourceProvider())
+        showDialog(new AlertDialog.Builder(getParentActivity(), getResourceProvider())
                 .setTitle("Remove Admin")
                 .setMessage("Revoke all admin access for " + member.email + "?")
                 .setPositiveButton("Remove", (d, w) -> {
@@ -405,11 +408,11 @@ public class EveAdminRolesFragment extends BaseFragment {
                             if (destroyed) return;
                             String msg = !TextUtils.isEmpty(message) ? message : "Remove failed.";
                             if (getParentActivity() != null) {
-                                new AlertDialog.Builder(getParentActivity(), getResourceProvider())
+                                showDialog(new AlertDialog.Builder(getParentActivity(), getResourceProvider())
                                         .setTitle("Cannot Remove Admin")
                                         .setMessage(msg)
                                         .setPositiveButton(LocaleController.getString(R.string.Close), null)
-                                        .show();
+                                        .create());
                             } else {
                                 BulletinFactory.of(EveAdminRolesFragment.this).createErrorBulletin(msg).show();
                             }
@@ -420,8 +423,8 @@ public class EveAdminRolesFragment extends BaseFragment {
                         repo.postSuccess(cb, null);
                     });
                 })
-                .setNegativeButton("Cancel", null)
+                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
                 .makeRed(AlertDialog.BUTTON_POSITIVE)
-                .show();
+                .create());
     }
 }

@@ -476,7 +476,9 @@ public class EveTestResultFragment extends BaseFragment {
             );
         });
         builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
-        showDialog(builder.create());
+        AlertDialog reportDialog = builder.create();
+        reportDialog.setOnDismissListener(d -> AndroidUtilities.hideKeyboard(commentInput));
+        showDialog(reportDialog);
     }
 
     private void promptReattempt() {

@@ -1245,7 +1245,9 @@ public class EveTestPlayerFragment extends BaseFragment {
             );
         });
         builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
-        showDialog(builder.create());
+        AlertDialog dialog = builder.create();
+        dialog.setOnDismissListener(d -> AndroidUtilities.hideKeyboard(commentInput));
+        showDialog(dialog);
     }
 
     private void promptSubmitConfirmation() {
@@ -1261,7 +1263,9 @@ public class EveTestPlayerFragment extends BaseFragment {
         builder.setMessage(body);
         builder.setPositiveButton(LocaleController.getString(R.string.EveSubmitTest), (d, w) -> performSubmit(false));
         builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
-        showDialog(builder.create());
+        AlertDialog dialog = builder.create();
+        dialog.setOnDismissListener(d -> AndroidUtilities.hideKeyboard(commentInput));
+        showDialog(dialog);
     }
 
     private void performSubmit(boolean autoSubmitted) {
@@ -1323,18 +1327,30 @@ public class EveTestPlayerFragment extends BaseFragment {
         if (activity == null) {
             return super.onBackPressed(true);
         }
-        AlertDialog.Builder builder = new AlertDialog.Builder(activity, getResourceProvider());
-        builder.setTitle("Pause or Submit Test?");
-        builder.setMessage("Your answers are saved locally. You can pause and resume later, or submit now.");
-        builder.setPositiveButton("Pause & Exit", (d, w) -> {
-            recordCurrentQuestionTime();
-            saveDraftAnswers();
-            EveExamRepository.getInstance().pauseAttempt(attemptKey);
-            finishedAttempt = true;
-            finishFragment();
+        Theme.ResourcesProvider rp = getResourceProvider();
+        BottomSheet.Builder builder = new BottomSheet.Builder(activity, false, rp);
+        builder.setTitle("Pause or Submit Test? Answers are saved locally.", true);
+        CharSequence[] items = new CharSequence[] {
+                "Pause & Exit",
+                LocaleController.getString(R.string.EveSubmitTest),
+                LocaleController.getString(R.string.Cancel)
+        };
+        int[] icons = new int[] {
+                R.drawable.msg_archive,
+                R.drawable.ic_ab_done,
+                R.drawable.msg_close
+        };
+        builder.setItems(items, icons, (d, which) -> {
+            if (which == 0) {
+                recordCurrentQuestionTime();
+                saveDraftAnswers();
+                EveExamRepository.getInstance().pauseAttempt(attemptKey);
+                finishedAttempt = true;
+                finishFragment();
+            } else if (which == 1) {
+                performSubmit(false);
+            }
         });
-        builder.setNeutralButton(LocaleController.getString(R.string.EveSubmitTest), (d, w) -> performSubmit(false));
-        builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
         showDialog(builder.create());
         return false;
     }

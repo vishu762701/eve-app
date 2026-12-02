@@ -731,7 +731,7 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
         delayEt.setHintTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteHintText, rp));
         layout.addView(delayEt, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
-        showDialog(new AlertDialog.Builder(act, rp)
+        AlertDialog.Builder b = new AlertDialog.Builder(act, rp)
                 .setTitle("Edit Scheduled Broadcast")
                 .setView(layout)
                 .setPositiveButton("Save Schedule", (d, w) -> {
@@ -765,9 +765,21 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                         repo.postSuccess(cb, null);
                     });
                 })
-                .setNeutralButton("Cancel Broadcast", (d, w) -> confirmCancelScheduledBroadcast(b))
-                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
-                .create());
+                .setNegativeButton(LocaleController.getString(R.string.Cancel), null);
+        TextSettingsCell cancelBroadcastRow = new TextSettingsCell(act, rp);
+        cancelBroadcastRow.setText("Cancel Scheduled Broadcast", false);
+        cancelBroadcastRow.setTextColor(Theme.getColor(Theme.key_text_RedRegular, rp));
+        cancelBroadcastRow.setBackground(Theme.getSelectorDrawable(false));
+        AlertDialog[] editHolder = new AlertDialog[1];
+        cancelBroadcastRow.setOnClickListener(v -> {
+            if (editHolder[0] != null) editHolder[0].dismiss();
+            confirmCancelScheduledBroadcast(b);
+        });
+        layout.addView(cancelBroadcastRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 8, 0, 0));
+        AlertDialog editDialog = b.create();
+        editHolder[0] = editDialog;
+        editDialog.setOnDismissListener(d -> AndroidUtilities.hideKeyboard(titleEt));
+        showDialog(editDialog);
     }
 
     private void showEditOfficialTelegramChannelDialog() {
@@ -838,8 +850,10 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                     repo.postSuccess(cb, updated);
                 });
             });
-            builder.setNegativeButton("Cancel", null);
-            showDialog(builder.create());
+            builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
+            AlertDialog channelDialog = builder.create();
+            channelDialog.setOnDismissListener(d -> AndroidUtilities.hideKeyboard(input));
+            showDialog(channelDialog);
         } catch (Throwable t) {
             FileLog.e("EveAdminBroadcastsFragment: showEditOfficialTelegramChannelDialog failed", t);
             BulletinFactory.of(this).createErrorBulletin("Unable to open channel link dialog.").show();
@@ -1279,9 +1293,11 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
         AlertDialog.Builder builder = new AlertDialog.Builder(activity, getResourceProvider());
         builder.setTitle(!TextUtils.isEmpty(safeTitle) ? safeTitle : "Announcement");
         builder.setMessage(detail);
-        builder.setPositiveButton("Close", null);
-        builder.setNeutralButton("Delete", (d, w) -> confirmDeleteBroadcast(b));
-        showDialog(builder.create());
+        builder.setPositiveButton(LocaleController.getString(R.string.Close), null);
+        builder.setNegativeButton(LocaleController.getString(R.string.Delete), (d, w) -> confirmDeleteBroadcast(b));
+        AlertDialog detailDialog = builder.create();
+        showDialog(detailDialog);
+        detailDialog.makeRed(AlertDialog.BUTTON_NEGATIVE);
     }
 
     private void confirmDeleteBroadcast(EveAdminModels.BroadcastItem b) {
@@ -1327,12 +1343,8 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                         });
                     });
         });
-        builder.setNegativeButton("Cancel", null);
-        AlertDialog dialog = builder.create();
-        showDialog(dialog);
-        View pos = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
-        if (pos instanceof TextView) {
-            ((TextView) pos).setTextColor(Theme.getColor(Theme.key_text_RedBold, getResourceProvider()));
-        }
+        builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
+        builder.makeRed(AlertDialog.BUTTON_POSITIVE);
+        showDialog(builder.create());
     }
 }

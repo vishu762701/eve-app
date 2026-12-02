@@ -125,7 +125,7 @@ public final class EvePremiumQrSheet extends QRCodeBottomSheet {
                 null
         );
         holder[0] = sheet;
-        sheet.show();
+        fragment.showDialog(sheet);
     }
 
     public static void showStudentCheckout(
@@ -165,7 +165,7 @@ public final class EvePremiumQrSheet extends QRCodeBottomSheet {
                 verify
         );
         holder[0] = sheet;
-        sheet.show();
+        fragment.showDialog(sheet);
     }
 
     private static void saveQrToMediaStore(BaseFragment fragment, Context context, String content, @Nullable EvePremiumQrSheet sheet) {

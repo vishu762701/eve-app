@@ -5,7 +5,6 @@ import static org.telegram.messenger.AndroidUtilities.dp;
 import android.content.Context;
 import android.graphics.Color;
 import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -246,10 +245,10 @@ public class EvePackDetailBottomSheet extends BottomSheet {
                 + (summary.isPremium() ? " • PREMIUM" : " • FREE");
         badgeView.setText(badgeText);
         badgeView.setTextColor(summary.isPremium() ? Color.WHITE : getThemedColor(Theme.key_windowBackgroundWhiteBlueText));
-        GradientDrawable badgeBg = new GradientDrawable();
-        badgeBg.setCornerRadius(dp(10));
-        badgeBg.setColor(summary.isPremium() ? 0xFF7C4DFF : (getThemedColor(Theme.key_windowBackgroundWhiteBlueText) & 0x22FFFFFF));
-        badgeView.setBackground(badgeBg);
+        int badgeColor = summary.isPremium()
+                ? getThemedColor(Theme.key_color_purple)
+                : Theme.multAlpha(getThemedColor(Theme.key_windowBackgroundWhiteBlueText), 0.14f);
+        badgeView.setBackground(Theme.createRoundRectDrawable(dp(10), badgeColor));
 
         if (adminPreviewMode) {
             statusNoteView.setText("Admin Preview • Rights: " + summary.rightsStatus + " • Version " + summary.version);
@@ -318,52 +317,38 @@ public class EvePackDetailBottomSheet extends BottomSheet {
     }
 
     private void updateFooterState() {
-        GradientDrawable btnBg = new GradientDrawable();
-        btnBg.setCornerRadius(dp(12));
-
+        int btnColor;
         if (adminPreviewMode) {
-            btnBg.setColor(getThemedColor(Theme.key_featuredStickers_addButton));
-            primaryButton.setBackground(btnBg);
+            btnColor = getThemedColor(Theme.key_featuredStickers_addButton);
             primaryButton.setText(LocaleController.getString(R.string.Close));
             removeButton.setVisibility(View.GONE);
-            return;
-        }
-
-        if (downloading) {
-            btnBg.setColor(getThemedColor(Theme.key_featuredStickers_addButton));
-            primaryButton.setBackground(btnBg);
+        } else if (downloading) {
+            btnColor = getThemedColor(Theme.key_featuredStickers_addButton);
             primaryButton.setText("Downloading " + downloadDone + "/" + Math.max(1, downloadTotal) + "...");
             removeButton.setVisibility(View.GONE);
-            return;
-        }
-
-        if (packSummary != null && packSummary.isLockedForUser) {
-            btnBg.setColor(0xFF7C4DFF);
-            primaryButton.setBackground(btnBg);
+        } else if (packSummary != null && packSummary.isLockedForUser) {
+            btnColor = getThemedColor(Theme.key_color_purple);
             primaryButton.setText(LocaleController.getString(R.string.EveUnlockPack) + " (EVE Premium)");
             removeButton.setVisibility(View.GONE);
-            return;
-        }
-
-        EvePackCacheManager cache = EvePackCacheManager.getInstance(getContext());
-        EvePackModels.InstalledPackRecord installed = cache.getInstalledPack(packId);
-        if (installed != null && packSummary != null && packSummary.version > installed.version) {
-            btnBg.setColor(getThemedColor(Theme.key_featuredStickers_addButton));
-            primaryButton.setBackground(btnBg);
-            primaryButton.setText(LocaleController.getString(R.string.EveUpdatePack) + " (v" + packSummary.version + ")");
-            removeButton.setVisibility(View.VISIBLE);
-        } else if (installed != null) {
-            btnBg.setColor(0xFF2E7D32);
-            primaryButton.setBackground(btnBg);
-            primaryButton.setText(LocaleController.getString(R.string.EveInstalledPack) + " (" + installed.itemCount + ")");
-            removeButton.setVisibility(View.VISIBLE);
         } else {
-            btnBg.setColor(getThemedColor(Theme.key_featuredStickers_addButton));
-            primaryButton.setBackground(btnBg);
-            String countText = packSummary != null ? " (" + packSummary.countLabel() + ")" : "";
-            primaryButton.setText(LocaleController.getString(R.string.EveAddPack) + countText);
-            removeButton.setVisibility(View.GONE);
+            EvePackCacheManager cache = EvePackCacheManager.getInstance(getContext());
+            EvePackModels.InstalledPackRecord installed = cache.getInstalledPack(packId);
+            if (installed != null && packSummary != null && packSummary.version > installed.version) {
+                btnColor = getThemedColor(Theme.key_featuredStickers_addButton);
+                primaryButton.setText(LocaleController.getString(R.string.EveUpdatePack) + " (v" + packSummary.version + ")");
+                removeButton.setVisibility(View.VISIBLE);
+            } else if (installed != null) {
+                btnColor = getThemedColor(Theme.key_windowBackgroundWhiteGreenText);
+                primaryButton.setText(LocaleController.getString(R.string.EveInstalledPack) + " (" + installed.itemCount + ")");
+                removeButton.setVisibility(View.VISIBLE);
+            } else {
+                btnColor = getThemedColor(Theme.key_featuredStickers_addButton);
+                String countText = packSummary != null ? " (" + packSummary.countLabel() + ")" : "";
+                primaryButton.setText(LocaleController.getString(R.string.EveAddPack) + countText);
+                removeButton.setVisibility(View.GONE);
+            }
         }
+        primaryButton.setBackground(Theme.AdaptiveRipple.filledRect(btnColor, 12));
     }
 
     private void handlePrimaryAction() {

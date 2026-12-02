@@ -11,6 +11,7 @@ import android.widget.LinearLayout;
 
 import androidx.annotation.Nullable;
 
+import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.ActionBar;
@@ -337,16 +338,16 @@ public class EveAdminModerationInboxFragment extends BaseFragment {
         String[] statuses = new String[] { "New", "In Progress", "Resolved" };
         String[] vals = new String[] { "new", "in_progress", "resolved" };
 
-        AlertDialog.Builder builder = new AlertDialog.Builder(activity, rp);
-        builder.setTitle(item.isReport() ? "Moderate Flagged Report" : "Reply to Student Feedback");
-        builder.setMessage(!TextUtils.isEmpty(item.snippet) ? item.snippet : item.comment);
-        builder.setView(container);
-        builder.setPositiveButton("Save & Resolve", (d, w) -> {
+        final AlertDialog[] modHolder = new AlertDialog[1];
+        org.telegram.ui.Cells.TextSettingsCell statusCell = new org.telegram.ui.Cells.TextSettingsCell(activity, rp);
+        statusCell.setText("Change Status (New / In Progress / Resolved)", false);
+        statusCell.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp));
+        statusCell.setBackground(Theme.getSelectorDrawable(false));
+        statusCell.setOnClickListener(v -> {
             String reply = replyInput.getText() != null ? replyInput.getText().toString().trim() : "";
-            updateItem(item, "resolved", reply);
-        });
-        builder.setNeutralButton("Change Status", (d, w) -> {
-            String reply = replyInput.getText() != null ? replyInput.getText().toString().trim() : "";
+            if (modHolder[0] != null) {
+                modHolder[0].dismiss();
+            }
             EveAdminDialogUi.showIconActionSheet(
                     this,
                     "Select Status",
@@ -359,8 +360,21 @@ public class EveAdminModerationInboxFragment extends BaseFragment {
                         }
                     });
         });
+        container.addView(statusCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 8, 0, 0));
+
+        AlertDialog.Builder builder = new AlertDialog.Builder(activity, rp);
+        builder.setTitle(item.isReport() ? "Moderate Flagged Report" : "Reply to Student Feedback");
+        builder.setMessage(!TextUtils.isEmpty(item.snippet) ? item.snippet : item.comment);
+        builder.setView(container);
+        builder.setPositiveButton("Save & Resolve", (d, w) -> {
+            String reply = replyInput.getText() != null ? replyInput.getText().toString().trim() : "";
+            updateItem(item, "resolved", reply);
+        });
         builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
-        showDialog(builder.create());
+        AlertDialog dialog = builder.create();
+        modHolder[0] = dialog;
+        dialog.setOnDismissListener(d -> AndroidUtilities.hideKeyboard(replyInput));
+        showDialog(dialog);
     }
 
     private void updateItem(EveAdminModels.ModerationInboxItem item, String status, @Nullable String reply) {

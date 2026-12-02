@@ -58,6 +58,9 @@ public class EveBrandIdentityTest {
         String version = appContext.getString(R.string.TelegramVersion, "v1.0 (1)");
         assertTrue(version.startsWith("EVE for Android"));
         assertFalse(version.contains("Telegram for Android"));
+
+        assertEquals("EVE", appContext.getString(R.string.NotificationHiddenName));
+        assertEquals("EVE", appContext.getString(R.string.NotificationHiddenChatName));
     }
 
     @Test
@@ -70,11 +73,15 @@ public class EveBrandIdentityTest {
         Drawable adaptiveMono = ContextCompat.getDrawable(appContext, R.drawable.ic_eve_launcher_monochrome);
         Drawable splash = ContextCompat.getDrawable(appContext, R.drawable.eve_splash_320);
         Drawable legacyEve = ContextCompat.getDrawable(appContext, R.drawable.ic_eve_launcher);
+        Drawable notificationSmall = ContextCompat.getDrawable(appContext, R.drawable.notification);
+        Drawable notificationBadge = ContextCompat.getDrawable(appContext, R.drawable.ic_launcher_dr);
 
         assertNotNull(adaptiveBg);
         assertNotNull(adaptiveFg);
         assertNotNull(adaptiveMono);
         assertNotNull(splash);
         assertNotNull(legacyEve);
+        assertNotNull(notificationSmall);
+        assertNotNull(notificationBadge);
     }
 }

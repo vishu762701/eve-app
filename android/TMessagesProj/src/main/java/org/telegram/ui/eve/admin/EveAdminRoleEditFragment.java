@@ -494,13 +494,13 @@ public class EveAdminRoleEditFragment extends BaseFragment {
             executeSaveAdmin(email, rightsToSave, customTitle);
             return;
         }
-        new AlertDialog.Builder(act, getResourceProvider())
+        showDialog(new AlertDialog.Builder(act, getResourceProvider())
                 .setTitle(existing == null ? "Confirm New Admin" : "Confirm Permission Changes")
                 .setMessage(summary.toString().trim())
                 .setPositiveButton(existing == null ? "Add Admin" : "Save Changes", (d, w) ->
                         executeSaveAdmin(email, rightsToSave, customTitle))
                 .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
-                .show();
+                .create());
     }
 
     private void executeSaveAdmin(String email, ArrayList<String> rightsToSave, String finalTitle) {
@@ -527,11 +527,11 @@ public class EveAdminRoleEditFragment extends BaseFragment {
                 updateList();
                 String err = !TextUtils.isEmpty(message) ? message : "Unable to save admin rights.";
                 if (getParentActivity() != null) {
-                    new AlertDialog.Builder(getParentActivity(), getResourceProvider())
+                    showDialog(new AlertDialog.Builder(getParentActivity(), getResourceProvider())
                             .setTitle("Admin Update Rejected")
                             .setMessage(err)
                             .setPositiveButton(LocaleController.getString(R.string.Close), null)
-                            .show();
+                            .create());
                 } else {
                     BulletinFactory.of(EveAdminRoleEditFragment.this).createErrorBulletin(err).show();
                 }
@@ -584,11 +584,11 @@ public class EveAdminRoleEditFragment extends BaseFragment {
                 updateList();
                 String err = !TextUtils.isEmpty(message) ? message : "Remove failed.";
                 if (getParentActivity() != null) {
-                    new AlertDialog.Builder(getParentActivity(), getResourceProvider())
+                    showDialog(new AlertDialog.Builder(getParentActivity(), getResourceProvider())
                             .setTitle("Cannot Remove Admin")
                             .setMessage(err)
                             .setPositiveButton(LocaleController.getString(R.string.Close), null)
-                            .show();
+                            .create());
                 } else {
                     BulletinFactory.of(EveAdminRoleEditFragment.this).createErrorBulletin(err).show();
                 }

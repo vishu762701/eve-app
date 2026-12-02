@@ -18,6 +18,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import org.json.JSONObject;
+import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.ActionBar;
@@ -887,7 +888,7 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
         hoursInput.setCursorColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, getResourceProvider()));
         container.addView(hoursInput, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
-        showDialog(new AlertDialog.Builder(activity, getResourceProvider())
+        AlertDialog scheduleDialog = new AlertDialog.Builder(activity, getResourceProvider())
                 .setTitle("Schedule: " + EveAnimatedEmojiHelper.stripMarkupToPlainText(test.title))
                 .setView(container)
                 .setPositiveButton("Schedule", (d, w) -> {
@@ -922,7 +923,9 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
                     });
                 })
                 .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
-                .create());
+                .create();
+        scheduleDialog.setOnDismissListener(d -> AndroidUtilities.hideKeyboard(hoursInput));
+        showDialog(scheduleDialog);
     }
 
     private void previewQuestions(EveAdminModels.AdminGeneratedTestItem test) {

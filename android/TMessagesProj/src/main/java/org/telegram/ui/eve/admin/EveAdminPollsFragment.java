@@ -7,6 +7,7 @@ import android.widget.TextView;
 
 import androidx.annotation.Nullable;
 
+import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.AlertDialog;
@@ -381,12 +382,8 @@ public class EveAdminPollsFragment extends BaseFragment {
                         });
                     });
         });
-        builder.setNegativeButton("Cancel", null);
-        AlertDialog dialog = builder.create();
-        showDialog(dialog);
-        View pos = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
-        if (pos instanceof TextView) {
-            ((TextView) pos).setTextColor(Theme.getColor(Theme.key_text_RedBold, getResourceProvider()));
-        }
+        builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
+        builder.makeRed(AlertDialog.BUTTON_POSITIVE);
+        showDialog(builder.create());
     }
 }

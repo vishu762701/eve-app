@@ -15,6 +15,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import org.telegram.messenger.AndroidUtilities;
+import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.ActionBarMenuItem;
@@ -556,10 +557,10 @@ public class EveAdminExamsFragment extends BaseFragment {
 
     private void confirmDeleteExamWithUndo(EveAdminModels.AdminExamItem exam) {
         if (getParentActivity() == null || exam == null) return;
-        new AlertDialog.Builder(getParentActivity(), getResourceProvider())
+        AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity(), getResourceProvider())
                 .setTitle("Delete Exam")
                 .setMessage("Delete \"" + EveAnimatedEmojiHelper.stripMarkupToPlainText(exam.examName) + "\" and its sub-data?")
-                .setPositiveButton("Delete", (d, w) -> {
+                .setPositiveButton(LocaleController.getString(R.string.Delete), (d, w) -> {
                     final List<EveAdminModels.AdminExamItem> prev = new ArrayList<>(exams);
                     List<EveAdminModels.AdminExamItem> remaining = new ArrayList<>(exams.size());
                     for (EveAdminModels.AdminExamItem e : exams) {
@@ -594,9 +595,9 @@ public class EveAdminExamsFragment extends BaseFragment {
                                 });
                             });
                 })
-                .setNegativeButton("Cancel", null)
-                .makeRed(AlertDialog.BUTTON_POSITIVE)
-                .show();
+                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
+                .makeRed(AlertDialog.BUTTON_POSITIVE);
+        showDialog(builder.create());
     }
 
     private static final class StatusFilterBar extends LinearLayout {

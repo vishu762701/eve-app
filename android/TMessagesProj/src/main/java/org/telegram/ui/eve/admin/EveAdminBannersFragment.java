@@ -546,7 +546,9 @@ public class EveAdminBannersFragment extends BaseFragment {
             });
         });
         builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
-        showDialog(builder.create());
+        AlertDialog dialog = builder.create();
+        dialog.setOnDismissListener(d -> AndroidUtilities.hideKeyboard(urlInput));
+        showDialog(dialog);
     }
 
     private void confirmDeleteBanner(EveAdminModels.BannerItem banner) {

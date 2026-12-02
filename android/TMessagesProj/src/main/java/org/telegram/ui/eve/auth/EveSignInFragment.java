@@ -2,8 +2,6 @@ package org.telegram.ui.eve.auth;
 
 import android.app.Activity;
 import android.content.Context;
-import android.graphics.Color;
-import android.graphics.drawable.GradientDrawable;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -77,7 +75,7 @@ public class EveSignInFragment extends BaseFragment {
         errorView = new TextView(context);
         errorView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
         errorView.setGravity(Gravity.CENTER);
-        errorView.setTextColor(0xFFD93025);
+        errorView.setTextColor(Theme.getColor(Theme.key_text_RedRegular, getResourceProvider()));
         errorView.setVisibility(View.GONE);
         root.addView(errorView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 14));
 
@@ -90,11 +88,9 @@ public class EveSignInFragment extends BaseFragment {
         signInButton.setGravity(Gravity.CENTER);
         signInButton.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
         signInButton.setTypeface(AndroidUtilities.bold());
-        signInButton.setTextColor(Theme.getColor(Theme.key_featuredStickers_buttonText));
-        GradientDrawable btnBg = new GradientDrawable();
-        btnBg.setCornerRadius(AndroidUtilities.dp(24));
-        btnBg.setColor(Theme.getColor(Theme.key_featuredStickers_addButton));
-        signInButton.setBackground(btnBg);
+        signInButton.setTextColor(Theme.getColor(Theme.key_featuredStickers_buttonText, getResourceProvider()));
+        signInButton.setBackground(Theme.AdaptiveRipple.filledRect(
+                Theme.getColor(Theme.key_featuredStickers_addButton, getResourceProvider()), 24));
         signInButton.setOnClickListener(v -> triggerGoogleSignIn());
         root.addView(signInButton, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48, 0, 0, 0, 16));
 
@@ -115,11 +111,11 @@ public class EveSignInFragment extends BaseFragment {
         disclosure.setOnClickListener(v -> {
             Activity act = getParentActivity();
             if (act != null) {
-                new AlertDialog.Builder(act)
+                showDialog(new AlertDialog.Builder(act, getResourceProvider())
                         .setTitle(LocaleController.getString(R.string.PrivacyPolicy))
                         .setMessage(LocaleController.getString(R.string.EvePrivacyPolicyBody))
                         .setPositiveButton(LocaleController.getString(R.string.OK), null)
-                        .show();
+                        .create());
             }
         });
         root.addView(disclosure, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 24, 0, 0));

@@ -254,7 +254,7 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
     private void confirmResetDemoPlan() {
         Activity act = getParentActivity();
         if (act == null || busyCleanup) return;
-        new AlertDialog.Builder(act, getResourceProvider())
+        AlertDialog.Builder resetBuilder = new AlertDialog.Builder(act, getResourceProvider())
                 .setTitle("Reset Demo Plan?")
                 .setMessage("Reset plan name to 'Eve Premium', set a neutral short description, and clear all listed benefits? Pricing and merchant VPA stay unchanged. This action is logged to the audit log.")
                 .setPositiveButton("Reset Plan", (d, w) -> {
@@ -283,7 +283,8 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
                     });
                 })
                 .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
-                .show();
+                .makeRed(AlertDialog.BUTTON_POSITIVE);
+        showDialog(resetBuilder.create());
     }
 
     private void confirmClearTestOrders() {

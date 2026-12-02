@@ -924,6 +924,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 })
                 .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
                 .create();
+        dialog.setOnDismissListener(d -> AndroidUtilities.hideKeyboard(input));
         showDialog(dialog);
     }
 
@@ -1201,6 +1202,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 }
             });
         });
+        dialog.setOnDismissListener(d -> AndroidUtilities.hideKeyboard(confirmInput));
         showDialog(dialog);
     }
 

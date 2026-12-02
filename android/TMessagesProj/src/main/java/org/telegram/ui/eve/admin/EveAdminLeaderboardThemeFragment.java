@@ -192,13 +192,13 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
         });
 
         previewHeader = new LivePodiumPreviewView(context, rp);
-        heroRow = new SlotRowView(context, rp, "Top Hero Animated Icon", "Shown centered above podium (default: 🏆)", "\uD83C\uDFC6",
+        heroRow = new SlotRowView(context, rp, "Top Hero Animated Icon", "Shown centered above podium", "\uD83C\uDFC6",
                 v -> openSlotPicker(SLOT_HERO));
-        rank1Row = new SlotRowView(context, rp, "1st Rank Icon", "Center elevated winner badge (default: 🥇)", "\uD83E\uDD47",
+        rank1Row = new SlotRowView(context, rp, "1st Rank Icon", "Center elevated winner badge", "\uD83E\uDD47",
                 v -> openSlotPicker(SLOT_RANK1));
-        rank2Row = new SlotRowView(context, rp, "2nd Rank Icon", "Left silver podium badge (default: 🥈)", "\uD83E\uDD48",
+        rank2Row = new SlotRowView(context, rp, "2nd Rank Icon", "Left silver podium badge", "\uD83E\uDD48",
                 v -> openSlotPicker(SLOT_RANK2));
-        rank3Row = new SlotRowView(context, rp, "3rd Rank Icon", "Right bronze podium badge (default: 🥉)", "\uD83E\uDD49",
+        rank3Row = new SlotRowView(context, rp, "3rd Rank Icon", "Right bronze podium badge", "\uD83E\uDD49",
                 v -> openSlotPicker(SLOT_RANK3));
 
         EveAdminUiChrome.Chrome chrome = EveAdminUiChrome.setup(
@@ -326,6 +326,7 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
         b.setMessage("You have unsaved leaderboard icon changes.");
         b.setPositiveButton("Discard", (d, w) -> finishFragment());
         b.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
+        b.makeRed(AlertDialog.BUTTON_POSITIVE);
         showDialog(b.create());
     }
 
@@ -576,12 +577,8 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
         b.setMessage("Clear custom leaderboard icons for '" + EveAnimatedEmojiHelper.stripMarkupToPlainText(exam.examName) + "' and use the global theme?");
         b.setPositiveButton("Reset", (d, w) -> performExamReset());
         b.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
-        AlertDialog dialog = b.create();
-        showDialog(dialog);
-        View posBtn = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
-        if (posBtn instanceof TextView) {
-            ((TextView) posBtn).setTextColor(Theme.getColor(Theme.key_text_RedBold, getResourceProvider()));
-        }
+        b.makeRed(AlertDialog.BUTTON_POSITIVE);
+        showDialog(b.create());
     }
 
     private void performExamReset() {

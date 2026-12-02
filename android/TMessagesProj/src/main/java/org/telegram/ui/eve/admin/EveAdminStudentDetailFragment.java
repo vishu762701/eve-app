@@ -438,7 +438,7 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
             int inlineLimit = Math.min(8, attempts.size());
             for (int i = 0; i < inlineLimit; i++) {
                 EveAdminModels.StudentAttemptItem a = attempts.get(i);
-                String sub = String.format(Locale.US, "✓ %d  ✗ %d • %s",
+                String sub = String.format(Locale.US, "%d right, %d wrong • %s",
                         a.correct, a.wrong, EveAdminUiChrome.formatDateTime(a.timestamp));
                 String scoreVal = String.format(Locale.US, "%.1f pts / %d Qs", a.score, a.total);
                 items.add(SettingsActivity.SettingCell.Factory.of(
@@ -548,7 +548,7 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
                     else if (which == 3) grantDays(365);
                     else if (which == 4) promptCustomDays("Grant Premium Days", 30, this::grantDays);
                     else if (which == 5) {
-                        new AlertDialog.Builder(activity, getResourceProvider())
+                        showDialog(new AlertDialog.Builder(activity, getResourceProvider())
                                 .setTitle("Confirm Lifetime Grant")
                                 .setMessage("Grant permanent Lifetime Premium to " + student.displayName + "?")
                                 .setPositiveButton("Grant Lifetime", (d2, w2) -> runPremiumAction(
@@ -556,7 +556,7 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
                                         token -> repo.grantPremium(token, student.id, "Admin Premium Access", 0, true),
                                         "Granted Lifetime Premium."))
                                 .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
-                                .show();
+                                .create());
                     }
                 });
     }
@@ -618,7 +618,7 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
         layout.addView(reasonInput, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
         final EditTextBoldCursor finalDaysInput = daysInput;
-        new AlertDialog.Builder(activity, rp)
+        AlertDialog extendDialog = new AlertDialog.Builder(activity, rp)
                 .setTitle(editableDays ? "Extend Premium" : "Extend +30 Days")
                 .setView(layout)
                 .setPositiveButton("Extend", (d, w) -> {
@@ -642,7 +642,9 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
                             "Extended premium by " + finalDays + " days.");
                 })
                 .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
-                .show();
+                .create();
+        extendDialog.setOnDismissListener(d -> AndroidUtilities.hideKeyboard(reasonInput));
+        showDialog(extendDialog);
     }
 
     private interface IntConsumer {
@@ -665,7 +667,7 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
         input.setCursorColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp));
         layout.addView(input, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
-        new AlertDialog.Builder(activity, rp)
+        AlertDialog customDaysDialog = new AlertDialog.Builder(activity, rp)
                 .setTitle(title)
                 .setView(layout)
                 .setPositiveButton("Continue", (d, w) -> {
@@ -681,7 +683,9 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
                     onAccept.accept(days);
                 })
                 .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
-                .show();
+                .create();
+        customDaysDialog.setOnDismissListener(d -> AndroidUtilities.hideKeyboard(input));
+        showDialog(customDaysDialog);
     }
 
     private void confirmToggleDisabled() {
@@ -749,7 +753,11 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
         if (nextDisabled) {
             builder.makeRed(AlertDialog.BUTTON_POSITIVE);
         }
-        showDialog(builder.create());
+        AlertDialog statusDialog = builder.create();
+        if (finalReasonInput != null) {
+            statusDialog.setOnDismissListener(d -> AndroidUtilities.hideKeyboard(finalReasonInput));
+        }
+        showDialog(statusDialog);
     }
 
     private void confirmRevokePremium() {
@@ -775,7 +783,7 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
         reasonInput.setCursorColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp));
         layout.addView(reasonInput, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
-        showDialog(new AlertDialog.Builder(activity, rp)
+        AlertDialog revokeDialog = new AlertDialog.Builder(activity, rp)
                 .setTitle("Revoke EVE Premium?")
                 .setView(layout)
                 .setPositiveButton("Revoke", (d, w) -> {
@@ -787,7 +795,9 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
                 })
                 .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
                 .makeRed(AlertDialog.BUTTON_POSITIVE)
-                .create());
+                .create();
+        revokeDialog.setOnDismissListener(d -> AndroidUtilities.hideKeyboard(reasonInput));
+        showDialog(revokeDialog);
     }
 
     private void confirmResetAttemptLock() {
@@ -834,6 +844,7 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
                                     + " (" + scopeLabel + ")? Completed test history stays preserved.")
                             .setPositiveButton("Reset Lock", (d2, w2) -> executeResetAttemptLock(selectedId, scopeLabel))
                             .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
+                            .makeRed(AlertDialog.BUTTON_POSITIVE)
                             .create());
                 });
     }
@@ -1149,7 +1160,7 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
                         }
                         for (int i = 0; i < attemptItems.size(); i++) {
                             EveAdminModels.StudentAttemptItem a = attemptItems.get(i);
-                            String sub = String.format(Locale.US, "✓ %d • ✗ %d • %s",
+                            String sub = String.format(Locale.US, "%d right • %d wrong • %s",
                                     a.correct, a.wrong, EveAdminUiChrome.formatDateTime(a.timestamp));
                             String scoreVal = String.format(Locale.US, "%.1f pts / %d Qs", a.score, a.total);
                             items.add(SettingsActivity.SettingCell.Factory.of(

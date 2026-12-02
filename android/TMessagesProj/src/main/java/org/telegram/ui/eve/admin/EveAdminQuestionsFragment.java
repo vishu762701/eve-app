@@ -502,7 +502,7 @@ public class EveAdminQuestionsFragment extends BaseFragment {
         topicInput.setCursorColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp));
         box.addView(topicInput, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
-        showDialog(new AlertDialog.Builder(act, rp)
+        AlertDialog topicDialog = new AlertDialog.Builder(act, rp)
                 .setTitle("Change Topic for " + ids.size() + " Questions")
                 .setView(box)
                 .setPositiveButton("Apply Topic", (d, w) -> {
@@ -527,7 +527,9 @@ public class EveAdminQuestionsFragment extends BaseFragment {
                     repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.bulkUpdateQuestionTopic(token, ids, newTopic)));
                 })
                 .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
-                .create());
+                .create();
+        topicDialog.setOnDismissListener(d -> AndroidUtilities.hideKeyboard(topicInput));
+        showDialog(topicDialog);
     }
 
     private void confirmBulkDeleteQuestions() {

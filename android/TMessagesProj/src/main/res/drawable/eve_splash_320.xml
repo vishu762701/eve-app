@@ -13,20 +13,20 @@
                 android:name="circle_group"
                 android:pivotX="160"
                 android:pivotY="160"
-                android:scaleX="0.5"
-                android:scaleY="0.5">
+                android:scaleX="0.82"
+                android:scaleY="0.82">
                 <path
                     android:name="circle"
                     android:pathData="M 160 60 A 100 100 0 1 1 159.99 60 Z"
                     android:fillColor="#1A73E8"
-                    android:fillAlpha="0" />
+                    android:fillAlpha="1" />
             </group>
             <group
                 android:name="emblem_group"
                 android:pivotX="160"
                 android:pivotY="160"
-                android:scaleX="0.5"
-                android:scaleY="0.5">
+                android:scaleX="0.82"
+                android:scaleY="0.82">
                 <group
                     android:translateX="106"
                     android:translateY="106"
@@ -36,7 +36,7 @@
                         android:name="letter_e_frame"
                         android:fillColor="#00000000"
                         android:strokeColor="#FFFFFF"
-                        android:strokeAlpha="0"
+                        android:strokeAlpha="1"
                         android:strokeWidth="2.75"
                         android:strokeLineCap="round"
                         android:strokeLineJoin="round"
@@ -45,7 +45,7 @@
                         android:name="letter_e_bar"
                         android:fillColor="#00000000"
                         android:strokeColor="#FFFFFF"
-                        android:strokeAlpha="0"
+                        android:strokeAlpha="1"
                         android:strokeWidth="2.75"
                         android:strokeLineCap="round"
                         android:strokeLineJoin="round"
@@ -59,33 +59,21 @@
             <set>
                 <objectAnimator
                     android:propertyName="scaleX"
-                    android:startOffset="150"
+                    android:startOffset="0"
                     android:duration="300"
-                    android:valueFrom="0.5"
+                    android:valueFrom="0.82"
                     android:valueTo="1"
                     android:valueType="floatType"
                     android:interpolator="@android:anim/overshoot_interpolator" />
                 <objectAnimator
                     android:propertyName="scaleY"
-                    android:startOffset="150"
+                    android:startOffset="0"
                     android:duration="300"
-                    android:valueFrom="0.5"
+                    android:valueFrom="0.82"
                     android:valueTo="1"
                     android:valueType="floatType"
                     android:interpolator="@android:anim/overshoot_interpolator" />
             </set>
-        </aapt:attr>
-    </target>
-    <target android:name="circle">
-        <aapt:attr name="android:animation">
-            <objectAnimator
-                android:propertyName="fillAlpha"
-                android:startOffset="150"
-                android:duration="120"
-                android:valueFrom="0"
-                android:valueTo="1"
-                android:valueType="floatType"
-                android:interpolator="@android:interpolator/fast_out_slow_in" />
         </aapt:attr>
     </target>
     <target android:name="emblem_group">
@@ -93,45 +81,21 @@
             <set>
                 <objectAnimator
                     android:propertyName="scaleX"
-                    android:startOffset="180"
+                    android:startOffset="0"
                     android:duration="270"
-                    android:valueFrom="0.5"
+                    android:valueFrom="0.82"
                     android:valueTo="1"
                     android:valueType="floatType"
                     android:interpolator="@android:anim/overshoot_interpolator" />
                 <objectAnimator
                     android:propertyName="scaleY"
-                    android:startOffset="180"
+                    android:startOffset="0"
                     android:duration="270"
-                    android:valueFrom="0.5"
+                    android:valueFrom="0.82"
                     android:valueTo="1"
                     android:valueType="floatType"
                     android:interpolator="@android:anim/overshoot_interpolator" />
             </set>
-        </aapt:attr>
-    </target>
-    <target android:name="letter_e_frame">
-        <aapt:attr name="android:animation">
-            <objectAnimator
-                android:propertyName="strokeAlpha"
-                android:startOffset="180"
-                android:duration="120"
-                android:valueFrom="0"
-                android:valueTo="1"
-                android:valueType="floatType"
-                android:interpolator="@android:interpolator/fast_out_slow_in" />
-        </aapt:attr>
-    </target>
-    <target android:name="letter_e_bar">
-        <aapt:attr name="android:animation">
-            <objectAnimator
-                android:propertyName="strokeAlpha"
-                android:startOffset="180"
-                android:duration="120"
-                android:valueFrom="0"
-                android:valueTo="1"
-                android:valueType="floatType"
-                android:interpolator="@android:interpolator/fast_out_slow_in" />
         </aapt:attr>
     </target>
 </animated-vector>

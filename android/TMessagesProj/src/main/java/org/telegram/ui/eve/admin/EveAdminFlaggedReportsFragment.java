@@ -463,17 +463,17 @@ public class EveAdminFlaggedReportsFragment extends BaseFragment {
                 + "\n\nQuestion:\n" + (!TextUtils.isEmpty(r.questionText) ? r.questionText : "-")
                 + (!TextUtils.isEmpty(r.comment) ? "\n\nStudent Comment:\n" + r.comment : "");
 
-        AlertDialog.Builder builder = new AlertDialog.Builder(activity, getResourceProvider());
+        Theme.ResourcesProvider rp = getResourceProvider();
+        AlertDialog.Builder builder = new AlertDialog.Builder(activity, rp);
         builder.setTitle("Flagged Question");
         builder.setMessage(msg);
         if (!"dismissed".equalsIgnoreCase(r.status)) {
             builder.setPositiveButton("Dismiss", (d, w) -> dismissReport(r));
+            builder.setNegativeButton(LocaleController.getString(R.string.Close), null);
         } else {
-            builder.setPositiveButton("Close", null);
-        }
-        builder.setNeutralButton("Delete", (d, w) -> confirmDeleteReport(r));
-        if (!"dismissed".equalsIgnoreCase(r.status)) {
-            builder.setNegativeButton("Close", null);
+            builder.setPositiveButton(LocaleController.getString(R.string.Close), null);
+            builder.setNegativeButton(LocaleController.getString(R.string.Delete), (d, w) -> confirmDeleteReport(r));
+            builder.makeRed(AlertDialog.BUTTON_NEGATIVE);
         }
         showDialog(builder.create());
     }
@@ -531,12 +531,8 @@ public class EveAdminFlaggedReportsFragment extends BaseFragment {
                 repo.postSuccess(cb, null);
             });
         });
-        builder.setNegativeButton("Cancel", null);
-        AlertDialog dialog = builder.create();
-        showDialog(dialog);
-        View pos = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
-        if (pos instanceof TextView) {
-            ((TextView) pos).setTextColor(Theme.getColor(Theme.key_text_RedBold, getResourceProvider()));
-        }
+        builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
+        builder.makeRed(AlertDialog.BUTTON_POSITIVE);
+        showDialog(builder.create());
     }
 }

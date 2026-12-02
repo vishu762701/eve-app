@@ -296,7 +296,7 @@ public class EveSubExamsFragment extends BaseFragment {
         builder.setTitle(EveAnimatedEmojiHelper.decode(parentExam.examName, null));
         builder.setMessage(sb.toString());
         if (parentExam.hasSyllabus()) {
-            builder.setNeutralButton("Syllabus PDF", (d, w) -> downloadParentSyllabus());
+            builder.setNegativeButton("Syllabus PDF", (d, w) -> downloadParentSyllabus());
         }
         builder.setPositiveButton(LocaleController.getString(R.string.OK), null);
         showDialog(builder.create());

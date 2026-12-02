@@ -29,9 +29,12 @@ import androidx.core.content.FileProvider;
 
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.ApplicationLoader;
+import org.telegram.messenger.LocaleController;
+import org.telegram.messenger.R;
 import org.telegram.messenger.Utilities;
-import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
+import org.telegram.ui.ActionBar.BottomSheet;
+import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.eve.auth.EveBackendClient;
 
@@ -392,30 +395,40 @@ public final class EvePdfHelper {
             return;
         }
 
-        AlertDialog.Builder builder = new AlertDialog.Builder(context, fragment.getResourceProvider());
-        builder.setTitle(title);
-        builder.setMessage("Saved as " + file.getName() + ". Open in PDF viewer or share now?");
-        builder.setPositiveButton("Open PDF", (d, w) -> {
-            try {
-                Intent viewIntent = new Intent(Intent.ACTION_VIEW);
-                viewIntent.setDataAndType(uri, "application/pdf");
-                viewIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-                context.startActivity(viewIntent);
-            } catch (Throwable e) {
-                BulletinFactory.of(fragment).createErrorBulletin("No PDF viewer installed. Try Share instead.").show();
+        Theme.ResourcesProvider rp = fragment.getResourceProvider();
+        BottomSheet.Builder builder = new BottomSheet.Builder(context, false, rp);
+        builder.setTitle(title + " (" + file.getName() + ")", true);
+        CharSequence[] items = new CharSequence[] {
+                "Open PDF",
+                LocaleController.getString(R.string.ShareFile),
+                LocaleController.getString(R.string.Close)
+        };
+        int[] icons = new int[] {
+                R.drawable.msg_openin,
+                R.drawable.msg_share,
+                R.drawable.msg_close
+        };
+        builder.setItems(items, icons, (d, which) -> {
+            if (which == 0) {
+                try {
+                    Intent viewIntent = new Intent(Intent.ACTION_VIEW);
+                    viewIntent.setDataAndType(uri, "application/pdf");
+                    viewIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                    context.startActivity(viewIntent);
+                } catch (Throwable e) {
+                    BulletinFactory.of(fragment).createErrorBulletin("No PDF viewer installed. Try Share instead.").show();
+                }
+            } else if (which == 1) {
+                try {
+                    Intent shareIntent = new Intent(Intent.ACTION_SEND);
+                    shareIntent.setType("application/pdf");
+                    shareIntent.putExtra(Intent.EXTRA_STREAM, uri);
+                    shareIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    context.startActivity(Intent.createChooser(shareIntent, title));
+                } catch (Throwable ignored) {
+                }
             }
         });
-        builder.setNeutralButton("Share", (d, w) -> {
-            try {
-                Intent shareIntent = new Intent(Intent.ACTION_SEND);
-                shareIntent.setType("application/pdf");
-                shareIntent.putExtra(Intent.EXTRA_STREAM, uri);
-                shareIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                context.startActivity(Intent.createChooser(shareIntent, title));
-            } catch (Throwable ignored) {
-            }
-        });
-        builder.setNegativeButton("Close", null);
         fragment.showDialog(builder.create());
     }
 
