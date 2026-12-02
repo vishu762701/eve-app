@@ -1094,16 +1094,17 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
             scheduleChipBtn.setPadding(dp(12), dp(9), dp(12), dp(9));
             scheduleChipBtn.setBackground(Theme.createRoundRectDrawable(
                     dp(10), Theme.multAlpha(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp), 0.10f)));
-            scheduleChipBtn.setOnClickListener(v -> showDialog(new AlertDialog.Builder(activity, rp)
-                    .setTitle("Schedule Broadcast Delivery")
-                    .setItems(schedLabels, (d, which) -> {
+            scheduleChipBtn.setOnClickListener(v -> EveAdminDialogUi.showIconActionSheet(
+                    this,
+                    "Schedule Broadcast Delivery",
+                    schedLabels,
+                    new int[] { R.drawable.msg_send, R.drawable.msg_recent, R.drawable.msg_recent, R.drawable.msg_calendar2, R.drawable.msg_calendar2 },
+                    which -> {
                         if (which >= 0 && which < schedMins.length) {
                             scheduleDelayMin[0] = schedMins[which];
                             scheduleChipBtn.setText("Delivery: " + schedLabels[which] + " (tap to change)");
                         }
-                    })
-                    .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
-                    .create()));
+                    }));
             host.formColumn.addView(scheduleChipBtn, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 14));
 
             LinearLayout actions = new LinearLayout(activity);

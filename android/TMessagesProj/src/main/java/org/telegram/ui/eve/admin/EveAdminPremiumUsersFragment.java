@@ -444,31 +444,35 @@ public class EveAdminPremiumUsersFragment extends BaseFragment {
     private void showFilterPicker() {
         Activity act = getParentActivity();
         if (act == null) return;
-        final String[] labels = new String[]{"All Subscribers", "Active", "Expiring Soon (<= 7d)", "Expired", "Revoked"};
+        final CharSequence[] labels = new CharSequence[]{"All Subscribers", "Active", "Expiring Soon (<= 7d)", "Expired", "Revoked"};
         final String[] values = new String[]{FILTER_ALL, FILTER_ACTIVE, FILTER_EXPIRING, FILTER_EXPIRED, FILTER_REVOKED};
-        new AlertDialog.Builder(act, getResourceProvider())
-                .setTitle("Filter Subscribers")
-                .setItems(labels, (d, which) -> {
+        final int[] icons = new int[]{R.drawable.msg_list, R.drawable.msg_select, R.drawable.msg_recent, R.drawable.msg_warning, R.drawable.msg_block};
+        EveAdminDialogUi.showIconActionSheet(
+                this,
+                "Filter Subscribers",
+                labels,
+                icons,
+                which -> {
                     statusFilter = values[which];
                     applyFilter(searchQuery);
-                })
-                .setNegativeButton("Cancel", null)
-                .show();
+                });
     }
 
     private void showSortPicker() {
         Activity act = getParentActivity();
         if (act == null) return;
-        final String[] labels = new String[]{"Expiry Soonest", "Newest Activated", "Name (A–Z)"};
+        final CharSequence[] labels = new CharSequence[]{"Expiry Soonest", "Newest Activated", "Name (A–Z)"};
         final String[] values = new String[]{SORT_EXPIRY, SORT_NEWEST, SORT_NAME};
-        new AlertDialog.Builder(act, getResourceProvider())
-                .setTitle("Sort Subscribers")
-                .setItems(labels, (d, which) -> {
+        final int[] icons = new int[]{R.drawable.msg_calendar2, R.drawable.msg_recent, R.drawable.msg_list};
+        EveAdminDialogUi.showIconActionSheet(
+                this,
+                "Sort Subscribers",
+                labels,
+                icons,
+                which -> {
                     sortMode = values[which];
                     applyFilter(searchQuery);
-                })
-                .setNegativeButton("Cancel", null)
-                .show();
+                });
     }
 
     private void showGrantPremiumDialog() {
@@ -568,26 +572,42 @@ public class EveAdminPremiumUsersFragment extends BaseFragment {
         String name = !TextUtils.isEmpty(user.displayName) ? user.displayName : user.email;
         String expirySummary = formatExpiryLine(user, System.currentTimeMillis());
         List<String> options = new ArrayList<>();
+        List<Integer> iconList = new ArrayList<>();
+        List<Boolean> destructiveList = new ArrayList<>();
         if (!user.isLifetime) {
             options.add("Extend +30 Days");
+            iconList.add(R.drawable.msg_add);
+            destructiveList.add(false);
             options.add("Extend Custom Days...");
+            iconList.add(R.drawable.msg_calendar2);
+            destructiveList.add(false);
         }
         options.add("Revoke Premium");
+        iconList.add(R.drawable.msg_delete);
+        destructiveList.add(true);
 
-        AlertDialog.Builder builder = new AlertDialog.Builder(activity, getResourceProvider());
-        builder.setTitle(name + "\n(" + expirySummary + ")");
-        builder.setItems(options.toArray(new String[0]), (dialog, which) -> {
-            String opt = options.get(which);
-            if ("Extend +30 Days".equals(opt)) {
-                promptExtendDialog(user, 30, false);
-            } else if ("Extend Custom Days...".equals(opt)) {
-                promptExtendDialog(user, 30, true);
-            } else if ("Revoke Premium".equals(opt)) {
-                confirmRevokeMembership(user);
-            }
-        });
-        builder.setNegativeButton("Close", null);
-        showDialog(builder.create());
+        int[] icons = new int[iconList.size()];
+        boolean[] destructive = new boolean[destructiveList.size()];
+        for (int i = 0; i < iconList.size(); i++) {
+            icons[i] = iconList.get(i);
+            destructive[i] = destructiveList.get(i);
+        }
+        EveAdminDialogUi.showIconActionSheet(
+                this,
+                name + " (" + expirySummary + ")",
+                options.toArray(new CharSequence[0]),
+                icons,
+                destructive,
+                which -> {
+                    String opt = options.get(which);
+                    if ("Extend +30 Days".equals(opt)) {
+                        promptExtendDialog(user, 30, false);
+                    } else if ("Extend Custom Days...".equals(opt)) {
+                        promptExtendDialog(user, 30, true);
+                    } else if ("Revoke Premium".equals(opt)) {
+                        confirmRevokeMembership(user);
+                    }
+                });
     }
 
     private void promptExtendDialog(EveAdminModels.PremiumUserItem user, int defaultDays, boolean editableDays) {

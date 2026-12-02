@@ -3,6 +3,7 @@ package org.telegram.ui.eve.exams;
 import static org.telegram.messenger.AndroidUtilities.dp;
 
 import android.app.Activity;
+import android.app.Dialog;
 import android.content.Context;
 import android.graphics.Typeface;
 import android.text.SpannableStringBuilder;
@@ -10,8 +11,13 @@ import android.text.Spanned;
 import android.text.TextUtils;
 import android.text.style.ForegroundColorSpan;
 import android.text.style.StyleSpan;
+import android.util.TypedValue;
+import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -24,6 +30,7 @@ import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.ActionBarMenuItem;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
+import org.telegram.ui.ActionBar.BottomSheet;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
 import org.telegram.ui.ActionBar.SimpleActionBarMenuItem;
 import org.telegram.ui.ActionBar.Theme;
@@ -797,7 +804,31 @@ public class EveExamTestsFragment extends BaseFragment {
 
     @NonNull
     public static List<String> getLaunchDialogActionOrder() {
-        return java.util.Arrays.asList("Start Test", "Leaderboard", "Cancel");
+        return getLaunchDialogActionOrder(false);
+    }
+
+    @NonNull
+    public static List<String> getLaunchDialogActionOrder(boolean hasAttempt) {
+        return java.util.Arrays.asList(hasAttempt ? "Retake Test" : "Start Test", "Leaderboard", "Cancel");
+    }
+
+    @NonNull
+    public static String buildLaunchDialogMetadata(
+            @Nullable EveExamModels.ExamSummary exam,
+            @NonNull EveExamModels.GeneratedTestSummary selected) {
+        int qCount = selected.questionCount > 0 ? selected.questionCount : (exam != null ? exam.questionCount : 20);
+        int mins = exam != null && exam.timeLimitMinutes > 0 ? exam.timeLimitMinutes : 30;
+        String rawNeg = exam != null && !TextUtils.isEmpty(exam.negativeMarkingText)
+                ? exam.negativeMarkingText.trim()
+                : "0";
+        String negMeta;
+        if ("0".equals(rawNeg) || "0.0".equals(rawNeg) || "none".equalsIgnoreCase(rawNeg)) {
+            negMeta = "No Negative";
+        } else {
+            String formattedNeg = rawNeg.startsWith("-") ? rawNeg : ("-" + rawNeg);
+            negMeta = formattedNeg + " Negative";
+        }
+        return qCount + " Questions \u2022 " + mins + " Min \u2022 " + negMeta;
     }
 
     private void openTestLaunchDialog(EveExamModels.GeneratedTestSummary selected) {
@@ -805,13 +836,7 @@ public class EveExamTestsFragment extends BaseFragment {
         if (activity == null || selected == null) return;
         Theme.ResourcesProvider rp = getResourceProvider();
         String attemptKey = EveExamModels.buildAttemptKey(exam != null ? exam.id : selected.examId, selected.id);
-        int qCount = selected.questionCount > 0 ? selected.questionCount : (exam != null ? exam.questionCount : 20);
-        int mins = exam != null && exam.timeLimitMinutes > 0 ? exam.timeLimitMinutes : 30;
-        String neg = exam != null && !TextUtils.isEmpty(exam.negativeMarkingText) ? exam.negativeMarkingText : "0";
-        String negMeta = ("0".equals(neg) || "none".equalsIgnoreCase(neg))
-                ? "No Negative Marking"
-                : ("Negative Marking (-" + neg + ")");
-        String metadata = qCount + " Qs • " + mins + " min • " + negMeta;
+        String metadata = buildLaunchDialogMetadata(exam, selected);
         EveExamModels.AttemptResult pastAttempt = latestAttemptsByKey.get(attemptKey);
 
         SpannableStringBuilder messageBuilder = new SpannableStringBuilder(metadata);
@@ -822,7 +847,7 @@ public class EveExamTestsFragment extends BaseFragment {
             int pct = pastAttempt.total > 0
                     ? Math.max(0, (int) Math.round((pastAttempt.score * 100.0) / pastAttempt.total))
                     : Math.max(0, pastAttempt.getAccuracyPercent());
-            String prevText = String.format(Locale.US, "\n\u2713 Previous: Scored %s/%d (%d%%)", scoreStr, pastAttempt.total, pct);
+            String prevText = String.format(Locale.US, "\n\u2713 Best Score: %s/%d (%d%%)", scoreStr, pastAttempt.total, pct);
             int start = messageBuilder.length();
             messageBuilder.append(prevText);
             int end = messageBuilder.length();
@@ -830,15 +855,65 @@ public class EveExamTestsFragment extends BaseFragment {
             messageBuilder.setSpan(new StyleSpan(Typeface.BOLD), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
 
-        AlertDialog dialog = new AlertDialog.Builder(activity, rp)
-                .setTitle(EveAnimatedEmojiHelper.decode(selected.getDisplayTitle(), null))
-                .setMessage(messageBuilder)
-                .setPositiveButton(LocaleController.getString(R.string.EveStartTest), (d, w) ->
-                        presentFragment(new EveTestPlayerFragment(exam, selected)))
-                .setNeutralButton(LocaleController.getString(R.string.EveLeaderboard), (d, w) ->
-                        presentFragment(new EveLeaderboardFragment(attemptKey, selected.getDisplayTitle())))
-                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
+        LinearLayout sheetContainer = new LinearLayout(activity);
+        sheetContainer.setOrientation(LinearLayout.VERTICAL);
+        sheetContainer.setPadding(0, dp(18), 0, dp(8));
+
+        TextView titleView = EveAnimatedEmojiHelper.createEmojiTextView(activity);
+        EveAnimatedEmojiHelper.bindText(titleView, selected.getDisplayTitle());
+        titleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 19);
+        titleView.setTypeface(AndroidUtilities.bold());
+        titleView.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, rp));
+        titleView.setPadding(dp(20), 0, dp(20), dp(6));
+        sheetContainer.addView(titleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        TextView metaView = new TextView(activity);
+        metaView.setText(messageBuilder);
+        metaView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
+        metaView.setLineSpacing(dp(3), 1f);
+        metaView.setTextColor(Theme.getColor(Theme.key_dialogTextGray3, rp));
+        metaView.setPadding(dp(20), 0, dp(20), dp(12));
+        sheetContainer.addView(metaView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        View divider = new View(activity);
+        divider.setBackgroundColor(Theme.getColor(Theme.key_divider, rp));
+        sheetContainer.addView(divider, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 1, 0, 0, 0, 4));
+
+        BottomSheet sheet = new BottomSheet.Builder(activity, false, rp)
+                .setApplyTopPadding(false)
+                .setCustomView(sheetContainer)
                 .create();
-        showDialog(dialog);
+
+        int accentBlue = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
+        int redColor = Theme.getColor(Theme.key_text_RedRegular, rp);
+
+        BottomSheet.BottomSheetCell startCell = new BottomSheet.BottomSheetCell(activity, 0, rp);
+        startCell.setTextAndIcon(
+                pastAttempt != null ? "Retake Test" : LocaleController.getString(R.string.EveStartTest),
+                R.drawable.ic_play);
+        startCell.setTextColor(accentBlue);
+        startCell.setIconColor(accentBlue);
+        startCell.setOnClickListener(v -> {
+            sheet.dismiss();
+            presentFragment(new EveTestPlayerFragment(exam, selected));
+        });
+        sheetContainer.addView(startCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48));
+
+        BottomSheet.BottomSheetCell leaderboardCell = new BottomSheet.BottomSheetCell(activity, 0, rp);
+        leaderboardCell.setTextAndIcon(LocaleController.getString(R.string.EveLeaderboard), R.drawable.msg_stats);
+        leaderboardCell.setOnClickListener(v -> {
+            sheet.dismiss();
+            presentFragment(new EveLeaderboardFragment(attemptKey, selected.getDisplayTitle()));
+        });
+        sheetContainer.addView(leaderboardCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48));
+
+        BottomSheet.BottomSheetCell cancelCell = new BottomSheet.BottomSheetCell(activity, 0, rp);
+        cancelCell.setTextAndIcon(LocaleController.getString(R.string.Cancel), R.drawable.msg_close);
+        cancelCell.setTextColor(redColor);
+        cancelCell.setIconColor(redColor);
+        cancelCell.setOnClickListener(v -> sheet.dismiss());
+        sheetContainer.addView(cancelCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48));
+
+        showDialog(sheet);
     }
 }

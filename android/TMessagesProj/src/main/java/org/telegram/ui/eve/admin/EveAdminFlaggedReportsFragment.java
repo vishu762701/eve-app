@@ -438,16 +438,18 @@ public class EveAdminFlaggedReportsFragment extends BaseFragment {
     private void showFilterPicker() {
         Activity activity = getParentActivity();
         if (activity == null) return;
-        String[] labels = new String[] { "All Reports", "Pending Only", "Dismissed Only" };
+        CharSequence[] labels = new CharSequence[] { "All Reports", "Pending Only", "Dismissed Only" };
         String[] vals = new String[] { "ALL", "PENDING", "DISMISSED" };
-        AlertDialog.Builder builder = new AlertDialog.Builder(activity, getResourceProvider());
-        builder.setTitle("Filter Reports");
-        builder.setItems(labels, (d, which) -> {
-            statusFilter = vals[which];
-            applyFilter();
-        });
-        builder.setNegativeButton("Cancel", null);
-        showDialog(builder.create());
+        int[] icons = new int[] { R.drawable.msg_list, R.drawable.msg_report, R.drawable.msg_select };
+        EveAdminDialogUi.showIconActionSheet(
+                this,
+                "Filter Reports",
+                labels,
+                icons,
+                which -> {
+                    statusFilter = vals[which];
+                    applyFilter();
+                });
     }
 
     private void showReportDetail(EveAdminModels.QuestionReportItem r) {

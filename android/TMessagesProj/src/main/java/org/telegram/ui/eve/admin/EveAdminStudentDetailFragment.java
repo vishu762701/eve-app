@@ -531,10 +531,17 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
     private void showGrantDaysPicker() {
         Activity activity = getParentActivity();
         if (activity == null) return;
-        final String[] options = new String[]{"7 Days", "30 Days", "90 Days", "365 Days (1 Year)", "Custom Days...", "Lifetime Access"};
-        new AlertDialog.Builder(activity, getResourceProvider())
-                .setTitle("Grant EVE Premium")
-                .setItems(options, (d, which) -> {
+        final CharSequence[] options = new CharSequence[]{"7 Days", "30 Days", "90 Days", "365 Days (1 Year)", "Custom Days...", "Lifetime Access"};
+        final int[] icons = new int[]{
+                R.drawable.msg_calendar2, R.drawable.msg_calendar2, R.drawable.msg_calendar2,
+                R.drawable.msg_calendar2, R.drawable.msg_edit, R.drawable.settings_premium
+        };
+        EveAdminDialogUi.showIconActionSheet(
+                this,
+                "Grant EVE Premium",
+                options,
+                icons,
+                which -> {
                     if (which == 0) grantDays(7);
                     else if (which == 1) grantDays(30);
                     else if (which == 2) grantDays(90);
@@ -551,9 +558,7 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
                                 .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
                                 .show();
                     }
-                })
-                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
-                .show();
+                });
     }
 
     private void grantDays(int days) {
@@ -566,18 +571,19 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
     private void showExtendChoiceDialog() {
         Activity activity = getParentActivity();
         if (activity == null) return;
-        final String[] options = new String[]{"Extend +30 Days", "Extend Custom Days..."};
-        new AlertDialog.Builder(activity, getResourceProvider())
-                .setTitle("Extend Premium\n" + formatPremiumStatusValue())
-                .setItems(options, (d, which) -> {
+        final CharSequence[] options = new CharSequence[]{"Extend +30 Days", "Extend Custom Days..."};
+        EveAdminDialogUi.showIconActionSheet(
+                this,
+                "Extend Premium (" + formatPremiumStatusValue() + ")",
+                options,
+                new int[]{R.drawable.msg_add, R.drawable.msg_calendar2},
+                which -> {
                     if (which == 0) {
                         promptExtendWithReason(30, false);
                     } else {
                         promptExtendWithReason(30, true);
                     }
-                })
-                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
-                .show();
+                });
     }
 
     private void promptExtendWithReason(int defaultDays, boolean editableDays) {
@@ -812,9 +818,14 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
             examIds.add(e.getKey());
         }
 
-        new AlertDialog.Builder(activity, getResourceProvider())
-                .setTitle("Select Scope for Attempt Lock Reset")
-                .setItems(labels.toArray(new String[0]), (d, which) -> {
+        int[] icons = EveAdminDialogUi.uniformIcons(labels.size(), R.drawable.msg_folders);
+        icons[0] = R.drawable.msg_retry;
+        EveAdminDialogUi.showIconActionSheet(
+                this,
+                "Select Scope for Attempt Lock Reset",
+                labels.toArray(new CharSequence[0]),
+                icons,
+                which -> {
                     final String selectedId = examIds.get(which);
                     final String scopeLabel = which == 0 ? "all exams" : labels.get(which);
                     showDialog(new AlertDialog.Builder(activity, getResourceProvider())
@@ -824,9 +835,7 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
                             .setPositiveButton("Reset Lock", (d2, w2) -> executeResetAttemptLock(selectedId, scopeLabel))
                             .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
                             .create());
-                })
-                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
-                .show();
+                });
     }
 
     private void executeResetAttemptLock(String examId, String scopeLabel) {

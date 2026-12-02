@@ -236,6 +236,14 @@ public final class EveAdminRepository {
         exams.updateExamAutoGenCount(token, examId, autoGenCount);
     }
 
+    public org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme saveExamLeaderboardTheme(
+            String token,
+            String examId,
+            org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme theme,
+            boolean resetToGlobal) throws EveBackendClient.BackendException {
+        return exams.saveExamLeaderboardTheme(token, examId, theme, resetToGlobal);
+    }
+
     public JSONObject generateTestNow(
             String token, String examId, int questionCount, String testNumber, String customPromptNotes) throws EveBackendClient.BackendException {
         return exams.generateTestNow(token, examId, questionCount, testNumber, customPromptNotes, null, null);
@@ -583,6 +591,14 @@ public final class EveAdminRepository {
         content.deleteBroadcast(token, id);
     }
 
+    public void editBroadcast(String token, String id, String title, String message) throws EveBackendClient.BackendException {
+        content.editBroadcast(token, id, title, message);
+    }
+
+    public void pinBroadcast(String token, String id, boolean pinned) throws EveBackendClient.BackendException {
+        content.pinBroadcast(token, id, pinned);
+    }
+
     public List<EveAdminModels.QuestionReportItem> getCachedReports(String type) {
         return content.getCachedReports(type);
     }
@@ -698,6 +714,13 @@ public final class EveAdminRepository {
 
     public EveAdminModels.AppConfigModel updateAppConfigPatch(String token, JSONObject patch) throws EveBackendClient.BackendException {
         return system.updateAppConfigPatch(token, patch);
+    }
+
+    public org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme saveGlobalLeaderboardTheme(
+            String token,
+            org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme theme,
+            boolean applyToAllExams) throws EveBackendClient.BackendException {
+        return system.saveGlobalLeaderboardTheme(token, theme, applyToAllExams);
     }
 
     public JSONObject checkAiHealth(String token, String provider, String model) throws EveBackendClient.BackendException {

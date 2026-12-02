@@ -359,16 +359,24 @@ public class EveAdminPaymentsFragment extends BaseFragment {
     private void showStatusFilterPicker() {
         Activity activity = getParentActivity();
         if (activity == null) return;
-        final String[] labels = new String[]{"All Orders", "Success", "Pending", "Failed", "Refunded"};
+        final CharSequence[] labels = new CharSequence[]{"All Orders", "Success", "Pending", "Failed", "Refunded"};
         final String[] values = new String[]{"ALL", "SUCCESS", "PENDING", "FAILED", "REFUNDED"};
-        AlertDialog.Builder builder = new AlertDialog.Builder(activity, getResourceProvider());
-        builder.setTitle("Filter Payment Orders");
-        builder.setItems(labels, (d, which) -> {
-            statusFilter = values[which];
-            reload();
-        });
-        builder.setNegativeButton("Cancel", null);
-        showDialog(builder.create());
+        int[] icons = new int[]{
+                R.drawable.msg_list,
+                R.drawable.msg_select,
+                R.drawable.msg_recent,
+                R.drawable.msg_warning,
+                R.drawable.msg_retry
+        };
+        EveAdminDialogUi.showIconActionSheet(
+                this,
+                "Filter Payment Orders",
+                labels,
+                icons,
+                which -> {
+                    statusFilter = values[which];
+                    reload();
+                });
     }
 
     private void exportOrdersCsv() {

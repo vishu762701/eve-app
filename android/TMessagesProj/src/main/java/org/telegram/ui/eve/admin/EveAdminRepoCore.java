@@ -119,6 +119,7 @@ final class EveAdminRepoCore {
             EveLocalDiskCache.getInstance().invalidatePrefix("student_exam_tests_");
         }
         EveLocalDiskCache.getInstance().invalidate("student_catalog_v1");
+        EveLocalDiskCache.getInstance().invalidatePrefix("student_leaderboard_");
         EveLocalDiskCache.getInstance().invalidatePrefix("admin_dashboard_");
         try {
             org.telegram.ui.eve.exams.EveExamRepository.getInstance().invalidateMemoryCachesOnAdminMutation(false);
@@ -155,6 +156,7 @@ final class EveAdminRepoCore {
         invalidateSwrKey("app_config");
         invalidateSwrKey("audit_log");
         EveLocalDiskCache.getInstance().invalidate("student_app_config");
+        EveLocalDiskCache.getInstance().invalidatePrefix("student_leaderboard_");
         EveLocalDiskCache.getInstance().invalidatePrefix("admin_dashboard_");
         try {
             org.telegram.ui.eve.exams.EveExamRepository.getInstance().invalidateMemoryCachesOnAdminMutation(true);

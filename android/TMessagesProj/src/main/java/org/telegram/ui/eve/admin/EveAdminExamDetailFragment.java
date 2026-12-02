@@ -65,6 +65,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     private static final int ID_QUESTION_BANK = 102;
     private static final int ID_SYLLABUS = 103;
     private static final int ID_EDIT_SETTINGS = 201;
+    private static final int ID_LEADERBOARD_APPEARANCE = 213;
 
     private static final int ID_AUTO_GEN_SWITCH = 208;
     private static final int ID_PICK_DAILY_TIME = 209;
@@ -516,6 +517,14 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 "Exam settings",
                 buildExamSettingsSummary(exam),
                 "Edit"));
+        boolean hasLbOverride = exam.leaderboardTheme != null && exam.leaderboardTheme.hasCustomIcons();
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_LEADERBOARD_APPEARANCE,
+                IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
+                R.drawable.msg_palette,
+                "Leaderboard Appearance",
+                hasLbOverride ? "Custom podium icons active for this exam" : "Inheriting global leaderboard appearance",
+                hasLbOverride ? "Custom" : "Global"));
         items.add(UItem.asShadow(null));
 
         // Card 2: Auto-Generation & AI Studio
@@ -713,6 +722,9 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                         exam.syllabusUrl, exam.syllabusFileName, exam.cutoffs);
                 presentFragment(new EveExamTestsFragment(summary));
                 break;
+            case ID_LEADERBOARD_APPEARANCE:
+                presentFragment(new EveAdminLeaderboardThemeFragment(exam, this::notifyParentAndReload));
+                break;
             case ID_TOGGLE_PUBLISH:
                 updatePublishMode((exam.isPaused() || exam.isArchived() || exam.isDraft()) ? "live" : "paused");
                 break;
@@ -844,7 +856,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     private void openTestsPerRunPicker() {
         Activity act = getParentActivity();
         if (act == null || exam == null) return;
-        final String[] options = new String[] {
+        final CharSequence[] options = new CharSequence[] {
                 "1 test",
                 "2 tests (back-to-back)",
                 "3 tests (back-to-back)",
@@ -852,17 +864,22 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 "5 tests (back-to-back)",
                 "Custom (1–10)..."
         };
-        showDialog(new AlertDialog.Builder(act, getResourceProvider())
-                .setTitle("Tests per Run")
-                .setItems(options, (d, which) -> {
+        int[] icons = new int[] {
+                R.drawable.msg_list, R.drawable.msg_list, R.drawable.msg_list,
+                R.drawable.msg_list, R.drawable.msg_list, R.drawable.msg_edit
+        };
+        EveAdminDialogUi.showIconActionSheet(
+                this,
+                "Tests per Run",
+                options,
+                icons,
+                which -> {
                     if (which >= 0 && which <= 4) {
                         saveAutoGenCount(which + 1);
                     } else if (which == 5) {
                         openCustomTestsPerRunDialog();
                     }
-                })
-                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
-                .create());
+                });
     }
 
     private void openCustomTestsPerRunDialog() {
@@ -942,28 +959,46 @@ public class EveAdminExamDetailFragment extends BaseFragment {
         if (act == null || exam == null) return;
         boolean hasSyllabus = !TextUtils.isEmpty(exam.syllabusFileName) || !TextUtils.isEmpty(exam.syllabusUrl);
         List<String> labels = new ArrayList<>();
+        List<Integer> iconList = new ArrayList<>();
+        List<Boolean> destructiveList = new ArrayList<>();
         List<Runnable> actions = new ArrayList<>();
         labels.add(hasSyllabus ? "Replace / Upload Syllabus PDF" : "Upload Syllabus PDF");
+        iconList.add(R.drawable.msg_folders);
+        destructiveList.add(false);
         actions.add(this::launchSyllabusPdfPicker);
         if (hasSyllabus) {
             labels.add("View / Download Syllabus PDF");
+            iconList.add(R.drawable.msg_download);
+            destructiveList.add(false);
             actions.add(() -> org.telegram.ui.eve.exams.EvePdfHelper.downloadSyllabusPdf(
                     this, exam.id, EveAnimatedEmojiHelper.stripMarkupToPlainText(exam.examName),
                     exam.syllabusUrl, exam.syllabusFileName));
             labels.add("Reassign to Another Exam");
+            iconList.add(R.drawable.msg_openin);
+            destructiveList.add(false);
             actions.add(this::promptReassignSyllabus);
             labels.add("Remove Syllabus");
+            iconList.add(R.drawable.msg_delete);
+            destructiveList.add(true);
             actions.add(this::removeSyllabusNow);
         }
-        showDialog(new AlertDialog.Builder(act, getResourceProvider())
-                .setTitle("Syllabus: " + EveAnimatedEmojiHelper.stripMarkupToPlainText(exam.examName))
-                .setItems(labels.toArray(new String[0]), (d, idx) -> {
+        int[] icons = new int[iconList.size()];
+        boolean[] destructive = new boolean[destructiveList.size()];
+        for (int i = 0; i < iconList.size(); i++) {
+            icons[i] = iconList.get(i);
+            destructive[i] = destructiveList.get(i);
+        }
+        EveAdminDialogUi.showIconActionSheet(
+                this,
+                "Syllabus: " + EveAnimatedEmojiHelper.stripMarkupToPlainText(exam.examName),
+                labels.toArray(new CharSequence[0]),
+                icons,
+                destructive,
+                idx -> {
                     if (idx >= 0 && idx < actions.size()) {
                         actions.get(idx).run();
                     }
-                })
-                .setNegativeButton(LocaleController.getString(R.string.Close), null)
-                .create());
+                });
     }
 
     private void removeSyllabusNow() {
@@ -1051,9 +1086,12 @@ public class EveAdminExamDetailFragment extends BaseFragment {
         }
         Activity act = getParentActivity();
         if (act == null || targets.isEmpty()) return;
-        showDialog(new AlertDialog.Builder(act, getResourceProvider())
-                .setTitle("Reassign Syllabus To")
-                .setItems(labels.toArray(new String[0]), (d, idx) -> {
+        EveAdminDialogUi.showIconActionSheet(
+                this,
+                "Reassign Syllabus To",
+                labels.toArray(new CharSequence[0]),
+                EveAdminDialogUi.uniformIcons(labels.size(), R.drawable.msg_folders),
+                idx -> {
                     EveAdminModels.AdminExamItem target = targets.get(idx);
                     EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
                         @Override
@@ -1074,9 +1112,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                         repo.reassignSyllabus(token, exam.id, target.id, exam.syllabusUrl, exam.syllabusFileName);
                         repo.postSuccess(cb, null);
                     });
-                })
-                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
-                .create());
+                });
     }
 
     private void confirmSafeDeleteExam() {

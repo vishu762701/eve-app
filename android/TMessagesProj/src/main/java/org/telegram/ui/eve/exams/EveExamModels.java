@@ -1,5 +1,7 @@
 package org.telegram.ui.eve.exams;
 
+import org.json.JSONObject;
+
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -591,13 +593,101 @@ public final class EveExamModels {
         }
     }
 
+    public static final class LeaderboardTheme {
+        public static final LeaderboardTheme EMPTY = new LeaderboardTheme("", "", "", "");
+        public final String heroIcon;
+        public final String rank1Icon;
+        public final String rank2Icon;
+        public final String rank3Icon;
+
+        public LeaderboardTheme(String heroIcon, String rank1Icon, String rank2Icon, String rank3Icon) {
+            this.heroIcon = heroIcon != null ? heroIcon.trim() : "";
+            this.rank1Icon = rank1Icon != null ? rank1Icon.trim() : "";
+            this.rank2Icon = rank2Icon != null ? rank2Icon.trim() : "";
+            this.rank3Icon = rank3Icon != null ? rank3Icon.trim() : "";
+        }
+
+        public boolean hasCustomIcons() {
+            return !heroIcon.isEmpty() || !rank1Icon.isEmpty() || !rank2Icon.isEmpty() || !rank3Icon.isEmpty();
+        }
+
+        public LeaderboardTheme resolveOver(LeaderboardTheme globalDefault) {
+            LeaderboardTheme fallback = globalDefault != null ? globalDefault : EMPTY;
+            if (!hasCustomIcons()) {
+                return fallback;
+            }
+            return new LeaderboardTheme(
+                    !heroIcon.isEmpty() ? heroIcon : fallback.heroIcon,
+                    !rank1Icon.isEmpty() ? rank1Icon : fallback.rank1Icon,
+                    !rank2Icon.isEmpty() ? rank2Icon : fallback.rank2Icon,
+                    !rank3Icon.isEmpty() ? rank3Icon : fallback.rank3Icon
+            );
+        }
+
+        public JSONObject toJson() {
+            JSONObject obj = new JSONObject();
+            try {
+                obj.put("heroIcon", heroIcon);
+                obj.put("rank1Icon", rank1Icon);
+                obj.put("rank2Icon", rank2Icon);
+                obj.put("rank3Icon", rank3Icon);
+            } catch (Exception ignored) {
+            }
+            return obj;
+        }
+
+        public static LeaderboardTheme fromJson(JSONObject obj) {
+            if (obj == null) {
+                return EMPTY;
+            }
+            return new LeaderboardTheme(
+                    cleanField(obj, "heroIcon", cleanField(obj, "hero_icon", "")),
+                    cleanField(obj, "rank1Icon", cleanField(obj, "rank1_icon", "")),
+                    cleanField(obj, "rank2Icon", cleanField(obj, "rank2_icon", "")),
+                    cleanField(obj, "rank3Icon", cleanField(obj, "rank3_icon", ""))
+            );
+        }
+
+        private static String cleanField(JSONObject obj, String key, String fallback) {
+            if (obj == null || obj.isNull(key)) return fallback;
+            String v = obj.optString(key, fallback);
+            return (v == null || "null".equalsIgnoreCase(v.trim())) ? fallback : v.trim();
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof LeaderboardTheme)) return false;
+            LeaderboardTheme other = (LeaderboardTheme) o;
+            return heroIcon.equals(other.heroIcon)
+                    && rank1Icon.equals(other.rank1Icon)
+                    && rank2Icon.equals(other.rank2Icon)
+                    && rank3Icon.equals(other.rank3Icon);
+        }
+
+        @Override
+        public int hashCode() {
+            int result = heroIcon.hashCode();
+            result = 31 * result + rank1Icon.hashCode();
+            result = 31 * result + rank2Icon.hashCode();
+            result = 31 * result + rank3Icon.hashCode();
+            return result;
+        }
+    }
+
     public static final class LeaderboardBundle {
         public final List<LeaderboardEntry> entries;
         public final LeaderboardStats stats;
+        public final LeaderboardTheme theme;
 
         public LeaderboardBundle(List<LeaderboardEntry> entries, LeaderboardStats stats) {
+            this(entries, stats, LeaderboardTheme.EMPTY);
+        }
+
+        public LeaderboardBundle(List<LeaderboardEntry> entries, LeaderboardStats stats, LeaderboardTheme theme) {
             this.entries = entries != null ? Collections.unmodifiableList(entries) : Collections.emptyList();
             this.stats = stats;
+            this.theme = theme != null ? theme : LeaderboardTheme.EMPTY;
         }
     }
 
@@ -615,9 +705,12 @@ public final class EveExamModels {
         public final String stickerSetId;
         public final String stickerSetAccessHash;
         public final String stickerMimeType;
+        public final boolean isPinned;
+        public final Map<String, Integer> reactions;
+        public final String myReaction;
 
         public BroadcastItem(String id, String title, String message, String type, long sentAtMs) {
-            this(id, title, message, type, sentAtMs, "", "", 0, "", "", "", "", "");
+            this(id, title, message, type, sentAtMs, "", "", 0, "", "", "", "", "", false, null, "");
         }
 
         public BroadcastItem(
@@ -630,7 +723,7 @@ public final class EveExamModels {
                 String stickerAccessHash,
                 int stickerDcId,
                 String stickerEmoji) {
-            this(id, title, message, type, sentAtMs, stickerDocId, stickerAccessHash, stickerDcId, stickerEmoji, "", "", "", "");
+            this(id, title, message, type, sentAtMs, stickerDocId, stickerAccessHash, stickerDcId, stickerEmoji, "", "", "", "", false, null, "");
         }
 
         public BroadcastItem(
@@ -644,7 +737,7 @@ public final class EveExamModels {
                 int stickerDcId,
                 String stickerEmoji,
                 String imageUrl) {
-            this(id, title, message, type, sentAtMs, stickerDocId, stickerAccessHash, stickerDcId, stickerEmoji, imageUrl, "", "", "");
+            this(id, title, message, type, sentAtMs, stickerDocId, stickerAccessHash, stickerDcId, stickerEmoji, imageUrl, "", "", "", false, null, "");
         }
 
         public BroadcastItem(
@@ -661,6 +754,26 @@ public final class EveExamModels {
                 String stickerSetId,
                 String stickerSetAccessHash,
                 String stickerMimeType) {
+            this(id, title, message, type, sentAtMs, stickerDocId, stickerAccessHash, stickerDcId, stickerEmoji, imageUrl, stickerSetId, stickerSetAccessHash, stickerMimeType, false, null, "");
+        }
+
+        public BroadcastItem(
+                String id,
+                String title,
+                String message,
+                String type,
+                long sentAtMs,
+                String stickerDocId,
+                String stickerAccessHash,
+                int stickerDcId,
+                String stickerEmoji,
+                String imageUrl,
+                String stickerSetId,
+                String stickerSetAccessHash,
+                String stickerMimeType,
+                boolean isPinned,
+                @Nullable Map<String, Integer> reactions,
+                @Nullable String myReaction) {
             this.id = id != null ? id : "";
             this.title = title != null ? title : "";
             this.message = message != null ? message : "";
@@ -674,6 +787,31 @@ public final class EveExamModels {
             this.stickerSetId = stickerSetId != null ? stickerSetId.trim() : "";
             this.stickerSetAccessHash = stickerSetAccessHash != null ? stickerSetAccessHash.trim() : "";
             this.stickerMimeType = stickerMimeType != null ? stickerMimeType.trim() : "";
+            this.isPinned = isPinned;
+            if (reactions != null && !reactions.isEmpty()) {
+                this.reactions = Collections.unmodifiableMap(new java.util.LinkedHashMap<>(reactions));
+            } else {
+                this.reactions = Collections.emptyMap();
+            }
+            this.myReaction = myReaction != null ? myReaction.trim() : "";
+        }
+
+        public BroadcastItem withReactionUpdate(@Nullable Map<String, Integer> nextReactions, @Nullable String nextMyReaction) {
+            return new BroadcastItem(id, title, message, type, sentAtMs, stickerDocId, stickerAccessHash,
+                    stickerDcId, stickerEmoji, imageUrl, stickerSetId, stickerSetAccessHash, stickerMimeType,
+                    isPinned, nextReactions, nextMyReaction);
+        }
+
+        public BroadcastItem withPinned(boolean nextPinned) {
+            return new BroadcastItem(id, title, message, type, sentAtMs, stickerDocId, stickerAccessHash,
+                    stickerDcId, stickerEmoji, imageUrl, stickerSetId, stickerSetAccessHash, stickerMimeType,
+                    nextPinned, reactions, myReaction);
+        }
+
+        public BroadcastItem withEditedContent(String nextTitle, String nextMessage) {
+            return new BroadcastItem(id, nextTitle, nextMessage, type, sentAtMs, stickerDocId, stickerAccessHash,
+                    stickerDcId, stickerEmoji, imageUrl, stickerSetId, stickerSetAccessHash, stickerMimeType,
+                    isPinned, reactions, myReaction);
         }
 
         public boolean hasSticker() {

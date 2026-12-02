@@ -22,6 +22,7 @@ import { serveCachedStorageMedia } from "../util/mediaCache";
 import { matchStudentEdgeCache, purgeEdgeCache, storeStudentEdgeCache } from "../util/edgeCache";
 import { getReadDb } from "../util/d1Session";
 import { getActiveEmojiPlacements } from "./emoji";
+import { hasCustomLeaderboardTheme, normalizeLeaderboardTheme, serializeLeaderboardTheme } from "../util/appConfig";
 
 const VALID_AI_LANGUAGES = new Set(["english", "hindi", "bilingual"]);
 const VALID_AI_DIFFICULTIES = new Set(["easy", "medium", "hard", "mixed"]);
@@ -184,6 +185,7 @@ function mapExamRow(row: ExamRow, emojiPlacement?: EmojiPlacementPublic) {
     parentExamId: row.parent_exam_id || "",
     publishMode: row.publish_mode || "inherit",
     displayOrder: Number(row.display_order || 0),
+    leaderboardTheme: normalizeLeaderboardTheme(row.leaderboard_theme),
     ...(emojiPlacement ? { emoji: emojiPlacement } : {}),
   };
 }
@@ -624,6 +626,16 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
     await db.prepare("ALTER TABLE exams ADD COLUMN cutoffs_json TEXT NOT NULL DEFAULT '{}'").run().catch(() => {});
   }
   add("cutoffs_json", cutoffsJson, body.cutoffs !== undefined);
+  const hasThemeUpdate = body.leaderboardTheme !== undefined || body.leaderboard_theme !== undefined;
+  let leaderboardThemeJson = existing.leaderboard_theme || "";
+  if (hasThemeUpdate) {
+    if (!examCols.has("leaderboard_theme")) {
+      await db.prepare("ALTER TABLE exams ADD COLUMN leaderboard_theme TEXT NOT NULL DEFAULT ''").run().catch(() => {});
+    }
+    const rawTheme = body.leaderboardTheme !== undefined ? body.leaderboardTheme : body.leaderboard_theme;
+    leaderboardThemeJson = serializeLeaderboardTheme(normalizeLeaderboardTheme(rawTheme));
+  }
+  add("leaderboard_theme", leaderboardThemeJson, hasThemeUpdate);
   if (!assignments.length) return c.json({ success: false, error: "No editable exam fields provided" }, 400);
   const destination = examDestinationGuard(body.examName !== undefined ? examName : undefined,
     body.parentExamId !== undefined ? parentExamId : undefined);
@@ -651,8 +663,57 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
     return c.json({ success: false, error: "An exam with this name already exists here" }, 409);
   }
   if (results[0]?.meta?.changes !== 1 || results[1]?.meta?.changes !== 1) throw new Error("Exam update confirmation unavailable");
-  await purgeEdgeCache(c, ["/api/exams", "/api/generated-tests"]);
+  await purgeEdgeCache(
+    c,
+    hasThemeUpdate ? ["/api/exams", "/api/generated-tests", "/api/leaderboard"] : ["/api/exams", "/api/generated-tests"]
+  );
   return c.json({ success: true });
+});
+
+// PUT /api/exams/:id/leaderboard-theme - Update or reset per-exam leaderboard theme override (Admin)
+examRoutes.put("/:id/leaderboard-theme", requirePermission("manage_exams"), async (c) => {
+  const id = c.req.param("id") || "";
+  const body = await c.req.json().catch(() => null);
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return c.json({ success: false, error: "Provide leaderboard theme settings" }, 400);
+  }
+  const db = c.env.DB;
+  const existing = await db.prepare("SELECT id, exam_name FROM exams WHERE id = ?").bind(id).first<{ id: string; exam_name: string }>();
+  if (!existing) {
+    return c.json({ success: false, error: "Exam not found" }, 404);
+  }
+  const examCols = await getTableColumns(db, "exams");
+  if (!examCols.has("leaderboard_theme")) {
+    await db.prepare("ALTER TABLE exams ADD COLUMN leaderboard_theme TEXT NOT NULL DEFAULT ''").run().catch(() => {});
+  }
+
+  const resetToGlobal = body.resetToGlobal === true;
+  const savedTheme = resetToGlobal
+    ? normalizeLeaderboardTheme({})
+    : normalizeLeaderboardTheme(body.leaderboardTheme ?? body.leaderboard_theme ?? body);
+  const serialized = resetToGlobal ? "" : serializeLeaderboardTheme(savedTheme);
+
+  const updateStmt = db.prepare("UPDATE exams SET leaderboard_theme = ? WHERE id = ?").bind(serialized, id);
+  const user = c.get("user");
+  const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
+    actionType: "EXAM_LEADERBOARD_THEME_UPDATED",
+    description: resetToGlobal
+      ? `Reset leaderboard theme to global default for '${existing.exam_name}'`
+      : `Updated leaderboard theme override for '${existing.exam_name}'`,
+    targetType: "exam",
+    targetId: id,
+    metadata: { resetToGlobal, leaderboardTheme: savedTheme },
+  });
+  await runBatch(db, [updateStmt, auditStmt]);
+  await purgeEdgeCache(c, ["/api/exams", "/api/leaderboard"]);
+  return c.json({
+    success: true,
+    data: {
+      examId: id,
+      leaderboardTheme: savedTheme,
+      isOverride: hasCustomLeaderboardTheme(savedTheme),
+    },
+  });
 });
 
 // PUT /api/exams/:id/image - Update image URL or base64 (Admin)

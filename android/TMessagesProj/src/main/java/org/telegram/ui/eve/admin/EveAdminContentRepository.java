@@ -376,6 +376,27 @@ public final class EveAdminContentRepository {
         core.invalidateContentCaches();
     }
 
+    public void editBroadcast(String token, String id, String title, String message) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("title", title != null ? title.trim() : "");
+            payload.put("message", message != null ? message.trim() : "");
+        } catch (JSONException ignored) {
+        }
+        core.client.putJsonRoot("/api/broadcasts/" + EveAdminRepoCore.encode(id), token, payload);
+        core.invalidateContentCaches();
+    }
+
+    public void pinBroadcast(String token, String id, boolean pinned) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("pinned", pinned);
+        } catch (JSONException ignored) {
+        }
+        core.client.postJsonRoot("/api/broadcasts/" + EveAdminRepoCore.encode(id) + "/pin", token, payload);
+        core.invalidateContentCaches();
+    }
+
     public int bulkDeleteBroadcasts(String token, List<String> ids) throws EveBackendClient.BackendException {
         JSONObject payload = new JSONObject();
         try {

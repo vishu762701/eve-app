@@ -479,14 +479,38 @@ public class EveAdminPremiumConfigFragment extends BaseFragment {
         if (activity == null || index < 0 || index >= benefits.size()) return;
         String current = benefits.get(index);
         List<String> actions = new ArrayList<>();
+        List<Integer> iconList = new ArrayList<>();
+        List<Boolean> destructiveList = new ArrayList<>();
         actions.add("Edit Benefit");
-        if (index > 0) actions.add("Move Up");
-        if (index < benefits.size() - 1) actions.add("Move Down");
+        iconList.add(R.drawable.msg_edit);
+        destructiveList.add(false);
+        if (index > 0) {
+            actions.add("Move Up");
+            iconList.add(R.drawable.msg_openin);
+            destructiveList.add(false);
+        }
+        if (index < benefits.size() - 1) {
+            actions.add("Move Down");
+            iconList.add(R.drawable.msg_download);
+            destructiveList.add(false);
+        }
         actions.add("Remove Benefit");
+        iconList.add(R.drawable.msg_delete);
+        destructiveList.add(true);
 
-        new AlertDialog.Builder(activity, getResourceProvider())
-                .setTitle(current)
-                .setItems(actions.toArray(new String[0]), (d, which) -> {
+        int[] icons = new int[iconList.size()];
+        boolean[] destructive = new boolean[destructiveList.size()];
+        for (int i = 0; i < iconList.size(); i++) {
+            icons[i] = iconList.get(i);
+            destructive[i] = destructiveList.get(i);
+        }
+        EveAdminDialogUi.showIconActionSheet(
+                this,
+                current,
+                actions.toArray(new CharSequence[0]),
+                icons,
+                destructive,
+                which -> {
                     String chosen = actions.get(which);
                     if ("Edit Benefit".equals(chosen)) {
                         promptEditText("Edit Benefit", current, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES, false, val -> {
@@ -510,9 +534,7 @@ public class EveAdminPremiumConfigFragment extends BaseFragment {
                         updateSubtitle();
                         updateList();
                     }
-                })
-                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
-                .show();
+                });
     }
 
     private void showStudentCheckoutPreview() {

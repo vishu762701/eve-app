@@ -374,6 +374,40 @@ public final class EveAdminSystemRepository {
         return EveAdminModels.AppConfigModel.fromJson(data);
     }
 
+    public org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme saveGlobalLeaderboardTheme(
+            String token,
+            org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme theme,
+            boolean applyToAllExams) throws EveBackendClient.BackendException {
+        org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme safeTheme =
+                theme != null ? theme : org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme.EMPTY;
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("leaderboardTheme", safeTheme.toJson());
+            payload.put("applyToAllExams", applyToAllExams);
+        } catch (JSONException ignored) {
+        }
+        JSONObject root = core.client.postJsonRoot("/api/admin/leaderboard-theme", token, payload);
+        JSONObject data = root != null ? root.optJSONObject("data") : null;
+        org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme saved =
+                data != null && data.optJSONObject("leaderboardTheme") != null
+                        ? org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme.fromJson(data.optJSONObject("leaderboardTheme"))
+                        : safeTheme;
+        core.invalidateConfigCaches();
+        if (applyToAllExams) {
+            core.invalidateExamAndTestCaches(null);
+        }
+        try {
+            String prevRaw = core.getSwrJson("app_config");
+            JSONObject cfgObj = !prevRaw.isEmpty() ? new JSONObject(prevRaw) : new JSONObject();
+            cfgObj.put("leaderboardTheme", saved.toJson());
+            cfgObj.put("leaderboard_theme", saved.toJson());
+            core.putSwrJson("app_config", cfgObj.toString());
+        } catch (Throwable ignored) {
+        }
+        org.telegram.ui.eve.exams.EveExamRepository.getInstance().onLeaderboardThemeUpdated(null, saved, applyToAllExams);
+        return saved;
+    }
+
     public EveAdminModels.AppConfigModel updateAppConfig(
             String token,
             int minVersionCode,

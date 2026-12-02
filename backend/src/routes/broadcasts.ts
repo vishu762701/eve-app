@@ -22,12 +22,23 @@ export const broadcastRoutes = new Hono<{ Bindings: Env; Variables: { user: Auth
 
 async function getNotificationColumnFlags(
   db: D1Database
-): Promise<{ hasStickers: boolean; hasStickerMeta: boolean; hasSchedule: boolean; hasMedia: boolean }> {
+): Promise<{
+  hasStickers: boolean;
+  hasStickerMeta: boolean;
+  hasSchedule: boolean;
+  hasMedia: boolean;
+  hasPinned: boolean;
+  hasReactionsTable: boolean;
+}> {
   try {
-    const { results } = await db
-      .prepare("PRAGMA table_info(notifications)")
-      .bind()
-      .all<{ name?: string }>();
+    const [{ results }, reactionsTable] = await Promise.all([
+      db.prepare("PRAGMA table_info(notifications)").bind().all<{ name?: string }>(),
+      db
+        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'broadcast_reactions' LIMIT 1")
+        .bind()
+        .first()
+        .catch(() => null),
+    ]);
     const names = new Set((results || []).map((r) => String(r?.name || "")));
     return {
       hasStickers:
@@ -44,10 +55,73 @@ async function getNotificationColumnFlags(
         names.has("status") &&
         names.has("updated_at"),
       hasMedia: names.has("image_url") && names.has("media_key"),
+      hasPinned: names.has("is_pinned"),
+      hasReactionsTable: Boolean(reactionsTable),
     };
   } catch {
-    return { hasStickers: false, hasStickerMeta: false, hasSchedule: false, hasMedia: false };
+    return {
+      hasStickers: false,
+      hasStickerMeta: false,
+      hasSchedule: false,
+      hasMedia: false,
+      hasPinned: false,
+      hasReactionsTable: false,
+    };
   }
+}
+
+async function loadBroadcastReactionsMap(
+  db: D1Database,
+  broadcastIds: string[],
+  userId?: string
+): Promise<{ countsById: Map<string, Record<string, number>>; myById: Map<string, string> }> {
+  const countsById = new Map<string, Record<string, number>>();
+  const myById = new Map<string, string>();
+  if (broadcastIds.length === 0) {
+    return { countsById, myById };
+  }
+  const placeholders = broadcastIds.map(() => "?").join(", ");
+  try {
+    const countRes = await db
+      .prepare(
+        `SELECT broadcast_id, emoji, COUNT(*) as cnt
+         FROM broadcast_reactions
+         WHERE broadcast_id IN (${placeholders})
+         GROUP BY broadcast_id, emoji`
+      )
+      .bind(...broadcastIds)
+      .all<{ broadcast_id: string; emoji: string; cnt: number }>();
+    for (const row of countRes.results || []) {
+      const bid = String(row.broadcast_id || "");
+      const em = String(row.emoji || "");
+      const cnt = Number(row.cnt || 0);
+      if (!bid || !em || cnt <= 0) continue;
+      let rec = countsById.get(bid);
+      if (!rec) {
+        rec = {};
+        countsById.set(bid, rec);
+      }
+      rec[em] = cnt;
+    }
+    if (userId) {
+      const myRes = await db
+        .prepare(
+          `SELECT broadcast_id, emoji
+           FROM broadcast_reactions
+           WHERE broadcast_id IN (${placeholders}) AND user_id = ?`
+        )
+        .bind(...broadcastIds, userId)
+        .all<{ broadcast_id: string; emoji: string }>();
+      for (const row of myRes.results || []) {
+        const bid = String(row.broadcast_id || "");
+        const em = String(row.emoji || "");
+        if (bid && em) {
+          myById.set(bid, em);
+        }
+      }
+    }
+  } catch {}
+  return { countsById, myById };
 }
 
 // GET /api/broadcasts - List broadcast notifications
@@ -64,7 +138,7 @@ broadcastRoutes.get("/", async (c) => {
   const user = c.get("user");
   const canSendBroadcasts = user?.isAdmin === true &&
     (await getAdminPermissions(db, user.email, c.env))?.rights.includes("send_broadcasts") === true;
-  const { hasSchedule } = await getNotificationColumnFlags(db);
+  const { hasSchedule, hasPinned, hasReactionsTable } = await getNotificationColumnFlags(db);
   const query = canSendBroadcasts
     ? "SELECT * FROM notifications ORDER BY CASE WHEN " +
       (hasSchedule ? "status = 'scheduled'" : "0") +
@@ -87,6 +161,10 @@ broadcastRoutes.get("/", async (c) => {
     broadcastPlacements = placements.broadcastPlacements;
   } catch {}
 
+  const { countsById, myById } = hasReactionsTable && eligible.length > 0
+    ? await loadBroadcastReactionsMap(db, eligible.map((r: any) => String(r.id)), user?.uid)
+    : { countsById: new Map<string, Record<string, number>>(), myById: new Map<string, string>() };
+
   const list = eligible.map((r: any) => ({
     id: r.id,
     title: typeof r.title === "string" ? r.title : "",
@@ -95,6 +173,9 @@ broadcastRoutes.get("/", async (c) => {
     ...(canSendBroadcasts ? { sentBy: r.sent_by } : {}),
     type: r.type,
     targetCategory: r.target_category || "All Users",
+    isPinned: hasPinned ? Boolean(r.is_pinned) : false,
+    reactions: countsById.get(String(r.id)) || {},
+    myReaction: myById.get(String(r.id)) || "",
     ...(hasSchedule
       ? {
           status: r.status || "sent",
@@ -442,63 +523,197 @@ broadcastRoutes.post("/", requirePermission("send_broadcasts"), async (c) => {
   }, 201);
 });
 
-// PUT /api/broadcasts/:id - Edit a pending scheduled broadcast before send
+// PUT /api/broadcasts/:id - Edit a pending scheduled broadcast OR an already-sent text broadcast (Admin)
 broadcastRoutes.put("/:id", requirePermission("send_broadcasts"), async (c) => {
   const user = c.get("user");
   const id = c.req.param("id");
   const body = await c.req.json().catch(() => null);
   if (!id || id.length > 128 || !body || typeof body !== "object" || Array.isArray(body)) {
-    return c.json({ success: false, error: "Invalid scheduled broadcast update payload" }, 400);
+    return c.json({ success: false, error: "Invalid broadcast update payload" }, 400);
   }
   const db = c.env.DB;
   const { hasSchedule } = await getNotificationColumnFlags(db);
-  if (!hasSchedule) {
-    return c.json({ success: false, error: "Scheduled broadcasts require migration 0039" }, 503);
-  }
   const existing = await db.prepare("SELECT * FROM notifications WHERE id = ?").bind(id).first<any>();
   if (!existing) {
     return c.json({ success: false, error: "Broadcast not found" }, 404);
   }
-  if (String(existing.status || "sent") !== "scheduled") {
-    return c.json({ success: false, error: "Only pending scheduled broadcasts can be edited before send" }, 409);
+  const currentStatus = hasSchedule ? String(existing.status || "sent") : "sent";
+  if (currentStatus === "cancelled") {
+    return c.json({ success: false, error: "Cancelled broadcasts cannot be edited" }, 409);
   }
+
   const nextTitle = typeof (body as any).title === "string" ? (body as any).title.trim() : String(existing.title || "");
   const nextMessage = typeof (body as any).message === "string"
     ? (body as any).message.trim()
     : (typeof (body as any).body === "string" ? (body as any).body.trim() : String(existing.message || ""));
-  if ((!nextTitle && !nextMessage && !existing.sticker_doc_id) || nextTitle.length > 120 || nextMessage.length > 4000) {
+  if ((!nextTitle && !nextMessage && !existing.sticker_doc_id && !existing.image_url) ||
+      nextTitle.length > 120 || nextMessage.length > 4000) {
     return c.json({ success: false, error: "Invalid broadcast title or message" }, 400);
   }
   const now = Date.now();
-  let nextScheduledAt = Number(existing.scheduled_at || existing.sent_at || 0);
-  if ((body as any).scheduledAt !== undefined && (body as any).scheduledAt !== null) {
-    const candidate = Number((body as any).scheduledAt);
-    if (!Number.isSafeInteger(candidate) || candidate <= now) {
-      return c.json({ success: false, error: "scheduledAt must be a future epoch millisecond timestamp" }, 400);
+
+  if (currentStatus === "scheduled") {
+    if (!hasSchedule) {
+      return c.json({ success: false, error: "Scheduled broadcasts require migration 0039" }, 503);
     }
-    nextScheduledAt = candidate;
+    let nextScheduledAt = Number(existing.scheduled_at || existing.sent_at || 0);
+    if ((body as any).scheduledAt !== undefined && (body as any).scheduledAt !== null) {
+      const candidate = Number((body as any).scheduledAt);
+      if (!Number.isSafeInteger(candidate) || candidate <= now) {
+        return c.json({ success: false, error: "scheduledAt must be a future epoch millisecond timestamp" }, 400);
+      }
+      nextScheduledAt = candidate;
+    }
+
+    const updateStmt = db
+      .prepare(
+        "UPDATE notifications SET title = ?, message = ?, scheduled_at = ?, sent_at = ?, updated_at = ? WHERE id = ? AND status = 'scheduled'"
+      )
+      .bind(nextTitle, nextMessage, nextScheduledAt, nextScheduledAt, now, id);
+    const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
+      actionType: "BROADCAST_SCHEDULE_UPDATED",
+      description: `Updated scheduled broadcast '${nextTitle || id}'`,
+      targetType: "broadcast",
+      targetId: id,
+      metadata: { title: nextTitle, scheduledAt: nextScheduledAt },
+      condition: { sql: "changes() = 1", bindings: [] },
+    });
+    const results = await db.batch([updateStmt, auditStmt]);
+    if ((results[0]?.meta?.changes ?? 0) !== 1) {
+      return c.json({ success: false, error: "Broadcast could not be updated; it may already have been sent or cancelled" }, 409);
+    }
+    return c.json({
+      success: true,
+      data: { id, title: nextTitle, message: nextMessage, scheduledAt: nextScheduledAt, sentAt: nextScheduledAt, status: "scheduled", updatedAt: now },
+    });
   }
 
-  const updateStmt = db
-    .prepare(
-      "UPDATE notifications SET title = ?, message = ?, scheduled_at = ?, sent_at = ?, updated_at = ? WHERE id = ? AND status = 'scheduled'"
-    )
-    .bind(nextTitle, nextMessage, nextScheduledAt, nextScheduledAt, now, id);
+  // Already-sent broadcast edit (reject schedule time changes on already-sent posts)
+  if ((body as any).scheduledAt !== undefined && (body as any).scheduledAt !== null) {
+    return c.json({ success: false, error: "Only pending scheduled broadcasts can change schedule time" }, 409);
+  }
+  const updateStmt = hasSchedule
+    ? db
+        .prepare("UPDATE notifications SET title = ?, message = ?, updated_at = ? WHERE id = ?")
+        .bind(nextTitle, nextMessage, now, id)
+    : db
+        .prepare("UPDATE notifications SET title = ?, message = ? WHERE id = ?")
+        .bind(nextTitle, nextMessage, id);
   const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
-    actionType: "BROADCAST_SCHEDULE_UPDATED",
-    description: `Updated scheduled broadcast '${nextTitle || id}'`,
+    actionType: "BROADCAST_EDITED",
+    description: `Edited broadcast '${nextTitle || nextMessage.slice(0, 40) || id}'`,
     targetType: "broadcast",
     targetId: id,
-    metadata: { title: nextTitle, scheduledAt: nextScheduledAt },
+    metadata: { title: nextTitle, messageLength: nextMessage.length },
     condition: { sql: "changes() = 1", bindings: [] },
   });
   const results = await db.batch([updateStmt, auditStmt]);
   if ((results[0]?.meta?.changes ?? 0) !== 1) {
-    return c.json({ success: false, error: "Broadcast could not be updated; it may already have been sent or cancelled" }, 409);
+    return c.json({ success: false, error: "Broadcast could not be updated" }, 409);
   }
   return c.json({
     success: true,
-    data: { id, title: nextTitle, message: nextMessage, scheduledAt: nextScheduledAt, sentAt: nextScheduledAt, status: "scheduled", updatedAt: now },
+    data: {
+      id,
+      title: nextTitle,
+      message: nextMessage,
+      sentAt: Number(existing.sent_at || 0),
+      status: "sent",
+      updatedAt: now,
+    },
+  });
+});
+
+// POST /api/broadcasts/:id/pin - Pin or unpin an Announcement post (Admin)
+broadcastRoutes.post("/:id/pin", requirePermission("send_broadcasts"), async (c) => {
+  const user = c.get("user");
+  const id = c.req.param("id");
+  const body = await c.req.json().catch(() => ({}));
+  if (!id || id.length > 128) {
+    return c.json({ success: false, error: "Invalid broadcast ID" }, 400);
+  }
+  const db = c.env.DB;
+  const { hasPinned } = await getNotificationColumnFlags(db);
+  if (!hasPinned) {
+    return c.json({ success: false, error: "Broadcast pinning requires migration 0045" }, 503);
+  }
+  const existing = await db.prepare("SELECT id, title, message, is_pinned FROM notifications WHERE id = ?").bind(id).first<any>();
+  if (!existing) {
+    return c.json({ success: false, error: "Broadcast not found" }, 404);
+  }
+  const nextPinned = typeof (body as any)?.pinned === "boolean"
+    ? Boolean((body as any).pinned)
+    : !Boolean(existing.is_pinned);
+
+  const stmts: D1PreparedStatement[] = [];
+  if (nextPinned) {
+    stmts.push(db.prepare("UPDATE notifications SET is_pinned = 0 WHERE is_pinned = 1 AND id != ?").bind(id));
+  }
+  stmts.push(db.prepare("UPDATE notifications SET is_pinned = ? WHERE id = ?").bind(nextPinned ? 1 : 0, id));
+  const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
+    actionType: nextPinned ? "BROADCAST_PINNED" : "BROADCAST_UNPINNED",
+    description: `${nextPinned ? "Pinned" : "Unpinned"} broadcast '${String(existing.title || existing.message || id).slice(0, 48)}'`,
+    targetType: "broadcast",
+    targetId: id,
+    metadata: { isPinned: nextPinned },
+    condition: { sql: "changes() = 1", bindings: [] },
+  });
+  stmts.push(auditStmt);
+  await db.batch(stmts);
+
+  return c.json({ success: true, data: { id, isPinned: nextPinned } });
+});
+
+// POST /api/broadcasts/:id/react - Toggle signed-in user's emoji reaction on a broadcast
+broadcastRoutes.post("/:id/react", async (c) => {
+  const user = c.get("user");
+  if (!user?.uid) {
+    return c.json({ success: false, error: "Authentication required" }, 401);
+  }
+  const id = c.req.param("id");
+  const body = await c.req.json().catch(() => null);
+  const rawEmoji = body && typeof body === "object" && !Array.isArray(body) ? (body as any).emoji : undefined;
+  const emoji = typeof rawEmoji === "string" ? rawEmoji.trim() : "";
+  if (!id || id.length > 128 || !emoji || emoji.length > 16 || /\s/.test(emoji)) {
+    return c.json({ success: false, error: "Provide a valid reaction emoji" }, 400);
+  }
+  const db = c.env.DB;
+  const { hasSchedule, hasReactionsTable } = await getNotificationColumnFlags(db);
+  if (!hasReactionsTable) {
+    return c.json({ success: false, error: "Broadcast reactions require migration 0045" }, 503);
+  }
+  const existing = await db.prepare("SELECT id, status FROM notifications WHERE id = ?").bind(id).first<any>();
+  if (!existing || (hasSchedule && existing.status && existing.status !== "sent")) {
+    return c.json({ success: false, error: "Broadcast not found" }, 404);
+  }
+
+  const current = await db
+    .prepare("SELECT emoji FROM broadcast_reactions WHERE broadcast_id = ? AND user_id = ?")
+    .bind(id, user.uid)
+    .first<{ emoji?: string }>();
+
+  let myReaction = "";
+  if (current && current.emoji === emoji) {
+    await db.prepare("DELETE FROM broadcast_reactions WHERE broadcast_id = ? AND user_id = ?").bind(id, user.uid).run();
+    myReaction = "";
+  } else {
+    await db
+      .prepare(
+        "INSERT OR REPLACE INTO broadcast_reactions (broadcast_id, user_id, emoji, created_at) VALUES (?, ?, ?, ?)"
+      )
+      .bind(id, user.uid, emoji, Date.now())
+      .run();
+    myReaction = emoji;
+  }
+
+  const { countsById } = await loadBroadcastReactionsMap(db, [id], user.uid);
+  return c.json({
+    success: true,
+    data: {
+      id,
+      reactions: countsById.get(id) || {},
+      myReaction,
+    },
   });
 });
 

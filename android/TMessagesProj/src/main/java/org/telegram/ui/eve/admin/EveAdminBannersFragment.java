@@ -405,28 +405,38 @@ public class EveAdminBannersFragment extends BaseFragment {
         Activity activity = getParentActivity();
         if (activity == null) return;
         String toggleText = banner.active ? "Hide Banner from Home" : "Activate Banner on Home";
-        String[] opts = new String[] {
+        CharSequence[] opts = new CharSequence[] {
                 "Edit Optional Link & Caption",
                 toggleText,
                 "Move Up",
                 "Move Down",
                 "Delete Banner"
         };
-        AlertDialog.Builder builder = new AlertDialog.Builder(activity, getResourceProvider());
-        builder.setTitle("Banner #" + (index + 1) + (banner.isVideo() ? " (Video)" : " (Photo)"));
-        builder.setItems(opts, (d, which) -> {
-            if (which == 0) {
-                promptEditLink(banner);
-            } else if (which == 1) {
-                toggleBannerStatus(banner);
-            } else if (which == 2 || which == 3) {
-                reorderBanner(banner, which == 2);
-            } else {
-                confirmDeleteBanner(banner);
-            }
-        });
-        builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
-        showDialog(builder.create());
+        int[] icons = new int[] {
+                R.drawable.msg_edit,
+                banner.active ? R.drawable.msg_archive : R.drawable.msg_select,
+                R.drawable.msg_openin,
+                R.drawable.msg_download,
+                R.drawable.msg_delete
+        };
+        boolean[] destructive = new boolean[] { false, false, false, false, true };
+        EveAdminDialogUi.showIconActionSheet(
+                this,
+                "Banner #" + (index + 1) + (banner.isVideo() ? " (Video)" : " (Photo)"),
+                opts,
+                icons,
+                destructive,
+                which -> {
+                    if (which == 0) {
+                        promptEditLink(banner);
+                    } else if (which == 1) {
+                        toggleBannerStatus(banner);
+                    } else if (which == 2 || which == 3) {
+                        reorderBanner(banner, which == 2);
+                    } else {
+                        confirmDeleteBanner(banner);
+                    }
+                });
     }
 
     private void toggleBannerStatus(EveAdminModels.BannerItem banner) {

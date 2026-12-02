@@ -105,6 +105,7 @@ public final class EveBackendClient {
         public final String officialTelegramSupportUsername;
         public final String aiProvider;
         public final String aiModel;
+        public final org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme leaderboardTheme;
 
         public AppConfigResult(
                 boolean maintenanceMode,
@@ -186,6 +187,34 @@ public final class EveBackendClient {
                 String officialTelegramSupportUsername,
                 String aiProvider,
                 String aiModel) {
+            this(maintenanceMode, maintenanceMessage, maintenanceEta, maintenanceStartAt, maintenanceEndAt,
+                    maintenanceBannerType, maintenanceAdminBypass, minSupportedVersionCode, latestVersionCode,
+                    updateUrl, updateMessage, defaultPublishMode, announcementChannelName, announcementChannelAvatarUrl,
+                    announcementChannelAvatarEmoji, officialTelegramChannelUsername, officialTelegramSupportUsername,
+                    aiProvider, aiModel, org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme.EMPTY);
+        }
+
+        public AppConfigResult(
+                boolean maintenanceMode,
+                String maintenanceMessage,
+                String maintenanceEta,
+                long maintenanceStartAt,
+                long maintenanceEndAt,
+                String maintenanceBannerType,
+                boolean maintenanceAdminBypass,
+                int minSupportedVersionCode,
+                int latestVersionCode,
+                String updateUrl,
+                String updateMessage,
+                String defaultPublishMode,
+                String announcementChannelName,
+                String announcementChannelAvatarUrl,
+                String announcementChannelAvatarEmoji,
+                String officialTelegramChannelUsername,
+                String officialTelegramSupportUsername,
+                String aiProvider,
+                String aiModel,
+                org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme leaderboardTheme) {
             this.maintenanceMode = maintenanceMode;
             this.maintenanceMessage = maintenanceMessage != null ? maintenanceMessage : "";
             this.maintenanceEta = maintenanceEta != null ? maintenanceEta.trim() : "";
@@ -207,6 +236,9 @@ public final class EveBackendClient {
             String cleanProvider = aiProvider != null ? aiProvider.trim().toLowerCase(java.util.Locale.US) : "auto";
             this.aiProvider = cleanProvider.isEmpty() ? "auto" : cleanProvider;
             this.aiModel = aiModel != null ? aiModel.trim() : "";
+            this.leaderboardTheme = leaderboardTheme != null
+                    ? leaderboardTheme
+                    : org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme.EMPTY;
         }
 
         public JSONObject toJson() {
@@ -231,6 +263,7 @@ public final class EveBackendClient {
                 obj.put("officialTelegramSupportUsername", officialTelegramSupportUsername);
                 obj.put("aiProvider", aiProvider);
                 obj.put("aiModel", aiModel);
+                obj.put("leaderboardTheme", leaderboardTheme.toJson());
             } catch (JSONException ignored) {
             }
             return obj;
@@ -282,9 +315,15 @@ public final class EveBackendClient {
                     optCleanString(data, "ai_provider", "auto"));
             String aiModel = optCleanString(data, "aiModel",
                     optCleanString(data, "ai_model", ""));
+            JSONObject lbThemeObj = data.optJSONObject("leaderboardTheme");
+            if (lbThemeObj == null) {
+                lbThemeObj = data.optJSONObject("leaderboard_theme");
+            }
+            org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme lbTheme =
+                    org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme.fromJson(lbThemeObj);
             return new AppConfigResult(maint, msg, eta, startAt, endAt, bannerType, adminBypass,
                     minVer, latestVer, updUrl, updMsg, pub, chName, chAvatar, chAvatarEmoji,
-                    tgChannel, tgSupport, aiProvider, aiModel);
+                    tgChannel, tgSupport, aiProvider, aiModel, lbTheme);
         }
     }
 

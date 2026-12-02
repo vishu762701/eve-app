@@ -1000,17 +1000,18 @@ public final class EveAdminConfigSubScreens {
             Activity act = getParentActivity();
             if (act == null) return;
             final int[] optionsMs = new int[]{10000, 15000, 20000, 30000, 45000, 60000, 90000};
-            final String[] labels = new String[]{"10 seconds", "15 seconds", "20 seconds", "30 seconds (Default)", "45 seconds", "60 seconds", "90 seconds"};
-            new AlertDialog.Builder(act, getResourceProvider())
-                    .setTitle("Provider Request Timeout")
-                    .setItems(labels, (d, which) -> {
+            final CharSequence[] labels = new CharSequence[]{"10 seconds", "15 seconds", "20 seconds", "30 seconds (Default)", "45 seconds", "60 seconds", "90 seconds"};
+            EveAdminDialogUi.showIconActionSheet(
+                    this,
+                    "Provider Request Timeout",
+                    labels,
+                    EveAdminDialogUi.uniformIcons(labels.length, R.drawable.msg_recent),
+                    which -> {
                         if (which >= 0 && which < optionsMs.length) {
                             timeoutMs = optionsMs[which];
                             refresh();
                         }
-                    })
-                    .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
-                    .show();
+                    });
         }
 
         private void testProviderConnection(String provider) {

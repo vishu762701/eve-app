@@ -406,24 +406,23 @@ public class EveAdminPackManagerFragment extends BaseFragment {
         Activity activity = getParentActivity();
         if (activity == null) return;
         String[] presets = new String[] { "popular", "study" };
-        new AlertDialog.Builder(activity)
-                .setTitle("Import Google Noto Animated Emoji")
-                .setItems(new String[] { "Popular Pack (10 emojis)", "Study Pack (6 emojis)" }, (d, which) -> {
-                    repo.importNotoPresetAsync(presets[which], new EvePackRepository.Callback<String>() {
-                        @Override
-                        public void onSuccess(String message) {
-                            BulletinFactory.of(EveAdminPackManagerFragment.this).createSimpleBulletin(R.raw.contact_check, message).show();
-                            refreshCatalog();
-                        }
+        org.telegram.ui.eve.admin.EveAdminDialogUi.showIconActionSheet(
+                this,
+                "Import Google Noto Animated Emoji",
+                new CharSequence[] { "Popular Pack (10 emojis)", "Study Pack (6 emojis)" },
+                new int[] { R.drawable.msg_emoji_activities, R.drawable.msg_emoji_objects },
+                which -> repo.importNotoPresetAsync(presets[which], new EvePackRepository.Callback<String>() {
+                    @Override
+                    public void onSuccess(String message) {
+                        BulletinFactory.of(EveAdminPackManagerFragment.this).createSimpleBulletin(R.raw.contact_check, message).show();
+                        refreshCatalog();
+                    }
 
-                        @Override
-                        public void onError(String message, int httpStatus, String serverCode) {
-                            BulletinFactory.of(EveAdminPackManagerFragment.this).createErrorBulletin(message).show();
-                        }
-                    });
-                })
-                .setNegativeButton("Cancel", null)
-                .show();
+                    @Override
+                    public void onError(String message, int httpStatus, String serverCode) {
+                        BulletinFactory.of(EveAdminPackManagerFragment.this).createErrorBulletin(message).show();
+                    }
+                }));
     }
 
     private void showPackActionsDialog(EvePackModels.AdminPackSummary pack) {
@@ -433,7 +432,7 @@ public class EveAdminPackManagerFragment extends BaseFragment {
         boolean isPublished = "published".equalsIgnoreCase(pack.publicationStatus);
         boolean isPremium = "premium".equalsIgnoreCase(pack.accessTier);
 
-        String[] options = new String[] {
+        CharSequence[] options = new CharSequence[] {
                 "Preview Pack Before Publish",
                 "Upload Asset (.json / .tgs / .webm / .webp / .png)",
                 isPublished ? "Unpublish Pack" : "Publish Pack",
@@ -442,10 +441,24 @@ public class EveAdminPackManagerFragment extends BaseFragment {
                 pack.featured ? "Remove from Featured" : "Mark as Featured",
                 "Delete Pack Permanently"
         };
+        int[] icons = new int[] {
+                R.drawable.msg_openin,
+                R.drawable.msg_addphoto,
+                isPublished ? R.drawable.msg_archive : R.drawable.msg_select,
+                pack.enabled ? R.drawable.msg_block : R.drawable.msg_select,
+                R.drawable.settings_premium,
+                R.drawable.settings_stars,
+                R.drawable.msg_delete
+        };
+        boolean[] destructive = new boolean[] { false, false, false, false, false, false, true };
 
-        new AlertDialog.Builder(activity)
-                .setTitle(pack.title + " (" + pack.itemCount + " items)")
-                .setItems(options, (d, which) -> {
+        org.telegram.ui.eve.admin.EveAdminDialogUi.showIconActionSheet(
+                this,
+                pack.title + " (" + pack.itemCount + " items)",
+                options,
+                icons,
+                destructive,
+                which -> {
                     switch (which) {
                         case 0:
                             EvePackModels.PackSummary summary = new EvePackModels.PackSummary(
@@ -490,9 +503,7 @@ public class EveAdminPackManagerFragment extends BaseFragment {
                                     .show();
                             break;
                     }
-                })
-                .setNegativeButton("Close", null)
-                .show();
+                });
     }
 
     private void promptAssetUpload(EvePackModels.AdminPackSummary pack) {

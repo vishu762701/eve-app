@@ -347,16 +347,17 @@ public class EveAdminModerationInboxFragment extends BaseFragment {
         });
         builder.setNeutralButton("Change Status", (d, w) -> {
             String reply = replyInput.getText() != null ? replyInput.getText().toString().trim() : "";
-            new AlertDialog.Builder(activity, rp)
-                    .setTitle("Select Status")
-                    .setItems(statuses, (dd, which) -> {
+            EveAdminDialogUi.showIconActionSheet(
+                    this,
+                    "Select Status",
+                    statuses,
+                    new int[] { R.drawable.msg_warning, R.drawable.msg_recent, R.drawable.msg_select },
+                    which -> {
                         if (which >= 0 && which < vals.length) {
                             chosenStatus[0] = vals[which];
                             updateItem(item, chosenStatus[0], reply);
                         }
-                    })
-                    .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
-                    .show();
+                    });
         });
         builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
         showDialog(builder.create());
@@ -388,13 +389,20 @@ public class EveAdminModerationInboxFragment extends BaseFragment {
     private void showFilterDialog() {
         Activity activity = getParentActivity();
         if (activity == null) return;
-        String[] labels = new String[] {
+        CharSequence[] labels = new CharSequence[] {
                 "All Items", "Status: New", "Status: In Progress", "Status: Resolved",
                 "Only Question Reports", "Only Student Feedback"
         };
-        showDialog(new AlertDialog.Builder(activity, getResourceProvider())
-                .setTitle("Filter Moderation Inbox")
-                .setItems(labels, (d, which) -> {
+        int[] icons = new int[] {
+                R.drawable.msg_list, R.drawable.msg_warning, R.drawable.msg_recent, R.drawable.msg_select,
+                R.drawable.msg_report, R.drawable.msg_discuss
+        };
+        EveAdminDialogUi.showIconActionSheet(
+                this,
+                "Filter Moderation Inbox",
+                labels,
+                icons,
+                which -> {
                     switch (which) {
                         case 0:
                             statusFilter = "all";
@@ -417,9 +425,7 @@ public class EveAdminModerationInboxFragment extends BaseFragment {
                             break;
                     }
                     reload();
-                })
-                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
-                .show());
+                });
     }
 
     private static String formatStatusLabel(String status) {

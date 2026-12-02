@@ -502,29 +502,33 @@ public class EveAdminStudentsFragment extends BaseFragment {
             labels.add(cat);
             values.add(cat);
         }
-        new AlertDialog.Builder(act, getResourceProvider())
-                .setTitle("Filter by Exam Category")
-                .setItems(labels.toArray(new String[0]), (d, which) -> {
+        int[] icons = EveAdminDialogUi.uniformIcons(labels.size(), R.drawable.msg_folders);
+        icons[0] = R.drawable.msg_list;
+        EveAdminDialogUi.showIconActionSheet(
+                this,
+                "Filter by Exam Category",
+                labels.toArray(new CharSequence[0]),
+                icons,
+                which -> {
                     currentCategory = values.get(which);
                     loadPage(1, false);
-                })
-                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
-                .show();
+                });
     }
 
     private void showSortPicker() {
         Activity act = getParentActivity();
         if (act == null) return;
-        final String[] labels = new String[]{"Last Active", "Newest Joined", "Name (A–Z)"};
+        final CharSequence[] labels = new CharSequence[]{"Last Active", "Newest Joined", "Name (A–Z)"};
         final String[] values = new String[]{SORT_LAST_ACTIVE, SORT_NEWEST_JOINED, SORT_NAME};
-        new AlertDialog.Builder(act, getResourceProvider())
-                .setTitle("Sort Students")
-                .setItems(labels, (d, which) -> {
+        EveAdminDialogUi.showIconActionSheet(
+                this,
+                "Sort Students",
+                labels,
+                new int[]{R.drawable.msg_recent, R.drawable.msg_calendar2, R.drawable.msg_list},
+                which -> {
                     currentSort = values[which];
                     loadPage(1, false);
-                })
-                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
-                .show();
+                });
     }
 
     private void confirmBulkStatus(boolean suspend) {

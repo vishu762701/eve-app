@@ -2,7 +2,7 @@
 // Admin Configuration, Channel Metadata, Floating Link, AI Health & Usage Routes
 // ============================================================================
 
-import { Hono } from "hono";
+import { Context, Hono } from "hono";
 import { validateReformatInput, reformatExplanationWithAi } from "../../ai/explanationReformat";
 import { classifyGeminiError, getGeminiApiKeys, getModelChain } from "../../ai/generator";
 import { requirePermission } from "../../middleware/authMiddleware";
@@ -11,6 +11,7 @@ import { AssetStorage } from "../../storage";
 import {
   AiConcreteProviderName,
   CONCRETE_AI_PROVIDERS,
+  hasCustomLeaderboardTheme,
   MAX_AI_TIMEOUT_MS,
   MAX_MAINTENANCE_MESSAGE_CHARS,
   MIN_AI_TIMEOUT_MS,
@@ -18,6 +19,7 @@ import {
   normalizeAppConfigObject,
   normalizeEnabledProviders,
   normalizeFailoverOrder,
+  normalizeLeaderboardTheme,
   normalizeMaintenanceBannerType,
   readAppConfig,
   sanitizeTelegramAtUsername,
@@ -68,8 +70,8 @@ adminConfigRoutes.get("/app-config", requirePermission("manage_config_maintenanc
   }
 });
 
-// PUT /api/admin/config - Update app configuration
-adminConfigRoutes.put("/config", requirePermission("manage_config_maintenance"), async (c) => {
+// PUT /api/admin/config & /api/admin/app-config - Update app configuration
+async function handleUpdateAppConfig(c: Context<AdminAppEnv>) {
   const body = await c.req.json().catch(() => null);
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     return adminError(c, 400, "INVALID_CONFIG_PAYLOAD", "Configuration must be a JSON object");
@@ -381,6 +383,12 @@ adminConfigRoutes.put("/config", requirePermission("manage_config_maintenance"),
     aiTimeoutMs = t;
   }
 
+  const rawLbThemeProvided =
+    body.leaderboard_theme !== undefined ? body.leaderboard_theme : body.leaderboardTheme;
+  const leaderboardTheme = normalizeLeaderboardTheme(
+    rawLbThemeProvided !== undefined ? rawLbThemeProvided : (prevConfig.leaderboard_theme ?? prevConfig.leaderboardTheme)
+  );
+
   const configObj: Record<string, any> = {
     ...prevConfig,
     minimum_supported_version_code: minVersion,
@@ -447,6 +455,10 @@ adminConfigRoutes.put("/config", requirePermission("manage_config_maintenance"),
   }
   if (rawTgSupportProvided !== undefined || prevConfig.official_telegram_support_username !== undefined) {
     configObj.official_telegram_support_username = officialTelegramSupportUsername;
+  }
+  if (rawLbThemeProvided !== undefined || prevConfig.leaderboard_theme !== undefined || prevConfig.leaderboardTheme !== undefined) {
+    configObj.leaderboard_theme = leaderboardTheme;
+    configObj.leaderboardTheme = leaderboardTheme;
   }
 
   const patch: Record<string, any> = {};
@@ -526,6 +538,10 @@ adminConfigRoutes.put("/config", requirePermission("manage_config_maintenance"),
     patch.ai_timeout_ms = aiTimeoutMs;
     patch.aiTimeoutMs = aiTimeoutMs;
   }
+  if (rawLbThemeProvided !== undefined) {
+    patch.leaderboard_theme = leaderboardTheme;
+    patch.leaderboardTheme = leaderboardTheme;
+  }
 
   const prevNorm = normalizeAppConfigObject(prevConfig);
   const diffEntries: string[] = [];
@@ -581,7 +597,10 @@ adminConfigRoutes.put("/config", requirePermission("manage_config_maintenance"),
     });
 
     await runBatch(db, [saveStmt, auditStmt]);
-    await purgeEdgeCache(c, ["/api/app-config"]);
+    await purgeEdgeCache(
+      c,
+      rawLbThemeProvided !== undefined ? ["/api/app-config", "/api/leaderboard"] : ["/api/app-config"]
+    );
 
     const saved = await db.prepare("SELECT body FROM app_content WHERE id = 'app_config'").first<{ body: string }>();
     if (!saved) throw new Error("Configuration readback unavailable");
@@ -589,6 +608,76 @@ adminConfigRoutes.put("/config", requirePermission("manage_config_maintenance"),
   } catch (err: any) {
     console.error("[admin/config] save failed:", err);
     return adminError(c, 500, "CONFIG_SAVE_FAILED", "Unable to save configuration");
+  }
+}
+
+adminConfigRoutes.put("/config", requirePermission("manage_config_maintenance"), handleUpdateAppConfig);
+adminConfigRoutes.put("/app-config", requirePermission("manage_config_maintenance"), handleUpdateAppConfig);
+
+// POST /api/admin/leaderboard-theme - Update global leaderboard theme and optionally clear per-exam overrides
+adminConfigRoutes.post("/leaderboard-theme", requirePermission("manage_config_maintenance"), async (c) => {
+  const user = c.get("user");
+  const db = c.env.DB;
+  const body = await c.req.json().catch(() => null);
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return adminError(c, 400, "INVALID_LEADERBOARD_THEME", "Provide leaderboard theme settings");
+  }
+
+  const rawTheme = body.leaderboardTheme ?? body.leaderboard_theme ?? body;
+  const leaderboardTheme = normalizeLeaderboardTheme(rawTheme);
+  const applyToAllExams = body.applyToAllExams === true;
+
+  try {
+    const prev = await readAppConfig(db).catch(() => normalizeAppConfigObject({}));
+    const updated = normalizeAppConfigObject({
+      ...prev,
+      leaderboard_theme: leaderboardTheme,
+      leaderboardTheme,
+    });
+    const patch = {
+      leaderboard_theme: leaderboardTheme,
+      leaderboardTheme,
+    };
+    const now = Date.now();
+    const saveStmt = db
+      .prepare(
+        "INSERT INTO app_content (id, title, body, updated_at, updated_by) VALUES ('app_config', 'App Configuration', ?, ?, ?) ON CONFLICT(id) DO UPDATE SET body = json_patch(app_content.body, ?), updated_at = excluded.updated_at, updated_by = excluded.updated_by"
+      )
+      .bind(JSON.stringify(updated), now, user?.email || "admin", JSON.stringify(patch));
+
+    const stmts: any[] = [saveStmt];
+    if (applyToAllExams) {
+      await db.prepare("ALTER TABLE exams ADD COLUMN leaderboard_theme TEXT NOT NULL DEFAULT ''").run().catch(() => {});
+      stmts.push(db.prepare("UPDATE exams SET leaderboard_theme = ''"));
+    }
+
+    const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
+      actionType: "LEADERBOARD_THEME_UPDATED",
+      description: applyToAllExams
+        ? "Updated global leaderboard theme and applied to all exams"
+        : "Updated global leaderboard theme",
+      targetType: "app_content",
+      targetId: "app_config",
+      metadata: {
+        leaderboardTheme,
+        hasCustom: hasCustomLeaderboardTheme(leaderboardTheme),
+        applyToAllExams,
+      },
+    });
+    stmts.push(auditStmt);
+
+    await runBatch(db, stmts);
+    await purgeEdgeCache(c, ["/api/app-config", "/api/exams", "/api/leaderboard"]);
+    return c.json({
+      success: true,
+      data: {
+        leaderboardTheme,
+        applyToAllExams,
+      },
+    });
+  } catch (err: any) {
+    console.error("[admin/leaderboard-theme] save failed:", err);
+    return adminError(c, 500, "LEADERBOARD_THEME_SAVE_FAILED", "Unable to save leaderboard theme");
   }
 });
 

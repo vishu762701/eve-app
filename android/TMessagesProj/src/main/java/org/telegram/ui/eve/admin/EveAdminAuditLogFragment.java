@@ -383,9 +383,14 @@ public class EveAdminAuditLogFragment extends BaseFragment {
             options.add(formatActorName(actor) + " (" + actor + ")");
             values.add(actor);
         }
-        showDialog(new AlertDialog.Builder(activity, getResourceProvider())
-                .setTitle("Filter Recent Actions by Admin")
-                .setItems(options.toArray(new String[0]), (d, which) -> {
+        int[] icons = EveAdminDialogUi.uniformIcons(options.size(), R.drawable.settings_account);
+        icons[0] = R.drawable.msg_list;
+        EveAdminDialogUi.showIconActionSheet(
+                this,
+                "Filter Recent Actions by Admin",
+                options.toArray(new CharSequence[0]),
+                icons,
+                which -> {
                     if (which >= 0 && which < values.size()) {
                         String chosen = values.get(which);
                         selectedAdminEmail = TextUtils.isEmpty(chosen) ? null : chosen;
@@ -394,9 +399,7 @@ public class EveAdminAuditLogFragment extends BaseFragment {
                         }
                         applyFilter(searchQuery);
                     }
-                })
-                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
-                .create());
+                });
     }
 
     private void exportFilteredAuditLogs() {

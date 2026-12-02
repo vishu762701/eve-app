@@ -56,6 +56,10 @@ public class EveTelegramPollCardView extends FrameLayout implements Theme.Colora
         void onDeletePoll(EvePollModel poll);
     }
 
+    public interface CardTapListener {
+        void onCardTapped(View cardView, EvePollModel poll);
+    }
+
     private final Theme.ResourcesProvider resourcesProvider;
     private final LinearLayout bubbleContainer;
     private final TextView questionView;
@@ -74,6 +78,8 @@ public class EveTelegramPollCardView extends FrameLayout implements Theme.Colora
     private int submittingOptionIndex = -1;
     private StudentVoteListener studentListener;
     private AdminActionListener adminListener;
+    private CardTapListener cardTapListener;
+    private boolean hideTimestamp;
 
     private final List<OptionRowHolder> optionHolders = new ArrayList<>();
     private ValueAnimator resultsAnimator;
@@ -155,6 +161,11 @@ public class EveTelegramPollCardView extends FrameLayout implements Theme.Colora
                 adminListener.onDeletePoll(poll);
             }
         });
+        bubbleContainer.setOnClickListener(v -> {
+            if (poll != null && cardTapListener != null) {
+                cardTapListener.onCardTapped(bubbleContainer, poll);
+            }
+        });
 
         updateColors();
     }
@@ -165,11 +176,25 @@ public class EveTelegramPollCardView extends FrameLayout implements Theme.Colora
             int submittingOptionIndex,
             @Nullable StudentVoteListener studentListener,
             @Nullable AdminActionListener adminListener) {
+        bind(poll, adminPreviewMode, submittingOptionIndex, false, studentListener, adminListener, null);
+    }
+
+    public void bind(
+            @NonNull EvePollModel poll,
+            boolean adminPreviewMode,
+            int submittingOptionIndex,
+            boolean hideTimestamp,
+            @Nullable StudentVoteListener studentListener,
+            @Nullable AdminActionListener adminListener,
+            @Nullable CardTapListener cardTapListener) {
         this.poll = poll;
         this.adminPreviewMode = adminPreviewMode;
         this.submittingOptionIndex = submittingOptionIndex;
+        this.hideTimestamp = hideTimestamp;
         this.studentListener = studentListener;
         this.adminListener = adminListener;
+        this.cardTapListener = cardTapListener;
+        bubbleContainer.setClickable(cardTapListener != null);
 
         EveAnimatedEmojiHelper.bindText(questionView, poll.question);
 
@@ -204,7 +229,9 @@ public class EveTelegramPollCardView extends FrameLayout implements Theme.Colora
         } else {
             votesLabel = poll.totalVotes + " answers";
         }
-        String dateLabel = poll.createdAt > 0L ? (" • " + EveAdminUiChrome.formatDate(poll.createdAt)) : "";
+        String dateLabel = (!hideTimestamp && poll.createdAt > 0L)
+                ? (" • " + EveAdminUiChrome.formatDate(poll.createdAt))
+                : "";
         footerView.setText(votesLabel + dateLabel);
 
         boolean showAdmin = adminListener != null;
@@ -562,8 +589,10 @@ public class EveTelegramPollCardView extends FrameLayout implements Theme.Colora
         public final EvePollModel poll;
         public final boolean adminPreviewMode;
         public final int submittingOptionIndex;
+        public final boolean hideTimestamp;
         @Nullable public final StudentVoteListener studentListener;
         @Nullable public final AdminActionListener adminListener;
+        @Nullable public final CardTapListener cardTapListener;
 
         public Payload(
                 EvePollModel poll,
@@ -571,11 +600,24 @@ public class EveTelegramPollCardView extends FrameLayout implements Theme.Colora
                 int submittingOptionIndex,
                 @Nullable StudentVoteListener studentListener,
                 @Nullable AdminActionListener adminListener) {
+            this(poll, adminPreviewMode, submittingOptionIndex, false, studentListener, adminListener, null);
+        }
+
+        public Payload(
+                EvePollModel poll,
+                boolean adminPreviewMode,
+                int submittingOptionIndex,
+                boolean hideTimestamp,
+                @Nullable StudentVoteListener studentListener,
+                @Nullable AdminActionListener adminListener,
+                @Nullable CardTapListener cardTapListener) {
             this.poll = poll;
             this.adminPreviewMode = adminPreviewMode;
             this.submittingOptionIndex = submittingOptionIndex;
+            this.hideTimestamp = hideTimestamp;
             this.studentListener = studentListener;
             this.adminListener = adminListener;
+            this.cardTapListener = cardTapListener;
         }
     }
 
@@ -602,8 +644,10 @@ public class EveTelegramPollCardView extends FrameLayout implements Theme.Colora
                         p.poll,
                         p.adminPreviewMode,
                         p.submittingOptionIndex,
+                        p.hideTimestamp,
                         p.studentListener,
-                        p.adminListener
+                        p.adminListener,
+                        p.cardTapListener
                 );
             }
         }

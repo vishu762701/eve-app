@@ -73,6 +73,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
     private static final int ID_MOD_ANNOUNCEMENTS_QUIZZES = 1105;
     private static final int ID_MOD_AI_PROMPT_STUDIO = 1106;
     private static final int ID_MOD_TEST_REVIEW_QUEUE = 1107;
+    private static final int ID_MOD_LEADERBOARD_APPEARANCE = 1108;
 
     // 2. People
     private static final int ID_MOD_STUDENTS = 1301;
@@ -582,6 +583,15 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                         "Searchable exam picker & AI mock test prompt templates",
                         null));
             }
+            if (EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_CONFIG_MAINTENANCE)) {
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        ID_MOD_LEADERBOARD_APPEARANCE,
+                        IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
+                        R.drawable.msg_palette,
+                        "Leaderboard Appearance",
+                        "Global animated hero icon & top-3 podium badges",
+                        null));
+            }
             items.add(UItem.asShadow(null));
         }
 
@@ -751,6 +761,9 @@ public class EveAdminControlCenterActivity extends BaseFragment {
             case ID_MOD_AI_PROMPT_STUDIO:
                 openAiPromptStudio();
                 break;
+            case ID_MOD_LEADERBOARD_APPEARANCE:
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminLeaderboardThemeFragment());
+                break;
             case ID_MOD_STUDENTS:
                 EveAdminUiChrome.safePresentFragment(this, new EveAdminStudentsFragment());
                 break;
@@ -849,6 +862,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                 { ID_MOD_BANNERS, "Home Banners", "Content" },
                 { ID_MOD_ANNOUNCEMENTS_QUIZZES, "Announcements & Quizzes", "Content" },
                 { ID_MOD_AI_PROMPT_STUDIO, "AI Prompt Studio", "Content" },
+                { ID_MOD_LEADERBOARD_APPEARANCE, "Leaderboard Appearance", "Content" },
                 { ID_MOD_STUDENTS, "Students", "People" },
                 { ID_MOD_ADMINS, "Admin Roles", "People" },
                 { ID_MOD_PREMIUM_HUB, "Premium & Payments", "Revenue" },

@@ -382,6 +382,20 @@ public class EveStudentExamExecutionTest {
 
         java.util.List<String> dialogActions = org.telegram.ui.eve.exams.EveExamTestsFragment.getLaunchDialogActionOrder();
         assertEquals(java.util.Arrays.asList("Start Test", "Leaderboard", "Cancel"), dialogActions);
+        assertEquals(
+                java.util.Arrays.asList("Retake Test", "Leaderboard", "Cancel"),
+                org.telegram.ui.eve.exams.EveExamTestsFragment.getLaunchDialogActionOrder(true));
+
+        EveExamModels.ExamSummary negFractionExam = new EveExamModels.ExamSummary(
+                "ex-neg", "SSC CGL", 30, "SSC", 20, "Test 1", "1/3",
+                "", "live", 0L, 1, "Mock 1", 0, false, "", "", -1);
+        assertEquals("20 Questions \u2022 30 Min \u2022 -1/3 Negative",
+                EveExamTestsFragment.buildLaunchDialogMetadata(negFractionExam, launchTest));
+        EveExamModels.ExamSummary noNegExam = new EveExamModels.ExamSummary(
+                "ex-noneg", "SSC CGL", 30, "SSC", 20, "Test 1", "0",
+                "", "live", 0L, 1, "Mock 1", 0, false, "", "", -1);
+        assertEquals("20 Questions \u2022 30 Min \u2022 No Negative",
+                EveExamTestsFragment.buildLaunchDialogMetadata(noNegExam, launchTest));
 
         // 9. Animated avatar descriptor (tg_anim & tg_anim_st) roundtrip & AvatarConstructor local-only unlock flag
         String animDesc = EveAnimatedEmojiHelper.encodeAnimatedAvatarDescriptor(
@@ -574,5 +588,50 @@ public class EveStudentExamExecutionTest {
         assertEquals("", parsedAdminBc.get(0).title);
         assertEquals("", parsedAdminBc.get(1).title);
         assertEquals("5368324170671202286", parsedAdminBc.get(1).stickerDocId);
+
+        // Phase 1 Announcements: fixed Telegram sticker/emoji sizing, quick reactions, pin & edit immutability
+        assertEquals(160, EveAnnouncementsFragment.getFixedStickerSizeDp());
+        assertEquals(96, EveAnnouncementsFragment.resolveFloatingEmojiDipSize(1));
+        assertEquals(64, EveAnnouncementsFragment.resolveFloatingEmojiDipSize(2));
+        assertEquals(64, EveAnnouncementsFragment.resolveFloatingEmojiDipSize(3));
+        assertEquals(7, EveAnnouncementsFragment.getQuickReactionEmojis().size());
+        EveExamModels.BroadcastItem reacted = parsedStudentBc.get(0)
+                .withReactionUpdate(java.util.Collections.singletonMap("❤️", 3), "❤️")
+                .withPinned(true)
+                .withEditedContent("", "Updated announcement");
+        assertTrue(reacted.isPinned);
+        assertEquals("❤️", reacted.myReaction);
+        assertEquals(Integer.valueOf(3), reacted.reactions.get("❤️"));
+        assertEquals("Updated announcement", reacted.message);
+
+        // Phase 3 LeaderboardTheme: global vs per-exam override, JSON roundtrip, and admin editor construction
+        EveExamModels.LeaderboardTheme globalLbTheme = EveExamModels.LeaderboardTheme.fromJson(
+                new org.json.JSONObject()
+                        .put("heroIcon", "tg_anim:1001")
+                        .put("rank1Icon", "[tg_emoji:2001:🥇]")
+                        .put("rank2Icon", "")
+                        .put("rank3Icon", ""));
+        assertEquals("tg_anim:1001", globalLbTheme.heroIcon);
+        assertTrue(globalLbTheme.hasCustomIcons());
+        EveExamModels.LeaderboardTheme partialOverride = new EveExamModels.LeaderboardTheme(
+                "tg_anim_st:9001:10:20", "", "[tg_emoji:2002:🥈]", "");
+        EveExamModels.LeaderboardTheme resolved = partialOverride.resolveOver(globalLbTheme);
+        assertEquals("tg_anim_st:9001:10:20", resolved.heroIcon);
+        assertEquals("[tg_emoji:2001:🥇]", resolved.rank1Icon);
+        assertEquals("[tg_emoji:2002:🥈]", resolved.rank2Icon);
+        assertEquals(resolved, EveExamModels.LeaderboardTheme.fromJson(resolved.toJson()));
+
+        EveExamModels.LeaderboardBundle themedBundle = new EveExamModels.LeaderboardBundle(
+                java.util.Collections.emptyList(), null, resolved);
+        assertEquals(resolved, themedBundle.theme);
+        EveLeaderboardFragment themedLbFrag = new EveLeaderboardFragment("exam-1", "UPSC Prelims");
+        assertNotNull(themedLbFrag);
+        org.telegram.ui.eve.admin.EveAdminLeaderboardThemeFragment globalThemeEditor =
+                new org.telegram.ui.eve.admin.EveAdminLeaderboardThemeFragment();
+        assertNotNull(globalThemeEditor);
+        org.telegram.ui.eve.admin.EveAdminLeaderboardThemeFragment examThemeEditor =
+                new org.telegram.ui.eve.admin.EveAdminLeaderboardThemeFragment(
+                        pickerInput.get(0).withLeaderboardTheme(resolved), null);
+        assertNotNull(examThemeEditor);
     }
 }

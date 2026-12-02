@@ -55,11 +55,12 @@ public final class EveAdminOperationsDialogs {
                 EveAdminModels.AdminStudentItem s = students.get(i);
                 labels[i] = s.displayName + " (" + s.email + ")" + (s.disabled ? " [DISABLED]" : "");
             }
-            new AlertDialog.Builder(activity)
-                    .setTitle("Students (" + students.size() + ")")
-                    .setItems(labels, (d, which) -> showStudentActionSheet(fragment, repo, students.get(which), onMutated))
-                    .setNegativeButton("Close", null)
-                    .show();
+            EveAdminDialogUi.showIconActionSheet(
+                    fragment,
+                    "Students (" + students.size() + ")",
+                    labels,
+                    EveAdminDialogUi.uniformIcons(labels.length, R.drawable.settings_account),
+                    which -> showStudentActionSheet(fragment, repo, students.get(which), onMutated));
         });
         repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.searchStudents(token, query, 1, 30)));
     }
@@ -71,18 +72,29 @@ public final class EveAdminOperationsDialogs {
             Runnable onMutated) {
         Activity activity = fragment.getParentActivity();
         if (activity == null) return;
-        String[] actions = new String[] {
+        CharSequence[] actions = new CharSequence[] {
                 "View Attempt History",
                 student.disabled ? "Enable Student Account" : "Disable / Suspend Student Account",
                 "Grant EVE Premium (30 Days)",
                 "Revoke EVE Premium"
         };
+        int[] icons = new int[] {
+                R.drawable.msg_recent,
+                student.disabled ? R.drawable.msg_select : R.drawable.msg_block,
+                R.drawable.settings_premium,
+                R.drawable.msg_delete
+        };
+        boolean[] destructive = new boolean[] { false, !student.disabled, false, true };
         String identitySuffix = !student.username.isEmpty()
                 ? ("@" + student.username)
                 : (!student.phone.isEmpty() ? student.phone : student.email);
-        new AlertDialog.Builder(activity)
-                .setTitle(!TextUtils.isEmpty(identitySuffix) ? (student.displayName + " (" + identitySuffix + ")") : student.displayName)
-                .setItems(actions, (d, which) -> {
+        EveAdminDialogUi.showIconActionSheet(
+                fragment,
+                !TextUtils.isEmpty(identitySuffix) ? (student.displayName + " (" + identitySuffix + ")") : student.displayName,
+                actions,
+                icons,
+                destructive,
+                which -> {
                     if (which == 0) {
                         EveAdminRepository.ResultCallback<List<EveAdminModels.StudentAttemptItem>> acb = EveAdminDialogUi.callback(fragment, attempts -> {
                             StringBuilder sb = new StringBuilder();
@@ -127,9 +139,7 @@ public final class EveAdminOperationsDialogs {
                             repo.postSuccess(rcb, "Premium access revoked.");
                         });
                     }
-                })
-                .setNegativeButton("Cancel", null)
-                .show();
+                });
     }
 
     public static void showPricingAndUpiDialog(BaseFragment fragment, EveAdminRepository repo, Runnable onSaved) {
@@ -224,11 +234,18 @@ public final class EveAdminOperationsDialogs {
     public static void showTransactionsDialog(BaseFragment fragment, EveAdminRepository repo) {
         Activity activity = fragment.getParentActivity();
         if (activity == null) return;
-        String[] statuses = new String[] { "ALL", "PAID", "PENDING", "FAILED", "EXPIRED", "REFUNDED" };
-        new AlertDialog.Builder(activity)
-                .setTitle("Filter Payment Orders")
-                .setItems(statuses, (d, which) -> {
-                    String filter = which == 0 ? "" : statuses[which];
+        CharSequence[] statuses = new CharSequence[] { "ALL", "PAID", "PENDING", "FAILED", "EXPIRED", "REFUNDED" };
+        int[] statusIcons = new int[] {
+                R.drawable.msg_list, R.drawable.msg_select, R.drawable.msg_recent,
+                R.drawable.msg_warning, R.drawable.msg_block, R.drawable.msg_retry
+        };
+        EveAdminDialogUi.showIconActionSheet(
+                fragment,
+                "Filter Payment Orders",
+                statuses,
+                statusIcons,
+                which -> {
+                    String filter = which == 0 ? "" : statuses[which].toString();
                     EveAdminRepository.ResultCallback<List<EveAdminModels.PaymentTransactionItem>> cb = EveAdminDialogUi.callback(fragment, txs -> {
                         StringBuilder sb = new StringBuilder();
                         if (txs.isEmpty()) {
@@ -248,24 +265,27 @@ public final class EveAdminOperationsDialogs {
                         EveAdminDialogUi.showTextDialog(activity, "Payment Transactions (" + txs.size() + ")", sb.toString().trim());
                     });
                     repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.fetchTransactions(token, 50, filter)));
-                })
-                .setNegativeButton("Close", null)
-                .show();
+                });
     }
 
     public static void showAdminsManager(BaseFragment fragment, EveAdminRepository repo, Runnable onMutated) {
         EveAdminRepository.ResultCallback<List<EveAdminModels.AdminMemberItem>> cb = EveAdminDialogUi.callback(fragment, admins -> {
             Activity activity = fragment.getParentActivity();
             if (activity == null) return;
-            String[] labels = new String[admins.size() + 1];
+            CharSequence[] labels = new CharSequence[admins.size() + 1];
             labels[0] = "+ Add Administrator";
             for (int i = 0; i < admins.size(); i++) {
                 EveAdminModels.AdminMemberItem m = admins.get(i);
                 labels[i + 1] = m.email + " — " + m.customTitle + " (" + m.rights.size() + " rights)";
             }
-            new AlertDialog.Builder(activity)
-                    .setTitle("Admin Roles & Permissions")
-                    .setItems(labels, (d, which) -> {
+            int[] adminIcons = EveAdminDialogUi.uniformIcons(labels.length, R.drawable.settings_privacy);
+            adminIcons[0] = R.drawable.msg_add;
+            EveAdminDialogUi.showIconActionSheet(
+                    fragment,
+                    "Admin Roles & Permissions",
+                    labels,
+                    adminIcons,
+                    which -> {
                         if (which == 0) {
                             showAddOrEditAdminDialog(fragment, repo, null, onMutated);
                         } else {
@@ -276,9 +296,7 @@ public final class EveAdminOperationsDialogs {
                                 showAddOrEditAdminDialog(fragment, repo, member, onMutated);
                             }
                         }
-                    })
-                    .setNegativeButton("Close", null)
-                    .show();
+                    });
         });
         repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.fetchAdmins(token)));
     }
@@ -392,16 +410,25 @@ public final class EveAdminOperationsDialogs {
                 String exp = u.expiresAt > 0 ? fmt.format(new Date(u.expiresAt)) : "Lifetime";
                 labels[i + 1] = u.displayName + " (" + u.email + ") • " + u.planName + " • " + exp;
             }
-            new AlertDialog.Builder(activity)
-                    .setTitle("EVE Premium Subscribers (" + users.size() + ")")
-                    .setItems(labels, (d, idx) -> {
+            int[] icons = EveAdminDialogUi.uniformIcons(labels.length, R.drawable.settings_premium);
+            icons[0] = R.drawable.msg_search;
+            EveAdminDialogUi.showIconActionSheet(
+                    fragment,
+                    "EVE Premium Subscribers (" + users.size() + ")",
+                    labels,
+                    icons,
+                    idx -> {
                         if (idx == 0) {
                             fragment.presentFragment(new EveAdminStudentsFragment());
                         } else {
                             EveAdminModels.PremiumUserItem u = users.get(idx - 1);
-                            new AlertDialog.Builder(activity)
-                                    .setTitle(u.email)
-                                    .setItems(new String[] { "Extend +30 Days", "Revoke Premium" }, (dd, actIdx) -> {
+                            EveAdminDialogUi.showIconActionSheet(
+                                    fragment,
+                                    u.email,
+                                    new CharSequence[] { "Extend +30 Days", "Revoke Premium" },
+                                    new int[] { R.drawable.msg_add, R.drawable.msg_delete },
+                                    new boolean[] { false, true },
+                                    actIdx -> {
                                         EveAdminRepository.ResultCallback<String> rcb = EveAdminDialogUi.callback(fragment, msg -> {
                                             EveAdminDialogUi.showInfo(fragment, msg);
                                             if (onMutated != null) onMutated.run();
@@ -415,13 +442,9 @@ public final class EveAdminOperationsDialogs {
                                                 repo.postSuccess(rcb, "Premium revoked.");
                                             }
                                         });
-                                    })
-                                    .setNegativeButton("Cancel", null)
-                                    .show();
+                                    });
                         }
-                    })
-                    .setNegativeButton("Close", null)
-                    .show();
+                    });
         });
         repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.fetchPremiumUsers(token)));
     }
@@ -437,14 +460,19 @@ public final class EveAdminOperationsDialogs {
             BulletinFactory.of(fragment).createSimpleBulletin(R.raw.info, "No recent generation jobs.").show();
             return;
         }
-        String[] labels = new String[generationJobs.size()];
+        CharSequence[] labels = new CharSequence[generationJobs.size()];
+        int[] icons = new int[generationJobs.size()];
         for (int i = 0; i < generationJobs.size(); i++) {
             EveAdminModels.GenerationJobItem j = generationJobs.get(i);
             labels[i] = "[" + j.status + "] " + j.examId + (j.retryable ? " (Tap to Retry)" : "");
+            icons[i] = j.retryable ? R.drawable.msg_retry : R.drawable.msg_info;
         }
-        fragment.showDialog(new AlertDialog.Builder(act, fragment.getResourceProvider())
-                .setTitle("Generation Jobs")
-                .setItems(labels, (d, idx) -> {
+        EveAdminDialogUi.showIconActionSheet(
+                fragment,
+                "Generation Jobs",
+                labels,
+                icons,
+                idx -> {
                     EveAdminModels.GenerationJobItem j = generationJobs.get(idx);
                     if (!j.retryable) {
                         EveAdminDialogUi.showTextDialog(act, "Job " + j.id, "Status: " + j.status + "\nCategory: " + j.errorCategory);
@@ -458,8 +486,6 @@ public final class EveAdminOperationsDialogs {
                         repo.retryGenerationJob(token, j.id);
                         repo.postSuccess(cb, null);
                     });
-                })
-                .setNegativeButton("Close", null)
-                .create());
+                });
     }
 }

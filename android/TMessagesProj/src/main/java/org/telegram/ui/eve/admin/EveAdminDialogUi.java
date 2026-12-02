@@ -14,6 +14,7 @@ import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
+import org.telegram.ui.ActionBar.BottomSheet;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Cells.DialogRadioCell;
 import org.telegram.ui.Components.BulletinFactory;
@@ -309,6 +310,61 @@ public final class EveAdminDialogUi {
         }
     }
 
+    public interface ActionIndexListener {
+        void onSelect(int which);
+    }
+
+    public static void showIconActionSheet(
+            @Nullable BaseFragment fragment,
+            @Nullable CharSequence title,
+            @NonNull CharSequence[] labels,
+            @NonNull int[] icons,
+            @NonNull ActionIndexListener onSelected) {
+        showIconActionSheet(fragment, title, labels, icons, null, onSelected);
+    }
+
+    public static void showIconActionSheet(
+            @Nullable BaseFragment fragment,
+            @Nullable CharSequence title,
+            @NonNull CharSequence[] labels,
+            @NonNull int[] icons,
+            @Nullable boolean[] destructiveFlags,
+            @NonNull ActionIndexListener onSelected) {
+        if (fragment == null || labels.length == 0) {
+            return;
+        }
+        Activity activity = fragment.getParentActivity();
+        if (activity == null) {
+            return;
+        }
+        Theme.ResourcesProvider rp = fragment.getResourceProvider();
+        BottomSheet.Builder builder = new BottomSheet.Builder(activity, false, rp);
+        if (!TextUtils.isEmpty(title)) {
+            builder.setTitle(title, true);
+        }
+        builder.setItems(labels, icons, (d, which) -> {
+            if (which >= 0 && which < labels.length) {
+                onSelected.onSelect(which);
+            }
+        });
+        BottomSheet sheet = builder.create();
+        fragment.showDialog(sheet);
+        if (destructiveFlags != null) {
+            int red = Theme.getColor(Theme.key_text_RedRegular, rp);
+            for (int i = 0; i < Math.min(destructiveFlags.length, labels.length); i++) {
+                if (destructiveFlags[i]) {
+                    sheet.setItemColor(i, red, red);
+                }
+            }
+        }
+    }
+
+    public static int[] uniformIcons(int count, int iconResId) {
+        int[] icons = new int[Math.max(0, count)];
+        java.util.Arrays.fill(icons, iconResId);
+        return icons;
+    }
+
     static void showInfo(BaseFragment fragment, String msg) {
         BulletinFactory.of(fragment).createSimpleBulletin(R.raw.contact_check, msg).show();
     }
@@ -335,33 +391,40 @@ public final class EveAdminDialogUi {
                 ? (testCount + " mock test" + (testCount == 1 ? "" : "s"))
                 : "all mock tests of this exam";
         java.util.ArrayList<String> options = new java.util.ArrayList<>();
+        java.util.ArrayList<Integer> iconList = new java.util.ArrayList<>();
         boolean canCopy = exam.hasCustomAvatar();
         if (canCopy) {
             options.add("Use This Exam's Current DP");
+            iconList.add(R.drawable.msg_copy);
         }
         options.add("Pick New Photo / Animated Emoji / Sticker");
+        iconList.add(R.drawable.msg_photos);
         options.add("Set DP Animation Playback (All Tests)");
+        iconList.add(R.drawable.msg_gif);
 
-        AlertDialog.Builder builder = new AlertDialog.Builder(activity, fragment.getResourceProvider());
-        builder.setTitle("Apply DP to Mock Tests");
-        builder.setItems(options.toArray(new CharSequence[0]), (d, which) -> {
-            String picked = which >= 0 && which < options.size() ? options.get(which) : "";
-            if ("Use This Exam's Current DP".equals(picked)) {
-                confirmAndRunBulkDpApply(
-                        fragment,
-                        "Apply this exam's current DP to " + countLabel + "?",
-                        cb -> repo.runWithAdminToken(cb, token ->
-                                repo.postSuccess(cb, repo.bulkCopyExamAvatarToTests(token, exam.id))),
-                        repo,
-                        onUpdated);
-            } else if ("Set DP Animation Playback (All Tests)".equals(picked)) {
-                showBulkMockTestsPlaybackDialog(fragment, repo, exam, -1, onUpdated);
-            } else if (onPickCustom != null) {
-                onPickCustom.run();
-            }
-        });
-        builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
-        fragment.showDialog(builder.create());
+        int[] icons = new int[iconList.size()];
+        for (int i = 0; i < iconList.size(); i++) icons[i] = iconList.get(i);
+        showIconActionSheet(
+                fragment,
+                "Apply DP to Mock Tests",
+                options.toArray(new CharSequence[0]),
+                icons,
+                which -> {
+                    String picked = which >= 0 && which < options.size() ? options.get(which) : "";
+                    if ("Use This Exam's Current DP".equals(picked)) {
+                        confirmAndRunBulkDpApply(
+                                fragment,
+                                "Apply this exam's current DP to " + countLabel + "?",
+                                cb -> repo.runWithAdminToken(cb, token ->
+                                        repo.postSuccess(cb, repo.bulkCopyExamAvatarToTests(token, exam.id))),
+                                repo,
+                                onUpdated);
+                    } else if ("Set DP Animation Playback (All Tests)".equals(picked)) {
+                        showBulkMockTestsPlaybackDialog(fragment, repo, exam, -1, onUpdated);
+                    } else if (onPickCustom != null) {
+                        onPickCustom.run();
+                    }
+                });
     }
 
     static void confirmAndUploadBulkMockTestDp(

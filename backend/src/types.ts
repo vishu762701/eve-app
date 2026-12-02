@@ -69,6 +69,7 @@ export interface ExamRow {
   parent_exam_id?: string;
   publish_mode?: string;
   cutoffs_json?: string;
+  leaderboard_theme?: string | null;
   avatar_url?: string;
   avatar_emoji?: string;
   avatar_color?: number | null;
@@ -182,6 +183,7 @@ export interface NotificationRow {
   sticker_mime_type?: string | null;
   image_url?: string | null;
   media_key?: string | null;
+  is_pinned?: number | null;
 }
 
 export interface FeedbackMessageRow {

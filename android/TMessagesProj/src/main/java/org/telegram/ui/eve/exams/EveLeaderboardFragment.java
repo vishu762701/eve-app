@@ -34,14 +34,18 @@ import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalRecyclerView;
 import org.telegram.ui.SettingsActivity;
+import org.telegram.ui.eve.admin.EveAdminAvatarChrome;
 import org.telegram.ui.eve.admin.EveAdminConfig;
 import org.telegram.ui.eve.admin.EveAdminModels;
 import org.telegram.ui.eve.admin.EveAdminRepository;
 import org.telegram.ui.eve.admin.EveAdminStudentDetailFragment;
 import org.telegram.ui.eve.admin.EveAdminUiChrome;
+import org.telegram.ui.eve.admin.EveAnimatedEmojiHelper;
+import org.telegram.ui.Components.AnimatedEmojiSpan;
 
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 
@@ -52,6 +56,7 @@ import java.util.Objects;
 public class EveLeaderboardFragment extends BaseFragment {
 
     private static final int ID_RETRY = 100;
+    private static final int ID_HERO_PODIUM = 150;
     private static final int ID_RANK_SUMMARY = 200;
     private static final int BASE_ENTRY_ID = 1000;
 
@@ -216,6 +221,9 @@ public class EveLeaderboardFragment extends BaseFragment {
                 return false;
             }
         }
+        if (!Objects.equals(a.theme, b.theme)) {
+            return false;
+        }
         if (a.stats == null && b.stats == null) return true;
         if (a.stats == null || b.stats == null) return false;
         return a.stats.participants == b.stats.participants
@@ -248,20 +256,40 @@ public class EveLeaderboardFragment extends BaseFragment {
                     "Retry"));
             return;
         }
+
+        EveExamModels.LeaderboardTheme activeTheme = bundle != null && bundle.theme != null
+                ? bundle.theme
+                : EveExamRepository.getInstance().getCachedGlobalLeaderboardTheme();
+        List<EveExamModels.LeaderboardEntry> allEntries = bundle != null ? bundle.entries : java.util.Collections.emptyList();
+        PodiumTapHandler podiumTapHandler = adminInspectionMode && EveAdminConfig.isAdminAvailable()
+                ? this::openAdminStudentProfile
+                : null;
+        items.add(HeroPodiumCard.Factory.of(
+                ID_HERO_PODIUM,
+                examIdOrOverall,
+                titleText,
+                activeTheme,
+                allEntries,
+                adminInspectionMode ? "" : currentUid,
+                bundle != null ? bundle.stats : null,
+                podiumTapHandler));
+
         if (bundle != null && bundle.stats != null) {
             items.add(RankSummaryCard.Factory.of(ID_RANK_SUMMARY, bundle.stats, adminInspectionMode));
         }
 
-        if (bundle == null || bundle.entries.isEmpty()) {
-            items.add(UItem.asHeader(LocaleController.getString(R.string.EveLeaderboard)));
+        if (allEntries.isEmpty()) {
             items.add(UItem.asShadow(LocaleController.getString(R.string.EveNoLeaderboard)));
             return;
         }
 
-        for (int i = 0; i < bundle.entries.size(); i++) {
-            EveExamModels.LeaderboardEntry entry = bundle.entries.get(i);
-            boolean isSelf = !adminInspectionMode && !currentUid.isEmpty() && TextUtils.equals(currentUid, entry.userId);
-            items.add(RankRowCell.Factory.of(BASE_ENTRY_ID + i, i + 1, entry, isSelf));
+        if (allEntries.size() > 3) {
+            items.add(UItem.asHeader("Rankings"));
+            for (int i = 3; i < allEntries.size(); i++) {
+                EveExamModels.LeaderboardEntry entry = allEntries.get(i);
+                boolean isSelf = !adminInspectionMode && !currentUid.isEmpty() && TextUtils.equals(currentUid, entry.userId);
+                items.add(RankRowCell.Factory.of(BASE_ENTRY_ID + i, i + 1, entry, isSelf));
+            }
         }
     }
 
@@ -319,6 +347,325 @@ public class EveLeaderboardFragment extends BaseFragment {
             return String.valueOf((long) Math.rint(score));
         }
         return String.format(Locale.US, "%.1f", score);
+    }
+
+    private interface PodiumTapHandler {
+        void onPodiumEntryTap(EveExamModels.LeaderboardEntry entry);
+    }
+
+    private static final class HeroPodiumCard extends LinearLayout implements Theme.Colorable {
+        private final Theme.ResourcesProvider resourcesProvider;
+        private final BackupImageView heroAnimView;
+        private final AnimatedEmojiSpan.TextViewEmojis heroEmojiView;
+        private final TextView heroTitleView;
+        private final TextView heroSubtitleView;
+        private final LinearLayout podiumRow;
+        private final LinearLayout[] slotCards = new LinearLayout[3];
+        private final FrameLayout[] avatarRings = new FrameLayout[3];
+        private final BackupImageView[] userAvatars = new BackupImageView[3];
+        private final AvatarDrawable[] avatarDrawables = new AvatarDrawable[3];
+        private final BackupImageView[] badgeAnimViews = new BackupImageView[3];
+        private final AnimatedEmojiSpan.TextViewEmojis[] badgeEmojiViews = new AnimatedEmojiSpan.TextViewEmojis[3];
+        private final TextView[] nameViews = new TextView[3];
+        private final TextView[] scoreViews = new TextView[3];
+        private final TextView[] metaViews = new TextView[3];
+        private final boolean[] slotIsSelf = new boolean[3];
+
+        HeroPodiumCard(Context context, Theme.ResourcesProvider rp) {
+            super(context);
+            this.resourcesProvider = rp;
+            setTag(RecyclerListView.TAG_NOT_SECTION);
+            setOrientation(VERTICAL);
+            setGravity(Gravity.CENTER_HORIZONTAL);
+            setPadding(dp(14), dp(14), dp(14), dp(10));
+
+            FrameLayout heroBox = new FrameLayout(context);
+            heroAnimView = new BackupImageView(context);
+            heroAnimView.setRoundRadius(dp(44));
+            heroBox.addView(heroAnimView, LayoutHelper.createFrame(88, 88, Gravity.CENTER));
+
+            heroEmojiView = EveAnimatedEmojiHelper.createEmojiTextView(context);
+            heroEmojiView.setGravity(Gravity.CENTER);
+            heroBox.addView(heroEmojiView, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER));
+            addView(heroBox, LayoutHelper.createLinear(92, 92, 0, 0, 0, 6));
+
+            heroTitleView = new TextView(context);
+            heroTitleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 17);
+            heroTitleView.setTypeface(AndroidUtilities.bold());
+            heroTitleView.setGravity(Gravity.CENTER);
+            heroTitleView.setSingleLine(true);
+            heroTitleView.setEllipsize(TextUtils.TruncateAt.END);
+            addView(heroTitleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 12, 0, 12, 2));
+
+            heroSubtitleView = new TextView(context);
+            heroSubtitleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+            heroSubtitleView.setGravity(Gravity.CENTER);
+            addView(heroSubtitleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 12, 0, 12, 14));
+
+            podiumRow = new LinearLayout(context);
+            podiumRow.setOrientation(HORIZONTAL);
+            podiumRow.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+
+            int[] displayOrder = new int[]{1, 0, 2}; // 2nd left, 1st elevated center, 3rd right
+            for (int pos = 0; pos < 3; pos++) {
+                int idx = displayOrder[pos];
+                boolean isFirst = idx == 0;
+                LinearLayout card = new LinearLayout(context);
+                card.setOrientation(VERTICAL);
+                card.setGravity(Gravity.CENTER_HORIZONTAL);
+                card.setPadding(dp(6), dp(isFirst ? 12 : 10), dp(6), dp(10));
+
+                FrameLayout badgeBox = new FrameLayout(context);
+                int badgeSizeDp = isFirst ? 36 : 30;
+                BackupImageView bAnim = new BackupImageView(context);
+                bAnim.setRoundRadius(dp(badgeSizeDp / 2f));
+                badgeBox.addView(bAnim, LayoutHelper.createFrame(badgeSizeDp, badgeSizeDp, Gravity.CENTER));
+                AnimatedEmojiSpan.TextViewEmojis bEmoji = EveAnimatedEmojiHelper.createEmojiTextView(context);
+                bEmoji.setGravity(Gravity.CENTER);
+                badgeBox.addView(bEmoji, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER));
+                badgeAnimViews[idx] = bAnim;
+                badgeEmojiViews[idx] = bEmoji;
+                card.addView(badgeBox, LayoutHelper.createLinear(badgeSizeDp + 4, badgeSizeDp + 4, 0, 0, 0, 6));
+
+                int avatarDp = isFirst ? 60 : 48;
+                FrameLayout ring = new FrameLayout(context);
+                ring.setPadding(dp(3), dp(3), dp(3), dp(3));
+                BackupImageView uAvatar = new BackupImageView(context);
+                uAvatar.setRoundRadius(dp(avatarDp / 2f));
+                ring.addView(uAvatar, LayoutHelper.createFrame(avatarDp, avatarDp, Gravity.CENTER));
+                avatarRings[idx] = ring;
+                userAvatars[idx] = uAvatar;
+                avatarDrawables[idx] = new AvatarDrawable();
+                card.addView(ring, LayoutHelper.createLinear(avatarDp + 6, avatarDp + 6, 0, 0, 0, 8));
+
+                TextView nameTv = new TextView(context);
+                nameTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, isFirst ? 13.5f : 12.5f);
+                nameTv.setTypeface(AndroidUtilities.bold());
+                nameTv.setGravity(Gravity.CENTER);
+                nameTv.setSingleLine(true);
+                nameTv.setEllipsize(TextUtils.TruncateAt.END);
+                nameViews[idx] = nameTv;
+                card.addView(nameTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 2, 0, 2, 4));
+
+                TextView scoreTv = new TextView(context);
+                scoreTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
+                scoreTv.setTypeface(AndroidUtilities.bold());
+                scoreTv.setGravity(Gravity.CENTER);
+                scoreTv.setPadding(dp(8), dp(3), dp(8), dp(3));
+                scoreViews[idx] = scoreTv;
+                card.addView(scoreTv, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 3));
+
+                TextView metaTv = new TextView(context);
+                metaTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11f);
+                metaTv.setGravity(Gravity.CENTER);
+                metaTv.setSingleLine(true);
+                metaViews[idx] = metaTv;
+                card.addView(metaTv, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+
+                slotCards[idx] = card;
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LayoutHelper.WRAP_CONTENT, isFirst ? 1.12f : 0.94f);
+                lp.leftMargin = dp(4);
+                lp.rightMargin = dp(4);
+                lp.topMargin = isFirst ? 0 : dp(20);
+                podiumRow.addView(card, lp);
+            }
+            addView(podiumRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+            updateColors();
+        }
+
+        void bind(Payload payload) {
+            EveExamModels.LeaderboardTheme theme = payload.theme != null ? payload.theme : EveExamModels.LeaderboardTheme.EMPTY;
+            String seedBase = !TextUtils.isEmpty(payload.examId) ? payload.examId : "overall";
+            EveAdminAvatarChrome.bindLeaderboardSlotIcon(
+                    heroAnimView, heroEmojiView, "lb_hero_" + seedBase, theme.heroIcon, "\uD83C\uDFC6", 88, 60);
+
+            String cleanTitle = EveAnimatedEmojiHelper.stripMarkupToPlainText(payload.titleText);
+            heroTitleView.setText(!TextUtils.isEmpty(cleanTitle) ? cleanTitle : LocaleController.getString(R.string.EveLeaderboard));
+
+            int participantCount = payload.stats != null && payload.stats.participants > 0
+                    ? payload.stats.participants
+                    : payload.entries.size();
+            if (participantCount > 0) {
+                heroSubtitleView.setText(participantCount + " Ranked Participant" + (participantCount == 1 ? "" : "s"));
+            } else {
+                heroSubtitleView.setText("Top Performers");
+            }
+
+            if (payload.entries.isEmpty()) {
+                podiumRow.setVisibility(GONE);
+                updateColors();
+                return;
+            }
+
+            podiumRow.setVisibility(VISIBLE);
+            String[] slotIcons = new String[]{theme.rank1Icon, theme.rank2Icon, theme.rank3Icon};
+            String[] fallbacks = new String[]{"\uD83E\uDD47", "\uD83E\uDD48", "\uD83E\uDD49"};
+            int[] avatarSizes = new int[]{60, 48, 48};
+            int[] badgeSizes = new int[]{36, 30, 30};
+            int[] emojiTextSizes = new int[]{24, 21, 21};
+
+            for (int i = 0; i < 3; i++) {
+                if (i >= payload.entries.size()) {
+                    slotCards[i].setVisibility(INVISIBLE);
+                    slotCards[i].setOnClickListener(null);
+                    slotIsSelf[i] = false;
+                    continue;
+                }
+                final EveExamModels.LeaderboardEntry entry = payload.entries.get(i);
+                boolean isSelf = !TextUtils.isEmpty(payload.selfUid) && TextUtils.equals(payload.selfUid, entry.userId);
+                slotIsSelf[i] = isSelf;
+                slotCards[i].setVisibility(VISIBLE);
+
+                EveAdminAvatarChrome.bindLeaderboardSlotIcon(
+                        badgeAnimViews[i], badgeEmojiViews[i],
+                        "lb_r" + (i + 1) + "_" + seedBase,
+                        slotIcons[i], fallbacks[i],
+                        badgeSizes[i], emojiTextSizes[i]);
+
+                String userSeed = !TextUtils.isEmpty(entry.userId) ? entry.userId : entry.displayName;
+                EveAdminUiChrome.bindAvatar(userAvatars[i], avatarDrawables[i], userSeed, entry.displayName, "", avatarSizes[i]);
+
+                nameViews[i].setText(isSelf ? (entry.displayName + " (You)") : entry.displayName);
+                scoreViews[i].setText(entry.total > 0
+                        ? (formatScore(entry.score) + " / " + entry.total)
+                        : (formatScore(entry.score) + " pts"));
+
+                StringBuilder meta = new StringBuilder();
+                if (entry.accuracy > 0) {
+                    meta.append(entry.accuracy).append("%");
+                }
+                if (entry.timeTakenSeconds > 0) {
+                    if (meta.length() > 0) meta.append(" • ");
+                    meta.append(entry.timeTakenSeconds / 60).append("m ").append(entry.timeTakenSeconds % 60).append("s");
+                }
+                metaViews[i].setText(meta.toString());
+                metaViews[i].setVisibility(meta.length() > 0 ? VISIBLE : GONE);
+
+                if (payload.tapHandler != null) {
+                    slotCards[i].setOnClickListener(v -> payload.tapHandler.onPodiumEntryTap(entry));
+                } else {
+                    slotCards[i].setOnClickListener(null);
+                }
+            }
+            updateColors();
+        }
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            super.onMeasure(
+                    MeasureSpec.makeMeasureSpec(MeasureSpec.getSize(widthMeasureSpec), MeasureSpec.EXACTLY),
+                    heightMeasureSpec);
+        }
+
+        @Override
+        public void updateColors() {
+            heroTitleView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, resourcesProvider));
+            heroSubtitleView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, resourcesProvider));
+            int accent = Theme.getColor(Theme.key_featuredStickers_addButton, resourcesProvider);
+            int[] ringColors = new int[]{0xFFF4B400, 0xFF9AA4B2, 0xFFCD7F32};
+            boolean isDark = Theme.isCurrentThemeDark();
+            for (int i = 0; i < 3; i++) {
+                int ringColor = ringColors[i];
+                if (slotCards[i] != null) {
+                    GradientDrawable cardBg = new GradientDrawable();
+                    cardBg.setCornerRadius(dp(16));
+                    float fillAlpha = slotIsSelf[i] ? (isDark ? 0.24f : 0.14f) : (isDark ? 0.14f : 0.08f);
+                    cardBg.setColor(Theme.multAlpha(slotIsSelf[i] ? accent : ringColor, fillAlpha));
+                    cardBg.setStroke(dp(slotIsSelf[i] ? 1.6f : 1f),
+                            Theme.multAlpha(slotIsSelf[i] ? accent : ringColor, isDark ? 0.45f : 0.35f));
+                    slotCards[i].setBackground(cardBg);
+                }
+                if (avatarRings[i] != null) {
+                    GradientDrawable ringBg = new GradientDrawable();
+                    ringBg.setShape(GradientDrawable.OVAL);
+                    ringBg.setColor(Theme.getColor(Theme.key_windowBackgroundWhite, resourcesProvider));
+                    ringBg.setStroke(dp(i == 0 ? 2.5f : 2f), ringColor);
+                    avatarRings[i].setBackground(ringBg);
+                }
+                if (nameViews[i] != null) {
+                    nameViews[i].setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, resourcesProvider));
+                }
+                if (scoreViews[i] != null) {
+                    int pillColor = i == 0 ? 0xFFD99A00 : accent;
+                    scoreViews[i].setTextColor(pillColor);
+                    scoreViews[i].setBackground(Theme.createRoundRectDrawable(dp(9), Theme.multAlpha(pillColor, 0.14f)));
+                }
+                if (metaViews[i] != null) {
+                    metaViews[i].setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, resourcesProvider));
+                }
+            }
+        }
+
+        @Override
+        public void addColorKeys(HashSet<Integer> colors) {
+            colors.add(Theme.key_featuredStickers_addButton);
+            colors.add(Theme.key_windowBackgroundWhiteBlackText);
+            colors.add(Theme.key_windowBackgroundWhiteGrayText);
+            colors.add(Theme.key_windowBackgroundWhite);
+        }
+
+        static final class Payload {
+            final String examId;
+            final String titleText;
+            final EveExamModels.LeaderboardTheme theme;
+            final List<EveExamModels.LeaderboardEntry> entries;
+            final String selfUid;
+            final EveExamModels.LeaderboardStats stats;
+            final PodiumTapHandler tapHandler;
+
+            Payload(
+                    String examId,
+                    String titleText,
+                    EveExamModels.LeaderboardTheme theme,
+                    List<EveExamModels.LeaderboardEntry> entries,
+                    String selfUid,
+                    EveExamModels.LeaderboardStats stats,
+                    PodiumTapHandler tapHandler) {
+                this.examId = examId != null ? examId : "overall";
+                this.titleText = titleText != null ? titleText : "";
+                this.theme = theme != null ? theme : EveExamModels.LeaderboardTheme.EMPTY;
+                this.entries = entries != null ? entries : java.util.Collections.emptyList();
+                this.selfUid = selfUid != null ? selfUid : "";
+                this.stats = stats;
+                this.tapHandler = tapHandler;
+            }
+        }
+
+        static final class Factory extends UItem.UItemFactory<HeroPodiumCard> {
+            static { setup(new Factory()); }
+
+            @Override
+            public HeroPodiumCard createView(Context context, RecyclerListView listView, int currentAccount, int classGuid, Theme.ResourcesProvider rp) {
+                return new HeroPodiumCard(context, rp);
+            }
+
+            @Override
+            public void bindView(View view, UItem item, boolean divider, UniversalAdapter adapter, UniversalRecyclerView listView) {
+                if (item.object instanceof Payload) {
+                    ((HeroPodiumCard) view).bind((Payload) item.object);
+                }
+            }
+
+            @Override
+            public boolean equals(UItem a, UItem b) {
+                return a.id == b.id;
+            }
+
+            static UItem of(
+                    int id,
+                    String examId,
+                    String titleText,
+                    EveExamModels.LeaderboardTheme theme,
+                    List<EveExamModels.LeaderboardEntry> entries,
+                    String selfUid,
+                    EveExamModels.LeaderboardStats stats,
+                    PodiumTapHandler tapHandler) {
+                UItem item = UItem.ofFactory(Factory.class);
+                item.id = id;
+                item.object = new Payload(examId, titleText, theme, entries, selfUid, stats, tapHandler);
+                return item;
+            }
+        }
     }
 
     private static final class RankSummaryCard extends FrameLayout implements Theme.Colorable {

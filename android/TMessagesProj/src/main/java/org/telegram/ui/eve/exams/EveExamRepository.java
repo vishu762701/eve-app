@@ -745,6 +745,75 @@ public final class EveExamRepository {
         });
     }
 
+    public EveExamModels.LeaderboardTheme getCachedGlobalLeaderboardTheme() {
+        EveBackendClient.AppConfigResult cfg = cachedAppConfig;
+        if (cfg != null && cfg.leaderboardTheme != null && cfg.leaderboardTheme.hasCustomIcons()) {
+            return cfg.leaderboardTheme;
+        }
+        String raw = getSwrJson("app_config");
+        if (!raw.isEmpty()) {
+            try {
+                EveBackendClient.AppConfigResult parsed = EveBackendClient.AppConfigResult.fromJson(new JSONObject(raw));
+                if (parsed.leaderboardTheme != null && parsed.leaderboardTheme.hasCustomIcons()) {
+                    return parsed.leaderboardTheme;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return EveExamModels.LeaderboardTheme.EMPTY;
+    }
+
+    public void onLeaderboardThemeUpdated(
+            @Nullable String examIdOrNull,
+            @Nullable EveExamModels.LeaderboardTheme theme,
+            boolean clearPerExamOverrides) {
+        EveExamModels.LeaderboardTheme safeTheme = theme != null ? theme : EveExamModels.LeaderboardTheme.EMPTY;
+        if (examIdOrNull == null || examIdOrNull.trim().isEmpty()) {
+            EveBackendClient.AppConfigResult prev = cachedAppConfig;
+            if (prev != null) {
+                EveBackendClient.AppConfigResult updated = new EveBackendClient.AppConfigResult(
+                        prev.maintenanceMode, prev.maintenanceMessage, prev.maintenanceEta,
+                        prev.maintenanceStartAt, prev.maintenanceEndAt, prev.maintenanceBannerType,
+                        prev.maintenanceAdminBypass, prev.minSupportedVersionCode, prev.latestVersionCode,
+                        prev.updateUrl, prev.updateMessage, prev.defaultPublishMode,
+                        prev.announcementChannelName, prev.announcementChannelAvatarUrl,
+                        prev.announcementChannelAvatarEmoji, prev.officialTelegramChannelUsername,
+                        prev.officialTelegramSupportUsername, prev.aiProvider, prev.aiModel,
+                        safeTheme);
+                cachedAppConfig = updated;
+                putSwrJson("app_config", updated.toJson().toString());
+            }
+            for (String key : swrMemoryCache.keySet()) {
+                if (key.startsWith("leaderboard_")) {
+                    if (clearPerExamOverrides || "leaderboard_overall".equals(key)) {
+                        swrMemoryCache.remove(key);
+                    }
+                }
+            }
+            try {
+                EveLocalDiskCache.getInstance().invalidate("student_leaderboard_overall");
+                if (clearPerExamOverrides) {
+                    EveLocalDiskCache.getInstance().invalidatePrefix("student_leaderboard_");
+                }
+            } catch (Throwable t) {
+                EveErrorReporter.report("EveExamRepository", "onLeaderboardThemeUpdated clear failed", t);
+            }
+        } else {
+            String cleanId = examIdOrNull.trim();
+            for (String key : swrMemoryCache.keySet()) {
+                if (key.equals("leaderboard_" + cleanId) || key.startsWith("leaderboard_" + cleanId + "__")) {
+                    swrMemoryCache.remove(key);
+                }
+            }
+            try {
+                EveLocalDiskCache.getInstance().invalidate("student_leaderboard_" + cleanId);
+                EveLocalDiskCache.getInstance().invalidatePrefix("student_leaderboard_" + cleanId + "__");
+            } catch (Throwable t) {
+                EveErrorReporter.report("EveExamRepository", "onLeaderboardThemeUpdated exam clear failed", t);
+            }
+        }
+    }
+
     public EveExamModels.LeaderboardBundle getCachedLeaderboard(String examIdOrOverall) {
         final String target = (examIdOrOverall == null || examIdOrOverall.trim().isEmpty())
                 ? "overall"
@@ -777,7 +846,11 @@ public final class EveExamRepository {
                     stats = parseLeaderboardStats(statsObj);
                 }
             }
-            return new EveExamModels.LeaderboardBundle(entries, stats);
+            JSONObject themeObj = bundleJson.optJSONObject("theme");
+            EveExamModels.LeaderboardTheme theme = themeObj != null
+                    ? EveExamModels.LeaderboardTheme.fromJson(themeObj)
+                    : getCachedGlobalLeaderboardTheme();
+            return new EveExamModels.LeaderboardBundle(entries, stats, theme);
         } catch (Throwable t) {
             EveErrorReporter.report("EveExamRepository", "getCachedLeaderboard parse failed", t);
             return null;
@@ -793,6 +866,10 @@ public final class EveExamRepository {
             JSONObject lbRoot = backendClient.getJsonRoot("/api/leaderboard?examId=" + encoded + "&limit=50", token);
             JSONArray entriesArr = lbRoot.optJSONArray("data");
             List<EveExamModels.LeaderboardEntry> entries = parseLeaderboardEntries(entriesArr);
+            JSONObject themeObj = lbRoot.optJSONObject("theme");
+            EveExamModels.LeaderboardTheme theme = themeObj != null
+                    ? EveExamModels.LeaderboardTheme.fromJson(themeObj)
+                    : getCachedGlobalLeaderboardTheme();
 
             EveExamModels.LeaderboardStats stats = null;
             JSONObject rawStatsObj = null;
@@ -834,11 +911,12 @@ public final class EveExamRepository {
                 if (rawStatsObj != null) {
                     cacheObj.put("stats", rawStatsObj);
                 }
+                cacheObj.put("theme", theme.toJson());
                 putSwrJson("leaderboard_" + target, cacheObj.toString());
             } catch (Throwable t) {
                 EveErrorReporter.report("EveExamRepository", "loadLeaderboard cache write failed", t);
             }
-            postComplete(callback, new EveExamModels.LeaderboardBundle(entries, stats), "");
+            postComplete(callback, new EveExamModels.LeaderboardBundle(entries, stats, theme), "");
         });
     }
 
@@ -896,12 +974,32 @@ public final class EveExamRepository {
         }
     }
 
+    public static Map<String, Integer> parseReactionsMap(@Nullable JSONObject reactionsObj) {
+        if (reactionsObj == null || reactionsObj.length() == 0) {
+            return Collections.emptyMap();
+        }
+        Map<String, Integer> out = new java.util.LinkedHashMap<>();
+        java.util.Iterator<String> keys = reactionsObj.keys();
+        while (keys.hasNext()) {
+            String em = keys.next();
+            if (em == null || em.trim().isEmpty()) continue;
+            int cnt = reactionsObj.optInt(em, 0);
+            if (cnt > 0) {
+                out.put(em.trim(), cnt);
+            }
+        }
+        return out;
+    }
+
     public static List<EveExamModels.BroadcastItem> parseBroadcastsArray(JSONArray arr) {
         List<EveExamModels.BroadcastItem> items = new ArrayList<>();
         if (arr != null) {
             for (int i = 0; i < arr.length(); i++) {
                 JSONObject obj = arr.optJSONObject(i);
                 if (obj == null) continue;
+                boolean isPinned = obj.optBoolean("isPinned", obj.optInt("is_pinned", 0) == 1);
+                Map<String, Integer> reactions = parseReactionsMap(obj.optJSONObject("reactions"));
+                String myReaction = cleanOptString(obj, "myReaction", "");
                 items.add(new EveExamModels.BroadcastItem(
                         cleanOptString(obj, "id", ""),
                         cleanOptString(obj, "title", ""),
@@ -915,11 +1013,44 @@ public final class EveExamRepository {
                         cleanOptString(obj, "imageUrl", cleanOptString(obj, "image_url", "")),
                         cleanOptString(obj, "stickerSetId", cleanOptString(obj, "sticker_set_id", "")),
                         cleanOptString(obj, "stickerSetAccessHash", cleanOptString(obj, "sticker_set_access_hash", "")),
-                        cleanOptString(obj, "stickerMimeType", cleanOptString(obj, "sticker_mime_type", ""))
+                        cleanOptString(obj, "stickerMimeType", cleanOptString(obj, "sticker_mime_type", "")),
+                        isPinned,
+                        reactions,
+                        myReaction
                 ));
             }
         }
         return items;
+    }
+
+    public static final class BroadcastReactionOutcome {
+        public final String broadcastId;
+        public final Map<String, Integer> reactions;
+        public final String myReaction;
+
+        public BroadcastReactionOutcome(String broadcastId, Map<String, Integer> reactions, String myReaction) {
+            this.broadcastId = broadcastId != null ? broadcastId : "";
+            this.reactions = reactions != null ? reactions : Collections.emptyMap();
+            this.myReaction = myReaction != null ? myReaction : "";
+        }
+    }
+
+    public void reactToBroadcast(String broadcastId, String emoji, ApiCallback<BroadcastReactionOutcome> callback) {
+        if (broadcastId == null || broadcastId.trim().isEmpty() || emoji == null || emoji.trim().isEmpty()) {
+            postComplete(callback, null, "Invalid reaction.");
+            return;
+        }
+        final String targetId = broadcastId.trim();
+        final String targetEmoji = emoji.trim();
+        withFreshToken(callback, token -> {
+            JSONObject payload = new JSONObject();
+            payload.put("emoji", targetEmoji);
+            JSONObject root = backendClient.postJsonRoot("/api/broadcasts/" + urlEncode(targetId) + "/react", token, payload);
+            JSONObject data = root.optJSONObject("data");
+            Map<String, Integer> counts = data != null ? parseReactionsMap(data.optJSONObject("reactions")) : Collections.emptyMap();
+            String mine = data != null ? cleanOptString(data, "myReaction", "") : "";
+            postComplete(callback, new BroadcastReactionOutcome(targetId, counts, mine), "");
+        });
     }
 
     public void loadBroadcasts(ApiCallback<List<EveExamModels.BroadcastItem>> callback) {

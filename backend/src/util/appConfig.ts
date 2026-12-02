@@ -167,6 +167,75 @@ export function validateHttpsUpdateUrl(raw: unknown): { valid: boolean; value: s
   }
 }
 
+export interface LeaderboardTheme {
+  heroIcon: string;
+  rank1Icon: string;
+  rank2Icon: string;
+  rank3Icon: string;
+}
+
+export const EMPTY_LEADERBOARD_THEME: LeaderboardTheme = {
+  heroIcon: "",
+  rank1Icon: "",
+  rank2Icon: "",
+  rank3Icon: "",
+};
+
+const MAX_THEME_ICON_LEN = 512;
+
+function sanitizeThemeIcon(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  return trimmed ? trimmed.slice(0, MAX_THEME_ICON_LEN) : "";
+}
+
+export function normalizeLeaderboardTheme(raw: unknown): LeaderboardTheme {
+  let obj: Record<string, any> | null = null;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return { ...EMPTY_LEADERBOARD_THEME };
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        obj = parsed as Record<string, any>;
+      }
+    } catch {
+      return { ...EMPTY_LEADERBOARD_THEME };
+    }
+  } else if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    obj = raw as Record<string, any>;
+  }
+  if (!obj) return { ...EMPTY_LEADERBOARD_THEME };
+  return {
+    heroIcon: sanitizeThemeIcon(obj.heroIcon ?? obj.hero_icon),
+    rank1Icon: sanitizeThemeIcon(obj.rank1Icon ?? obj.rank1_icon),
+    rank2Icon: sanitizeThemeIcon(obj.rank2Icon ?? obj.rank2_icon),
+    rank3Icon: sanitizeThemeIcon(obj.rank3Icon ?? obj.rank3_icon),
+  };
+}
+
+export function hasCustomLeaderboardTheme(theme: LeaderboardTheme): boolean {
+  return Boolean(theme.heroIcon || theme.rank1Icon || theme.rank2Icon || theme.rank3Icon);
+}
+
+export function serializeLeaderboardTheme(theme: LeaderboardTheme): string {
+  return hasCustomLeaderboardTheme(theme) ? JSON.stringify(theme) : "";
+}
+
+export function resolveLeaderboardTheme(examThemeRaw: unknown, globalTheme: LeaderboardTheme): LeaderboardTheme {
+  const examTheme = normalizeLeaderboardTheme(examThemeRaw);
+  const globalNorm = normalizeLeaderboardTheme(globalTheme);
+  if (!hasCustomLeaderboardTheme(examTheme)) {
+    return globalNorm;
+  }
+  return {
+    heroIcon: examTheme.heroIcon || globalNorm.heroIcon,
+    rank1Icon: examTheme.rank1Icon || globalNorm.rank1Icon,
+    rank2Icon: examTheme.rank2Icon || globalNorm.rank2Icon,
+    rank3Icon: examTheme.rank3Icon || globalNorm.rank3Icon,
+  };
+}
+
 export interface NormalizedAppConfig {
   minimum_supported_version_code: number;
   latest_version_code: number;
@@ -190,6 +259,7 @@ export interface NormalizedAppConfig {
   ai_enabled_providers: Record<AiConcreteProviderName, boolean>;
   ai_failover_order: AiConcreteProviderName[];
   ai_timeout_ms: number;
+  leaderboard_theme: LeaderboardTheme;
   minSupportedVersionCode: number;
   latestVersionCode: number;
   updateUrl: string;
@@ -212,6 +282,7 @@ export interface NormalizedAppConfig {
   aiEnabledProviders: Record<AiConcreteProviderName, boolean>;
   aiFailoverOrder: AiConcreteProviderName[];
   aiTimeoutMs: number;
+  leaderboardTheme: LeaderboardTheme;
   updated_by?: string;
   updated_at?: number;
   updatedBy?: string;
@@ -343,6 +414,7 @@ export function normalizeAppConfigObject(
     Number.isFinite(rawTimeout) && rawTimeout >= MIN_AI_TIMEOUT_MS && rawTimeout <= MAX_AI_TIMEOUT_MS
       ? Math.floor(rawTimeout)
       : DEFAULT_AI_TIMEOUT_MS;
+  const leaderboardTheme = normalizeLeaderboardTheme(src.leaderboard_theme ?? src.leaderboardTheme);
 
   const updatedAtRaw = Number(rowMeta?.updated_at ?? src.updated_at ?? src.updatedAt ?? 0);
   const updatedAt = Number.isFinite(updatedAtRaw) && updatedAtRaw > 0 ? Math.floor(updatedAtRaw) : 0;
@@ -372,6 +444,7 @@ export function normalizeAppConfigObject(
     ai_enabled_providers: aiEnabledProviders,
     ai_failover_order: aiFailoverOrder,
     ai_timeout_ms: aiTimeoutMs,
+    leaderboard_theme: leaderboardTheme,
     minSupportedVersionCode: minVer,
     latestVersionCode: latestVer,
     updateUrl,
@@ -394,6 +467,7 @@ export function normalizeAppConfigObject(
     aiEnabledProviders,
     aiFailoverOrder,
     aiTimeoutMs,
+    leaderboardTheme,
     updated_at: updatedAt,
     updated_by: updatedBy,
     updatedAt,
@@ -440,6 +514,8 @@ export function toPublicAppConfig(cfg: NormalizedAppConfig) {
     officialTelegramChannelUsername: cfg.officialTelegramChannelUsername,
     official_telegram_support_username: cfg.officialTelegramSupportUsername,
     officialTelegramSupportUsername: cfg.officialTelegramSupportUsername,
+    leaderboard_theme: cfg.leaderboardTheme,
+    leaderboardTheme: cfg.leaderboardTheme,
   };
 }
 

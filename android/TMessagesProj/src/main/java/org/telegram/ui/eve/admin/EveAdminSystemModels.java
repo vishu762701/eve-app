@@ -368,6 +368,12 @@ public final class EveAdminSystemModels {
                 ? data.optLong("updatedAt", 0L)
                 : data.optLong("updated_at", 0L);
         String updatedBy = clean(data, "updatedBy", clean(data, "updated_by", ""));
+        JSONObject lbThemeObj = data.optJSONObject("leaderboardTheme");
+        if (lbThemeObj == null) {
+            lbThemeObj = data.optJSONObject("leaderboard_theme");
+        }
+        org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme lbTheme =
+                org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme.fromJson(lbThemeObj);
 
         return new EveAdminModels.AppConfigModel(
                 minVer, latestVer, updateUrl, updateMessage,
@@ -375,7 +381,7 @@ public final class EveAdminSystemModels {
                 pub, chName, chAvatar, chAvatarEmoji,
                 tgChannel, tgSupport,
                 aiProvider, aiModel, enabledProviders, failoverOrder, aiTimeoutMs,
-                secrets, updatedAt, updatedBy);
+                secrets, updatedAt, updatedBy, lbTheme);
     }
 
     public static List<EveAdminModels.GenerationJobItem> parseGenerationJobList(JSONArray arr) {

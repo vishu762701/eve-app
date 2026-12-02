@@ -4,6 +4,7 @@
 
 import { Hono } from "hono";
 import { AuthUser, Env, LeaderboardRow, OverallLeaderboardRow } from "../types";
+import { EMPTY_LEADERBOARD_THEME, readAppConfig, resolveLeaderboardTheme } from "../util/appConfig";
 import { batchReadRows, getReadDb } from "../util/d1Session";
 import { matchStudentEdgeCache, storeStudentEdgeCache } from "../util/edgeCache";
 
@@ -16,6 +17,9 @@ leaderboardRoutes.get("/", async (c) => {
   const examId = c.req.query("examId") || "overall";
   const limit = Math.min(100, Math.max(1, parseInt(c.req.query("limit") || "50", 10)));
   const db = getReadDb(c.env.DB);
+
+  const appConfig = await readAppConfig(db).catch(() => null);
+  const globalTheme = appConfig ? appConfig.leaderboardTheme : EMPTY_LEADERBOARD_THEME;
 
   if (examId === "overall") {
     const { results } = await db
@@ -37,15 +41,25 @@ leaderboardRoutes.get("/", async (c) => {
       timeTakenSeconds: 0,
     }));
 
-    return storeStudentEdgeCache(c, c.json({ success: true, data: list }));
+    return storeStudentEdgeCache(c, c.json({ success: true, data: list, theme: globalTheme }));
   }
 
-  const { results } = await db
-    .prepare(
-      "SELECT * FROM leaderboard WHERE exam_id = ? ORDER BY score DESC, time_taken_seconds ASC, timestamp ASC LIMIT ?"
-    )
-    .bind(examId, limit)
-    .all<LeaderboardRow>();
+  const baseExamId = examId.includes("__") ? examId.split("__")[0] : examId;
+  const [{ results }, examThemeRow] = await Promise.all([
+    db
+      .prepare(
+        "SELECT * FROM leaderboard WHERE exam_id = ? ORDER BY score DESC, time_taken_seconds ASC, timestamp ASC LIMIT ?"
+      )
+      .bind(examId, limit)
+      .all<LeaderboardRow>(),
+    baseExamId
+      ? db
+          .prepare("SELECT leaderboard_theme FROM exams WHERE id = ?")
+          .bind(baseExamId)
+          .first<{ leaderboard_theme?: string | null }>()
+          .catch(() => null)
+      : Promise.resolve(null),
+  ]);
 
   const list = (results || []).map((r) => ({
     userId: r.user_id,
@@ -58,7 +72,8 @@ leaderboardRoutes.get("/", async (c) => {
     timeTakenSeconds: r.time_taken_seconds || 0,
   }));
 
-  return storeStudentEdgeCache(c, c.json({ success: true, data: list }));
+  const theme = resolveLeaderboardTheme(examThemeRow?.leaderboard_theme, globalTheme);
+  return storeStudentEdgeCache(c, c.json({ success: true, data: list, theme }));
 });
 
 // GET /api/leaderboard/rank - User rank for an exam or overall

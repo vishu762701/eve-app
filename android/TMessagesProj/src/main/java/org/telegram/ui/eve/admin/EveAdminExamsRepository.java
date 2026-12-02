@@ -262,6 +262,37 @@ public final class EveAdminExamsRepository {
         core.invalidateExamAndTestCaches(examId);
     }
 
+    public org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme saveExamLeaderboardTheme(
+            String token,
+            String examId,
+            org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme theme,
+            boolean resetToGlobal) throws EveBackendClient.BackendException {
+        org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme safeTheme =
+                theme != null ? theme : org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme.EMPTY;
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("resetToGlobal", resetToGlobal);
+            if (!resetToGlobal) {
+                payload.put("leaderboardTheme", safeTheme.toJson());
+            }
+        } catch (JSONException ignored) {
+        }
+        JSONObject root = core.client.putJsonRoot(
+                "/api/exams/" + EveAdminRepoCore.encode(examId) + "/leaderboard-theme",
+                token,
+                payload);
+        JSONObject data = root != null ? root.optJSONObject("data") : null;
+        org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme saved =
+                resetToGlobal
+                        ? org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme.EMPTY
+                        : (data != null && data.optJSONObject("leaderboardTheme") != null
+                                ? org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme.fromJson(data.optJSONObject("leaderboardTheme"))
+                                : safeTheme);
+        core.invalidateExamAndTestCaches(examId);
+        org.telegram.ui.eve.exams.EveExamRepository.getInstance().onLeaderboardThemeUpdated(examId, saved, false);
+        return saved;
+    }
+
     public JSONObject uploadGeneratedTestAvatarImage(String token, String testId, byte[] imageBytes, String mimeType, String avatarEmojiDescriptor) throws EveBackendClient.BackendException {
         if (imageBytes == null || imageBytes.length == 0) {
             throw new IllegalArgumentException("Avatar image is empty");

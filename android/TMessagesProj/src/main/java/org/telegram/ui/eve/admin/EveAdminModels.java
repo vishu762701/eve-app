@@ -100,6 +100,7 @@ public final class EveAdminModels {
         public final long syllabusSizeBytes;
         public final long syllabusUploadedAtMs;
         public final int displayOrder;
+        public final org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme leaderboardTheme;
 
         public AdminExamItem(
                 String id,
@@ -289,6 +290,47 @@ public final class EveAdminModels {
                 long syllabusUploadedAtMs,
                 int displayOrder,
                 int autoGenCount) {
+            this(id, examName, category, timeLimitMinutes, questionCount, testNumber,
+                    negativeMarkingText, publishMode, generationPrompt, parentExamId,
+                    syllabusFileName, syllabusUrl, imageUrl, avatarUrl, avatarEmoji, avatarColor,
+                    aiPrompt, aiLanguage, aiDifficulty, cutoffs, autoGenerationEnabled, autoGenTime,
+                    lastGeneratedDate, lastGenerationStatus, lastGenerationError, lastGenerationTimeMs,
+                    syllabusSizeBytes, syllabusUploadedAtMs, displayOrder, autoGenCount,
+                    org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme.EMPTY);
+        }
+
+        public AdminExamItem(
+                String id,
+                String examName,
+                String category,
+                int timeLimitMinutes,
+                int questionCount,
+                String testNumber,
+                String negativeMarkingText,
+                String publishMode,
+                String generationPrompt,
+                String parentExamId,
+                String syllabusFileName,
+                String syllabusUrl,
+                String imageUrl,
+                String avatarUrl,
+                String avatarEmoji,
+                int avatarColor,
+                String aiPrompt,
+                String aiLanguage,
+                String aiDifficulty,
+                Map<String, Double> cutoffs,
+                boolean autoGenerationEnabled,
+                String autoGenTime,
+                String lastGeneratedDate,
+                String lastGenerationStatus,
+                String lastGenerationError,
+                long lastGenerationTimeMs,
+                long syllabusSizeBytes,
+                long syllabusUploadedAtMs,
+                int displayOrder,
+                int autoGenCount,
+                org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme leaderboardTheme) {
             this.id = id != null ? id : "";
             this.examName = examName != null ? examName : "Untitled Exam";
             this.category = category != null && !category.isEmpty() ? category : "General";
@@ -325,6 +367,9 @@ public final class EveAdminModels {
             this.syllabusSizeBytes = Math.max(0L, syllabusSizeBytes);
             this.syllabusUploadedAtMs = Math.max(0L, syllabusUploadedAtMs);
             this.displayOrder = Math.max(0, displayOrder);
+            this.leaderboardTheme = leaderboardTheme != null
+                    ? leaderboardTheme
+                    : org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme.EMPTY;
         }
 
         private static String normalizeLanguage(String raw) {
@@ -407,7 +452,17 @@ public final class EveAdminModels {
                     syllabusFileName, syllabusUrl, imageUrl, avatarUrl, avatarEmoji, avatarColor,
                     aiPrompt, aiLanguage, aiDifficulty, cutoffs, autoGenerationEnabled, autoGenTime,
                     lastGeneratedDate, lastGenerationStatus, lastGenerationError, lastGenerationTimeMs,
-                    syllabusSizeBytes, syllabusUploadedAtMs, displayOrder, nextAutoGenCount);
+                    syllabusSizeBytes, syllabusUploadedAtMs, displayOrder, nextAutoGenCount, leaderboardTheme);
+        }
+
+        public AdminExamItem withLeaderboardTheme(org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme nextTheme) {
+            return new AdminExamItem(
+                    id, examName, category, timeLimitMinutes, questionCount, testNumber,
+                    negativeMarkingText, publishMode, generationPrompt, parentExamId,
+                    syllabusFileName, syllabusUrl, imageUrl, avatarUrl, avatarEmoji, avatarColor,
+                    aiPrompt, aiLanguage, aiDifficulty, cutoffs, autoGenerationEnabled, autoGenTime,
+                    lastGeneratedDate, lastGenerationStatus, lastGenerationError, lastGenerationTimeMs,
+                    syllabusSizeBytes, syllabusUploadedAtMs, displayOrder, autoGenCount, nextTheme);
         }
 
         public boolean hasCustomAvatar() {
@@ -1713,6 +1768,7 @@ public final class EveAdminModels {
         public final Map<String, Boolean> configuredSecrets;
         public final long updatedAt;
         public final String updatedBy;
+        public final org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme leaderboardTheme;
 
         public AppConfigModel(int minSupportedVersionCode, boolean maintenanceMode, String maintenanceMessage, String defaultPublishMode) {
             this(minSupportedVersionCode, maintenanceMode, maintenanceMessage, defaultPublishMode, "Announcements", "", "", "", "auto", "", "");
@@ -1804,6 +1860,42 @@ public final class EveAdminModels {
                 Map<String, Boolean> configuredSecrets,
                 long updatedAt,
                 String updatedBy) {
+            this(minSupportedVersionCode, latestVersionCode, updateUrl, updateMessage, maintenanceMode,
+                    maintenanceMessage, maintenanceEta, maintenanceStartAt, maintenanceEndAt,
+                    maintenanceBannerType, maintenanceAdminBypass, defaultPublishMode, announcementChannelName,
+                    announcementChannelAvatarUrl, announcementChannelAvatarEmoji, officialTelegramChannelUsername,
+                    officialTelegramSupportUsername, aiProvider, aiModel, aiEnabledProviders, aiFailoverOrder,
+                    aiTimeoutMs, configuredSecrets, updatedAt, updatedBy,
+                    org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme.EMPTY);
+        }
+
+        public AppConfigModel(
+                int minSupportedVersionCode,
+                int latestVersionCode,
+                String updateUrl,
+                String updateMessage,
+                boolean maintenanceMode,
+                String maintenanceMessage,
+                String maintenanceEta,
+                long maintenanceStartAt,
+                long maintenanceEndAt,
+                String maintenanceBannerType,
+                boolean maintenanceAdminBypass,
+                String defaultPublishMode,
+                String announcementChannelName,
+                String announcementChannelAvatarUrl,
+                String announcementChannelAvatarEmoji,
+                String officialTelegramChannelUsername,
+                String officialTelegramSupportUsername,
+                String aiProvider,
+                String aiModel,
+                Map<String, Boolean> aiEnabledProviders,
+                List<String> aiFailoverOrder,
+                int aiTimeoutMs,
+                Map<String, Boolean> configuredSecrets,
+                long updatedAt,
+                String updatedBy,
+                org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme leaderboardTheme) {
             this.minSupportedVersionCode = Math.max(1, minSupportedVersionCode);
             this.latestVersionCode = Math.max(this.minSupportedVersionCode, latestVersionCode);
             this.updateUrl = updateUrl != null ? updateUrl.trim() : "";
@@ -1865,6 +1957,9 @@ public final class EveAdminModels {
             this.configuredSecrets = Collections.unmodifiableMap(secrets);
             this.updatedAt = Math.max(0L, updatedAt);
             this.updatedBy = updatedBy != null ? updatedBy.trim() : "";
+            this.leaderboardTheme = leaderboardTheme != null
+                    ? leaderboardTheme
+                    : org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme.EMPTY;
         }
 
         public boolean isProviderEnabled(String provider) {

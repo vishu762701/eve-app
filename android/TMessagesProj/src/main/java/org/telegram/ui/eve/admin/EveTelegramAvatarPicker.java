@@ -139,6 +139,20 @@ public final class EveTelegramAvatarPicker {
         }
     }
 
+    public void openEmojiStickerConstructor(@Nullable String currentDescriptor) {
+        if (destroyed || parentFragment.getParentActivity() == null) {
+            return;
+        }
+        try {
+            TLRPC.VideoSize markup = EveAnimatedEmojiHelper.toVideoSizeMarkup(
+                    EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(currentDescriptor));
+            imageUpdater.showAvatarConstructor(markup);
+        } catch (Throwable t) {
+            FileLog.e("EveTelegramAvatarPicker: showAvatarConstructor failed, falling back to menu", t);
+            openImageUpdaterMenu();
+        }
+    }
+
     private void openImageUpdaterMenu() {
         if (destroyed || parentFragment.getParentActivity() == null) {
             return;

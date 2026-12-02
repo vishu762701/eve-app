@@ -559,19 +559,50 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
         boolean live = test.isLive();
         boolean hasAnimDp = EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(test.avatarEmoji) != null;
         ArrayList<String> actionList = new ArrayList<>();
+        ArrayList<Integer> iconList = new ArrayList<>();
+        ArrayList<Boolean> destructiveList = new ArrayList<>();
+
         actionList.add(live ? "Move to Draft / Pause" : "Publish Live");
+        iconList.add(live ? R.drawable.msg_archive : R.drawable.msg_folders);
+        destructiveList.add(false);
+
         actionList.add("Set Test Avatar");
+        iconList.add(R.drawable.msg_photos);
+        destructiveList.add(false);
+
         if (hasAnimDp) {
             actionList.add("DP Animation & Playback");
+            iconList.add(R.drawable.msg_gif);
+            destructiveList.add(false);
         }
+
         actionList.add("Schedule Release");
+        iconList.add(R.drawable.msg_calendar2);
+        destructiveList.add(false);
+
         actionList.add("View Questions");
+        iconList.add(R.drawable.msg_list);
+        destructiveList.add(false);
+
         actionList.add("Delete Test");
-        String[] actions = actionList.toArray(new String[0]);
-        showDialog(new AlertDialog.Builder(activity, getResourceProvider())
-                .setTitle(EveAnimatedEmojiHelper.decode(test.title, null))
-                .setItems(actions, (d, which) -> {
-                    String picked = which >= 0 && which < actions.length ? actions[which] : "";
+        iconList.add(R.drawable.msg_delete);
+        destructiveList.add(true);
+
+        CharSequence[] actions = actionList.toArray(new CharSequence[0]);
+        int[] icons = new int[iconList.size()];
+        boolean[] destructive = new boolean[destructiveList.size()];
+        for (int i = 0; i < iconList.size(); i++) {
+            icons[i] = iconList.get(i);
+            destructive[i] = destructiveList.get(i);
+        }
+        EveAdminDialogUi.showIconActionSheet(
+                this,
+                EveAnimatedEmojiHelper.decode(test.title, null),
+                actions,
+                icons,
+                destructive,
+                which -> {
+                    String picked = which >= 0 && which < actions.length ? actions[which].toString() : "";
                     if (picked.startsWith("Publish") || picked.startsWith("Move to Draft")) {
                         updateTestStatus(test, live ? "paused" : "live");
                     } else if ("Set Test Avatar".equals(picked)) {
@@ -589,9 +620,7 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
                     } else if ("Delete Test".equals(picked)) {
                         confirmDeleteTest(test);
                     }
-                })
-                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
-                .create());
+                });
     }
 
     private void showTestAvatarAnimationDialog(EveAdminModels.AdminGeneratedTestItem initialTest) {

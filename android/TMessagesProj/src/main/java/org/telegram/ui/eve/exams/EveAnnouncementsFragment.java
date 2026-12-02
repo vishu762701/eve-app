@@ -2,7 +2,10 @@ package org.telegram.ui.eve.exams;
 
 import static org.telegram.messenger.AndroidUtilities.dp;
 
+import android.animation.LayoutTransition;
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
@@ -16,12 +19,15 @@ import android.graphics.RectF;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
+import android.text.Editable;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.text.util.Linkify;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.animation.OvershootInterpolator;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -46,6 +52,7 @@ import org.telegram.tgnet.TLRPC;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
+import org.telegram.ui.ActionBar.MessageDrawable;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.AnimatedEmojiDrawable;
 import org.telegram.ui.Components.AnimatedEmojiSpan;
@@ -58,6 +65,7 @@ import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RLottieImageView;
 import org.telegram.ui.Components.RecyclerListView;
+import org.telegram.ui.Components.ThanosEffect;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalRecyclerView;
@@ -78,13 +86,16 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Calendar;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.Date;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -98,6 +109,23 @@ public class EveAnnouncementsFragment extends BaseFragment {
     private static final int BASE_FEED_ID = 1000;
     private static final int REQ_PICK_PHOTO = 2401;
     private static final int MAX_PHOTO_BYTES = 5 * 1024 * 1024;
+    private static final int FIXED_STICKER_SIZE_DP = 160;
+    private static final String[] QUICK_REACTIONS = new String[] {
+            "\u2764\uFE0F", "\uD83D\uDC4D", "\uD83D\uDC4E", "\uD83D\uDD25", "\uD83E\uDD70", "\uD83D\uDC4F", "\uD83D\uDE00"
+    };
+
+    @NonNull
+    public static List<String> getQuickReactionEmojis() {
+        return Collections.unmodifiableList(Arrays.asList(QUICK_REACTIONS));
+    }
+
+    public static int resolveFloatingEmojiDipSize(int emojiCount) {
+        return emojiCount == 1 ? 96 : 64;
+    }
+
+    public static int getFixedStickerSizeDp() {
+        return FIXED_STICKER_SIZE_DP;
+    }
 
     private final EveExamRepository repo = EveExamRepository.getInstance();
     private UniversalRecyclerView listView;
@@ -107,9 +135,33 @@ public class EveAnnouncementsFragment extends BaseFragment {
     @Nullable
     private EveAdminUiChrome.AvatarHeaderHandle avatarHeader;
     @Nullable
+    private LinearLayout pinnedBar;
+    @Nullable
+    private View pinnedAccentBar;
+    @Nullable
+    private TextView pinnedLabelView;
+    @Nullable
+    private TextView pinnedSnippetView;
+    @Nullable
+    private ImageView pinnedUnpinBtn;
+    @Nullable
+    private String pinnedBroadcastId;
+    @Nullable
     private LinearLayout composerBar;
     @Nullable
     private LinearLayout composerRow;
+    @Nullable
+    private LinearLayout editingBar;
+    @Nullable
+    private ImageView editingIconView;
+    @Nullable
+    private TextView editingTitleView;
+    @Nullable
+    private TextView editingPreviewView;
+    @Nullable
+    private ImageView editingCancelBtn;
+    @Nullable
+    private EveExamModels.BroadcastItem editingBroadcast;
     @Nullable
     private LinearLayout pendingPhotoBar;
     @Nullable
@@ -129,6 +181,8 @@ public class EveAnnouncementsFragment extends BaseFragment {
     @Nullable
     private ImageView sendBtn;
     @Nullable
+    private ThanosEffect activeThanosEffect;
+    @Nullable
     private byte[] pendingPhotoBytes;
     @Nullable
     private String pendingPhotoMime;
@@ -136,6 +190,8 @@ public class EveAnnouncementsFragment extends BaseFragment {
     private String pendingPhotoName;
     private int topInsetPx = 0;
     private int bottomInsetPx = 0;
+    private int lastObservedKeyboardHeight = 0;
+    private boolean sendReadyVisual = false;
     private boolean sendingPost = false;
 
     private String channelName = "Announcements";
@@ -206,6 +262,12 @@ public class EveAnnouncementsFragment extends BaseFragment {
             }
             return false;
         }
+        if (editingBroadcast != null) {
+            if (invoked) {
+                cancelEditingBroadcast();
+            }
+            return false;
+        }
         return super.onBackPressed(invoked);
     }
 
@@ -252,6 +314,16 @@ public class EveAnnouncementsFragment extends BaseFragment {
         listView = chrome.listView;
         chatRoot = (EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout) chrome.rootView;
         actionBarFadeViewRef = chrome.actionBarFadeView;
+        if (chatRoot != null && listView != null) {
+            chatRoot.setScrollContentTarget(listView);
+            chatRoot.setDelegate((keyboardHeight, isWidthGreater) -> {
+                int effectiveH = Math.max(keyboardHeight, chatRoot.getActiveEmojiPadding());
+                if (effectiveH > lastObservedKeyboardHeight && effectiveH > dp(40)) {
+                    scrollToBottomIfNearEnd();
+                }
+                lastObservedKeyboardHeight = effectiveH;
+            });
+        }
 
         avatarHeader = EveAdminUiChrome.attachAvatarActionBarHeader(
                 context,
@@ -261,6 +333,8 @@ public class EveAnnouncementsFragment extends BaseFragment {
         if (avatarHeader != null) {
             avatarHeader.setVerified(true);
         }
+
+        attachPinnedBanner(context);
 
         if (isChannelAdmin()) {
             attachChannelComposer(context);
@@ -296,21 +370,107 @@ public class EveAnnouncementsFragment extends BaseFragment {
         return chrome.rootView;
     }
 
+    private void attachPinnedBanner(@NonNull Context context) {
+        if (chatRoot == null || pinnedBar != null) {
+            return;
+        }
+        pinnedBar = new LinearLayout(context);
+        pinnedBar.setOrientation(LinearLayout.HORIZONTAL);
+        pinnedBar.setGravity(Gravity.CENTER_VERTICAL);
+        pinnedBar.setPadding(dp(12), dp(6), dp(8), dp(6));
+        pinnedBar.setVisibility(View.GONE);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            pinnedBar.setElevation(dp(3));
+        }
+
+        pinnedAccentBar = new View(context);
+        pinnedBar.addView(pinnedAccentBar, LayoutHelper.createLinear(3, 28, Gravity.CENTER_VERTICAL, 0, 0, 10, 0));
+
+        LinearLayout textCol = new LinearLayout(context);
+        textCol.setOrientation(LinearLayout.VERTICAL);
+
+        pinnedLabelView = new TextView(context);
+        pinnedLabelView.setText("Pinned Message");
+        pinnedLabelView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+        pinnedLabelView.setTypeface(AndroidUtilities.bold());
+        pinnedLabelView.setSingleLine(true);
+        textCol.addView(pinnedLabelView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        pinnedSnippetView = EveAnimatedEmojiHelper.createEmojiTextView(context);
+        pinnedSnippetView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
+        pinnedSnippetView.setSingleLine(true);
+        pinnedSnippetView.setEllipsize(TextUtils.TruncateAt.END);
+        textCol.addView(pinnedSnippetView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        pinnedBar.addView(textCol, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, Gravity.CENTER_VERTICAL));
+
+        pinnedUnpinBtn = new ImageView(context);
+        pinnedUnpinBtn.setScaleType(ImageView.ScaleType.CENTER);
+        pinnedUnpinBtn.setImageResource(R.drawable.msg_close);
+        pinnedUnpinBtn.setContentDescription("Unpin Message");
+        pinnedUnpinBtn.setOnClickListener(v -> {
+            EveExamModels.BroadcastItem pinned = findPinnedBroadcast();
+            if (pinned != null) {
+                togglePinBroadcast(pinned);
+            }
+        });
+        pinnedBar.addView(pinnedUnpinBtn, LayoutHelper.createLinear(34, 34, Gravity.CENTER_VERTICAL));
+
+        pinnedBar.setOnClickListener(v -> scrollToBroadcastById(pinnedBroadcastId));
+        chatRoot.addView(pinnedBar, LayoutHelper.createFrame(
+                LayoutHelper.MATCH_PARENT, 46, Gravity.TOP, 10, topInsetPx + ActionBar.getCurrentActionBarHeight() + dp(4), 10, 0));
+    }
+
     private void attachBaseInsetsListener() {
         if (chatRoot == null) {
             return;
         }
         ViewCompat.setOnApplyWindowInsetsListener(chatRoot, (v, insets) -> {
             final Insets systemInsets = AndroidUtilities.getDefaultWindowInsets(insets, false);
+            final Insets imeInsets = insets.getInsets(WindowInsetsCompat.Type.ime());
             topInsetPx = systemInsets.top;
-            bottomInsetPx = systemInsets.bottom;
+            int prevBottom = bottomInsetPx;
+            bottomInsetPx = Math.max(systemInsets.bottom, imeInsets.bottom);
             EveAdminUiChrome.updateActionBarFadeHeight(actionBarFadeViewRef, topInsetPx);
+            updatePinnedBannerLayout();
             if (composerBar != null) {
                 composerBar.setPadding(dp(10), dp(4), dp(10), bottomInsetPx + dp(8));
             }
             applyListPaddingForComposer();
+            if (bottomInsetPx > prevBottom + dp(40)) {
+                scrollToBottomIfNearEnd();
+            }
             return WindowInsetsCompat.CONSUMED;
         });
+    }
+
+    private void updatePinnedBannerLayout() {
+        if (pinnedBar == null) return;
+        ViewGroup.LayoutParams rawLp = pinnedBar.getLayoutParams();
+        if (rawLp instanceof FrameLayout.LayoutParams) {
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) rawLp;
+            int expectedTop = topInsetPx + ActionBar.getCurrentActionBarHeight() + dp(4);
+            if (lp.topMargin != expectedTop) {
+                lp.topMargin = expectedTop;
+                pinnedBar.setLayoutParams(lp);
+            }
+        }
+    }
+
+    private void scrollToBottomIfNearEnd() {
+        if (destroyed || listView == null || listView.adapter == null || listView.layoutManager == null) {
+            return;
+        }
+        int total = listView.adapter.getItemCount();
+        if (total <= 0) return;
+        int lastVisible = listView.layoutManager.findLastVisibleItemPosition();
+        if (lastVisible == RecyclerView.NO_POSITION || lastVisible >= total - 4) {
+            listView.post(() -> {
+                if (!destroyed && listView != null && listView.adapter != null && listView.adapter.getItemCount() > 0) {
+                    listView.smoothScrollToPosition(listView.adapter.getItemCount() - 1);
+                }
+            });
+        }
     }
 
     private void attachChannelComposer(@NonNull Context context) {
@@ -322,7 +482,43 @@ public class EveAnnouncementsFragment extends BaseFragment {
         composerBar.setOrientation(LinearLayout.VERTICAL);
         composerBar.setClipToPadding(false);
         composerBar.setClipChildren(false);
+        composerBar.setLayoutTransition(new LayoutTransition());
         composerBar.setPadding(dp(10), dp(4), dp(10), bottomInsetPx + dp(8));
+
+        editingBar = new LinearLayout(context);
+        editingBar.setOrientation(LinearLayout.HORIZONTAL);
+        editingBar.setGravity(Gravity.CENTER_VERTICAL);
+        editingBar.setPadding(dp(12), dp(7), dp(8), dp(7));
+        editingBar.setVisibility(View.GONE);
+
+        editingIconView = new ImageView(context);
+        editingIconView.setScaleType(ImageView.ScaleType.CENTER);
+        editingIconView.setImageResource(R.drawable.msg_edit);
+        editingBar.addView(editingIconView, LayoutHelper.createLinear(24, 24, Gravity.CENTER_VERTICAL, 0, 0, 10, 0));
+
+        LinearLayout editTextCol = new LinearLayout(context);
+        editTextCol.setOrientation(LinearLayout.VERTICAL);
+        editingTitleView = new TextView(context);
+        editingTitleView.setText("Edit Message");
+        editingTitleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+        editingTitleView.setTypeface(AndroidUtilities.bold());
+        editTextCol.addView(editingTitleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        editingPreviewView = EveAnimatedEmojiHelper.createEmojiTextView(context);
+        editingPreviewView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13f);
+        editingPreviewView.setSingleLine(true);
+        editingPreviewView.setEllipsize(TextUtils.TruncateAt.END);
+        editTextCol.addView(editingPreviewView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        editingBar.addView(editTextCol, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, Gravity.CENTER_VERTICAL));
+
+        editingCancelBtn = new ImageView(context);
+        editingCancelBtn.setScaleType(ImageView.ScaleType.CENTER);
+        editingCancelBtn.setImageResource(R.drawable.msg_close);
+        editingCancelBtn.setContentDescription("Cancel Edit");
+        editingCancelBtn.setOnClickListener(v -> cancelEditingBroadcast());
+        editingBar.addView(editingCancelBtn, LayoutHelper.createLinear(34, 34, Gravity.CENTER_VERTICAL));
+
+        composerBar.addView(editingBar, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 6));
 
         pendingPhotoBar = new LinearLayout(context);
         pendingPhotoBar.setOrientation(LinearLayout.HORIZONTAL);
@@ -366,6 +562,7 @@ public class EveAnnouncementsFragment extends BaseFragment {
         composerPill.setOrientation(LinearLayout.HORIZONTAL);
         composerPill.setGravity(Gravity.CENTER_VERTICAL);
         composerPill.setMinimumHeight(dp(48));
+        composerPill.setLayoutTransition(new LayoutTransition());
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             composerPill.setElevation(dp(4));
         }
@@ -382,6 +579,20 @@ public class EveAnnouncementsFragment extends BaseFragment {
             composerInput.getEditText().setHideLine(true);
             composerInput.getEditText().setBackground(null);
             composerInput.getEditText().setPadding(dp(4), dp(8), dp(4), dp(8));
+            composerInput.getEditText().addTextChangedListener(new TextWatcher() {
+                @Override
+                public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+                }
+
+                @Override
+                public void onTextChanged(CharSequence s, int start, int before, int count) {
+                }
+
+                @Override
+                public void afterTextChanged(Editable s) {
+                    updateSendButtonSpringState(true);
+                }
+            });
         }
         composerInput.setBackground(null);
         composerInput.setPadding(dp(4), 0, 0, 0);
@@ -417,16 +628,40 @@ public class EveAnnouncementsFragment extends BaseFragment {
         chatRoot.addView(composerBar, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.BOTTOM));
         attachBaseInsetsListener();
         applyComposerThemeColors();
+        updateSendButtonSpringState(false);
         applyListPaddingForComposer();
+    }
+
+    private void updateSendButtonSpringState(boolean animate) {
+        if (sendBtn == null) return;
+        boolean hasText = composerInput != null && composerInput.getText() != null
+                && !composerInput.getText().toString().trim().isEmpty();
+        boolean ready = hasText || (pendingPhotoBytes != null && pendingPhotoBytes.length > 0) || editingBroadcast != null;
+        if (animate && ready != sendReadyVisual) {
+            sendReadyVisual = ready;
+            sendBtn.animate().cancel();
+            sendBtn.setScaleX(0.84f);
+            sendBtn.setScaleY(0.84f);
+            sendBtn.animate()
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setDuration(200)
+                    .setInterpolator(new OvershootInterpolator(1.4f))
+                    .start();
+        } else {
+            sendReadyVisual = ready;
+        }
     }
 
     private void applyListPaddingForComposer() {
         if (listView == null) return;
+        int extraTop = (pinnedBar != null && pinnedBar.getVisibility() == View.VISIBLE) ? dp(52) : 0;
         int extraBottom = 0;
         if (composerBar != null) {
-            extraBottom = dp(pendingPhotoBytes != null ? 118 : 66);
+            boolean hasTopStrip = (pendingPhotoBytes != null) || (editingBroadcast != null);
+            extraBottom = dp(hasTopStrip ? 118 : 66);
         }
-        BaseFragmentSimpleGlass.setListViewParams(listView, topInsetPx, bottomInsetPx + extraBottom, 0, 0);
+        BaseFragmentSimpleGlass.setListViewParams(listView, topInsetPx + extraTop, bottomInsetPx + extraBottom, 0, 0);
     }
 
     private void launchPhotoPicker() {
@@ -454,6 +689,7 @@ public class EveAnnouncementsFragment extends BaseFragment {
         if (pendingPhotoBar != null) {
             pendingPhotoBar.setVisibility(View.GONE);
         }
+        updateSendButtonSpringState(true);
         applyListPaddingForComposer();
     }
 
@@ -531,6 +767,7 @@ public class EveAnnouncementsFragment extends BaseFragment {
                     if (pendingPhotoBar != null) {
                         pendingPhotoBar.setVisibility(View.VISIBLE);
                     }
+                    updateSendButtonSpringState(true);
                     applyListPaddingForComposer();
                 });
             } catch (Throwable t) {
@@ -546,12 +783,55 @@ public class EveAnnouncementsFragment extends BaseFragment {
 
     private void applyComposerThemeColors() {
         Theme.ResourcesProvider rp = getResourceProvider();
+        if (pinnedBar != null) {
+            int panelBg = EveExamChannelUi.resolveGlassPillColor(rp);
+            GradientDrawable pinBg = new GradientDrawable();
+            pinBg.setCornerRadius(dp(16));
+            pinBg.setColor(panelBg);
+            pinBg.setStroke(Math.max(1, dp(0.5f)), EveExamChannelUi.resolveGlassPillBorderColor(rp));
+            pinnedBar.setBackground(pinBg);
+        }
+        int accentBlue = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
+        if (pinnedAccentBar != null) {
+            pinnedAccentBar.setBackground(Theme.createRoundRectDrawable(dp(2), accentBlue));
+        }
+        if (pinnedLabelView != null) {
+            pinnedLabelView.setTextColor(accentBlue);
+        }
+        if (pinnedSnippetView != null) {
+            pinnedSnippetView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
+        }
+        if (pinnedUnpinBtn != null) {
+            pinnedUnpinBtn.setColorFilter(new PorterDuffColorFilter(
+                    Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp), PorterDuff.Mode.MULTIPLY));
+        }
         if (composerBar != null) {
             composerBar.setBackgroundColor(Color.TRANSPARENT);
         }
         if (composerInput != null && composerInput.getEditText() != null) {
             composerInput.getEditText().setHideLine(true);
             composerInput.getEditText().setBackground(null);
+        }
+        if (editingBar != null) {
+            int panelBg = EveExamChannelUi.resolveGlassPillColor(rp);
+            GradientDrawable editBg = new GradientDrawable();
+            editBg.setCornerRadius(dp(16));
+            editBg.setColor(panelBg);
+            editBg.setStroke(Math.max(1, dp(0.5f)), EveExamChannelUi.resolveGlassPillBorderColor(rp));
+            editingBar.setBackground(editBg);
+        }
+        if (editingIconView != null) {
+            editingIconView.setColorFilter(new PorterDuffColorFilter(accentBlue, PorterDuff.Mode.MULTIPLY));
+        }
+        if (editingTitleView != null) {
+            editingTitleView.setTextColor(accentBlue);
+        }
+        if (editingPreviewView != null) {
+            editingPreviewView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp));
+        }
+        if (editingCancelBtn != null) {
+            editingCancelBtn.setColorFilter(new PorterDuffColorFilter(
+                    Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp), PorterDuff.Mode.MULTIPLY));
         }
         if (pendingPhotoBar != null) {
             int panelBg = EveExamChannelUi.resolveGlassPillColor(rp);
@@ -599,6 +879,14 @@ public class EveAnnouncementsFragment extends BaseFragment {
             return;
         }
         String encoded = EveAnimatedEmojiHelper.encode(composerInput.getText()).trim();
+        if (editingBroadcast != null) {
+            if (encoded.isEmpty() && TextUtils.isEmpty(editingBroadcast.title)) {
+                BulletinFactory.of(this).createErrorBulletin("Message cannot be empty.").show();
+                return;
+            }
+            saveEditedBroadcast(editingBroadcast, editingBroadcast.title, encoded);
+            return;
+        }
         if (pendingPhotoBytes != null && pendingPhotoBytes.length > 0) {
             dispatchChannelImageBroadcast(encoded, pendingPhotoBytes, pendingPhotoMime);
             return;
@@ -608,6 +896,94 @@ public class EveAnnouncementsFragment extends BaseFragment {
             return;
         }
         dispatchChannelBroadcast(encoded, "", "", 0, "", "", "", "", null, true);
+    }
+
+    private void startEditingBroadcast(@NonNull EveExamModels.BroadcastItem b) {
+        if (!isChannelAdmin() || composerInput == null) return;
+        clearPendingPhoto();
+        editingBroadcast = b;
+        if (editingPreviewView != null) {
+            String preview = !TextUtils.isEmpty(b.message) ? b.message : b.title;
+            EveAnimatedEmojiHelper.bindText(editingPreviewView, preview);
+        }
+        if (editingBar != null) {
+            editingBar.setVisibility(View.VISIBLE);
+        }
+        if (photoAttachBtn != null) photoAttachBtn.setVisibility(View.GONE);
+        if (quizBtn != null) quizBtn.setVisibility(View.GONE);
+        if (sendBtn != null) sendBtn.setImageResource(R.drawable.msg_select);
+        if (composerInput.getEditText() != null) {
+            String initial = !TextUtils.isEmpty(b.message) ? b.message : b.title;
+            EveAnimatedEmojiHelper.bindText(composerInput.getEditText(), initial);
+            composerInput.getEditText().setSelection(composerInput.getEditText().length());
+            composerInput.getEditText().requestFocus();
+            AndroidUtilities.showKeyboard(composerInput.getEditText());
+        }
+        updateSendButtonSpringState(true);
+        applyListPaddingForComposer();
+    }
+
+    private void cancelEditingBroadcast() {
+        editingBroadcast = null;
+        if (editingBar != null) {
+            editingBar.setVisibility(View.GONE);
+        }
+        if (photoAttachBtn != null) photoAttachBtn.setVisibility(View.VISIBLE);
+        if (quizBtn != null) quizBtn.setVisibility(View.VISIBLE);
+        if (sendBtn != null) sendBtn.setImageResource(R.drawable.ic_send);
+        if (composerInput != null) {
+            composerInput.setText("");
+            composerInput.hidePopup(true);
+        }
+        updateSendButtonSpringState(false);
+        applyListPaddingForComposer();
+    }
+
+    private void saveEditedBroadcast(
+            @NonNull EveExamModels.BroadcastItem target,
+            @NonNull String title,
+            @NonNull String message) {
+        if (sendingPost) return;
+        sendingPost = true;
+        if (sendBtn != null) sendBtn.setAlpha(0.5f);
+        EveAdminRepository adminRepo = EveAdminRepository.getInstance();
+        EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
+            @Override
+            public void onSuccess(Void data) {
+                sendingPost = false;
+                if (destroyed) return;
+                if (sendBtn != null) sendBtn.setAlpha(1f);
+                List<EveExamModels.BroadcastItem> updated = new ArrayList<>(broadcasts.size());
+                for (EveExamModels.BroadcastItem item : broadcasts) {
+                    if (item != null && target.id.equals(item.id)) {
+                        updated.add(item.withEditedContent(title, message));
+                    } else {
+                        updated.add(item);
+                    }
+                }
+                broadcasts = updated;
+                cancelEditingBroadcast();
+                rebuildFeedEntries();
+                updatePinnedBannerState();
+                updateList();
+                BulletinFactory.of(EveAnnouncementsFragment.this)
+                        .createSimpleBulletin(R.raw.contact_check, "Post updated").show();
+                reload();
+            }
+
+            @Override
+            public void onError(String errMsg, int httpStatus) {
+                sendingPost = false;
+                if (destroyed) return;
+                if (sendBtn != null) sendBtn.setAlpha(1f);
+                BulletinFactory.of(EveAnnouncementsFragment.this)
+                        .createErrorBulletin(errMsg != null ? errMsg : "Failed to update post.").show();
+            }
+        };
+        adminRepo.runWithAdminToken(cb, token -> {
+            adminRepo.editBroadcast(token, target.id, title, message);
+            adminRepo.postSuccess(cb, null);
+        });
     }
 
     private void dispatchChannelImageBroadcast(
@@ -794,6 +1170,14 @@ public class EveAnnouncementsFragment extends BaseFragment {
     public void onFragmentDestroy() {
         destroyed = true;
         autoSync.destroy();
+        if (activeThanosEffect != null) {
+            try {
+                activeThanosEffect.kill();
+            } catch (Throwable ignored) {
+            }
+            AndroidUtilities.removeFromParent(activeThanosEffect);
+            activeThanosEffect = null;
+        }
         if (composerInput != null) {
             composerInput.onDestroy();
             composerInput = null;
@@ -825,6 +1209,7 @@ public class EveAnnouncementsFragment extends BaseFragment {
             errorMessage = (feedEntries.isEmpty() && !firstError[0].isEmpty()) ? firstError[0] : "";
             rebuildFeedEntries();
             updateHeader();
+            updatePinnedBannerState();
             markVisibleAsSeen();
             updateList();
             if (!scrolledInitial && listView != null && listView.adapter != null && listView.adapter.getItemCount() > 0) {
@@ -888,6 +1273,58 @@ public class EveAnnouncementsFragment extends BaseFragment {
         } else if (simpleActionBar != null) {
             simpleActionBar.setTitle(EveAnimatedEmojiHelper.decode(channelName, null));
             simpleActionBar.setSubtitle(null);
+        }
+    }
+
+    @Nullable
+    private EveExamModels.BroadcastItem findPinnedBroadcast() {
+        if (broadcasts == null) return null;
+        for (EveExamModels.BroadcastItem b : broadcasts) {
+            if (b != null && b.isPinned) {
+                return b;
+            }
+        }
+        return null;
+    }
+
+    private void updatePinnedBannerState() {
+        if (pinnedBar == null) return;
+        EveExamModels.BroadcastItem pinned = findPinnedBroadcast();
+        if (pinned == null) {
+            pinnedBroadcastId = null;
+            pinnedBar.setVisibility(View.GONE);
+            applyListPaddingForComposer();
+            return;
+        }
+        pinnedBroadcastId = pinned.id;
+        String snippet = !TextUtils.isEmpty(pinned.message)
+                ? pinned.message
+                : (!TextUtils.isEmpty(pinned.title)
+                    ? pinned.title
+                    : (pinned.hasImage() ? "Photo" : (pinned.hasSticker() ? "Sticker" : "Announcement")));
+        if (pinnedSnippetView != null) {
+            EveAnimatedEmojiHelper.bindText(pinnedSnippetView, snippet);
+        }
+        if (pinnedUnpinBtn != null) {
+            pinnedUnpinBtn.setVisibility(isChannelAdmin() ? View.VISIBLE : View.GONE);
+        }
+        pinnedBar.setVisibility(View.VISIBLE);
+        updatePinnedBannerLayout();
+        applyListPaddingForComposer();
+    }
+
+    private void scrollToBroadcastById(@Nullable String targetId) {
+        if (destroyed || TextUtils.isEmpty(targetId) || listView == null || listView.adapter == null) {
+            return;
+        }
+        for (int i = 0; i < listView.adapter.getItemCount(); i++) {
+            UItem item = listView.adapter.getItem(i);
+            if (item == null || item.id < BASE_FEED_ID) continue;
+            FeedEntry entry = entryByItemId.get(item.id);
+            if (entry != null && entry.broadcast != null && targetId.equals(entry.broadcast.id)) {
+                listView.smoothScrollToPosition(i);
+                return;
+            }
         }
     }
 
@@ -976,12 +1413,24 @@ public class EveAnnouncementsFragment extends BaseFragment {
             if (entry.broadcast != null) {
                 items.add(ChannelPostBubbleView.Factory.of(
                         rowId,
-                        new ChannelPostBubbleView.Payload(channelName, entry.broadcast)));
+                        new ChannelPostBubbleView.Payload(
+                                channelName,
+                                entry.broadcast,
+                                isChannelAdmin(),
+                                this::openBroadcastOptionsMenu,
+                                this::toggleBroadcastReaction)));
             } else if (entry.poll != null) {
                 int subIdx = entry.poll.id.equals(votingPollId) ? votingOptionIdx : -1;
                 items.add(EveTelegramPollCardView.Factory.of(
                         rowId,
-                        new EveTelegramPollCardView.Payload(entry.poll, false, subIdx, this::handlePollVote, null)));
+                        new EveTelegramPollCardView.Payload(
+                                entry.poll,
+                                false,
+                                subIdx,
+                                true,
+                                this::handlePollVote,
+                                null,
+                                (cardView, pollModel) -> openPollOptionsMenu(cardView, cardView, pollModel))));
             }
         }
         items.add(UItem.asSpace(dp(12)));
@@ -1001,61 +1450,347 @@ public class EveAnnouncementsFragment extends BaseFragment {
         if (entry == null) {
             return false;
         }
-        if (entry.broadcast != null && isChannelAdmin()) {
-            ItemOptions options = ItemOptions.makeOptions(this, view);
-            options.add(R.drawable.msg_delete, "Delete Post", true, () -> confirmDeleteBroadcast(entry.broadcast));
-            options.show();
+        if (entry.broadcast != null) {
+            View scrim = view instanceof ChannelPostBubbleView ? ((ChannelPostBubbleView) view).getScrimTargetView() : view;
+            openBroadcastOptionsMenu(scrim, view, entry.broadcast);
             return true;
         }
-        if (entry.poll != null && canManageQuizzes()) {
-            ItemOptions options = ItemOptions.makeOptions(this, view);
-            options.add(
-                    R.drawable.msg_archive,
-                    entry.poll.active ? "Close Quiz" : "Reopen Quiz",
-                    () -> toggleChannelPoll(entry.poll));
-            options.add(
-                    R.drawable.msg_delete,
-                    "Delete Quiz",
-                    true,
-                    () -> confirmDeleteChannelPoll(entry.poll));
-            options.show();
+        if (entry.poll != null) {
+            openPollOptionsMenu(view, view, entry.poll);
             return true;
         }
         return false;
     }
 
-    private void confirmDeleteBroadcast(EveExamModels.BroadcastItem b) {
+    private void openBroadcastOptionsMenu(
+            @NonNull View anchorView,
+            @NonNull View rowRootView,
+            @NonNull EveExamModels.BroadcastItem b) {
+        Activity activity = getParentActivity();
+        if (activity == null || destroyed) return;
+        Theme.ResourcesProvider rp = getResourceProvider();
+        ItemOptions options = ItemOptions.makeOptions(this, anchorView)
+                .setBlur(true)
+                .setRoundRadius(dp(16))
+                .setGravity(isChannelAdmin() ? Gravity.RIGHT : Gravity.LEFT);
+
+        options.addView(buildQuickReactionsStrip(activity, rp, b, options));
+        options.addGap();
+
+        String copyText = buildCopyablePostText(b);
+        if (!TextUtils.isEmpty(copyText)) {
+            options.add(R.drawable.msg_copy, "Copy", () -> copyTextToClipboard(copyText));
+        }
+
+        if (isChannelAdmin()) {
+            if (!b.hasSticker() && !b.hasImage()) {
+                options.add(R.drawable.msg_edit, "Edit", () -> startEditingBroadcast(b));
+            }
+            options.add(
+                    b.isPinned ? R.drawable.msg_unpin : R.drawable.msg_pin,
+                    b.isPinned ? "Unpin" : "Pin",
+                    () -> togglePinBroadcast(b));
+            options.add(R.drawable.msg_delete, "Delete", true, () -> confirmDeleteBroadcast(b, rowRootView));
+        } else {
+            options.add(R.drawable.msg_share, "Share", () -> shareBroadcastPost(b, copyText));
+        }
+        options.show();
+    }
+
+    private View buildQuickReactionsStrip(
+            @NonNull Context context,
+            @Nullable Theme.ResourcesProvider rp,
+            @NonNull EveExamModels.BroadcastItem b,
+            @NonNull ItemOptions options) {
+        LinearLayout strip = new LinearLayout(context);
+        strip.setOrientation(LinearLayout.HORIZONTAL);
+        strip.setGravity(Gravity.CENTER_VERTICAL);
+        strip.setPadding(dp(8), dp(6), dp(8), dp(6));
+        int accent = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
+        int textColor = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
+        for (int i = 0; i < QUICK_REACTIONS.length; i++) {
+            final String emoji = QUICK_REACTIONS[i];
+            boolean selected = emoji.equals(b.myReaction);
+            TextView pill = new TextView(context);
+            pill.setText(emoji);
+            pill.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 21f);
+            pill.setGravity(Gravity.CENTER);
+            if (selected) {
+                pill.setBackground(Theme.createCircleDrawable(dp(34), Theme.multAlpha(accent, 0.22f)));
+            } else {
+                pill.setBackground(Theme.createSelectorDrawable(Theme.multAlpha(textColor, 0.12f), 1));
+            }
+            pill.setOnClickListener(v -> {
+                options.dismiss();
+                toggleBroadcastReaction(b, emoji);
+            });
+            strip.addView(pill, LayoutHelper.createLinear(36, 36, Gravity.CENTER_VERTICAL, i == 0 ? 0 : 2, 0, 0, 0));
+        }
+        return strip;
+    }
+
+    @NonNull
+    private static String buildCopyablePostText(@NonNull EveExamModels.BroadcastItem b) {
+        String title = EveAnimatedEmojiHelper.stripMarkupToPlainText(b.title).trim();
+        String msg = EveAnimatedEmojiHelper.stripMarkupToPlainText(b.message).trim();
+        if (!title.isEmpty() && !msg.isEmpty()) {
+            return title + "\n" + msg;
+        }
+        return !msg.isEmpty() ? msg : title;
+    }
+
+    private void copyTextToClipboard(@NonNull String text) {
+        Activity activity = getParentActivity();
+        if (activity == null) return;
+        try {
+            ClipboardManager cm = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("Announcement", text));
+                BulletinFactory.of(this).createCopyBulletin("Copied to clipboard", getResourceProvider()).show();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void shareBroadcastPost(@NonNull EveExamModels.BroadcastItem b, @NonNull String copyText) {
+        Activity activity = getParentActivity();
+        if (activity == null) return;
+        String shareText = !TextUtils.isEmpty(copyText)
+                ? copyText
+                : (!TextUtils.isEmpty(b.stickerEmoji) ? b.stickerEmoji : channelName);
+        try {
+            Intent sendIntent = new Intent(Intent.ACTION_SEND);
+            sendIntent.setType("text/plain");
+            sendIntent.putExtra(Intent.EXTRA_TEXT, shareText);
+            startActivityForResult(Intent.createChooser(sendIntent, "Share Announcement"), 0);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void toggleBroadcastReaction(@NonNull EveExamModels.BroadcastItem target, @NonNull String emoji) {
+        if (destroyed || TextUtils.isEmpty(target.id) || TextUtils.isEmpty(emoji)) return;
+        final List<EveExamModels.BroadcastItem> prevList = new ArrayList<>(broadcasts);
+        Map<String, Integer> optimisticMap = new LinkedHashMap<>(target.reactions);
+        String prevMine = target.myReaction;
+        String nextMine;
+        if (emoji.equals(prevMine)) {
+            int cur = optimisticMap.containsKey(emoji) ? optimisticMap.get(emoji) : 1;
+            if (cur <= 1) optimisticMap.remove(emoji);
+            else optimisticMap.put(emoji, cur - 1);
+            nextMine = "";
+        } else {
+            if (!TextUtils.isEmpty(prevMine)) {
+                int oldCur = optimisticMap.containsKey(prevMine) ? optimisticMap.get(prevMine) : 1;
+                if (oldCur <= 1) optimisticMap.remove(prevMine);
+                else optimisticMap.put(prevMine, oldCur - 1);
+            }
+            int newCur = optimisticMap.containsKey(emoji) ? optimisticMap.get(emoji) : 0;
+            optimisticMap.put(emoji, newCur + 1);
+            nextMine = emoji;
+        }
+        applyBroadcastItemReplacement(target.id, target.withReactionUpdate(optimisticMap, nextMine));
+
+        repo.reactToBroadcast(target.id, emoji, (outcome, err) -> {
+            if (destroyed) return;
+            if (outcome != null) {
+                for (EveExamModels.BroadcastItem item : broadcasts) {
+                    if (item != null && target.id.equals(item.id)) {
+                        applyBroadcastItemReplacement(target.id, item.withReactionUpdate(outcome.reactions, outcome.myReaction));
+                        break;
+                    }
+                }
+            } else {
+                broadcasts = prevList;
+                rebuildFeedEntries();
+                updateList();
+                if (!TextUtils.isEmpty(err)) {
+                    BulletinFactory.of(this).createErrorBulletin(err).show();
+                }
+            }
+        });
+    }
+
+    private void togglePinBroadcast(@NonNull EveExamModels.BroadcastItem target) {
+        if (!isChannelAdmin() || destroyed) return;
+        final boolean nextPinned = !target.isPinned;
+        EveAdminRepository adminRepo = EveAdminRepository.getInstance();
+        EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
+            @Override
+            public void onSuccess(Void data) {
+                if (destroyed) return;
+                List<EveExamModels.BroadcastItem> updated = new ArrayList<>(broadcasts.size());
+                for (EveExamModels.BroadcastItem item : broadcasts) {
+                    if (item == null) continue;
+                    if (target.id.equals(item.id)) {
+                        updated.add(item.withPinned(nextPinned));
+                    } else if (nextPinned && item.isPinned) {
+                        updated.add(item.withPinned(false));
+                    } else {
+                        updated.add(item);
+                    }
+                }
+                broadcasts = updated;
+                rebuildFeedEntries();
+                updatePinnedBannerState();
+                updateList();
+                BulletinFactory.of(EveAnnouncementsFragment.this).createSimpleBulletin(
+                        R.raw.contact_check, nextPinned ? "Message pinned" : "Message unpinned").show();
+            }
+
+            @Override
+            public void onError(String message, int httpStatus) {
+                if (destroyed) return;
+                BulletinFactory.of(EveAnnouncementsFragment.this)
+                        .createErrorBulletin(message != null ? message : "Pin update failed.").show();
+            }
+        };
+        adminRepo.runWithAdminToken(cb, token -> {
+            adminRepo.pinBroadcast(token, target.id, nextPinned);
+            adminRepo.postSuccess(cb, null);
+        });
+    }
+
+    private void applyBroadcastItemReplacement(@NonNull String id, @NonNull EveExamModels.BroadcastItem replacement) {
+        List<EveExamModels.BroadcastItem> next = new ArrayList<>(broadcasts.size());
+        for (EveExamModels.BroadcastItem item : broadcasts) {
+            if (item != null && id.equals(item.id)) {
+                next.add(replacement);
+            } else {
+                next.add(item);
+            }
+        }
+        broadcasts = next;
+        rebuildFeedEntries();
+        updatePinnedBannerState();
+        updateList();
+    }
+
+    private void openPollOptionsMenu(
+            @NonNull View anchorView,
+            @NonNull View rowRootView,
+            @NonNull EvePollModel poll) {
+        Activity activity = getParentActivity();
+        if (activity == null || destroyed) return;
+        ItemOptions options = ItemOptions.makeOptions(this, anchorView)
+                .setBlur(true)
+                .setRoundRadius(dp(16));
+        if (canManageQuizzes()) {
+            options.add(
+                    R.drawable.msg_archive,
+                    poll.active ? "Close Quiz" : "Reopen Quiz",
+                    () -> toggleChannelPoll(poll));
+            options.add(
+                    R.drawable.msg_delete,
+                    "Delete Quiz",
+                    true,
+                    () -> confirmDeleteChannelPoll(poll, rowRootView));
+        } else {
+            options.add(R.drawable.msg_share, "Share", () -> {
+                try {
+                    Intent sendIntent = new Intent(Intent.ACTION_SEND);
+                    sendIntent.setType("text/plain");
+                    sendIntent.putExtra(Intent.EXTRA_TEXT, EveAnimatedEmojiHelper.stripMarkupToPlainText(poll.question));
+                    startActivityForResult(Intent.createChooser(sendIntent, "Share Quiz"), 0);
+                } catch (Throwable ignored) {
+                }
+            });
+        }
+        options.show();
+    }
+
+    private void runThanosDeleteAnimation(@Nullable View targetRowView, @NonNull Runnable onFinished) {
+        Context ctx = getParentActivity();
+        if (destroyed || ctx == null || chatRoot == null || targetRowView == null
+                || !targetRowView.isAttachedToWindow() || !ThanosEffect.supports()) {
+            onFinished.run();
+            return;
+        }
+        try {
+            if (activeThanosEffect != null) {
+                try {
+                    activeThanosEffect.kill();
+                } catch (Throwable ignored) {
+                }
+                AndroidUtilities.removeFromParent(activeThanosEffect);
+                activeThanosEffect = null;
+            }
+            final ThanosEffect[] holder = new ThanosEffect[1];
+            final boolean[] completed = new boolean[] { false };
+            Runnable completeOnce = () -> {
+                if (completed[0]) return;
+                completed[0] = true;
+                if (holder[0] != null) {
+                    if (activeThanosEffect == holder[0]) {
+                        activeThanosEffect = null;
+                    }
+                    AndroidUtilities.removeFromParent(holder[0]);
+                    holder[0] = null;
+                }
+                if (!destroyed) {
+                    onFinished.run();
+                }
+            };
+            ThanosEffect effect = new ThanosEffect(ctx, completeOnce);
+            holder[0] = activeThanosEffect = effect;
+            int listIdx = listView != null ? chatRoot.indexOfChild(listView) : -1;
+            if (listIdx >= 0) {
+                chatRoot.addView(effect, listIdx + 1, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+            } else {
+                chatRoot.addView(effect, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+            }
+            effect.animate(targetRowView, completeOnce);
+        } catch (Throwable ignored) {
+            onFinished.run();
+        }
+    }
+
+    private void confirmDeleteBroadcast(EveExamModels.BroadcastItem b, @Nullable View targetRowView) {
         Activity activity = getParentActivity();
         if (activity == null || b == null) return;
-        showDialog(new AlertDialog.Builder(activity, getResourceProvider())
+        AlertDialog dialog = new AlertDialog.Builder(activity, getResourceProvider())
                 .setTitle("Delete Announcement Post")
                 .setMessage("Remove this post from EVE Announcements?")
                 .setPositiveButton(LocaleController.getString(R.string.Delete), (d, w) -> {
-                    EveAdminRepository adminRepo = EveAdminRepository.getInstance();
-                    EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
-                        @Override
-                        public void onSuccess(Void data) {
-                            if (destroyed) return;
-                            BulletinFactory.of(EveAnnouncementsFragment.this)
-                                    .createSimpleBulletin(R.raw.ic_delete, "Post deleted").show();
-                            reload();
+                    runThanosDeleteAnimation(targetRowView, () -> {
+                        List<EveExamModels.BroadcastItem> remaining = new ArrayList<>(broadcasts.size());
+                        for (EveExamModels.BroadcastItem item : broadcasts) {
+                            if (item != null && !b.id.equals(item.id)) {
+                                remaining.add(item);
+                            }
                         }
+                        broadcasts = remaining;
+                        rebuildFeedEntries();
+                        updatePinnedBannerState();
+                        updateList();
 
-                        @Override
-                        public void onError(String message, int httpStatus) {
-                            if (destroyed) return;
-                            BulletinFactory.of(EveAnnouncementsFragment.this)
-                                    .createErrorBulletin(message != null ? message : "Delete failed.").show();
-                        }
-                    };
-                    adminRepo.runWithAdminToken(cb, token -> {
-                        adminRepo.deleteBroadcast(token, b.id);
-                        adminRepo.postSuccess(cb, null);
+                        EveAdminRepository adminRepo = EveAdminRepository.getInstance();
+                        EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
+                            @Override
+                            public void onSuccess(Void data) {
+                                if (destroyed) return;
+                                BulletinFactory.of(EveAnnouncementsFragment.this)
+                                        .createSimpleBulletin(R.raw.ic_delete, "Post deleted").show();
+                                reload();
+                            }
+
+                            @Override
+                            public void onError(String message, int httpStatus) {
+                                if (destroyed) return;
+                                BulletinFactory.of(EveAnnouncementsFragment.this)
+                                        .createErrorBulletin(message != null ? message : "Delete failed.").show();
+                                reload();
+                            }
+                        };
+                        adminRepo.runWithAdminToken(cb, token -> {
+                            adminRepo.deleteBroadcast(token, b.id);
+                            adminRepo.postSuccess(cb, null);
+                        });
                     });
                 })
                 .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
-                .makeRed(AlertDialog.BUTTON_POSITIVE)
-                .create());
+                .create();
+        showDialog(dialog);
+        dialog.makeRed(AlertDialog.BUTTON_POSITIVE);
     }
 
     private void toggleChannelPoll(EvePollModel poll) {
@@ -1084,38 +1819,52 @@ public class EveAnnouncementsFragment extends BaseFragment {
         });
     }
 
-    private void confirmDeleteChannelPoll(EvePollModel poll) {
+    private void confirmDeleteChannelPoll(EvePollModel poll, @Nullable View targetRowView) {
         Activity activity = getParentActivity();
         if (activity == null || poll == null) return;
-        showDialog(new AlertDialog.Builder(activity, getResourceProvider())
+        AlertDialog dialog = new AlertDialog.Builder(activity, getResourceProvider())
                 .setTitle("Delete Quiz")
                 .setMessage("Delete \"" + EveAnimatedEmojiHelper.stripMarkupToPlainText(poll.question) + "\" and all recorded votes?")
                 .setPositiveButton(LocaleController.getString(R.string.Delete), (d, w) -> {
-                    EveAdminRepository adminRepo = EveAdminRepository.getInstance();
-                    EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
-                        @Override
-                        public void onSuccess(Void data) {
-                            if (destroyed) return;
-                            BulletinFactory.of(EveAnnouncementsFragment.this)
-                                    .createSimpleBulletin(R.raw.ic_delete, "Quiz deleted").show();
-                            reload();
+                    runThanosDeleteAnimation(targetRowView, () -> {
+                        List<EvePollModel> remaining = new ArrayList<>(polls.size());
+                        for (EvePollModel p : polls) {
+                            if (p != null && !poll.id.equals(p.id)) {
+                                remaining.add(p);
+                            }
                         }
+                        polls = remaining;
+                        rebuildFeedEntries();
+                        updateList();
 
-                        @Override
-                        public void onError(String message, int httpStatus) {
-                            if (destroyed) return;
-                            BulletinFactory.of(EveAnnouncementsFragment.this)
-                                    .createErrorBulletin(message != null ? message : "Delete failed.").show();
-                        }
-                    };
-                    adminRepo.runWithAdminToken(cb, token -> {
-                        adminRepo.deletePoll(token, poll.id);
-                        adminRepo.postSuccess(cb, null);
+                        EveAdminRepository adminRepo = EveAdminRepository.getInstance();
+                        EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
+                            @Override
+                            public void onSuccess(Void data) {
+                                if (destroyed) return;
+                                BulletinFactory.of(EveAnnouncementsFragment.this)
+                                        .createSimpleBulletin(R.raw.ic_delete, "Quiz deleted").show();
+                                reload();
+                            }
+
+                            @Override
+                            public void onError(String message, int httpStatus) {
+                                if (destroyed) return;
+                                BulletinFactory.of(EveAnnouncementsFragment.this)
+                                        .createErrorBulletin(message != null ? message : "Delete failed.").show();
+                                reload();
+                            }
+                        };
+                        adminRepo.runWithAdminToken(cb, token -> {
+                            adminRepo.deletePoll(token, poll.id);
+                            adminRepo.postSuccess(cb, null);
+                        });
                     });
                 })
                 .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
-                .makeRed(AlertDialog.BUTTON_POSITIVE)
-                .create());
+                .create();
+        showDialog(dialog);
+        dialog.makeRed(AlertDialog.BUTTON_POSITIVE);
     }
 
     private void handlePollVote(EvePollModel poll, int optionIndex) {
@@ -1260,13 +2009,32 @@ public class EveAnnouncementsFragment extends BaseFragment {
     }
 
     private static final class ChannelPostBubbleView extends FrameLayout implements Theme.Colorable {
+        interface PostTapListener {
+            void onTap(@NonNull View anchorView, @NonNull View rowRootView, @NonNull EveExamModels.BroadcastItem broadcast);
+        }
+
+        interface ReactionTapListener {
+            void onReact(@NonNull EveExamModels.BroadcastItem broadcast, @NonNull String emoji);
+        }
+
         static final class Payload {
             final String channelName;
             final EveExamModels.BroadcastItem broadcast;
+            final boolean isOutgoing;
+            @Nullable final PostTapListener tapListener;
+            @Nullable final ReactionTapListener reactionTapListener;
 
-            Payload(String channelName, EveExamModels.BroadcastItem broadcast) {
+            Payload(
+                    String channelName,
+                    EveExamModels.BroadcastItem broadcast,
+                    boolean isOutgoing,
+                    @Nullable PostTapListener tapListener,
+                    @Nullable ReactionTapListener reactionTapListener) {
                 this.channelName = channelName != null ? channelName : "Announcements";
                 this.broadcast = broadcast;
+                this.isOutgoing = isOutgoing;
+                this.tapListener = tapListener;
+                this.reactionTapListener = reactionTapListener;
             }
 
             @Override
@@ -1274,23 +2042,30 @@ public class EveAnnouncementsFragment extends BaseFragment {
                 if (this == o) return true;
                 if (!(o instanceof Payload)) return false;
                 Payload other = (Payload) o;
-                return TextUtils.equals(channelName, other.channelName)
+                return isOutgoing == other.isOutgoing
+                        && TextUtils.equals(channelName, other.channelName)
                         && TextUtils.equals(broadcast.id, other.broadcast.id)
                         && TextUtils.equals(broadcast.title, other.broadcast.title)
                         && TextUtils.equals(broadcast.message, other.broadcast.message)
                         && TextUtils.equals(broadcast.imageUrl, other.broadcast.imageUrl)
                         && TextUtils.equals(broadcast.stickerDocId, other.broadcast.stickerDocId)
-                        && broadcast.sentAtMs == other.broadcast.sentAtMs;
+                        && broadcast.sentAtMs == other.broadcast.sentAtMs
+                        && broadcast.isPinned == other.broadcast.isPinned
+                        && TextUtils.equals(broadcast.myReaction, other.broadcast.myReaction)
+                        && broadcast.reactions.equals(other.broadcast.reactions);
             }
 
             @Override
             public int hashCode() {
-                return (channelName + "|" + broadcast.id).hashCode();
+                return (channelName + "|" + broadcast.id + "|" + isOutgoing).hashCode();
             }
         }
 
         private final Theme.ResourcesProvider rp;
+        private final LinearLayout postColumn;
         private final LinearLayout bubble;
+        private final MessageDrawable outBubbleDrawable;
+        private final MessageDrawable inBubbleDrawable;
         private final FrameLayout floatingStickerBox;
         private final BackupImageView floatingStickerView;
         private final TextView floatingStickerFallbackView;
@@ -1305,21 +2080,34 @@ public class EveAnnouncementsFragment extends BaseFragment {
         private final TextView titleView;
         private final TextView bodyView;
         private final TextView timeView;
-        private final Paint bubblePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint bubbleBorderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final RectF bubbleRect = new RectF();
+        private final LinearLayout reactionsRow;
         private String boundStickerId = "";
+        private boolean isOutgoing = false;
+        private EveExamModels.BroadcastItem currentBroadcast;
+        @Nullable
+        private PostTapListener currentTapListener;
+        @Nullable
+        private ReactionTapListener currentReactionTapListener;
 
         ChannelPostBubbleView(Context context, Theme.ResourcesProvider rp) {
             super(context);
             this.rp = rp;
             setTag(RecyclerListView.TAG_NOT_SECTION);
+            setClipChildren(false);
+            setClipToPadding(false);
             setLayoutParams(new RecyclerView.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT));
-            setPadding(dp(10), dp(4), dp(12), dp(4));
-            bubbleBorderPaint.setStyle(Paint.Style.STROKE);
-            bubbleBorderPaint.setStrokeWidth(Math.max(1f, dp(0.75f)));
+            setPadding(dp(8), dp(4), dp(8), dp(4));
+
+            outBubbleDrawable = new MessageDrawable(MessageDrawable.TYPE_TEXT, true, false, rp);
+            inBubbleDrawable = new MessageDrawable(MessageDrawable.TYPE_TEXT, false, false, rp);
+
+            postColumn = new LinearLayout(context);
+            postColumn.setOrientation(LinearLayout.VERTICAL);
+            postColumn.setClipChildren(false);
+            postColumn.setClipToPadding(false);
+            addView(postColumn, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.START));
 
             bubble = new LinearLayout(context) {
                 @Override
@@ -1327,7 +2115,7 @@ public class EveAnnouncementsFragment extends BaseFragment {
                     int avail = MeasureSpec.getSize(widthMeasureSpec);
                     int mode = MeasureSpec.getMode(widthMeasureSpec);
                     if (avail > 0 && mode != MeasureSpec.UNSPECIFIED) {
-                        int maxBubbleW = Math.max(dp(180), Math.round(avail * 0.88f));
+                        int maxBubbleW = Math.max(dp(180), Math.round(avail * 0.86f));
                         widthMeasureSpec = MeasureSpec.makeMeasureSpec(maxBubbleW, MeasureSpec.AT_MOST);
                     }
                     super.onMeasure(widthMeasureSpec, heightMeasureSpec);
@@ -1335,28 +2123,39 @@ public class EveAnnouncementsFragment extends BaseFragment {
 
                 @Override
                 protected void dispatchDraw(Canvas canvas) {
-                    float r = dp(16);
-                    bubbleRect.set(0.5f, 0.5f, getWidth() - 0.5f, getHeight() - 0.5f);
-                    canvas.drawRoundRect(bubbleRect, r, r, bubblePaint);
-                    canvas.drawRoundRect(bubbleRect, r, r, bubbleBorderPaint);
+                    int bw = getWidth();
+                    int bh = getHeight();
+                    if (bw > 0 && bh > 0) {
+                        MessageDrawable drawable = isOutgoing ? outBubbleDrawable : inBubbleDrawable;
+                        drawable.setBounds(0, 0, bw, bh);
+                        drawable.setTop(0, bw, bh, false, false);
+                        drawable.draw(canvas);
+                    }
                     super.dispatchDraw(canvas);
                 }
             };
             bubble.setWillNotDraw(false);
             bubble.setOrientation(LinearLayout.VERTICAL);
-            bubble.setPadding(dp(15), dp(11), dp(14), dp(9));
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                bubble.setElevation(dp(1.5f));
-            }
-            addView(bubble, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.START));
+            bubble.setPadding(dp(19), dp(10), dp(14), dp(10));
+            bubble.setOnClickListener(v -> {
+                if (currentBroadcast != null && currentTapListener != null) {
+                    currentTapListener.onTap(bubble, ChannelPostBubbleView.this, currentBroadcast);
+                }
+            });
+            postColumn.addView(bubble, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.START));
 
             floatingStickerBox = new FrameLayout(context);
             floatingStickerBox.setVisibility(GONE);
-            addView(floatingStickerBox, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.START, 4, 2, 0, 2));
+            floatingStickerBox.setOnClickListener(v -> {
+                if (currentBroadcast != null && currentTapListener != null) {
+                    currentTapListener.onTap(floatingStickerBox, ChannelPostBubbleView.this, currentBroadcast);
+                }
+            });
+            postColumn.addView(floatingStickerBox, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.START, 4, 2, 4, 2));
 
             floatingStickerView = new BackupImageView(context);
             floatingStickerView.setAspectFit(true);
-            floatingStickerBox.addView(floatingStickerView, LayoutHelper.createFrame(156, 156, Gravity.START | Gravity.TOP));
+            floatingStickerBox.addView(floatingStickerView, LayoutHelper.createFrame(FIXED_STICKER_SIZE_DP, FIXED_STICKER_SIZE_DP, Gravity.CENTER));
 
             floatingStickerFallbackView = new TextView(context);
             floatingStickerFallbackView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 64);
@@ -1365,28 +2164,31 @@ public class EveAnnouncementsFragment extends BaseFragment {
             floatingStickerBox.addView(floatingStickerFallbackView, LayoutHelper.createFrame(120, 120, Gravity.CENTER));
 
             floatingTimePill = new TextView(context);
-            floatingTimePill.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
-            floatingTimePill.setPadding(dp(8), dp(2), dp(8), dp(2));
-            floatingStickerBox.addView(floatingTimePill, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.BOTTOM | Gravity.END, 0, 0, 2, 2));
+            floatingTimePill.setVisibility(GONE);
+            floatingStickerBox.addView(floatingTimePill, LayoutHelper.createFrame(0, 0));
 
             floatingEmojiBox = new FrameLayout(context);
             floatingEmojiBox.setVisibility(GONE);
-            addView(floatingEmojiBox, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.START, 4, 2, 0, 2));
+            floatingEmojiBox.setOnClickListener(v -> {
+                if (currentBroadcast != null && currentTapListener != null) {
+                    currentTapListener.onTap(floatingEmojiBox, ChannelPostBubbleView.this, currentBroadcast);
+                }
+            });
+            postColumn.addView(floatingEmojiBox, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.START, 4, 2, 4, 2));
 
             bigEmojiView = EveAnimatedEmojiHelper.createEmojiTextView(context);
             bigEmojiView.setCacheType(AnimatedEmojiDrawable.CACHE_TYPE_MESSAGES_LARGE);
-            bigEmojiView.setPadding(dp(2), dp(2), dp(46), dp(8));
-            floatingEmojiBox.addView(bigEmojiView, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.START | Gravity.TOP));
+            bigEmojiView.setPadding(dp(2), dp(2), dp(2), dp(2));
+            floatingEmojiBox.addView(bigEmojiView, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER));
 
             bigEmojiTimePill = new TextView(context);
-            bigEmojiTimePill.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
-            bigEmojiTimePill.setPadding(dp(8), dp(2), dp(8), dp(2));
-            floatingEmojiBox.addView(bigEmojiTimePill, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.BOTTOM | Gravity.END, 0, 0, 2, 2));
+            bigEmojiTimePill.setVisibility(GONE);
+            floatingEmojiBox.addView(bigEmojiTimePill, LayoutHelper.createFrame(0, 0));
 
             stickerView = new BackupImageView(context);
             stickerView.setAspectFit(true);
             stickerView.setVisibility(GONE);
-            bubble.addView(stickerView, LayoutHelper.createLinear(132, 132, Gravity.START, 0, 2, 0, 8));
+            bubble.addView(stickerView, LayoutHelper.createLinear(FIXED_STICKER_SIZE_DP, FIXED_STICKER_SIZE_DP, Gravity.START, 0, 2, 0, 8));
 
             stickerFallbackEmojiView = new TextView(context);
             stickerFallbackEmojiView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 48);
@@ -1400,11 +2202,8 @@ public class EveAnnouncementsFragment extends BaseFragment {
             bubble.addView(photoView, LayoutHelper.createLinear(248, 176, Gravity.START, 0, 4, 0, 8));
 
             authorView = EveAnimatedEmojiHelper.createEmojiTextView(context);
-            authorView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
-            authorView.setTypeface(AndroidUtilities.bold());
-            authorView.setSingleLine(true);
-            authorView.setEllipsize(TextUtils.TruncateAt.END);
-            bubble.addView(authorView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 3));
+            authorView.setVisibility(GONE);
+            bubble.addView(authorView, LayoutHelper.createLinear(0, 0));
 
             titleView = EveAnimatedEmojiHelper.createEmojiTextView(context);
             titleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15.5f);
@@ -1419,11 +2218,23 @@ public class EveAnnouncementsFragment extends BaseFragment {
             bubble.addView(bodyView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
 
             timeView = new TextView(context);
-            timeView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
-            timeView.setGravity(Gravity.RIGHT);
-            bubble.addView(timeView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 5, 0, 0));
+            timeView.setVisibility(GONE);
+            bubble.addView(timeView, LayoutHelper.createLinear(0, 0));
+
+            reactionsRow = new LinearLayout(context);
+            reactionsRow.setOrientation(LinearLayout.HORIZONTAL);
+            reactionsRow.setGravity(Gravity.CENTER_VERTICAL);
+            reactionsRow.setVisibility(GONE);
+            postColumn.addView(reactionsRow, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.START, 6, 4, 6, 0));
 
             updateColors();
+        }
+
+        @NonNull
+        View getScrimTargetView() {
+            if (floatingStickerBox.getVisibility() == VISIBLE) return floatingStickerBox;
+            if (floatingEmojiBox.getVisibility() == VISIBLE) return floatingEmojiBox;
+            return bubble;
         }
 
         @Override
@@ -1442,6 +2253,28 @@ public class EveAnnouncementsFragment extends BaseFragment {
 
         void bind(Payload payload) {
             EveExamModels.BroadcastItem b = payload.broadcast;
+            this.currentBroadcast = b;
+            this.isOutgoing = payload.isOutgoing;
+            this.currentTapListener = payload.tapListener;
+            this.currentReactionTapListener = payload.reactionTapListener;
+
+            int alignGravity = isOutgoing ? Gravity.END : Gravity.START;
+            setHorizontalGravity(postColumn, alignGravity);
+            setHorizontalGravity(bubble, alignGravity);
+            setHorizontalGravity(floatingStickerBox, alignGravity);
+            setHorizontalGravity(floatingEmojiBox, alignGravity);
+            setHorizontalGravity(reactionsRow, alignGravity);
+            if (isOutgoing) {
+                bubble.setPadding(dp(14), dp(10), dp(19), dp(10));
+            } else {
+                bubble.setPadding(dp(19), dp(10), dp(14), dp(10));
+            }
+
+            authorView.setVisibility(GONE);
+            timeView.setVisibility(GONE);
+            floatingTimePill.setVisibility(GONE);
+            bigEmojiTimePill.setVisibility(GONE);
+
             boolean stickerOnly = b != null && b.hasSticker()
                     && !b.hasImage()
                     && TextUtils.isEmpty(b.title)
@@ -1449,18 +2282,14 @@ public class EveAnnouncementsFragment extends BaseFragment {
             int bigEmojiCount = (!stickerOnly && b != null && !b.hasSticker() && !b.hasImage() && TextUtils.isEmpty(b.title))
                     ? EveAnimatedEmojiHelper.countStandaloneEmojis(b.message)
                     : 0;
-            String formattedTime = (b != null && b.sentAtMs > 0L)
-                    ? new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date(b.sentAtMs))
-                    : "";
 
             if (stickerOnly) {
                 bubble.setVisibility(GONE);
                 photoView.setVisibility(GONE);
                 floatingEmojiBox.setVisibility(GONE);
                 floatingStickerBox.setVisibility(VISIBLE);
-                bindStickerTarget(b, floatingStickerView, floatingStickerFallbackView, "156_156");
-                floatingTimePill.setVisibility(!formattedTime.isEmpty() ? VISIBLE : GONE);
-                floatingTimePill.setText(formattedTime);
+                bindStickerTarget(b, floatingStickerView, floatingStickerFallbackView, "160_160");
+                bindReactionsRow(b);
                 updateColors();
                 return;
             }
@@ -1470,10 +2299,9 @@ public class EveAnnouncementsFragment extends BaseFragment {
                 photoView.setVisibility(GONE);
                 floatingStickerBox.setVisibility(GONE);
                 floatingEmojiBox.setVisibility(VISIBLE);
-                bigEmojiView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, bigEmojiCount == 1 ? 68f : 52f);
+                bigEmojiView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, resolveFloatingEmojiDipSize(bigEmojiCount));
                 EveAnimatedEmojiHelper.bindText(bigEmojiView, b.message.trim());
-                bigEmojiTimePill.setVisibility(!formattedTime.isEmpty() ? VISIBLE : GONE);
-                bigEmojiTimePill.setText(formattedTime);
+                bindReactionsRow(b);
                 updateColors();
                 return;
             }
@@ -1481,8 +2309,7 @@ public class EveAnnouncementsFragment extends BaseFragment {
             floatingStickerBox.setVisibility(GONE);
             floatingEmojiBox.setVisibility(GONE);
             bubble.setVisibility(VISIBLE);
-            EveAnimatedEmojiHelper.bindText(authorView, payload.channelName);
-            bindStickerTarget(b, stickerView, stickerFallbackEmojiView, "132_132");
+            bindStickerTarget(b, stickerView, stickerFallbackEmojiView, "160_160");
             if (b != null && b.hasImage()) {
                 photoView.setVisibility(VISIBLE);
                 String mediaUrl = EveBackendClient.resolveMediaUrl(b.imageUrl);
@@ -1504,8 +2331,66 @@ public class EveAnnouncementsFragment extends BaseFragment {
                 bodyView.setVisibility(GONE);
                 bodyView.setText("");
             }
-            timeView.setText(formattedTime);
+            bindReactionsRow(b);
             updateColors();
+        }
+
+        private static void setHorizontalGravity(@NonNull View view, int gravity) {
+            ViewGroup.LayoutParams rawLp = view.getLayoutParams();
+            if (rawLp instanceof FrameLayout.LayoutParams) {
+                FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) rawLp;
+                if (lp.gravity != gravity) {
+                    lp.gravity = gravity;
+                    view.setLayoutParams(lp);
+                }
+            } else if (rawLp instanceof LinearLayout.LayoutParams) {
+                LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) rawLp;
+                if (lp.gravity != gravity) {
+                    lp.gravity = gravity;
+                    view.setLayoutParams(lp);
+                }
+            }
+        }
+
+        private void bindReactionsRow(@Nullable EveExamModels.BroadcastItem b) {
+            reactionsRow.removeAllViews();
+            if (b == null || b.reactions == null || b.reactions.isEmpty()) {
+                reactionsRow.setVisibility(GONE);
+                return;
+            }
+            reactionsRow.setVisibility(VISIBLE);
+            Context ctx = getContext();
+            int accent = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
+            int neutralBg = EveExamChannelUi.isDarkThemeSafe() ? 0x26FFFFFF : 0x14000000;
+            int neutralFg = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
+            int idx = 0;
+            for (Map.Entry<String, Integer> entry : b.reactions.entrySet()) {
+                final String emoji = entry.getKey();
+                int count = entry.getValue() != null ? entry.getValue() : 0;
+                if (TextUtils.isEmpty(emoji) || count <= 0) continue;
+                boolean mine = emoji.equals(b.myReaction);
+                TextView chip = new TextView(ctx);
+                chip.setText(emoji + " " + count);
+                chip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+                chip.setTypeface(AndroidUtilities.bold());
+                chip.setPadding(dp(9), dp(4), dp(9), dp(4));
+                chip.setTextColor(mine ? accent : neutralFg);
+                chip.setBackground(Theme.createSimpleSelectorRoundRectDrawable(
+                        dp(13),
+                        mine ? Theme.multAlpha(accent, 0.18f) : neutralBg,
+                        Theme.multAlpha(accent, 0.25f)));
+                chip.setOnClickListener(v -> {
+                    if (currentReactionTapListener != null) {
+                        currentReactionTapListener.onReact(b, emoji);
+                    }
+                });
+                reactionsRow.addView(chip, LayoutHelper.createLinear(
+                        LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL, idx == 0 ? 0 : 6, 0, 0, 0));
+                idx++;
+            }
+            if (idx == 0) {
+                reactionsRow.setVisibility(GONE);
+            }
         }
 
         private void bindStickerTarget(
@@ -1703,56 +2588,44 @@ public class EveAnnouncementsFragment extends BaseFragment {
 
         @Override
         public void updateColors() {
-            bubblePaint.setColor(EveExamChannelUi.resolveBubbleColor(rp));
-            bubbleBorderPaint.setColor(EveExamChannelUi.resolveBubbleBorderColor(rp));
-            int authorColor = EveExamChannelUi.resolveColor(Theme.key_chat_inReplyNameText, rp, 0);
-            if (authorColor == 0) {
-                authorColor = EveExamChannelUi.resolveColor(Theme.key_windowBackgroundWhiteBlueHeader, rp, 0xFF2B7CE9);
+            int inBubbleOverride = EveExamChannelUi.resolveBubbleColor(rp);
+            int rawChatIn = EveExamChannelUi.resolveColor(Theme.key_chat_inBubble, rp, 0);
+            if (Theme.isCompactMode(rp) || inBubbleOverride != rawChatIn || rawChatIn == 0) {
+                inBubbleDrawable.overrideColor = inBubbleOverride;
+            } else {
+                inBubbleDrawable.overrideColor = null;
             }
-            authorView.setTextColor(authorColor);
 
-            int textColor = EveExamChannelUi.resolveColor(Theme.key_chat_messageTextIn, rp, 0);
+            int textColor = isOutgoing
+                    ? EveExamChannelUi.resolveColor(Theme.key_chat_messageTextOut, rp, 0)
+                    : EveExamChannelUi.resolveColor(Theme.key_chat_messageTextIn, rp, 0);
             if (textColor == 0) {
                 textColor = EveExamChannelUi.resolveColor(Theme.key_windowBackgroundWhiteBlackText, rp, 0xFF111111);
             }
             titleView.setTextColor(textColor);
             bodyView.setTextColor(textColor);
 
-            int linkColor = EveExamChannelUi.resolveColor(Theme.key_chat_messageLinkIn, rp, 0);
+            int linkColor = isOutgoing
+                    ? EveExamChannelUi.resolveColor(Theme.key_chat_messageLinkOut, rp, 0)
+                    : EveExamChannelUi.resolveColor(Theme.key_chat_messageLinkIn, rp, 0);
             if (linkColor == 0) {
                 linkColor = EveExamChannelUi.resolveColor(Theme.key_windowBackgroundWhiteLinkText, rp, 0xFF2B7CE9);
             }
             bodyView.setLinkTextColor(linkColor);
-
-            int timeColor = EveExamChannelUi.resolveColor(Theme.key_chat_inTimeText, rp, 0);
-            if (timeColor == 0) {
-                timeColor = EveExamChannelUi.resolveColor(Theme.key_windowBackgroundWhiteGrayText3, rp, 0xFF8C96A0);
-            }
-            timeView.setTextColor(timeColor);
-
-            int pillText = EveExamChannelUi.resolveServiceTextColor(rp);
-            int pillBg = EveExamChannelUi.resolveServicePillColor(rp);
-            floatingTimePill.setTextColor(pillText);
-            floatingTimePill.setBackground(Theme.createRoundRectDrawable(dp(10), pillBg));
-            bigEmojiTimePill.setTextColor(pillText);
-            bigEmojiTimePill.setBackground(Theme.createRoundRectDrawable(dp(10), pillBg));
             bubble.invalidate();
         }
 
         @Override
         public void addColorKeys(HashSet<Integer> colors) {
             colors.add(Theme.key_chat_inBubble);
-            colors.add(Theme.key_chat_inBubbleShadow);
-            colors.add(Theme.key_chat_inReplyNameText);
+            colors.add(Theme.key_chat_outBubble);
             colors.add(Theme.key_chat_messageTextIn);
+            colors.add(Theme.key_chat_messageTextOut);
             colors.add(Theme.key_chat_messageLinkIn);
-            colors.add(Theme.key_chat_inTimeText);
-            colors.add(Theme.key_chat_serviceBackground);
-            colors.add(Theme.key_chat_serviceText);
+            colors.add(Theme.key_chat_messageLinkOut);
+            colors.add(Theme.key_featuredStickers_addButton);
             colors.add(Theme.key_windowBackgroundWhite);
-            colors.add(Theme.key_windowBackgroundWhiteBlueHeader);
             colors.add(Theme.key_windowBackgroundWhiteBlackText);
-            colors.add(Theme.key_windowBackgroundWhiteGrayText3);
         }
 
         static class Factory extends UItem.UItemFactory<ChannelPostBubbleView> {

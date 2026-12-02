@@ -1,7 +1,7 @@
 # EVE Project State
 
 ## Current Work Position
-**NEXT ACTION:** Confirm single GitHub Actions CI run green on `main` (5-Phase Bulk Playback + Announcements Sticker/Telegram UX + `auto_gen_count` + `Test Backend`/`SUB_ANNOUNCEMENTS` cleanup producing `Eve-debug-apk`), deploy updated `backend/` Cloudflare Worker + D1 migrations (`0001`–`0044`), and run on-device Phone Test Checklist (`UNVERIFIED`).
+**NEXT ACTION:** Confirm single GitHub Actions CI run green on `main` (4-Phase Telegram Announcements + Icon Popups + Customizable Fancy Leaderboard producing `Eve-debug-apk`), deploy updated `backend/` Cloudflare Worker + D1 migrations (`0001`–`0046`), and run on-device Phone Test Checklist (`UNVERIFIED`).
 
 ## A. Project Identity
 - Repository: https://github.com/vishu762701/eve-app ; branch: `main`.
@@ -49,8 +49,13 @@
   - Phase 3: Scheduled `auto_gen_count` (`1..10`) via `0044_exam_auto_gen_count.sql`, `exams.ts`, sequential `scheduledTestGeneration.ts` loop with isolated per-test `try/catch`, and `"Tests per Run"` `TextSettingsCell` + picker in `EveAdminExamDetailFragment`.
   - Phase 4: Removed `Test Backend` checkbox UI from `LoginActivity` and removed `SUB_ANNOUNCEMENTS` (`"Announcements & Polls"`) from `EveSubExamsFragment` & `EveExamTestsFragment` 3-dot menus.
   - Phase 5: Added `auto_gen_count.test.ts`, bulk playback & sticker metadata backend tests, `EveFivePhaseFixesTest.java`, verified backend (`441/441`) & Python purity gates (`0` errors), and updated docs.
+- **`4-PHASE TELEGRAM ANNOUNCEMENTS, ICON POPUPS & FANCY LEADERBOARD` CURRENT COMMIT**:
+  - Phase 1: Built-in Announcements exact Telegram UX (`0045_broadcast_reactions_and_pin.sql`, `broadcasts.ts`, `EveAnnouncementsFragment`, `EveTelegramPollCardView`, `EveExamModels`, `EveExamRepository`, `EveAdminContentRepository`): hidden timestamps & `authorView`, outgoing right (Admin) vs incoming left (Student) bubbles + `160dp` stickers + `96dp`/`64dp` emojis, single-tap blurred `ItemOptions` with 7 quick reactions + counter pills, Copy/Share/Edit/Pin+PinnedBanner/Delete with `ThanosEffect` particle vanish, and polished glass bottom pill.
+  - Phase 2: Native icon `BottomSheet` popups (`EveExamTestsFragment.openTestLaunchDialog` concise metadata + `Start Test`/`Retake Test` blue -> `Leaderboard` -> `Cancel` red; `EveAdminDialogUi.showIconActionSheet` applied to `EveAdminGeneratedTestsFragment` and every `.setItems(...)` menu across `org/telegram/ui/eve/`).
+  - Phase 3: Admin-customizable Fancy Leaderboard (`0046_leaderboard_theme.sql`, `appConfig.ts`, `adminConfig.ts`, `exams.ts`, `leaderboard.ts`, `EveAdminLeaderboardThemeFragment`, `EveAdminControlCenterActivity`, `EveAdminExamDetailFragment`, `EveLeaderboardFragment`, `EveAdminAvatarChrome`, `EveTelegramAvatarPicker`, `EveExamRepository`): Global & Per-Exam overrides with `Reset to Global Default`, `Apply to All Exams`, Edge Cache purge, `88dp` Hero + Gold/Silver/Bronze Top-3 Podium + #4+ rows + 0ms SWR cache.
+  - Phase 4: Updated `EveStudentExamExecutionTest.java`, added `broadcast_reactions_pin_edit.test.mjs` & `leaderboard_theme.test.mjs` (`backend` **443/443 pass**, Python `.github/scripts` **32/32 OK**, `verify_admin_ui_purity('.')` **0 errors**), updated docs (`HANDOFF.md`, `EVE_PROJECT_STATE.md`).
 
 ## C. Deployment & Archive Policy
-- **Cloudflare D1 migrations**: ensure `0001`–`0044` (`0043_broadcast_sticker_metadata.sql`, `0044_exam_auto_gen_count.sql`) are applied remotely (`npx wrangler d1 migrations apply eve-database --remote`).
+- **Cloudflare D1 migrations**: ensure `0001`–`0046` (`0045_broadcast_reactions_and_pin.sql`, `0046_leaderboard_theme.sql`) are applied remotely (`npx wrangler d1 migrations apply eve-database --remote`).
 - **Cloudflare Worker secrets**: verify `OWNER_EMAILS`, `GEMINI_API_KEY` (and optional `GEMINI_API_KEY_1..4` / `GROQ_API_KEY` / `OPENAI_API_KEY` / `OPENROUTER_API_KEY`), `TELEGRAM_BOT_TOKEN`, `TELEGRAM_MEDIA_CHANNEL_ID`, `TELEGRAM_OWNER_ID`, `TELEGRAM_WEBHOOK_SECRET`, `PREMIUM_WEBHOOK_SECRET`, `DIAGNOSTIC_KEY` are configured in Cloudflare / GitHub Actions.
 - Prior history before `T0` is in [docs/archive/EVE_PROJECT_STATE_ARCHIVE.md](docs/archive/EVE_PROJECT_STATE_ARCHIVE.md). Keep this file under 300 lines and `HANDOFF.md` at most 30 lines.

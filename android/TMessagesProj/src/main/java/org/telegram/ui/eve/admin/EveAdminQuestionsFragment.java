@@ -326,16 +326,19 @@ public class EveAdminQuestionsFragment extends BaseFragment {
         options.add("All Topics");
         options.add("(Untagged)");
         options.addAll(distinctTopics);
-        showDialog(new AlertDialog.Builder(act, getResourceProvider())
-                .setTitle("Filter by Topic")
-                .setItems(options.toArray(new String[0]), (d, which) -> {
+        int[] icons = EveAdminDialogUi.uniformIcons(options.size(), R.drawable.msg_folders);
+        icons[0] = R.drawable.msg_list;
+        EveAdminDialogUi.showIconActionSheet(
+                this,
+                "Filter by Topic",
+                options.toArray(new CharSequence[0]),
+                icons,
+                which -> {
                     if (which == 0) topicFilter = "";
                     else if (which == 1) topicFilter = "__UNTAGGED__";
                     else topicFilter = options.get(which);
                     applyFilter();
-                })
-                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
-                .create());
+                });
     }
 
     private void applyFilter() {

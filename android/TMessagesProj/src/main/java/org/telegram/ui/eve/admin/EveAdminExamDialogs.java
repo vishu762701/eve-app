@@ -125,18 +125,20 @@ public final class EveAdminExamDialogs {
                 Theme.multAlpha(Theme.getColor(Theme.key_dialogTextGray3, rp), 0.10f)));
         publishPicker.setText(EveAdminDialogUi.formatPublishModeLabel(selectedMode[0]) + "  ▾");
         publishPicker.setOnClickListener(v -> {
-            String[] displayLabels = new String[modeLabels.length];
+            CharSequence[] displayLabels = new CharSequence[modeLabels.length];
+            int[] icons = new int[] { R.drawable.msg_select, R.drawable.msg_archive, R.drawable.msg_folders };
             for (int i = 0; i < modeValues.length; i++) {
-                displayLabels[i] = (modeValues[i].equals(selectedMode[0]) ? "✓ " : "    ") + modeLabels[i];
+                displayLabels[i] = (modeValues[i].equals(selectedMode[0]) ? "\u2713 " : "") + modeLabels[i];
             }
-            new AlertDialog.Builder(activity, rp)
-                    .setTitle("Select Publish Mode")
-                    .setItems(displayLabels, (dialog, which) -> {
+            EveAdminDialogUi.showIconActionSheet(
+                    fragment,
+                    "Select Publish Mode",
+                    displayLabels,
+                    icons,
+                    which -> {
                         selectedMode[0] = modeValues[which];
                         publishPicker.setText(modeLabels[which] + "  ▾");
-                    })
-                    .setNegativeButton("Cancel", null)
-                    .show();
+                    });
         });
         container.addView(publishPicker, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 4, 0, 8));
 
@@ -344,11 +346,12 @@ public final class EveAdminExamDialogs {
                     + " • " + EveAnimatedEmojiHelper.stripMarkupToPlainText(t.examName)
                     + " [" + t.status.toUpperCase(Locale.US) + "] (" + t.questionCount + " Qs)";
         }
-        new AlertDialog.Builder(activity)
-                .setTitle("Mock Tests (" + tests.size() + ")")
-                .setItems(labels, (d, which) -> showGeneratedTestActions(fragment, repo, tests.get(which), onMutated))
-                .setNegativeButton("Close", null)
-                .show();
+        EveAdminDialogUi.showIconActionSheet(
+                fragment,
+                "Mock Tests (" + tests.size() + ")",
+                labels,
+                EveAdminDialogUi.uniformIcons(labels.length, R.drawable.msg_list),
+                which -> showGeneratedTestActions(fragment, repo, tests.get(which), onMutated));
     }
 
     private static void showGeneratedTestActions(
@@ -358,16 +361,28 @@ public final class EveAdminExamDialogs {
             Runnable onMutated) {
         Activity activity = fragment.getParentActivity();
         if (activity == null) return;
-        String[] actions = new String[] {
+        CharSequence[] actions = new CharSequence[] {
                 "Preview & Validate Questions",
                 "Publish (Set LIVE)",
                 "Schedule Release (Hours From Now)",
                 "Move to DRAFT / Paused",
                 "Delete Test"
         };
-        new AlertDialog.Builder(activity)
-                .setTitle(test.title)
-                .setItems(actions, (d, which) -> {
+        int[] icons = new int[] {
+                R.drawable.msg_list,
+                R.drawable.msg_folders,
+                R.drawable.msg_calendar2,
+                R.drawable.msg_archive,
+                R.drawable.msg_delete
+        };
+        boolean[] destructive = new boolean[] { false, false, false, false, true };
+        EveAdminDialogUi.showIconActionSheet(
+                fragment,
+                test.title,
+                actions,
+                icons,
+                destructive,
+                which -> {
                     if (which == 0) {
                         EveAdminRepository.ResultCallback<List<EveAdminModels.AdminQuestionItem>> pcb = EveAdminDialogUi.callback(fragment, qs -> {
                             StringBuilder sb = new StringBuilder();
@@ -423,9 +438,7 @@ public final class EveAdminExamDialogs {
                             repo.postSuccess(cb, "Mock test deleted.");
                         }
                     });
-                })
-                .setNegativeButton("Cancel", null)
-                .show();
+                });
     }
 
     public static void showCreateSubExamDialog(
@@ -463,14 +476,15 @@ public final class EveAdminExamDialogs {
                 AndroidUtilities.dp(8),
                 Theme.multAlpha(Theme.getColor(Theme.key_dialogTextGray3, rp), 0.10f)));
         publishPicker.setText("Live  ▾");
-        publishPicker.setOnClickListener(v -> new AlertDialog.Builder(activity, rp)
-                .setTitle("Publish Mode")
-                .setItems(modeLabels, (d, which) -> {
+        publishPicker.setOnClickListener(v -> EveAdminDialogUi.showIconActionSheet(
+                fragment,
+                "Publish Mode",
+                modeLabels,
+                new int[] { R.drawable.msg_select, R.drawable.msg_archive, R.drawable.msg_folders },
+                which -> {
                     selectedMode[0] = modeValues[which];
                     publishPicker.setText(modeLabels[which] + "  ▾");
-                })
-                .setNegativeButton("Cancel", null)
-                .show());
+                }));
         container.addView(publishPicker, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 4, 0, 12));
 
         LinearLayout actionRow = new LinearLayout(activity);

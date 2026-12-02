@@ -9,7 +9,9 @@ import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.text.TextUtils;
 import android.util.LruCache;
+import android.util.TypedValue;
 import android.view.View;
+import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -19,6 +21,7 @@ import org.telegram.messenger.ImageLocation;
 import org.telegram.messenger.ImageReceiver;
 import org.telegram.tgnet.TLRPC;
 import org.telegram.ui.ActionBar.Theme;
+import org.telegram.ui.Components.AnimatedEmojiSpan;
 import org.telegram.ui.Components.AvatarDrawable;
 import org.telegram.ui.Components.BackupImageView;
 import org.telegram.ui.Components.VectorAvatarThumbDrawable;
@@ -144,6 +147,29 @@ public final class EveAdminAvatarChrome {
                 });
             }
         });
+    }
+
+    public static void bindLeaderboardSlotIcon(
+            @NonNull BackupImageView animView,
+            @NonNull TextView emojiView,
+            @NonNull String seed,
+            @Nullable String descriptor,
+            @NonNull String fallbackEmoji,
+            int sizeDp,
+            int emojiTextSizeDp) {
+        String raw = descriptor != null ? descriptor.trim() : "";
+        EveAnimatedEmojiHelper.AnimatedAvatarSpec animSpec = EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(raw);
+        if (animSpec != null && EveAnimatedEmojiHelper.isMtprotoAvailable()) {
+            animView.setVisibility(View.VISIBLE);
+            emojiView.setVisibility(View.GONE);
+            bindExamAvatar(animView, seed, fallbackEmoji, null, raw, 0, sizeDp);
+            return;
+        }
+        animView.setVisibility(View.GONE);
+        emojiView.setVisibility(View.VISIBLE);
+        emojiView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, Math.max(14, emojiTextSizeDp));
+        String displayMarkup = (!raw.isEmpty() && animSpec == null) ? raw : fallbackEmoji;
+        EveAnimatedEmojiHelper.bindText(emojiView, displayMarkup);
     }
 
     public static void bindExamAvatar(
