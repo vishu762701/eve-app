@@ -27,9 +27,11 @@ import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
 import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.ILocationServiceProvider;
+import org.telegram.messenger.LocationController;
 import org.telegram.messenger.MessagesStorage;
 import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.ui.ActionBar.SimpleActionBar;
+import org.telegram.utils.localization.Localization;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.eve.exams.EveExamModels;
 
@@ -50,7 +52,9 @@ import java.util.Set;
         application = Application.class,
         shadows = {
                 EveAdminLeaderboardThemeTest.ShadowConnectionsManager.class,
-                EveAdminLeaderboardThemeTest.ShadowMessagesStorage.class
+                EveAdminLeaderboardThemeTest.ShadowMessagesStorage.class,
+                EveAdminLeaderboardThemeTest.ShadowLocalization.class,
+                EveAdminLeaderboardThemeTest.ShadowLocationController.class
         }
 )
 public class EveAdminLeaderboardThemeTest {
@@ -92,6 +96,21 @@ public class EveAdminLeaderboardThemeTest {
     public static class ShadowMessagesStorage {
         @Implementation
         public void openDatabase(int openTries) {
+        }
+    }
+
+    @Implements(Localization.class)
+    public static class ShadowLocalization {
+        @Implementation
+        public String getByResId(Context context, int resId) {
+            return null;
+        }
+    }
+
+    @Implements(LocationController.class)
+    public static class ShadowLocationController {
+        @Implementation
+        protected void loadSharingLocations() {
         }
     }
 
