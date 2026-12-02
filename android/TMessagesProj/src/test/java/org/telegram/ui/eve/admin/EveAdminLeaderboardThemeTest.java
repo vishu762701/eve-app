@@ -16,13 +16,19 @@ import android.view.View;
 import androidx.core.util.Consumer;
 import androidx.test.core.app.ApplicationProvider;
 
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
+import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.Implementation;
+import org.robolectric.annotation.Implements;
 import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.ILocationServiceProvider;
+import org.telegram.messenger.MessagesStorage;
+import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.ui.ActionBar.SimpleActionBar;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.eve.exams.EveExamModels;
@@ -38,8 +44,61 @@ import java.util.Set;
  * onResume, and onFragmentDestroy without a ParentLayout/Activity attached.
  */
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 35, manifest = Config.NONE, application = Application.class)
+@Config(
+        sdk = 35,
+        manifest = Config.NONE,
+        application = Application.class,
+        shadows = {
+                EveAdminLeaderboardThemeTest.ShadowConnectionsManager.class,
+                EveAdminLeaderboardThemeTest.ShadowMessagesStorage.class
+        }
+)
 public class EveAdminLeaderboardThemeTest {
+
+    @Implements(ConnectionsManager.class)
+    public static class ShadowConnectionsManager {
+        @Implementation
+        public static int native_isTestBackend(int currentAccount) {
+            return 0;
+        }
+
+        @Implementation
+        public static int native_getCurrentTime(int currentAccount) {
+            return (int) (System.currentTimeMillis() / 1000L);
+        }
+
+        @Implementation
+        public static long native_getCurrentTimeMillis(int currentAccount) {
+            return System.currentTimeMillis();
+        }
+
+        @Implementation
+        public static int native_getConnectionState(int currentAccount) {
+            return 0;
+        }
+
+        @Implementation
+        public static int native_getCurrentDatacenterId(int currentAccount) {
+            return 1;
+        }
+
+        @Implementation
+        public static int native_getTimeDifference(int currentAccount) {
+            return 0;
+        }
+    }
+
+    @Implements(MessagesStorage.class)
+    public static class ShadowMessagesStorage {
+        @Implementation
+        public void openDatabase(int openTries) {
+        }
+    }
+
+    @After
+    public void tearDown() {
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+    }
 
     @Before
     public void setUp() {
