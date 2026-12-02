@@ -631,7 +631,10 @@ public class EveStudentExamExecutionTest {
         assertNotNull(globalThemeEditor);
         org.telegram.ui.eve.admin.EveAdminLeaderboardThemeFragment examThemeEditor =
                 new org.telegram.ui.eve.admin.EveAdminLeaderboardThemeFragment(
-                        pickerInput.get(0).withLeaderboardTheme(resolved), null);
+                        new org.telegram.ui.eve.admin.EveAdminModels.AdminExamItem(
+                                "ex-1", "UPSC Prelims", "GS", 60, 100, "Test 1", "0", "live", "")
+                                .withLeaderboardTheme(resolved),
+                        null);
         assertNotNull(examThemeEditor);
     }
 }
