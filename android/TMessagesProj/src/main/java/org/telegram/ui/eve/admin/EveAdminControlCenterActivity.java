@@ -583,7 +583,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                         "Searchable exam picker & AI mock test prompt templates",
                         null));
             }
-            if (EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_CONFIG_MAINTENANCE)) {
+            if (EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_CONFIG)) {
                 items.add(SettingsActivity.SettingCell.Factory.of(
                         ID_MOD_LEADERBOARD_APPEARANCE,
                         IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,

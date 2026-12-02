@@ -162,7 +162,7 @@ public final class EveAdminAvatarChrome {
         if (animSpec != null && EveAnimatedEmojiHelper.isMtprotoAvailable()) {
             animView.setVisibility(View.VISIBLE);
             emojiView.setVisibility(View.GONE);
-            bindExamAvatar(animView, seed, fallbackEmoji, null, raw, 0, sizeDp);
+            bindExamAvatar(animView, new AvatarDrawable(), seed, fallbackEmoji, null, raw, 0, sizeDp, null);
             return;
         }
         animView.setVisibility(View.GONE);

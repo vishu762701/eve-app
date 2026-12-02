@@ -35,9 +35,9 @@ import org.telegram.ui.Components.EditTextEmoji;
 import org.telegram.ui.Components.IconBackgroundColors;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.UItem;
+import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalRecyclerView;
 import org.telegram.ui.SettingsActivity;
-import org.telegram.ui.eve.auth.EveErrorReporter;
 import org.telegram.ui.eve.exams.EveExamModels;
 
 import java.util.ArrayList;
@@ -306,7 +306,7 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
         repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.fetchAppConfig(token)));
     }
 
-    private void fillItems(ArrayList<UItem> items) {
+    private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
         items.add(UItem.asCustom(previewHeader));
         items.add(UItem.asShadow(globalMode
                 ? "Changes appear globally on Overall Leaderboard and any exam without a custom override."
@@ -364,17 +364,22 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
         icons.add(R.drawable.msg_sticker);
         labels.add("Telegram Emoji / Custom Emoji");
         icons.add(R.drawable.msg_emoji_activities);
-        if (!TextUtils.isEmpty(currentVal)) {
+        boolean hasCurrent = !TextUtils.isEmpty(currentVal);
+        if (hasCurrent) {
             labels.add("Clear Slot (Use Default)");
             icons.add(R.drawable.msg_delete);
         }
-        int deleteIdx = !TextUtils.isEmpty(currentVal) ? 2 : -1;
+        int[] iconArr = new int[icons.size()];
+        for (int i = 0; i < icons.size(); i++) {
+            iconArr[i] = icons.get(i);
+        }
+        boolean[] destructive = hasCurrent ? new boolean[]{false, false, true} : null;
         EveAdminDialogUi.showIconActionSheet(
                 this,
                 slotTitle,
                 labels.toArray(new CharSequence[0]),
-                EveAdminDialogUi.toIntArray(icons),
-                deleteIdx,
+                iconArr,
+                destructive,
                 which -> {
                     if (which == 0) {
                         if (avatarPicker != null) {
@@ -410,13 +415,11 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
                 context,
                 host.root,
                 this,
+                "Tap emoji icon to choose \u2728",
                 initialMarkup,
-                "Tap emoji icon to choose ✨",
-                rp,
                 false,
-                16,
-                InputType.TYPE_CLASS_TEXT,
-                1);
+                EditTextEmoji.STYLE_DIALOG,
+                rp);
         if (emojiField.getEditText() != null) {
             emojiField.getEditText().setFilters(new InputFilter[]{new InputFilter.LengthFilter(64)});
         }
@@ -518,7 +521,10 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
         b.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
         AlertDialog dialog = b.create();
         showDialog(dialog);
-        EveAdminDialogUi.makeRed(dialog, AlertDialog.BUTTON_POSITIVE);
+        View posBtn = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        if (posBtn instanceof TextView) {
+            ((TextView) posBtn).setTextColor(Theme.getColor(Theme.key_text_RedBold, getResourceProvider()));
+        }
     }
 
     private void performExamReset() {
