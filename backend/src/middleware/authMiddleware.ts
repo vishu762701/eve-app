@@ -100,6 +100,7 @@ export async function authMiddleware(c: Context<{ Bindings: Env; Variables: { us
     (path === "/api/typography/published" && method === "GET") ||
     (path.startsWith("/api/exams/") && (path.endsWith("/avatar") || path.endsWith("/syllabus")) && method === "GET") ||
     (path.startsWith("/api/generated-tests/") && path.endsWith("/avatar") && method === "GET") ||
+    (path.startsWith("/api/rooms/") && path.endsWith("/media") && !path.includes("/messages/") && method === "GET") ||
     (path === "/api/announcement-channel/avatar" && method === "GET")
   ) {
     return next();

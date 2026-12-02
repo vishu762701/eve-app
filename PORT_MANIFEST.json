@@ -3,9 +3,9 @@
   "schema_version": 2,
   "note": "Legacy app/ removed on 2026-11-29 after full migration to android/TMessagesProj and android/TMessagesProj_App. .github/scripts/verify_telegram_port.py enforces pinned upstream verification plus verify_admin_ui_purity/verify_eve_ui_purity across all 6 org/telegram/ui/eve/* packages with zero-regression debt ratchet.",
   "ui_purity_baseline": {
-    "gradient_drawable_count": 65,
-    "hardcoded_hex_color_count": 61,
-    "custom_view_subclass_count": 51,
+    "gradient_drawable_count": 47,
+    "hardcoded_hex_color_count": 50,
+    "custom_view_subclass_count": 45,
     "legacy_progress_bar_files": [
       "android/TMessagesProj/src/main/java/org/telegram/ui/eve/auth/EveSignInFragment.java",
       "android/TMessagesProj/src/main/java/org/telegram/ui/eve/exams/EveTestPlayerFragment.java"
@@ -17,9 +17,9 @@
         "custom_view_subclass": 31
       },
       "exams": {
-        "gradient_drawable": 43,
-        "hardcoded_hex_color": 38,
-        "custom_view_subclass": 15
+        "gradient_drawable": 32,
+        "hardcoded_hex_color": 29,
+        "custom_view_subclass": 12
       },
       "auth": {
         "gradient_drawable": 9,
@@ -27,9 +27,9 @@
         "custom_view_subclass": 0
       },
       "polls": {
-        "gradient_drawable": 7,
-        "hardcoded_hex_color": 2,
-        "custom_view_subclass": 3
+        "gradient_drawable": 0,
+        "hardcoded_hex_color": 0,
+        "custom_view_subclass": 0
       },
       "media": {
         "gradient_drawable": 0,
@@ -39,6 +39,11 @@
       "premium": {
         "gradient_drawable": 0,
         "hardcoded_hex_color": 2,
+        "custom_view_subclass": 0
+      },
+      "rooms": {
+        "gradient_drawable": 0,
+        "hardcoded_hex_color": 0,
         "custom_view_subclass": 0
       }
     }

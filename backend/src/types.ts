@@ -25,6 +25,7 @@ export interface Env {
   TELEGRAM_OWNER_ID?: string;        // Comma-separated Telegram numeric user IDs allowed to control Bot/Mini App
   TELEGRAM_WEBHOOK_SECRET?: string;  // X-Telegram-Bot-Api-Secret-Token verification secret
   OWNER_EMAILS?: string;             // Comma-separated Owner email addresses (Worker secret/var)
+  FCM_SERVICE_ACCOUNT_JSON?: string; // Optional Firebase Service Account JSON for FCM HTTP v1 push
 }
 
 export interface AuthUser {
@@ -469,5 +470,48 @@ export interface EmojiPlacementPublic {
   url: string;
   kind: string;
   alt: string;
+}
+
+export interface EveRoomRow {
+  id: string;
+  slug: string;
+  room_type: string;
+  title: string;
+  description: string;
+  avatar_url: string;
+  avatar_emoji: string;
+  pinned_msg_id: number;
+  settings_json: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface EveRoomMessageRow {
+  id: number;
+  room_id: string;
+  sender_uid: string;
+  sender_name: string;
+  text: string;
+  entities_json: string;
+  reply_to_msg_id: number;
+  media_type: string;
+  media_url: string;
+  media_meta_json: string;
+  poll_json: string;
+  views_count: number;
+  is_silent: number;
+  scheduled_at: number;
+  status: string;
+  edited_at: number;
+  created_at: number;
+}
+
+export interface EveRoomEventRow {
+  id: number;
+  room_id: string;
+  event_type: string;
+  msg_id: number;
+  payload_json: string;
+  created_at: number;
 }
 

@@ -21,7 +21,6 @@ import org.robolectric.annotation.Config;
 import org.telegram.messenger.PushListenerController;
 import org.telegram.ui.eve.admin.EveAnimatedEmojiHelper;
 import org.telegram.ui.eve.auth.EveLocalDiskCache;
-import org.telegram.ui.eve.exams.EveAnnouncementsFragment;
 import org.telegram.ui.eve.exams.EveExamModels;
 import org.telegram.ui.eve.exams.EveExamRepository;
 import org.telegram.ui.eve.exams.EveExamTestsFragment;
@@ -31,6 +30,7 @@ import org.telegram.ui.eve.exams.EveResultHistoryFragment;
 import org.telegram.ui.eve.exams.EveTestPlayerFragment;
 import org.telegram.ui.eve.exams.EveTestResultFragment;
 import org.telegram.ui.eve.notifications.EveNotificationHelper;
+import org.telegram.ui.eve.rooms.EveVirtualPeerRegistry;
 
 import java.util.HashMap;
 import java.util.List;
@@ -126,7 +126,7 @@ public class EveStudentExamExecutionTest {
         assertNotNull(EveTestResultFragment.class);
         assertNotNull(EveResultHistoryFragment.class);
         assertNotNull(EveLeaderboardFragment.class);
-        assertNotNull(EveAnnouncementsFragment.class);
+        assertNotNull(EveVirtualPeerRegistry.class);
     }
 
     @Test
@@ -195,7 +195,7 @@ public class EveStudentExamExecutionTest {
         assertEquals(Integer.valueOf(0), secondVote.myVoteIndex);
         assertEquals(11, secondVote.totalVotes);
 
-        assertNotNull(Class.forName("org.telegram.ui.eve.polls.EveTelegramPollCardView"));
+        assertNotNull(Class.forName("org.telegram.ui.eve.rooms.EveVirtualChatTransport"));
         assertNotNull(Class.forName("org.telegram.ui.eve.exams.EveExamTestsFragment"));
 
         org.telegram.ui.eve.exams.EveLeaderboardFragment studentLb =
@@ -487,7 +487,7 @@ public class EveStudentExamExecutionTest {
         assertNotNull(Class.forName("org.telegram.ui.eve.exams.EveExamChatRowCell"));
         assertNotNull(Class.forName("org.telegram.ui.eve.exams.EveExamChatRowCell$Payload"));
         assertNotNull(Class.forName("org.telegram.ui.eve.exams.EveExamChatRowCell$Factory"));
-        assertNotNull(Class.forName("org.telegram.ui.eve.exams.EveExamChannelUi"));
+        assertNotNull(Class.forName("org.telegram.ui.eve.rooms.EveVirtualMessageMapper"));
 
         java.util.Map<String, Double> cutoffs = new java.util.HashMap<>();
         cutoffs.put("General", 15.0);
@@ -534,11 +534,8 @@ public class EveStudentExamExecutionTest {
                 "setStickerSelectedListener",
                 org.telegram.ui.Components.EditTextEmoji.StickerSelectedListener.class));
 
-        EveAnnouncementsFragment annFrag = new EveAnnouncementsFragment();
-        assertTrue(annFrag.onFragmentCreate());
-        annFrag.onResume();
-        annFrag.onPause();
-        assertTrue(annFrag.onBackPressed(false));
+        assertTrue(EveVirtualPeerRegistry.isVirtualDialogId(EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID));
+        assertFalse(EveVirtualPeerRegistry.isVirtualDialogId(-1001234567890L));
 
         org.telegram.ui.eve.admin.EveAdminBroadcastsFragment adminBcFrag =
                 new org.telegram.ui.eve.admin.EveAdminBroadcastsFragment();
@@ -589,12 +586,7 @@ public class EveStudentExamExecutionTest {
         assertEquals("", parsedAdminBc.get(1).title);
         assertEquals("5368324170671202286", parsedAdminBc.get(1).stickerDocId);
 
-        // Phase 1 Announcements: fixed Telegram sticker/emoji sizing, quick reactions, pin & edit immutability
-        assertEquals(160, EveAnnouncementsFragment.getFixedStickerSizeDp());
-        assertEquals(96, EveAnnouncementsFragment.resolveFloatingEmojiDipSize(1));
-        assertEquals(64, EveAnnouncementsFragment.resolveFloatingEmojiDipSize(2));
-        assertEquals(64, EveAnnouncementsFragment.resolveFloatingEmojiDipSize(3));
-        assertEquals(7, EveAnnouncementsFragment.getQuickReactionEmojis().size());
+        // Virtual Rooms Phase A: immutable BroadcastItem helpers + virtual peer mapping intact
         EveExamModels.BroadcastItem reacted = parsedStudentBc.get(0)
                 .withReactionUpdate(java.util.Collections.singletonMap("❤️", 3), "❤️")
                 .withPinned(true)

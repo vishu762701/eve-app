@@ -222,76 +222,93 @@ broadcastRoutes.get("/:id/media", async (c) => {
   });
 });
 
-function escapeTelegramHtml(text: string): string {
-  return text
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
-}
+// (Linked Telegram channel Bot API forwarding removed in Mission 3 Phase A:
+//  Announcements are 100% EVE-backend native via /api/rooms/announcements.)
 
-function formatTelegramHtmlText(rawTitle: string, rawMessage: string, fallbackStickerEmoji: string): string {
-  const toHtml = (input: string) => {
-    const tagRegex = /\[tg_emoji:(-?[0-9]+):([^\]]*)\]/g;
-    let out = "";
-    let last = 0;
-    let match: RegExpExecArray | null;
-    while ((match = tagRegex.exec(input)) !== null) {
-      out += escapeTelegramHtml(input.slice(last, match.index));
-      const docId = match[1];
-      const fallback = escapeTelegramHtml(match[2] || "✨");
-      out += `<tg-emoji emoji-id="${docId}">${fallback}</tg-emoji>`;
-      last = match.index + match[0].length;
-    }
-    out += escapeTelegramHtml(input.slice(last));
-    return out;
-  };
-  const titlePart = rawTitle ? `<b>${toHtml(rawTitle)}</b>` : "";
-  const msgPart = rawMessage ? toHtml(rawMessage) : "";
-  if (titlePart && msgPart) {
-    return `${titlePart}\n\n${msgPart}`;
-  }
-  return titlePart || msgPart || escapeTelegramHtml(fallbackStickerEmoji);
-}
-
-async function tryForwardBroadcastToTelegramBot(
+async function bridgeBroadcastToAnnouncementsRoom(
   db: D1Database,
-  env: Env,
-  title: string,
-  message: string,
-  stickerEmoji: string,
-): Promise<boolean> {
-  if (!env.TELEGRAM_BOT_TOKEN) {
-    return false;
+  user: AuthUser,
+  params: {
+    title: string;
+    message: string;
+    stickerDocId: string;
+    stickerAccessHash: string;
+    stickerDcId: number;
+    stickerEmoji: string;
+    stickerSetId: string;
+    stickerSetAccessHash: string;
+    stickerMimeType: string;
+    uploadedImageUrl: string;
+    uploadedMediaKey: string;
+    isScheduledFuture: boolean;
+    scheduledAt: number;
+    effectiveSentAt: number;
+    now: number;
   }
-  let target = "";
+) {
   try {
-    const cfg = await readAppConfig(db);
-    target = typeof cfg?.officialTelegramChannelUsername === "string"
-      ? cfg.officialTelegramChannelUsername.trim().replace(/^@+/, "")
-      : "";
+    const hasRoomsTable = await db
+      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'eve_room_messages' LIMIT 1")
+      .first();
+    if (!hasRoomsTable) return;
+
+    const combinedText = params.title && params.message
+      ? `${params.title}\n\n${params.message}`
+      : (params.title || params.message || "");
+    const mediaType = params.uploadedImageUrl
+      ? "photo"
+      : params.stickerDocId
+        ? "sticker"
+        : "";
+    const mediaMeta: Record<string, any> = {};
+    if (params.uploadedMediaKey) mediaMeta.mediaKey = params.uploadedMediaKey;
+    if (params.stickerDocId) {
+      mediaMeta.stickerDocId = params.stickerDocId;
+      mediaMeta.stickerAccessHash = params.stickerAccessHash;
+      mediaMeta.stickerDcId = params.stickerDcId;
+      mediaMeta.stickerEmoji = params.stickerEmoji;
+      if (params.stickerSetId) mediaMeta.stickerSetId = params.stickerSetId;
+      if (params.stickerSetAccessHash) mediaMeta.stickerSetAccessHash = params.stickerSetAccessHash;
+      if (params.stickerMimeType) mediaMeta.stickerMimeType = params.stickerMimeType;
+    }
+    const status = params.isScheduledFuture ? "scheduled" : "sent";
+    const cfg = await readAppConfig(db).catch(() => null);
+    const senderName = cfg?.announcementChannelName || "Announcements";
+
+    const stmts: D1PreparedStatement[] = [
+      db
+        .prepare(
+          `INSERT INTO eve_room_messages (
+             room_id, sender_uid, sender_name, text, entities_json, reply_to_msg_id,
+             media_type, media_url, media_meta_json, poll_json,
+             views_count, is_silent, scheduled_at, status, edited_at, created_at
+           ) VALUES ('announcements', ?, ?, ?, '[]', 0, ?, ?, ?, '', 0, 0, ?, ?, 0, ?)`
+        )
+        .bind(
+          user.uid,
+          senderName,
+          combinedText,
+          mediaType,
+          params.uploadedImageUrl,
+          JSON.stringify(mediaMeta),
+          params.scheduledAt,
+          status,
+          params.effectiveSentAt
+        ),
+    ];
+    if (!params.isScheduledFuture) {
+      stmts.push(
+        db
+          .prepare(
+            "INSERT INTO eve_room_events (room_id, event_type, msg_id, payload_json, created_at) VALUES ('announcements', 'message_created', last_insert_rowid(), ?, ?)"
+          )
+          .bind(JSON.stringify({ mediaType, isSilent: false, bridgedFromBroadcast: true }), params.now),
+        db.prepare("UPDATE eve_rooms SET updated_at = ? WHERE id = 'announcements'").bind(params.now)
+      );
+    }
+    await db.batch(stmts);
   } catch {
-    return false;
-  }
-  if (!target || !/^[A-Za-z0-9_]{3,64}$/.test(target)) {
-    return false;
-  }
-  const html = formatTelegramHtmlText(title, message, stickerEmoji).trim();
-  if (!html) {
-    return false;
-  }
-  try {
-    const resp = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        chat_id: `@${target}`,
-        text: html,
-        parse_mode: "HTML",
-      }),
-    });
-    return resp.ok;
-  } catch {
-    return false;
+    // Bridging into eve_rooms is best-effort so legacy /api/broadcasts callers stay resilient.
   }
 }
 
@@ -315,7 +332,6 @@ broadcastRoutes.post("/", requirePermission("send_broadcasts"), async (c) => {
       type: getStr("type"),
       targetCategory: getStr("targetCategory") ?? getStr("target_category"),
       scheduledAt: getStr("scheduledAt"),
-      dispatchedToTelegram: getStr("dispatchedToTelegram") === "true",
     };
     const fileVal: unknown = formData.get("file");
     if (fileVal && typeof fileVal === "object" && "arrayBuffer" in fileVal && typeof fileVal.arrayBuffer === "function") {
@@ -500,10 +516,23 @@ broadcastRoutes.post("/", requirePermission("send_broadcasts"), async (c) => {
     }, 503);
   }
 
-  let botDispatched = false;
-  if (!isScheduledFuture && body.dispatchedToTelegram !== true) {
-    botDispatched = await tryForwardBroadcastToTelegramBot(db, c.env, title, message, stickerEmoji);
-  }
+  await bridgeBroadcastToAnnouncementsRoom(db, user, {
+    title,
+    message,
+    stickerDocId,
+    stickerAccessHash,
+    stickerDcId,
+    stickerEmoji,
+    stickerSetId,
+    stickerSetAccessHash,
+    stickerMimeType,
+    uploadedImageUrl,
+    uploadedMediaKey,
+    isScheduledFuture,
+    scheduledAt,
+    effectiveSentAt,
+    now,
+  });
 
   return c.json({
     success: true,
@@ -516,7 +545,6 @@ broadcastRoutes.post("/", requirePermission("send_broadcasts"), async (c) => {
       scheduledAt,
       updatedAt: now,
       targetCategory,
-      dispatchedToTelegram: body.dispatchedToTelegram === true || botDispatched,
       ...(stickerDocId ? { stickerDocId, stickerAccessHash, stickerDcId, stickerEmoji } : {}),
       ...(uploadedImageUrl ? { imageUrl: uploadedImageUrl } : {}),
     },

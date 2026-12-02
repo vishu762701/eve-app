@@ -7537,6 +7537,9 @@ public class MessagesController extends BaseController implements NotificationCe
     }
 
     public void loadFullChat(long chatId, int classGuid, boolean force) {
+        if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualChatId(chatId)) {
+            return;
+        }
         long lastLoadedTime = loadedFullChats.get(chatId, 0);
         boolean loaded = lastLoadedTime > 0;
         if (loadingFullChats.contains(chatId) || !force && loaded) {
@@ -9255,6 +9258,10 @@ public class MessagesController extends BaseController implements NotificationCe
     }
 
     public void deleteMessages(ArrayList<Integer> messages, ArrayList<Long> randoms, TLRPC.EncryptedChat encryptedChat, long dialogId, boolean forAll, int mode, boolean cacheOnly, long taskId, TLObject taskRequest, int topicId, boolean movedToScheduled, int movedToScheduledMessageId) {
+        if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(dialogId)) {
+            org.telegram.ui.eve.rooms.EveVirtualChatTransport.getInstance().deleteMessages(currentAccount, dialogId, messages);
+            return;
+        }
         final boolean scheduled = mode == ChatActivity.MODE_SCHEDULED;
         final boolean quickReplies = mode == ChatActivity.MODE_QUICK_REPLIES;
         final boolean welcomeMessages = mode == ChatActivity.MODE_WELCOME_MESSAGES;
@@ -9515,6 +9522,10 @@ public class MessagesController extends BaseController implements NotificationCe
 
     public void pinMessage(TLRPC.Chat chat, TLRPC.User user, int id, boolean unpin, boolean oneSide, boolean notify) {
         if (chat == null && user == null) {
+            return;
+        }
+        if (chat != null && org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualChatId(chat.id)) {
+            org.telegram.ui.eve.rooms.EveVirtualChatTransport.getInstance().pinMessage(currentAccount, -chat.id, id, unpin);
             return;
         }
         TLRPC.TL_messages_updatePinnedMessage req = new TLRPC.TL_messages_updatePinnedMessage();
@@ -11459,6 +11470,11 @@ public class MessagesController extends BaseController implements NotificationCe
     }
 
     private void loadMessagesInternal(long dialogId, long mergeDialogId, boolean loadInfo, int count, int max_id, int offset_date, boolean fromCache, int minDate, int classGuid, int load_type, int last_message_id, int mode, long threadMessageId, int loadIndex, int first_unread, int unread_count, int last_date, boolean queryFromServer, int mentionsCount, boolean loadDialog, boolean processMessages, boolean isTopic, Timer loaderLogger, long hash) {
+        if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(dialogId)) {
+            org.telegram.ui.eve.rooms.EveVirtualChatTransport.getInstance().loadMessages(
+                    currentAccount, dialogId, count, max_id, classGuid, load_type, loadIndex, mode);
+            return;
+        }
         if (BuildVars.LOGS_ENABLED) {
             FileLog.d("load messages in chat " + dialogId + " topic_id " + threadMessageId + " count " + count + " max_id " + max_id + " cache " + fromCache + " mindate = " + minDate + " guid " + classGuid + " load_type " + load_type + " last_message_id " + last_message_id + " mode " + mode + " index " + loadIndex + " firstUnread " + first_unread + " unread_count " + unread_count + " last_date " + last_date + " queryFromServer " + queryFromServer + " isTopic " + isTopic);
         }
@@ -14285,6 +14301,16 @@ public class MessagesController extends BaseController implements NotificationCe
 
     public void addToViewsQueue(MessageObject messageObject) {
         if (messageObject == null) return;
+        if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(messageObject.getDialogId())) {
+            int mid = messageObject.getId();
+            if (mid > 0) {
+                ArrayList<Integer> ids = new ArrayList<>(1);
+                ids.add(mid);
+                org.telegram.ui.eve.rooms.EveVirtualChatTransport.getInstance().markReadAndViews(
+                        currentAccount, messageObject.getDialogId(), 0, ids);
+            }
+            return;
+        }
         Utilities.stageQueue.postRunnable(() -> {
             long peer = messageObject.getDialogId();
             int id = messageObject.getId();
@@ -14621,6 +14647,13 @@ public class MessagesController extends BaseController implements NotificationCe
     }
 
     public void markDialogAsRead(long dialogId, int maxPositiveId, int maxNegativeId, int maxDate, boolean popup, long threadId, int countDiff, boolean readNow, int scheduledCount) {
+        if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(dialogId)) {
+            if (maxPositiveId > 0) {
+                org.telegram.ui.eve.rooms.EveVirtualChatTransport.getInstance().markReadAndViews(
+                        currentAccount, dialogId, maxPositiveId, null);
+            }
+            return;
+        }
         boolean createReadTask;
 
         if (threadId != 0) {
@@ -16453,6 +16486,12 @@ public class MessagesController extends BaseController implements NotificationCe
     }
     public void startShortPoll(TLRPC.Chat chat, int guid, boolean stop, Consumer<Boolean> needPollConsumer) {
         if (chat == null) {
+            return;
+        }
+        if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualChatId(chat.id)) {
+            if (needPollConsumer != null) {
+                needPollConsumer.accept(false);
+            }
             return;
         }
         Utilities.stageQueue.postRunnable(() -> {

@@ -14,7 +14,6 @@ import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalRecyclerView;
-import org.telegram.ui.eve.exams.EveAnnouncementsFragment;
 
 import java.util.ArrayList;
 

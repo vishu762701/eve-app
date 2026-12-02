@@ -309,12 +309,12 @@ test("Broadcast animated sticker fields persist, validate, and serialize cleanly
   }
 });
 
-test("POST /api/broadcasts respects dispatchedToTelegram flag and Bot API fallback converts custom emoji HTML", async () => {
+test("POST /api/broadcasts never forwards to Telegram Bot API and bridges cleanly to announcements room", async () => {
   const { sqlite, d1 } = isolatedD1();
   const originalFetch = globalThis.fetch;
   const botCalls = [];
   globalThis.fetch = async (url, init) => {
-    botCalls.push({ url: String(url), body: init?.body ? JSON.parse(String(init.body)) : null });
+    botCalls.push({ url: String(url), body: init?.body ? String(init.body) : null });
     return new Response(JSON.stringify({ ok: true, result: { message_id: 99 } }), {
       status: 200,
       headers: { "Content-Type": "application/json" },
@@ -347,23 +347,7 @@ test("POST /api/broadcasts respects dispatchedToTelegram flag and Bot API fallba
     });
     app.route("/api/broadcasts", broadcastRoutes);
 
-    // 1. Android already dispatched via MTProto -> Bot API must NOT be called (avoid duplicates).
-    const alreadyDispatchedRes = await app.request("/api/broadcasts", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        title: "Notice",
-        message: "Sent directly",
-        dispatchedToTelegram: true,
-      }),
-    });
-    assert.equal(alreadyDispatchedRes.status, 201);
-    const alreadyBody = await alreadyDispatchedRes.json();
-    assert.equal(alreadyBody.data.dispatchedToTelegram, true);
-    assert.equal(botCalls.length, 0);
-
-    // 2. Client did NOT dispatch -> Bot API fallback fires and converts [tg_emoji:...] to <tg-emoji>.
-    const fallbackRes = await app.request("/api/broadcasts", {
+    const res = await app.request("/api/broadcasts", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -371,14 +355,17 @@ test("POST /api/broadcasts respects dispatchedToTelegram flag and Bot API fallba
         message: "Live now [tg_emoji:5368324170671202286:🔥]",
       }),
     });
-    assert.equal(fallbackRes.status, 201);
-    const fallbackBody = await fallbackRes.json();
-    assert.equal(fallbackBody.data.dispatchedToTelegram, true);
-    assert.equal(botCalls.length, 1);
-    assert.equal(botCalls[0].body.chat_id, "@eve_official_chan");
-    assert.equal(botCalls[0].body.parse_mode, "HTML");
-    assert.ok(botCalls[0].body.text.includes("<b>Alert &lt;1&gt;</b>"));
-    assert.ok(botCalls[0].body.text.includes('<tg-emoji emoji-id="5368324170671202286">🔥</tg-emoji>'));
+    assert.equal(res.status, 201);
+    const body = await res.json();
+    assert.equal(body.data.dispatchedToTelegram, undefined);
+    assert.equal(botCalls.length, 0);
+
+    const bridged = sqlite.prepare("SELECT room_id, sender_name, text, status FROM eve_room_messages WHERE room_id = 'announcements'").get();
+    assert.equal(bridged.room_id, "announcements");
+    assert.equal(bridged.sender_name, "EVE Official");
+    assert.equal(bridged.status, "sent");
+    assert.ok(bridged.text.includes("Alert <1>"));
+    assert.ok(bridged.text.includes("Live now [tg_emoji:5368324170671202286:🔥]"));
   } finally {
     globalThis.fetch = originalFetch;
     sqlite.close();

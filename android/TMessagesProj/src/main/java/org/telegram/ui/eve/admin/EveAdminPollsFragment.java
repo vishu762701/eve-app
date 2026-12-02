@@ -17,13 +17,13 @@ import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.IconBackgroundColors;
+import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalRecyclerView;
 import org.telegram.ui.SettingsActivity;
 import org.telegram.ui.eve.polls.EvePollModel;
-import org.telegram.ui.eve.polls.EveTelegramPollCardView;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -31,8 +31,8 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Full-screen Telegram Admin Polls Manager rendering every poll with
- * {@link EveTelegramPollCardView}, live results, status toggle, and confirmed deletion.
+ * Full-screen Telegram Admin Polls Manager using native Telegram SettingCell rows,
+ * live results breakdown, status toggle, and confirmed deletion.
  */
 public class EveAdminPollsFragment extends BaseFragment {
 
@@ -250,27 +250,24 @@ public class EveAdminPollsFragment extends BaseFragment {
             return;
         }
 
-        EveTelegramPollCardView.AdminActionListener adminListener = new EveTelegramPollCardView.AdminActionListener() {
-            @Override
-            public void onToggleActive(EvePollModel poll) {
-                togglePollStatus(poll);
-            }
-
-            @Override
-            public void onDeletePoll(EvePollModel poll) {
-                confirmDeletePoll(poll);
-            }
-        };
-
         for (int i = 0; i < filteredPolls.size(); i++) {
             EveAdminModels.PollItem item = filteredPolls.get(i);
             if (item == null) continue;
             EvePollModel model = EvePollModel.fromAdminItem(item);
-            items.add(EveTelegramPollCardView.Factory.of(
+            CharSequence title = EveAnimatedEmojiHelper.decode(model.question, null);
+            String kindLabel = model.isQuiz ? "Quiz" : "Poll";
+            String statusLabel = model.active ? "Active" : "Closed";
+            String subtitle = kindLabel + " • " + model.totalVotes + " vote(s) • " + statusLabel;
+            items.add(SettingsActivity.SettingCell.Factory.of(
                     BASE_POLL_ID + i,
-                    new EveTelegramPollCardView.Payload(model, true, -1, null, adminListener)));
+                    model.active ? IconBackgroundColors.BLUE.top : IconBackgroundColors.GRAY.top,
+                    model.active ? IconBackgroundColors.BLUE.bottom : IconBackgroundColors.GRAY.bottom,
+                    model.isQuiz ? R.drawable.msg_quiz : R.drawable.msg_poll,
+                    title,
+                    subtitle,
+                    statusLabel));
         }
-        items.add(UItem.asShadow(null));
+        items.add(UItem.asShadow("Tap any quiz or poll to inspect live option counts, close/reopen, or delete."));
     }
 
     private void applyFilter() {
@@ -290,7 +287,46 @@ public class EveAdminPollsFragment extends BaseFragment {
     private void onClick(UItem item, View view, int position, float x, float y) {
         if (item.id == ID_RETRY) {
             reload();
+            return;
         }
+        int idx = item.id - BASE_POLL_ID;
+        if (idx < 0 || idx >= filteredPolls.size() || view == null) {
+            return;
+        }
+        EvePollModel poll = EvePollModel.fromAdminItem(filteredPolls.get(idx));
+        ItemOptions options = ItemOptions.makeOptions(this, view);
+        options.add(R.drawable.msg_stats, "View Results", () -> showPollResultsDialog(poll));
+        options.add(
+                poll.active ? R.drawable.msg_block : R.drawable.msg_check,
+                poll.active ? "Close Poll" : "Reopen Poll",
+                () -> togglePollStatus(poll));
+        options.add(R.drawable.msg_delete, "Delete", true, () -> confirmDeletePoll(poll));
+        options.show();
+    }
+
+    private void showPollResultsDialog(EvePollModel poll) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(EveAnimatedEmojiHelper.stripMarkupToPlainText(poll.question)).append("\n\n");
+        for (int i = 0; i < poll.options.size(); i++) {
+            int votes = poll.getOptionVotes(i);
+            int pct = poll.totalVotes > 0 ? Math.round((votes * 100f) / poll.totalVotes) : 0;
+            String opt = EveAnimatedEmojiHelper.stripMarkupToPlainText(poll.options.get(i));
+            boolean isCorrect = poll.isQuiz && poll.correctOptionIndex != null && poll.correctOptionIndex == i;
+            sb.append(isCorrect ? "[Correct] " : "")
+                    .append(opt)
+                    .append(" — ")
+                    .append(votes)
+                    .append(" (")
+                    .append(pct)
+                    .append("%)\n");
+        }
+        if (poll.isQuiz && !android.text.TextUtils.isEmpty(poll.explanation)) {
+            sb.append("\nExplanation: ").append(poll.explanation);
+        }
+        EveAdminDialogUi.showTextDialog(
+                this,
+                poll.isQuiz ? "Quiz Results (" + poll.totalVotes + " votes)" : "Poll Results (" + poll.totalVotes + " votes)",
+                sb.toString().trim());
     }
 
     private void togglePollStatus(EvePollModel poll) {

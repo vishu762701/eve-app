@@ -129,7 +129,7 @@ public class EveAdminChromeT7Test {
     }
 
     @Test
-    public void sendBroadcast_setsDispatchedToTelegramFlagWhenTrue() throws Exception {
+    public void sendBroadcast_omitsDispatchedToTelegramFlag() throws Exception {
         AtomicReference<String> sentBody = new AtomicReference<>();
         EveBackendClient client = new EveBackendClient("https://eve-backend.anyqueairdrop.workers.dev", (method, url, token, body) -> {
             sentBody.set(body);
@@ -138,7 +138,7 @@ public class EveAdminChromeT7Test {
         EveAdminRepository repo = new EveAdminRepository(client);
         repo.sendBroadcast("jwt-1", "Heading", "Hello", "", "", 0, "", 0L, true);
         JSONObject payload = new JSONObject(sentBody.get());
-        assertTrue(payload.getBoolean("dispatchedToTelegram"));
+        assertFalse(payload.has("dispatchedToTelegram"));
     }
 
     @Test

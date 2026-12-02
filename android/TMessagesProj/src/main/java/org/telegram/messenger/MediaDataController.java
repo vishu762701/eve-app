@@ -3845,6 +3845,11 @@ public class MediaDataController extends BaseController {
     }
 
     public void searchMessagesInChat(String query, long dialogId, long mergeDialogId, int guid, int direction, long replyMessageId, boolean internal, TLRPC.User user, TLRPC.Chat chat, boolean jumpToMessage, ReactionsLayoutInBubble.VisibleReaction reaction) {
+        if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(dialogId)) {
+            org.telegram.ui.eve.rooms.EveVirtualChatTransport.getInstance().searchMessages(
+                    currentAccount, dialogId, query, guid, direction, jumpToMessage);
+            return;
+        }
         int max_id = 0;
         long queryWithDialog = dialogId;
         boolean firstQuery = !internal;
@@ -5959,6 +5964,10 @@ public class MediaDataController extends BaseController {
     private LongSparseArray<Boolean> loadingPinnedMessages = new LongSparseArray<>();
 
     public void loadPinnedMessages(long dialogId, int maxId, int fallback) {
+        if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(dialogId)) {
+            org.telegram.ui.eve.rooms.EveVirtualChatTransport.getInstance().loadPinnedMessages(currentAccount, dialogId);
+            return;
+        }
         if (loadingPinnedMessages.indexOfKey(dialogId) >= 0) {
             return;
         }

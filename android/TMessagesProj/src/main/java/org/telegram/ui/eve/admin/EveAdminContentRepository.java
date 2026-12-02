@@ -322,9 +322,6 @@ public final class EveAdminContentRepository {
             if (scheduledAtMs > 0L) {
                 payload.put("scheduledAt", scheduledAtMs);
             }
-            if (dispatchedToTelegram) {
-                payload.put("dispatchedToTelegram", true);
-            }
             if (stickerDocId != null && !stickerDocId.trim().isEmpty()) {
                 payload.put("stickerDocId", stickerDocId.trim());
                 payload.put("stickerAccessHash", stickerAccessHash != null ? stickerAccessHash.trim() : "");

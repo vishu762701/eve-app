@@ -2635,6 +2635,11 @@ public class ChatActivity extends BaseFragment implements
 
 
         if (chatId != 0) {
+            if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualChatId(chatId)) {
+                eveAnnouncementsOverride = true;
+                org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.registerVirtualAnnouncementsChannel(
+                        currentAccount, eveChannelName, null, 0);
+            }
             currentChat = getMessagesController().getChat(chatId);
             if (currentChat == null) {
                 final CountDownLatch countDownLatch = new CountDownLatch(1);
@@ -3258,6 +3263,9 @@ public class ChatActivity extends BaseFragment implements
 
     @Override
     public void onFragmentDestroy() {
+        if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(dialog_id)) {
+            org.telegram.ui.eve.rooms.EveVirtualChatTransport.getInstance().stopDeltaPolling(dialog_id);
+        }
         super.onFragmentDestroy();
         if (messageMetricsView != null) {
             messageMetricsView.finish();
@@ -30144,6 +30152,9 @@ public class ChatActivity extends BaseFragment implements
     @Override
     public void onResume() {
         super.onResume();
+        if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(dialog_id)) {
+            org.telegram.ui.eve.rooms.EveVirtualChatTransport.getInstance().startDeltaPolling(currentAccount, dialog_id);
+        }
         checkShowBlur(false);
         activityResumeTime = System.currentTimeMillis();
         if (openImport && getSendMessagesHelper().getImportingHistory(dialog_id) != null) {
@@ -30356,6 +30367,9 @@ public class ChatActivity extends BaseFragment implements
 
     @Override
     public void onPause() {
+        if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(dialog_id)) {
+            org.telegram.ui.eve.rooms.EveVirtualChatTransport.getInstance().stopDeltaPolling(dialog_id);
+        }
         super.onPause();
         scrolling = false;
         if (scrimPopupWindow != null) {
@@ -40144,6 +40158,9 @@ public class ChatActivity extends BaseFragment implements
 
         private void openProfile(TLRPC.Chat chat, boolean expandPhoto) {
             if (chat != null) {
+                if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualChatId(chat.id)) {
+                    return;
+                }
                 Bundle args = new Bundle();
                 args.putLong("chat_id", chat.id);
                 args.putBoolean("expandPhoto", expandPhoto);

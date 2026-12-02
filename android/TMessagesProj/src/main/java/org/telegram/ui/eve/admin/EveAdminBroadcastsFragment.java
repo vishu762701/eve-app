@@ -69,6 +69,7 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
     private static final int ID_OFFICIAL_TG_CHANNEL = 105;
     private static final int ID_CHANNEL_ANIMATE_DP = 106;
     private static final int ID_CHANNEL_PLAYBACK_MODE = 107;
+    private static final int ID_OPEN_ANNOUNCEMENTS_CHAT = 108;
     private static final int BASE_ITEM_ID = 1000;
 
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
@@ -385,16 +386,23 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
         }
         EveAdminUiChrome.addTopSpace(items);
 
-        items.add(UItem.asHeader("Official Telegram Channel & Quizzes"));
+        items.add(UItem.asHeader("EVE Announcements Channel & Quizzes"));
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_OPEN_ANNOUNCEMENTS_CHAT,
+                IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
+                R.drawable.msg_channel,
+                "Open Announcements Channel",
+                "Post, edit, pin, attach media & run polls in native ChatActivity (100% EVE Backend)",
+                "Open"));
         String tgChannel = appConfig != null ? appConfig.officialTelegramChannelUsername : "";
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_OFFICIAL_TG_CHANNEL,
                 IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
-                R.drawable.msg_channel,
-                "Official Telegram Channel",
+                R.drawable.msg_link,
+                "External Telegram Community Link",
                 TextUtils.isEmpty(tgChannel)
-                        ? "Not linked — tap to connect @channel for real Telegram quizzes & posts"
-                        : (tgChannel + " \u2022 Tapping Announcements opens real Telegram Chat"),
+                        ? "Not linked — optional external @channel link"
+                        : (tgChannel + " • External community link only"),
                 TextUtils.isEmpty(tgChannel) ? "Link" : "Edit"));
         String chName = appConfig != null && !TextUtils.isEmpty(appConfig.announcementChannelName)
                 ? appConfig.announcementChannelName : "Announcements";
@@ -544,6 +552,10 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
         }
         if (item.id == ID_RETRY) {
             reload();
+            return;
+        }
+        if (item.id == ID_OPEN_ANNOUNCEMENTS_CHAT) {
+            org.telegram.ui.eve.auth.EveTelegramSessionManager.getInstance().openAnnouncementsDestination(this);
             return;
         }
         if (item.id == ID_OFFICIAL_TG_CHANNEL) {
@@ -1184,12 +1196,10 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                             repo.postSuccess(cb, null);
                         });
                     } else {
-                        org.telegram.ui.eve.auth.EveTelegramSessionManager.getInstance().dispatchOfficialChannelBroadcastIfConnected(
-                                title, msg, doc, stEmoji,
-                                dispatchedToTelegram -> repo.runWithAdminToken(cb, token -> {
-                                    repo.sendBroadcast(token, title, msg, docId, accessHash, dcId, stEmoji, 0L, dispatchedToTelegram);
-                                    repo.postSuccess(cb, null);
-                                }));
+                        repo.runWithAdminToken(cb, token -> {
+                            repo.sendBroadcast(token, title, msg, docId, accessHash, dcId, stEmoji, 0L, false);
+                            repo.postSuccess(cb, null);
+                        });
                     }
                 } catch (Throwable t) {
                     FileLog.e("EveAdminBroadcastsFragment: sendBroadcast click failed", t);

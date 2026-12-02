@@ -1,0 +1,580 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { generateKeyPairSync } from "node:crypto";
+import { Hono } from "hono";
+import { authMiddleware } from "../src/middleware/authMiddleware.ts";
+import { roomRoutes } from "../src/routes/rooms.ts";
+import { promoteDueScheduledRoomMessages } from "../src/cron/scheduledTestGeneration.ts";
+import { dispatchRoomMessagePush, resetFcmAccessTokenCacheForTests } from "../src/util/fcmPush.ts";
+import { isolatedD1 } from "./support/sqliteD1.mjs";
+
+const OWNER_EMAIL = "owner@eve.test";
+
+function createRoomsTestApp(d1, envOverrides = {}) {
+  const activeUser = {
+    uid: "owner-1",
+    email: OWNER_EMAIL,
+    displayName: "Owner",
+    isAdmin: true,
+    emailVerified: true,
+  };
+  const app = new Hono();
+  app.use("*", async (c, next) => {
+    c.set("user", activeUser);
+    await next();
+  });
+  app.route("/api/rooms", roomRoutes);
+
+  const env = { DB: d1, OWNER_EMAILS: OWNER_EMAIL, ...envOverrides };
+  const req = (path, init = {}) => app.fetch(new Request(`https://example.test${path}`, init), env, {});
+  return { app, env, activeUser, req };
+}
+
+test("EVE Rooms Phase A: seeded announcements room syncs app_config branding and tracks unread/pin/lastMessage", async () => {
+  const { d1 } = isolatedD1();
+  const now = Date.now();
+  await d1
+    .prepare("INSERT INTO admins (email, created_at) VALUES (?, ?)")
+    .bind(OWNER_EMAIL, now)
+    .run();
+
+  await d1
+    .prepare(
+      `INSERT INTO app_content (id, title, body, updated_at, updated_by)
+       VALUES ('app_config', 'App Configuration', ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at`
+    )
+    .bind(
+      JSON.stringify({
+        announcement_channel_name: "EVE Official Channel",
+        announcement_channel_avatar_url: "/api/announcement-channel/avatar?k=channel-avatars/logo.png",
+        announcement_channel_avatar_emoji: "[tg_emoji:123:🔥]",
+      }),
+      now,
+      OWNER_EMAIL
+    )
+    .run();
+
+  const { activeUser, req } = createRoomsTestApp(d1);
+
+  const listInitial = await req("/api/rooms");
+  assert.equal(listInitial.status, 200);
+  const initialBody = await listInitial.json();
+  assert.equal(initialBody.success, true);
+  assert.equal(initialBody.data.length, 1);
+  assert.equal(initialBody.data[0].id, "announcements");
+  assert.equal(initialBody.data[0].title, "EVE Official Channel");
+  assert.equal(initialBody.data[0].avatarUrl, "/api/announcement-channel/avatar?k=channel-avatars/logo.png");
+  assert.equal(initialBody.data[0].avatarEmoji, "[tg_emoji:123:🔥]");
+  assert.equal(initialBody.data[0].unreadCount, 0);
+
+  // Admin posts 2 messages and pins the first
+  const post1 = await req("/api/rooms/announcements/messages", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text: "Welcome to EVE!" }),
+  });
+  assert.equal(post1.status, 201);
+  const msg1 = (await post1.json()).data;
+
+  const post2 = await req("/api/rooms/announcements/messages", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text: "SSC Mock Test live now", isSilent: true, replyToMsgId: msg1.id }),
+  });
+  assert.equal(post2.status, 201);
+  const msg2 = (await post2.json()).data;
+  assert.equal(msg2.isSilent, true);
+  assert.equal(msg2.replyPreview.id, msg1.id);
+
+  const pinRes = await req(`/api/rooms/announcements/messages/${msg1.id}/pin`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ pinned: true }),
+  });
+  assert.equal(pinRes.status, 200);
+
+  // Switch to student: sees 2 unread, pinnedMsgId = msg1.id, lastMessage = msg2
+  activeUser.uid = "student-1";
+  activeUser.email = "student1@eve.test";
+  activeUser.isAdmin = false;
+
+  const studentRooms = await (await req("/api/rooms")).json();
+  assert.equal(studentRooms.data[0].unreadCount, 2);
+  assert.equal(studentRooms.data[0].pinnedMsgId, msg1.id);
+  assert.equal(studentRooms.data[0].lastMessage.id, msg2.id);
+
+  // Student marks msg1 read and views both -> unread becomes 1, views increment
+  const readRes = await req("/api/rooms/announcements/read", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ lastReadMsgId: msg1.id, viewedMsgIds: [msg1.id, msg2.id] }),
+  });
+  assert.equal(readRes.status, 200);
+  const readJson = await readRes.json();
+  assert.equal(readJson.data.lastReadMsgId, msg1.id);
+  assert.equal(readJson.data.unreadCount, 1);
+  assert.equal(readJson.data.viewsCounts[String(msg1.id)], 1);
+  assert.equal(readJson.data.viewsCounts[String(msg2.id)], 1);
+});
+
+test("EVE Rooms Phase A: RBAC gates channel writes to send_broadcasts and supports edit, soft-delete, search & pagination", async () => {
+  const { d1 } = isolatedD1();
+  const now = Date.now();
+  await d1
+    .prepare("INSERT INTO admins (email, created_at) VALUES (?, ?)")
+    .bind(OWNER_EMAIL, now)
+    .run();
+  await d1
+    .prepare("INSERT INTO admins (email, created_at) VALUES (?, ?)")
+    .bind("mod@eve.test", now)
+    .run();
+  await d1
+    .prepare("INSERT INTO admin_rights (email, rights, custom_title, updated_at) VALUES (?, ?, 'Mod', ?)")
+    .bind("mod@eve.test", JSON.stringify(["view_analytics_logs"]), now)
+    .run();
+
+  const { activeUser, req } = createRoomsTestApp(d1);
+
+  // Owner creates 3 messages (one scheduled in future)
+  const m1 = (await (await req("/api/rooms/announcements/messages", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text: "Alpha notice" }),
+  })).json()).data;
+
+  const m2 = (await (await req("/api/rooms/announcements/messages", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text: "Beta exam schedule" }),
+  })).json()).data;
+
+  const sched = (await (await req("/api/rooms/announcements/messages", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text: "Future secret post", scheduledAt: now + 3600_000 }),
+  })).json()).data;
+  assert.equal(sched.status, "scheduled");
+
+  // Admin without send_broadcasts is rejected
+  activeUser.uid = "mod-1";
+  activeUser.email = "mod@eve.test";
+  activeUser.isAdmin = true;
+  assert.equal((await req("/api/rooms/announcements/messages", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text: "Unauthorized" }),
+  })).status, 403);
+
+  // Student is rejected on write/edit/delete/pin and cannot see scheduled posts even with includeScheduled=1
+  activeUser.uid = "student-1";
+  activeUser.email = "student@eve.test";
+  activeUser.isAdmin = false;
+  assert.equal((await req("/api/rooms/announcements/messages", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text: "Student post" }),
+  })).status, 403);
+  assert.equal((await req(`/api/rooms/announcements/messages/${m1.id}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text: "Tampered" }),
+  })).status, 403);
+  assert.equal((await req(`/api/rooms/announcements/messages/${m1.id}`, { method: "DELETE" })).status, 403);
+  assert.equal((await req(`/api/rooms/announcements/messages/${m1.id}/pin`, { method: "POST" })).status, 403);
+
+  const studentHist = await (await req("/api/rooms/announcements/messages?includeScheduled=1&limit=1")).json();
+  assert.equal(studentHist.data.messages.length, 1);
+  assert.equal(studentHist.data.messages[0].id, m2.id);
+  assert.equal(studentHist.data.hasMore, true);
+  assert.equal(studentHist.data.nextBeforeId, m2.id);
+
+  const page2 = await (await req(`/api/rooms/announcements/messages?beforeId=${studentHist.data.nextBeforeId}&limit=10`)).json();
+  assert.equal(page2.data.messages.length, 1);
+  assert.equal(page2.data.messages[0].id, m1.id);
+  assert.equal(page2.data.hasMore, false);
+
+  const searchRes = await (await req("/api/rooms/announcements/messages?q=Beta")).json();
+  assert.equal(searchRes.data.messages.length, 1);
+  assert.equal(searchRes.data.messages[0].id, m2.id);
+
+  // Owner edits & soft-deletes m1 (when pinned, pin clears)
+  activeUser.uid = "owner-1";
+  activeUser.email = OWNER_EMAIL;
+  activeUser.isAdmin = true;
+
+  await req(`/api/rooms/announcements/messages/${m1.id}/pin`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ pinned: true }),
+  });
+
+  const editRes = await req(`/api/rooms/announcements/messages/${m1.id}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text: "Alpha notice (updated)" }),
+  });
+  assert.equal(editRes.status, 200);
+  const edited = (await editRes.json()).data;
+  assert.equal(edited.text, "Alpha notice (updated)");
+  assert.ok(edited.editedAt > 0);
+
+  const delRes = await req(`/api/rooms/announcements/messages/${m1.id}`, { method: "DELETE" });
+  assert.equal(delRes.status, 200);
+
+  const afterDel = await (await req("/api/rooms/announcements/messages?includeScheduled=1")).json();
+  assert.equal(afterDel.data.pinnedMsgId, 0);
+  assert.deepEqual(
+    afterDel.data.messages.map((m) => m.id),
+    [sched.id, m2.id]
+  );
+
+  // Verify audit log entries were persisted
+  const auditCount = await d1.prepare("SELECT COUNT(*) as cnt FROM admin_audit_log").first();
+  assert.ok(Number(auditCount.cnt) >= 5);
+});
+
+test("EVE Rooms Phase A: reactions, quiz answer hiding/reveal, non-quiz poll revote, and delta /events sync", async () => {
+  const { d1 } = isolatedD1();
+  const now = Date.now();
+  await d1
+    .prepare("INSERT INTO admins (email, created_at) VALUES (?, ?)")
+    .bind(OWNER_EMAIL, now)
+    .run();
+
+  const { activeUser, req } = createRoomsTestApp(d1);
+
+  const quizRes = await req("/api/rooms/announcements/messages", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      text: "Daily Polity Quiz",
+      mediaType: "poll",
+      poll: {
+        question: "Which Article guarantees Right to Equality?",
+        options: ["Article 14", "Article 19", "Article 21"],
+        isQuiz: true,
+        correctOptionIndex: 0,
+        explanation: "Article 14 guarantees equality before the law.",
+      },
+    }),
+  });
+  assert.equal(quizRes.status, 201);
+  const quizMsg = (await quizRes.json()).data;
+
+  const pollRes = await req("/api/rooms/announcements/messages", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      mediaType: "poll",
+      poll: {
+        question: "Preferred live revision slot?",
+        options: ["Morning", "Evening"],
+        isQuiz: false,
+      },
+    }),
+  });
+  assert.equal(pollRes.status, 201);
+  const pollMsg = (await pollRes.json()).data;
+
+  // Baseline event seq before student interactions
+  const baselineEvents = await (await req("/api/rooms/announcements/events?after=0")).json();
+  const cursorSeq = baselineEvents.data.latestSeq;
+  assert.ok(cursorSeq >= 2);
+
+  // Switch to student: quiz answer and explanation MUST be hidden before voting
+  activeUser.uid = "student-1";
+  activeUser.email = "student1@eve.test";
+  activeUser.isAdmin = false;
+
+  const beforeVoteHist = await (await req("/api/rooms/announcements/messages")).json();
+  const hiddenQuiz = beforeVoteHist.data.messages.find((m) => m.id === quizMsg.id);
+  assert.equal(hiddenQuiz.poll.correctOptionIndex, null);
+  assert.equal(hiddenQuiz.poll.explanation, "");
+  assert.equal(hiddenQuiz.poll.myVote, null);
+
+  // Student votes on quiz -> reveals answer & explanation; second vote on quiz returns 409
+  const voteQuiz = await req(`/api/rooms/announcements/messages/${quizMsg.id}/vote`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ optionIndex: 0 }),
+  });
+  assert.equal(voteQuiz.status, 200);
+  const voteQuizJson = await voteQuiz.json();
+  assert.equal(voteQuizJson.data.poll.myVote, 0);
+  assert.equal(voteQuizJson.data.poll.correctOptionIndex, 0);
+  assert.equal(voteQuizJson.data.poll.isCorrect, true);
+  assert.equal(voteQuizJson.data.poll.explanation, "Article 14 guarantees equality before the law.");
+
+  const dupQuizVote = await req(`/api/rooms/announcements/messages/${quizMsg.id}/vote`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ optionIndex: 1 }),
+  });
+  assert.equal(dupQuizVote.status, 409);
+
+  // Non-quiz poll supports revote and retract
+  const votePoll1 = await (await req(`/api/rooms/announcements/messages/${pollMsg.id}/vote`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ optionIndex: 0 }),
+  })).json();
+  assert.deepEqual(votePoll1.data.poll.optionCounts, [1, 0]);
+
+  const votePoll2 = await (await req(`/api/rooms/announcements/messages/${pollMsg.id}/vote`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ optionIndex: 1 }),
+  })).json();
+  assert.deepEqual(votePoll2.data.poll.optionCounts, [0, 1]);
+
+  // Multi-emoji reactions toggle
+  const r1 = await (await req(`/api/rooms/announcements/messages/${quizMsg.id}/react`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ emoji: "👍" }),
+  })).json();
+  const r2 = await (await req(`/api/rooms/announcements/messages/${quizMsg.id}/react`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ emoji: "🔥" }),
+  })).json();
+  assert.deepEqual(r1.data.reactions.myReactions, ["👍"]);
+  assert.deepEqual(r2.data.reactions.myReactions, ["👍", "🔥"]);
+  assert.deepEqual(r2.data.reactions.counts, { "👍": 1, "🔥": 1 });
+
+  const rToggleOff = await (await req(`/api/rooms/announcements/messages/${quizMsg.id}/react`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ emoji: "👍" }),
+  })).json();
+  assert.deepEqual(rToggleOff.data.reactions.myReactions, ["🔥"]);
+  assert.deepEqual(rToggleOff.data.reactions.counts, { "🔥": 1 });
+
+  // Delta sync from cursorSeq returns only the new events + hydrated messages
+  const deltaRes = await req(`/api/rooms/announcements/events?after=${cursorSeq}`);
+  assert.equal(deltaRes.status, 200);
+  const delta = (await deltaRes.json()).data;
+  assert.ok(delta.events.length >= 6);
+  assert.ok(delta.events.every((e) => e.seq > cursorSeq));
+  assert.ok(delta.messagesById[String(quizMsg.id)].reactions.counts["🔥"] === 1);
+  assert.ok(delta.nextAfterSeq > cursorSeq);
+});
+
+test("EVE Rooms Phase A: media upload via AssetStorage, cron promotion, and FCM push hook", async () => {
+  const { d1 } = isolatedD1();
+  const now = Date.now();
+  await d1
+    .prepare("INSERT INTO admins (email, created_at) VALUES (?, ?)")
+    .bind(OWNER_EMAIL, now)
+    .run();
+  await d1
+    .prepare("INSERT INTO users (id, email, display_name, created_at, last_active, fcm_token) VALUES (?, ?, ?, ?, ?, ?)")
+    .bind("u-fcm-1", "s1@eve.test", "Student One", now, now, "fcm-token-abc")
+    .run();
+
+  const storedObjects = new Map();
+  const mockBucket = {
+    async put(key, data, opts) {
+      storedObjects.set(key, { bytes: new Uint8Array(data), contentType: opts?.httpMetadata?.contentType });
+    },
+    async get(key) {
+      const item = storedObjects.get(key);
+      if (!item) return null;
+      return {
+        arrayBuffer: async () => item.bytes.buffer.slice(item.bytes.byteOffset, item.bytes.byteOffset + item.bytes.byteLength),
+        httpMetadata: { contentType: item.contentType },
+      };
+    },
+    async delete(keys) {
+      for (const k of keys) storedObjects.delete(k);
+    },
+  };
+
+  const { req } = createRoomsTestApp(d1, { EMOJI_BUCKET: mockBucket });
+
+  // Valid PNG header bytes
+  const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52]);
+  const pngB64 = Buffer.from(pngBytes).toString("base64");
+
+  const mediaPost = await req("/api/rooms/announcements/messages", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      text: "Exam Timetable",
+      mediaType: "photo",
+      base64: pngB64,
+      mimeType: "image/png",
+      fileName: "timetable.png",
+    }),
+  });
+  assert.equal(mediaPost.status, 201);
+  const mediaMsg = (await mediaPost.json()).data;
+  assert.ok(mediaMsg.mediaUrl.startsWith(`/api/rooms/announcements/messages/${mediaMsg.id}/media`));
+
+  const streamRes = await req(mediaMsg.mediaUrl);
+  assert.equal(streamRes.status, 200);
+  assert.equal(streamRes.headers.get("content-type"), "image/png");
+  const streamedBytes = new Uint8Array(await streamRes.arrayBuffer());
+  assert.deepEqual(streamedBytes, pngBytes);
+
+  // Schedule a message and simulate due promotion in cron
+  const schedRes = await req("/api/rooms/announcements/messages", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      text: "Scheduled Result Alert",
+      scheduledAt: now + 60_000,
+    }),
+  });
+  assert.equal(schedRes.status, 201);
+  const schedMsg = (await schedRes.json()).data;
+  assert.equal(schedMsg.status, "scheduled");
+
+  const promotedCount = await promoteDueScheduledRoomMessages({ DB: d1 }, now + 120_000);
+  assert.equal(promotedCount, 1);
+
+  const promotedRow = await d1.prepare("SELECT status FROM eve_room_messages WHERE id = ?").bind(schedMsg.id).first();
+  assert.equal(promotedRow.status, "sent");
+
+  // FCM push hook: skips silent, sends non-silent via HTTP v1 when service account configured
+  const silentResult = await dispatchRoomMessagePush(
+    { DB: d1, FCM_SERVICE_ACCOUNT_JSON: "" },
+    { roomId: "announcements", roomTitle: "Announcements", msgId: mediaMsg.id, previewText: "Hi", isSilent: true }
+  );
+  assert.equal(silentResult.skippedReason, "silent_message");
+
+  const unconfiguredResult = await dispatchRoomMessagePush(
+    { DB: d1, FCM_SERVICE_ACCOUNT_JSON: "" },
+    { roomId: "announcements", roomTitle: "Announcements", msgId: mediaMsg.id, previewText: "Hi", isSilent: false }
+  );
+  assert.equal(unconfiguredResult.skippedReason, "fcm_not_configured");
+
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const pem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+  const saJson = JSON.stringify({
+    project_id: "eve-fb0e3",
+    client_email: "fcm@eve-fb0e3.iam.gserviceaccount.com",
+    private_key: pem,
+  });
+
+  resetFcmAccessTokenCacheForTests();
+  const fetchCalls = [];
+  const mockFetch = async (url, init) => {
+    fetchCalls.push({ url: String(url), body: init?.body ? String(init.body) : "" });
+    if (String(url).includes("oauth2.googleapis.com/token")) {
+      return new Response(JSON.stringify({ access_token: "mock-oauth-token", expires_in: 3600 }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ name: "projects/eve-fb0e3/messages/1" }), { status: 200 });
+  };
+
+  const fcmRes = await dispatchRoomMessagePush(
+    { DB: d1, FCM_SERVICE_ACCOUNT_JSON: saJson },
+    { roomId: "announcements", roomTitle: "EVE Announcements", msgId: mediaMsg.id, previewText: "Exam Timetable", mediaType: "photo", isSilent: false },
+    mockFetch
+  );
+  assert.equal(fcmRes.attempted, 1);
+  assert.equal(fcmRes.sent, 1);
+  assert.equal(fcmRes.failed, 0);
+  assert.equal(fetchCalls.length, 2);
+  assert.ok(fetchCalls[1].url.includes("fcm.googleapis.com/v1/projects/eve-fb0e3/messages:send"));
+  assert.ok(fetchCalls[1].body.includes("fcm-token-abc"));
+});
+
+test("EVE Rooms Phase A: POST /media & public GET /media support HTTP Range 206 and RBAC/key guards", async () => {
+  const { d1 } = isolatedD1();
+  const now = Date.now();
+  await d1
+    .prepare("INSERT INTO admins (email, created_at) VALUES (?, ?)")
+    .bind(OWNER_EMAIL, now)
+    .run();
+
+  const storedObjects = new Map();
+  const mockBucket = {
+    async put(key, data, opts) {
+      storedObjects.set(key, { bytes: new Uint8Array(data), contentType: opts?.httpMetadata?.contentType });
+    },
+    async get(key) {
+      const item = storedObjects.get(key);
+      if (!item) return null;
+      return {
+        arrayBuffer: async () => item.bytes.buffer.slice(item.bytes.byteOffset, item.bytes.byteOffset + item.bytes.byteLength),
+        httpMetadata: { contentType: item.contentType },
+      };
+    },
+    async delete(keys) {
+      for (const k of keys) storedObjects.delete(k);
+    },
+  };
+
+  const { activeUser, req } = createRoomsTestApp(d1, { EMOJI_BUCKET: mockBucket });
+
+  // Student cannot upload to /media
+  activeUser.uid = "student-1";
+  activeUser.email = "s@eve.test";
+  activeUser.isAdmin = false;
+  const studentUpload = await req("/api/rooms/announcements/media", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      mediaType: "voice",
+      base64: Buffer.from(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8])).toString("base64"),
+      mimeType: "audio/ogg",
+    }),
+  });
+  assert.equal(studentUpload.status, 403);
+
+  // Owner uploads voice clip
+  activeUser.uid = "owner-1";
+  activeUser.email = OWNER_EMAIL;
+  activeUser.isAdmin = true;
+  const voiceBytes = new Uint8Array([10, 20, 30, 40, 50, 60, 70, 80, 90, 100]);
+  const uploadRes = await req("/api/rooms/announcements/media", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      mediaType: "voice",
+      base64: Buffer.from(voiceBytes).toString("base64"),
+      mimeType: "audio/ogg",
+      fileName: "note.ogg",
+    }),
+  });
+  assert.equal(uploadRes.status, 201);
+  const uploadJson = (await uploadRes.json()).data;
+  assert.ok(uploadJson.url.startsWith("/api/rooms/announcements/media?k="));
+  assert.equal(uploadJson.mimeType, "audio/ogg");
+
+  // Public unauthenticated request through authMiddleware succeeds for GET /api/rooms/:roomId/media with HTTP 206 Range
+  const publicApp = new Hono();
+  publicApp.use("/api/*", authMiddleware);
+  publicApp.route("/api/rooms", roomRoutes);
+  const publicEnv = { DB: d1, OWNER_EMAILS: OWNER_EMAIL, EMOJI_BUCKET: mockBucket, FIREBASE_PROJECT_ID: "eve-fb0e3" };
+
+  const rangeRes = await publicApp.fetch(
+    new Request(`https://example.test${uploadJson.url}`, {
+      headers: { Range: "bytes=2-5" },
+    }),
+    publicEnv,
+    {}
+  );
+  assert.equal(rangeRes.status, 206);
+  assert.equal(rangeRes.headers.get("content-range"), "bytes 2-5/10");
+  assert.deepEqual(new Uint8Array(await rangeRes.arrayBuffer()), new Uint8Array([30, 40, 50, 60]));
+
+  const outOfRangeRes = await publicApp.fetch(
+    new Request(`https://example.test${uploadJson.url}`, {
+      headers: { Range: "bytes=99-120" },
+    }),
+    publicEnv,
+    {}
+  );
+  assert.equal(outOfRangeRes.status, 416);
+
+  // Cross-room / traversal key rejected
+  const badKeyRes = await publicApp.fetch(
+    new Request("https://example.test/api/rooms/announcements/media?k=room-media/other/file.ogg"),
+    publicEnv,
+    {}
+  );
+  assert.equal(badKeyRes.status, 400);
+});
