@@ -13,7 +13,6 @@ import android.view.View;
 
 import androidx.test.core.app.ApplicationProvider;
 
-import org.json.JSONObject;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -92,14 +91,8 @@ public class EveAdminLeaderboardThemeTest {
     public void perExamMode_inheritsEmptyOverrideInsteadOfGlobalThemeAndLifecyclePasses() throws Exception {
         Context context = ApplicationProvider.getApplicationContext();
 
-        JSONObject examNoOverrideJson = new JSONObject()
-                .put("id", "ex-no-override")
-                .put("examName", "SSC CGL")
-                .put("category", "SSC")
-                .put("timeLimitMinutes", 60)
-                .put("questionCount", 100)
-                .put("publishMode", "live");
-        EveAdminModels.AdminExamItem examNoOverride = EveAdminModels.AdminExamItem.fromJson(examNoOverrideJson);
+        EveAdminModels.AdminExamItem examNoOverride = new EveAdminModels.AdminExamItem(
+                "ex-no-override", "SSC CGL", "SSC", 60, 100, "Test 1", "0", "live", "");
         assertNotNull(examNoOverride);
 
         EveAdminLeaderboardThemeFragment noOverrideFragment =
@@ -114,15 +107,9 @@ public class EveAdminLeaderboardThemeTest {
         noOverrideFragment.onResume();
         noOverrideFragment.onFragmentDestroy();
 
-        JSONObject examWithOverrideJson = new JSONObject()
-                .put("id", "ex-custom")
-                .put("examName", "UPSC Prelims")
-                .put("category", "UPSC")
-                .put("timeLimitMinutes", 120)
-                .put("questionCount", 100)
-                .put("publishMode", "live")
-                .put("leaderboardTheme", new EveExamModels.LeaderboardTheme("H", "R1", "", "").toJson());
-        EveAdminModels.AdminExamItem examWithOverride = EveAdminModels.AdminExamItem.fromJson(examWithOverrideJson);
+        EveAdminModels.AdminExamItem examWithOverride = new EveAdminModels.AdminExamItem(
+                "ex-custom", "UPSC Prelims", "UPSC", 120, 100, "Test 1", "0", "live", "")
+                .withLeaderboardTheme(new EveExamModels.LeaderboardTheme("H", "R1", "", ""));
         assertNotNull(examWithOverride);
 
         EveAdminLeaderboardThemeFragment overrideFragment =
