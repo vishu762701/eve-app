@@ -8278,6 +8278,12 @@ public class MessagesStorage extends BaseController {
     }
 
     public TLRPC.ChatFull loadChatInfo(long chatId, boolean isChannel, CountDownLatch countDownLatch, boolean force, boolean byChannelUsers, int fromMessageId) {
+        if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualChatId(chatId)) {
+            if (countDownLatch != null) {
+                countDownLatch.countDown();
+            }
+            return getMessagesController().getChatFull(chatId);
+        }
         TLRPC.ChatFull[] result = new TLRPC.ChatFull[1];
         storageQueue.postRunnable(() -> {
             result[0] = loadChatInfoInternal(chatId, isChannel, force, byChannelUsers, fromMessageId);
@@ -8296,6 +8302,9 @@ public class MessagesStorage extends BaseController {
     }
 
     public TLRPC.ChatFull loadChatInfoInQueue(long chatId, boolean isChannel, boolean force, boolean byChannelUsers, int fromMessageId) {
+        if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualChatId(chatId)) {
+            return getMessagesController().getChatFull(chatId);
+        }
         return loadChatInfoInternal(chatId, isChannel, force, byChannelUsers, fromMessageId);
     }
 

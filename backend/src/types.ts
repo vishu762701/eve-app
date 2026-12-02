@@ -482,6 +482,10 @@ export interface EveRoomRow {
   avatar_emoji: string;
   pinned_msg_id: number;
   settings_json: string;
+  slow_mode_seconds: number;
+  default_permissions_json: string;
+  comments_enabled: number;
+  linked_discussion_room_id: string;
   created_at: number;
   updated_at: number;
 }
@@ -503,6 +507,43 @@ export interface EveRoomMessageRow {
   scheduled_at: number;
   status: string;
   edited_at: number;
+  grouped_id: number;
+  thread_top_msg_id: number;
+  created_at: number;
+}
+
+export interface EveRoomMemberRow {
+  room_id: string;
+  user_id: string;
+  display_name: string;
+  role: string;
+  permissions_json: string;
+  muted_until: number;
+  last_sent_at: number;
+  joined_at: number;
+}
+
+export interface EveRoomInviteRow {
+  code: string;
+  room_id: string;
+  created_by_uid: string;
+  title: string;
+  expires_at: number;
+  usage_limit: number;
+  usage_count: number;
+  revoked: number;
+  created_at: number;
+}
+
+export interface EveRoomAdminLogRow {
+  id: number;
+  room_id: string;
+  actor_uid: string;
+  actor_name: string;
+  action: string;
+  target_user_id: string;
+  target_msg_id: number;
+  details_json: string;
   created_at: number;
 }
 

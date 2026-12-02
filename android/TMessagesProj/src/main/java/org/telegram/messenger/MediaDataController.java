@@ -6247,6 +6247,12 @@ public class MediaDataController extends BaseController {
     }
 
     public void loadReplyMessagesForMessages(ArrayList<MessageObject> messages, long dialogId, int mode, long threadMessageId, Runnable callback, int classGuid, Timer logLogger) {
+        if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(dialogId)) {
+            if (callback != null) {
+                callback.run();
+            }
+            return;
+        }
         final boolean scheduled = mode == ChatActivity.MODE_SCHEDULED;
         if (DialogObject.isEncryptedDialog(dialogId)) {
             Timer.Task t1 = Timer.start(logLogger, "loadReplyMessagesForMessages: (encrypted) finding messages to load");

@@ -1,5 +1,6 @@
 // ============================================================================
-// EVE Rooms Engine (Phase A: Channels, Messages, Reactions, Pins, Polls, Media, Delta Sync)
+// EVE Rooms Engine (Phase A-C: Channels, Groups, Direct, Roles, Slow Mode, Mute,
+// Invites, Admin Log, Comments, Albums, Reactions, Pins, Polls, Media, Delta Sync)
 // 100% EVE Backend — zero dependency on real Telegram channels/chats.
 // ============================================================================
 
@@ -7,7 +8,16 @@ import { Context, Hono } from "hono";
 import { getAdminPermissions } from "../auth";
 import { AssetStorage } from "../storage";
 import { MAX_TELEGRAM_MEDIA_BYTES } from "../telegramMediaVault";
-import { AuthUser, Env, EveRoomEventRow, EveRoomMessageRow, EveRoomRow } from "../types";
+import {
+  AuthUser,
+  Env,
+  EveRoomAdminLogRow,
+  EveRoomEventRow,
+  EveRoomInviteRow,
+  EveRoomMemberRow,
+  EveRoomMessageRow,
+  EveRoomRow,
+} from "../types";
 import { readAppConfig } from "../util/appConfig";
 import { prepareAdminAuditLog } from "../util/auditLog";
 import { buildAvatarProxyUrl, detectAvatarImage, extractStorageAvatarKey } from "../util/avatarMedia";
@@ -17,16 +27,55 @@ import { serveCachedStorageMedia } from "../util/mediaCache";
 
 export const roomRoutes = new Hono<{ Bindings: Env; Variables: { user: AuthUser } }>();
 
+const VALID_ROOM_TYPES = new Set(["channel", "group", "direct"]);
+const VALID_MEMBER_ROLES = new Set(["creator", "admin", "member", "restricted", "banned"]);
 const VALID_MEDIA_TYPES = new Set([
   "",
   "photo",
   "video",
+  "gif",
   "file",
   "voice",
   "sticker",
   "poll",
   "webpage",
 ]);
+
+export interface RoomPermissions {
+  canSendMessages: boolean;
+  canSendMedia: boolean;
+  canSendPolls: boolean;
+  canPinMessages: boolean;
+  canInviteUsers: boolean;
+  canDeleteOthers: boolean;
+  canBanUsers: boolean;
+  canChangeInfo: boolean;
+  canManageMembers: boolean;
+}
+
+const DEFAULT_GROUP_PERMISSIONS: RoomPermissions = {
+  canSendMessages: true,
+  canSendMedia: true,
+  canSendPolls: true,
+  canPinMessages: false,
+  canInviteUsers: true,
+  canDeleteOthers: false,
+  canBanUsers: false,
+  canChangeInfo: false,
+  canManageMembers: false,
+};
+
+const FULL_ADMIN_PERMISSIONS: RoomPermissions = {
+  canSendMessages: true,
+  canSendMedia: true,
+  canSendPolls: true,
+  canPinMessages: true,
+  canInviteUsers: true,
+  canDeleteOthers: true,
+  canBanUsers: true,
+  canChangeInfo: true,
+  canManageMembers: true,
+};
 
 const ALLOWED_GENERIC_MIME_MAP: Record<string, string> = {
   "image/jpeg": "jpg",
@@ -192,10 +241,60 @@ function detectRoomMediaFile(
   if (cleanMime && ALLOWED_GENERIC_MIME_MAP[cleanMime]) {
     return { mime: cleanMime, ext: ALLOWED_GENERIC_MIME_MAP[cleanMime] };
   }
+  if (mediaType === "gif") {
+    if (cleanMime === "video/mp4") return { mime: "video/mp4", ext: "mp4" };
+    return { mime: "image/gif", ext: "gif" };
+  }
   if (mediaType === "video") return { mime: "video/mp4", ext: "mp4" };
   if (mediaType === "voice") return { mime: "audio/ogg", ext: "ogg" };
   if (mediaType === "sticker") return { mime: "application/x-tgsticker", ext: "tgs" };
   return { mime: "application/octet-stream", ext: "bin" };
+}
+
+function parseRoomPermissions(raw: unknown, fallback: RoomPermissions = DEFAULT_GROUP_PERMISSIONS): RoomPermissions {
+  const src =
+    typeof raw === "string"
+      ? safeJsonParse<Record<string, any>>(raw, {})
+      : raw && typeof raw === "object" && !Array.isArray(raw)
+        ? (raw as Record<string, any>)
+        : {};
+  const boolOr = (k: keyof RoomPermissions) =>
+    typeof src[k] === "boolean" ? Boolean(src[k]) : fallback[k];
+  return {
+    canSendMessages: boolOr("canSendMessages"),
+    canSendMedia: boolOr("canSendMedia"),
+    canSendPolls: boolOr("canSendPolls"),
+    canPinMessages: boolOr("canPinMessages"),
+    canInviteUsers: boolOr("canInviteUsers"),
+    canDeleteOthers: boolOr("canDeleteOthers"),
+    canBanUsers: boolOr("canBanUsers"),
+    canChangeInfo: boolOr("canChangeInfo"),
+    canManageMembers: boolOr("canManageMembers"),
+  };
+}
+
+interface RoomAccessContext {
+  isGlobalAdmin: boolean;
+  isElevated: boolean;
+  member: EveRoomMemberRow | null;
+  role: string;
+  isBanned: boolean;
+  isMuted: boolean;
+  mutedUntil: number;
+  permissions: RoomPermissions;
+  canRead: boolean;
+  canSend: boolean;
+  canSendMedia: boolean;
+  canSendPolls: boolean;
+  canComment: boolean;
+  canCommentMedia: boolean;
+  canPin: boolean;
+  canInvite: boolean;
+  canDeleteOthers: boolean;
+  canBan: boolean;
+  canChangeInfo: boolean;
+  canManageMembers: boolean;
+  canViewAdminLog: boolean;
 }
 
 async function resolveRoom(db: D1Database, roomIdOrSlug: string): Promise<EveRoomRow | null> {
@@ -207,37 +306,156 @@ async function resolveRoom(db: D1Database, roomIdOrSlug: string): Promise<EveRoo
     .first<EveRoomRow>();
 }
 
-async function canWriteRoom(
-  db: D1Database,
-  user: AuthUser | undefined,
-  env: Env,
-  room: EveRoomRow
-): Promise<{ allowed: boolean; status: 401 | 403; error?: string }> {
-  if (!user?.uid) {
-    return { allowed: false, status: 401, error: "Authentication required" };
-  }
-  if (room.room_type === "channel" || room.room_type === "group" || room.room_type === "direct") {
-    if (user.isAdmin !== true) {
-      return { allowed: false, status: 403, error: "Admin permissions required for this room" };
-    }
-    const perms = await getAdminPermissions(db, user.email, env);
-    if (!perms?.rights.includes("send_broadcasts")) {
-      return { allowed: false, status: 403, error: "Missing send_broadcasts permission" };
-    }
-    return { allowed: true, status: 403 };
-  }
-  return { allowed: false, status: 403, error: "Unsupported room type" };
-}
-
 async function canManageRoom(db: D1Database, user: AuthUser | undefined, env: Env): Promise<boolean> {
   if (!user?.isAdmin) return false;
   const perms = await getAdminPermissions(db, user.email, env);
   return perms?.rights.includes("send_broadcasts") === true;
 }
 
+async function getRoomMember(db: D1Database, roomId: string, userId: string): Promise<EveRoomMemberRow | null> {
+  if (!userId) return null;
+  return db
+    .prepare("SELECT * FROM eve_room_members WHERE room_id = ? AND user_id = ?")
+    .bind(roomId, userId)
+    .first<EveRoomMemberRow>();
+}
+
+function buildAccessFromMember(
+  room: EveRoomRow,
+  member: EveRoomMemberRow | null,
+  isGlobalAdmin: boolean,
+  now: number
+): RoomAccessContext {
+  const roomDefaultPerms = parseRoomPermissions(room.default_permissions_json, DEFAULT_GROUP_PERMISSIONS);
+  const memberRole = member?.role || (isGlobalAdmin ? "admin" : "member");
+  const isBanned = memberRole === "banned";
+  const mutedUntil = Number(member?.muted_until || 0);
+  const isTimeMuted = mutedUntil > now;
+  const isMuted = !isGlobalAdmin && (memberRole === "restricted" || isTimeMuted);
+  const isRoomAdmin = memberRole === "creator" || memberRole === "admin";
+  const isElevated = isGlobalAdmin || (!isBanned && isRoomAdmin);
+
+  const memberOverride = member?.permissions_json
+    ? parseRoomPermissions(member.permissions_json, roomDefaultPerms)
+    : roomDefaultPerms;
+
+  const effectivePerms: RoomPermissions = isElevated
+    ? { ...FULL_ADMIN_PERMISSIONS }
+    : isBanned || isMuted
+      ? {
+          ...memberOverride,
+          canSendMessages: false,
+          canSendMedia: false,
+          canSendPolls: false,
+          canPinMessages: false,
+          canDeleteOthers: false,
+          canBanUsers: false,
+          canChangeInfo: false,
+          canManageMembers: false,
+        }
+      : room.room_type === "channel"
+        ? {
+            canSendMessages: false,
+            canSendMedia: false,
+            canSendPolls: false,
+            canPinMessages: false,
+            canInviteUsers: false,
+            canDeleteOthers: false,
+            canBanUsers: false,
+            canChangeInfo: false,
+            canManageMembers: false,
+          }
+        : memberOverride;
+
+  const canRead =
+    !isBanned && (room.room_type !== "direct" || isGlobalAdmin || member !== null);
+
+  const canSend =
+    canRead &&
+    !isMuted &&
+    (room.room_type === "channel" ? isElevated : effectivePerms.canSendMessages);
+
+  const memberAllowsSend = !member || member.permissions_json === "{}" || memberOverride.canSendMessages !== false;
+  const memberAllowsMedia = !member || member.permissions_json === "{}" || memberOverride.canSendMedia !== false;
+  const canComment =
+    canRead &&
+    !isMuted &&
+    (isElevated || (Boolean(room.comments_enabled) && (room.room_type === "channel" ? memberAllowsSend : effectivePerms.canSendMessages)));
+
+  return {
+    isGlobalAdmin,
+    isElevated,
+    member,
+    role: memberRole,
+    isBanned,
+    isMuted,
+    mutedUntil: isTimeMuted ? mutedUntil : 0,
+    permissions: effectivePerms,
+    canRead,
+    canSend,
+    canSendMedia: canSend && (isElevated || effectivePerms.canSendMedia),
+    canSendPolls: canSend && (isElevated || effectivePerms.canSendPolls),
+    canComment,
+    canCommentMedia: canComment && (isElevated || (room.room_type === "channel" ? memberAllowsMedia : effectivePerms.canSendMedia)),
+    canPin: !isBanned && (isElevated || (room.room_type !== "channel" && effectivePerms.canPinMessages)),
+    canInvite: !isBanned && (isElevated || (room.room_type !== "channel" && effectivePerms.canInviteUsers)),
+    canDeleteOthers: !isBanned && (isElevated || effectivePerms.canDeleteOthers),
+    canBan: !isBanned && (isElevated || effectivePerms.canBanUsers),
+    canChangeInfo: !isBanned && (isElevated || effectivePerms.canChangeInfo),
+    canManageMembers: !isBanned && (isElevated || effectivePerms.canManageMembers),
+    canViewAdminLog: !isBanned && isElevated,
+  };
+}
+
+async function resolveRoomAccess(
+  db: D1Database,
+  user: AuthUser | undefined,
+  env: Env,
+  room: EveRoomRow
+): Promise<RoomAccessContext> {
+  const [isGlobalAdmin, member] = await Promise.all([
+    canManageRoom(db, user, env),
+    user?.uid ? getRoomMember(db, room.id, user.uid) : Promise.resolve(null),
+  ]);
+  return buildAccessFromMember(room, member, isGlobalAdmin, Date.now());
+}
+
+function prepareRoomAdminLogStmt(
+  db: D1Database,
+  roomId: string,
+  user: AuthUser,
+  params: {
+    action: string;
+    targetUserId?: string;
+    targetMsgId?: number;
+    details?: Record<string, any>;
+    now?: number;
+  }
+) {
+  const createdAt = params.now ?? Date.now();
+  return db
+    .prepare(
+      `INSERT INTO eve_room_admin_log (
+         room_id, actor_uid, actor_name, action, target_user_id, target_msg_id, details_json, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .bind(
+      roomId,
+      user.uid,
+      user.displayName || user.email || user.uid,
+      params.action,
+      params.targetUserId || "",
+      params.targetMsgId || 0,
+      JSON.stringify(params.details || {}),
+      createdAt
+    );
+}
+
 function buildSyncedRoomDescriptor(
   room: EveRoomRow,
-  appConfig: Awaited<ReturnType<typeof readAppConfig>> | null
+  appConfig: Awaited<ReturnType<typeof readAppConfig>> | null,
+  access?: RoomAccessContext,
+  memberCount?: number
 ) {
   const isAnnouncements = room.id === "announcements" || room.slug === "announcements";
   const title = isAnnouncements && appConfig?.announcementChannelName
@@ -258,7 +476,20 @@ function buildSyncedRoomDescriptor(
     avatarUrl: avatarUrl || "",
     avatarEmoji: avatarEmoji || "",
     pinnedMsgId: Number(room.pinned_msg_id || 0),
+    slowModeSeconds: Math.max(0, Number(room.slow_mode_seconds || 0)),
+    defaultPermissions: parseRoomPermissions(room.default_permissions_json, DEFAULT_GROUP_PERMISSIONS),
+    commentsEnabled: Boolean(room.comments_enabled),
+    linkedDiscussionRoomId: room.linked_discussion_room_id || "",
     settings: safeJsonParse<Record<string, any>>(room.settings_json, {}),
+    ...(memberCount !== undefined ? { memberCount } : {}),
+    ...(access
+      ? {
+          myRole: access.role,
+          myPermissions: access.permissions,
+          canSend: access.canSend,
+          mutedUntil: access.mutedUntil,
+        }
+      : {}),
     createdAt: Number(room.created_at || 0),
     updatedAt: Number(room.updated_at || 0),
   };
@@ -311,7 +542,8 @@ async function hydrateRoomMessages(
   roomId: string,
   rows: EveRoomMessageRow[],
   viewerUid: string,
-  canManage: boolean
+  canManage: boolean,
+  roomType: string = "channel"
 ) {
   if (rows.length === 0) return [];
   const msgIds = rows.map((r) => Number(r.id));
@@ -321,6 +553,16 @@ async function hydrateRoomMessages(
   const replyIds = Array.from(
     new Set(rows.map((r) => Number(r.reply_to_msg_id || 0)).filter((id) => id > 0))
   );
+
+  const commentCountsPromise = db
+    .prepare(
+      `SELECT thread_top_msg_id, COUNT(*) as cnt
+       FROM eve_room_messages
+       WHERE room_id = ? AND thread_top_msg_id IN (${placeholders}) AND status = 'sent'
+       GROUP BY thread_top_msg_id`
+    )
+    .bind(roomId, ...msgIds)
+    .all<{ thread_top_msg_id: number; cnt: number }>();
 
   const reactionCountsPromise = db
     .prepare(
@@ -381,13 +623,19 @@ async function hydrateRoomMessages(
           .all<{ id: number; sender_name: string; text: string; media_type: string; status: string }>()
       : Promise.resolve({ results: [] as Array<{ id: number; sender_name: string; text: string; media_type: string; status: string }> });
 
-  const [reactionCountsRes, myReactionsRes, pollCountsRes, myVotesRes, repliesRes] = await Promise.all([
+  const [reactionCountsRes, myReactionsRes, pollCountsRes, myVotesRes, repliesRes, commentCountsRes] = await Promise.all([
     reactionCountsPromise,
     myReactionsPromise,
     pollCountsPromise,
     myVotesPromise,
     repliesPromise,
+    commentCountsPromise,
   ]);
+
+  const commentCountsByMsg = new Map<number, number>();
+  for (const r of commentCountsRes.results || []) {
+    commentCountsByMsg.set(Number(r.thread_top_msg_id), Number(r.cnt || 0));
+  }
 
   const countsByMsg = new Map<number, Record<string, number>>();
   for (const r of reactionCountsRes.results || []) {
@@ -447,11 +695,13 @@ async function hydrateRoomMessages(
     const mid = Number(row.id);
     const meta = sanitizeMediaMeta(safeJsonParse<Record<string, any>>(row.media_meta_json, {}));
     const replyId = Number(row.reply_to_msg_id || 0);
+    const threadTopMsgId = Number(row.thread_top_msg_id || 0);
     const myVote = myVoteByMsg.has(mid) ? (myVoteByMsg.get(mid) ?? null) : null;
+    const exposeSenderUid = canManage || roomType !== "channel" || threadTopMsgId > 0;
     return {
       id: mid,
       roomId: row.room_id,
-      senderUid: canManage ? row.sender_uid : "",
+      senderUid: exposeSenderUid ? row.sender_uid : "",
       senderName: row.sender_name || "",
       text: row.status === "deleted" ? "" : (row.text || ""),
       entities: row.status === "deleted" ? [] : sanitizeEntities(safeJsonParse<any[]>(row.entities_json, [])),
@@ -468,6 +718,9 @@ async function hydrateRoomMessages(
         counts: countsByMsg.get(mid) || {},
         myReactions: myReactionsByMsg.get(mid) || [],
       },
+      groupedId: Number(row.grouped_id || 0),
+      threadTopMsgId,
+      commentsCount: threadTopMsgId > 0 ? 0 : (commentCountsByMsg.get(mid) || 0),
       viewsCount: Number(row.views_count || 0),
       isSilent: Boolean(row.is_silent),
       scheduledAt: Number(row.scheduled_at || 0),
@@ -516,15 +769,23 @@ function schedulePushHook(
 roomRoutes.get("/", async (c) => {
   const user = c.get("user");
   const db = getReadDb(c.env.DB);
-  const [roomsRes, appConfig, readStatesRes] = await Promise.all([
+  const now = Date.now();
+  const [roomsRes, appConfig, isGlobalAdmin, readStatesRes, membershipsRes] = await Promise.all([
     db.prepare("SELECT * FROM eve_rooms ORDER BY updated_at DESC, created_at ASC").all<EveRoomRow>(),
     readAppConfig(db).catch(() => null),
+    canManageRoom(c.env.DB, user, c.env),
     user?.uid
       ? db
           .prepare("SELECT room_id, last_read_msg_id FROM eve_room_read_state WHERE user_id = ?")
           .bind(user.uid)
           .all<{ room_id: string; last_read_msg_id: number }>()
       : Promise.resolve({ results: [] as Array<{ room_id: string; last_read_msg_id: number }> }),
+    user?.uid
+      ? db
+          .prepare("SELECT * FROM eve_room_members WHERE user_id = ?")
+          .bind(user.uid)
+          .all<EveRoomMemberRow>()
+      : Promise.resolve({ results: [] as EveRoomMemberRow[] }),
   ]);
 
   const rooms = roomsRes.results || [];
@@ -532,20 +793,31 @@ roomRoutes.get("/", async (c) => {
   for (const r of readStatesRes.results || []) {
     readByRoom.set(String(r.room_id), Number(r.last_read_msg_id || 0));
   }
+  const memberByRoom = new Map<string, EveRoomMemberRow>();
+  for (const m of membershipsRes.results || []) {
+    memberByRoom.set(String(m.room_id), m);
+  }
+
+  const accessible = rooms
+    .map((room) => ({
+      room,
+      access: buildAccessFromMember(room, memberByRoom.get(room.id) || null, isGlobalAdmin, now),
+    }))
+    .filter(({ access }) => access.canRead);
 
   const out = await Promise.all(
-    rooms.map(async (room) => {
+    accessible.map(async ({ room, access }) => {
       const lastReadMsgId = readByRoom.get(room.id) || 0;
-      const [unreadRow, lastMsgRow, pinnedRow] = await Promise.all([
+      const [unreadRow, lastMsgRow, pinnedRow, memberCountRow] = await Promise.all([
         db
           .prepare(
-            "SELECT COUNT(*) as cnt FROM eve_room_messages WHERE room_id = ? AND status = 'sent' AND id > ?"
+            "SELECT COUNT(*) as cnt FROM eve_room_messages WHERE room_id = ? AND status = 'sent' AND thread_top_msg_id = 0 AND id > ?"
           )
           .bind(room.id, lastReadMsgId)
           .first<{ cnt: number }>(),
         db
           .prepare(
-            "SELECT id, sender_name, text, media_type, is_silent, created_at FROM eve_room_messages WHERE room_id = ? AND status = 'sent' ORDER BY id DESC LIMIT 1"
+            "SELECT id, sender_name, text, media_type, is_silent, created_at FROM eve_room_messages WHERE room_id = ? AND status = 'sent' AND thread_top_msg_id = 0 ORDER BY id DESC LIMIT 1"
           )
           .bind(room.id)
           .first<{
@@ -564,9 +836,13 @@ roomRoutes.get("/", async (c) => {
               .bind(room.id, Number(room.pinned_msg_id))
               .first<{ id: number; text: string; media_type: string; status: string }>()
           : Promise.resolve(null),
+        db
+          .prepare("SELECT COUNT(*) as cnt FROM eve_room_members WHERE room_id = ? AND role != 'banned'")
+          .bind(room.id)
+          .first<{ cnt: number }>(),
       ]);
 
-      const synced = buildSyncedRoomDescriptor(room, appConfig);
+      const synced = buildSyncedRoomDescriptor(room, appConfig, access, Number(memberCountRow?.cnt || 0));
       return {
         ...synced,
         pinnedMsgId: pinnedRow ? Number(pinnedRow.id) : 0,
@@ -597,6 +873,392 @@ roomRoutes.get("/", async (c) => {
 });
 
 // ============================================================================
+// POST /api/rooms - Create a channel, group, or direct room (Admin-only)
+// ============================================================================
+roomRoutes.post("/", async (c) => {
+  const user = c.get("user");
+  const db = c.env.DB;
+  if (!user?.uid) {
+    return c.json({ success: false, error: "Authentication required" }, 401);
+  }
+  if (!(await canManageRoom(db, user, c.env))) {
+    return c.json({ success: false, error: "Admin permissions required to create rooms" }, 403);
+  }
+
+  const body = await c.req.json().catch(() => null);
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return c.json({ success: false, error: "Invalid room payload" }, 400);
+  }
+  const b = body as Record<string, any>;
+
+  const roomType = typeof b.roomType === "string" ? b.roomType.trim().toLowerCase() : "group";
+  if (!VALID_ROOM_TYPES.has(roomType)) {
+    return c.json({ success: false, error: "roomType must be channel, group, or direct" }, 400);
+  }
+
+  const title = typeof b.title === "string" ? b.title.trim().slice(0, 120) : "";
+  if (!title) {
+    return c.json({ success: false, error: "Room title is required" }, 400);
+  }
+
+  const description = typeof b.description === "string" ? b.description.trim().slice(0, 500) : "";
+  const avatarUrl = typeof b.avatarUrl === "string" ? b.avatarUrl.trim().slice(0, 1000) : "";
+  const avatarEmoji = typeof b.avatarEmoji === "string" ? b.avatarEmoji.trim().slice(0, 64) : "";
+  const slowModeSecondsRaw = b.slowModeSeconds !== undefined ? Number(b.slowModeSeconds) : 0;
+  if (!Number.isSafeInteger(slowModeSecondsRaw) || slowModeSecondsRaw < 0 || slowModeSecondsRaw > 3600) {
+    return c.json({ success: false, error: "slowModeSeconds must be between 0 and 3600" }, 400);
+  }
+  const commentsEnabled = b.commentsEnabled === true ? 1 : 0;
+  const linkedDiscussionRoomId = typeof b.linkedDiscussionRoomId === "string"
+    ? b.linkedDiscussionRoomId.trim().slice(0, 128)
+    : "";
+  const defaultPermissions = parseRoomPermissions(b.defaultPermissions, DEFAULT_GROUP_PERMISSIONS);
+
+  const rawSlug = typeof b.slug === "string"
+    ? b.slug.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64)
+    : "";
+  const baseSlug =
+    rawSlug ||
+    title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48) ||
+    "room";
+  const roomId = typeof b.id === "string" && /^[a-z0-9_-]{2,64}$/.test(b.id.trim())
+    ? b.id.trim()
+    : `${baseSlug}-${crypto.randomUUID().slice(0, 8)}`;
+  const slug = rawSlug && rawSlug !== "announcements" ? rawSlug : roomId;
+
+  const existing = await db
+    .prepare("SELECT id FROM eve_rooms WHERE id = ? OR slug = ? LIMIT 1")
+    .bind(roomId, slug)
+    .first<{ id: string }>();
+  if (existing) {
+    return c.json({ success: false, error: "Room id or slug already exists" }, 409);
+  }
+
+  const now = Date.now();
+  const memberUserIds: string[] = Array.isArray(b.memberUserIds)
+    ? Array.from(new Set(b.memberUserIds.map((u: unknown) => String(u || "").trim()).filter((u: string) => u && u !== user.uid))).slice(0, 200)
+    : [];
+
+  const stmts: D1PreparedStatement[] = [
+    db
+      .prepare(
+        `INSERT INTO eve_rooms (
+           id, slug, room_type, title, description, avatar_url, avatar_emoji, pinned_msg_id, settings_json,
+           slow_mode_seconds, default_permissions_json, comments_enabled, linked_discussion_room_id,
+           created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(
+        roomId,
+        slug,
+        roomType,
+        title,
+        description,
+        avatarUrl,
+        avatarEmoji,
+        JSON.stringify(b.settings && typeof b.settings === "object" ? b.settings : {}),
+        slowModeSecondsRaw,
+        JSON.stringify(defaultPermissions),
+        commentsEnabled,
+        linkedDiscussionRoomId,
+        now,
+        now
+      ),
+    db
+      .prepare(
+        `INSERT INTO eve_room_members (
+           room_id, user_id, display_name, role, permissions_json, muted_until, last_sent_at, joined_at
+         ) VALUES (?, ?, ?, 'creator', ?, 0, 0, ?)`
+      )
+      .bind(roomId, user.uid, user.displayName || user.email || user.uid, JSON.stringify(FULL_ADMIN_PERMISSIONS), now),
+    prepareRoomAdminLogStmt(db, roomId, user, {
+      action: "ROOM_CREATED",
+      details: { roomType, title, slowModeSeconds: slowModeSecondsRaw, commentsEnabled: Boolean(commentsEnabled) },
+      now,
+    }),
+  ];
+
+  for (const targetUid of memberUserIds) {
+    stmts.push(
+      db
+        .prepare(
+          `INSERT OR IGNORE INTO eve_room_members (
+             room_id, user_id, display_name, role, permissions_json, muted_until, last_sent_at, joined_at
+           ) VALUES (?, ?, ?, 'member', '{}', 0, 0, ?)`
+        )
+        .bind(roomId, targetUid, targetUid, now)
+    );
+  }
+
+  await db.batch(stmts);
+  const created = await resolveRoom(db, roomId);
+  if (!created) {
+    return c.json({ success: false, error: "Could not create room" }, 503);
+  }
+  const access = await resolveRoomAccess(db, user, c.env, created);
+  return c.json({ success: true, data: buildSyncedRoomDescriptor(created, null, access, 1 + memberUserIds.length) }, 201);
+});
+
+// ============================================================================
+// POST /api/rooms/join/:code - Join room via valid invite code
+// ============================================================================
+roomRoutes.post("/join/:code", async (c) => {
+  const user = c.get("user");
+  if (!user?.uid) {
+    return c.json({ success: false, error: "Authentication required" }, 401);
+  }
+  const db = c.env.DB;
+  const code = String(c.req.param("code") || "").trim();
+  if (!code || code.length > 128) {
+    return c.json({ success: false, error: "Invalid invite code" }, 400);
+  }
+
+  const invite = await db
+    .prepare("SELECT * FROM eve_room_invites WHERE code = ?")
+    .bind(code)
+    .first<EveRoomInviteRow>();
+  if (!invite || Number(invite.revoked || 0) === 1) {
+    return c.json({ success: false, error: "Invite link is invalid or revoked" }, 404);
+  }
+  const now = Date.now();
+  if (Number(invite.expires_at || 0) > 0 && Number(invite.expires_at) <= now) {
+    return c.json({ success: false, error: "Invite link has expired" }, 410);
+  }
+  if (Number(invite.usage_limit || 0) > 0 && Number(invite.usage_count || 0) >= Number(invite.usage_limit)) {
+    return c.json({ success: false, error: "Invite link usage limit reached" }, 409);
+  }
+
+  const room = await resolveRoom(db, invite.room_id);
+  if (!room) {
+    return c.json({ success: false, error: "Target room no longer exists" }, 404);
+  }
+
+  const existingMember = await getRoomMember(db, room.id, user.uid);
+  if (existingMember?.role === "banned") {
+    return c.json({ success: false, error: "You are banned from this room" }, 403);
+  }
+
+  if (!existingMember) {
+    const consumeRes = await db
+      .prepare(
+        `UPDATE eve_room_invites
+         SET usage_count = usage_count + 1
+         WHERE code = ? AND revoked = 0
+           AND (expires_at = 0 OR expires_at > ?)
+           AND (usage_limit = 0 OR usage_count < usage_limit)`
+      )
+      .bind(code, now)
+      .run();
+    if ((consumeRes.meta?.changes ?? 0) !== 1) {
+      return c.json({ success: false, error: "Invite link is no longer valid" }, 409);
+    }
+
+    await db
+      .prepare(
+        `INSERT OR IGNORE INTO eve_room_members (
+           room_id, user_id, display_name, role, permissions_json, muted_until, last_sent_at, joined_at
+         ) VALUES (?, ?, ?, 'member', '{}', 0, 0, ?)`
+      )
+      .bind(room.id, user.uid, user.displayName || user.email || user.uid, now)
+      .run();
+  }
+
+  const [member, access, cfg] = await Promise.all([
+    getRoomMember(db, room.id, user.uid),
+    resolveRoomAccess(db, user, c.env, room),
+    room.id === "announcements" ? readAppConfig(db).catch(() => null) : Promise.resolve(null),
+  ]);
+
+  return c.json({
+    success: true,
+    data: {
+      room: buildSyncedRoomDescriptor(room, cfg, access),
+      member: member
+        ? {
+            userId: member.user_id,
+            displayName: member.display_name,
+            role: member.role,
+            permissions: parseRoomPermissions(member.permissions_json, parseRoomPermissions(room.default_permissions_json)),
+            mutedUntil: Number(member.muted_until || 0),
+            joinedAt: Number(member.joined_at || 0),
+          }
+        : null,
+    },
+  });
+});
+
+// ============================================================================
+// GET /api/rooms/:roomId - Single room metadata & permissions
+// ============================================================================
+roomRoutes.get("/:roomId", async (c) => {
+  const user = c.get("user");
+  const db = getReadDb(c.env.DB);
+  const room = await resolveRoom(db, c.req.param("roomId"));
+  if (!room) {
+    return c.json({ success: false, error: "Room not found" }, 404);
+  }
+  const access = await resolveRoomAccess(c.env.DB, user, c.env, room);
+  if (!access.canRead) {
+    return c.json({ success: false, error: "You do not have access to this room" }, 403);
+  }
+  const [cfg, memberCountRow] = await Promise.all([
+    room.id === "announcements" ? readAppConfig(db).catch(() => null) : Promise.resolve(null),
+    db
+      .prepare("SELECT COUNT(*) as cnt FROM eve_room_members WHERE room_id = ? AND role != 'banned'")
+      .bind(room.id)
+      .first<{ cnt: number }>(),
+  ]);
+  return c.json({
+    success: true,
+    data: buildSyncedRoomDescriptor(room, cfg, access, Number(memberCountRow?.cnt || 0)),
+  });
+});
+
+// ============================================================================
+// PUT /api/rooms/:roomId - Update room title, description, slow mode, permissions, comments
+// ============================================================================
+roomRoutes.put("/:roomId", async (c) => {
+  const user = c.get("user");
+  if (!user?.uid) {
+    return c.json({ success: false, error: "Authentication required" }, 401);
+  }
+  const db = c.env.DB;
+  const room = await resolveRoom(db, c.req.param("roomId"));
+  if (!room) {
+    return c.json({ success: false, error: "Room not found" }, 404);
+  }
+  const access = await resolveRoomAccess(db, user, c.env, room);
+  if (!access.canChangeInfo) {
+    return c.json({ success: false, error: "Missing permission to update room settings" }, 403);
+  }
+
+  const body = await c.req.json().catch(() => null);
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return c.json({ success: false, error: "Invalid room update payload" }, 400);
+  }
+  const b = body as Record<string, any>;
+
+  const nextTitle = typeof b.title === "string" && b.title.trim() ? b.title.trim().slice(0, 120) : room.title;
+  const nextDesc = typeof b.description === "string" ? b.description.trim().slice(0, 500) : room.description;
+  const nextAvatarUrl = typeof b.avatarUrl === "string" ? b.avatarUrl.trim().slice(0, 1000) : room.avatar_url;
+  const nextAvatarEmoji = typeof b.avatarEmoji === "string" ? b.avatarEmoji.trim().slice(0, 64) : room.avatar_emoji;
+  let nextSlowMode = Number(room.slow_mode_seconds || 0);
+  if (b.slowModeSeconds !== undefined) {
+    const parsedSlow = Number(b.slowModeSeconds);
+    if (!Number.isSafeInteger(parsedSlow) || parsedSlow < 0 || parsedSlow > 3600) {
+      return c.json({ success: false, error: "slowModeSeconds must be between 0 and 3600" }, 400);
+    }
+    nextSlowMode = parsedSlow;
+  }
+  const currentDefaultPerms = parseRoomPermissions(room.default_permissions_json, DEFAULT_GROUP_PERMISSIONS);
+  const nextDefaultPerms = b.defaultPermissions !== undefined
+    ? parseRoomPermissions(b.defaultPermissions, currentDefaultPerms)
+    : currentDefaultPerms;
+  const nextCommentsEnabled =
+    b.commentsEnabled !== undefined ? (b.commentsEnabled === true ? 1 : 0) : Number(room.comments_enabled || 0);
+  const nextLinkedRoom =
+    typeof b.linkedDiscussionRoomId === "string"
+      ? b.linkedDiscussionRoomId.trim().slice(0, 128)
+      : room.linked_discussion_room_id;
+
+  const now = Date.now();
+  const action =
+    b.slowModeSeconds !== undefined && nextSlowMode !== Number(room.slow_mode_seconds || 0)
+      ? "SLOW_MODE_UPDATED"
+      : b.defaultPermissions !== undefined
+        ? "PERMISSIONS_UPDATED"
+        : "ROOM_UPDATED";
+
+  await db.batch([
+    db
+      .prepare(
+        `UPDATE eve_rooms
+         SET title = ?, description = ?, avatar_url = ?, avatar_emoji = ?,
+             slow_mode_seconds = ?, default_permissions_json = ?,
+             comments_enabled = ?, linked_discussion_room_id = ?, updated_at = ?
+         WHERE id = ?`
+      )
+      .bind(
+        nextTitle,
+        nextDesc,
+        nextAvatarUrl,
+        nextAvatarEmoji,
+        nextSlowMode,
+        JSON.stringify(nextDefaultPerms),
+        nextCommentsEnabled,
+        nextLinkedRoom,
+        now,
+        room.id
+      ),
+    db
+      .prepare(
+        "INSERT INTO eve_room_events (room_id, event_type, msg_id, payload_json, created_at) VALUES (?, 'room_updated', 0, ?, ?)"
+      )
+      .bind(
+        room.id,
+        JSON.stringify({
+          title: nextTitle,
+          slowModeSeconds: nextSlowMode,
+          commentsEnabled: Boolean(nextCommentsEnabled),
+        }),
+        now
+      ),
+    prepareRoomAdminLogStmt(db, room.id, user, {
+      action,
+      details: {
+        title: nextTitle,
+        slowModeSeconds: nextSlowMode,
+        commentsEnabled: Boolean(nextCommentsEnabled),
+      },
+      now,
+    }),
+  ]);
+
+  const updated = await resolveRoom(db, room.id);
+  const cfg = room.id === "announcements" ? await readAppConfig(db).catch(() => null) : null;
+  const nextAccess = updated ? await resolveRoomAccess(db, user, c.env, updated) : access;
+  return c.json({
+    success: true,
+    data: updated ? buildSyncedRoomDescriptor(updated, cfg, nextAccess) : null,
+  });
+});
+
+// ============================================================================
+// DELETE /api/rooms/:roomId - Delete custom room (protects default 'announcements')
+// ============================================================================
+roomRoutes.delete("/:roomId", async (c) => {
+  const user = c.get("user");
+  if (!user?.uid) {
+    return c.json({ success: false, error: "Authentication required" }, 401);
+  }
+  const db = c.env.DB;
+  const room = await resolveRoom(db, c.req.param("roomId"));
+  if (!room) {
+    return c.json({ success: false, error: "Room not found" }, 404);
+  }
+  if (!(await canManageRoom(db, user, c.env))) {
+    return c.json({ success: false, error: "Admin permissions required" }, 403);
+  }
+  if (room.id === "announcements" || room.slug === "announcements") {
+    return c.json({ success: false, error: "Default announcements room cannot be deleted" }, 403);
+  }
+
+  await db.batch([
+    db.prepare("DELETE FROM eve_room_reactions WHERE room_id = ?").bind(room.id),
+    db.prepare("DELETE FROM eve_room_poll_votes WHERE room_id = ?").bind(room.id),
+    db.prepare("DELETE FROM eve_room_read_state WHERE room_id = ?").bind(room.id),
+    db.prepare("DELETE FROM eve_room_events WHERE room_id = ?").bind(room.id),
+    db.prepare("DELETE FROM eve_room_members WHERE room_id = ?").bind(room.id),
+    db.prepare("DELETE FROM eve_room_invites WHERE room_id = ?").bind(room.id),
+    db.prepare("DELETE FROM eve_room_admin_log WHERE room_id = ?").bind(room.id),
+    db.prepare("DELETE FROM eve_room_messages WHERE room_id = ?").bind(room.id),
+    db.prepare("DELETE FROM eve_rooms WHERE id = ?").bind(room.id),
+  ]);
+
+  return c.json({ success: true, data: { id: room.id, deleted: true } });
+});
+
+// ============================================================================
 // GET /api/rooms/:roomId/messages - Paginated history + search + hydration
 // ============================================================================
 roomRoutes.get("/:roomId/messages", async (c) => {
@@ -605,6 +1267,10 @@ roomRoutes.get("/:roomId/messages", async (c) => {
   const room = await resolveRoom(db, c.req.param("roomId"));
   if (!room) {
     return c.json({ success: false, error: "Room not found" }, 404);
+  }
+  const access = await resolveRoomAccess(c.env.DB, user, c.env, room);
+  if (!access.canRead) {
+    return c.json({ success: false, error: "You do not have access to this room" }, 403);
   }
 
   const rawLimit = c.req.query("limit");
@@ -632,15 +1298,18 @@ roomRoutes.get("/:roomId/messages", async (c) => {
   const qRaw = c.req.query("q");
   const q = typeof qRaw === "string" ? qRaw.trim().slice(0, 100) : "";
 
-  const canManage = await canManageRoom(c.env.DB, user, c.env);
+  const canManage = access.isElevated;
   const includeScheduledReq =
     c.req.query("includeScheduled") === "1" || c.req.query("includeScheduled") === "true";
-  const includeScheduled = includeScheduledReq && canManage;
+  const onlyScheduledReq = c.req.query("status") === "scheduled";
+  const includeScheduled = (includeScheduledReq || onlyScheduledReq) && canManage;
 
-  const whereParts: string[] = ["room_id = ?"];
+  const whereParts: string[] = ["room_id = ?", "thread_top_msg_id = 0"];
   const bindings: any[] = [room.id];
 
-  if (includeScheduled) {
+  if (onlyScheduledReq && canManage) {
+    whereParts.push("status = 'scheduled'");
+  } else if (includeScheduled) {
     whereParts.push("status IN ('sent', 'scheduled')");
   } else {
     whereParts.push("status = 'sent'");
@@ -660,7 +1329,7 @@ roomRoutes.get("/:roomId/messages", async (c) => {
   }
 
   const query = `SELECT * FROM eve_room_messages WHERE ${whereParts.join(" AND ")} ORDER BY id DESC LIMIT ?`;
-  const [rowsRes, appConfig, readStateRow, latestEventRow] = await Promise.all([
+  const [rowsRes, appConfig, readStateRow, latestEventRow, memberCountRow] = await Promise.all([
     db.prepare(query).bind(...bindings, limit + 1).all<EveRoomMessageRow>(),
     readAppConfig(db).catch(() => null),
     user?.uid
@@ -673,15 +1342,19 @@ roomRoutes.get("/:roomId/messages", async (c) => {
       .prepare("SELECT MAX(id) as latest_seq FROM eve_room_events WHERE room_id = ?")
       .bind(room.id)
       .first<{ latest_seq: number | null }>(),
+    db
+      .prepare("SELECT COUNT(*) as cnt FROM eve_room_members WHERE room_id = ? AND role != 'banned'")
+      .bind(room.id)
+      .first<{ cnt: number }>(),
   ]);
 
   const rawRows = rowsRes.results || [];
   const hasMore = rawRows.length > limit;
   const pageRows = hasMore ? rawRows.slice(0, limit) : rawRows;
-  const messages = await hydrateRoomMessages(db, room.id, pageRows, user?.uid || "", canManage);
+  const messages = await hydrateRoomMessages(db, room.id, pageRows, user?.uid || "", canManage, room.room_type);
   const nextBeforeId = pageRows.length > 0 ? Number(pageRows[pageRows.length - 1].id) : null;
 
-  const syncedRoom = buildSyncedRoomDescriptor(room, appConfig);
+  const syncedRoom = buildSyncedRoomDescriptor(room, appConfig, access, Number(memberCountRow?.cnt || 0));
   let pinnedMessage: any = null;
   if (syncedRoom.pinnedMsgId > 0) {
     const foundPinned = messages.find((m) => m.id === syncedRoom.pinnedMsgId);
@@ -693,7 +1366,7 @@ roomRoutes.get("/:roomId/messages", async (c) => {
         .bind(room.id, syncedRoom.pinnedMsgId)
         .first<EveRoomMessageRow>();
       if (pinnedRow) {
-        const hydratedPinned = await hydrateRoomMessages(db, room.id, [pinnedRow], user?.uid || "", canManage);
+        const hydratedPinned = await hydrateRoomMessages(db, room.id, [pinnedRow], user?.uid || "", canManage, room.room_type);
         pinnedMessage = hydratedPinned[0] || null;
       } else {
         syncedRoom.pinnedMsgId = 0;
@@ -727,6 +1400,10 @@ roomRoutes.get("/:roomId/events", async (c) => {
   if (!room) {
     return c.json({ success: false, error: "Room not found" }, 404);
   }
+  const access = await resolveRoomAccess(c.env.DB, user, c.env, room);
+  if (!access.canRead) {
+    return c.json({ success: false, error: "You do not have access to this room" }, 403);
+  }
 
   const rawAfter = c.req.query("after");
   const afterVal = rawAfter !== undefined ? parseNonNegativeInt(rawAfter) : 0;
@@ -749,14 +1426,14 @@ roomRoutes.get("/:roomId/events", async (c) => {
     ? "SELECT * FROM eve_room_events WHERE room_id = ? AND created_at > ? ORDER BY id ASC LIMIT ?"
     : "SELECT * FROM eve_room_events WHERE room_id = ? AND id > ? ORDER BY id ASC LIMIT ?";
 
-  const [eventsRes, latestSeqRow, canManage] = await Promise.all([
+  const [eventsRes, latestSeqRow] = await Promise.all([
     db.prepare(eventsQuery).bind(room.id, afterVal || 0, limit).all<EveRoomEventRow>(),
     db
       .prepare("SELECT MAX(id) as latest_seq FROM eve_room_events WHERE room_id = ?")
       .bind(room.id)
       .first<{ latest_seq: number | null }>(),
-    canManageRoom(c.env.DB, user, c.env),
   ]);
+  const canManage = access.isElevated;
 
   const rawEvents = eventsRes.results || [];
   const affectedMsgIds = Array.from(
@@ -771,7 +1448,7 @@ roomRoutes.get("/:roomId/events", async (c) => {
       .bind(room.id, ...affectedMsgIds)
       .all<EveRoomMessageRow>();
     const visibleRows = (msgRows || []).filter((r) => r.status !== "scheduled" || canManage);
-    hydratedMessages = await hydrateRoomMessages(db, room.id, visibleRows, user?.uid || "", canManage);
+    hydratedMessages = await hydrateRoomMessages(db, room.id, visibleRows, user?.uid || "", canManage, room.room_type);
   }
 
   const messagesById: Record<string, any> = {};
@@ -819,14 +1496,17 @@ roomRoutes.get("/:roomId/events", async (c) => {
 // ============================================================================
 roomRoutes.post("/:roomId/media", async (c) => {
   const user = c.get("user");
+  if (!user?.uid) {
+    return c.json({ success: false, error: "Authentication required" }, 401);
+  }
   const db = c.env.DB;
   const room = await resolveRoom(db, c.req.param("roomId"));
   if (!room) {
     return c.json({ success: false, error: "Room not found" }, 404);
   }
-  const perm = await canWriteRoom(db, user, c.env, room);
-  if (!perm.allowed) {
-    return c.json({ success: false, error: perm.error || "Forbidden" }, perm.status);
+  const access = await resolveRoomAccess(db, user, c.env, room);
+  if (!access.canSendMedia && !access.canCommentMedia) {
+    return c.json({ success: false, error: "Media upload not allowed in this room" }, 403);
   }
 
   const contentType = (c.req.header("content-type") || "").toLowerCase();
@@ -943,6 +1623,10 @@ roomRoutes.get("/:roomId/messages/:msgId/media", async (c) => {
   if (!room) {
     return c.json({ success: false, error: "Room not found" }, 404);
   }
+  const access = await resolveRoomAccess(db, user, c.env, room);
+  if (!access.canRead) {
+    return c.json({ success: false, error: "You do not have access to this room" }, 403);
+  }
   const msgId = parsePositiveInt(c.req.param("msgId"));
   if (!msgId) {
     return c.json({ success: false, error: "Invalid message ID" }, 400);
@@ -971,19 +1655,57 @@ roomRoutes.get("/:roomId/messages/:msgId/media", async (c) => {
 });
 
 // ============================================================================
-// POST /api/rooms/:roomId/messages - Create text/reply/media/poll/silent/scheduled message
+// Shared handler for POST /:roomId/messages and POST /:roomId/messages/:msgId/comments
 // ============================================================================
-roomRoutes.post("/:roomId/messages", async (c) => {
+async function handleCreateRoomMessage(
+  c: Context<{ Bindings: Env; Variables: { user: AuthUser } }>,
+  room: EveRoomRow,
+  threadTopMsgId: number
+) {
   const user = c.get("user");
-  const db = c.env.DB;
-  const room = await resolveRoom(db, c.req.param("roomId"));
-  if (!room) {
-    return c.json({ success: false, error: "Room not found" }, 404);
+  if (!user?.uid) {
+    return c.json({ success: false, error: "Authentication required" }, 401);
   }
+  const db = c.env.DB;
+  const access = await resolveRoomAccess(db, user, c.env, room);
 
-  const perm = await canWriteRoom(db, user, c.env, room);
-  if (!perm.allowed) {
-    return c.json({ success: false, error: perm.error || "Forbidden" }, perm.status);
+  if (threadTopMsgId > 0) {
+    if (!access.canRead) {
+      return c.json({ success: false, error: "You do not have access to this room" }, 403);
+    }
+    if (!room.comments_enabled && !access.isElevated) {
+      return c.json({ success: false, error: "Comments are disabled for this room" }, 403);
+    }
+    if (!access.canComment) {
+      return c.json(
+        {
+          success: false,
+          error: access.isMuted ? "You are muted in this room" : "Commenting is restricted for your account",
+        },
+        403
+      );
+    }
+    const parentMsg = await db
+      .prepare("SELECT id, status, thread_top_msg_id FROM eve_room_messages WHERE room_id = ? AND id = ?")
+      .bind(room.id, threadTopMsgId)
+      .first<{ id: number; status: string; thread_top_msg_id: number }>();
+    if (!parentMsg || parentMsg.status !== "sent" || Number(parentMsg.thread_top_msg_id || 0) !== 0) {
+      return c.json({ success: false, error: "Parent post not found" }, 404);
+    }
+  } else {
+    if (!access.canSend) {
+      return c.json(
+        {
+          success: false,
+          error: access.isMuted
+            ? "You are muted in this room"
+            : access.isBanned
+              ? "You are banned from this room"
+              : "You do not have permission to post in this room",
+        },
+        403
+      );
+    }
   }
 
   const contentType = (c.req.header("content-type") || "").toLowerCase();
@@ -1003,6 +1725,7 @@ roomRoutes.post("/:roomId/messages", async (c) => {
       mediaType: getStr("mediaType"),
       mediaUrl: getStr("mediaUrl"),
       replyToMsgId: getStr("replyToMsgId") ? Number(getStr("replyToMsgId")) : 0,
+      groupedId: getStr("groupedId") ? Number(getStr("groupedId")) : 0,
       isSilent: getStr("isSilent") === "true" || getStr("isSilent") === "1",
       scheduledAt: getStr("scheduledAt") ? Number(getStr("scheduledAt")) : 0,
       entities: getStr("entities") ? safeJsonParse(getStr("entities"), []) : [],
@@ -1060,7 +1783,28 @@ roomRoutes.post("/:roomId/messages", async (c) => {
   if (!mediaType && body.poll) {
     mediaType = "poll";
   } else if (!mediaType && uploadBytes !== null) {
-    mediaType = declaredMime.startsWith("image/") ? "photo" : "file";
+    mediaType = declaredMime === "image/gif" ? "gif" : declaredMime.startsWith("image/") ? "photo" : "file";
+  }
+
+  if (mediaType === "poll" && threadTopMsgId === 0 && !access.canSendPolls) {
+    return c.json({ success: false, error: "Polls are restricted in this room" }, 403);
+  }
+  if (
+    mediaType &&
+    mediaType !== "poll" &&
+    mediaType !== "webpage" &&
+    (threadTopMsgId === 0 ? !access.canSendMedia : !access.canCommentMedia)
+  ) {
+    return c.json({ success: false, error: "Media messages are restricted in this room" }, 403);
+  }
+
+  let groupedId = 0;
+  if (body.groupedId !== undefined && body.groupedId !== null && body.groupedId !== 0 && body.groupedId !== "") {
+    const parsedGroup = Number(body.groupedId);
+    if (!Number.isSafeInteger(parsedGroup) || parsedGroup < 0) {
+      return c.json({ success: false, error: "groupedId must be a non-negative integer" }, 400);
+    }
+    groupedId = parsedGroup;
   }
 
   let replyToMsgId = 0;
@@ -1116,17 +1860,48 @@ roomRoutes.post("/:roomId/messages", async (c) => {
     }
     scheduledAt = parsedSched;
   }
-  const isScheduledFuture = scheduledAt > now + 5_000;
+  const isScheduledFuture = threadTopMsgId === 0 && access.isElevated && scheduledAt > now + 5_000;
   const status = isScheduledFuture ? "scheduled" : "sent";
   const effectiveCreatedAt = isScheduledFuture ? scheduledAt : now;
   const isSilent = body.isSilent === true ? 1 : 0;
 
+  // Enforce slow mode for non-admin senders when active on the room
+  const slowModeSeconds = Math.max(0, Number(room.slow_mode_seconds || 0));
+  if (slowModeSeconds > 0 && !access.isElevated && !isScheduledFuture) {
+    let lastSentAt = Number(access.member?.last_sent_at || 0);
+    if (lastSentAt <= 0) {
+      const lastRow = await db
+        .prepare("SELECT MAX(created_at) as last_ts FROM eve_room_messages WHERE room_id = ? AND sender_uid = ? AND status != 'deleted'")
+        .bind(room.id, user.uid)
+        .first<{ last_ts: number | null }>();
+      lastSentAt = Number(lastRow?.last_ts || 0);
+    }
+    const elapsedMs = now - lastSentAt;
+    const windowMs = slowModeSeconds * 1000;
+    if (lastSentAt > 0 && elapsedMs < windowMs) {
+      const retryAfterSeconds = Math.max(1, Math.ceil((windowMs - elapsedMs) / 1000));
+      return c.json(
+        {
+          success: false,
+          code: "SLOW_MODE_ACTIVE",
+          error: `Slow mode is active. Wait ${retryAfterSeconds}s before sending another message.`,
+          retryAfterSeconds,
+        },
+        429
+      );
+    }
+  }
+
   const cfg = room.id === "announcements" ? await readAppConfig(db).catch(() => null) : null;
-  const syncedRoom = buildSyncedRoomDescriptor(room, cfg);
+  const syncedRoom = buildSyncedRoomDescriptor(room, cfg, access);
+  const defaultSenderName =
+    room.room_type === "channel" && threadTopMsgId === 0
+      ? syncedRoom.title
+      : (user.displayName || user.email || user.uid);
   const senderName =
     typeof body.senderName === "string" && body.senderName.trim()
       ? body.senderName.trim().slice(0, 80)
-      : syncedRoom.title;
+      : defaultSenderName;
 
   let storedMediaKey = "";
   let storedMediaPath = "";
@@ -1152,8 +1927,8 @@ roomRoutes.post("/:roomId/messages", async (c) => {
         `INSERT INTO eve_room_messages (
            room_id, sender_uid, sender_name, text, entities_json, reply_to_msg_id,
            media_type, media_url, media_meta_json, poll_json,
-           views_count, is_silent, scheduled_at, status, edited_at, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 0, ?)`
+           views_count, is_silent, scheduled_at, status, edited_at, grouped_id, thread_top_msg_id, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 0, ?, ?, ?)`
       )
       .bind(
         room.id,
@@ -1169,24 +1944,10 @@ roomRoutes.post("/:roomId/messages", async (c) => {
         isSilent,
         scheduledAt,
         status,
+        groupedId,
+        threadTopMsgId,
         effectiveCreatedAt
       );
-
-    const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
-      actionType: isScheduledFuture ? "ROOM_MESSAGE_SCHEDULED" : "ROOM_MESSAGE_SENT",
-      description: isScheduledFuture
-        ? `Scheduled ${room.id} message for ${new Date(scheduledAt).toISOString()}`
-        : `Posted message in ${room.id}`,
-      targetType: "eve_room",
-      targetId: room.id,
-      metadata: {
-        roomId: room.id,
-        mediaType,
-        isSilent: Boolean(isSilent),
-        status,
-        scheduledAt,
-      },
-    });
 
     const batchStmts: D1PreparedStatement[] = [insertStmt];
     if (!isScheduledFuture) {
@@ -1195,11 +1956,62 @@ roomRoutes.post("/:roomId/messages", async (c) => {
           .prepare(
             "INSERT INTO eve_room_events (room_id, event_type, msg_id, payload_json, created_at) VALUES (?, 'message_created', last_insert_rowid(), ?, ?)"
           )
-          .bind(room.id, JSON.stringify({ mediaType, isSilent: Boolean(isSilent) }), now),
+          .bind(
+            room.id,
+            JSON.stringify({
+              mediaType,
+              isSilent: Boolean(isSilent),
+              groupedId,
+              threadTopMsgId,
+            }),
+            now
+          ),
         db.prepare("UPDATE eve_rooms SET updated_at = ? WHERE id = ?").bind(now, room.id)
       );
+      if (room.room_type !== "channel" || slowModeSeconds > 0) {
+        batchStmts.push(
+          db
+            .prepare(
+              `INSERT INTO eve_room_members (
+                 room_id, user_id, display_name, role, permissions_json, muted_until, last_sent_at, joined_at
+               ) VALUES (?, ?, ?, ?, '{}', 0, ?, ?)
+               ON CONFLICT(room_id, user_id) DO UPDATE SET
+                 display_name = CASE WHEN eve_room_members.display_name = '' THEN excluded.display_name ELSE eve_room_members.display_name END,
+                 last_sent_at = excluded.last_sent_at`
+            )
+            .bind(
+              room.id,
+              user.uid,
+              user.displayName || user.email || user.uid,
+              access.role || "member",
+              now,
+              now
+            )
+        );
+      }
     }
-    batchStmts.push(auditStmt);
+    if (user.isAdmin) {
+      const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
+        actionType: isScheduledFuture ? "ROOM_MESSAGE_SCHEDULED" : "ROOM_MESSAGE_SENT",
+        description: isScheduledFuture
+          ? `Scheduled ${room.id} message for ${new Date(scheduledAt).toISOString()}`
+          : threadTopMsgId > 0
+            ? `Posted comment on #${threadTopMsgId} in ${room.id}`
+            : `Posted message in ${room.id}`,
+        targetType: "eve_room",
+        targetId: room.id,
+        metadata: {
+          roomId: room.id,
+          mediaType,
+          isSilent: Boolean(isSilent),
+          status,
+          scheduledAt,
+          groupedId,
+          threadTopMsgId,
+        },
+      });
+      batchStmts.push(auditStmt);
+    }
 
     const results = await db.batch(batchStmts);
     if ((results[0]?.meta?.changes ?? 0) !== 1) {
@@ -1208,9 +2020,9 @@ roomRoutes.post("/:roomId/messages", async (c) => {
 
     let insertedRow = await db
       .prepare(
-        "SELECT * FROM eve_room_messages WHERE room_id = ? AND sender_uid = ? AND created_at = ? ORDER BY id DESC LIMIT 1"
+        "SELECT * FROM eve_room_messages WHERE room_id = ? AND sender_uid = ? AND thread_top_msg_id = ? AND created_at = ? ORDER BY id DESC LIMIT 1"
       )
-      .bind(room.id, user.uid, effectiveCreatedAt)
+      .bind(room.id, user.uid, threadTopMsgId, effectiveCreatedAt)
       .first<EveRoomMessageRow>();
 
     if (!insertedRow) {
@@ -1230,11 +2042,29 @@ roomRoutes.post("/:roomId/messages", async (c) => {
       insertedRow = { ...insertedRow, media_url: proxyUrl };
     }
 
-    const hydrated = await hydrateRoomMessages(db, room.id, [insertedRow], user.uid, true);
+    const hydrated = await hydrateRoomMessages(
+      db,
+      room.id,
+      [insertedRow],
+      user.uid,
+      access.isElevated,
+      room.room_type
+    );
     if (!isScheduledFuture && !isSilent) {
       schedulePushHook(c, c.env, room, Number(insertedRow.id), text || normalizedPoll?.question || "", mediaType, false);
     }
 
+    if (threadTopMsgId > 0) {
+      const countRow = await db
+        .prepare("SELECT COUNT(*) as cnt FROM eve_room_messages WHERE room_id = ? AND thread_top_msg_id = ? AND status = 'sent'")
+        .bind(room.id, threadTopMsgId)
+        .first<{ cnt: number }>();
+      return c.json({
+        success: true,
+        data: hydrated[0],
+        commentsCount: Number(countRow?.cnt || 0),
+      }, 201);
+    }
     return c.json({ success: true, data: hydrated[0] }, 201);
   } catch {
     if (storedMediaKey && storage) {
@@ -1244,6 +2074,104 @@ roomRoutes.post("/:roomId/messages", async (c) => {
     }
     return c.json({ success: false, error: "Could not publish room message; please retry" }, 503);
   }
+}
+
+// ============================================================================
+// POST /api/rooms/:roomId/messages - Create text/reply/media/album/gif/poll/scheduled message
+// ============================================================================
+roomRoutes.post("/:roomId/messages", async (c) => {
+  const room = await resolveRoom(c.env.DB, c.req.param("roomId"));
+  if (!room) {
+    return c.json({ success: false, error: "Room not found" }, 404);
+  }
+  return handleCreateRoomMessage(c, room, 0);
+});
+
+// ============================================================================
+// GET /api/rooms/:roomId/messages/:msgId/comments - List comment thread for a post
+// ============================================================================
+roomRoutes.get("/:roomId/messages/:msgId/comments", async (c) => {
+  const user = c.get("user");
+  const db = getReadDb(c.env.DB);
+  const room = await resolveRoom(db, c.req.param("roomId"));
+  if (!room) {
+    return c.json({ success: false, error: "Room not found" }, 404);
+  }
+  const access = await resolveRoomAccess(c.env.DB, user, c.env, room);
+  if (!access.canRead) {
+    return c.json({ success: false, error: "You do not have access to this room" }, 403);
+  }
+  const msgId = parsePositiveInt(c.req.param("msgId"));
+  if (!msgId) {
+    return c.json({ success: false, error: "Invalid message ID" }, 400);
+  }
+  const parentRow = await db
+    .prepare("SELECT * FROM eve_room_messages WHERE room_id = ? AND id = ? AND status = 'sent'")
+    .bind(room.id, msgId)
+    .first<EveRoomMessageRow>();
+  if (!parentRow) {
+    return c.json({ success: false, error: "Parent message not found" }, 404);
+  }
+
+  const rawLimit = c.req.query("limit");
+  let limit = 50;
+  if (rawLimit !== undefined) {
+    const parsedLimit = parsePositiveInt(rawLimit);
+    if (parsedLimit === null) {
+      return c.json({ success: false, error: "limit must be a positive integer" }, 400);
+    }
+    limit = Math.min(100, parsedLimit);
+  }
+
+  const [commentsRes, countRow, hydratedParent] = await Promise.all([
+    db
+      .prepare(
+        "SELECT * FROM eve_room_messages WHERE room_id = ? AND thread_top_msg_id = ? AND status = 'sent' ORDER BY id ASC LIMIT ?"
+      )
+      .bind(room.id, msgId, limit)
+      .all<EveRoomMessageRow>(),
+    db
+      .prepare("SELECT COUNT(*) as cnt FROM eve_room_messages WHERE room_id = ? AND thread_top_msg_id = ? AND status = 'sent'")
+      .bind(room.id, msgId)
+      .first<{ cnt: number }>(),
+    hydrateRoomMessages(db, room.id, [parentRow], user?.uid || "", access.isElevated, room.room_type),
+  ]);
+
+  const comments = await hydrateRoomMessages(
+    db,
+    room.id,
+    commentsRes.results || [],
+    user?.uid || "",
+    access.isElevated,
+    room.room_type
+  );
+
+  return c.json({
+    success: true,
+    data: {
+      roomId: room.id,
+      msgId,
+      commentsEnabled: Boolean(room.comments_enabled),
+      commentsCount: Number(countRow?.cnt || 0),
+      parentMessage: hydratedParent[0] || null,
+      comments,
+    },
+  });
+});
+
+// ============================================================================
+// POST /api/rooms/:roomId/messages/:msgId/comments - Post comment under a post
+// ============================================================================
+roomRoutes.post("/:roomId/messages/:msgId/comments", async (c) => {
+  const room = await resolveRoom(c.env.DB, c.req.param("roomId"));
+  if (!room) {
+    return c.json({ success: false, error: "Room not found" }, 404);
+  }
+  const msgId = parsePositiveInt(c.req.param("msgId"));
+  if (!msgId) {
+    return c.json({ success: false, error: "Invalid message ID" }, 400);
+  }
+  return handleCreateRoomMessage(c, room, msgId);
 });
 
 // ============================================================================
@@ -1251,15 +2179,15 @@ roomRoutes.post("/:roomId/messages", async (c) => {
 // ============================================================================
 roomRoutes.put("/:roomId/messages/:msgId", async (c) => {
   const user = c.get("user");
+  if (!user?.uid) {
+    return c.json({ success: false, error: "Authentication required" }, 401);
+  }
   const db = c.env.DB;
   const room = await resolveRoom(db, c.req.param("roomId"));
   if (!room) {
     return c.json({ success: false, error: "Room not found" }, 404);
   }
-  const perm = await canWriteRoom(db, user, c.env, room);
-  if (!perm.allowed) {
-    return c.json({ success: false, error: perm.error || "Forbidden" }, perm.status);
-  }
+  const access = await resolveRoomAccess(db, user, c.env, room);
 
   const msgId = parsePositiveInt(c.req.param("msgId"));
   if (!msgId) {
@@ -1272,6 +2200,13 @@ roomRoutes.put("/:roomId/messages/:msgId", async (c) => {
     .first<EveRoomMessageRow>();
   if (!existing || existing.status === "deleted") {
     return c.json({ success: false, error: "Message not found" }, 404);
+  }
+
+  const isComment = Number(existing.thread_top_msg_id || 0) > 0;
+  const isAuthor = existing.sender_uid === user.uid;
+  const canEdit = access.isElevated || (isAuthor && !access.isBanned && !access.isMuted && (room.room_type !== "channel" || isComment));
+  if (!canEdit) {
+    return c.json({ success: false, error: "You do not have permission to edit this message" }, 403);
   }
 
   const body = await c.req.json().catch(() => null);
@@ -1341,15 +2276,6 @@ roomRoutes.put("/:roomId/messages/:msgId", async (c) => {
       msgId
     );
 
-  const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
-    actionType: "ROOM_MESSAGE_EDITED",
-    description: `Edited message #${msgId} in ${room.id}`,
-    targetType: "eve_room_message",
-    targetId: `${room.id}:${msgId}`,
-    metadata: { roomId: room.id, msgId, textLength: nextText.length },
-    condition: { sql: "changes() = 1", bindings: [] },
-  });
-
   const batchStmts: D1PreparedStatement[] = [updateStmt];
   if (existing.status === "sent") {
     batchStmts.push(
@@ -1361,7 +2287,17 @@ roomRoutes.put("/:roomId/messages/:msgId", async (c) => {
       db.prepare("UPDATE eve_rooms SET updated_at = ? WHERE id = ?").bind(now, room.id)
     );
   }
-  batchStmts.push(auditStmt);
+  if (user.isAdmin) {
+    const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
+      actionType: "ROOM_MESSAGE_EDITED",
+      description: `Edited message #${msgId} in ${room.id}`,
+      targetType: "eve_room_message",
+      targetId: `${room.id}:${msgId}`,
+      metadata: { roomId: room.id, msgId, textLength: nextText.length },
+      condition: { sql: "changes() = 1", bindings: [] },
+    });
+    batchStmts.push(auditStmt);
+  }
 
   const results = await db.batch(batchStmts);
   if ((results[0]?.meta?.changes ?? 0) !== 1) {
@@ -1372,25 +2308,27 @@ roomRoutes.put("/:roomId/messages/:msgId", async (c) => {
     .prepare("SELECT * FROM eve_room_messages WHERE room_id = ? AND id = ?")
     .bind(room.id, msgId)
     .first<EveRoomMessageRow>();
-  const hydrated = updatedRow ? await hydrateRoomMessages(db, room.id, [updatedRow], user.uid, true) : [];
+  const hydrated = updatedRow
+    ? await hydrateRoomMessages(db, room.id, [updatedRow], user.uid, access.isElevated, room.room_type)
+    : [];
 
   return c.json({ success: true, data: hydrated[0] || null });
 });
 
 // ============================================================================
-// DELETE /api/rooms/:roomId/messages/:msgId - Soft-delete message (Admin-only for channel)
+// DELETE /api/rooms/:roomId/messages/:msgId - Soft-delete message
 // ============================================================================
 roomRoutes.delete("/:roomId/messages/:msgId", async (c) => {
   const user = c.get("user");
+  if (!user?.uid) {
+    return c.json({ success: false, error: "Authentication required" }, 401);
+  }
   const db = c.env.DB;
   const room = await resolveRoom(db, c.req.param("roomId"));
   if (!room) {
     return c.json({ success: false, error: "Room not found" }, 404);
   }
-  const perm = await canWriteRoom(db, user, c.env, room);
-  if (!perm.allowed) {
-    return c.json({ success: false, error: perm.error || "Forbidden" }, perm.status);
-  }
+  const access = await resolveRoomAccess(db, user, c.env, room);
 
   const msgId = parsePositiveInt(c.req.param("msgId"));
   if (!msgId) {
@@ -1405,6 +2343,16 @@ roomRoutes.delete("/:roomId/messages/:msgId", async (c) => {
     return c.json({ success: false, error: "Message not found or already deleted" }, 404);
   }
 
+  const isComment = Number(existing.thread_top_msg_id || 0) > 0;
+  const isAuthor = existing.sender_uid === user.uid;
+  const canDelete =
+    access.canDeleteOthers ||
+    access.isElevated ||
+    (isAuthor && !access.isBanned && (room.room_type !== "channel" || isComment));
+  if (!canDelete) {
+    return c.json({ success: false, error: "You do not have permission to delete this message" }, 403);
+  }
+
   const now = Date.now();
   const softDeleteStmt = db
     .prepare(
@@ -1414,19 +2362,33 @@ roomRoutes.delete("/:roomId/messages/:msgId", async (c) => {
   const clearPinStmt = db
     .prepare("UPDATE eve_rooms SET pinned_msg_id = CASE WHEN pinned_msg_id = ? THEN 0 ELSE pinned_msg_id END, updated_at = ? WHERE id = ?")
     .bind(msgId, now, room.id);
-  const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
-    actionType: "ROOM_MESSAGE_DELETED",
-    description: `Soft-deleted message #${msgId} in ${room.id}`,
-    targetType: "eve_room_message",
-    targetId: `${room.id}:${msgId}`,
-    metadata: { roomId: room.id, msgId, previousStatus: existing.status },
-    condition: {
-      sql: "EXISTS(SELECT 1 FROM eve_room_messages WHERE room_id = ? AND id = ? AND status != 'deleted')",
-      bindings: [room.id, msgId],
-    },
-  });
 
-  const batchStmts: D1PreparedStatement[] = [auditStmt, softDeleteStmt, clearPinStmt];
+  const batchStmts: D1PreparedStatement[] = [softDeleteStmt, clearPinStmt];
+  if (user.isAdmin) {
+    const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
+      actionType: "ROOM_MESSAGE_DELETED",
+      description: `Soft-deleted message #${msgId} in ${room.id}`,
+      targetType: "eve_room_message",
+      targetId: `${room.id}:${msgId}`,
+      metadata: { roomId: room.id, msgId, previousStatus: existing.status },
+      condition: {
+        sql: "EXISTS(SELECT 1 FROM eve_room_messages WHERE room_id = ? AND id = ? AND status != 'deleted')",
+        bindings: [room.id, msgId],
+      },
+    });
+    batchStmts.push(auditStmt);
+  }
+  if (access.canDeleteOthers || access.isElevated) {
+    batchStmts.push(
+      prepareRoomAdminLogStmt(db, room.id, user, {
+        action: "MESSAGE_DELETED",
+        targetMsgId: msgId,
+        targetUserId: existing.sender_uid || "",
+        details: { previousStatus: existing.status },
+        now,
+      })
+    );
+  }
   if (existing.status === "sent") {
     batchStmts.push(
       db
@@ -1438,7 +2400,7 @@ roomRoutes.delete("/:roomId/messages/:msgId", async (c) => {
   }
 
   const results = await db.batch(batchStmts);
-  if ((results[1]?.meta?.changes ?? 0) < 1) {
+  if ((results[0]?.meta?.changes ?? 0) < 1) {
     return c.json({ success: false, error: "Message not found or already deleted" }, 404);
   }
 
@@ -1454,18 +2416,21 @@ roomRoutes.delete("/:roomId/messages/:msgId", async (c) => {
 });
 
 // ============================================================================
-// POST /api/rooms/:roomId/messages/:msgId/pin - Pin or unpin message (Admin-only for channel)
+// POST /api/rooms/:roomId/messages/:msgId/pin - Pin or unpin message
 // ============================================================================
 roomRoutes.post("/:roomId/messages/:msgId/pin", async (c) => {
   const user = c.get("user");
+  if (!user?.uid) {
+    return c.json({ success: false, error: "Authentication required" }, 401);
+  }
   const db = c.env.DB;
   const room = await resolveRoom(db, c.req.param("roomId"));
   if (!room) {
     return c.json({ success: false, error: "Room not found" }, 404);
   }
-  const perm = await canWriteRoom(db, user, c.env, room);
-  if (!perm.allowed) {
-    return c.json({ success: false, error: perm.error || "Forbidden" }, perm.status);
+  const access = await resolveRoomAccess(db, user, c.env, room);
+  if (!access.canPin) {
+    return c.json({ success: false, error: "You do not have permission to pin messages in this room" }, 403);
   }
 
   const msgId = parsePositiveInt(c.req.param("msgId"));
@@ -1509,7 +2474,20 @@ roomRoutes.post("/:roomId/messages/:msgId/pin", async (c) => {
     condition: { sql: "changes() = 1", bindings: [] },
   });
 
-  await db.batch([updateRoomStmt, eventStmt, auditStmt]);
+  const batchPinStmts: D1PreparedStatement[] = [
+    updateRoomStmt,
+    eventStmt,
+    prepareRoomAdminLogStmt(db, room.id, user, {
+      action: shouldPin ? "MESSAGE_PINNED" : "MESSAGE_UNPINNED",
+      targetMsgId: msgId,
+      details: { pinned: shouldPin },
+      now,
+    }),
+  ];
+  if (user.isAdmin) {
+    batchPinStmts.push(auditStmt);
+  }
+  await db.batch(batchPinStmts);
 
   return c.json({
     success: true,
@@ -1534,6 +2512,10 @@ roomRoutes.post("/:roomId/messages/:msgId/react", async (c) => {
   const room = await resolveRoom(db, c.req.param("roomId"));
   if (!room) {
     return c.json({ success: false, error: "Room not found" }, 404);
+  }
+  const access = await resolveRoomAccess(db, user, c.env, room);
+  if (!access.canRead) {
+    return c.json({ success: false, error: "You do not have access to this room" }, 403);
   }
   const msgId = parsePositiveInt(c.req.param("msgId"));
   if (!msgId) {
@@ -1628,6 +2610,10 @@ roomRoutes.post("/:roomId/messages/:msgId/vote", async (c) => {
   const room = await resolveRoom(db, c.req.param("roomId"));
   if (!room) {
     return c.json({ success: false, error: "Room not found" }, 404);
+  }
+  const access = await resolveRoomAccess(db, user, c.env, room);
+  if (!access.canRead) {
+    return c.json({ success: false, error: "You do not have access to this room" }, 403);
   }
   const msgId = parsePositiveInt(c.req.param("msgId"));
   if (!msgId) {
@@ -1816,7 +2802,7 @@ roomRoutes.post("/:roomId/read", async (c) => {
   const effectiveLastRead = Number(readStateRow?.last_read_msg_id || 0);
 
   const unreadRow = await db
-    .prepare("SELECT COUNT(*) as cnt FROM eve_room_messages WHERE room_id = ? AND status = 'sent' AND id > ?")
+    .prepare("SELECT COUNT(*) as cnt FROM eve_room_messages WHERE room_id = ? AND status = 'sent' AND thread_top_msg_id = 0 AND id > ?")
     .bind(room.id, effectiveLastRead)
     .first<{ cnt: number }>();
 
@@ -1840,5 +2826,460 @@ roomRoutes.post("/:roomId/read", async (c) => {
       unreadCount: Number(unreadRow?.cnt || 0),
       viewsCounts,
     },
+  });
+});
+
+// ============================================================================
+// GET /api/rooms/:roomId/members - List room members & roles
+// ============================================================================
+roomRoutes.get("/:roomId/members", async (c) => {
+  const user = c.get("user");
+  const db = getReadDb(c.env.DB);
+  const room = await resolveRoom(db, c.req.param("roomId"));
+  if (!room) {
+    return c.json({ success: false, error: "Room not found" }, 404);
+  }
+  const access = await resolveRoomAccess(c.env.DB, user, c.env, room);
+  if (!access.canRead) {
+    return c.json({ success: false, error: "You do not have access to this room" }, 403);
+  }
+
+  const defaultPerms = parseRoomPermissions(room.default_permissions_json, DEFAULT_GROUP_PERMISSIONS);
+  const { results } = await db
+    .prepare(
+      `SELECT * FROM eve_room_members
+       WHERE room_id = ?
+       ORDER BY CASE role
+         WHEN 'creator' THEN 0
+         WHEN 'admin' THEN 1
+         WHEN 'member' THEN 2
+         WHEN 'restricted' THEN 3
+         ELSE 4
+       END, joined_at ASC`
+    )
+    .bind(room.id)
+    .all<EveRoomMemberRow>();
+
+  return c.json({
+    success: true,
+    data: (results || []).map((m) => ({
+      roomId: m.room_id,
+      userId: m.user_id,
+      displayName: m.display_name || m.user_id,
+      role: m.role,
+      permissions:
+        m.role === "creator" || m.role === "admin"
+          ? { ...FULL_ADMIN_PERMISSIONS }
+          : parseRoomPermissions(m.permissions_json, defaultPerms),
+      mutedUntil: Number(m.muted_until || 0),
+      lastSentAt: Number(m.last_sent_at || 0),
+      joinedAt: Number(m.joined_at || 0),
+    })),
+  });
+});
+
+// ============================================================================
+// PUT /api/rooms/:roomId/members/:userId - Promote/demote, permissions, ban
+// ============================================================================
+roomRoutes.put("/:roomId/members/:userId", async (c) => {
+  const user = c.get("user");
+  if (!user?.uid) {
+    return c.json({ success: false, error: "Authentication required" }, 401);
+  }
+  const db = c.env.DB;
+  const room = await resolveRoom(db, c.req.param("roomId"));
+  if (!room) {
+    return c.json({ success: false, error: "Room not found" }, 404);
+  }
+  const access = await resolveRoomAccess(db, user, c.env, room);
+  const targetUid = String(c.req.param("userId") || "").trim();
+  if (!targetUid) {
+    return c.json({ success: false, error: "userId is required" }, 400);
+  }
+
+  const body = await c.req.json().catch(() => null);
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return c.json({ success: false, error: "Invalid member update payload" }, 400);
+  }
+  const b = body as Record<string, any>;
+
+  const nextRole = typeof b.role === "string" ? b.role.trim().toLowerCase() : "member";
+  if (!VALID_MEMBER_ROLES.has(nextRole) || nextRole === "creator") {
+    return c.json({ success: false, error: "role must be admin, member, restricted, or banned" }, 400);
+  }
+  if (nextRole === "banned" && !access.canBan && !access.canManageMembers) {
+    return c.json({ success: false, error: "Missing ban or member management permission" }, 403);
+  }
+  if (nextRole !== "banned" && !access.canManageMembers) {
+    return c.json({ success: false, error: "Missing member management permission" }, 403);
+  }
+
+  const existingMember = await getRoomMember(db, room.id, targetUid);
+  if (existingMember?.role === "creator" && !access.isGlobalAdmin) {
+    return c.json({ success: false, error: "Room creator cannot be modified" }, 403);
+  }
+
+  const defaultPerms = parseRoomPermissions(room.default_permissions_json, DEFAULT_GROUP_PERMISSIONS);
+  const nextPerms =
+    nextRole === "admin"
+      ? { ...FULL_ADMIN_PERMISSIONS }
+      : b.permissions !== undefined
+        ? parseRoomPermissions(b.permissions, defaultPerms)
+        : existingMember
+          ? parseRoomPermissions(existingMember.permissions_json, defaultPerms)
+          : defaultPerms;
+  const displayName =
+    typeof b.displayName === "string" && b.displayName.trim()
+      ? b.displayName.trim().slice(0, 80)
+      : existingMember?.display_name || targetUid;
+  const nextMutedUntil =
+    b.mutedUntil !== undefined && Number.isSafeInteger(Number(b.mutedUntil)) && Number(b.mutedUntil) >= 0
+      ? Number(b.mutedUntil)
+      : nextRole === "member" || nextRole === "admin"
+        ? 0
+        : Number(existingMember?.muted_until || 0);
+  const now = Date.now();
+
+  await db.batch([
+    db
+      .prepare(
+        `INSERT INTO eve_room_members (
+           room_id, user_id, display_name, role, permissions_json, muted_until, last_sent_at, joined_at
+         ) VALUES (?, ?, ?, ?, ?, ?, 0, ?)
+         ON CONFLICT(room_id, user_id) DO UPDATE SET
+           display_name = excluded.display_name,
+           role = excluded.role,
+           permissions_json = excluded.permissions_json,
+           muted_until = excluded.muted_until`
+      )
+      .bind(room.id, targetUid, displayName, nextRole, JSON.stringify(nextPerms), nextMutedUntil, now),
+    db
+      .prepare(
+        "INSERT INTO eve_room_events (room_id, event_type, msg_id, payload_json, created_at) VALUES (?, 'member_updated', 0, ?, ?)"
+      )
+      .bind(room.id, JSON.stringify({ userId: targetUid, role: nextRole, mutedUntil: nextMutedUntil }), now),
+    prepareRoomAdminLogStmt(db, room.id, user, {
+      action: nextRole === "banned" ? "MEMBER_BANNED" : "MEMBER_ROLE_UPDATED",
+      targetUserId: targetUid,
+      details: { role: nextRole, mutedUntil: nextMutedUntil },
+      now,
+    }),
+  ]);
+
+  return c.json({
+    success: true,
+    data: {
+      roomId: room.id,
+      userId: targetUid,
+      displayName,
+      role: nextRole,
+      permissions: nextPerms,
+      mutedUntil: nextMutedUntil,
+    },
+  });
+});
+
+// ============================================================================
+// POST /api/rooms/:roomId/members/:userId/mute - Timed mute or unmute member
+// ============================================================================
+roomRoutes.post("/:roomId/members/:userId/mute", async (c) => {
+  const user = c.get("user");
+  if (!user?.uid) {
+    return c.json({ success: false, error: "Authentication required" }, 401);
+  }
+  const db = c.env.DB;
+  const room = await resolveRoom(db, c.req.param("roomId"));
+  if (!room) {
+    return c.json({ success: false, error: "Room not found" }, 404);
+  }
+  const access = await resolveRoomAccess(db, user, c.env, room);
+  if (!access.canBan && !access.canManageMembers) {
+    return c.json({ success: false, error: "Missing mute/moderation permission" }, 403);
+  }
+  const targetUid = String(c.req.param("userId") || "").trim();
+  if (!targetUid) {
+    return c.json({ success: false, error: "userId is required" }, 400);
+  }
+
+  const body = await c.req.json().catch(() => ({}));
+  const b = body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, any>) : {};
+  const now = Date.now();
+  let mutedUntil = 0;
+  if (b.mutedUntil !== undefined) {
+    const val = Number(b.mutedUntil);
+    if (!Number.isSafeInteger(val) || val < 0) {
+      return c.json({ success: false, error: "mutedUntil must be a valid epoch ms timestamp" }, 400);
+    }
+    mutedUntil = val;
+  } else if (b.durationSeconds !== undefined) {
+    const sec = Number(b.durationSeconds);
+    if (!Number.isSafeInteger(sec) || sec < 0) {
+      return c.json({ success: false, error: "durationSeconds must be a non-negative integer" }, 400);
+    }
+    mutedUntil = sec === 0 ? 0 : now + sec * 1000;
+  } else {
+    mutedUntil = now + 3600 * 1000; // Default 1 hour mute
+  }
+
+  const existing = await getRoomMember(db, room.id, targetUid);
+  if (existing?.role === "creator") {
+    return c.json({ success: false, error: "Room creator cannot be muted" }, 403);
+  }
+
+  const isMuting = mutedUntil > now;
+  const nextRole = isMuting ? "restricted" : existing?.role === "restricted" ? "member" : (existing?.role || "member");
+  const displayName = existing?.display_name || targetUid;
+
+  await db.batch([
+    db
+      .prepare(
+        `INSERT INTO eve_room_members (
+           room_id, user_id, display_name, role, permissions_json, muted_until, last_sent_at, joined_at
+         ) VALUES (?, ?, ?, ?, '{}', ?, 0, ?)
+         ON CONFLICT(room_id, user_id) DO UPDATE SET
+           role = excluded.role,
+           muted_until = excluded.muted_until`
+      )
+      .bind(room.id, targetUid, displayName, nextRole, isMuting ? mutedUntil : 0, now),
+    db
+      .prepare(
+        "INSERT INTO eve_room_events (room_id, event_type, msg_id, payload_json, created_at) VALUES (?, 'member_updated', 0, ?, ?)"
+      )
+      .bind(room.id, JSON.stringify({ userId: targetUid, role: nextRole, mutedUntil: isMuting ? mutedUntil : 0 }), now),
+    prepareRoomAdminLogStmt(db, room.id, user, {
+      action: isMuting ? "MEMBER_MUTED" : "MEMBER_UNMUTED",
+      targetUserId: targetUid,
+      details: { mutedUntil: isMuting ? mutedUntil : 0 },
+      now,
+    }),
+  ]);
+
+  return c.json({
+    success: true,
+    data: {
+      roomId: room.id,
+      userId: targetUid,
+      role: nextRole,
+      mutedUntil: isMuting ? mutedUntil : 0,
+    },
+  });
+});
+
+// ============================================================================
+// DELETE /api/rooms/:roomId/members/:userId - Kick or leave room
+// ============================================================================
+roomRoutes.delete("/:roomId/members/:userId", async (c) => {
+  const user = c.get("user");
+  if (!user?.uid) {
+    return c.json({ success: false, error: "Authentication required" }, 401);
+  }
+  const db = c.env.DB;
+  const room = await resolveRoom(db, c.req.param("roomId"));
+  if (!room) {
+    return c.json({ success: false, error: "Room not found" }, 404);
+  }
+  const targetUid = String(c.req.param("userId") || "").trim();
+  const isSelfLeave = targetUid === user.uid;
+  const access = await resolveRoomAccess(db, user, c.env, room);
+  if (!isSelfLeave && !access.canManageMembers && !access.canBan) {
+    return c.json({ success: false, error: "Missing permission to remove member" }, 403);
+  }
+  const existing = await getRoomMember(db, room.id, targetUid);
+  if (existing?.role === "creator" && !access.isGlobalAdmin) {
+    return c.json({ success: false, error: "Room creator cannot be removed" }, 403);
+  }
+
+  const now = Date.now();
+  await db.batch([
+    db.prepare("DELETE FROM eve_room_members WHERE room_id = ? AND user_id = ?").bind(room.id, targetUid),
+    prepareRoomAdminLogStmt(db, room.id, user, {
+      action: isSelfLeave ? "MEMBER_LEFT" : "MEMBER_REMOVED",
+      targetUserId: targetUid,
+      now,
+    }),
+  ]);
+
+  return c.json({ success: true, data: { roomId: room.id, userId: targetUid, removed: true } });
+});
+
+// ============================================================================
+// GET /api/rooms/:roomId/invites - List invite links
+// ============================================================================
+roomRoutes.get("/:roomId/invites", async (c) => {
+  const user = c.get("user");
+  if (!user?.uid) {
+    return c.json({ success: false, error: "Authentication required" }, 401);
+  }
+  const db = c.env.DB;
+  const room = await resolveRoom(db, c.req.param("roomId"));
+  if (!room) {
+    return c.json({ success: false, error: "Room not found" }, 404);
+  }
+  const access = await resolveRoomAccess(db, user, c.env, room);
+  if (!access.canInvite && !access.isElevated) {
+    return c.json({ success: false, error: "Missing invite permission" }, 403);
+  }
+
+  const { results } = await db
+    .prepare("SELECT * FROM eve_room_invites WHERE room_id = ? ORDER BY created_at DESC LIMIT 100")
+    .bind(room.id)
+    .all<EveRoomInviteRow>();
+
+  return c.json({
+    success: true,
+    data: (results || []).map((inv) => ({
+      code: inv.code,
+      roomId: inv.room_id,
+      createdByUid: inv.created_by_uid,
+      title: inv.title || "",
+      expiresAt: Number(inv.expires_at || 0),
+      usageLimit: Number(inv.usage_limit || 0),
+      usageCount: Number(inv.usage_count || 0),
+      revoked: Boolean(inv.revoked),
+      createdAt: Number(inv.created_at || 0),
+    })),
+  });
+});
+
+// ============================================================================
+// POST /api/rooms/:roomId/invites - Generate shareable invite code
+// ============================================================================
+roomRoutes.post("/:roomId/invites", async (c) => {
+  const user = c.get("user");
+  if (!user?.uid) {
+    return c.json({ success: false, error: "Authentication required" }, 401);
+  }
+  const db = c.env.DB;
+  const room = await resolveRoom(db, c.req.param("roomId"));
+  if (!room) {
+    return c.json({ success: false, error: "Room not found" }, 404);
+  }
+  const access = await resolveRoomAccess(db, user, c.env, room);
+  if (!access.canInvite && !access.isElevated) {
+    return c.json({ success: false, error: "Missing invite permission" }, 403);
+  }
+
+  const body = await c.req.json().catch(() => ({}));
+  const b = body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, any>) : {};
+  const title = typeof b.title === "string" ? b.title.trim().slice(0, 80) : "";
+  const now = Date.now();
+  let expiresAt = 0;
+  if (b.expiresAt !== undefined && Number(b.expiresAt) > 0) {
+    expiresAt = Number(b.expiresAt);
+  } else if (b.expiresInSeconds !== undefined && Number(b.expiresInSeconds) > 0) {
+    expiresAt = now + Number(b.expiresInSeconds) * 1000;
+  }
+  const usageLimit =
+    b.usageLimit !== undefined && Number.isSafeInteger(Number(b.usageLimit)) && Number(b.usageLimit) > 0
+      ? Number(b.usageLimit)
+      : 0;
+  const code = `eve_${crypto.randomUUID().replace(/-/g, "").slice(0, 14)}`;
+
+  await db.batch([
+    db
+      .prepare(
+        `INSERT INTO eve_room_invites (
+           code, room_id, created_by_uid, title, expires_at, usage_limit, usage_count, revoked, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?)`
+      )
+      .bind(code, room.id, user.uid, title, expiresAt, usageLimit, now),
+    prepareRoomAdminLogStmt(db, room.id, user, {
+      action: "INVITE_CREATED",
+      details: { code, usageLimit, expiresAt },
+      now,
+    }),
+  ]);
+
+  return c.json({
+    success: true,
+    data: {
+      code,
+      roomId: room.id,
+      title,
+      expiresAt,
+      usageLimit,
+      usageCount: 0,
+      revoked: false,
+      createdAt: now,
+    },
+  }, 201);
+});
+
+// ============================================================================
+// DELETE /api/rooms/:roomId/invites/:code - Revoke invite code
+// ============================================================================
+roomRoutes.delete("/:roomId/invites/:code", async (c) => {
+  const user = c.get("user");
+  if (!user?.uid) {
+    return c.json({ success: false, error: "Authentication required" }, 401);
+  }
+  const db = c.env.DB;
+  const room = await resolveRoom(db, c.req.param("roomId"));
+  if (!room) {
+    return c.json({ success: false, error: "Room not found" }, 404);
+  }
+  const access = await resolveRoomAccess(db, user, c.env, room);
+  if (!access.canInvite && !access.isElevated) {
+    return c.json({ success: false, error: "Missing invite permission" }, 403);
+  }
+  const code = String(c.req.param("code") || "").trim();
+  const now = Date.now();
+  const res = await db.batch([
+    db.prepare("UPDATE eve_room_invites SET revoked = 1 WHERE room_id = ? AND code = ?").bind(room.id, code),
+    prepareRoomAdminLogStmt(db, room.id, user, {
+      action: "INVITE_REVOKED",
+      details: { code },
+      now,
+    }),
+  ]);
+  if ((res[0]?.meta?.changes ?? 0) < 1) {
+    return c.json({ success: false, error: "Invite not found" }, 404);
+  }
+  return c.json({ success: true, data: { roomId: room.id, code, revoked: true } });
+});
+
+// ============================================================================
+// GET /api/rooms/:roomId/admin-log - Recent Actions log (Admin-only)
+// ============================================================================
+roomRoutes.get("/:roomId/admin-log", async (c) => {
+  const user = c.get("user");
+  if (!user?.uid) {
+    return c.json({ success: false, error: "Authentication required" }, 401);
+  }
+  const db = getReadDb(c.env.DB);
+  const room = await resolveRoom(db, c.req.param("roomId"));
+  if (!room) {
+    return c.json({ success: false, error: "Room not found" }, 404);
+  }
+  const access = await resolveRoomAccess(c.env.DB, user, c.env, room);
+  if (!access.canViewAdminLog) {
+    return c.json({ success: false, error: "Admin permissions required to view admin log" }, 403);
+  }
+
+  const rawLimit = c.req.query("limit");
+  let limit = 50;
+  if (rawLimit !== undefined) {
+    const parsedLimit = parsePositiveInt(rawLimit);
+    if (parsedLimit !== null) limit = Math.min(100, parsedLimit);
+  }
+
+  const { results } = await db
+    .prepare("SELECT * FROM eve_room_admin_log WHERE room_id = ? ORDER BY id DESC LIMIT ?")
+    .bind(room.id, limit)
+    .all<EveRoomAdminLogRow>();
+
+  return c.json({
+    success: true,
+    data: (results || []).map((row) => ({
+      id: Number(row.id),
+      roomId: row.room_id,
+      actorUid: row.actor_uid,
+      actorName: row.actor_name || row.actor_uid,
+      action: row.action,
+      targetUserId: row.target_user_id || "",
+      targetMsgId: Number(row.target_msg_id || 0),
+      details: safeJsonParse<Record<string, any>>(row.details_json, {}),
+      createdAt: Number(row.created_at || 0),
+    })),
   });
 });

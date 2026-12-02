@@ -7493,6 +7493,9 @@ public class MessagesController extends BaseController implements NotificationCe
     }
 
     public void loadChannelAdmins(long chatId, boolean cache) {
+        if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualChatId(chatId)) {
+            return;
+        }
         int loadTime = loadingChannelAdmins.get(chatId);
         if ((SystemClock.elapsedRealtime() / 1000) - loadTime < 60) {
             return;
@@ -8060,6 +8063,9 @@ public class MessagesController extends BaseController implements NotificationCe
             dialogId = currentUser.id;
         } else {
             dialogId = -currentChat.id;
+        }
+        if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(dialogId)) {
+            return;
         }
         if (loadingPeerSettings.indexOfKey(dialogId) >= 0) {
             return;
@@ -21621,6 +21627,9 @@ public class MessagesController extends BaseController implements NotificationCe
         return getSendAsPeers(dialogId, false);
     }
     public TLRPC.TL_channels_sendAsPeers getSendAsPeers(long dialogId, boolean live_stories) {
+        if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(dialogId)) {
+            return null;
+        }
         final LongSparseArray<SendAsPeersInfo> array = live_stories ? sendAsPeersLiveStories : sendAsPeers;
         SendAsPeersInfo info = array.get(dialogId);
         if (info != null && (info.loading || Math.abs(SystemClock.elapsedRealtime() - info.loadTime) <= 5 * 60 * 1000)) {

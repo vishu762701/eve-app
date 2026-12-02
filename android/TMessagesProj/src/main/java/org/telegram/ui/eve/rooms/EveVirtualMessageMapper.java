@@ -18,9 +18,11 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import org.telegram.messenger.MessageObject;
 import org.telegram.tgnet.TLRPC;
+import org.telegram.ui.eve.auth.EveAuthManager;
 import org.telegram.ui.eve.auth.EveBackendClient;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.regex.Matcher;
@@ -243,13 +245,47 @@ public final class EveVirtualMessageMapper {
         msg.dialog_id = dialogId;
         msg.peer_id = new TLRPC.TL_peerChannel();
         msg.peer_id.channel_id = chatId;
-        msg.from_id = new TLRPC.TL_peerChannel();
-        msg.from_id.channel_id = chatId;
+
+        String roomId = EveVirtualPeerRegistry.resolveRoomIdForDialog(dialogId);
+        EveVirtualPeerRegistry.RoomDescriptor roomDesc = EveVirtualPeerRegistry.getCachedRoomDescriptor(roomId);
+        boolean isThread = EveVirtualPeerRegistry.resolveThreadTargetForDialog(dialogId) != null;
+        boolean isChannel = !isThread && (roomDesc == null || "channel".equals(roomDesc.roomType));
+        String senderUid = json.optString("senderUid", "").trim();
+
+        if (!isChannel && !senderUid.isEmpty()) {
+            TLRPC.TL_peerUser fromUser = new TLRPC.TL_peerUser();
+            fromUser.user_id = EveVirtualPeerRegistry.resolveVirtualUserId(senderUid);
+            msg.from_id = fromUser;
+            msg.post = false;
+            msg.out = isCurrentEveUser(senderUid);
+        } else {
+            msg.from_id = new TLRPC.TL_peerChannel();
+            msg.from_id.channel_id = chatId;
+            msg.post = true;
+            msg.out = false;
+        }
         msg.flags |= TLRPC.MESSAGE_FLAG_HAS_FROM_ID;
-        msg.post = true;
-        msg.out = false;
         msg.silent = json.optBoolean("isSilent", false);
         msg.from_scheduled = "scheduled".equals(json.optString("status", "sent"));
+
+        long groupedId = json.optLong("groupedId", 0L);
+        if (groupedId > 0L) {
+            msg.grouped_id = groupedId;
+            msg.flags |= 131072; // grouped_id
+        }
+
+        int commentsCount = Math.max(0, json.optInt("commentsCount", 0));
+        int threadTopMsgId = json.optInt("threadTopMsgId", 0);
+        boolean commentsEnabled = roomDesc != null && roomDesc.commentsEnabled;
+        if (threadTopMsgId == 0 && (commentsCount > 0 || (isChannel && commentsEnabled))) {
+            TLRPC.TL_messageReplies replies = new TLRPC.TL_messageReplies();
+            replies.comments = true;
+            replies.replies = commentsCount;
+            replies.channel_id = chatId;
+            replies.flags |= 1;
+            msg.replies = replies;
+            msg.flags |= 8388608; // replies
+        }
 
         long createdAtMs = json.optLong("createdAt", System.currentTimeMillis());
         msg.date = (int) Math.max(1L, createdAtMs / 1000L);
@@ -303,7 +339,7 @@ public final class EveVirtualMessageMapper {
         } else if ("photo".equals(mediaType) && !mediaUrl.isEmpty()) {
             msg.media = mapPhotoMedia(msgId, mediaMeta);
             msg.flags |= TLRPC.MESSAGE_FLAG_HAS_MEDIA;
-        } else if (("video".equals(mediaType) || "voice".equals(mediaType) || "file".equals(mediaType)) && !mediaUrl.isEmpty()) {
+        } else if (("video".equals(mediaType) || "gif".equals(mediaType) || "voice".equals(mediaType) || "file".equals(mediaType)) && !mediaUrl.isEmpty()) {
             msg.media = mapDocumentMedia(msgId, mediaType, mediaMeta);
             msg.flags |= TLRPC.MESSAGE_FLAG_HAS_MEDIA;
         } else if ("webpage".equals(mediaType) && (!mediaUrl.isEmpty() || mediaMeta != null)) {
@@ -325,6 +361,15 @@ public final class EveVirtualMessageMapper {
         return msg;
     }
 
+    private static boolean isCurrentEveUser(@NonNull String senderUid) {
+        try {
+            String currentUid = EveAuthManager.getInstance().getCurrentUid();
+            return !TextUtils.isEmpty(currentUid) && currentUid.equals(senderUid);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     @NonNull
     public static MessageObject mapJsonToMessageObject(
             int account,
@@ -332,7 +377,15 @@ public final class EveVirtualMessageMapper {
             @NonNull JSONObject json,
             @Nullable String localMediaAttachPath) {
         TLRPC.TL_message msg = mapJsonToTLMessage(dialogId, json, localMediaAttachPath);
-        MessageObject obj = new MessageObject(account, msg, false, true);
+        HashMap<Long, TLRPC.User> usersMap = null;
+        if (msg.from_id instanceof TLRPC.TL_peerUser) {
+            String senderUid = json.optString("senderUid", "");
+            String senderName = json.optString("senderName", "");
+            TLRPC.TL_user senderUser = EveVirtualPeerRegistry.ensureVirtualUser(account, senderUid, senderName);
+            usersMap = new HashMap<>(1);
+            usersMap.put(senderUser.id, senderUser);
+        }
+        MessageObject obj = new MessageObject(account, msg, usersMap, null, false, true);
 
         JSONObject replyPreview = json.optJSONObject("replyPreview");
         if (replyPreview != null && msg.reply_to != null && msg.reply_to.reply_to_msg_id > 0) {
@@ -525,6 +578,17 @@ public final class EveVirtualMessageMapper {
             audioAttr.voice = true;
             audioAttr.duration = meta != null ? Math.max(1, meta.optInt("duration", 5)) : 5;
             doc.attributes.add(audioAttr);
+        } else if ("gif".equals(mediaType)) {
+            doc.mime_type = meta != null && !TextUtils.isEmpty(meta.optString("mimeType", ""))
+                    ? meta.optString("mimeType", "")
+                    : "video/mp4";
+            TLRPC.TL_documentAttributeAnimated animAttr = new TLRPC.TL_documentAttributeAnimated();
+            TLRPC.TL_documentAttributeVideo videoAttr = new TLRPC.TL_documentAttributeVideo();
+            videoAttr.w = meta != null ? Math.max(240, meta.optInt("width", 480)) : 480;
+            videoAttr.h = meta != null ? Math.max(180, meta.optInt("height", 360)) : 360;
+            videoAttr.duration = meta != null ? Math.max(1, meta.optInt("duration", 3)) : 3;
+            doc.attributes.add(animAttr);
+            doc.attributes.add(videoAttr);
         } else if ("video".equals(mediaType)) {
             TLRPC.TL_documentAttributeVideo videoAttr = new TLRPC.TL_documentAttributeVideo();
             videoAttr.w = meta != null ? Math.max(320, meta.optInt("width", 1280)) : 1280;

@@ -542,6 +542,11 @@ public class AvatarConstructorFragment extends BaseFragment {
             onPreviewClick();
         });
         fragmentView = nestedSizeNotifierLayout;
+        if (pendingStartFromVideoSize != null) {
+            TLRPC.VideoSize deferred = pendingStartFromVideoSize;
+            pendingStartFromVideoSize = null;
+            startFrom(deferred);
+        }
         return fragmentView;
     }
 
@@ -565,13 +570,20 @@ public class AvatarConstructorFragment extends BaseFragment {
     }
 
     private void setPreview(boolean free, long docId, TLRPC.Document document) {
+        if (previewView == null) {
+            return;
+        }
         previewView.documentId = docId;
         previewView.document = document;
         previewView.freeEmoji = free;
         if (docId == 0) {
             previewView.backupImageView.setAnimatedEmojiDrawable(null);
-            SvgHelper.SvgDrawable svgThumb = DocumentObject.getSvgThumb(document, Theme.key_windowBackgroundWhiteGrayIcon, 0.2f);
-            previewView.backupImageView.getImageReceiver().setImage(ImageLocation.getForDocument(document), "100_100", null, null, svgThumb, 0, "tgs", document, 0);
+            if (document != null) {
+                SvgHelper.SvgDrawable svgThumb = DocumentObject.getSvgThumb(document, Theme.key_windowBackgroundWhiteGrayIcon, 0.2f);
+                previewView.backupImageView.getImageReceiver().setImage(ImageLocation.getForDocument(document), "100_100", null, null, svgThumb, 0, "tgs", document, 0);
+            } else {
+                previewView.backupImageView.getImageReceiver().clearImage();
+            }
         } else {
             previewView.backupImageView.setAnimatedEmojiDrawable(new AnimatedEmojiDrawable(AnimatedEmojiDrawable.CACHE_TYPE_AVATAR_CONSTRUCTOR_PREVIEW, currentAccount, docId));
             previewView.backupImageView.getImageReceiver().clearImage();
@@ -774,26 +786,45 @@ public class AvatarConstructorFragment extends BaseFragment {
         selectAnimatedEmojiDialog.setForUser(this.forUser = forUser);
     }
 
+    private TLRPC.VideoSize pendingStartFromVideoSize;
+
     public void startFrom(TLRPC.VideoSize emojiMarkup) {
+        if (emojiMarkup == null) {
+            return;
+        }
+        if (previewView == null || backgroundSelectView == null || selectAnimatedEmojiDialog == null) {
+            pendingStartFromVideoSize = emojiMarkup;
+            return;
+        }
         BackgroundGradient gradient = new BackgroundGradient();
-        gradient.color1 = ColorUtils.setAlphaComponent(emojiMarkup.background_colors.get(0), 255);
-        gradient.color2 = emojiMarkup.background_colors.size() > 1 ? ColorUtils.setAlphaComponent(emojiMarkup.background_colors.get(1), 255) : 0;
-        gradient.color3 = emojiMarkup.background_colors.size() > 2 ? ColorUtils.setAlphaComponent(emojiMarkup.background_colors.get(2), 255) : 0;
-        gradient.color4 = emojiMarkup.background_colors.size() > 3 ? ColorUtils.setAlphaComponent(emojiMarkup.background_colors.get(3), 255) : 0;
+        if (emojiMarkup.background_colors != null && !emojiMarkup.background_colors.isEmpty()) {
+            gradient.color1 = ColorUtils.setAlphaComponent(emojiMarkup.background_colors.get(0), 255);
+            gradient.color2 = emojiMarkup.background_colors.size() > 1 ? ColorUtils.setAlphaComponent(emojiMarkup.background_colors.get(1), 255) : 0;
+            gradient.color3 = emojiMarkup.background_colors.size() > 2 ? ColorUtils.setAlphaComponent(emojiMarkup.background_colors.get(2), 255) : 0;
+            gradient.color4 = emojiMarkup.background_colors.size() > 3 ? ColorUtils.setAlphaComponent(emojiMarkup.background_colors.get(3), 255) : 0;
+        } else {
+            gradient.color1 = defaultColors[0][0];
+            gradient.color2 = defaultColors[0][1];
+            gradient.color3 = defaultColors[0][2];
+            gradient.color4 = defaultColors[0][3];
+        }
         previewView.setGradient(gradient, false);
         updateButton();
 
 
         if (emojiMarkup instanceof TLRPC.TL_videoSizeEmojiMarkup) {
             setPreview(false, ((TLRPC.TL_videoSizeEmojiMarkup) emojiMarkup).emoji_id, null);
-        } else {
-            TLRPC.TL_videoSizeStickerMarkup stickerMarkup = new TLRPC.TL_videoSizeStickerMarkup();
-            TLRPC.TL_messages_stickerSet set = MediaDataController.getInstance(currentAccount).getStickerSet(stickerMarkup.stickerset, false);
+        } else if (emojiMarkup instanceof TLRPC.TL_videoSizeStickerMarkup) {
+            TLRPC.TL_videoSizeStickerMarkup stickerMarkup = (TLRPC.TL_videoSizeStickerMarkup) emojiMarkup;
+            TLRPC.TL_messages_stickerSet set = stickerMarkup.stickerset != null
+                    ? MediaDataController.getInstance(currentAccount).getStickerSet(stickerMarkup.stickerset, false)
+                    : null;
             TLRPC.Document document = null;
-            if (set != null) {
+            if (set != null && set.documents != null) {
                 for (int i = 0; i < set.documents.size(); i++) {
                     if (set.documents.get(i).id == stickerMarkup.sticker_id) {
                         document = set.documents.get(i);
+                        break;
                     }
                 }
             }

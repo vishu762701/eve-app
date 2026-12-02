@@ -206,6 +206,44 @@ public class EveAdminLeaderboardThemeTest {
     }
 
     @Test
+    public void emojiAndConstructorPickers_nullSafeDeferredAndSlotApplyDoNotCrash() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+
+        // Path B: AvatarConstructorFragment.startFrom deferred when previewView == null + empty colors + sticker markup
+        org.telegram.ui.Components.AvatarConstructorFragment ctor =
+                new org.telegram.ui.Components.AvatarConstructorFragment(null, null);
+        org.telegram.tgnet.TLRPC.TL_videoSizeEmojiMarkup emojiMarkup =
+                new org.telegram.tgnet.TLRPC.TL_videoSizeEmojiMarkup();
+        emojiMarkup.emoji_id = 5368324170671202286L;
+        ctor.startFrom(emojiMarkup);
+        org.telegram.tgnet.TLRPC.TL_videoSizeStickerMarkup stickerMarkup =
+                new org.telegram.tgnet.TLRPC.TL_videoSizeStickerMarkup();
+        stickerMarkup.sticker_id = 99L;
+        ctor.startFrom(stickerMarkup);
+        ctor.startFrom((org.telegram.tgnet.TLRPC.VideoSize) null);
+
+        // Path A & C: openEmojiTextPickerDialog + applySlotDescriptor without ParentActivity/Window crashes
+        EveAdminLeaderboardThemeFragment fragment = new EveAdminLeaderboardThemeFragment();
+        fragment.createView(context);
+        Method applySlot = EveAdminLeaderboardThemeFragment.class.getDeclaredMethod(
+                "applySlotDescriptor", int.class, String.class);
+        applySlot.setAccessible(true);
+        applySlot.invoke(fragment, 0, "[tg_emoji:5368324170671202286:\uD83D\uDD25]");
+        applySlot.invoke(fragment, 1, "tg_anim:5368324170671202286:ff5a8fbb,ff3e709c");
+        applySlot.invoke(fragment, 2, "tg_anim_st:123:456:789:ff5a8fbb,ff3e709c");
+        applySlot.invoke(fragment, 3, "\uD83E\uDD49");
+
+        Method openEmoji = EveAdminLeaderboardThemeFragment.class.getDeclaredMethod(
+                "openEmojiTextPickerDialog", int.class, String.class);
+        openEmoji.setAccessible(true);
+        openEmoji.invoke(fragment, 0, "\uD83C\uDFC6");
+
+        fragment.onFragmentDestroy();
+        // Post-destroy callback invocation must remain a safe no-op
+        applySlot.invoke(fragment, 0, "\uD83D\uDD25");
+    }
+
+    @Test
     public void perExamMode_inheritsEmptyOverrideInsteadOfGlobalThemeAndLifecyclePasses() throws Exception {
         Context context = ApplicationProvider.getApplicationContext();
 

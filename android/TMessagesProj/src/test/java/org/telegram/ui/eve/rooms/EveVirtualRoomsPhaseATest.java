@@ -7,25 +7,120 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import android.app.Application;
+import android.content.Context;
+import android.location.Location;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+
+import androidx.core.util.Consumer;
+import androidx.test.core.app.ApplicationProvider;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
+import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.Implementation;
+import org.robolectric.annotation.Implements;
+import org.telegram.messenger.ApplicationLoader;
+import org.telegram.messenger.ILocationServiceProvider;
+import org.telegram.messenger.LocationController;
+import org.telegram.messenger.MessageObject;
+import org.telegram.messenger.MessagesStorage;
+import org.telegram.messenger.NotificationCenter;
+import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.tgnet.TLRPC;
+import org.telegram.ui.ChatActivity;
 import org.telegram.ui.eve.auth.EveBackendClient;
+import org.telegram.utils.localization.Localization;
 
+import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * Unit tests for Mission 3 Phase A: EVE Virtual Peer Registry, Message Mapper, and Transport routing.
+ * Unit tests for Mission 3 Phase A & Mission 4 Phase 1A: EVE Virtual Peer Registry, Message Mapper,
+ * pinnedInfoDidLoad HashMap arg type, and virtual Announcements ChatActivity launch path.
  */
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 35, manifest = Config.NONE, application = Application.class)
+@Config(
+        sdk = 35,
+        manifest = Config.NONE,
+        application = Application.class,
+        shadows = {
+                EveVirtualRoomsPhaseATest.ShadowConnectionsManager.class,
+                EveVirtualRoomsPhaseATest.ShadowMessagesStorage.class,
+                EveVirtualRoomsPhaseATest.ShadowLocalization.class,
+                EveVirtualRoomsPhaseATest.ShadowLocationController.class
+        }
+)
 public class EveVirtualRoomsPhaseATest {
+
+    @Implements(ConnectionsManager.class)
+    public static class ShadowConnectionsManager {
+        @Implementation public static int native_isTestBackend(int currentAccount) { return 0; }
+        @Implementation public static int native_getCurrentTime(int currentAccount) { return (int) (System.currentTimeMillis() / 1000L); }
+        @Implementation public static long native_getCurrentTimeMillis(int currentAccount) { return System.currentTimeMillis(); }
+        @Implementation public static int native_getConnectionState(int currentAccount) { return 0; }
+        @Implementation public static int native_getCurrentDatacenterId(int currentAccount) { return 1; }
+        @Implementation public static int native_getTimeDifference(int currentAccount) { return 0; }
+    }
+
+    @Implements(MessagesStorage.class)
+    public static class ShadowMessagesStorage {
+        @Implementation public void openDatabase(int openTries) {}
+    }
+
+    @Implements(Localization.class)
+    public static class ShadowLocalization {
+        @Implementation public String getByResId(Context context, int resId) { return null; }
+    }
+
+    @Implements(LocationController.class)
+    public static class ShadowLocationController {
+        @Implementation protected void loadSharingLocations() {}
+    }
+
+    @Before
+    public void setUpAppContext() {
+        Context appContext = ApplicationProvider.getApplicationContext();
+        ApplicationLoader.applicationContext = appContext;
+        ApplicationLoader.applicationHandler = new Handler(Looper.getMainLooper());
+        if (ApplicationLoader.applicationLoaderInstance == null) {
+            ApplicationLoader.applicationLoaderInstance = new ApplicationLoader() {
+                @Override protected String onGetApplicationId() { return "com.eve.app"; }
+                @Override protected ILocationServiceProvider onCreateLocationServiceProvider() {
+                    return new ILocationServiceProvider() {
+                        @Override public void init(Context context) {}
+                        @Override public ILocationRequest onCreateLocationRequest() {
+                            return new ILocationRequest() {
+                                @Override public void setPriority(int priority) {}
+                                @Override public void setInterval(long interval) {}
+                                @Override public void setFastestInterval(long interval) {}
+                            };
+                        }
+                        @Override public IMapApiClient onCreateLocationServicesAPI(Context c, IAPIConnectionCallbacks a, IAPIOnConnectionFailedListener b) {
+                            return new IMapApiClient() {
+                                @Override public void connect() {}
+                                @Override public void disconnect() {}
+                            };
+                        }
+                        @Override public boolean checkServices() { return false; }
+                        @Override public void getLastLocation(Consumer<Location> callback) {}
+                        @Override public void requestLocationUpdates(ILocationRequest request, ILocationListener locationListener) {}
+                        @Override public void removeLocationUpdates(ILocationListener locationListener) {}
+                        @Override public void checkLocationSettings(ILocationRequest request, Consumer<Integer> callback) {}
+                    };
+                }
+            };
+        }
+    }
 
     @Test
     public void virtualPeerRegistry_isolatesVirtualIdsFromRealTelegramPeers() {
@@ -172,6 +267,66 @@ public class EveVirtualRoomsPhaseATest {
         assertTrue(webMsg.media instanceof TLRPC.TL_messageMediaWebPage);
         assertEquals("EVE App", webMsg.media.webpage.title);
 
+        // Phase 1A null-safety: minimal empty message JSON produces all non-null required TLRPC fields
+        TLRPC.TL_message minimal = EveVirtualMessageMapper.mapJsonToTLMessage(
+                EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID, new JSONObject().put("id", 90), null);
+        assertNotNull(minimal.peer_id);
+        assertNotNull(minimal.from_id);
+        assertNotNull(minimal.media);
+        assertNotNull(minimal.entities);
+        assertTrue(minimal.date > 0);
+        assertEquals(90, minimal.id);
+
         assertNotNull(EveVirtualChatTransport.getInstance());
+    }
+
+    @Test
+    public void virtualAnnouncementsLaunch_pinnedInfoUsesHashMapAndChatActivityOnCreateSucceeds() throws Exception {
+        EveBackendClient.AppConfigResult cfg = new EveBackendClient.AppConfigResult(
+                false, "", 1, "live", "EVE Announcements", "", "", "", "auto", "", "");
+        EveVirtualPeerRegistry.registerVirtualAnnouncementsChannel(0, cfg.announcementChannelName, null, 0);
+        Bundle args = EveVirtualPeerRegistry.buildAnnouncementsVirtualChatArgs(cfg);
+        ChatActivity chatActivity = new ChatActivity(args);
+        assertTrue("Virtual ChatActivity onFragmentCreate must return true", chatActivity.onFragmentCreate());
+        chatActivity.onFragmentDestroy();
+
+        // Assert pinnedInfoDidLoad posts HashMap<Integer, MessageObject> at args[2], NEVER SparseArray
+        AtomicBoolean received = new AtomicBoolean(false);
+        AtomicReference<Object> mapArgRef = new AtomicReference<>();
+        AtomicReference<Integer> messagesModeRef = new AtomicReference<>();
+        NotificationCenter.NotificationCenterDelegate delegate = (id, account, nArgs) -> {
+            if (id == NotificationCenter.pinnedInfoDidLoad && ((Long) nArgs[0]) == EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID) {
+                received.set(true);
+                mapArgRef.set(nArgs[2]);
+            } else if (id == NotificationCenter.messagesDidLoad && ((Long) nArgs[0]) == EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID) {
+                messagesModeRef.set((Integer) nArgs[14]);
+            }
+        };
+        NotificationCenter.getInstance(0).addObserver(delegate, NotificationCenter.pinnedInfoDidLoad);
+        NotificationCenter.getInstance(0).addObserver(delegate, NotificationCenter.messagesDidLoad);
+        try {
+            EveVirtualChatTransport transport = EveVirtualChatTransport.getInstance();
+            Method stateFor = EveVirtualChatTransport.class.getDeclaredMethod("stateFor", long.class);
+            stateFor.setAccessible(true);
+            Object state = stateFor.invoke(transport, EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID);
+            Class<?> stateCls = state.getClass();
+            Method syncPinned = EveVirtualChatTransport.class.getDeclaredMethod(
+                    "syncPinnedInfoToUi", int.class, long.class, stateCls, JSONObject.class);
+            syncPinned.setAccessible(true);
+            JSONObject pinnedPayload = new JSONObject()
+                    .put("pinnedMsgId", 5)
+                    .put("pinnedMessage", new JSONObject().put("id", 5).put("text", "Pinned notice").put("createdAt", 1700000000000L));
+            syncPinned.invoke(transport, 0, EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID, state, pinnedPayload);
+            assertTrue(received.get());
+            assertTrue("args[2] must be HashMap to match ChatActivity cast", mapArgRef.get() instanceof HashMap);
+
+            // Non-admin MODE_SCHEDULED returns empty messagesDidLoad with MODE_SCHEDULED cleanly
+            transport.loadMessages(0, EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID, 1, 0, 1, 2, 0, ChatActivity.MODE_SCHEDULED);
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertEquals(Integer.valueOf(ChatActivity.MODE_SCHEDULED), messagesModeRef.get());
+        } finally {
+            NotificationCenter.getInstance(0).removeObserver(delegate, NotificationCenter.pinnedInfoDidLoad);
+            NotificationCenter.getInstance(0).removeObserver(delegate, NotificationCenter.messagesDidLoad);
+        }
     }
 }

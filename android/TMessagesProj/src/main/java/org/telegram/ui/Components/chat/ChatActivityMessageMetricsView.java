@@ -106,6 +106,10 @@ public class ChatActivityMessageMetricsView extends View implements ViewTreeObse
         }
 
         if (!pendingMetrics.isEmpty()) {
+            if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(dialogId)) {
+                pendingMetrics.clear();
+                return;
+            }
             TLRPC.TL_messages_reportReadMetrics req = new TLRPC.TL_messages_reportReadMetrics();
             req.peer = MessagesController.getInstance(currentAccount).getInputPeer(dialogId);
             req.metrics = new ArrayList<>(pendingMetrics);

@@ -2636,9 +2636,9 @@ public class ChatActivity extends BaseFragment implements
 
         if (chatId != 0) {
             if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualChatId(chatId)) {
-                eveAnnouncementsOverride = true;
-                org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.registerVirtualAnnouncementsChannel(
-                        currentAccount, eveChannelName, null, 0);
+                eveAnnouncementsOverride = (chatId == org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.ANNOUNCEMENTS_CHAT_ID);
+                org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.registerVirtualRoomFromArgs(
+                        currentAccount, chatId, arguments);
             }
             currentChat = getMessagesController().getChat(chatId);
             if (currentChat == null) {
@@ -3192,7 +3192,7 @@ public class ChatActivity extends BaseFragment implements
     }
 
     private void fillInviterId(boolean load) {
-        if (currentChat == null || chatInfo == null || ChatObject.isNotInChat(currentChat) || currentChat.creator) {
+        if (currentChat == null || org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualChatId(currentChat.id) || chatInfo == null || ChatObject.isNotInChat(currentChat) || currentChat.creator) {
             return;
         }
         if (chatInfo.inviterId != 0) {
@@ -23097,7 +23097,7 @@ public class ChatActivity extends BaseFragment implements
             if (currentChat != null && chatFull.id == currentChat.id) {
                 checkGroupEmojiPackHint();
                 if (chatFull instanceof TLRPC.TL_channelFull) {
-                    if (currentChat.megagroup && !ChatObject.isMonoForum(currentChat)) {
+                    if (currentChat.megagroup && !ChatObject.isMonoForum(currentChat) && !org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualChatId(currentChat.id)) {
                         int lastDate = 0;
                         if (chatFull.participants != null) {
                             for (int a = 0; a < chatFull.participants.participants.size(); a++) {
@@ -23116,7 +23116,7 @@ public class ChatActivity extends BaseFragment implements
                 long prevLinkedChatId = chatInfo != null ? chatInfo.linked_chat_id : 0;
                 chatInfo = chatFull;
                 gotChatInfo();
-                if (ChatObject.isBoostSupported(currentChat) && !ChatObject.isMonoForum(currentChat) /*chatMode != MODE_SUGGESTIONS*/) {
+                if (!org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(dialog_id) && ChatObject.isBoostSupported(currentChat) && !ChatObject.isMonoForum(currentChat) /*chatMode != MODE_SUGGESTIONS*/) {
                     getMessagesController().getBoostsController().getBoostsStats(dialog_id, boostsStatus -> {
                         if (boostsStatus == null) {
                             return;
@@ -36148,6 +36148,11 @@ public class ChatActivity extends BaseFragment implements
     }
 
     private void openDiscussionMessageChat(long chatId, MessageObject originalMessage, int messageId, long linkedChatId, int maxReadId, int highlightMsgId, MessageObject fallbackMessage) {
+        if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualChatId(chatId)) {
+            org.telegram.ui.eve.rooms.EveVirtualChatTransport.getInstance().openCommentsThread(
+                    this, currentAccount, -chatId, messageId, originalMessage);
+            return;
+        }
         TLRPC.Chat chat = getMessagesController().getChat(chatId);
         TLRPC.TL_messages_getDiscussionMessage req = new TLRPC.TL_messages_getDiscussionMessage();
         req.peer = MessagesController.getInputPeer(chat);

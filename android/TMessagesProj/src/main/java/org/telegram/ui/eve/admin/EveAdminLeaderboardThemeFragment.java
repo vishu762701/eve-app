@@ -2,6 +2,7 @@ package org.telegram.ui.eve.admin;
 
 import static org.telegram.messenger.AndroidUtilities.dp;
 
+import android.app.Dialog;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
@@ -172,6 +173,7 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
                     @NonNull byte[] fallbackPngBytes,
                     @NonNull String mimeType,
                     @Nullable Bitmap previewBitmap) {
+                if (destroyed) return;
                 String descriptor = EveAnimatedEmojiHelper.encodeAnimatedAvatarDescriptor(documentId, backgroundColors);
                 applySlotDescriptor(activePickSlot, descriptor);
             }
@@ -185,6 +187,7 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
                     @NonNull byte[] fallbackPngBytes,
                     @NonNull String mimeType,
                     @Nullable Bitmap previewBitmap) {
+                if (destroyed) return;
                 String descriptor = EveAnimatedEmojiHelper.encodeAnimatedStickerAvatarDescriptor(
                         stickersetId, stickersetAccessHash, stickerId, backgroundColors);
                 applySlotDescriptor(activePickSlot, descriptor);
@@ -484,16 +487,25 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
         actionRow.setOrientation(LinearLayout.HORIZONTAL);
         actionRow.setGravity(Gravity.END);
 
+        final boolean[] destroyedField = new boolean[]{false};
+        final Runnable destroyEmojiFieldOnce = () -> {
+            if (!destroyedField[0]) {
+                destroyedField[0] = true;
+                try {
+                    emojiField.hidePopup(false);
+                } catch (Throwable ignored) {
+                }
+                emojiField.onDestroy();
+            }
+        };
+
         TextView cancelBtn = new TextView(context);
         cancelBtn.setText(LocaleController.getString(R.string.Cancel));
         cancelBtn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14.5f);
         cancelBtn.setTypeface(AndroidUtilities.bold());
         cancelBtn.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp));
         cancelBtn.setPadding(dp(16), dp(10), dp(16), dp(10));
-        cancelBtn.setOnClickListener(v -> {
-            emojiField.onDestroy();
-            host.sheet.dismiss();
-        });
+        cancelBtn.setOnClickListener(v -> host.sheet.dismiss());
         actionRow.addView(cancelBtn);
 
         TextView applyBtn = new TextView(context);
@@ -507,18 +519,24 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
             String encoded = emojiField.getEditText() != null
                     ? EveAnimatedEmojiHelper.encode(emojiField.getEditText().getText()).trim()
                     : "";
-            emojiField.onDestroy();
             host.sheet.dismiss();
-            applySlotDescriptor(slot, encoded);
+            if (!destroyed) {
+                applySlotDescriptor(slot, encoded);
+            }
         });
         actionRow.addView(applyBtn, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 8, 0, 0, 0));
 
         host.formColumn.addView(actionRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-        host.sheet.setOnDismissListener(d -> emojiField.onDestroy());
-        showDialog(host.sheet);
+        Dialog shown = showDialog(host.sheet, d -> destroyEmojiFieldOnce.run());
+        if (shown == null) {
+            destroyEmojiFieldOnce.run();
+        }
     }
 
     private void applySlotDescriptor(int slot, @Nullable String value) {
+        if (destroyed) {
+            return;
+        }
         String clean = value != null ? value.trim() : "";
         EveExamModels.LeaderboardTheme cur = safeTheme(draftTheme);
         switch (slot) {

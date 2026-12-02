@@ -74,6 +74,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
     private static final int ID_MOD_AI_PROMPT_STUDIO = 1106;
     private static final int ID_MOD_TEST_REVIEW_QUEUE = 1107;
     private static final int ID_MOD_LEADERBOARD_APPEARANCE = 1108;
+    private static final int ID_MOD_ROOMS = 1109;
 
     // 2. People
     private static final int ID_MOD_STUDENTS = 1301;
@@ -573,6 +574,13 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                         "Announcements & Quizzes",
                         "Broadcast channel, stickers, emojis & student quizzes",
                         null));
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        ID_MOD_ROOMS,
+                        IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
+                        R.drawable.msg_groups,
+                        "Rooms & Groups",
+                        "Channels, study groups, permissions, mutes & invites",
+                        null));
             }
             if (canExams) {
                 items.add(SettingsActivity.SettingCell.Factory.of(
@@ -758,6 +766,9 @@ public class EveAdminControlCenterActivity extends BaseFragment {
             case ID_MOD_ANNOUNCEMENTS_QUIZZES:
                 EveAdminUiChrome.safePresentFragment(this, new EveAdminBroadcastsFragment());
                 break;
+            case ID_MOD_ROOMS:
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminRoomsFragment());
+                break;
             case ID_MOD_AI_PROMPT_STUDIO:
                 openAiPromptStudio();
                 break;
@@ -863,6 +874,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                 { ID_MOD_QUESTIONS, "Questions", "Content" },
                 { ID_MOD_BANNERS, "Home Banners", "Content" },
                 { ID_MOD_ANNOUNCEMENTS_QUIZZES, "Announcements & Quizzes", "Content" },
+                { ID_MOD_ROOMS, "Rooms & Groups", "Content" },
                 { ID_MOD_AI_PROMPT_STUDIO, "AI Prompt Studio", "Content" },
                 { ID_MOD_LEADERBOARD_APPEARANCE, "Leaderboard Appearance", "Content" },
                 { ID_MOD_STUDENTS, "Students", "People" },
@@ -1003,6 +1015,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
             case ID_MOD_BANNERS:
                 return EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_CONTENT);
             case ID_MOD_ANNOUNCEMENTS_QUIZZES:
+            case ID_MOD_ROOMS:
                 return EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_SEND_BROADCASTS)
                         || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MODERATE_FEEDBACK);
             case ID_MOD_LEADERBOARD_APPEARANCE:
