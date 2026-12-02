@@ -262,7 +262,7 @@ public class EveAdminPollsFragment extends BaseFragment {
                     BASE_POLL_ID + i,
                     model.active ? IconBackgroundColors.BLUE.top : IconBackgroundColors.GRAY.top,
                     model.active ? IconBackgroundColors.BLUE.bottom : IconBackgroundColors.GRAY.bottom,
-                    model.isQuiz ? R.drawable.msg_quiz : R.drawable.msg_poll,
+                    model.isQuiz ? R.drawable.msg_list : R.drawable.msg_pollstop,
                     title,
                     subtitle,
                     statusLabel));
@@ -297,7 +297,7 @@ public class EveAdminPollsFragment extends BaseFragment {
         ItemOptions options = ItemOptions.makeOptions(this, view);
         options.add(R.drawable.msg_stats, "View Results", () -> showPollResultsDialog(poll));
         options.add(
-                poll.active ? R.drawable.msg_block : R.drawable.msg_check,
+                poll.active ? R.drawable.msg_block : R.drawable.msg_text_check,
                 poll.active ? "Close Poll" : "Reopen Poll",
                 () -> togglePollStatus(poll));
         options.add(R.drawable.msg_delete, "Delete", true, () -> confirmDeletePoll(poll));
@@ -311,7 +311,7 @@ public class EveAdminPollsFragment extends BaseFragment {
             int votes = poll.getOptionVotes(i);
             int pct = poll.totalVotes > 0 ? Math.round((votes * 100f) / poll.totalVotes) : 0;
             String opt = EveAnimatedEmojiHelper.stripMarkupToPlainText(poll.options.get(i));
-            boolean isCorrect = poll.isQuiz && poll.correctOptionIndex != null && poll.correctOptionIndex == i;
+            boolean isCorrect = poll.isQuiz && poll.correctOptionIndex == i;
             sb.append(isCorrect ? "[Correct] " : "")
                     .append(opt)
                     .append(" — ")

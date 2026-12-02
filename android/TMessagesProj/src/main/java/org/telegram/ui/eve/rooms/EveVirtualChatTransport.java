@@ -652,30 +652,55 @@ public final class EveVirtualChatTransport {
                     payload.put("scheduledAt", params.scheduleDate * 1000L);
                 }
 
-                if (params.poll != null && params.poll.poll != null) {
+                final TLRPC.TL_messageMediaPoll mediaPoll = params.poll != null
+                        ? params.poll
+                        : (params.pollSendParams != null ? params.pollSendParams.poll : null);
+                if (mediaPoll != null && mediaPoll.poll != null) {
                     payload.put("mediaType", "poll");
                     JSONObject pollObj = new JSONObject();
-                    pollObj.put("question", params.poll.poll.question != null ? params.poll.poll.question.text : "");
+                    pollObj.put("question", mediaPoll.poll.question != null ? mediaPoll.poll.question.text : "");
                     JSONArray optArr = new JSONArray();
-                    if (params.poll.poll.answers != null) {
-                        for (TLRPC.PollAnswer a : params.poll.poll.answers) {
+                    if (mediaPoll.poll.answers != null) {
+                        for (TLRPC.PollAnswer a : mediaPoll.poll.answers) {
                             if (a != null && a.text != null && !TextUtils.isEmpty(a.text.text)) {
                                 optArr.put(a.text.text);
                             }
                         }
                     }
                     pollObj.put("options", optArr);
-                    pollObj.put("isQuiz", params.poll.poll.quiz);
-                    pollObj.put("anonymous", !params.poll.poll.public_voters);
-                    pollObj.put("multipleChoice", params.poll.poll.multiple_choice);
-                    if (params.poll.poll.quiz && params.poll.correct_answers != null && !params.poll.correct_answers.isEmpty()) {
-                        byte[] correctOpt = params.poll.correct_answers.get(0);
-                        if (correctOpt != null && correctOpt.length > 0) {
-                            pollObj.put("correctOptionIndex", (int) correctOpt[0]);
+                    pollObj.put("isQuiz", mediaPoll.poll.quiz);
+                    pollObj.put("anonymous", !mediaPoll.poll.public_voters);
+                    pollObj.put("multipleChoice", mediaPoll.poll.multiple_choice);
+                    if (mediaPoll.poll.quiz) {
+                        int correctIdx = -1;
+                        if (params.pollSendParams != null
+                                && params.pollSendParams.inputMediaPoll != null
+                                && params.pollSendParams.inputMediaPoll.correct_answers != null
+                                && !params.pollSendParams.inputMediaPoll.correct_answers.isEmpty()) {
+                            Integer idx = params.pollSendParams.inputMediaPoll.correct_answers.get(0);
+                            if (idx != null && idx >= 0) {
+                                correctIdx = idx;
+                            }
+                        } else if (mediaPoll.results != null && mediaPoll.results.results != null) {
+                            for (int ri = 0; ri < mediaPoll.results.results.size(); ri++) {
+                                TLRPC.PollAnswerVoters pav = mediaPoll.results.results.get(ri);
+                                if (pav != null && pav.correct) {
+                                    correctIdx = ri;
+                                    break;
+                                }
+                            }
+                        }
+                        if (correctIdx >= 0) {
+                            pollObj.put("correctOptionIndex", correctIdx);
                         }
                     }
-                    if (!TextUtils.isEmpty(params.poll.solution)) {
-                        pollObj.put("explanation", params.poll.solution);
+                    String solution = (params.pollSendParams != null
+                            && params.pollSendParams.inputMediaPoll != null
+                            && !TextUtils.isEmpty(params.pollSendParams.inputMediaPoll.solution))
+                            ? params.pollSendParams.inputMediaPoll.solution
+                            : (mediaPoll.results != null ? mediaPoll.results.solution : null);
+                    if (!TextUtils.isEmpty(solution)) {
+                        pollObj.put("explanation", solution);
                     }
                     payload.put("poll", pollObj);
                 } else if (params.document != null && isStickerDocument(params.document)) {
