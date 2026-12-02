@@ -1263,9 +1263,7 @@ public class EveTestPlayerFragment extends BaseFragment {
         builder.setMessage(body);
         builder.setPositiveButton(LocaleController.getString(R.string.EveSubmitTest), (d, w) -> performSubmit(false));
         builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
-        AlertDialog dialog = builder.create();
-        dialog.setOnDismissListener(d -> AndroidUtilities.hideKeyboard(commentInput));
-        showDialog(dialog);
+        showDialog(builder.create());
     }
 
     private void performSubmit(boolean autoSubmitted) {

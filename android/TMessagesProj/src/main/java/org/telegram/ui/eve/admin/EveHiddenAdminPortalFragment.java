@@ -309,7 +309,7 @@ public class EveHiddenAdminPortalFragment extends BaseFragment {
                             }
                         });
                     } else if (which == 1) {
-                        auth.signOut(activity, () -> EveAdminUiChrome.safePresentFragment(this, new EveSignInFragment(), true));
+                        auth.signOut(activity, () -> presentFragment(new EveSignInFragment(), true));
                     }
                 });
     }

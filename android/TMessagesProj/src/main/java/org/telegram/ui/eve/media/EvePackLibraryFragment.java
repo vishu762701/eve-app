@@ -188,10 +188,8 @@ public class EvePackLibraryFragment extends BaseFragment {
         retryButtonView.setTypeface(Typeface.DEFAULT_BOLD);
         retryButtonView.setTextColor(Color.WHITE);
         retryButtonView.setPadding(dp(20), dp(10), dp(20), dp(10));
-        GradientDrawable retryBg = new GradientDrawable();
-        retryBg.setCornerRadius(dp(10));
-        retryBg.setColor(getThemedColor(Theme.key_featuredStickers_addButton));
-        retryButtonView.setBackground(retryBg);
+        retryButtonView.setBackground(Theme.AdaptiveRipple.filledRect(
+                getThemedColor(Theme.key_featuredStickers_addButton), 10));
         retryButtonView.setOnClickListener(v -> loadCloudCatalogue());
         statusContainer.addView(retryButtonView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
 
@@ -239,16 +237,13 @@ public class EvePackLibraryFragment extends BaseFragment {
 
     private void styleTab(TextView tv, boolean selected) {
         int accent = getThemedColor(Theme.key_featuredStickers_addButton);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(dp(10));
         if (selected) {
-            bg.setColor(accent);
+            tv.setBackground(Theme.createRoundRectDrawable(dp(10), accent));
             tv.setTextColor(Color.WHITE);
         } else {
-            bg.setColor(getThemedColor(Theme.key_windowBackgroundGray));
+            tv.setBackground(Theme.createRoundRectDrawable(dp(10), getThemedColor(Theme.key_windowBackgroundGray)));
             tv.setTextColor(getThemedColor(Theme.key_windowBackgroundWhiteGrayText2));
         }
-        tv.setBackground(bg);
     }
 
     private void rebuildCategoryChips() {
@@ -276,17 +271,14 @@ public class EvePackLibraryFragment extends BaseFragment {
             chip.setTypeface(isSelected ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
             chip.setPadding(dp(12), dp(5), dp(12), dp(5));
 
-            GradientDrawable bg = new GradientDrawable();
-            bg.setCornerRadius(dp(14));
             if (isSelected) {
                 int accent = getThemedColor(Theme.key_windowBackgroundWhiteBlueText);
-                bg.setColor(accent & 0x24FFFFFF);
+                chip.setBackground(Theme.createRoundRectDrawable(dp(14), Theme.multAlpha(accent, 0.14f)));
                 chip.setTextColor(accent);
             } else {
-                bg.setColor(getThemedColor(Theme.key_windowBackgroundGray));
+                chip.setBackground(Theme.createRoundRectDrawable(dp(14), getThemedColor(Theme.key_windowBackgroundGray)));
                 chip.setTextColor(getThemedColor(Theme.key_windowBackgroundWhiteGrayText2));
             }
-            chip.setBackground(bg);
             chip.setOnClickListener(v -> {
                 if ("Featured".equals(cat)) {
                     featuredOnly = !featuredOnly;

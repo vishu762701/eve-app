@@ -3,7 +3,7 @@
   "schema_version": 2,
   "note": "Legacy app/ removed on 2026-11-29 after full migration to android/TMessagesProj and android/TMessagesProj_App. .github/scripts/verify_telegram_port.py enforces pinned upstream verification plus verify_admin_ui_purity/verify_eve_ui_purity across all 6 org/telegram/ui/eve/* packages with zero-regression debt ratchet.",
   "ui_purity_baseline": {
-    "gradient_drawable_count": 71,
+    "gradient_drawable_count": 65,
     "hardcoded_hex_color_count": 61,
     "custom_view_subclass_count": 51,
     "legacy_progress_bar_files": [
@@ -32,7 +32,7 @@
         "custom_view_subclass": 3
       },
       "media": {
-        "gradient_drawable": 6,
+        "gradient_drawable": 0,
         "hardcoded_hex_color": 0,
         "custom_view_subclass": 2
       },

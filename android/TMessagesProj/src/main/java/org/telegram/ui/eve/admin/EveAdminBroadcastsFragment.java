@@ -31,6 +31,7 @@ import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.BottomSheet;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
 import org.telegram.ui.ActionBar.Theme;
+import org.telegram.ui.Cells.TextSettingsCell;
 import org.telegram.ui.Components.BackupImageView;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.EditTextBoldCursor;
@@ -731,7 +732,7 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
         delayEt.setHintTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteHintText, rp));
         layout.addView(delayEt, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
-        AlertDialog.Builder b = new AlertDialog.Builder(act, rp)
+        AlertDialog.Builder builder = new AlertDialog.Builder(act, rp)
                 .setTitle("Edit Scheduled Broadcast")
                 .setView(layout)
                 .setPositiveButton("Save Schedule", (d, w) -> {
@@ -776,7 +777,7 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
             confirmCancelScheduledBroadcast(b);
         });
         layout.addView(cancelBroadcastRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 8, 0, 0));
-        AlertDialog editDialog = b.create();
+        AlertDialog editDialog = builder.create();
         editHolder[0] = editDialog;
         editDialog.setOnDismissListener(d -> AndroidUtilities.hideKeyboard(titleEt));
         showDialog(editDialog);
