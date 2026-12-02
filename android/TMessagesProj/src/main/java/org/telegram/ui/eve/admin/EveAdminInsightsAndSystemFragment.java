@@ -14,6 +14,7 @@ import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.Components.BulletinFactory;
+import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.IconBackgroundColors;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.UItem;
@@ -45,7 +46,10 @@ public class EveAdminInsightsAndSystemFragment extends BaseFragment {
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
     private final EveAdminModels.AdminProfile profile;
     private UniversalRecyclerView listView;
+    private EveAdminUiChrome.Chrome chrome;
     private boolean destroyed = false;
+    private boolean loading = true;
+    private String errorText = "";
     private List<EveAdminModels.SystemServiceStatus> serviceStatuses = new ArrayList<>();
     private List<EveAdminModels.GenerationJobItem> generationJobs = new ArrayList<>();
     private EveAdminModels.AppConfigModel appConfig;
@@ -91,7 +95,7 @@ public class EveAdminInsightsAndSystemFragment extends BaseFragment {
         destroyed = false;
         setHasOwnBackground(true);
 
-        EveAdminUiChrome.Chrome chrome = EveAdminUiChrome.setup(
+        chrome = EveAdminUiChrome.setup(
                 this,
                 context,
                 simpleActionBar,
@@ -141,16 +145,26 @@ public class EveAdminInsightsAndSystemFragment extends BaseFragment {
 
     private void loadLiveHealth() {
         if (destroyed) return;
+        boolean initialEmpty = serviceStatuses.isEmpty() && generationJobs.isEmpty() && appConfig == null;
+        if (initialEmpty) {
+            loading = true;
+            errorText = "";
+            if (chrome != null) chrome.hideEmptyState();
+            if (listView != null && listView.adapter != null) listView.adapter.update(true);
+        }
         repo.loadInsightsOverviewAsync(profile, new EveAdminRepository.ResultCallback<EveAdminRepository.InsightsBundle>() {
             @Override
             public void onSuccess(EveAdminRepository.InsightsBundle data) {
                 if (destroyed) return;
+                loading = false;
+                errorText = "";
                 autoSync.markSynced();
                 if (data != null) {
                     appConfig = data.appConfig;
                     serviceStatuses = data.serviceStatuses;
                     generationJobs = data.generationJobs;
                 }
+                if (chrome != null) chrome.hideEmptyState();
                 if (listView != null && listView.adapter != null) {
                     listView.adapter.update(true);
                 }
@@ -159,16 +173,29 @@ public class EveAdminInsightsAndSystemFragment extends BaseFragment {
             @Override
             public void onError(String message, int httpStatus) {
                 if (destroyed) return;
+                loading = false;
                 autoSync.markSynced();
                 String err = message != null && !message.trim().isEmpty() ? message : "Unable to load insights.";
+                errorText = err;
                 EveErrorReporter.reportAsyncFailure("EveAdminInsightsAndSystemFragment", "loadLiveHealth", err, httpStatus);
-                BulletinFactory.of(EveAdminInsightsAndSystemFragment.this).createErrorBulletin(err).show();
+                if (serviceStatuses.isEmpty() && generationJobs.isEmpty() && appConfig == null && chrome != null) {
+                    chrome.showErrorState("Could not load analytics & health", err, EveAdminInsightsAndSystemFragment.this::loadLiveHealth);
+                } else {
+                    BulletinFactory.of(EveAdminInsightsAndSystemFragment.this).createErrorBulletin(err).show();
+                }
             }
         });
     }
 
     private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
         EveAdminUiChrome.addTopSpace(items);
+
+        if (loading && serviceStatuses.isEmpty() && generationJobs.isEmpty() && appConfig == null) {
+            for (int i = 0; i < 4; i++) {
+                items.add(UItem.asFlicker(FlickerLoadingView.DIALOG_CELL_TYPE));
+            }
+            return;
+        }
 
         items.add(UItem.asHeader("Analytics & Exports"));
         if (EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_VIEW_ANALYTICS_LOGS)) {
@@ -256,10 +283,10 @@ public class EveAdminInsightsAndSystemFragment extends BaseFragment {
     private void onClick(UItem item, View view, int position, float x, float y) {
         switch (item.id) {
             case ID_EXAM_ANALYTICS:
-                presentFragment(new EveAdminExamAnalyticsFragment());
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminExamAnalyticsFragment());
                 break;
             case ID_LEADERBOARD:
-                presentFragment(new EveLeaderboardFragment("", "Overall Leaderboard", true));
+                EveAdminUiChrome.safePresentFragment(this, new EveLeaderboardFragment("", "Overall Leaderboard", true));
                 break;
             case ID_EXPORT_CSV_STUDENTS:
                 exportCsvDataset("students");
@@ -274,10 +301,10 @@ public class EveAdminInsightsAndSystemFragment extends BaseFragment {
                 exportExams();
                 break;
             case ID_INCIDENTS_BOARD:
-                presentFragment(new EveAdminIncidentsBoardFragment(profile));
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminIncidentsBoardFragment(profile));
                 break;
             case ID_SERVICE_HEALTH:
-                presentFragment(new EveAdminSystemHealthFragment(serviceStatuses));
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminSystemHealthFragment(serviceStatuses));
                 break;
             case ID_AI_HEALTH:
                 runAiProbe();

@@ -16,33 +16,47 @@ import sys
 PINNED_UPSTREAM_REVISION = "21f7d109da6ab3506c9e9577f98c6a38771ab335"
 VALID_MODES = {"VERBATIM", "CUT", "SHIM", "COMPOSED", "TRANSPLANT", "NEW", "REFERENCE"}
 
+EVE_UI_ROOT_REL = "android/TMessagesProj/src/main/java/org/telegram/ui/eve"
+EVE_UI_PACKAGES = ("admin", "exams", "auth", "polls", "media", "premium")
+
 ALLOWED_ADMIN_SUPERCLASSES = {
     "BaseFragment",
     "BottomSheet",
     "SimpleBottomSheet",
     "AlertDialog",
+    "QRCodeBottomSheet",
     "FrameLayout",
     "LinearLayout",
     "SizeNotifierFrameLayout",
     "RecyclerView.ItemDecoration",
+    "RecyclerView.Adapter",
+    "RecyclerView.ViewHolder",
     "UItem.UItemFactory",
     "UniversalRecyclerView",
     "RecyclerListView",
     "View",
     "Object",
+    "Exception",
 }
+ALLOWED_EVE_SUPERCLASSES = ALLOWED_ADMIN_SUPERCLASSES
 
 FORBIDDEN_ADMIN_UI_PATTERNS = [
     (r"\bsetContentView\s*\(", "XML setContentView"),
-    (r"\bR\.layout\.", "XML R.layout reference"),
+    (r"(?<!android\.)\bR\.layout\.", "XML R.layout reference"),
     (r"\bLayoutInflater\b", "XML LayoutInflater"),
     (r"\bDataBindingUtil\b|\bViewBinding\b", "XML DataBinding/ViewBinding"),
     (r"@Composable\b|\bComposeView\b|androidx\.compose\.", "Jetpack Compose"),
     (r"com\.google\.android\.material\.", "Material Components"),
     (r"android\.widget\.CheckBox\b", "android.widget.CheckBox"),
-    (r"android\.widget\.ProgressBar\b", "android.widget.ProgressBar"),
     (r"androidx\.appcompat\.|androidx\.constraintlayout\.", "AppCompat/ConstraintLayout"),
 ]
+PROGRESS_BAR_PATTERN = (r"android\.widget\.ProgressBar\b", "android.widget.ProgressBar")
+
+DEBT_RATCHET_METRICS = (
+    ("gradient_drawable_count", r"\bGradientDrawable\b"),
+    ("hardcoded_hex_color_count", r"\b0x[Ff][Ff][0-9A-Fa-f]{6}\b"),
+    ("custom_view_subclass_count", r"\bclass\s+\w+(?:<[^>]+>)?\s+extends\s+(?:View|LinearLayout|FrameLayout|SizeNotifierFrameLayout)\b"),
+)
 
 
 def compute_sha256(file_path):
@@ -160,6 +174,19 @@ def validate_manifest_structure(manifest):
                 val = b.get(req)
                 if not val or not isinstance(val, str):
                     errors.append(f"Block #{b_idx} missing valid '{req}'")
+
+    baseline = manifest.get("ui_purity_baseline")
+    if baseline is not None:
+        if not isinstance(baseline, dict):
+            errors.append("'ui_purity_baseline' field must be an object")
+        else:
+            for metric, _ in DEBT_RATCHET_METRICS:
+                val = baseline.get(metric)
+                if not isinstance(val, int) or isinstance(val, bool) or val < 0:
+                    errors.append(f"ui_purity_baseline.{metric} must be a non-negative integer")
+            pb_files = baseline.get("legacy_progress_bar_files", [])
+            if not isinstance(pb_files, list) or any(not isinstance(p, str) or not p for p in pb_files):
+                errors.append("ui_purity_baseline.legacy_progress_bar_files must be a list of file paths")
 
     return errors
 
@@ -314,53 +341,134 @@ def verify_repo_coverage(repo_root, manifest):
     return errors
 
 
-def verify_admin_ui_purity(repo_root):
+def _strip_comments(raw):
+    stripped = re.sub(r"/\*.*?\*/", "", raw, flags=re.S)
+    return re.sub(r"//.*", "", stripped)
+
+
+def measure_eve_ui_debt(repo_root):
+    totals = {metric: 0 for metric, _ in DEBT_RATCHET_METRICS}
+    progress_bar_files = []
+    eve_root = os.path.join(repo_root, EVE_UI_ROOT_REL)
+    if not os.path.isdir(eve_root):
+        return totals, progress_bar_files
+
+    for pkg in EVE_UI_PACKAGES:
+        pkg_dir = os.path.join(eve_root, pkg)
+        if not os.path.isdir(pkg_dir):
+            continue
+        for root, _, fnames in os.walk(pkg_dir):
+            for fname in sorted(fnames):
+                if not (fname.endswith(".java") or fname.endswith(".kt")):
+                    continue
+                full_path = os.path.join(root, fname)
+                rel_path = os.path.relpath(full_path, repo_root).replace(os.sep, "/")
+                with open(full_path, "r", encoding="utf-8", errors="ignore") as f:
+                    stripped = _strip_comments(f.read())
+                for metric, pat in DEBT_RATCHET_METRICS:
+                    totals[metric] += len(re.findall(pat, stripped))
+                if re.search(PROGRESS_BAR_PATTERN[0], stripped):
+                    progress_bar_files.append(rel_path)
+
+    progress_bar_files.sort()
+    return totals, progress_bar_files
+
+
+def _load_ui_baseline(repo_root, manifest):
+    if isinstance(manifest, dict):
+        return manifest.get("ui_purity_baseline")
+    manifest_path = os.path.join(repo_root, "PORT_MANIFEST.json")
+    if os.path.isfile(manifest_path):
+        try:
+            with open(manifest_path, "r", encoding="utf-8") as f:
+                loaded = json.load(f)
+            if isinstance(loaded, dict):
+                return loaded.get("ui_purity_baseline")
+        except Exception:
+            return None
+    return None
+
+
+def verify_admin_ui_purity(repo_root, manifest=None):
     errors = []
-    admin_dir = os.path.join(
-        repo_root, "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin"
-    )
-    if not os.path.isdir(admin_dir):
+    eve_root = os.path.join(repo_root, EVE_UI_ROOT_REL)
+    if not os.path.isdir(eve_root):
         return errors
 
-    checked = 0
-    for root, _, fnames in os.walk(admin_dir):
-        for fname in sorted(fnames):
-            if not (fname.endswith(".java") or fname.endswith(".kt")):
-                continue
-            checked += 1
-            full_path = os.path.join(root, fname)
-            rel_path = os.path.relpath(full_path, repo_root)
-            with open(full_path, "r", encoding="utf-8", errors="ignore") as f:
-                raw = f.read()
-            stripped = re.sub(r"/\*.*?\*/", "", raw, flags=re.S)
-            stripped = re.sub(r"//.*", "", stripped)
+    baseline = _load_ui_baseline(repo_root, manifest)
+    allowed_pb_files = set()
+    if isinstance(baseline, dict) and isinstance(baseline.get("legacy_progress_bar_files"), list):
+        allowed_pb_files = {p.replace("\\", "/") for p in baseline.get("legacy_progress_bar_files", [])}
 
-            for m in re.finditer(
-                r"\bclass\s+\w+(?:<[^>]+>)?\s+extends\s+([^\s{<]+)", stripped
-            ):
-                superclass = m.group(1)
-                if superclass not in ALLOWED_ADMIN_SUPERCLASSES:
-                    errors.append(
-                        f"Disallowed base class '{superclass}' in EVE admin UI file '{rel_path}'"
-                    )
+    actual_debt = {metric: 0 for metric, _ in DEBT_RATCHET_METRICS}
+    actual_pb_files = []
 
-            if fname.endswith(".kt"):
+    for pkg in EVE_UI_PACKAGES:
+        pkg_dir = os.path.join(eve_root, pkg)
+        if not os.path.isdir(pkg_dir):
+            continue
+        for root, _, fnames in os.walk(pkg_dir):
+            for fname in sorted(fnames):
+                if not (fname.endswith(".java") or fname.endswith(".kt")):
+                    continue
+                full_path = os.path.join(root, fname)
+                rel_path = os.path.relpath(full_path, repo_root).replace(os.sep, "/")
+                with open(full_path, "r", encoding="utf-8", errors="ignore") as f:
+                    stripped = _strip_comments(f.read())
+
                 for m in re.finditer(
-                    r"\bclass\s+\w+(?:\([^)]*\))?\s*:\s*([A-Za-z_][\w.]*)", stripped
+                    r"\bclass\s+\w+(?:<[^>]+>)?\s+extends\s+([^\s{<]+)", stripped
                 ):
                     superclass = m.group(1)
-                    if superclass not in ALLOWED_ADMIN_SUPERCLASSES:
+                    if superclass not in ALLOWED_EVE_SUPERCLASSES:
                         errors.append(
-                            f"Disallowed Kotlin base class '{superclass}' in EVE admin UI file '{rel_path}'"
+                            f"Disallowed base class '{superclass}' in EVE UI file '{rel_path}'"
                         )
 
-            for pat, label in FORBIDDEN_ADMIN_UI_PATTERNS:
-                if re.search(pat, stripped):
+                if fname.endswith(".kt"):
+                    for m in re.finditer(
+                        r"\bclass\s+\w+(?:\([^)]*\))?\s*:\s*([A-Za-z_][\w.]*)", stripped
+                    ):
+                        superclass = m.group(1)
+                        if superclass not in ALLOWED_EVE_SUPERCLASSES:
+                            errors.append(
+                                f"Disallowed Kotlin base class '{superclass}' in EVE UI file '{rel_path}'"
+                            )
+
+                for pat, label in FORBIDDEN_ADMIN_UI_PATTERNS:
+                    if re.search(pat, stripped):
+                        errors.append(
+                            f"Forbidden non-Telegram UI usage ({label}) in EVE UI file '{rel_path}'"
+                        )
+
+                if re.search(PROGRESS_BAR_PATTERN[0], stripped):
+                    actual_pb_files.append(rel_path)
+                    if rel_path not in allowed_pb_files:
+                        errors.append(
+                            f"Forbidden non-Telegram UI usage ({PROGRESS_BAR_PATTERN[1]}) in EVE UI file '{rel_path}'"
+                        )
+
+                for metric, pat in DEBT_RATCHET_METRICS:
+                    actual_debt[metric] += len(re.findall(pat, stripped))
+
+    if isinstance(baseline, dict):
+        for metric, _ in DEBT_RATCHET_METRICS:
+            if metric in baseline and isinstance(baseline[metric], int):
+                limit = baseline[metric]
+                if actual_debt[metric] > limit:
                     errors.append(
-                        f"Forbidden non-Telegram UI usage ({label}) in EVE admin UI file '{rel_path}'"
+                        f"UI debt regression for '{metric}': actual={actual_debt[metric]} > baseline={limit} "
+                        f"(use Telegram components / Theme.key_* instead)"
                     )
+        if "legacy_progress_bar_files" in baseline and len(actual_pb_files) > len(allowed_pb_files):
+            errors.append(
+                f"UI debt regression for 'legacy_progress_bar_files': actual={len(actual_pb_files)} > baseline={len(allowed_pb_files)}"
+            )
 
     return errors
+
+
+verify_eve_ui_purity = verify_admin_ui_purity
 
 
 def run_verification(repo_root, upstream_root):
@@ -429,14 +537,14 @@ def run_verification(repo_root, upstream_root):
         return 1
     print("✓ Complete repository coverage verified (0 unlisted files).")
 
-    # 6. EVE Admin Telegram-native UI purity check
-    admin_ui_errors = verify_admin_ui_purity(repo_root)
+    # 6. EVE UI Telegram-native purity & debt-ratchet check across all 6 packages
+    admin_ui_errors = verify_admin_ui_purity(repo_root, manifest)
     if admin_ui_errors:
-        print(f"ERROR: Admin UI purity check failed with {len(admin_ui_errors)} error(s):")
+        print(f"ERROR: EVE UI purity check failed with {len(admin_ui_errors)} error(s):")
         for err in admin_ui_errors:
             print(f"  - {err}")
         return 1
-    print("✓ EVE Admin UI purity verified (Telegram Java components only; 0 XML/Compose/Material).")
+    print("✓ EVE UI purity verified across all 6 packages (Telegram Java components only; 0 regressions).")
 
     print("\n✓ ALL INTEGRITY GATES PASSED SUCCESSFULLY.")
     return 0

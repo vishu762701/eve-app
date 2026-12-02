@@ -239,7 +239,15 @@ public final class EveAdminUiChrome {
         fragment.setHasOwnBackground(true);
 
         final Chrome[] holder = new Chrome[1];
-        final UniversalRecyclerView listView = new UniversalRecyclerView(fragment, fillItems, onClick, onLongClick);
+        final Context listContext = fragment.getContext() != null ? fragment.getContext() : context;
+        final UniversalRecyclerView listView = new UniversalRecyclerView(
+                listContext,
+                fragment.getCurrentAccount(),
+                fragment.getClassGuid(),
+                fillItems,
+                onClick,
+                onLongClick,
+                resourcesProvider);
         if (useSectionCards) {
             listView.setCaptureSectionsDecoratorAllowed(true);
             if (listView.adapter != null) {

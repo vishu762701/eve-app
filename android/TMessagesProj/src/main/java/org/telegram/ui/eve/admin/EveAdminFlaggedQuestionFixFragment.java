@@ -134,7 +134,7 @@ public class EveAdminFlaggedQuestionFixFragment extends BaseFragment {
                     @Override
                     public void onItemClick(int id) {
                         if (id == -1) {
-                            finishFragment();
+                            handleBack();
                         }
                     }
                 },
@@ -153,6 +153,46 @@ public class EveAdminFlaggedQuestionFixFragment extends BaseFragment {
     public void onFragmentDestroy() {
         destroyed = true;
         super.onFragmentDestroy();
+    }
+
+    @Override
+    public boolean onBackPressed(boolean invoked) {
+        if (hasUnsavedChanges()) {
+            if (invoked) {
+                handleBack();
+            }
+            return false;
+        }
+        return super.onBackPressed(invoked);
+    }
+
+    private boolean hasUnsavedChanges() {
+        if (saving || editorCard == null || loadedQuestion == null) {
+            return false;
+        }
+        return !TextUtils.equals(editorCard.getQuestionText(), safeStr(loadedQuestion.questionText))
+                || !TextUtils.equals(editorCard.getOptionA(), safeStr(loadedQuestion.optionA))
+                || !TextUtils.equals(editorCard.getOptionB(), safeStr(loadedQuestion.optionB))
+                || !TextUtils.equals(editorCard.getOptionC(), safeStr(loadedQuestion.optionC))
+                || !TextUtils.equals(editorCard.getOptionD(), safeStr(loadedQuestion.optionD))
+                || !TextUtils.equals(editorCard.getExplanation(), safeStr(loadedQuestion.explanation))
+                || !TextUtils.equals(editorCard.getTopic(), safeStr(loadedQuestion.topic))
+                || !TextUtils.equals(editorCard.getSelectedCorrect(), safeStr(loadedQuestion.correctAnswer).toUpperCase(Locale.US));
+    }
+
+    private static String safeStr(@Nullable String s) {
+        return s != null ? s.trim() : "";
+    }
+
+    private void handleBack() {
+        if (saving) {
+            return;
+        }
+        if (!hasUnsavedChanges()) {
+            finishFragment();
+            return;
+        }
+        EveAdminUiChrome.showDiscardChangesDialog(this, this::finishFragment);
     }
 
     private void loadQuestion() {

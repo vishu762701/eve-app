@@ -206,35 +206,35 @@ public class EveAdminContentAndCommsFragment extends BaseFragment {
     private void onClick(UItem item, View view, int position, float x, float y) {
         switch (item.id) {
             case ID_BANNERS:
-                presentFragment(new EveAdminBannersFragment());
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminBannersFragment());
                 break;
             case ID_POLLS:
-                presentFragment(new EveAdminPollsFragment());
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminPollsFragment());
                 break;
             case ID_APP_CONTENT_ABOUT:
-                presentFragment(new EveAdminContentEditorFragment(
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminContentEditorFragment(
                         EveAdminContentEditorFragment.MODE_ABOUT, "About EVE"));
                 break;
             case ID_APP_CONTENT_PRIVACY:
-                presentFragment(new EveAdminContentEditorFragment(
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminContentEditorFragment(
                         EveAdminContentEditorFragment.MODE_PRIVACY, "Privacy Policy"));
                 break;
             case ID_APP_CONTENT_TERMS:
-                presentFragment(new EveAdminContentEditorFragment(
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminContentEditorFragment(
                         EveAdminContentEditorFragment.MODE_TERMS, "Terms of Service"));
                 break;
             case ID_SEND_BROADCAST:
-                presentFragment(new EveAdminBroadcastsFragment(true));
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminBroadcastsFragment(true));
                 break;
             case ID_BROADCAST_HISTORY:
-                presentFragment(new EveAdminBroadcastsFragment(false));
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminBroadcastsFragment(false));
                 break;
             case ID_FLAGGED_REPORTS:
-                presentFragment(new EveAdminFlaggedReportsFragment());
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminFlaggedReportsFragment());
                 break;
             case ID_FEEDBACK_MESSAGES:
             case ID_FEEDBACK_POSTS:
-                presentFragment(new EveAdminFeedbackFragment());
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminFeedbackFragment());
                 break;
         }
     }

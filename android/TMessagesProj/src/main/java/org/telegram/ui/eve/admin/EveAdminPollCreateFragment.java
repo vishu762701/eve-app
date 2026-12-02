@@ -134,7 +134,13 @@ public class EveAdminPollCreateFragment extends BaseFragment {
                     @Override
                     public void onItemClick(int id) {
                         if (id == -1) {
-                            finishFragment();
+                            if (isAnyPopupShowing()) {
+                                hideOtherPopups(null);
+                            } else if (hasUnsavedDraft()) {
+                                EveAdminUiChrome.showDiscardChangesDialog(EveAdminPollCreateFragment.this, EveAdminPollCreateFragment.this::finishFragment);
+                            } else {
+                                finishFragment();
+                            }
                         } else if (id == MENU_CREATE) {
                             submitQuiz();
                         }
@@ -277,7 +283,32 @@ public class EveAdminPollCreateFragment extends BaseFragment {
             }
             return false;
         }
+        if (hasUnsavedDraft()) {
+            if (invoked) {
+                EveAdminUiChrome.showDiscardChangesDialog(this, this::finishFragment);
+            }
+            return false;
+        }
         return super.onBackPressed(invoked);
+    }
+
+    private boolean hasUnsavedDraft() {
+        if (saving) return false;
+        if (questionEditEmoji != null && questionEditEmoji.getEditText() != null
+                && !TextUtils.isEmpty(questionEditEmoji.getEditText().getText().toString().trim())) {
+            return true;
+        }
+        if (explanationEditEmoji != null && explanationEditEmoji.getEditText() != null
+                && !TextUtils.isEmpty(explanationEditEmoji.getEditText().getText().toString().trim())) {
+            return true;
+        }
+        for (OptionRow row : optionRows) {
+            if (row.editTextEmoji != null && row.editTextEmoji.getEditText() != null
+                    && !TextUtils.isEmpty(row.editTextEmoji.getEditText().getText().toString().trim())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private boolean isAnyPopupShowing() {

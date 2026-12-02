@@ -57,6 +57,12 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
     private static final int SLOT_RANK2 = 2;
     private static final int SLOT_RANK3 = 3;
 
+    private static final int ID_PREVIEW_HEADER = 210;
+    private static final int ID_SLOT_HERO = 211;
+    private static final int ID_SLOT_RANK1 = 212;
+    private static final int ID_SLOT_RANK2 = 213;
+    private static final int ID_SLOT_RANK3 = 214;
+
     private static final int ID_APPLY_ALL = 201;
     private static final int ID_RESET_ALL = 202;
     private static final int ID_RESET_GLOBAL = 203;
@@ -94,13 +100,11 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
         this.exam = exam;
         this.globalMode = exam == null;
         this.onSavedCallback = onSavedCallback;
-        if (exam != null && exam.leaderboardTheme != null) {
-            this.baselineTheme = exam.leaderboardTheme;
+        if (exam != null) {
+            this.baselineTheme = safeTheme(exam.leaderboardTheme);
         } else {
             EveAdminModels.AppConfigModel cachedCfg = repo.getCachedAppConfig();
-            this.baselineTheme = (cachedCfg != null && cachedCfg.leaderboardTheme != null)
-                    ? cachedCfg.leaderboardTheme
-                    : EveExamModels.LeaderboardTheme.EMPTY;
+            this.baselineTheme = safeTheme(cachedCfg != null ? cachedCfg.leaderboardTheme : null);
         }
         this.draftTheme = this.baselineTheme;
         EveAdminModels.AppConfigModel cachedGlobal = repo.getCachedAppConfig();
@@ -109,16 +113,56 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
         }
     }
 
+    @NonNull
+    private static EveExamModels.LeaderboardTheme safeTheme(@Nullable EveExamModels.LeaderboardTheme theme) {
+        return theme != null ? theme : EveExamModels.LeaderboardTheme.EMPTY;
+    }
+
+    public boolean isCustomOverrideActive() {
+        return safeTheme(draftTheme).hasCustomIcons();
+    }
+
+    @Override
+    public boolean onFragmentCreate() {
+        return EveAdminConfig.isAdminAvailable() && super.onFragmentCreate();
+    }
+
+    @Override
+    protected boolean useSimpleActionBar() {
+        return true;
+    }
+
+    @Override
+    protected boolean useFadeDrawableForActionBar() {
+        return false;
+    }
+
+    @Nullable
+    @Override
+    protected org.telegram.ui.Components.RecyclerListView getListViewForSimpleGlass() {
+        return listView;
+    }
+
+    @Override
+    public boolean isSupportEdgeToEdge() {
+        return true;
+    }
+
+    @Override
+    public boolean drawEdgeNavigationBar() {
+        return false;
+    }
+
     @Override
     public View createView(Context context) {
+        destroyed = false;
+        setHasOwnBackground(true);
         Theme.ResourcesProvider rp = getResourceProvider();
 
         avatarPicker = new EveTelegramAvatarPicker(this, true, new EveTelegramAvatarPicker.Delegate() {
             @Override
             public void onAvatarCaptured(@NonNull byte[] imageBytes, @NonNull String mimeType, @Nullable Bitmap previewBitmap) {
-                BulletinFactory.of(EveAdminLeaderboardThemeFragment.this)
-                        .createErrorBulletin("Select an Animated Emoji or Sticker inside Telegram Constructor for leaderboard icons.")
-                        .show();
+                showSafeErrorBulletin("Select an Animated Emoji or Sticker inside Telegram Constructor for leaderboard icons.");
             }
 
             @Override
@@ -248,7 +292,7 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
             return "Global Default (All Exams)";
         }
         String name = exam != null ? EveAnimatedEmojiHelper.stripMarkupToPlainText(exam.examName) : "Exam";
-        return draftTheme.hasCustomIcons()
+        return safeTheme(draftTheme).hasCustomIcons()
                 ? (name + " • Custom Override")
                 : (name + " • Using Global Default");
     }
@@ -260,7 +304,13 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
     }
 
     private boolean isDirty() {
-        return !draftTheme.equals(baselineTheme) || (globalMode && applyToAllExams);
+        return !safeTheme(draftTheme).equals(safeTheme(baselineTheme)) || (globalMode && applyToAllExams);
+    }
+
+    private void showSafeErrorBulletin(@NonNull String message) {
+        if (!destroyed && getParentActivity() != null && getFragmentView() != null) {
+            BulletinFactory.of(this).createErrorBulletin(message).show();
+        }
     }
 
     private void handleBack() {
@@ -307,23 +357,26 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
     }
 
     private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
-        items.add(UItem.asCustom(previewHeader));
+        EveAdminUiChrome.addTopSpace(items);
+        if (previewHeader != null) {
+            items.add(UItem.asCustom(ID_PREVIEW_HEADER, previewHeader));
+        }
         items.add(UItem.asShadow(globalMode
                 ? "Changes appear globally on Overall Leaderboard and any exam without a custom override."
                 : "Leave slots empty to inherit Global Default, or customize any icon specifically for this exam."));
 
         items.add(UItem.asHeader("Animated Podium Icons"));
-        items.add(UItem.asCustom(heroRow));
-        items.add(UItem.asCustom(rank1Row));
-        items.add(UItem.asCustom(rank2Row));
-        items.add(UItem.asCustom(rank3Row));
+        if (heroRow != null) items.add(UItem.asCustom(ID_SLOT_HERO, heroRow));
+        if (rank1Row != null) items.add(UItem.asCustom(ID_SLOT_RANK1, rank1Row));
+        if (rank2Row != null) items.add(UItem.asCustom(ID_SLOT_RANK2, rank2Row));
+        if (rank3Row != null) items.add(UItem.asCustom(ID_SLOT_RANK3, rank3Row));
         items.add(UItem.asShadow("Tap any slot to choose a Telegram Animated Emoji/Sticker Constructor avatar or custom emoji."));
 
         if (globalMode) {
             items.add(UItem.asHeader("Rollout"));
             items.add(UItem.asCheck(ID_APPLY_ALL, "Apply to All Exams").setChecked(applyToAllExams));
             items.add(UItem.asShadow("When enabled, saving clears per-exam overrides so every exam inherits this theme."));
-            if (draftTheme.hasCustomIcons()) {
+            if (safeTheme(draftTheme).hasCustomIcons()) {
                 items.add(UItem.asButton(ID_RESET_ALL, R.drawable.msg_reset, "Reset All Icons to Default").red());
                 items.add(UItem.asShadow(null));
             }
@@ -466,18 +519,19 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
 
     private void applySlotDescriptor(int slot, @Nullable String value) {
         String clean = value != null ? value.trim() : "";
+        EveExamModels.LeaderboardTheme cur = safeTheme(draftTheme);
         switch (slot) {
             case SLOT_HERO:
-                draftTheme = new EveExamModels.LeaderboardTheme(clean, draftTheme.rank1Icon, draftTheme.rank2Icon, draftTheme.rank3Icon);
+                draftTheme = new EveExamModels.LeaderboardTheme(clean, cur.rank1Icon, cur.rank2Icon, cur.rank3Icon);
                 break;
             case SLOT_RANK1:
-                draftTheme = new EveExamModels.LeaderboardTheme(draftTheme.heroIcon, clean, draftTheme.rank2Icon, draftTheme.rank3Icon);
+                draftTheme = new EveExamModels.LeaderboardTheme(cur.heroIcon, clean, cur.rank2Icon, cur.rank3Icon);
                 break;
             case SLOT_RANK2:
-                draftTheme = new EveExamModels.LeaderboardTheme(draftTheme.heroIcon, draftTheme.rank1Icon, clean, draftTheme.rank3Icon);
+                draftTheme = new EveExamModels.LeaderboardTheme(cur.heroIcon, cur.rank1Icon, clean, cur.rank3Icon);
                 break;
             case SLOT_RANK3:
-                draftTheme = new EveExamModels.LeaderboardTheme(draftTheme.heroIcon, draftTheme.rank1Icon, draftTheme.rank2Icon, clean);
+                draftTheme = new EveExamModels.LeaderboardTheme(cur.heroIcon, cur.rank1Icon, cur.rank2Icon, clean);
                 break;
             default:
                 break;
@@ -489,23 +543,26 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
     }
 
     private void syncPreviewAndRows() {
+        EveExamModels.LeaderboardTheme cur = safeTheme(draftTheme);
+        EveExamModels.LeaderboardTheme fallback = safeTheme(globalFallbackTheme);
         EveExamModels.LeaderboardTheme effective = globalMode
-                ? draftTheme
-                : draftTheme.resolveOver(globalFallbackTheme);
+                ? cur
+                : cur.resolveOver(fallback);
         if (previewHeader != null) {
-            previewHeader.bind(effective, globalMode, exam != null ? exam.examName : "", draftTheme.hasCustomIcons());
+            String examName = exam != null && exam.examName != null ? exam.examName : "";
+            previewHeader.bind(effective, globalMode, examName, cur.hasCustomIcons());
         }
         if (heroRow != null) {
-            heroRow.bind("lb_prev_hero", draftTheme.heroIcon, globalFallbackTheme.heroIcon, "\uD83C\uDFC6", globalMode);
+            heroRow.bind("lb_prev_hero", cur.heroIcon, fallback.heroIcon, "\uD83C\uDFC6", globalMode);
         }
         if (rank1Row != null) {
-            rank1Row.bind("lb_prev_r1", draftTheme.rank1Icon, globalFallbackTheme.rank1Icon, "\uD83E\uDD47", globalMode);
+            rank1Row.bind("lb_prev_r1", cur.rank1Icon, fallback.rank1Icon, "\uD83E\uDD47", globalMode);
         }
         if (rank2Row != null) {
-            rank2Row.bind("lb_prev_r2", draftTheme.rank2Icon, globalFallbackTheme.rank2Icon, "\uD83E\uDD48", globalMode);
+            rank2Row.bind("lb_prev_r2", cur.rank2Icon, fallback.rank2Icon, "\uD83E\uDD48", globalMode);
         }
         if (rank3Row != null) {
-            rank3Row.bind("lb_prev_r3", draftTheme.rank3Icon, globalFallbackTheme.rank3Icon, "\uD83E\uDD49", globalMode);
+            rank3Row.bind("lb_prev_r3", cur.rank3Icon, fallback.rank3Icon, "\uD83E\uDD49", globalMode);
         }
         updateSubtitle();
     }
@@ -547,9 +604,11 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
                         if (onSavedCallback != null) {
                             onSavedCallback.run();
                         }
-                        BulletinFactory.of(EveAdminLeaderboardThemeFragment.this)
-                                .createSimpleBulletin(R.raw.ic_save_to_gallery, "Reset to Global Default")
-                                .show();
+                        if (getParentActivity() != null && getFragmentView() != null) {
+                            BulletinFactory.of(EveAdminLeaderboardThemeFragment.this)
+                                    .createSimpleBulletin(R.raw.ic_save_to_gallery, "Reset to Global Default")
+                                    .show();
+                        }
                     }
 
                     @Override
@@ -557,9 +616,7 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
                         saving = false;
                         if (destroyed) return;
                         EveErrorReporter.reportAsyncFailure("EveAdminLeaderboardThemeFragment", "resetToGlobal", message, httpStatus);
-                        BulletinFactory.of(EveAdminLeaderboardThemeFragment.this)
-                                .createErrorBulletin(message != null ? message : "Reset failed")
-                                .show();
+                        showSafeErrorBulletin(message != null ? message : "Reset failed");
                     }
                 };
         repo.runWithAdminToken(cb, token -> {
@@ -592,10 +649,7 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
                         if (onSavedCallback != null) {
                             onSavedCallback.run();
                         }
-                        BulletinFactory.of(EveAdminLeaderboardThemeFragment.this)
-                                .createSimpleBulletin(R.raw.ic_save_to_gallery, "Leaderboard appearance saved")
-                                .show();
-                        finishFragment();
+                        EveAdminUiChrome.safeFinishWithBulletin(EveAdminLeaderboardThemeFragment.this, "Leaderboard appearance saved");
                     }
 
                     @Override
@@ -603,9 +657,7 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
                         saving = false;
                         if (destroyed) return;
                         EveErrorReporter.reportAsyncFailure("EveAdminLeaderboardThemeFragment", "saveTheme", message, httpStatus);
-                        BulletinFactory.of(EveAdminLeaderboardThemeFragment.this)
-                                .createErrorBulletin(message != null ? message : "Could not save leaderboard appearance")
-                                .show();
+                        showSafeErrorBulletin(message != null ? message : "Could not save leaderboard appearance");
                     }
                 };
         final EveExamModels.LeaderboardTheme toSave = draftTheme;
@@ -639,16 +691,17 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
         }
     }
 
-    private static String getSlotValue(EveExamModels.LeaderboardTheme theme, int slot) {
+    private static String getSlotValue(@Nullable EveExamModels.LeaderboardTheme theme, int slot) {
+        EveExamModels.LeaderboardTheme safe = safeTheme(theme);
         switch (slot) {
             case SLOT_HERO:
-                return theme.heroIcon;
+                return safe.heroIcon;
             case SLOT_RANK1:
-                return theme.rank1Icon;
+                return safe.rank1Icon;
             case SLOT_RANK2:
-                return theme.rank2Icon;
+                return safe.rank2Icon;
             case SLOT_RANK3:
-                return theme.rank3Icon;
+                return safe.rank3Icon;
             default:
                 return "";
         }

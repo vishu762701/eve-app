@@ -250,7 +250,7 @@ public class EveAdminRoleEditFragment extends BaseFragment {
                     @Override
                     public void onItemClick(int id) {
                         if (id == -1) {
-                            finishFragment();
+                            handleBack();
                         } else if (id == MENU_SAVE) {
                             confirmAndSaveAdmin();
                         }
@@ -271,6 +271,48 @@ public class EveAdminRoleEditFragment extends BaseFragment {
 
         fragmentView = chrome.rootView;
         return chrome.rootView;
+    }
+
+    @Override
+    public boolean onBackPressed(boolean invoked) {
+        if (isDirty()) {
+            if (invoked) {
+                handleBack();
+            }
+            return false;
+        }
+        return super.onBackPressed(invoked);
+    }
+
+    private boolean isDirty() {
+        if (isReadOnlyOwner() || saving) {
+            return false;
+        }
+        if (!selectedRights.equals(initialRights)) {
+            return true;
+        }
+        String initialTitle = existing != null && existing.customTitle != null ? existing.customTitle.trim() : "Moderator";
+        String currentTitle = titleInput != null && titleInput.getText() != null ? titleInput.getText().toString().trim() : initialTitle;
+        if (!TextUtils.equals(initialTitle, currentTitle)) {
+            return true;
+        }
+        if (existing == null && emailInput != null && emailInput.getText() != null) {
+            String initialEmail = prefilledEmail != null ? prefilledEmail : "";
+            String currentEmail = emailInput.getText().toString().trim().toLowerCase(Locale.US);
+            return !TextUtils.equals(initialEmail, currentEmail);
+        }
+        return false;
+    }
+
+    private void handleBack() {
+        if (saving) {
+            return;
+        }
+        if (!isDirty()) {
+            finishFragment();
+            return;
+        }
+        EveAdminUiChrome.showDiscardChangesDialog(this, this::finishFragment);
     }
 
     @Override

@@ -1,17 +1,14 @@
 # EVE App Handoff (Authoritative Base = `android/` & `backend/`)
-- **Branch / Release**: `main`, Consolidated 4-Phase Upgrade (Telegram Announcements + Reactions/Pin/`ThanosEffect`, Icon Popups & Launch Order, Customizable Fancy Leaderboard + Edge Cache).
-- **Phase 1 — Built-in Announcements = Telegram Channel UX + Reactions/Pin/`ThanosEffect`**:
-  - Backend: `0045_broadcast_reactions_and_pin.sql` (`notifications.is_pinned`, `broadcast_reactions` table), `GET/PUT /:id` (admin sent text edit), `POST /:id/pin`, `POST /:id/react`, plus `broadcast_reactions_pin_edit.test.mjs`.
-  - Android: `EveAnnouncementsFragment` + `EveTelegramPollCardView` + `EveExamModels` + `EveExamRepository` + `EveAdminContentRepository` — hides timestamps & `authorView`, outgoing right (Admin) vs incoming left (Student) Telegram bubbles/`160dp` stickers/`96dp`/`64dp` emojis, single-tap blurred `ItemOptions` with 7 quick reactions + reaction pills + Copy/Share/Edit/Pin+PinnedBanner/Delete (`ThanosEffect` particle vanish), polished glass bottom pill.
-- **Phase 2 — Telegram-Exact Icon Popups & Launch Order**:
-  - `EveExamTestsFragment.openTestLaunchDialog` upgraded to native `BottomSheet` with concise metadata (`"N Questions • M Min • -X Negative"` / `"No Negative"` + bold green `"✓ Best Score"`) and exact order (`Start Test`/`Retake Test` blue -> `Leaderboard` -> `Cancel` red).
-  - Converted `EveAdminGeneratedTestsFragment` and ALL `.setItems(...)` menus in `org/telegram/ui/eve/` to icon-based `BottomSheet` via `EveAdminDialogUi.showIconActionSheet`.
-- **Phase 3 — Admin-Customizable Fancy Leaderboard + Caching**:
-  - Backend: `0046_leaderboard_theme.sql`, `appConfig.ts`, `adminConfig.ts` (`PUT /config`, `PUT /app-config`, `POST /leaderboard-theme` with `applyToAllExams`), `exams.ts` (`PUT /:id`, `PUT /:id/leaderboard-theme` with `resetToGlobal`), `leaderboard.ts` (per-exam vs global theme resolution + Edge Cache purge), `leaderboard_theme.test.mjs`.
-  - Android: `EveAdminLeaderboardThemeFragment` (live preview + 4 animated slots via Avatar Constructor / `EditTextEmoji`, Global from `EveAdminControlCenterActivity` + Per-Exam from `EveAdminExamDetailFragment`), `EveLeaderboardFragment` (`88dp` Hero + Gold/Silver/Bronze Top-3 Podium + #4+ rows + 0ms SWR cache).
-- **Phase 4 — Verification**:
-  - Local `backend` (`npm run build && npm test`): **443/443 pass**; Python `.github/scripts` tests: **32/32 OK**; `verify_admin_ui_purity('.')`: **0 errors**; Android JVM tests & APK build run on single GitHub Actions CI run.
+- **Branch / Release**: `main`, Mission 1 of 6 (Leaderboard Appearance Crash Fix + Full Admin Audit + 6-Package UI Verifier Hardening), building on `ef048f28` (4-Phase Telegram Announcements, Icon Popups, Fancy Leaderboard; Worker/D1 `0001`–`0046` deployed via run `46797544968`).
+- **Mission 1 — Leaderboard Crash Fix (`EveAdminLeaderboardThemeFragment` + `EveAdminUiChrome`)**:
+  - Fixed missing `BaseFragment` SimpleActionBar/Glass/Admin-gate contract (`onFragmentCreate`, `useSimpleActionBar`, `useFadeDrawableForActionBar`, `getListViewForSimpleGlass`, `isSupportEdgeToEdge`, `drawEdgeNavigationBar`), missing `addTopSpace`, duplicate `UItem.asCustom` IDs (`id=0`), per-exam inheritance fallback bug (was copying global cache when `exam.leaderboardTheme == null`), and `EveAdminUiChrome.setup` null `fragment.getContext()` NPE when `getParentActivity() == null`.
+  - Added Robolectric regression test `EveAdminLeaderboardThemeTest` (global & per-exam lifecycle + chrome contract + inheritance).
+- **Mission 1 — Full Admin Audit Fixes**:
+  - Added `onBackPressed` unsaved-changes discard guards to `EveAdminRoleEditFragment`, `EveAdminFlaggedQuestionFixFragment`, `EveAdminPollCreateFragment`.
+  - Switched raw `presentFragment` calls to `EveAdminUiChrome.safePresentFragment` in `EveAdminExamDetailFragment`, `EveAdminControlCenterActivity`, `EveAdminInsightsAndSystemFragment`, `EveAdminContentAndCommsFragment`.
+  - Cleaned `EveAdminControlCenterActivity` (`Health & Incidents Board` moved from `Quality` to `System`, removed duplicate `pendingReports` badge on `Moderation Inbox`, RBAC-filtered global module search, consistent `"Exams"` title) + added `FlickerLoadingView`/`showErrorState` retry to `EveAdminInsightsAndSystemFragment`.
+- **Mission 1 — Verifier Hardening (`verify_telegram_port.py` + `PORT_MANIFEST.json`)**:
+  - Extended UI purity scanner to all 6 `org/telegram/ui/eve/` packages (`admin`, `exams`, `auth`, `polls`, `media`, `premium`) + recorded exact debt-ratchet baseline (`GradientDrawable`: `82`, `0xFF...`: `66`, custom `View`/`LinearLayout`/`FrameLayout`: `51`, legacy `ProgressBar` files: `2`). Added 3 verifier unit tests (`35/35 OK`).
 - **Next for Owner**:
-  1. Confirm GitHub Actions CI run green & install `Eve-debug-apk`.
-  2. Apply D1 migrations (`0045_broadcast_reactions_and_pin.sql`, `0046_leaderboard_theme.sql`) remotely (`npx wrangler d1 migrations apply eve-database --remote`) & deploy `backend/` Worker.
-  3. Verify Announcements, Popups, and Leaderboard Customization on physical device (`UNVERIFIED` locally).
+  1. Confirm Mission 1 single GitHub Actions `Build Eve APK` CI run green & install `Eve-debug-apk`.
+  2. Verify `"Leaderboard Appearance"` (Global & Per-Exam), Admin editors/search, and zero crash in logcat on physical device (`UNVERIFIED` on device).

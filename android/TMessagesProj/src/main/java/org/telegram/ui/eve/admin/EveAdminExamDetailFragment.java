@@ -671,13 +671,13 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 EveAdminDialogUi.showAvatarPlaybackPickerDialog(this, exam.avatarEmoji, this::saveExamAvatarPlayback);
                 break;
             case ID_MOCK_TESTS:
-                presentFragment(new EveAdminGeneratedTestsFragment(exam));
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminGeneratedTestsFragment(exam));
                 break;
             case ID_APPLY_DP_ALL_TESTS:
                 showApplyDpToAllTestsDialog();
                 break;
             case ID_QUESTION_BANK:
-                presentFragment(new EveAdminQuestionsFragment(exam));
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminQuestionsFragment(exam));
                 break;
             case ID_SYLLABUS:
                 showSyllabusActions();
@@ -696,7 +696,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 break;
             case ID_LAST_RUN_STATUS:
                 if ("failed".equalsIgnoreCase(exam.lastGenerationStatus)) {
-                    presentFragment(new EveAdminGeneratedTestsReviewFragment(EveAdminGeneratedTestsReviewFragment.TAB_FAILED));
+                    EveAdminUiChrome.safePresentFragment(this, new EveAdminGeneratedTestsReviewFragment(EveAdminGeneratedTestsReviewFragment.TAB_FAILED));
                 } else {
                     BulletinFactory.of(this).createSimpleBulletin(
                             R.raw.info,
@@ -705,10 +705,10 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 }
                 break;
             case ID_GENERATE_TEST:
-                presentFragment(new EveAdminExamPromptFragment(exam, allExams, this::notifyParentAndReload));
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminExamPromptFragment(exam, allExams, this::notifyParentAndReload));
                 break;
             case ID_OPEN_REVIEW_QUEUE:
-                presentFragment(new EveAdminGeneratedTestsReviewFragment());
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminGeneratedTestsReviewFragment());
                 break;
             case ID_ASSEMBLE_FROM_BANK:
                 assembleTestFromBank();
@@ -720,10 +720,10 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                         exam.parentExamId, exam.publishMode, exam.lastGenerationTimeMs, 0, exam.testNumber, 0,
                         false, exam.avatarUrl, exam.avatarEmoji, exam.avatarColor,
                         exam.syllabusUrl, exam.syllabusFileName, exam.cutoffs);
-                presentFragment(new EveExamTestsFragment(summary));
+                EveAdminUiChrome.safePresentFragment(this, new EveExamTestsFragment(summary));
                 break;
             case ID_LEADERBOARD_APPEARANCE:
-                presentFragment(new EveAdminLeaderboardThemeFragment(exam, this::notifyParentAndReload));
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminLeaderboardThemeFragment(exam, this::notifyParentAndReload));
                 break;
             case ID_TOGGLE_PUBLISH:
                 updatePublishMode((exam.isPaused() || exam.isArchived() || exam.isDraft()) ? "live" : "paused");
@@ -744,7 +744,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 if (item.id >= BASE_SUB_EXAM_ID) {
                     int idx = item.id - BASE_SUB_EXAM_ID;
                     if (idx >= 0 && idx < childSubExams.size()) {
-                        presentFragment(new EveAdminExamDetailFragment(
+                        EveAdminUiChrome.safePresentFragment(this, new EveAdminExamDetailFragment(
                                 childSubExams.get(idx), allTests, this::notifyParentAndReload));
                     }
                 }

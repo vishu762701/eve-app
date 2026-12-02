@@ -14,11 +14,13 @@ import unittest
 
 from verify_telegram_port import (
     PINNED_UPSTREAM_REVISION,
+    EVE_UI_PACKAGES,
     validate_manifest_structure,
     verify_manifest_files,
     verify_blocks,
     verify_repo_coverage,
     verify_admin_ui_purity,
+    measure_eve_ui_debt,
     run_verification,
 )
 
@@ -169,9 +171,13 @@ class TestTelegramPortVerifier(unittest.TestCase):
         self.assertTrue(any("Duplicate path" in e for e in errors))
 
     def _write_admin_ui_file(self, rel_name, content):
+        return self._write_eve_ui_file("admin", rel_name, content)
+
+    def _write_eve_ui_file(self, pkg, rel_name, content):
         target = os.path.join(
             self.repo_root,
-            "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin",
+            "android/TMessagesProj/src/main/java/org/telegram/ui/eve",
+            pkg,
             rel_name,
         )
         os.makedirs(os.path.dirname(target), exist_ok=True)
@@ -217,6 +223,104 @@ class TestTelegramPortVerifier(unittest.TestCase):
         self.assertIn("Jetpack Compose", joined)
         self.assertIn("XML setContentView", joined)
         self.assertIn("XML R.layout reference", joined)
+
+    def test_eve_ui_guard_scans_all_six_packages_for_forbidden_ui_and_base_classes(self):
+        self.assertEqual(set(EVE_UI_PACKAGES), {"admin", "exams", "auth", "polls", "media", "premium"})
+        for pkg in EVE_UI_PACKAGES:
+            self._write_eve_ui_file(
+                pkg,
+                f"Bad_{pkg}_Fragment.java",
+                f"package org.telegram.ui.eve.{pkg};\n"
+                "import android.widget.ProgressBar;\n"
+                "import android.widget.CheckBox;\n"
+                "import com.google.android.material.button.MaterialButton;\n"
+                f"public class Bad_{pkg}_Fragment extends AppCompatActivity {{\n"
+                "  void x() { LayoutInflater.from(null); setContentView(R.layout.x); }\n"
+                "}\n",
+            )
+        errors = verify_admin_ui_purity(self.repo_root)
+        joined = "\n".join(errors)
+        for pkg in EVE_UI_PACKAGES:
+            self.assertIn(f"eve/{pkg}/Bad_{pkg}_Fragment.java", joined)
+        self.assertIn("android.widget.ProgressBar", joined)
+        self.assertIn("android.widget.CheckBox", joined)
+        self.assertIn("Material Components", joined)
+        self.assertIn("XML LayoutInflater", joined)
+        self.assertIn("XML setContentView", joined)
+        self.assertIn("XML R.layout reference", joined)
+
+    def test_eve_ui_guard_allows_android_framework_r_layout_only(self):
+        self._write_eve_ui_file(
+            "media",
+            "LegacySpinnerFragment.java",
+            "package org.telegram.ui.eve.media;\n"
+            "public class LegacySpinnerFragment extends BaseFragment {\n"
+            "  int id = android.R.layout.simple_spinner_dropdown_item;\n"
+            "}\n",
+        )
+        self.assertEqual(verify_admin_ui_purity(self.repo_root), [])
+
+    def test_eve_ui_debt_ratchet_rejects_any_increase_above_baseline_and_allows_burndown(self):
+        self._write_eve_ui_file(
+            "exams",
+            "DebtSampleView.java",
+            "package org.telegram.ui.eve.exams;\n"
+            "public class DebtSampleView extends LinearLayout {\n"
+            "  void paint() { new GradientDrawable(); int c = 0xFF123456; }\n"
+            "}\n",
+        )
+        self._write_eve_ui_file(
+            "auth",
+            "LegacyAuthFragment.java",
+            "package org.telegram.ui.eve.auth;\n"
+            "import android.widget.ProgressBar;\n"
+            "public class LegacyAuthFragment extends BaseFragment {}\n",
+        )
+        debt, pb_files = measure_eve_ui_debt(self.repo_root)
+        self.assertEqual(debt["gradient_drawable_count"], 1)
+        self.assertEqual(debt["hardcoded_hex_color_count"], 1)
+        self.assertEqual(debt["custom_view_subclass_count"], 1)
+        self.assertEqual(
+            pb_files,
+            ["android/TMessagesProj/src/main/java/org/telegram/ui/eve/auth/LegacyAuthFragment.java"],
+        )
+
+        baseline_manifest = dict(self.valid_manifest)
+        baseline_manifest["ui_purity_baseline"] = {
+            "gradient_drawable_count": 1,
+            "hardcoded_hex_color_count": 1,
+            "custom_view_subclass_count": 1,
+            "legacy_progress_bar_files": pb_files,
+        }
+        self.assertEqual(verify_admin_ui_purity(self.repo_root, baseline_manifest), [])
+
+        # Burning debt down passes
+        higher_cap_manifest = dict(self.valid_manifest)
+        higher_cap_manifest["ui_purity_baseline"] = {
+            "gradient_drawable_count": 2,
+            "hardcoded_hex_color_count": 2,
+            "custom_view_subclass_count": 2,
+            "legacy_progress_bar_files": pb_files,
+        }
+        self.assertEqual(verify_admin_ui_purity(self.repo_root, higher_cap_manifest), [])
+
+        # Adding one more GradientDrawable, hex color, custom View, and ProgressBar fails
+        self._write_eve_ui_file(
+            "polls",
+            "ExtraDebtView.java",
+            "package org.telegram.ui.eve.polls;\n"
+            "import android.widget.ProgressBar;\n"
+            "public class ExtraDebtView extends FrameLayout {\n"
+            "  void paint() { new GradientDrawable(); int c = 0xFFABCDEF; }\n"
+            "}\n",
+        )
+        errors = verify_admin_ui_purity(self.repo_root, baseline_manifest)
+        joined = "\n".join(errors)
+        self.assertIn("UI debt regression for 'gradient_drawable_count'", joined)
+        self.assertIn("UI debt regression for 'hardcoded_hex_color_count'", joined)
+        self.assertIn("UI debt regression for 'custom_view_subclass_count'", joined)
+        self.assertIn("android.widget.ProgressBar", joined)
+        self.assertIn("UI debt regression for 'legacy_progress_bar_files'", joined)
 
 
 if __name__ == "__main__":
