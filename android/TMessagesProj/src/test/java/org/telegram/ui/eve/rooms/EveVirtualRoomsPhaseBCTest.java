@@ -38,6 +38,8 @@ import org.telegram.ui.eve.admin.EveAdminConfig;
 import org.telegram.ui.eve.admin.EveAdminRoomsFragment;
 import org.telegram.utils.localization.Localization;
 
+import java.lang.reflect.Method;
+
 /**
  * Unit tests for Mission 4 Phase B & C: dynamic multi-room peers, groups/direct roles,
  * slow mode, mutes, albums, GIFs, comment threads, and EveAdminRoomsFragment lifecycle.
@@ -208,11 +210,15 @@ public class EveVirtualRoomsPhaseBCTest {
     }
 
     @Test
-    public void adminRoomsFragment_lifecycleAndChromeContractSucceedsWithoutUiDebt() {
+    public void adminRoomsFragment_lifecycleAndChromeContractSucceedsWithoutUiDebt() throws Exception {
         Context context = ApplicationProvider.getApplicationContext();
         EveAdminRoomsFragment fragment = new EveAdminRoomsFragment();
-        assertTrue(fragment.useSimpleActionBar());
-        assertFalse(fragment.useFadeDrawableForActionBar());
+        Method useSimple = EveAdminRoomsFragment.class.getDeclaredMethod("useSimpleActionBar");
+        useSimple.setAccessible(true);
+        assertTrue((Boolean) useSimple.invoke(fragment));
+        Method useFade = EveAdminRoomsFragment.class.getDeclaredMethod("useFadeDrawableForActionBar");
+        useFade.setAccessible(true);
+        assertFalse((Boolean) useFade.invoke(fragment));
         assertTrue(fragment.isSupportEdgeToEdge());
         assertFalse(fragment.drawEdgeNavigationBar());
         assertEquals(EveAdminConfig.isAdminAvailable(), fragment.onFragmentCreate());
