@@ -161,23 +161,13 @@ public class EveAdminRoomsFragment extends BaseFragment {
             SimpleActionBarMenu menu = simpleActionBar.createMenu();
             menu.addItem(MENU_CREATE, R.drawable.msg_add, rp);
             EveAdminUiChrome.attachSearchItem(
-                    simpleActionBar,
                     menu,
                     MENU_SEARCH,
                     "Search rooms & groups",
                     rp,
-                    new EveAdminUiChrome.SearchQueryListener() {
-                        @Override
-                        public void onQueryChanged(@NonNull String query) {
-                            searchQuery = query;
-                            refreshList();
-                        }
-
-                        @Override
-                        public void onSearchClosed() {
-                            searchQuery = "";
-                            refreshList();
-                        }
+                    query -> {
+                        searchQuery = query != null ? query : "";
+                        refreshList();
                     });
         }
 
@@ -201,7 +191,7 @@ public class EveAdminRoomsFragment extends BaseFragment {
     @Override
     public void onFragmentDestroy() {
         destroyed = true;
-        autoSync.onDestroy();
+        autoSync.destroy();
         super.onFragmentDestroy();
     }
 
