@@ -37,6 +37,7 @@ import org.telegram.ui.eve.auth.EveBackendClient;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * Edge-to-Edge Home Screen Banners Manager supporting Image/GIF/Video banners,

@@ -297,11 +297,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                         }
                     }
                 },
-                () -> {
-                    if (headerView != null) {
-                        headerView.updateColors();
-                    }
-                }
+                null
         );
         listView = chrome.listView;
 

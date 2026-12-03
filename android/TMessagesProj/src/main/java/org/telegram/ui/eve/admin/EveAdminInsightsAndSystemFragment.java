@@ -341,7 +341,7 @@ public class EveAdminInsightsAndSystemFragment extends BaseFragment {
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_REV_GROSS,
                     IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
-                    R.drawable.msg_payment,
+                    R.drawable.msg_payment_card,
                     String.format(Locale.US, "Gross: \u20B9%d • 14d: \u20B9%d", revenue.grossRevenueInr, revenue.last14dRevenueInr),
                     String.format(Locale.US, "%d paid • %d pending • %d failed • %d refunded",
                             revenue.paidOrdersCount, revenue.pendingOrdersCount,
