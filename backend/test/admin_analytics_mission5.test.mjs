@@ -356,6 +356,11 @@ test("Mission 5 Analytics Routes: Weak topics, Funnel, Question Quality, Content
   assert.equal(funnel.activeStudents30d, 2);
   assert.equal(funnel.retention7dPct, 33.3);
   assert.equal(funnel.retention30dPct, 66.7);
+  assert.ok(Array.isArray(funnel.perExamFunnel));
+  assert.equal(funnel.perExamFunnel[0].examId, "exam_a");
+  assert.equal(funnel.perExamFunnel[0].sessionsStarted, 3);
+  assert.equal(funnel.perExamFunnel[0].completedAttempts, 3);
+  assert.equal(funnel.perExamFunnel[0].completionRatePct, 100);
 
   // 3. Question quality assertion
   const qual = (await (await req("/api/admin/analytics/question-quality?limit=10")).json()).data;
@@ -380,6 +385,7 @@ test("Mission 5 Analytics Routes: Weak topics, Funnel, Question Quality, Content
   const rev = (await (await req("/api/admin/analytics/revenue")).json()).data;
   assert.equal(rev.grossRevenueInr, 298);
   assert.equal(rev.last7dRevenueInr, 199);
+  assert.equal(rev.last14dRevenueInr, 199);
   assert.equal(rev.last30dRevenueInr, 298);
   assert.equal(rev.paidOrdersCount, 2);
   assert.equal(rev.failedOrdersCount, 1);
@@ -387,4 +393,5 @@ test("Mission 5 Analytics Routes: Weak topics, Funnel, Question Quality, Content
   assert.equal(rev.activeSubscribers, 2);
   assert.equal(rev.lifetimeSubscribers, 1);
   assert.equal(rev.expiringSoon7d, 1);
+  assert.equal(rev.daily14dBreakdown.length, 14);
 });

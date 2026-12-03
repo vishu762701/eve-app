@@ -202,6 +202,62 @@ adminAnalyticsRoutes.get("/analytics/funnel", requirePermission("view_analytics_
         .first<any>(),
     ]);
 
+    // Per-exam completion rates (maps exam_key / sub-test prefix to parent exam)
+    const [{ results: sessionExamRows }, { results: attemptExamRows }, { results: examMetaRows }] = await Promise.all([
+      db.prepare(`SELECT exam_key, COUNT(*) AS cnt FROM attempt_sessions GROUP BY exam_key`).all<any>(),
+      db.prepare(`SELECT exam_id, MAX(exam_name) AS exam_name, COUNT(*) AS cnt FROM attempts WHERE COALESCE(counted, 1) = 1 GROUP BY exam_id`).all<any>(),
+      db.prepare(`SELECT id, exam_name FROM exams WHERE COALESCE(publish_mode, 'inherit') <> 'archived'`).all<any>(),
+    ]);
+
+    const perExamMap = new Map<string, { examId: string; examName: string; sessionsStarted: number; completedAttempts: number }>();
+    for (const ex of examMetaRows || []) {
+      const eid = String(ex.id || "");
+      if (eid) {
+        perExamMap.set(eid, { examId: eid, examName: String(ex.exam_name || eid), sessionsStarted: 0, completedAttempts: 0 });
+      }
+    }
+    const baseId = (rawKey: string) => {
+      const idx = rawKey.indexOf("__");
+      return idx > 0 ? rawKey.slice(0, idx) : rawKey;
+    };
+    for (const s of sessionExamRows || []) {
+      const rawKey = String(s.exam_key || "");
+      const eid = perExamMap.has(rawKey) ? rawKey : baseId(rawKey);
+      if (!eid) continue;
+      const cur = perExamMap.get(eid) || { examId: eid, examName: eid, sessionsStarted: 0, completedAttempts: 0 };
+      cur.sessionsStarted += Number(s.cnt || 0);
+      perExamMap.set(eid, cur);
+    }
+    for (const a of attemptExamRows || []) {
+      const rawId = String(a.exam_id || "");
+      const eid = perExamMap.has(rawId) ? rawId : baseId(rawId);
+      if (!eid) continue;
+      const cur = perExamMap.get(eid) || { examId: eid, examName: String(a.exam_name || eid), sessionsStarted: 0, completedAttempts: 0 };
+      if (!cur.examName || cur.examName === cur.examId) {
+        cur.examName = String(a.exam_name || cur.examName);
+      }
+      cur.completedAttempts += Number(a.cnt || 0);
+      perExamMap.set(eid, cur);
+    }
+
+    const perExamFunnel = Array.from(perExamMap.values())
+      .filter((x) => x.sessionsStarted > 0 || x.completedAttempts > 0)
+      .map((x) => {
+        const denom = x.sessionsStarted > 0 ? x.sessionsStarted : x.completedAttempts;
+        return {
+          examId: x.examId,
+          examName: x.examName,
+          sessionsStarted: x.sessionsStarted,
+          completedAttempts: x.completedAttempts,
+          completionRatePct: Math.min(100, pct(x.completedAttempts, denom)),
+        };
+      })
+      .sort((a, b) => {
+        const byStart = (b.sessionsStarted + b.completedAttempts) - (a.sessionsStarted + a.completedAttempts);
+        return byStart !== 0 ? byStart : a.examName.localeCompare(b.examName);
+      })
+      .slice(0, 25);
+
     const totalUsers = Number(usersAgg?.total_users || 0);
     const activeAccounts = Number(usersAgg?.active_accounts || 0);
     const active7d = Number(usersAgg?.active_7d || 0);
@@ -236,6 +292,7 @@ adminAnalyticsRoutes.get("/analytics/funnel", requirePermission("view_analytics_
         repeatAttemptRatePct: pct(repeatUsers, studentsCompleted),
         retention7dPct: pct(active7d, activeAccounts),
         retention30dPct: pct(active30d, activeAccounts),
+        perExamFunnel,
       },
     });
   } catch (err: any) {
@@ -558,9 +615,11 @@ adminAnalyticsRoutes.get("/analytics/content-gaps", requirePermission("view_anal
 adminAnalyticsRoutes.get("/analytics/revenue", requirePermission("manage_premium"), async (c) => {
   const db = getReadDb(c.env.DB);
   const now = Date.now();
-  const sevenDaysAgo = now - 7 * 24 * 60 * 60 * 1000;
-  const thirtyDaysAgo = now - 30 * 24 * 60 * 60 * 1000;
-  const nextSevenDays = now + 7 * 24 * 60 * 60 * 1000;
+  const oneDayMs = 24 * 60 * 60 * 1000;
+  const sevenDaysAgo = now - 7 * oneDayMs;
+  const fourteenDaysAgo = now - 14 * oneDayMs;
+  const thirtyDaysAgo = now - 30 * oneDayMs;
+  const nextSevenDays = now + 7 * oneDayMs;
 
   try {
     const [{ results: orderRows }, entAgg] = await Promise.all([
@@ -581,11 +640,19 @@ adminAnalyticsRoutes.get("/analytics/revenue", requirePermission("manage_premium
 
     let grossRevenueInr = 0;
     let last7dRevenueInr = 0;
+    let last14dRevenueInr = 0;
     let last30dRevenueInr = 0;
     let paidOrdersCount = 0;
     let failedOrdersCount = 0;
     let pendingOrdersCount = 0;
     let refundedOrdersCount = 0;
+
+    // 14-day UTC daily buckets (oldest -> today)
+    const dayBucketMap = new Map<string, { date: string; revenueInr: number; paidCount: number }>();
+    for (let offset = 13; offset >= 0; offset--) {
+      const dateStr = new Date(now - offset * oneDayMs).toISOString().slice(0, 10);
+      dayBucketMap.set(dateStr, { date: dateStr, revenueInr: 0, paidCount: 0 });
+    }
 
     for (const o of orderRows || []) {
       const status = String(o.status || "").toUpperCase();
@@ -597,7 +664,16 @@ adminAnalyticsRoutes.get("/analytics/revenue", requirePermission("manage_premium
         paidOrdersCount += 1;
         grossRevenueInr += amount;
         if (ts >= sevenDaysAgo) last7dRevenueInr += amount;
+        if (ts >= fourteenDaysAgo) last14dRevenueInr += amount;
         if (ts >= thirtyDaysAgo) last30dRevenueInr += amount;
+        if (ts > 0) {
+          const dayKey = new Date(ts).toISOString().slice(0, 10);
+          const bucket = dayBucketMap.get(dayKey);
+          if (bucket) {
+            bucket.revenueInr += amount;
+            bucket.paidCount += 1;
+          }
+        }
       } else if (status === "REFUNDED") {
         refundedOrdersCount += 1;
       } else if (status === "FAILED" || status === "EXPIRED" || ((status === "CREATED" || status === "PENDING") && exp > 0 && exp <= now)) {
@@ -609,6 +685,7 @@ adminAnalyticsRoutes.get("/analytics/revenue", requirePermission("manage_premium
 
     const totalOrders = (orderRows || []).length;
     const finalizedAttempts = paidOrdersCount + failedOrdersCount;
+    const daily14dBreakdown = Array.from(dayBucketMap.values());
 
     return c.json({
       success: true,
@@ -616,6 +693,7 @@ adminAnalyticsRoutes.get("/analytics/revenue", requirePermission("manage_premium
         currency: "INR",
         grossRevenueInr,
         last7dRevenueInr,
+        last14dRevenueInr,
         last30dRevenueInr,
         totalOrders,
         paidOrdersCount,
@@ -626,6 +704,7 @@ adminAnalyticsRoutes.get("/analytics/revenue", requirePermission("manage_premium
         activeSubscribers: Number(entAgg?.active_subscribers || 0),
         lifetimeSubscribers: Number(entAgg?.lifetime_subscribers || 0),
         expiringSoon7d: Number(entAgg?.expiring_7d || 0),
+        daily14dBreakdown,
       },
     });
   } catch (err: any) {

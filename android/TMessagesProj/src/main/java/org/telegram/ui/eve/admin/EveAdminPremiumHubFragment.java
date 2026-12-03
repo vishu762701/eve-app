@@ -40,6 +40,8 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
     private static final int ID_PLAN_UPI_QR = 101;
     private static final int ID_SUBSCRIBERS = 102;
     private static final int ID_PAYMENT_ORDERS = 103;
+    private static final int ID_REV_SUMMARY = 104;
+    private static final int ID_REV_14D = 105;
     private static final int ID_RESET_DEMO_PLAN = 201;
     private static final int ID_CLEAR_TEST_ORDERS = 202;
 
@@ -51,6 +53,7 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
     private int totalSubscribersCount = -1;
     private int pendingOrdersCount = -1;
     private int totalOrdersCount = -1;
+    @Nullable private EveAdminModels.RevenueAnalyticsData revenueData;
 
     @Override
     public boolean onFragmentCreate() {
@@ -127,15 +130,34 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
         super.onFragmentDestroy();
     }
 
+    private static final class HubSummary {
+        final int activeSubs;
+        final int totalSubs;
+        final int pendingOrd;
+        final int totalOrd;
+        @Nullable final EveAdminModels.RevenueAnalyticsData revenue;
+
+        HubSummary(int activeSubs, int totalSubs, int pendingOrd, int totalOrd, @Nullable EveAdminModels.RevenueAnalyticsData revenue) {
+            this.activeSubs = activeSubs;
+            this.totalSubs = totalSubs;
+            this.pendingOrd = pendingOrd;
+            this.totalOrd = totalOrd;
+            this.revenue = revenue;
+        }
+    }
+
     private void loadLiveCounts() {
-        EveAdminRepository.ResultCallback<int[]> cb = new EveAdminRepository.ResultCallback<int[]>() {
+        EveAdminRepository.ResultCallback<HubSummary> cb = new EveAdminRepository.ResultCallback<HubSummary>() {
             @Override
-            public void onSuccess(int[] counts) {
-                if (destroyed || counts == null || counts.length < 4) return;
-                activeSubscribersCount = counts[0];
-                totalSubscribersCount = counts[1];
-                pendingOrdersCount = counts[2];
-                totalOrdersCount = counts[3];
+            public void onSuccess(HubSummary counts) {
+                if (destroyed || counts == null) return;
+                activeSubscribersCount = counts.activeSubs;
+                totalSubscribersCount = counts.totalSubs;
+                pendingOrdersCount = counts.pendingOrd;
+                totalOrdersCount = counts.totalOrd;
+                if (counts.revenue != null) {
+                    revenueData = counts.revenue;
+                }
                 if (listView != null && listView.adapter != null) {
                     listView.adapter.update(true);
                 }
@@ -151,6 +173,7 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
             int totalSubs = 0;
             int pending = 0;
             int totalOrd = 0;
+            EveAdminModels.RevenueAnalyticsData rev = null;
             try {
                 List<EveAdminModels.PremiumUserItem> subs = repo.fetchPremiumUsers(token);
                 totalSubs = subs != null ? subs.size() : 0;
@@ -174,7 +197,11 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
                 }
             } catch (Throwable ignored) {
             }
-            repo.postSuccess(cb, new int[]{active, totalSubs, pending, totalOrd});
+            try {
+                rev = repo.fetchRevenueAnalytics(token);
+            } catch (Throwable ignored) {
+            }
+            repo.postSuccess(cb, new HubSummary(active, totalSubs, pending, totalOrd, rev));
         });
     }
 
@@ -217,6 +244,30 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
         ));
         items.add(UItem.asShadow("Payments from UPI/QR are processed asynchronously via payment provider webhooks."));
 
+        if (revenueData != null) {
+            items.add(UItem.asHeader("Revenue & Refund Summary"));
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_REV_SUMMARY,
+                    IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
+                    R.drawable.msg_stats,
+                    String.format(Locale.US, "Gross Revenue: \u20B9%d", revenueData.grossRevenueInr),
+                    String.format(Locale.US, "%d paid • %d pending • %d failed • %d refunded",
+                            revenueData.paidOrdersCount, revenueData.pendingOrdersCount,
+                            revenueData.failedOrdersCount, revenueData.refundedOrdersCount),
+                    revenueData.paidOrdersCount + " paid"
+            ));
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_REV_14D,
+                    IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
+                    R.drawable.msg_calendar2,
+                    String.format(Locale.US, "14-Day Revenue: \u20B9%d", revenueData.last14dRevenueInr),
+                    String.format(Locale.US, "7d: \u20B9%d • 30d: \u20B9%d • %.1f%% success rate",
+                            revenueData.last7dRevenueInr, revenueData.last30dRevenueInr, revenueData.orderSuccessRatePct),
+                    "Breakdown"
+            ));
+            items.add(UItem.asShadow("Tap 14-Day Revenue above for daily paid order totals."));
+        }
+
         items.add(UItem.asHeader("Clean Demo Data"));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_RESET_DEMO_PLAN,
@@ -244,11 +295,37 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
             EveAdminUiChrome.safePresentFragment(this, new EveAdminPremiumUsersFragment());
         } else if (item.id == ID_PAYMENT_ORDERS) {
             EveAdminUiChrome.safePresentFragment(this, new EveAdminPaymentsFragment());
+        } else if (item.id == ID_REV_SUMMARY || item.id == ID_REV_14D) {
+            showRevenueBreakdownDialog();
         } else if (item.id == ID_RESET_DEMO_PLAN) {
             confirmResetDemoPlan();
         } else if (item.id == ID_CLEAR_TEST_ORDERS) {
             confirmClearTestOrders();
         }
+    }
+
+    private void showRevenueBreakdownDialog() {
+        Activity act = getParentActivity();
+        if (act == null || revenueData == null) return;
+        StringBuilder sb = new StringBuilder();
+        sb.append(String.format(Locale.US, "Gross: \u20B9%d | 30d: \u20B9%d | 14d: \u20B9%d | 7d: \u20B9%d\n",
+                revenueData.grossRevenueInr, revenueData.last30dRevenueInr, revenueData.last14dRevenueInr, revenueData.last7dRevenueInr));
+        sb.append(String.format(Locale.US, "Orders: %d paid, %d pending, %d failed, %d refunded\n\n",
+                revenueData.paidOrdersCount, revenueData.pendingOrdersCount, revenueData.failedOrdersCount, revenueData.refundedOrdersCount));
+        sb.append("Last 14 Days:\n");
+        if (revenueData.daily14dBreakdown.isEmpty()) {
+            sb.append("No daily entries.");
+        } else {
+            for (EveAdminModels.DailyRevenuePoint p : revenueData.daily14dBreakdown) {
+                sb.append(p.date).append("  \u2022  \u20B9").append(p.revenueInr)
+                        .append(" (").append(p.paidCount).append(" paid)\n");
+            }
+        }
+        showDialog(new AlertDialog.Builder(act, getResourceProvider())
+                .setTitle("14-Day Revenue & Orders")
+                .setMessage(sb.toString().trim())
+                .setPositiveButton(LocaleController.getString(R.string.OK), null)
+                .create());
     }
 
     private void confirmResetDemoPlan() {

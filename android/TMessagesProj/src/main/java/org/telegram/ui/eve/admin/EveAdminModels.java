@@ -2261,6 +2261,27 @@ public final class EveAdminModels {
         }
     }
 
+    public static final class ExamFunnelItem {
+        public final String examId;
+        public final String examName;
+        public final int sessionsStarted;
+        public final int completedAttempts;
+        public final double completionRatePct;
+
+        public ExamFunnelItem(
+                String examId,
+                String examName,
+                int sessionsStarted,
+                int completedAttempts,
+                double completionRatePct) {
+            this.examId = examId != null ? examId : "";
+            this.examName = examName != null ? examName : "";
+            this.sessionsStarted = Math.max(0, sessionsStarted);
+            this.completedAttempts = Math.max(0, completedAttempts);
+            this.completionRatePct = Math.max(0.0, completionRatePct);
+        }
+    }
+
     public static final class FunnelAnalyticsData {
         public final int totalUsers;
         public final int totalStudents;
@@ -2277,6 +2298,7 @@ public final class EveAdminModels {
         public final double repeatAttemptRatePct;
         public final double retention7dPct;
         public final double retention30dPct;
+        public final List<ExamFunnelItem> perExamFunnel;
 
         public FunnelAnalyticsData(
                 int totalUsers,
@@ -2294,6 +2316,29 @@ public final class EveAdminModels {
                 double repeatAttemptRatePct,
                 double retention7dPct,
                 double retention30dPct) {
+            this(totalUsers, totalStudents, studentsStarted, studentsCompleted, repeatStudents,
+                    activeStudents7d, activeStudents30d, totalSessionsStarted, totalCompletedAttempts,
+                    abandonedSessions, activationRatePct, sessionCompletionRatePct, repeatAttemptRatePct,
+                    retention7dPct, retention30dPct, Collections.emptyList());
+        }
+
+        public FunnelAnalyticsData(
+                int totalUsers,
+                int totalStudents,
+                int studentsStarted,
+                int studentsCompleted,
+                int repeatStudents,
+                int activeStudents7d,
+                int activeStudents30d,
+                int totalSessionsStarted,
+                int totalCompletedAttempts,
+                int abandonedSessions,
+                double activationRatePct,
+                double sessionCompletionRatePct,
+                double repeatAttemptRatePct,
+                double retention7dPct,
+                double retention30dPct,
+                List<ExamFunnelItem> perExamFunnel) {
             this.totalUsers = Math.max(0, totalUsers);
             this.totalStudents = Math.max(0, totalStudents);
             this.studentsStarted = Math.max(0, studentsStarted);
@@ -2309,6 +2354,7 @@ public final class EveAdminModels {
             this.repeatAttemptRatePct = Math.max(0.0, repeatAttemptRatePct);
             this.retention7dPct = Math.max(0.0, retention7dPct);
             this.retention30dPct = Math.max(0.0, retention30dPct);
+            this.perExamFunnel = perExamFunnel != null ? perExamFunnel : Collections.emptyList();
         }
 
         public static FunnelAnalyticsData fromJson(JSONObject data) {
@@ -2431,10 +2477,23 @@ public final class EveAdminModels {
         }
     }
 
+    public static final class DailyRevenuePoint {
+        public final String date;
+        public final long revenueInr;
+        public final int paidCount;
+
+        public DailyRevenuePoint(String date, long revenueInr, int paidCount) {
+            this.date = date != null ? date : "";
+            this.revenueInr = Math.max(0L, revenueInr);
+            this.paidCount = Math.max(0, paidCount);
+        }
+    }
+
     public static final class RevenueAnalyticsData {
         public final String currency;
         public final long grossRevenueInr;
         public final long last7dRevenueInr;
+        public final long last14dRevenueInr;
         public final long last30dRevenueInr;
         public final int totalOrders;
         public final int paidOrdersCount;
@@ -2445,6 +2504,7 @@ public final class EveAdminModels {
         public final int activeSubscribers;
         public final int lifetimeSubscribers;
         public final int expiringSoon7d;
+        public final List<DailyRevenuePoint> daily14dBreakdown;
 
         public RevenueAnalyticsData(
                 String currency,
@@ -2460,9 +2520,31 @@ public final class EveAdminModels {
                 int activeSubscribers,
                 int lifetimeSubscribers,
                 int expiringSoon7d) {
+            this(currency, grossRevenueInr, last7dRevenueInr, last7dRevenueInr, last30dRevenueInr,
+                    totalOrders, paidOrdersCount, failedOrdersCount, pendingOrdersCount, refundedOrdersCount,
+                    orderSuccessRatePct, activeSubscribers, lifetimeSubscribers, expiringSoon7d, Collections.emptyList());
+        }
+
+        public RevenueAnalyticsData(
+                String currency,
+                long grossRevenueInr,
+                long last7dRevenueInr,
+                long last14dRevenueInr,
+                long last30dRevenueInr,
+                int totalOrders,
+                int paidOrdersCount,
+                int failedOrdersCount,
+                int pendingOrdersCount,
+                int refundedOrdersCount,
+                double orderSuccessRatePct,
+                int activeSubscribers,
+                int lifetimeSubscribers,
+                int expiringSoon7d,
+                List<DailyRevenuePoint> daily14dBreakdown) {
             this.currency = currency != null && !currency.isEmpty() ? currency : "INR";
             this.grossRevenueInr = Math.max(0L, grossRevenueInr);
             this.last7dRevenueInr = Math.max(0L, last7dRevenueInr);
+            this.last14dRevenueInr = Math.max(0L, last14dRevenueInr);
             this.last30dRevenueInr = Math.max(0L, last30dRevenueInr);
             this.totalOrders = Math.max(0, totalOrders);
             this.paidOrdersCount = Math.max(0, paidOrdersCount);
@@ -2473,6 +2555,7 @@ public final class EveAdminModels {
             this.activeSubscribers = Math.max(0, activeSubscribers);
             this.lifetimeSubscribers = Math.max(0, lifetimeSubscribers);
             this.expiringSoon7d = Math.max(0, expiringSoon7d);
+            this.daily14dBreakdown = daily14dBreakdown != null ? daily14dBreakdown : Collections.emptyList();
         }
 
         public static RevenueAnalyticsData fromJson(JSONObject data) {

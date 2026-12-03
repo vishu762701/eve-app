@@ -15,6 +15,7 @@ import org.telegram.ui.ActionBar.SimpleActionBarMenu;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.IconBackgroundColors;
+import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
@@ -37,6 +38,7 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
     private static final int ID_RETRY = 101;
     private static final int ID_RANGE_CHIPS = 150;
     private static final int ID_BAR_CHART = 160;
+    private static final int ID_FILTER_TOPIC_EXAM = 170;
     private static final int ID_SUM_ATTEMPTS = 201;
     private static final int ID_SUM_EXAMS = 202;
     private static final int ID_SUM_AVG = 203;
@@ -52,6 +54,7 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
     private List<EveAdminModels.QuestionAnalyticsItem> questionAnalytics = Collections.emptyList();
     private List<EveAdminModels.WeakTopicItem> weakTopics = Collections.emptyList();
     private List<EveAdminModels.QuestionQualityItem> questionQuality = Collections.emptyList();
+    @Nullable private EveAdminModels.AdminExamItem selectedTopicExam;
     private String searchQuery = "";
     private int selectedDays = 0;
     private boolean loading = true;
@@ -276,16 +279,17 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
                 EveErrorReporter.report("EveAdminExamAnalyticsFragment", "fetchQuestionAnalytics partial failure", t);
                 qList = Collections.emptyList();
             }
+            String scopedExamId = selectedTopicExam != null ? selectedTopicExam.id : null;
             List<EveAdminModels.WeakTopicItem> topicsList;
             try {
-                topicsList = repo.fetchWeakTopics(token, null);
+                topicsList = repo.fetchWeakTopics(token, scopedExamId);
             } catch (Throwable t) {
                 EveErrorReporter.report("EveAdminExamAnalyticsFragment", "fetchWeakTopics partial failure", t);
                 topicsList = Collections.emptyList();
             }
             List<EveAdminModels.QuestionQualityItem> qualList;
             try {
-                qualList = repo.fetchQuestionQuality(token, null, 25);
+                qualList = repo.fetchQuestionQuality(token, scopedExamId, 25);
             } catch (Throwable t) {
                 EveErrorReporter.report("EveAdminExamAnalyticsFragment", "fetchQuestionQuality partial failure", t);
                 qualList = Collections.emptyList();
@@ -429,6 +433,17 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
 
         List<EveAdminModels.WeakTopicItem> visibleTopics = getFilteredWeakTopics();
         items.add(UItem.asHeader("Weak Topics (Lowest Accuracy)"));
+        String scopeLabel = selectedTopicExam != null
+                ? EveAnimatedEmojiHelper.stripMarkupToPlainText(selectedTopicExam.examName)
+                : "All Exams";
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_FILTER_TOPIC_EXAM,
+                selectedTopicExam != null ? IconBackgroundColors.BLUE.top : IconBackgroundColors.PURPLE.top,
+                selectedTopicExam != null ? IconBackgroundColors.BLUE.bottom : IconBackgroundColors.PURPLE.bottom,
+                R.drawable.menu_tag_filter,
+                "Exam Scope: " + scopeLabel,
+                "Filter Weak Topics & Question Quality by specific exam",
+                selectedTopicExam != null ? "Filtered" : "All"));
         if (visibleTopics.isEmpty()) {
             items.add(UItem.asShadow("No topic accuracy metrics recorded yet."));
         } else {
@@ -481,7 +496,7 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
                         subSb.toString(),
                         badge));
             }
-            items.add(UItem.asShadow("Combines student reports, high wrong rates, skip spikes & timing anomalies."));
+            items.add(UItem.asShadow("Combines student reports, high wrong rates, skip spikes & timing anomalies. Tap any question to edit."));
         }
     }
 
@@ -544,11 +559,156 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
             reload();
             return;
         }
+        if (item.id == ID_FILTER_TOPIC_EXAM) {
+            if (selectedTopicExam != null && view != null) {
+                ItemOptions options = ItemOptions.makeOptions(this, view);
+                options.add(R.drawable.menu_tag_filter, "Change Exam Filter", this::openTopicExamPicker);
+                options.add(R.drawable.msg_reset, "Show All Exams", () -> {
+                    selectedTopicExam = null;
+                    updateList();
+                    reload();
+                });
+                options.show();
+            } else {
+                openTopicExamPicker();
+            }
+            return;
+        }
+        if (item.id >= BASE_QUALITY_ID) {
+            int qIdx = item.id - BASE_QUALITY_ID;
+            List<EveAdminModels.QuestionQualityItem> visibleQual = getFilteredQuality();
+            if (qIdx >= 0 && qIdx < visibleQual.size()) {
+                openQualityQuestionEditor(visibleQual.get(qIdx));
+            }
+            return;
+        }
         int idx = item.id - BASE_EXAM_ID;
         List<EveAdminModels.ExamAnalyticsItem> visible = getFilteredAnalytics();
         if (idx >= 0 && idx < visible.size()) {
             openExamDetail(visible.get(idx));
         }
+    }
+
+    private void openTopicExamPicker() {
+        EveAdminModels.DashboardSnapshot snap = repo.getCachedSnapshot();
+        List<EveAdminModels.AdminExamItem> exams = snap != null ? snap.exams : null;
+        EveAdminUiChrome.safePresentFragment(this, new EveAdminExamPickerFragment(
+                "Filter Analytics by Exam",
+                "Scope Weak Topics & Question Quality",
+                "analytics_weak_topic_exam_id",
+                exams,
+                (picker, picked, all) -> {
+                    selectedTopicExam = picked;
+                    picker.finishFragment();
+                    updateList();
+                    reload();
+                }));
+    }
+
+    private void openQualityQuestionEditor(EveAdminModels.QuestionQualityItem qq) {
+        if (openingExam || destroyed || qq == null || TextUtils.isEmpty(qq.questionId)) return;
+        openingExam = true;
+        BulletinFactory.of(this).createSimpleBulletin(R.raw.info, "Loading question for edit...").show();
+
+        EveAdminModels.AdminExamItem cachedExam = findExamById(qq.examId);
+        if (cachedExam != null) {
+            loadQuestionAndPresentEditor(cachedExam, qq.questionId);
+            return;
+        }
+        repo.loadExamsCatalogAsync(new EveAdminRepository.ResultCallback<EveAdminRepository.ExamsCatalogData>() {
+            @Override
+            public void onSuccess(EveAdminRepository.ExamsCatalogData data) {
+                if (destroyed) {
+                    openingExam = false;
+                    return;
+                }
+                EveAdminModels.AdminExamItem matched = null;
+                if (data != null && data.exams != null) {
+                    for (EveAdminModels.AdminExamItem ex : data.exams) {
+                        if (ex != null && qq.examId.equals(ex.id)) {
+                            matched = ex;
+                            break;
+                        }
+                    }
+                }
+                if (matched == null && data != null && data.exams != null && !data.exams.isEmpty()) {
+                    String prefixId = qq.examId.contains("__") ? qq.examId.substring(0, qq.examId.indexOf("__")) : qq.examId;
+                    for (EveAdminModels.AdminExamItem ex : data.exams) {
+                        if (ex != null && prefixId.equals(ex.id)) {
+                            matched = ex;
+                            break;
+                        }
+                    }
+                }
+                if (matched == null) {
+                    openingExam = false;
+                    BulletinFactory.of(EveAdminExamAnalyticsFragment.this)
+                            .createErrorBulletin("Parent exam not found for this question.").show();
+                    return;
+                }
+                loadQuestionAndPresentEditor(matched, qq.questionId);
+            }
+
+            @Override
+            public void onError(String message, int httpStatus) {
+                openingExam = false;
+                if (!destroyed) {
+                    BulletinFactory.of(EveAdminExamAnalyticsFragment.this).createErrorBulletin(message).show();
+                }
+            }
+        });
+    }
+
+    @Nullable
+    private EveAdminModels.AdminExamItem findExamById(String rawExamId) {
+        if (TextUtils.isEmpty(rawExamId)) return null;
+        String baseId = rawExamId.contains("__") ? rawExamId.substring(0, rawExamId.indexOf("__")) : rawExamId;
+        EveAdminModels.DashboardSnapshot cached = repo.getCachedSnapshot();
+        if (cached != null && cached.exams != null) {
+            for (EveAdminModels.AdminExamItem ex : cached.exams) {
+                if (ex != null && (rawExamId.equals(ex.id) || baseId.equals(ex.id))) return ex;
+            }
+        }
+        EveAdminRepository.ExamsCatalogData cat = repo.getCachedExamsCatalog();
+        if (cat != null && cat.exams != null) {
+            for (EveAdminModels.AdminExamItem ex : cat.exams) {
+                if (ex != null && (rawExamId.equals(ex.id) || baseId.equals(ex.id))) return ex;
+            }
+        }
+        return null;
+    }
+
+    private void loadQuestionAndPresentEditor(EveAdminModels.AdminExamItem parentExam, String questionId) {
+        EveAdminRepository.ResultCallback<EveAdminModels.AdminQuestionItem> qCb =
+                new EveAdminRepository.ResultCallback<EveAdminModels.AdminQuestionItem>() {
+                    @Override
+                    public void onSuccess(EveAdminModels.AdminQuestionItem q) {
+                        openingExam = false;
+                        if (destroyed) return;
+                        if (q == null) {
+                            EveAdminUiChrome.safePresentFragment(
+                                    EveAdminExamAnalyticsFragment.this,
+                                    new EveAdminQuestionsFragment(parentExam));
+                            return;
+                        }
+                        EveAdminUiChrome.safePresentFragment(
+                                EveAdminExamAnalyticsFragment.this,
+                                new EveAdminQuestionEditorFragment(parentExam, q, null, EveAdminExamAnalyticsFragment.this::reload));
+                    }
+
+                    @Override
+                    public void onError(String message, int httpStatus) {
+                        openingExam = false;
+                        if (!destroyed) {
+                            BulletinFactory.of(EveAdminExamAnalyticsFragment.this)
+                                    .createErrorBulletin(message != null ? message : "Unable to load question.").show();
+                        }
+                    }
+                };
+        repo.runWithAdminToken(qCb, token -> {
+            EveAdminModels.AdminQuestionItem q = repo.fetchQuestionById(token, questionId);
+            repo.postSuccess(qCb, q);
+        });
     }
 
     private void openExamDetail(EveAdminModels.ExamAnalyticsItem analyticsItem) {

@@ -16,6 +16,7 @@ import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.IconBackgroundColors;
+import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
@@ -36,8 +37,10 @@ public class EveAdminInsightsAndSystemFragment extends BaseFragment {
     private static final int ID_LEADERBOARD = 102;
     private static final int ID_FUNNEL_SUMMARY = 110;
     private static final int ID_FUNNEL_RETENTION = 111;
+    private static final int ID_FUNNEL_PER_EXAM = 112;
     private static final int ID_GAPS_SUMMARY = 120;
     private static final int ID_GAPS_REVIEW = 121;
+    private static final int BASE_GAP_EXAM_ID = 400;
     private static final int ID_REV_GROSS = 130;
     private static final int ID_REV_SUBS = 131;
     private static final int ID_EXPORT_EXAMS = 105;
@@ -280,6 +283,18 @@ public class EveAdminInsightsAndSystemFragment extends BaseFragment {
                                 funnel.retention7dPct, funnel.activeStudents7d,
                                 funnel.retention30dPct, funnel.activeStudents30d, funnel.repeatStudents),
                         String.format(Locale.US, "%.1f%% 7d", funnel.retention7dPct)));
+                if (!funnel.perExamFunnel.isEmpty()) {
+                    EveAdminModels.ExamFunnelItem top = funnel.perExamFunnel.get(0);
+                    items.add(SettingsActivity.SettingCell.Factory.of(
+                            ID_FUNNEL_PER_EXAM,
+                            IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
+                            R.drawable.msg_list,
+                            "Per-Exam Completion Rates",
+                            String.format(Locale.US, "Top: %s (%.1f%% • %d/%d)",
+                                    EveAnimatedEmojiHelper.stripMarkupToPlainText(top.examName),
+                                    top.completionRatePct, top.completedAttempts, top.sessionsStarted),
+                            funnel.perExamFunnel.size() + " exams"));
+                }
                 items.add(UItem.asShadow(null));
             }
 
@@ -296,6 +311,18 @@ public class EveAdminInsightsAndSystemFragment extends BaseFragment {
                                 contentGaps.missingSyllabusCount, contentGaps.zeroQuestionBankCount,
                                 contentGaps.failedGenerationCount, contentGaps.zeroAttemptsCount),
                         totalIssues > 0 ? (totalIssues + " gaps") : "Clean"));
+                List<GapActionEntry> actionableGaps = collectActionableGapEntries(contentGaps);
+                for (int i = 0; i < actionableGaps.size(); i++) {
+                    GapActionEntry g = actionableGaps.get(i);
+                    items.add(SettingsActivity.SettingCell.Factory.of(
+                            BASE_GAP_EXAM_ID + i,
+                            g.urgent ? IconBackgroundColors.RED.top : IconBackgroundColors.ORANGE_DEEP.top,
+                            g.urgent ? IconBackgroundColors.RED.bottom : IconBackgroundColors.ORANGE_DEEP.bottom,
+                            R.drawable.msg_edit,
+                            EveAnimatedEmojiHelper.stripMarkupToPlainText(g.item.examName),
+                            g.reason + " • " + g.item.category + " • Tap to fix",
+                            g.badge));
+                }
                 if (contentGaps.pendingReviewTestsCount > 0) {
                     items.add(SettingsActivity.SettingCell.Factory.of(
                             ID_GAPS_REVIEW,
@@ -315,19 +342,20 @@ public class EveAdminInsightsAndSystemFragment extends BaseFragment {
                     ID_REV_GROSS,
                     IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
                     R.drawable.msg_payment,
-                    String.format(Locale.US, "Gross Revenue: \u20B9%d", revenue.grossRevenueInr),
-                    String.format(Locale.US, "30d: \u20B9%d • 7d: \u20B9%d • %.1f%% order success",
-                            revenue.last30dRevenueInr, revenue.last7dRevenueInr, revenue.orderSuccessRatePct),
-                    revenue.paidOrdersCount + " paid"));
+                    String.format(Locale.US, "Gross: \u20B9%d • 14d: \u20B9%d", revenue.grossRevenueInr, revenue.last14dRevenueInr),
+                    String.format(Locale.US, "%d paid • %d pending • %d failed • %d refunded",
+                            revenue.paidOrdersCount, revenue.pendingOrdersCount,
+                            revenue.failedOrdersCount, revenue.refundedOrdersCount),
+                    "14d view"));
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_REV_SUBS,
                     IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
                     R.drawable.settings_premium,
                     "Active Premium Subscribers",
-                    String.format(Locale.US, "%d lifetime • %d expiring in 7d • %d failed orders",
-                            revenue.lifetimeSubscribers, revenue.expiringSoon7d, revenue.failedOrdersCount),
+                    String.format(Locale.US, "%d lifetime • %d expiring in 7d • %.1f%% success",
+                            revenue.lifetimeSubscribers, revenue.expiringSoon7d, revenue.orderSuccessRatePct),
                     String.valueOf(revenue.activeSubscribers)));
-            items.add(UItem.asShadow(null));
+            items.add(UItem.asShadow("Tap Gross Revenue row above for the 14-day daily revenue breakdown."));
         }
 
         if (EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_VIEW_ANALYTICS_LOGS)) {
@@ -384,11 +412,17 @@ public class EveAdminInsightsAndSystemFragment extends BaseFragment {
             case ID_EXPORT_EXAMS:
                 exportExams();
                 break;
+            case ID_FUNNEL_PER_EXAM:
+                showPerExamFunnelDialog();
+                break;
             case ID_GAPS_SUMMARY:
                 showContentGapsBreakdown();
                 break;
             case ID_GAPS_REVIEW:
                 EveAdminUiChrome.safePresentFragment(this, new EveAdminGeneratedTestsReviewFragment());
+                break;
+            case ID_REV_GROSS:
+                showRevenue14dDialog();
                 break;
             case ID_INCIDENTS_BOARD:
                 EveAdminUiChrome.safePresentFragment(this, new EveAdminIncidentsBoardFragment(profile));
@@ -401,6 +435,15 @@ public class EveAdminInsightsAndSystemFragment extends BaseFragment {
                 break;
             case ID_FAILED_JOBS:
                 EveAdminDialogs.showGenerationJobsDialog(this, repo, generationJobs, this::loadLiveHealth);
+                break;
+            default:
+                if (item.id >= BASE_GAP_EXAM_ID && contentGaps != null) {
+                    int gIdx = item.id - BASE_GAP_EXAM_ID;
+                    List<GapActionEntry> entries = collectActionableGapEntries(contentGaps);
+                    if (gIdx >= 0 && gIdx < entries.size()) {
+                        openGapExamTarget(entries.get(gIdx), view);
+                    }
+                }
                 break;
         }
     }
@@ -461,6 +504,138 @@ public class EveAdminInsightsAndSystemFragment extends BaseFragment {
                 }
             }, res);
         });
+    }
+
+    private static final class GapActionEntry {
+        final EveAdminModels.GapExamItem item;
+        final String reason;
+        final String badge;
+        final boolean urgent;
+        final boolean preferQuestions;
+
+        GapActionEntry(EveAdminModels.GapExamItem item, String reason, String badge, boolean urgent, boolean preferQuestions) {
+            this.item = item;
+            this.reason = reason;
+            this.badge = badge;
+            this.urgent = urgent;
+            this.preferQuestions = preferQuestions;
+        }
+    }
+
+    private List<GapActionEntry> collectActionableGapEntries(EveAdminModels.ContentGapsData gaps) {
+        List<GapActionEntry> out = new ArrayList<>();
+        if (gaps == null) return out;
+        java.util.HashSet<String> seen = new java.util.HashSet<>();
+        for (EveAdminModels.GapExamItem g : gaps.failedGeneration) {
+            if (out.size() >= 6) break;
+            if (g != null && !g.id.isEmpty() && seen.add(g.id)) {
+                out.add(new GapActionEntry(g, "Failed AI generation", "AI Fail", true, false));
+            }
+        }
+        for (EveAdminModels.GapExamItem g : gaps.zeroQuestionBank) {
+            if (out.size() >= 6) break;
+            if (g != null && !g.id.isEmpty() && seen.add(g.id)) {
+                out.add(new GapActionEntry(g, "Zero questions or tests", "0 Qs", true, true));
+            }
+        }
+        for (EveAdminModels.GapExamItem g : gaps.missingSyllabus) {
+            if (out.size() >= 6) break;
+            if (g != null && !g.id.isEmpty() && seen.add(g.id)) {
+                out.add(new GapActionEntry(g, "Missing syllabus", "No PDF", false, false));
+            }
+        }
+        return out;
+    }
+
+    private void openGapExamTarget(GapActionEntry entry, View anchor) {
+        if (destroyed || entry == null || entry.item == null) return;
+        EveAdminModels.DashboardSnapshot snap = repo.getCachedSnapshot();
+        EveAdminModels.AdminExamItem found = null;
+        List<EveAdminModels.AdminGeneratedTestItem> tests = snap != null ? snap.generatedTests : null;
+        if (snap != null && snap.exams != null) {
+            for (EveAdminModels.AdminExamItem ex : snap.exams) {
+                if (ex != null && entry.item.id.equals(ex.id)) {
+                    found = ex;
+                    break;
+                }
+            }
+        }
+        if (found != null) {
+            presentGapExamOptions(found, tests, entry.preferQuestions, anchor);
+            return;
+        }
+        repo.loadExamsCatalogAsync(new EveAdminRepository.ResultCallback<EveAdminRepository.ExamsCatalogData>() {
+            @Override
+            public void onSuccess(EveAdminRepository.ExamsCatalogData data) {
+                if (destroyed || data == null || data.exams == null) return;
+                for (EveAdminModels.AdminExamItem ex : data.exams) {
+                    if (ex != null && entry.item.id.equals(ex.id)) {
+                        presentGapExamOptions(ex, data.generatedTests, entry.preferQuestions, anchor);
+                        return;
+                    }
+                }
+                BulletinFactory.of(EveAdminInsightsAndSystemFragment.this).createErrorBulletin("Exam not found.").show();
+            }
+
+            @Override
+            public void onError(String message, int httpStatus) {
+                if (!destroyed) errCb().onError(message, httpStatus);
+            }
+        });
+    }
+
+    private void presentGapExamOptions(
+            EveAdminModels.AdminExamItem exam,
+            @Nullable List<EveAdminModels.AdminGeneratedTestItem> tests,
+            boolean preferQuestions,
+            @Nullable View anchor) {
+        if (anchor != null) {
+            ItemOptions opts = ItemOptions.makeOptions(this, anchor);
+            opts.add(R.drawable.msg_folders, "Open Exam Detail & Syllabus", () ->
+                    EveAdminUiChrome.safePresentFragment(this, new EveAdminExamDetailFragment(exam, tests, this::loadLiveHealth)));
+            opts.add(R.drawable.msg_edit, "Open Question Bank", () ->
+                    EveAdminUiChrome.safePresentFragment(this, new EveAdminQuestionsFragment(exam)));
+            opts.show();
+        } else if (preferQuestions) {
+            EveAdminUiChrome.safePresentFragment(this, new EveAdminQuestionsFragment(exam));
+        } else {
+            EveAdminUiChrome.safePresentFragment(this, new EveAdminExamDetailFragment(exam, tests, this::loadLiveHealth));
+        }
+    }
+
+    private void showPerExamFunnelDialog() {
+        if (funnel == null || funnel.perExamFunnel.isEmpty()) return;
+        StringBuilder sb = new StringBuilder();
+        for (EveAdminModels.ExamFunnelItem e : funnel.perExamFunnel) {
+            sb.append(EveAnimatedEmojiHelper.stripMarkupToPlainText(e.examName))
+                    .append(": ")
+                    .append(String.format(Locale.US, "%.1f%%", e.completionRatePct))
+                    .append(" (")
+                    .append(e.completedAttempts)
+                    .append("/")
+                    .append(e.sessionsStarted)
+                    .append(")\n");
+        }
+        showAlert("Per-Exam Completion Rates", sb.toString().trim());
+    }
+
+    private void showRevenue14dDialog() {
+        if (revenue == null) return;
+        StringBuilder sb = new StringBuilder();
+        sb.append(String.format(Locale.US, "Gross: \u20B9%d | 30d: \u20B9%d | 14d: \u20B9%d | 7d: \u20B9%d\n",
+                revenue.grossRevenueInr, revenue.last30dRevenueInr, revenue.last14dRevenueInr, revenue.last7dRevenueInr));
+        sb.append(String.format(Locale.US, "Orders: %d paid, %d pending, %d failed, %d refunded\n\n",
+                revenue.paidOrdersCount, revenue.pendingOrdersCount, revenue.failedOrdersCount, revenue.refundedOrdersCount));
+        sb.append("Last 14 Days:\n");
+        if (revenue.daily14dBreakdown.isEmpty()) {
+            sb.append("No daily entries.");
+        } else {
+            for (EveAdminModels.DailyRevenuePoint p : revenue.daily14dBreakdown) {
+                sb.append(p.date).append("  \u2022  \u20B9").append(p.revenueInr)
+                        .append(" (").append(p.paidCount).append(" paid)\n");
+            }
+        }
+        showAlert("14-Day Revenue & Orders", sb.toString().trim());
     }
 
     private void showContentGapsBreakdown() {

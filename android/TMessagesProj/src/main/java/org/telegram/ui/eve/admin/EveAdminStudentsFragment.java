@@ -155,6 +155,7 @@ public class EveAdminStudentsFragment extends BaseFragment {
             summaryPremium = cachedStudents.premiumCount;
             summaryOnline = cachedStudents.onlineCount;
             summarySuspended = cachedStudents.bannedCount;
+        }
         loading = students.isEmpty();
 
         chrome = EveAdminUiChrome.setup(

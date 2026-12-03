@@ -494,6 +494,21 @@ public final class EveAdminSystemModels {
         if (data == null) {
             return new EveAdminModels.FunnelAnalyticsData(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0);
         }
+        List<EveAdminModels.ExamFunnelItem> perExam = new ArrayList<>();
+        JSONArray perArr = data.optJSONArray("perExamFunnel");
+        if (perArr != null) {
+            for (int i = 0; i < perArr.length(); i++) {
+                JSONObject o = perArr.optJSONObject(i);
+                if (o == null) continue;
+                perExam.add(new EveAdminModels.ExamFunnelItem(
+                        clean(o, "examId", ""),
+                        clean(o, "examName", ""),
+                        o.optInt("sessionsStarted", 0),
+                        o.optInt("completedAttempts", 0),
+                        o.optDouble("completionRatePct", 0.0)
+                ));
+            }
+        }
         return new EveAdminModels.FunnelAnalyticsData(
                 data.optInt("totalUsers", 0),
                 data.optInt("totalStudents", 0),
@@ -509,7 +524,8 @@ public final class EveAdminSystemModels {
                 data.optDouble("sessionCompletionRatePct", 0.0),
                 data.optDouble("repeatAttemptRatePct", 0.0),
                 data.optDouble("retention7dPct", 0.0),
-                data.optDouble("retention30dPct", 0.0)
+                data.optDouble("retention30dPct", 0.0),
+                perExam
         );
     }
 
@@ -596,10 +612,25 @@ public final class EveAdminSystemModels {
         if (data == null) {
             return new EveAdminModels.RevenueAnalyticsData("INR", 0L, 0L, 0L, 0, 0, 0, 0, 0, 0.0, 0, 0, 0);
         }
+        List<EveAdminModels.DailyRevenuePoint> daily14 = new ArrayList<>();
+        JSONArray dailyArr = data.optJSONArray("daily14dBreakdown");
+        if (dailyArr != null) {
+            for (int i = 0; i < dailyArr.length(); i++) {
+                JSONObject o = dailyArr.optJSONObject(i);
+                if (o == null) continue;
+                daily14.add(new EveAdminModels.DailyRevenuePoint(
+                        clean(o, "date", ""),
+                        o.optLong("revenueInr", 0L),
+                        o.optInt("paidCount", 0)
+                ));
+            }
+        }
+        long last7 = data.optLong("last7dRevenueInr", 0L);
         return new EveAdminModels.RevenueAnalyticsData(
                 clean(data, "currency", "INR"),
                 data.optLong("grossRevenueInr", 0L),
-                data.optLong("last7dRevenueInr", 0L),
+                last7,
+                data.optLong("last14dRevenueInr", last7),
                 data.optLong("last30dRevenueInr", 0L),
                 data.optInt("totalOrders", 0),
                 data.optInt("paidOrdersCount", 0),
@@ -609,7 +640,8 @@ public final class EveAdminSystemModels {
                 data.optDouble("orderSuccessRatePct", 0.0),
                 data.optInt("activeSubscribers", 0),
                 data.optInt("lifetimeSubscribers", 0),
-                data.optInt("expiringSoon7d", 0)
+                data.optInt("expiringSoon7d", 0),
+                daily14
         );
     }
 }
