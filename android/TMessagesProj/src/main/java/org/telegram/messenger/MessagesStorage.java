@@ -291,6 +291,9 @@ public class MessagesStorage extends BaseController {
 
     public void openDatabase(int openTries) {
         if (!NativeLoader.loaded()) {
+            if ("robolectric".equals(android.os.Build.FINGERPRINT)) {
+                return;
+            }
             int tryCount = 0;
             while (!NativeLoader.loaded()) {
                 try {

@@ -212,7 +212,7 @@ public class ConnectionsManager extends BaseController {
 
     public ConnectionsManager(int instance) {
         super(instance);
-        connectionState = native_getConnectionState(currentAccount);
+        connectionState = isRobolectricNoNative() ? ConnectionStateConnecting : native_getConnectionState(currentAccount);
         String deviceModel;
         String systemLangCode;
         String langCode;
@@ -423,7 +423,20 @@ public class ConnectionsManager extends BaseController {
         return org.telegram.messenger.EveInspectionMode.isActive(account);
     }
 
+    private static boolean isRobolectricNoNative() {
+        return !org.telegram.messenger.NativeLoader.loaded() && "robolectric".equals(Build.FINGERPRINT);
+    }
+
     private void sendRequestInternal(TLObject object, RequestDelegate onComplete, RequestDelegateTimestamp onCompleteTimestamp, QuickAckDelegate onQuickAck, WriteToSocketDelegate onWriteToSocket, int flags, int datacenterId, int connectionType, boolean immediate, int requestToken) {
+        if (isRobolectricNoNative()) {
+            if (onComplete != null) {
+                TLRPC.TL_error err = new TLRPC.TL_error();
+                err.code = -1;
+                err.text = "ROBOLECTRIC_NO_NATIVE";
+                onComplete.run(null, err);
+            }
+            return;
+        }
         if (BuildVars.LOGS_ENABLED) {
             FileLog.d("send request " + object + " with token = " + requestToken);
         }
@@ -618,6 +631,9 @@ public class ConnectionsManager extends BaseController {
     }
 
     public void cancelRequest(int token, boolean notifyServer, Runnable onCancelled) {
+        if (isRobolectricNoNative()) {
+            return;
+        }
         Utilities.stageQueue.postRunnable(() -> {
             if (onCancelled != null) {
                 listenCancel(token, () -> {
@@ -633,19 +649,25 @@ public class ConnectionsManager extends BaseController {
     }
 
     public void cancelRequestsForGuid(int guid) {
+        if (isRobolectricNoNative()) {
+            return;
+        }
         Utilities.stageQueue.postRunnable(() -> {
             native_cancelRequestsForGuid(currentAccount, guid);
         });
     }
 
     public void bindRequestToGuid(int requestToken, int guid) {
-        if (guid == 0) {
+        if (guid == 0 || isRobolectricNoNative()) {
             return;
         }
         native_bindRequestToGuid(currentAccount, requestToken, guid);
     }
 
     public void applyDatacenterAddress(int datacenterId, String ipAddress, int port) {
+        if (isRobolectricNoNative()) {
+            return;
+        }
         native_applyDatacenterAddress(currentAccount, datacenterId, ipAddress, port);
     }
 
@@ -661,6 +683,9 @@ public class ConnectionsManager extends BaseController {
     }
 
     public void checkConnection() {
+        if (isRobolectricNoNative()) {
+            return;
+        }
         byte selectedStrategy = getIpStrategy();
         if (BuildVars.LOGS_ENABLED) {
             FileLog.d("selected ip strategy " + selectedStrategy);
@@ -670,10 +695,16 @@ public class ConnectionsManager extends BaseController {
     }
 
     public void setPushConnectionEnabled(boolean value) {
+        if (isRobolectricNoNative()) {
+            return;
+        }
         native_setPushConnectionEnabled(currentAccount, value);
     }
 
     public void init(int version, int layer, int apiId, String deviceModel, String systemVersion, String appVersion, String langCode, String systemLangCode, String configPath, String logPath, String regId, String cFingerprint, int timezoneOffset, long userId, boolean userPremium, boolean enablePushConnection) {
+        if (isRobolectricNoNative()) {
+            return;
+        }
         final SharedPreferences preferences = ApplicationLoader.applicationContext.getSharedPreferences("mainconfig", Activity.MODE_PRIVATE);
         final ProxySettings proxySettings = ProxySettings.fromSharedPreferences(preferences);
         if (preferences.getBoolean("proxy_enabled", false) && proxySettings.isValid()) {

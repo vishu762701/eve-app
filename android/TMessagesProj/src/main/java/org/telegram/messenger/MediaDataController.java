@@ -2812,14 +2812,17 @@ public class MediaDataController extends BaseController {
                 int date = 0;
                 SQLiteCursor cursor = null;
                 try {
-                    cursor = getMessagesStorage().getDatabase().queryFinalized("SELECT data, date FROM stickers_dice WHERE emoji = ?", name);
-                    if (cursor.next()) {
-                        NativeByteBuffer data = cursor.byteBufferValue(0);
-                        if (data != null) {
-                            stickerSet = TLRPC.TL_messages_stickerSet.TLdeserialize(data, data.readInt32(false), false);
-                            data.reuse();
+                    SQLiteDatabase db = getMessagesStorage().getDatabase();
+                    if (db != null) {
+                        cursor = db.queryFinalized("SELECT data, date FROM stickers_dice WHERE emoji = ?", name);
+                        if (cursor.next()) {
+                            NativeByteBuffer data = cursor.byteBufferValue(0);
+                            if (data != null) {
+                                stickerSet = TLRPC.TL_messages_stickerSet.TLdeserialize(data, data.readInt32(false), false);
+                                data.reuse();
+                            }
+                            date = cursor.intValue(1);
                         }
-                        date = cursor.intValue(1);
                     }
                 } catch (Throwable e) {
                     FileLog.e(e);
