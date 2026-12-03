@@ -111,6 +111,9 @@ public class Emoji {
     private static int memoryUsage;
 
     private static void loadEmoji(final byte page, final short page2) {
+        if ("robolectric".equals(android.os.Build.FINGERPRINT)) {
+            return;
+        }
         if (emojiBmp[page][page2] == null) {
             if (loadingEmoji[page][page2]) {
                 return;

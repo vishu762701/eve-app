@@ -558,13 +558,13 @@ public class FileLog {
                     e1.printStackTrace();
                 }
 
-                if (BuildVars.DEBUG_PRIVATE_VERSION) {
+                if (BuildVars.DEBUG_PRIVATE_VERSION && !"robolectric".equals(android.os.Build.FINGERPRINT)) {
                     System.exit(2);
                 }
             });
         } else {
             e.printStackTrace();
-            if (BuildVars.DEBUG_PRIVATE_VERSION) {
+            if (BuildVars.DEBUG_PRIVATE_VERSION && !"robolectric".equals(android.os.Build.FINGERPRINT)) {
                 System.exit(2);
             }
         }
