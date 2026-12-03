@@ -75,7 +75,7 @@ public class EveEnglishOnlyLanguageTest {
     }
 
     @Test
-    public void hindiTranslations_existForEveNavigationAndExamControls() {
+    public void englishResources_remainAuthoritativeWhenValuesHiRemoved() {
         assertEquals("Language", appContext.getString(R.string.SettingsLanguage));
         assertEquals("Show Translate Button", appContext.getString(R.string.ShowTranslateButton));
         assertEquals("Do Not Translate", appContext.getString(R.string.DoNotTranslate));
@@ -84,10 +84,10 @@ public class EveEnglishOnlyLanguageTest {
         hiConfig.setLocale(new Locale("hi"));
         Context hiContext = appContext.createConfigurationContext(hiConfig);
 
-        assertEquals("परीक्षाएँ", hiContext.getString(R.string.MainTabsExams));
-        assertEquals("परीक्षा सेटिंग्स", hiContext.getString(R.string.ChatSettings));
-        assertEquals("सबमिट करें", hiContext.getString(R.string.EveSubmitTest));
-        assertEquals("लीडरबोर्ड", hiContext.getString(R.string.EveLeaderboard));
+        assertEquals("Exams", hiContext.getString(R.string.MainTabsExams));
+        assertEquals("Exam Settings", hiContext.getString(R.string.ChatSettings));
+        assertEquals("Submit", hiContext.getString(R.string.EveSubmitTest));
+        assertEquals("Leaderboard", hiContext.getString(R.string.EveLeaderboard));
 
         appContext.getSharedPreferences("mainconfig", Context.MODE_PRIVATE).edit().putString("language", "hi").commit();
         assertEquals("हिन्दी", LocaleController.getCurrentLanguageName());

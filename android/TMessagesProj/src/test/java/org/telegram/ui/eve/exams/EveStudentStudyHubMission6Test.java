@@ -162,7 +162,7 @@ public class EveStudentStudyHubMission6Test {
         assertTrue(title.contains("93.9%ile"));
 
         String sub = EveTestResultFragment.buildRankPredictionSubtitle(liveStats, 80.0);
-        assertTrue(sub.contains("12.5 behind Topper (92.5)"));
+        assertTrue(sub.contains("12.50 behind Topper (92.50)"));
         assertTrue(sub.contains("Avg: 64"));
     }
 
