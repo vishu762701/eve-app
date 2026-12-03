@@ -8544,24 +8544,27 @@ public class MediaDataController extends BaseController {
         getMessagesStorage().getStorageQueue().postRunnable(() -> {
             try {
                 TLRPC.Message botKeyboard = null;
-                SQLiteCursor cursor;
-                if (topicKey.topicId != 0) {
-                    cursor = getMessagesStorage().getDatabase().queryFinalized(String.format(Locale.US, "SELECT info FROM bot_keyboard_topics WHERE uid = %d AND tid = %d", topicKey.dialogId, topicKey.topicId));
-                } else {
-                    cursor = getMessagesStorage().getDatabase().queryFinalized(String.format(Locale.US, "SELECT info FROM bot_keyboard WHERE uid = %d", topicKey.dialogId));
-                }
-                if (cursor.next()) {
-                    NativeByteBuffer data;
+                SQLiteDatabase db = getMessagesStorage().getDatabase();
+                SQLiteCursor cursor = null;
+                if (db != null) {
+                    if (topicKey.topicId != 0) {
+                        cursor = db.queryFinalized(String.format(Locale.US, "SELECT info FROM bot_keyboard_topics WHERE uid = %d AND tid = %d", topicKey.dialogId, topicKey.topicId));
+                    } else {
+                        cursor = db.queryFinalized(String.format(Locale.US, "SELECT info FROM bot_keyboard WHERE uid = %d", topicKey.dialogId));
+                    }
+                    if (cursor.next()) {
+                        NativeByteBuffer data;
 
-                    if (!cursor.isNull(0)) {
-                        data = cursor.byteBufferValue(0);
-                        if (data != null) {
-                            botKeyboard = TLRPC.Message.TLdeserialize(data, data.readInt32(false), false);
-                            data.reuse();
+                        if (!cursor.isNull(0)) {
+                            data = cursor.byteBufferValue(0);
+                            if (data != null) {
+                                botKeyboard = TLRPC.Message.TLdeserialize(data, data.readInt32(false), false);
+                                data.reuse();
+                            }
                         }
                     }
+                    cursor.dispose();
                 }
-                cursor.dispose();
 
                 if (botKeyboard != null || postNotificationIfNotFound) {
                     TLRPC.Message botKeyboardFinal = botKeyboard;

@@ -18,25 +18,21 @@ import androidx.test.core.app.ApplicationProvider;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
-import org.robolectric.annotation.Implementation;
-import org.robolectric.annotation.Implements;
 import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.ILocationServiceProvider;
-import org.telegram.messenger.LocationController;
 import org.telegram.messenger.MessageObject;
-import org.telegram.messenger.MessagesStorage;
 import org.telegram.messenger.NotificationCenter;
-import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.tgnet.TLRPC;
 import org.telegram.ui.ChatActivity;
+import org.telegram.ui.eve.admin.EveAdminLeaderboardThemeTest;
 import org.telegram.ui.eve.auth.EveBackendClient;
-import org.telegram.utils.localization.Localization;
 
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -54,37 +50,17 @@ import java.util.concurrent.atomic.AtomicReference;
         manifest = Config.NONE,
         application = Application.class,
         shadows = {
-                EveVirtualRoomsPhaseATest.ShadowConnectionsManager.class,
-                EveVirtualRoomsPhaseATest.ShadowMessagesStorage.class,
-                EveVirtualRoomsPhaseATest.ShadowLocalization.class,
-                EveVirtualRoomsPhaseATest.ShadowLocationController.class
+                EveAdminLeaderboardThemeTest.ShadowConnectionsManager.class,
+                EveAdminLeaderboardThemeTest.ShadowMessagesStorage.class,
+                EveAdminLeaderboardThemeTest.ShadowLocalization.class,
+                EveAdminLeaderboardThemeTest.ShadowLocationController.class
         }
 )
 public class EveVirtualRoomsPhaseATest {
 
-    @Implements(ConnectionsManager.class)
-    public static class ShadowConnectionsManager {
-        @Implementation public static int native_isTestBackend(int currentAccount) { return 0; }
-        @Implementation public static int native_getCurrentTime(int currentAccount) { return (int) (System.currentTimeMillis() / 1000L); }
-        @Implementation public static long native_getCurrentTimeMillis(int currentAccount) { return System.currentTimeMillis(); }
-        @Implementation public static int native_getConnectionState(int currentAccount) { return 0; }
-        @Implementation public static int native_getCurrentDatacenterId(int currentAccount) { return 1; }
-        @Implementation public static int native_getTimeDifference(int currentAccount) { return 0; }
-    }
-
-    @Implements(MessagesStorage.class)
-    public static class ShadowMessagesStorage {
-        @Implementation public void openDatabase(int openTries) {}
-    }
-
-    @Implements(Localization.class)
-    public static class ShadowLocalization {
-        @Implementation public String getByResId(Context context, int resId) { return null; }
-    }
-
-    @Implements(LocationController.class)
-    public static class ShadowLocationController {
-        @Implementation protected void loadSharingLocations() {}
+    @After
+    public void tearDown() {
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
     }
 
     @Before
@@ -289,6 +265,7 @@ public class EveVirtualRoomsPhaseATest {
         ChatActivity chatActivity = new ChatActivity(args);
         assertTrue("Virtual ChatActivity onFragmentCreate must return true", chatActivity.onFragmentCreate());
         chatActivity.onFragmentDestroy();
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
 
         // Assert pinnedInfoDidLoad posts HashMap<Integer, MessageObject> at args[2], NEVER SparseArray
         AtomicBoolean received = new AtomicBoolean(false);
