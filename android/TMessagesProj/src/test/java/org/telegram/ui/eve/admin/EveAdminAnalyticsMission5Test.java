@@ -132,7 +132,7 @@ public class EveAdminAnalyticsMission5Test {
                 }
 
                 @Override
-                public void getLastKnownLocation(Consumer<Location> callback) {
+                public void getLastLocation(Consumer<Location> callback) {
                 }
 
                 @Override
