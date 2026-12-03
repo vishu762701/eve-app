@@ -8,15 +8,20 @@ import static org.junit.Assert.assertTrue;
 
 import android.app.Application;
 
+import androidx.test.core.app.ApplicationProvider;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
+import org.telegram.messenger.ApplicationLoader;
 import org.telegram.ui.PremiumPreviewFragment;
 import org.telegram.ui.eve.premium.EvePremiumRepository;
 
+import java.util.Collections;
 import java.util.List;
 
 /**
@@ -27,6 +32,11 @@ import java.util.List;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35, manifest = Config.NONE, application = Application.class)
 public class EveStudentStudyHubMission6Test {
+
+    @Before
+    public void setUp() {
+        ApplicationLoader.applicationContext = ApplicationProvider.getApplicationContext();
+    }
 
     @Test
     public void studyHubSummaryParser_mapsStreakGoalWeakTopicsAndWrongRevisionQueue() throws Exception {
@@ -121,7 +131,7 @@ public class EveStudentStudyHubMission6Test {
     @Test
     public void bilingualDetection_handlesHindiQuestionOrOptionsAndExplanation() {
         EveExamModels.TestQuestion optionsOnlyHi = new EveExamModels.TestQuestion(
-                "q-opt", 1, "Select the unit", "",
+                "q-opt", "ex-1", 1, "Select the unit", "",
                 "Meter", "Volt", "Watt", "Joule",
                 "मीटर", "", "", "",
                 "Physics");
@@ -161,22 +171,22 @@ public class EveStudentStudyHubMission6Test {
         long nowMs = 1_700_000_000_000L;
         long oneDayMs = 86_400_000L;
         EvePremiumRepository.PlanDetails plan = new EvePremiumRepository.PlanDetails(
-                true, "pro", "EVE Premium", 99, "INR", 30, false, "", null, false, false, 10);
+                true, "pro", "EVE Premium", 99, "INR", 30, false, "", Collections.emptyList(), false, false, 10);
 
-        EvePremiumRepository.UserPremiumStatus threeDaysLeft = new EvePremiumRepository.UserPremiumStatus(
-                true, "pro", "EVE Premium", 1_690_000_000_000L, nowMs + 3 * oneDayMs, false, "upi", 0, 10);
+        EvePremiumRepository.EntitlementStatus threeDaysLeft = new EvePremiumRepository.EntitlementStatus(
+                true, "ACTIVE", "EVE Premium", 1_690_000_000_000L, nowMs + 3 * oneDayMs, false, "upi");
         String msg3 = PremiumPreviewFragment.buildEveExpiryReminderText(
                 new EvePremiumRepository.PremiumSnapshot(plan, threeDaysLeft), nowMs);
         assertNotNull(msg3);
         assertTrue(msg3.contains("3 days"));
 
-        EvePremiumRepository.UserPremiumStatus tenDaysLeft = new EvePremiumRepository.UserPremiumStatus(
-                true, "pro", "EVE Premium", 1_690_000_000_000L, nowMs + 10 * oneDayMs, false, "upi", 0, 10);
+        EvePremiumRepository.EntitlementStatus tenDaysLeft = new EvePremiumRepository.EntitlementStatus(
+                true, "ACTIVE", "EVE Premium", 1_690_000_000_000L, nowMs + 10 * oneDayMs, false, "upi");
         assertNull(PremiumPreviewFragment.buildEveExpiryReminderText(
                 new EvePremiumRepository.PremiumSnapshot(plan, tenDaysLeft), nowMs));
 
-        EvePremiumRepository.UserPremiumStatus lifetime = new EvePremiumRepository.UserPremiumStatus(
-                true, "life", "EVE Lifetime", 1_690_000_000_000L, nowMs + 2 * oneDayMs, true, "admin", 0, 10);
+        EvePremiumRepository.EntitlementStatus lifetime = new EvePremiumRepository.EntitlementStatus(
+                true, "ACTIVE", "EVE Lifetime", 1_690_000_000_000L, nowMs + 2 * oneDayMs, true, "admin");
         assertNull(PremiumPreviewFragment.buildEveExpiryReminderText(
                 new EvePremiumRepository.PremiumSnapshot(plan, lifetime), nowMs));
     }
