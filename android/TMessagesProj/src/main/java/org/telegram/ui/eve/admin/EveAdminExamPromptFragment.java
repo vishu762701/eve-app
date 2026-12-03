@@ -84,8 +84,8 @@ public class EveAdminExamPromptFragment extends BaseFragment {
 
     private EveAdminModels.AdminExamItem exam;
     private UniversalRecyclerView listView;
-    private PromptSettingsView promptForm;
-    private GenerateNowView generateForm;
+    private PromptSettingsHolder promptForm;
+    private GenerateNowHolder generateForm;
     @Nullable private SimpleActionBarMenuItem saveMenuItem;
 
     private boolean savingPrompt = false;
@@ -155,9 +155,9 @@ public class EveAdminExamPromptFragment extends BaseFragment {
         destroyed = false;
         setHasOwnBackground(true);
 
-        promptForm = new PromptSettingsView(context, getResourceProvider(), this::syncSaveIcon);
+        promptForm = new PromptSettingsHolder(context, getResourceProvider(), this::syncSaveIcon);
         promptForm.bindExam(exam);
-        generateForm = new GenerateNowView(context, getResourceProvider());
+        generateForm = new GenerateNowHolder(context, getResourceProvider());
         generateForm.bindExam(exam);
 
         EveAdminUiChrome.Chrome chrome = EveAdminUiChrome.setup(
@@ -274,7 +274,9 @@ public class EveAdminExamPromptFragment extends BaseFragment {
         }
 
         items.add(UItem.asHeader("Prompt Settings"));
-        items.add(UItem.asCustom(promptForm));
+        if (promptForm != null) {
+            items.add(UItem.asCustom(promptForm.view));
+        }
         items.add(UItem.asShadow(
                 "Tap the top checkmark to save prompt settings. "
                         + "Prompt fields passed to generator.ts: exam name, syllabus text/PDF, question count, "
@@ -301,7 +303,9 @@ public class EveAdminExamPromptFragment extends BaseFragment {
         items.add(UItem.asShadow(null));
 
         items.add(UItem.asHeader("Generate now"));
-        items.add(UItem.asCustom(generateForm));
+        if (generateForm != null) {
+            items.add(UItem.asCustom(generateForm.view));
+        }
         if (!generatingNow) {
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_GENERATE_NOW,
@@ -378,7 +382,7 @@ public class EveAdminExamPromptFragment extends BaseFragment {
 
     private void onClick(UItem item, View view, int position, float x, float y) {
         if (item.id == ID_OPEN_REVIEW_QUEUE) {
-            presentFragment(new EveAdminGeneratedTestsReviewFragment());
+            EveAdminUiChrome.safePresentFragment(this, new EveAdminGeneratedTestsReviewFragment());
             return;
         }
         if (item.id == ID_CANCEL_GENERATE) {
@@ -395,13 +399,13 @@ public class EveAdminExamPromptFragment extends BaseFragment {
         } else if (item.id == ID_GENERATE_NOW) {
             triggerGenerateNow();
         } else if (item.id == ID_LAST_GEN_STATUS && "failed".equalsIgnoreCase(exam.lastGenerationStatus)) {
-            presentFragment(new EveAdminGeneratedTestsReviewFragment(EveAdminGeneratedTestsReviewFragment.TAB_FAILED));
+            EveAdminUiChrome.safePresentFragment(this, new EveAdminGeneratedTestsReviewFragment(EveAdminGeneratedTestsReviewFragment.TAB_FAILED));
         }
     }
 
     private void openSharedExamSwitcher() {
         if (availableExams.size() < 2) return;
-        Runnable proceed = () -> presentFragment(new EveAdminExamPickerFragment(
+        Runnable proceed = () -> EveAdminUiChrome.safePresentFragment(this, new EveAdminExamPickerFragment(
                 "Switch Exam",
                 "AI Prompt Studio",
                 EveAdminControlCenterActivity.KEY_LAST_PROMPT_EXAM_ID,
@@ -706,7 +710,8 @@ public class EveAdminExamPromptFragment extends BaseFragment {
         return name;
     }
 
-    private static final class PromptSettingsView extends LinearLayout {
+    private static final class PromptSettingsHolder {
+        final LinearLayout view;
         private final Theme.ResourcesProvider rp;
         private final EditTextBoldCursor promptInput;
         private final TextView charCounterView;
@@ -719,15 +724,15 @@ public class EveAdminExamPromptFragment extends BaseFragment {
         private String selectedDiff = "mixed";
         private boolean binding = false;
 
-        PromptSettingsView(Context context, Theme.ResourcesProvider rp, Runnable onDirtyChanged) {
-            super(context);
+        PromptSettingsHolder(Context context, Theme.ResourcesProvider rp, Runnable onDirtyChanged) {
             this.rp = rp;
             this.onDirtyChanged = onDirtyChanged;
-            setOrientation(VERTICAL);
-            setPadding(dp(16), dp(12), dp(16), dp(14));
+            view = new LinearLayout(context);
+            view.setOrientation(LinearLayout.VERTICAL);
+            view.setPadding(dp(16), dp(12), dp(16), dp(14));
 
             LinearLayout headerRow = new LinearLayout(context);
-            headerRow.setOrientation(HORIZONTAL);
+            headerRow.setOrientation(LinearLayout.HORIZONTAL);
             headerRow.setGravity(Gravity.CENTER_VERTICAL);
             TextView promptLbl = new TextView(context);
             promptLbl.setText("Master AI Prompt");
@@ -738,7 +743,7 @@ public class EveAdminExamPromptFragment extends BaseFragment {
             charCounterView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
             headerRow.addView(promptLbl, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
             headerRow.addView(charCounterView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
-            addView(headerRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 6));
+            view.addView(headerRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 6));
 
             promptInput = new EditTextBoldCursor(context);
             promptInput.setHint("Write subject emphasis, question style, exam tier difficulty, or recent pattern focus...");
@@ -759,11 +764,11 @@ public class EveAdminExamPromptFragment extends BaseFragment {
                     if (!binding && onDirtyChanged != null) onDirtyChanged.run();
                 }
             });
-            addView(promptInput, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+            view.addView(promptInput, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
             addLabel(context, "Question Language Mode");
             LinearLayout langRow = new LinearLayout(context);
-            langRow.setOrientation(HORIZONTAL);
+            langRow.setOrientation(LinearLayout.HORIZONTAL);
             for (int i = 0; i < LANG_VALUES.length; i++) {
                 final int idx = i;
                 TextView chip = new TextView(context);
@@ -780,11 +785,11 @@ public class EveAdminExamPromptFragment extends BaseFragment {
                 langChips[i] = chip;
                 langRow.addView(chip, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, i == 0 ? 0 : 4, 0, i == LANG_VALUES.length - 1 ? 0 : 4, 0));
             }
-            addView(langRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+            view.addView(langRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
             addLabel(context, "Difficulty Calibration");
             LinearLayout diffRow = new LinearLayout(context);
-            diffRow.setOrientation(HORIZONTAL);
+            diffRow.setOrientation(LinearLayout.HORIZONTAL);
             for (int i = 0; i < DIFF_VALUES.length; i++) {
                 final int idx = i;
                 TextView chip = new TextView(context);
@@ -801,7 +806,7 @@ public class EveAdminExamPromptFragment extends BaseFragment {
                 diffChips[i] = chip;
                 diffRow.addView(chip, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, i == 0 ? 0 : 3, 0, i == DIFF_VALUES.length - 1 ? 0 : 3, 0));
             }
-            addView(diffRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+            view.addView(diffRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
             updateCounter();
             updateColors();
@@ -812,7 +817,7 @@ public class EveAdminExamPromptFragment extends BaseFragment {
             tv.setText(text);
             tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
             tv.setTypeface(AndroidUtilities.bold());
-            addView(tv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 12, 0, 6));
+            view.addView(tv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 12, 0, 6));
             sectionHeaders.add(tv);
             return tv;
         }
@@ -839,7 +844,7 @@ public class EveAdminExamPromptFragment extends BaseFragment {
         }
 
         void updateColors() {
-            setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite, rp));
+            view.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite, rp));
             int blue = Theme.getColor(Theme.key_windowBackgroundWhiteBlueHeader, rp);
             int text = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
             int hint = Theme.getColor(Theme.key_windowBackgroundWhiteHintText, rp);
@@ -896,7 +901,8 @@ public class EveAdminExamPromptFragment extends BaseFragment {
         }
     }
 
-    private static final class GenerateNowView extends LinearLayout {
+    private static final class GenerateNowHolder {
+        final LinearLayout view;
         private final Theme.ResourcesProvider rp;
         private final TextView nameHeader;
         private final TextView countHeader;
@@ -904,14 +910,14 @@ public class EveAdminExamPromptFragment extends BaseFragment {
         private final EditTextBoldCursor countInput;
         private final LineProgressView progressView;
 
-        GenerateNowView(Context context, Theme.ResourcesProvider rp) {
-            super(context);
+        GenerateNowHolder(Context context, Theme.ResourcesProvider rp) {
             this.rp = rp;
-            setOrientation(VERTICAL);
-            setPadding(dp(16), dp(12), dp(16), dp(14));
+            view = new LinearLayout(context);
+            view.setOrientation(LinearLayout.VERTICAL);
+            view.setPadding(dp(16), dp(12), dp(16), dp(14));
 
             LinearLayout labels = new LinearLayout(context);
-            labels.setOrientation(HORIZONTAL);
+            labels.setOrientation(LinearLayout.HORIZONTAL);
             nameHeader = new TextView(context);
             nameHeader.setText("Test name");
             nameHeader.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
@@ -924,10 +930,10 @@ public class EveAdminExamPromptFragment extends BaseFragment {
 
             labels.addView(nameHeader, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1.8f, 0, 0, 8, 0));
             labels.addView(countHeader, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1.2f));
-            addView(labels, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 6));
+            view.addView(labels, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 6));
 
             LinearLayout genRow = new LinearLayout(context);
-            genRow.setOrientation(HORIZONTAL);
+            genRow.setOrientation(LinearLayout.HORIZONTAL);
 
             testNameInput = new EditTextBoldCursor(context);
             testNameInput.setHint("Test name (e.g. Test 4)");
@@ -948,11 +954,11 @@ public class EveAdminExamPromptFragment extends BaseFragment {
 
             genRow.addView(testNameInput, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1.8f, 0, 0, 8, 0));
             genRow.addView(countInput, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1.2f));
-            addView(genRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+            view.addView(genRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
             progressView = new LineProgressView(context);
-            progressView.setVisibility(GONE);
-            addView(progressView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 4, 0, 12, 0, 0));
+            progressView.setVisibility(View.GONE);
+            view.addView(progressView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 4, 0, 12, 0, 0));
 
             updateColors();
         }
@@ -965,7 +971,7 @@ public class EveAdminExamPromptFragment extends BaseFragment {
         }
 
         void setProgressVisible(boolean visible) {
-            progressView.setVisibility(visible ? VISIBLE : GONE);
+            progressView.setVisibility(visible ? View.VISIBLE : View.GONE);
             if (visible) {
                 progressView.setProgress(0.65f, true);
             } else {
@@ -974,7 +980,7 @@ public class EveAdminExamPromptFragment extends BaseFragment {
         }
 
         void updateColors() {
-            setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite, rp));
+            view.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite, rp));
             int blue = Theme.getColor(Theme.key_windowBackgroundWhiteBlueHeader, rp);
             int text = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
             int hint = Theme.getColor(Theme.key_windowBackgroundWhiteHintText, rp);

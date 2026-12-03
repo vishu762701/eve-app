@@ -122,7 +122,7 @@ public class EveAdminPollsFragment extends BaseFragment {
                         if (id == -1) {
                             finishFragment();
                         } else if (id == MENU_ADD) {
-                            presentFragment(new EveAdminPollCreateFragment(EveAdminPollsFragment.this::reload));
+                            EveAdminUiChrome.safePresentFragment(EveAdminPollsFragment.this, new EveAdminPollCreateFragment(EveAdminPollsFragment.this::reload));
                         }
                     }
                 },

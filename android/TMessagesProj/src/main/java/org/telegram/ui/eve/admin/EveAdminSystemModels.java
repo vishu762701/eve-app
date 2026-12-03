@@ -469,4 +469,147 @@ public final class EveAdminSystemModels {
                 data.optInt("rowCount", 0)
         );
     }
+
+    public static List<EveAdminModels.WeakTopicItem> parseWeakTopicsList(JSONArray arr) {
+        List<EveAdminModels.WeakTopicItem> out = new ArrayList<>();
+        if (arr == null) return out;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            out.add(new EveAdminModels.WeakTopicItem(
+                    clean(o, "topic", "General"),
+                    o.optInt("totalAnswers", 0),
+                    o.optInt("correctCount", 0),
+                    o.optInt("wrongCount", 0),
+                    o.optInt("unattemptedCount", 0),
+                    o.optDouble("accuracyPct", 0.0),
+                    o.optDouble("wrongRatePct", 0.0),
+                    o.optDouble("avgTimeSeconds", 0.0)
+            ));
+        }
+        return out;
+    }
+
+    public static EveAdminModels.FunnelAnalyticsData parseFunnelAnalytics(JSONObject data) {
+        if (data == null) {
+            return new EveAdminModels.FunnelAnalyticsData(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        }
+        return new EveAdminModels.FunnelAnalyticsData(
+                data.optInt("totalUsers", 0),
+                data.optInt("totalStudents", 0),
+                data.optInt("studentsStarted", 0),
+                data.optInt("studentsCompleted", 0),
+                data.optInt("repeatStudents", 0),
+                data.optInt("activeStudents7d", 0),
+                data.optInt("activeStudents30d", 0),
+                data.optInt("totalSessionsStarted", 0),
+                data.optInt("totalCompletedAttempts", 0),
+                data.optInt("abandonedSessions", 0),
+                data.optDouble("activationRatePct", 0.0),
+                data.optDouble("sessionCompletionRatePct", 0.0),
+                data.optDouble("repeatAttemptRatePct", 0.0),
+                data.optDouble("retention7dPct", 0.0),
+                data.optDouble("retention30dPct", 0.0)
+        );
+    }
+
+    public static List<EveAdminModels.QuestionQualityItem> parseQuestionQualityList(JSONArray arr) {
+        List<EveAdminModels.QuestionQualityItem> out = new ArrayList<>();
+        if (arr == null) return out;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            JSONArray flagsArr = o.optJSONArray("flags");
+            StringBuilder flagsSb = new StringBuilder();
+            if (flagsArr != null) {
+                for (int f = 0; f < flagsArr.length(); f++) {
+                    String raw = flagsArr.optString(f, "").trim();
+                    if (raw.isEmpty()) continue;
+                    String label;
+                    if ("student_flagged".equals(raw)) label = "Flagged";
+                    else if ("high_error_rate".equals(raw)) label = "High Error";
+                    else if ("frequently_skipped".equals(raw)) label = "Skipped";
+                    else if ("anomaly_too_fast".equals(raw)) label = "Too Fast";
+                    else label = raw.replace('_', ' ');
+                    if (flagsSb.length() > 0) flagsSb.append(" • ");
+                    flagsSb.append(label);
+                }
+            }
+            out.add(new EveAdminModels.QuestionQualityItem(
+                    clean(o, "questionId", ""),
+                    clean(o, "examId", ""),
+                    clean(o, "examName", ""),
+                    o.optInt("questionNumber", 0),
+                    clean(o, "questionText", ""),
+                    clean(o, "topic", "General"),
+                    o.optInt("attempts", 0),
+                    o.optInt("wrongCount", 0),
+                    o.optInt("unattemptedCount", 0),
+                    o.optDouble("accuracyPct", 0.0),
+                    o.optDouble("errorRatePct", 0.0),
+                    o.optDouble("skipRatePct", 0.0),
+                    o.optDouble("avgTimeSeconds", 0.0),
+                    o.optInt("reportCount", 0),
+                    o.optInt("openReportCount", 0),
+                    flagsSb.toString(),
+                    o.optDouble("severityScore", 0.0)
+            ));
+        }
+        return out;
+    }
+
+    private static List<EveAdminModels.GapExamItem> parseGapExamList(JSONArray arr) {
+        List<EveAdminModels.GapExamItem> out = new ArrayList<>();
+        if (arr == null) return out;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            out.add(new EveAdminModels.GapExamItem(
+                    clean(o, "id", ""),
+                    clean(o, "examName", ""),
+                    clean(o, "category", "Other"),
+                    clean(o, "error", "")
+            ));
+        }
+        return out;
+    }
+
+    public static EveAdminModels.ContentGapsData parseContentGaps(JSONObject data) {
+        if (data == null) {
+            return new EveAdminModels.ContentGapsData(0, 0, 0, 0, 0, 0, null, null, null, null);
+        }
+        return new EveAdminModels.ContentGapsData(
+                data.optInt("totalActiveExams", 0),
+                data.optInt("missingSyllabusCount", 0),
+                data.optInt("zeroQuestionBankCount", 0),
+                data.optInt("failedGenerationCount", 0),
+                data.optInt("zeroAttemptsCount", 0),
+                data.optInt("pendingReviewTestsCount", 0),
+                parseGapExamList(data.optJSONArray("missingSyllabus")),
+                parseGapExamList(data.optJSONArray("zeroQuestionBank")),
+                parseGapExamList(data.optJSONArray("failedGeneration")),
+                parseGapExamList(data.optJSONArray("zeroAttempts"))
+        );
+    }
+
+    public static EveAdminModels.RevenueAnalyticsData parseRevenueAnalytics(JSONObject data) {
+        if (data == null) {
+            return new EveAdminModels.RevenueAnalyticsData("INR", 0L, 0L, 0L, 0, 0, 0, 0, 0, 0.0, 0, 0, 0);
+        }
+        return new EveAdminModels.RevenueAnalyticsData(
+                clean(data, "currency", "INR"),
+                data.optLong("grossRevenueInr", 0L),
+                data.optLong("last7dRevenueInr", 0L),
+                data.optLong("last30dRevenueInr", 0L),
+                data.optInt("totalOrders", 0),
+                data.optInt("paidOrdersCount", 0),
+                data.optInt("failedOrdersCount", 0),
+                data.optInt("pendingOrdersCount", 0),
+                data.optInt("refundedOrdersCount", 0),
+                data.optDouble("orderSuccessRatePct", 0.0),
+                data.optInt("activeSubscribers", 0),
+                data.optInt("lifetimeSubscribers", 0),
+                data.optInt("expiringSoon7d", 0)
+        );
+    }
 }

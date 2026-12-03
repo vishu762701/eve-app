@@ -26,6 +26,7 @@ import org.telegram.ui.Components.IconBackgroundColors;
 import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
+import org.telegram.ui.Components.StickerEmptyView;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalRecyclerView;
@@ -228,6 +229,13 @@ public class EveAdminModerationInboxFragment extends BaseFragment {
         if (chrome != null) {
             if (!loading && items.isEmpty() && !errorText.isEmpty()) {
                 chrome.showErrorState("Couldn't Load Moderation Inbox", errorText, this::reload);
+            } else if (!loading && errorText.isEmpty() && filtered.isEmpty()) {
+                chrome.showEmptyState(
+                        "Moderation Inbox Clear",
+                        "No flagged reports or student feedback match this filter.",
+                        StickerEmptyView.STICKER_TYPE_SEARCH,
+                        null,
+                        null);
             } else {
                 chrome.hideEmptyState();
             }
@@ -308,7 +316,7 @@ public class EveAdminModerationInboxFragment extends BaseFragment {
                 EveAdminModels.QuestionReportItem legacy = new EveAdminModels.QuestionReportItem(
                         target.id, target.questionId, target.examName, target.snippet,
                         target.reason, target.comment, target.studentEmail, target.status, target.timestamp);
-                presentFragment(new EveAdminFlaggedQuestionFixFragment(legacy, this::reload));
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminFlaggedQuestionFixFragment(legacy, this::reload));
             });
         }
         options.show();

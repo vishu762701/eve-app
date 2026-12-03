@@ -10,7 +10,6 @@ import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
-import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -24,13 +23,10 @@ import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
 import org.telegram.ui.ActionBar.Theme;
-import org.telegram.ui.Components.AvatarDrawable;
-import org.telegram.ui.Components.BackupImageView;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.EditTextBoldCursor;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
-import org.telegram.ui.Components.Switch;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalRecyclerView;
@@ -79,7 +75,6 @@ public class EveAdminRoleEditFragment extends BaseFragment {
     private final Set<String> selectedRights = new HashSet<>();
     private final List<String> orderedRightKeys = new ArrayList<>();
     private UniversalRecyclerView listView;
-    private AdminHeaderView headerView;
     private LinearLayout emailRow;
     private EditTextBoldCursor emailInput;
     private LinearLayout titleRow;
@@ -197,11 +192,6 @@ public class EveAdminRoleEditFragment extends BaseFragment {
         setHasOwnBackground(true);
         Theme.ResourcesProvider rp = getResourceProvider();
 
-        if (existing != null) {
-            headerView = new AdminHeaderView(context, rp);
-            headerView.bind(existing);
-        }
-
         if (existing == null) {
             emailRow = makeLabeledFieldContainer(context, "Admin Google Email", rp);
             emailInput = makeField(context, "e.g. moderator@gmail.com",
@@ -256,11 +246,7 @@ public class EveAdminRoleEditFragment extends BaseFragment {
                         }
                     }
                 },
-                () -> {
-                    if (headerView != null) {
-                        headerView.updateColors();
-                    }
-                }
+                null
         );
         listView = chrome.listView;
 
@@ -330,8 +316,20 @@ public class EveAdminRoleEditFragment extends BaseFragment {
     private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
         EveAdminUiChrome.addTopSpace(items);
 
-        if (headerView != null) {
-            items.add(UItem.asCustom(ID_HEADER, headerView));
+        if (existing != null) {
+            String displayName = !TextUtils.isEmpty(existing.name) ? existing.name : existing.customTitle;
+            items.add(EveAdminUiChrome.AvatarRowCell.Factory.of(
+                    ID_HEADER,
+                    existing,
+                    new EveAdminUiChrome.AvatarRowCell.Payload(
+                            existing.email,
+                            displayName,
+                            existing.email,
+                            "",
+                            "",
+                            -1,
+                            existing.isOwner ? "Owner" : "Admin",
+                            existing.isOwner ? EveAdminUiChrome.AvatarRowCell.BADGE_PURPLE : EveAdminUiChrome.AvatarRowCell.BADGE_BLUE)));
             items.add(UItem.asShadow(null));
         }
 
@@ -354,13 +352,13 @@ public class EveAdminRoleEditFragment extends BaseFragment {
             for (String right : group.getValue()) {
                 boolean checked = isReadOnlyOwner() || selectedRights.contains(right);
                 boolean enabled = !isReadOnlyOwner() && !saving;
-                items.add(RightToggleCell.Factory.of(
-                        BASE_RIGHT_ID + globalIndex,
-                        right,
-                        labelForRight(right),
-                        descriptionForRight(right),
-                        checked,
-                        enabled));
+                String title = labelForRight(right);
+                String desc = RISKY_RIGHTS.contains(right)
+                        ? ("Sensitive permission \u2022 " + descriptionForRight(right))
+                        : descriptionForRight(right);
+                items.add(UItem.asButtonCheck(BASE_RIGHT_ID + globalIndex, title, desc)
+                        .setChecked(checked)
+                        .setEnabled(enabled));
                 globalIndex++;
             }
             items.add(UItem.asShadow(null));
@@ -664,199 +662,6 @@ public class EveAdminRoleEditFragment extends BaseFragment {
             case EveAdminModels.RIGHT_VIEW_ANALYTICS_LOGS: return "Inspect exam analytics, crashes, health and audit logs";
             case EveAdminModels.RIGHT_EXPORT_DATA: return "Export exam and question JSON backups";
             default: return "";
-        }
-    }
-
-    /**
-     * Multi-line Telegram-native permission toggle cell where description wraps cleanly without
-     * ever clipping against the Switch column.
-     */
-    public static final class RightToggleCell extends FrameLayout implements Theme.Colorable {
-        private final Theme.ResourcesProvider rp;
-        private final TextView titleView;
-        private final TextView descView;
-        private final Switch switchView;
-        private boolean isRisky = false;
-
-        public RightToggleCell(Context context, Theme.ResourcesProvider rp) {
-            super(context);
-            this.rp = rp;
-            setPadding(dp(20), dp(11), dp(18), dp(11));
-
-            LinearLayout row = new LinearLayout(context);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-
-            LinearLayout textCol = new LinearLayout(context);
-            textCol.setOrientation(LinearLayout.VERTICAL);
-
-            titleView = new TextView(context);
-            titleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15.5f);
-            titleView.setTypeface(AndroidUtilities.bold());
-            titleView.setSingleLine(false);
-            titleView.setMaxLines(2);
-            textCol.addView(titleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-
-            descView = new TextView(context);
-            descView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13f);
-            descView.setSingleLine(false);
-            descView.setMaxLines(4);
-            descView.setLineSpacing(dp(2), 1f);
-            textCol.addView(descView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 0));
-
-            switchView = new Switch(context, rp);
-            switchView.setFocusable(false);
-            switchView.setClickable(false);
-
-            row.addView(textCol, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, 0, 0, 14, 0));
-            row.addView(switchView, LayoutHelper.createLinear(37, 20, Gravity.CENTER_VERTICAL));
-            addView(row, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-            updateColors();
-        }
-
-        void bind(String rightKey, CharSequence title, CharSequence desc, boolean checked, boolean enabled) {
-            this.isRisky = RISKY_RIGHTS.contains(rightKey);
-            titleView.setText(title);
-            descView.setText(desc);
-            descView.setVisibility(TextUtils.isEmpty(desc) ? View.GONE : View.VISIBLE);
-            switchView.setChecked(checked, true);
-            switchView.setEnabled(enabled);
-            setAlpha(enabled ? 1f : 0.65f);
-            updateColors();
-        }
-
-        @Override
-        public void updateColors() {
-            titleView.setTextColor(Theme.getColor(
-                    isRisky ? Theme.key_text_RedRegular : Theme.key_windowBackgroundWhiteBlackText, rp));
-            descView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp));
-            switchView.setColors(
-                    Theme.key_switchTrack,
-                    Theme.key_switchTrackChecked,
-                    Theme.key_windowBackgroundWhite,
-                    Theme.key_windowBackgroundWhite);
-        }
-
-        @Override
-        public void addColorKeys(HashSet<Integer> colors) {
-            colors.add(Theme.key_windowBackgroundWhiteBlackText);
-            colors.add(Theme.key_windowBackgroundWhiteGrayText);
-            colors.add(Theme.key_text_RedRegular);
-        }
-
-        public static final class Factory extends UItem.UItemFactory<RightToggleCell> {
-            static {
-                setup(new Factory());
-            }
-
-            static UItem of(int id, String rightKey, String title, String desc, boolean checked, boolean enabled) {
-                UItem item = UItem.ofFactory(Factory.class);
-                item.id = id;
-                item.object = rightKey;
-                item.text = title;
-                item.subtext = desc;
-                item.checked = checked;
-                item.enabled = enabled;
-                return item;
-            }
-
-            @Override
-            public RightToggleCell createView(Context context, RecyclerListView listView, int currentAccount, int classGuid, Theme.ResourcesProvider rp) {
-                return new RightToggleCell(context, rp);
-            }
-
-            @Override
-            public void bindView(View view, UItem item, boolean divider, UniversalAdapter adapter, UniversalRecyclerView listView) {
-                ((RightToggleCell) view).bind(
-                        item.object instanceof String ? (String) item.object : "",
-                        item.text, item.subtext, item.checked, item.enabled);
-            }
-
-            @Override
-            public boolean equals(UItem a, UItem b) {
-                return a.id == b.id;
-            }
-
-            @Override
-            public boolean contentsEquals(UItem a, UItem b) {
-                return a.checked == b.checked && a.enabled == b.enabled && TextUtils.equals(a.text, b.text);
-            }
-        }
-    }
-
-    private static final class AdminHeaderView extends LinearLayout implements Theme.Colorable {
-        private final Theme.ResourcesProvider resourcesProvider;
-        private final AvatarDrawable avatarDrawable;
-        private final BackupImageView avatarView;
-        private final TextView titleView;
-        private final TextView emailView;
-        private final TextView badgeView;
-        private boolean isOwner;
-
-        AdminHeaderView(Context context, Theme.ResourcesProvider rp) {
-            super(context);
-            this.resourcesProvider = rp;
-            setOrientation(HORIZONTAL);
-            setGravity(Gravity.CENTER_VERTICAL);
-            setPadding(dp(18), dp(14), dp(18), dp(14));
-
-            avatarDrawable = new AvatarDrawable();
-            avatarView = new BackupImageView(context);
-            avatarView.setRoundRadius(dp(28));
-            addView(avatarView, LayoutHelper.createLinear(56, 56, Gravity.CENTER_VERTICAL, 0, 0, 14, 0));
-
-            LinearLayout col = new LinearLayout(context);
-            col.setOrientation(VERTICAL);
-            titleView = new TextView(context);
-            titleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 17);
-            titleView.setTypeface(AndroidUtilities.bold());
-            titleView.setSingleLine(true);
-            titleView.setEllipsize(TextUtils.TruncateAt.END);
-            col.addView(titleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-
-            emailView = new TextView(context);
-            emailView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
-            emailView.setSingleLine(true);
-            emailView.setEllipsize(TextUtils.TruncateAt.END);
-            col.addView(emailView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 0));
-            addView(col, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, Gravity.CENTER_VERTICAL, 0, 0, 8, 0));
-
-            badgeView = new TextView(context);
-            badgeView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
-            badgeView.setTypeface(AndroidUtilities.bold());
-            badgeView.setPadding(dp(10), dp(4), dp(10), dp(4));
-            addView(badgeView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL));
-
-            updateColors();
-        }
-
-        void bind(EveAdminModels.AdminMemberItem member) {
-            this.isOwner = member.isOwner;
-            String displayName = !TextUtils.isEmpty(member.name) ? member.name : member.customTitle;
-            EveAdminUiChrome.bindAvatar(avatarView, avatarDrawable, member.email, displayName, "", 56);
-            titleView.setText(displayName);
-            emailView.setText(member.email);
-            badgeView.setText(member.isOwner ? "Owner" : "Admin");
-            updateColors();
-        }
-
-        @Override
-        public void updateColors() {
-            titleView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, resourcesProvider));
-            emailView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, resourcesProvider));
-            int badgeColor = isOwner
-                    ? Theme.getColor(Theme.key_color_purple, resourcesProvider)
-                    : Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, resourcesProvider);
-            badgeView.setTextColor(badgeColor);
-            badgeView.setBackground(Theme.createRoundRectDrawable(dp(10), Theme.multAlpha(badgeColor, 0.14f)));
-        }
-
-        @Override
-        public void addColorKeys(HashSet<Integer> colors) {
-            colors.add(Theme.key_windowBackgroundWhiteBlackText);
-            colors.add(Theme.key_windowBackgroundWhiteGrayText);
-            colors.add(Theme.key_windowBackgroundWhiteBlueText);
-            colors.add(Theme.key_color_purple);
         }
     }
 }

@@ -20,6 +20,7 @@ import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.IconBackgroundColors;
 import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.RecyclerListView;
+import org.telegram.ui.Components.StickerEmptyView;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalRecyclerView;
@@ -254,6 +255,13 @@ public class EveAdminFlaggedReportsFragment extends BaseFragment {
         if (chrome != null) {
             if (!loading && reports.isEmpty() && !errorText.isEmpty()) {
                 chrome.showErrorState("Couldn't Load Flagged Questions", errorText, this::reload);
+            } else if (!loading && errorText.isEmpty() && filteredReports.isEmpty()) {
+                chrome.showEmptyState(
+                        "No Flagged Reports",
+                        "No flagged question reports in this view.",
+                        StickerEmptyView.STICKER_TYPE_SEARCH,
+                        "Moderation Inbox",
+                        () -> EveAdminUiChrome.safePresentFragment(this, new EveAdminModerationInboxFragment()));
             } else {
                 chrome.hideEmptyState();
             }
@@ -322,7 +330,7 @@ public class EveAdminFlaggedReportsFragment extends BaseFragment {
             return;
         }
         if (item.id == ID_MODERATION_INBOX) {
-            presentFragment(new EveAdminModerationInboxFragment());
+            EveAdminUiChrome.safePresentFragment(this, new EveAdminModerationInboxFragment());
             return;
         }
         int idx = item.id - BASE_REPORT_ID;
@@ -332,7 +340,7 @@ public class EveAdminFlaggedReportsFragment extends BaseFragment {
                 EveAdminUiChrome.toggleMultiSelection(simpleActionBar, selectedIds, r.id);
                 updateList();
             } else {
-                presentFragment(new EveAdminFlaggedQuestionFixFragment(r, EveAdminFlaggedReportsFragment.this::reload));
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminFlaggedQuestionFixFragment(r, EveAdminFlaggedReportsFragment.this::reload));
             }
         }
     }
@@ -353,7 +361,7 @@ public class EveAdminFlaggedReportsFragment extends BaseFragment {
             updateList();
         });
         options.add(R.drawable.msg_edit, "Fix Question", () ->
-                presentFragment(new EveAdminFlaggedQuestionFixFragment(r, this::reload)));
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminFlaggedQuestionFixFragment(r, this::reload)));
         options.add(R.drawable.msg_info, "Inspect Report", () -> showReportDetail(r));
         if (!"dismissed".equalsIgnoreCase(r.status)) {
             options.add(R.drawable.ic_ab_done, "Dismiss Report", () -> dismissReport(r));

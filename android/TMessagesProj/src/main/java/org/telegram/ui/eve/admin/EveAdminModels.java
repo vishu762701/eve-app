@@ -2226,4 +2226,257 @@ public final class EveAdminModels {
             return EveAdminSystemModels.parseCsvExportBundle(data);
         }
     }
+
+    public static final class WeakTopicItem {
+        public final String topic;
+        public final int totalAnswers;
+        public final int correctCount;
+        public final int wrongCount;
+        public final int unattemptedCount;
+        public final double accuracyPct;
+        public final double wrongRatePct;
+        public final double avgTimeSeconds;
+
+        public WeakTopicItem(
+                String topic,
+                int totalAnswers,
+                int correctCount,
+                int wrongCount,
+                int unattemptedCount,
+                double accuracyPct,
+                double wrongRatePct,
+                double avgTimeSeconds) {
+            this.topic = topic != null && !topic.trim().isEmpty() ? topic : "General";
+            this.totalAnswers = Math.max(0, totalAnswers);
+            this.correctCount = Math.max(0, correctCount);
+            this.wrongCount = Math.max(0, wrongCount);
+            this.unattemptedCount = Math.max(0, unattemptedCount);
+            this.accuracyPct = Math.max(0.0, accuracyPct);
+            this.wrongRatePct = Math.max(0.0, wrongRatePct);
+            this.avgTimeSeconds = Math.max(0.0, avgTimeSeconds);
+        }
+
+        public static List<WeakTopicItem> parseList(JSONArray arr) {
+            return EveAdminSystemModels.parseWeakTopicsList(arr);
+        }
+    }
+
+    public static final class FunnelAnalyticsData {
+        public final int totalUsers;
+        public final int totalStudents;
+        public final int studentsStarted;
+        public final int studentsCompleted;
+        public final int repeatStudents;
+        public final int activeStudents7d;
+        public final int activeStudents30d;
+        public final int totalSessionsStarted;
+        public final int totalCompletedAttempts;
+        public final int abandonedSessions;
+        public final double activationRatePct;
+        public final double sessionCompletionRatePct;
+        public final double repeatAttemptRatePct;
+        public final double retention7dPct;
+        public final double retention30dPct;
+
+        public FunnelAnalyticsData(
+                int totalUsers,
+                int totalStudents,
+                int studentsStarted,
+                int studentsCompleted,
+                int repeatStudents,
+                int activeStudents7d,
+                int activeStudents30d,
+                int totalSessionsStarted,
+                int totalCompletedAttempts,
+                int abandonedSessions,
+                double activationRatePct,
+                double sessionCompletionRatePct,
+                double repeatAttemptRatePct,
+                double retention7dPct,
+                double retention30dPct) {
+            this.totalUsers = Math.max(0, totalUsers);
+            this.totalStudents = Math.max(0, totalStudents);
+            this.studentsStarted = Math.max(0, studentsStarted);
+            this.studentsCompleted = Math.max(0, studentsCompleted);
+            this.repeatStudents = Math.max(0, repeatStudents);
+            this.activeStudents7d = Math.max(0, activeStudents7d);
+            this.activeStudents30d = Math.max(0, activeStudents30d);
+            this.totalSessionsStarted = Math.max(0, totalSessionsStarted);
+            this.totalCompletedAttempts = Math.max(0, totalCompletedAttempts);
+            this.abandonedSessions = Math.max(0, abandonedSessions);
+            this.activationRatePct = Math.max(0.0, activationRatePct);
+            this.sessionCompletionRatePct = Math.max(0.0, sessionCompletionRatePct);
+            this.repeatAttemptRatePct = Math.max(0.0, repeatAttemptRatePct);
+            this.retention7dPct = Math.max(0.0, retention7dPct);
+            this.retention30dPct = Math.max(0.0, retention30dPct);
+        }
+
+        public static FunnelAnalyticsData fromJson(JSONObject data) {
+            return EveAdminSystemModels.parseFunnelAnalytics(data);
+        }
+    }
+
+    public static final class QuestionQualityItem {
+        public final String questionId;
+        public final String examId;
+        public final String examName;
+        public final int questionNumber;
+        public final String questionText;
+        public final String topic;
+        public final int attempts;
+        public final int wrongCount;
+        public final int unattemptedCount;
+        public final double accuracyPct;
+        public final double errorRatePct;
+        public final double skipRatePct;
+        public final double avgTimeSeconds;
+        public final int reportCount;
+        public final int openReportCount;
+        public final String flagsSummary;
+        public final double severityScore;
+
+        public QuestionQualityItem(
+                String questionId,
+                String examId,
+                String examName,
+                int questionNumber,
+                String questionText,
+                String topic,
+                int attempts,
+                int wrongCount,
+                int unattemptedCount,
+                double accuracyPct,
+                double errorRatePct,
+                double skipRatePct,
+                double avgTimeSeconds,
+                int reportCount,
+                int openReportCount,
+                String flagsSummary,
+                double severityScore) {
+            this.questionId = questionId != null ? questionId : "";
+            this.examId = examId != null ? examId : "";
+            this.examName = examName != null ? examName : "";
+            this.questionNumber = Math.max(0, questionNumber);
+            this.questionText = questionText != null ? questionText : "";
+            this.topic = topic != null && !topic.trim().isEmpty() ? topic : "General";
+            this.attempts = Math.max(0, attempts);
+            this.wrongCount = Math.max(0, wrongCount);
+            this.unattemptedCount = Math.max(0, unattemptedCount);
+            this.accuracyPct = Math.max(0.0, accuracyPct);
+            this.errorRatePct = Math.max(0.0, errorRatePct);
+            this.skipRatePct = Math.max(0.0, skipRatePct);
+            this.avgTimeSeconds = Math.max(0.0, avgTimeSeconds);
+            this.reportCount = Math.max(0, reportCount);
+            this.openReportCount = Math.max(0, openReportCount);
+            this.flagsSummary = flagsSummary != null ? flagsSummary : "";
+            this.severityScore = Math.max(0.0, severityScore);
+        }
+
+        public static List<QuestionQualityItem> parseList(JSONArray arr) {
+            return EveAdminSystemModels.parseQuestionQualityList(arr);
+        }
+    }
+
+    public static final class GapExamItem {
+        public final String id;
+        public final String examName;
+        public final String category;
+        public final String detail;
+
+        public GapExamItem(String id, String examName, String category, String detail) {
+            this.id = id != null ? id : "";
+            this.examName = examName != null ? examName : "";
+            this.category = category != null ? category : "Other";
+            this.detail = detail != null ? detail : "";
+        }
+    }
+
+    public static final class ContentGapsData {
+        public final int totalActiveExams;
+        public final int missingSyllabusCount;
+        public final int zeroQuestionBankCount;
+        public final int failedGenerationCount;
+        public final int zeroAttemptsCount;
+        public final int pendingReviewTestsCount;
+        public final List<GapExamItem> missingSyllabus;
+        public final List<GapExamItem> zeroQuestionBank;
+        public final List<GapExamItem> failedGeneration;
+        public final List<GapExamItem> zeroAttempts;
+
+        public ContentGapsData(
+                int totalActiveExams,
+                int missingSyllabusCount,
+                int zeroQuestionBankCount,
+                int failedGenerationCount,
+                int zeroAttemptsCount,
+                int pendingReviewTestsCount,
+                List<GapExamItem> missingSyllabus,
+                List<GapExamItem> zeroQuestionBank,
+                List<GapExamItem> failedGeneration,
+                List<GapExamItem> zeroAttempts) {
+            this.totalActiveExams = Math.max(0, totalActiveExams);
+            this.missingSyllabusCount = Math.max(0, missingSyllabusCount);
+            this.zeroQuestionBankCount = Math.max(0, zeroQuestionBankCount);
+            this.failedGenerationCount = Math.max(0, failedGenerationCount);
+            this.zeroAttemptsCount = Math.max(0, zeroAttemptsCount);
+            this.pendingReviewTestsCount = Math.max(0, pendingReviewTestsCount);
+            this.missingSyllabus = missingSyllabus != null ? missingSyllabus : Collections.emptyList();
+            this.zeroQuestionBank = zeroQuestionBank != null ? zeroQuestionBank : Collections.emptyList();
+            this.failedGeneration = failedGeneration != null ? failedGeneration : Collections.emptyList();
+            this.zeroAttempts = zeroAttempts != null ? zeroAttempts : Collections.emptyList();
+        }
+
+        public static ContentGapsData fromJson(JSONObject data) {
+            return EveAdminSystemModels.parseContentGaps(data);
+        }
+    }
+
+    public static final class RevenueAnalyticsData {
+        public final String currency;
+        public final long grossRevenueInr;
+        public final long last7dRevenueInr;
+        public final long last30dRevenueInr;
+        public final int totalOrders;
+        public final int paidOrdersCount;
+        public final int failedOrdersCount;
+        public final int pendingOrdersCount;
+        public final int refundedOrdersCount;
+        public final double orderSuccessRatePct;
+        public final int activeSubscribers;
+        public final int lifetimeSubscribers;
+        public final int expiringSoon7d;
+
+        public RevenueAnalyticsData(
+                String currency,
+                long grossRevenueInr,
+                long last7dRevenueInr,
+                long last30dRevenueInr,
+                int totalOrders,
+                int paidOrdersCount,
+                int failedOrdersCount,
+                int pendingOrdersCount,
+                int refundedOrdersCount,
+                double orderSuccessRatePct,
+                int activeSubscribers,
+                int lifetimeSubscribers,
+                int expiringSoon7d) {
+            this.currency = currency != null && !currency.isEmpty() ? currency : "INR";
+            this.grossRevenueInr = Math.max(0L, grossRevenueInr);
+            this.last7dRevenueInr = Math.max(0L, last7dRevenueInr);
+            this.last30dRevenueInr = Math.max(0L, last30dRevenueInr);
+            this.totalOrders = Math.max(0, totalOrders);
+            this.paidOrdersCount = Math.max(0, paidOrdersCount);
+            this.failedOrdersCount = Math.max(0, failedOrdersCount);
+            this.pendingOrdersCount = Math.max(0, pendingOrdersCount);
+            this.refundedOrdersCount = Math.max(0, refundedOrdersCount);
+            this.orderSuccessRatePct = Math.max(0.0, orderSuccessRatePct);
+            this.activeSubscribers = Math.max(0, activeSubscribers);
+            this.lifetimeSubscribers = Math.max(0, lifetimeSubscribers);
+            this.expiringSoon7d = Math.max(0, expiringSoon7d);
+        }
+
+        public static RevenueAnalyticsData fromJson(JSONObject data) {
+            return EveAdminSystemModels.parseRevenueAnalytics(data);
+        }
+    }
 }

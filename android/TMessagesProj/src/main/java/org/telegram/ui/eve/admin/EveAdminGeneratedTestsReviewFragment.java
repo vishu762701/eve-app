@@ -68,7 +68,6 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
     private UniversalRecyclerView listView;
     private EveAdminUiChrome.Chrome chrome;
     @Nullable private ActionBarMenuItem searchItem;
-    private ReviewTabsBar tabsBar;
 
     private List<EveAdminModels.AdminExamItem> exams = Collections.emptyList();
     private List<EveAdminModels.AdminGeneratedTestItem> allTests = Collections.emptyList();
@@ -151,14 +150,6 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
         destroyed = false;
         setHasOwnBackground(true);
 
-        tabsBar = new ReviewTabsBar(context, getResourceProvider(), tab -> {
-            if (activeTab != tab) {
-                clearMultiSelect();
-                activeTab = tab;
-                applyFilter();
-            }
-        });
-
         EveAdminRepository.ExamsCatalogData cached = repo.getCachedExamsCatalog();
         if (cached != null) {
             ingestData(cached, Collections.emptyList());
@@ -195,9 +186,7 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
                         }
                     }
                 },
-                () -> {
-                    if (tabsBar != null) tabsBar.updateColors();
-                }
+                null
         );
         listView = chrome.listView;
 
@@ -376,9 +365,6 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
                 }
             }
         }
-        if (tabsBar != null) {
-            tabsBar.bindCounts(activeTab, pendingTests.size(), approvedTests.size(), rejectedTests.size(), failedEntries.size());
-        }
         if (searchItem != null) {
             boolean hasAny = !allTests.isEmpty() || !failedEntries.isEmpty();
             searchItem.setVisibility(hasAny ? View.VISIBLE : View.GONE);
@@ -403,7 +389,21 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
     private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
         EveAdminUiChrome.addTopSpace(items);
 
-        items.add(UItem.asCustom(tabsBar));
+        items.add(UItem.asSlideView(
+                new String[]{
+                        "Pending (" + pendingTests.size() + ")",
+                        "Approved (" + approvedTests.size() + ")",
+                        "Rejected (" + rejectedTests.size() + ")",
+                        "Failed (" + failedEntries.size() + ")"
+                },
+                activeTab,
+                tab -> {
+                    if (activeTab != tab) {
+                        clearMultiSelect();
+                        activeTab = tab;
+                        applyFilter();
+                    }
+                }));
         items.add(UItem.asShadow(null));
 
         if (!errorText.isEmpty()) {
@@ -526,7 +526,7 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
                 EveAdminUiChrome.toggleMultiSelection(simpleActionBar, selectedIds, t.id);
                 updateList();
             } else {
-                presentFragment(new EveAdminGeneratedTestDetailFragment(t, examMap.get(t.examId), this::reload));
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminGeneratedTestDetailFragment(t, examMap.get(t.examId), this::reload));
             }
         }
     }
@@ -645,68 +645,6 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
         ReviewLoadBundle(EveAdminRepository.ExamsCatalogData catalog, List<EveAdminModels.FailedGenerationItem> failures) {
             this.catalog = catalog;
             this.failures = failures;
-        }
-    }
-
-    private static final class ReviewTabsBar extends LinearLayout {
-        interface Delegate {
-            void onTabSelected(int tab);
-        }
-
-        private final Theme.ResourcesProvider rp;
-        private final TextView[] tabViews = new TextView[4];
-        private int currentTab = TAB_PENDING;
-
-        ReviewTabsBar(Context context, Theme.ResourcesProvider rp, Delegate delegate) {
-            super(context);
-            this.rp = rp;
-            setOrientation(HORIZONTAL);
-            setPadding(dp(12), dp(8), dp(12), dp(8));
-
-            HorizontalScrollView scroller = new HorizontalScrollView(context);
-            scroller.setHorizontalScrollBarEnabled(false);
-
-            LinearLayout row = new LinearLayout(context);
-            row.setOrientation(HORIZONTAL);
-            String[] titles = new String[] { "Pending", "Approved (live)", "Rejected", "Failed generation" };
-            for (int i = 0; i < 4; i++) {
-                final int tabIdx = i;
-                TextView tv = new TextView(context);
-                tv.setText(titles[i]);
-                tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
-                tv.setTypeface(AndroidUtilities.bold());
-                tv.setPadding(dp(12), dp(7), dp(12), dp(7));
-                tv.setOnClickListener(v -> delegate.onTabSelected(tabIdx));
-                tabViews[i] = tv;
-                row.addView(tv, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 8, 0));
-            }
-            scroller.addView(row);
-            addView(scroller, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-            updateColors();
-        }
-
-        void bindCounts(int activeTab, int pending, int approved, int rejected, int failed) {
-            this.currentTab = activeTab;
-            tabViews[TAB_PENDING].setText("Pending (" + pending + ")");
-            tabViews[TAB_APPROVED].setText("Approved (" + approved + ")");
-            tabViews[TAB_REJECTED].setText("Rejected (" + rejected + ")");
-            tabViews[TAB_FAILED].setText("Failed (" + failed + ")");
-            updateColors();
-        }
-
-        void updateColors() {
-            setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite, rp));
-            int blue = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp);
-            int red = Theme.getColor(Theme.key_text_RedRegular, rp);
-            int text = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
-            int grayBg = Theme.getColor(Theme.key_windowBackgroundGray, rp);
-
-            for (int i = 0; i < 4; i++) {
-                boolean active = (i == currentTab);
-                int accent = (i == TAB_FAILED) ? red : blue;
-                tabViews[i].setTextColor(active ? accent : text);
-                tabViews[i].setBackground(Theme.createRoundRectDrawable(dp(12), active ? Theme.multAlpha(accent, 0.16f) : grayBg));
-            }
         }
     }
 }

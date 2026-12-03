@@ -272,7 +272,7 @@ public class EveAdminExamPickerFragment extends BaseFragment {
                     "Create an exam first under Exams & Syllabus.",
                     StickerEmptyView.STICKER_TYPE_NO_CONTACTS,
                     "Open Exams",
-                    () -> presentFragment(new EveAdminExamsFragment(), true));
+                    () -> EveAdminUiChrome.safePresentFragment(this, new EveAdminExamsFragment(), true));
         } else if (!loading && lastUsedExam == null && otherExams.isEmpty() && !searchQuery.trim().isEmpty()) {
             chrome.showEmptyState(
                     "No Exams Found",

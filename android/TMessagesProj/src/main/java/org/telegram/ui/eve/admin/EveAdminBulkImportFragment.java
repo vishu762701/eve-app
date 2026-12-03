@@ -68,8 +68,8 @@ public class EveAdminBulkImportFragment extends BaseFragment {
     private EveAdminModels.AdminExamItem targetExam;
     private String initialRawText;
     private UniversalRecyclerView listView;
-    private InputCardView inputCard;
-    @Nullable private ProgressCardView progressCard;
+    private InputCardHolder inputCard;
+    @Nullable private ProgressCardHolder progressCard;
 
     private boolean validating = false;
     private boolean importing = false;
@@ -124,8 +124,8 @@ public class EveAdminBulkImportFragment extends BaseFragment {
         destroyed = false;
         setHasOwnBackground(true);
 
-        inputCard = new InputCardView(context, getResourceProvider(), initialRawText);
-        progressCard = new ProgressCardView(context, getResourceProvider());
+        inputCard = new InputCardHolder(context, getResourceProvider(), initialRawText);
+        progressCard = new ProgressCardHolder(context, getResourceProvider());
 
         EveAdminUiChrome.Chrome chrome = EveAdminUiChrome.setup(
                 this,
@@ -219,7 +219,7 @@ public class EveAdminBulkImportFragment extends BaseFragment {
         items.add(UItem.asShadow(null));
 
         items.add(UItem.asHeader("Paste JSON or CSV Content"));
-        items.add(UItem.asCustom(inputCard));
+        items.add(UItem.asCustom(inputCard.view));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_STEP1_VALIDATE,
                 IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
@@ -272,7 +272,9 @@ public class EveAdminBulkImportFragment extends BaseFragment {
 
         if (importing || !finalImportSummary.isEmpty()) {
             items.add(UItem.asHeader("Step 2 Import Progress & Result"));
-            items.add(UItem.asCustom(progressCard));
+            if (progressCard != null) {
+                items.add(UItem.asCustom(progressCard.view));
+            }
             if (!finalImportSummary.isEmpty()) {
                 items.add(UItem.asShadow(finalImportSummary));
             }
@@ -289,7 +291,7 @@ public class EveAdminBulkImportFragment extends BaseFragment {
     private void onClick(UItem item, View view, int position, float x, float y) {
         if (importing || validating) return;
         if (item.id == ID_TARGET_EXAM) {
-            presentFragment(new EveAdminExamPickerFragment(
+            EveAdminUiChrome.safePresentFragment(this, new EveAdminExamPickerFragment(
                     "Target Exam",
                     "Questions attach to selected exam or sub-exam",
                     EveAdminControlCenterActivity.KEY_LAST_QUESTIONS_EXAM_ID,
@@ -526,15 +528,16 @@ public class EveAdminBulkImportFragment extends BaseFragment {
         return sb.toString().trim();
     }
 
-    private static final class InputCardView extends LinearLayout {
+    private static final class InputCardHolder {
+        final LinearLayout view;
         private final Theme.ResourcesProvider rp;
         private final EditTextBoldCursor input;
 
-        InputCardView(Context context, Theme.ResourcesProvider rp, String prefill) {
-            super(context);
+        InputCardHolder(Context context, Theme.ResourcesProvider rp, String prefill) {
             this.rp = rp;
-            setOrientation(VERTICAL);
-            setPadding(dp(16), dp(12), dp(16), dp(12));
+            view = new LinearLayout(context);
+            view.setOrientation(LinearLayout.VERTICAL);
+            view.setPadding(dp(16), dp(12), dp(16), dp(12));
 
             input = new EditTextBoldCursor(context);
             input.setHint("Paste JSON array [...] or CSV rows (questionText,optionA,optionB,optionC,optionD,correctAnswer,...)");
@@ -546,7 +549,7 @@ public class EveAdminBulkImportFragment extends BaseFragment {
             input.setMinLines(6);
             input.setMaxLines(12);
             input.setGravity(Gravity.TOP | Gravity.START);
-            addView(input, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+            view.addView(input, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
             updateColors();
         }
 
@@ -554,7 +557,7 @@ public class EveAdminBulkImportFragment extends BaseFragment {
         String getText() { return input.getText() != null ? input.getText().toString() : ""; }
 
         void updateColors() {
-            setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite, rp));
+            view.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite, rp));
             input.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
             input.setHintTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteHintText, rp));
             input.setCursorColor(Theme.getColor(Theme.key_windowBackgroundWhiteValueText, rp));
@@ -562,24 +565,25 @@ public class EveAdminBulkImportFragment extends BaseFragment {
         }
     }
 
-    private static final class ProgressCardView extends LinearLayout {
+    private static final class ProgressCardHolder {
+        final LinearLayout view;
         private final Theme.ResourcesProvider rp;
         private final TextView statusLabel;
         private final LineProgressView progressView;
 
-        ProgressCardView(Context context, Theme.ResourcesProvider rp) {
-            super(context);
+        ProgressCardHolder(Context context, Theme.ResourcesProvider rp) {
             this.rp = rp;
-            setOrientation(VERTICAL);
-            setPadding(dp(16), dp(12), dp(16), dp(12));
+            view = new LinearLayout(context);
+            view.setOrientation(LinearLayout.VERTICAL);
+            view.setPadding(dp(16), dp(12), dp(16), dp(12));
 
             statusLabel = new TextView(context);
             statusLabel.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f);
             statusLabel.setTypeface(AndroidUtilities.bold());
-            addView(statusLabel, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
+            view.addView(statusLabel, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
 
             progressView = new LineProgressView(context);
-            addView(progressView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 5));
+            view.addView(progressView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 5));
             updateColors();
         }
 
@@ -589,7 +593,7 @@ public class EveAdminBulkImportFragment extends BaseFragment {
         }
 
         void updateColors() {
-            setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite, rp));
+            view.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite, rp));
             statusLabel.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
             progressView.setProgressColor(Theme.getColor(Theme.key_featuredStickers_addButton, rp));
         }

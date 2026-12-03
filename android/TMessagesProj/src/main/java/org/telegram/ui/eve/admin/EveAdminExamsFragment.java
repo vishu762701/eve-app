@@ -3,18 +3,12 @@ package org.telegram.ui.eve.admin;
 import static org.telegram.messenger.AndroidUtilities.dp;
 
 import android.content.Context;
-import android.text.TextUtils;
-import android.util.TypedValue;
 import android.view.View;
 import android.widget.EditText;
-import android.widget.HorizontalScrollView;
-import android.widget.LinearLayout;
-import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
-import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.ActionBar;
@@ -23,12 +17,10 @@ import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
 import org.telegram.ui.ActionBar.SimpleActionBarMenuItem;
-import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.IconBackgroundColors;
 import org.telegram.ui.Components.ItemOptions;
-import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.StickerEmptyView;
 import org.telegram.ui.Components.UItem;
@@ -66,7 +58,6 @@ public class EveAdminExamsFragment extends BaseFragment {
     private EveAdminUiChrome.Chrome chrome;
     @Nullable private ActionBarMenuItem searchItem;
     @Nullable private SimpleActionBarMenuItem reorderMenuItem;
-    private StatusFilterBar filterBar;
 
     private boolean loading = true;
     private boolean destroyed = false;
@@ -131,14 +122,6 @@ public class EveAdminExamsFragment extends BaseFragment {
         destroyed = false;
         setHasOwnBackground(true);
 
-        filterBar = new StatusFilterBar(context, getResourceProvider(), filter -> {
-            if (statusFilter != filter) {
-                if (reorderMode) toggleReorderMode(false);
-                statusFilter = filter;
-                applyFilter();
-            }
-        });
-
         EveAdminRepository.ExamsCatalogData cachedCatalog = repo.getCachedExamsCatalog();
         if (cachedCatalog != null && !cachedCatalog.exams.isEmpty()) {
             exams = cachedCatalog.exams;
@@ -180,9 +163,7 @@ public class EveAdminExamsFragment extends BaseFragment {
                         }
                     }
                 },
-                () -> {
-                    if (filterBar != null) filterBar.updateColors();
-                }
+                null
         );
         listView = chrome.listView;
         listView.setReorderLongPressEnabled(true);
@@ -320,9 +301,6 @@ public class EveAdminExamsFragment extends BaseFragment {
                 }
             }
         }
-        if (filterBar != null) {
-            filterBar.setSelectedFilter(statusFilter);
-        }
         if (searchItem != null) {
             searchItem.setVisibility(exams.isEmpty() ? View.GONE : View.VISIBLE);
         }
@@ -383,6 +361,15 @@ public class EveAdminExamsFragment extends BaseFragment {
                         StickerEmptyView.STICKER_TYPE_NO_CONTACTS,
                         null,
                         null);
+            } else if (!loading && filteredExams.isEmpty()) {
+                chrome.showEmptyState(
+                        "No Exams Matched",
+                        searchQuery.trim().isEmpty()
+                                ? "No exams in this status."
+                                : "No exams matched \"" + searchQuery.trim() + "\".",
+                        StickerEmptyView.STICKER_TYPE_SEARCH,
+                        null,
+                        null);
             } else {
                 chrome.hideEmptyState();
             }
@@ -410,14 +397,21 @@ public class EveAdminExamsFragment extends BaseFragment {
         }
 
         if (!exams.isEmpty()) {
-            items.add(UItem.asCustom(filterBar));
+            items.add(UItem.asHeader("Status Filter"));
+            items.add(UItem.asSlideView(
+                    new String[]{"All", "Live", "Paused", "Draft", "Archived"},
+                    statusFilter,
+                    idx -> {
+                        if (statusFilter != idx) {
+                            if (reorderMode) toggleReorderMode(false);
+                            statusFilter = idx;
+                            applyFilter();
+                        }
+                    }));
             items.add(UItem.asShadow(null));
         }
 
         if (filteredExams.isEmpty()) {
-            items.add(UItem.asShadow(searchQuery.trim().isEmpty()
-                    ? "No exams in this status."
-                    : "No exams matched \"" + searchQuery.trim() + "\"."));
             return;
         }
 
@@ -527,7 +521,7 @@ public class EveAdminExamsFragment extends BaseFragment {
             int idx = item.id - BASE_EXAM_ID;
             if (idx >= 0 && idx < filteredExams.size()) {
                 EveAdminModels.AdminExamItem exam = filteredExams.get(idx);
-                presentFragment(new EveAdminExamDetailFragment(exam, generatedTests, this::reload));
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminExamDetailFragment(exam, generatedTests, this::reload));
             }
         }
     }
@@ -543,13 +537,13 @@ public class EveAdminExamsFragment extends BaseFragment {
         EveAdminModels.AdminExamItem exam = filteredExams.get(idx);
         ItemOptions options = ItemOptions.makeOptions(this, view);
         options.add(R.drawable.msg_openin, "Open Details", () ->
-                presentFragment(new EveAdminExamDetailFragment(exam, generatedTests, this::reload)));
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminExamDetailFragment(exam, generatedTests, this::reload)));
         options.add(R.drawable.msg_edit, "Edit Settings", () ->
                 EveAdminDialogs.showCreateOrEditExamDialog(this, repo, exam, this::reload));
         options.add(R.drawable.msg_copy, "Duplicate Exam", () ->
                 EveAdminDialogs.showDuplicateExamDialog(this, repo, exam, this::reload));
         options.add(R.drawable.msg_list, "Question Bank", () ->
-                presentFragment(new EveAdminQuestionsFragment(exam)));
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminQuestionsFragment(exam)));
         options.add(R.drawable.msg_delete, "Delete Exam", true, () -> confirmDeleteExamWithUndo(exam));
         options.show();
         return true;
@@ -598,60 +592,5 @@ public class EveAdminExamsFragment extends BaseFragment {
                 .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
                 .makeRed(AlertDialog.BUTTON_POSITIVE);
         showDialog(builder.create());
-    }
-
-    private static final class StatusFilterBar extends LinearLayout {
-        interface Delegate {
-            void onFilterChanged(int filter);
-        }
-
-        private final Theme.ResourcesProvider rp;
-        private final TextView[] chips = new TextView[5];
-        private int selected = FILTER_ALL;
-
-        StatusFilterBar(Context context, Theme.ResourcesProvider rp, Delegate delegate) {
-            super(context);
-            this.rp = rp;
-            setOrientation(HORIZONTAL);
-            setPadding(dp(12), dp(8), dp(12), dp(8));
-
-            HorizontalScrollView scroller = new HorizontalScrollView(context);
-            scroller.setHorizontalScrollBarEnabled(false);
-
-            LinearLayout row = new LinearLayout(context);
-            row.setOrientation(HORIZONTAL);
-            String[] labels = new String[] { "All", "Live", "Paused", "Draft", "Archived" };
-            for (int i = 0; i < 5; i++) {
-                final int idx = i;
-                TextView tv = new TextView(context);
-                tv.setText(labels[i]);
-                tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
-                tv.setTypeface(AndroidUtilities.bold());
-                tv.setPadding(dp(12), dp(6), dp(12), dp(6));
-                tv.setOnClickListener(v -> delegate.onFilterChanged(idx));
-                chips[i] = tv;
-                row.addView(tv, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 8, 0));
-            }
-            scroller.addView(row);
-            addView(scroller, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-            updateColors();
-        }
-
-        void setSelectedFilter(int filter) {
-            this.selected = filter;
-            updateColors();
-        }
-
-        void updateColors() {
-            setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite, rp));
-            int blue = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp);
-            int text = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
-            int grayBg = Theme.getColor(Theme.key_windowBackgroundGray, rp);
-            for (int i = 0; i < 5; i++) {
-                boolean active = i == selected;
-                chips[i].setTextColor(active ? blue : text);
-                chips[i].setBackground(Theme.createRoundRectDrawable(dp(12), active ? Theme.multAlpha(blue, 0.16f) : grayBg));
-            }
-        }
     }
 }

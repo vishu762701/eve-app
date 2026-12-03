@@ -57,6 +57,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     private static final int REQ_PICK_SYLLABUS_PDF = 6402;
     private static final int MAX_SYLLABUS_BYTES = 18 * 1024 * 1024;
 
+    private static final int ID_EXAM_HEADER = 96;
     private static final int ID_ANIMATE_DP = 97;
     private static final int ID_PLAYBACK_MODE = 98;
 
@@ -91,7 +92,6 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     private List<EveAdminModels.AdminExamItem> childSubExams = Collections.emptyList();
     private List<EveAdminModels.AdminGeneratedTestItem> allTests = Collections.emptyList();
     private UniversalRecyclerView listView;
-    private ExamAvatarHeaderView headerView;
     private EveTelegramAvatarPicker avatarPicker;
     private boolean avatarPickTargetsAllTests = false;
     private boolean destroyed = false;
@@ -223,8 +223,6 @@ public class EveAdminExamDetailFragment extends BaseFragment {
             }
         }
 
-        headerView = new ExamAvatarHeaderView(context, getResourceProvider(), this::showAvatarPickerDialog);
-        headerView.bind(exam);
         avatarPicker = new EveTelegramAvatarPicker(this, true, new EveTelegramAvatarPicker.Delegate() {
             @Override
             public void onAvatarCaptured(@NonNull byte[] imageBytes, @NonNull String mimeType, @Nullable Bitmap previewBitmap) {
@@ -406,9 +404,6 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     }
 
     private void updateList() {
-        if (headerView != null && exam != null) {
-            headerView.bind(exam);
-        }
         if (listView != null && listView.adapter != null) {
             listView.adapter.update(true);
         }
@@ -458,7 +453,18 @@ public class EveAdminExamDetailFragment extends BaseFragment {
         ExamTestCountSummary testSummary = computeExamTestSummary(exam.id, childSubExams, allTests);
 
         // Avatar Profile Header Card (single Set Photo/Emoji control lives cleanly here)
-        items.add(UItem.asCustom(headerView));
+        items.add(EveAdminUiChrome.AvatarRowCell.Factory.of(
+                ID_EXAM_HEADER,
+                exam,
+                new EveAdminUiChrome.AvatarRowCell.Payload(
+                        exam.id,
+                        exam.examName,
+                        buildExamSettingsSummary(exam),
+                        exam.avatarUrl,
+                        exam.avatarEmoji,
+                        exam.avatarColor,
+                        "Set Photo / Emoji",
+                        EveAdminUiChrome.AvatarRowCell.BADGE_BLUE)));
         EveAnimatedEmojiHelper.AnimatedAvatarSpec examAnimSpec = EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(exam.avatarEmoji);
         if (examAnimSpec != null) {
             items.add(UItem.asButtonCheck(
@@ -662,6 +668,9 @@ public class EveAdminExamDetailFragment extends BaseFragment {
 
     private void onClick(UItem item, View view, int position, float x, float y) {
         switch (item.id) {
+            case ID_EXAM_HEADER:
+                showAvatarPickerDialog();
+                break;
             case ID_ANIMATE_DP: {
                 EveAdminDialogUi.handleAnimateDpSplitRowClick(
                         this, exam.avatarEmoji, view, x, this::saveExamAvatarPlayback);
@@ -1355,74 +1364,5 @@ public class EveAdminExamDetailFragment extends BaseFragment {
             JSONObject res = repo.deleteExamAvatar(token, exam.id);
             repo.postSuccess(cb, res);
         });
-    }
-
-    private static final class ExamAvatarHeaderView extends LinearLayout implements Theme.Colorable {
-
-        private final Theme.ResourcesProvider resourcesProvider;
-        private final AvatarDrawable avatarDrawable;
-        private final BackupImageView avatarView;
-        private final AnimatedEmojiSpan.TextViewEmojis titleView;
-        private final TextView actionHintView;
-
-        ExamAvatarHeaderView(Context context, Theme.ResourcesProvider resourcesProvider, Runnable onEditClick) {
-            super(context);
-            this.resourcesProvider = resourcesProvider;
-            setOrientation(VERTICAL);
-            setGravity(Gravity.CENTER_HORIZONTAL);
-            setPadding(dp(20), dp(18), dp(20), dp(16));
-
-            avatarDrawable = new AvatarDrawable();
-            avatarView = new BackupImageView(context);
-            avatarView.setRoundRadius(dp(36));
-            avatarView.setOnClickListener(v -> {
-                if (onEditClick != null) onEditClick.run();
-            });
-            addView(avatarView, LayoutHelper.createLinear(72, 72, Gravity.CENTER_HORIZONTAL, 0, 0, 0, 10));
-
-            titleView = EveAnimatedEmojiHelper.createEmojiTextView(context);
-            titleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 19);
-            titleView.setTypeface(AndroidUtilities.bold());
-            titleView.setGravity(Gravity.CENTER);
-            titleView.setSingleLine(true);
-            titleView.setEllipsize(TextUtils.TruncateAt.END);
-            addView(titleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 4));
-
-            actionHintView = new TextView(context);
-            actionHintView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
-            actionHintView.setTypeface(AndroidUtilities.bold());
-            actionHintView.setGravity(Gravity.CENTER);
-            actionHintView.setPadding(dp(12), dp(5), dp(12), dp(5));
-            actionHintView.setText("Set Exam Photo or Emoji");
-            actionHintView.setOnClickListener(v -> {
-                if (onEditClick != null) onEditClick.run();
-            });
-            addView(actionHintView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL));
-
-            updateColors();
-        }
-
-        void bind(EveAdminModels.AdminExamItem exam) {
-            if (exam == null) return;
-            EveAdminUiChrome.bindExamAvatar(
-                    avatarView, avatarDrawable, exam.id, exam.examName,
-                    exam.avatarUrl, exam.avatarEmoji, exam.avatarColor, 72, resourcesProvider);
-            EveAnimatedEmojiHelper.bindText(titleView, exam.examName);
-            updateColors();
-        }
-
-        @Override
-        public void updateColors() {
-            titleView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, resourcesProvider));
-            int blue = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, resourcesProvider);
-            actionHintView.setTextColor(blue);
-            actionHintView.setBackground(Theme.createRoundRectDrawable(dp(12), Theme.multAlpha(blue, 0.12f)));
-        }
-
-        @Override
-        public void addColorKeys(HashSet<Integer> colors) {
-            colors.add(Theme.key_windowBackgroundWhiteBlackText);
-            colors.add(Theme.key_windowBackgroundWhiteBlueText);
-        }
     }
 }

@@ -1,14 +1,15 @@
 # EVE App Handoff (Authoritative Base = `android/` & `backend/`)
-- **Branch / Release**: `main`, Mission 4 of 6 — Two Priority-0 Crash Fixes (Announcements Tab Open + Leaderboard Emoji Picker) + Requirement 1 (Phase B & C: Groups, Direct Rooms, Roles, Permissions, Members, Mute, Slow Mode, Invites, Admin Log, Comments, Albums & GIFs).
-- **Phase 1A (P0A) — Announcements Tab Open Crash Fixed**:
-  - Fixed UI-thread `ClassCastException` in `EveVirtualChatTransport.syncPinnedInfoToUi` (`SparseArray` -> `HashMap` matching `ChatActivity.pinnedInfoDidLoad`), moved virtual room registration to UI thread, isolated `ChatActivity.MODE_SCHEDULED` from regular SWR cache, and guarded virtual peers in `MessagesController` (`loadChannelAdmins`, `loadPeerSettings`, `getSendAsPeers`), `MessagesStorage.loadChatInfo*`, `MediaDataController.loadReplyMessagesForMessages`, `ChatActivity` (`fillInviterId`, `chatInfoDidLoad`), `ChatActivityMessageMetricsView`, and `ChatAvatarContainer`.
-- **Phase 1B (P0B) — Leaderboard Emoji Picker Crash Fixed**:
-  - Fixed `EveAdminLeaderboardThemeFragment.openEmojiTextPickerDialog` (`showDialog(host.sheet, d -> ...)` + single `emojiField.onDestroy()` guard, destroyed checks), `AvatarConstructorFragment.startFrom(TLRPC.VideoSize)` (deferred init when `previewView == null`, `background_colors` bounds guards, `TL_videoSizeStickerMarkup` cast fix), and `setPreview` null document guard.
-- **Phase 2 — Backend EVE Rooms Phase B & C (`backend/`)**:
-  - Added `0048_eve_rooms_phase_bc.sql` (`slow_mode_seconds`, `default_permissions_json`, `comments_enabled`, `linked_discussion_room_id`, `grouped_id`, `thread_top_msg_id`, `eve_room_members`, `eve_room_invites`, `eve_room_admin_log`) and extended `backend/src/routes/rooms.ts` (Room CRUD + `'announcements'` delete protection, granular permissions, `429 SLOW_MODE_ACTIVE`, mutes/bans, `/join/:code`, comment threads, albums, `gif`, admin log).
-- **Phase 3 — Android Multi-Room & Pure-Telegram Admin Rooms (`android/`)**:
-  - Upgraded `EveVirtualPeerRegistry`, `EveVirtualMessageMapper`, `EveVirtualChatTransport`, and `ChatActivity` (`openDiscussionMessageChat` -> comment threads, dynamic IDs `[900_000_000_001L..900_999_999_999L]`, distinct group senders, `grouped_id` albums, `gif`, `429` slow-mode UI feedback).
-  - Created `EveAdminRoomsFragment.java` (100% pure Telegram cells, zero UI debt increase) wired to `"Rooms & Groups"` in `EveAdminControlCenterActivity`.
+- **Branch / Release**: `main`, Mission 5 of 6 — Requirement 3B: Admin Dashboard Inside-Out Rebuild (Pure Telegram Cells & UI Debt Burn-Down) + High-Value Admin Analytics & Quality Intelligence.
+- **Phase 1 — Admin UI Purity Debt Eliminated (`org/telegram/ui/eve/admin/`)**:
+  - Reduced `admin` `GradientDrawable` (`6 -> 0`), hardcoded `0xFF...` colors (`19 -> 0`), and custom `View`/`LinearLayout`/`FrameLayout` subclasses (`31 -> 5`: kept only `EveAdminAttemptsBarChartView`, `HomeMockBannerPreview`, `LivePodiumPreviewView`, `EmojiHostSizeNotifierFrameLayout`, and shared `AvatarRowCell`).
+  - Converted list rows, filter bars, tabs, headers, status indicators, and question previews to pure Telegram `SettingsActivity.SettingCell`, `UItem.asSlideView`, `UItem.asButtonCheck`, and `AvatarRowCell`, and converted inline forms into non-View holder classes.
+  - Replaced remaining raw `presentFragment(...)` calls in `admin/` with `EveAdminUiChrome.safePresentFragment` (including 3-arg `removeLast` overload) and wired `chrome.showEmptyState` (`StickerEmptyView`) on empty secondary admin screens.
+  - Tightened `PORT_MANIFEST.json` baseline (`47 -> 41` gradients, `50 -> 31` hex colors, `45 -> 19` custom view subclasses; `admin: 0 / 0 / 5`).
+- **Phase 2 — Backend Analytics & Quality Routes (`backend/src/routes/admin/adminAnalytics.ts`)**:
+  - Added 5 D1 read-replicated endpoints under `/api/admin/analytics/`: `/weak-topics`, `/funnel`, `/question-quality`, `/content-gaps` (`requirePermission("view_analytics_logs")`), and `/revenue` (`requirePermission("manage_premium")`).
+  - Added `backend/test/admin_analytics_mission5.test.mjs` covering empty-DB safety, strict RBAC `403`, and metric calculations (`454/454` backend tests pass).
+- **Android Analytics Wiring (`android/`)**:
+  - Added models/parsers/repo fetchers (`WeakTopicItem`, `FunnelAnalyticsData`, `QuestionQualityItem`, `ContentGapsData`, `RevenueAnalyticsData`) wired into `EveAdminExamAnalyticsFragment` (Weak Topics & Question Quality) and `EveAdminInsightsAndSystemFragment` (Funnel, Retention, Content Gaps, Revenue) + unit tests in `EveAdminMasteryT7Test.java`.
 - **Next for Owner**:
-  1. Run `deploy-worker.yml` (`confirm_production = true`, `preflight_only = false`) to apply D1 `0047` & `0048` and deploy Worker.
-  2. Install `Eve-debug-apk` from CI and verify Announcements tap-open, Leaderboard emoji/sticker pickers, Groups/DM, comments, slow mode, and `Rooms & Groups` admin dashboard on phone + logcat (`UNVERIFIED` on device).
+  1. Deploy Worker via `deploy-worker.yml` if not already live with `/api/admin/analytics/*`.
+  2. Install `Eve-debug-apk` from CI and verify Admin Analytics (`Weak Topics`, `Question Quality`, `Funnel`, `Content Gaps`, `Revenue`) + rebuilt admin screens on device (`UNVERIFIED` on phone).

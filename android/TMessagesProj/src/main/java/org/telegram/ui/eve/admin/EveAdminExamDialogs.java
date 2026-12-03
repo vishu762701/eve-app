@@ -320,12 +320,12 @@ public final class EveAdminExamDialogs {
             List<EveAdminModels.AdminExamItem> exams,
             Runnable onGenerated) {
         if (fragment == null) return;
-        fragment.presentFragment(new EveAdminExamPickerFragment(
+        EveAdminUiChrome.safePresentFragment(fragment, new EveAdminExamPickerFragment(
                 "Generate Mock Test",
                 "Pick exam",
                 EveAdminControlCenterActivity.KEY_LAST_PROMPT_EXAM_ID,
                 exams,
-                (pickerFragment, picked, allExams) -> pickerFragment.presentFragment(
+                (pickerFragment, picked, allExams) -> EveAdminUiChrome.safePresentFragment(pickerFragment,
                         new EveAdminExamPromptFragment(picked, allExams, onGenerated), true)));
     }
 
@@ -519,7 +519,7 @@ public final class EveAdminExamDialogs {
                 repo.invalidateCache();
                 if (onCreated != null) onCreated.run();
                 if (createdItem != null) {
-                    fragment.presentFragment(new EveAdminExamDetailFragment(createdItem, null, onCreated));
+                    EveAdminUiChrome.safePresentFragment(fragment, new EveAdminExamDetailFragment(createdItem, null, onCreated));
                 }
             });
             repo.runWithAdminToken(cb, token -> {

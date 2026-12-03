@@ -13,6 +13,7 @@ import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.IconBackgroundColors;
 import org.telegram.ui.Components.RecyclerListView;
+import org.telegram.ui.Components.StickerEmptyView;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalRecyclerView;
@@ -185,6 +186,13 @@ public class EveAdminApiUsageFragment extends BaseFragment {
         if (chrome != null) {
             if (!loading && usageObj == null && !errorText.isEmpty()) {
                 chrome.showErrorState("Couldn't Load API Usage", errorText, this::reload);
+            } else if (!loading && errorText.isEmpty() && usageObj == null) {
+                chrome.showEmptyState(
+                        "No API Usage Telemetry",
+                        "No AI or usage telemetry recorded for this month yet.",
+                        StickerEmptyView.STICKER_TYPE_NO_CONTACTS,
+                        "Refresh",
+                        this::reload);
             } else {
                 chrome.hideEmptyState();
             }

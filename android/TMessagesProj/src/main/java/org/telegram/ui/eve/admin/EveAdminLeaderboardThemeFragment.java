@@ -6,7 +6,6 @@ import android.app.Dialog;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
-import android.graphics.drawable.GradientDrawable;
 import android.text.InputFilter;
 import android.text.InputType;
 import android.text.TextUtils;
@@ -85,10 +84,6 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
 
     private UniversalRecyclerView listView;
     private LivePodiumPreviewView previewHeader;
-    private SlotRowView heroRow;
-    private SlotRowView rank1Row;
-    private SlotRowView rank2Row;
-    private SlotRowView rank3Row;
     private EveTelegramAvatarPicker avatarPicker;
 
     public EveAdminLeaderboardThemeFragment() {
@@ -195,14 +190,6 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
         });
 
         previewHeader = new LivePodiumPreviewView(context, rp);
-        heroRow = new SlotRowView(context, rp, "Top Hero Animated Icon", "Shown centered above podium", "\uD83C\uDFC6",
-                v -> openSlotPicker(SLOT_HERO));
-        rank1Row = new SlotRowView(context, rp, "1st Rank Icon", "Center elevated winner badge", "\uD83E\uDD47",
-                v -> openSlotPicker(SLOT_RANK1));
-        rank2Row = new SlotRowView(context, rp, "2nd Rank Icon", "Left silver podium badge", "\uD83E\uDD48",
-                v -> openSlotPicker(SLOT_RANK2));
-        rank3Row = new SlotRowView(context, rp, "3rd Rank Icon", "Right bronze podium badge", "\uD83E\uDD49",
-                v -> openSlotPicker(SLOT_RANK3));
 
         EveAdminUiChrome.Chrome chrome = EveAdminUiChrome.setup(
                 this,
@@ -229,10 +216,6 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
                 },
                 () -> {
                     if (previewHeader != null) previewHeader.updateColors();
-                    if (heroRow != null) heroRow.updateColors();
-                    if (rank1Row != null) rank1Row.updateColors();
-                    if (rank2Row != null) rank2Row.updateColors();
-                    if (rank3Row != null) rank3Row.updateColors();
                 }
         );
         listView = chrome.listView;
@@ -369,11 +352,13 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
                 ? "Changes appear globally on Overall Leaderboard and any exam without a custom override."
                 : "Leave slots empty to inherit Global Default, or customize any icon specifically for this exam."));
 
+        EveExamModels.LeaderboardTheme cur = safeTheme(draftTheme);
+        EveExamModels.LeaderboardTheme fallback = safeTheme(globalFallbackTheme);
         items.add(UItem.asHeader("Animated Podium Icons"));
-        if (heroRow != null) items.add(UItem.asCustom(ID_SLOT_HERO, heroRow));
-        if (rank1Row != null) items.add(UItem.asCustom(ID_SLOT_RANK1, rank1Row));
-        if (rank2Row != null) items.add(UItem.asCustom(ID_SLOT_RANK2, rank2Row));
-        if (rank3Row != null) items.add(UItem.asCustom(ID_SLOT_RANK3, rank3Row));
+        items.add(buildSlotRowItem(ID_SLOT_HERO, "lb_prev_hero", "Top Hero Animated Icon", "Shown centered above podium", cur.heroIcon, fallback.heroIcon, "\uD83C\uDFC6"));
+        items.add(buildSlotRowItem(ID_SLOT_RANK1, "lb_prev_r1", "1st Rank Icon", "Center elevated winner badge", cur.rank1Icon, fallback.rank1Icon, "\uD83E\uDD47"));
+        items.add(buildSlotRowItem(ID_SLOT_RANK2, "lb_prev_r2", "2nd Rank Icon", "Left silver podium badge", cur.rank2Icon, fallback.rank2Icon, "\uD83E\uDD48"));
+        items.add(buildSlotRowItem(ID_SLOT_RANK3, "lb_prev_r3", "3rd Rank Icon", "Right bronze podium badge", cur.rank3Icon, fallback.rank3Icon, "\uD83E\uDD49"));
         items.add(UItem.asShadow("Tap any slot to choose a Telegram Animated Emoji/Sticker Constructor avatar or custom emoji."));
 
         if (globalMode) {
@@ -391,8 +376,53 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
         }
     }
 
+    private UItem buildSlotRowItem(
+            int id,
+            String seed,
+            String title,
+            String baseSubtitle,
+            String slotValue,
+            String globalFallback,
+            String hardFallback) {
+        String effective = !TextUtils.isEmpty(slotValue) ? slotValue : (!globalMode ? globalFallback : "");
+        String cleanEffective = effective != null ? effective.trim() : "";
+        boolean isAnim = EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(cleanEffective) != null;
+        String avatarEmoji = isAnim ? cleanEffective : ((!cleanEffective.isEmpty() && !cleanEffective.contains("<ce")) ? cleanEffective : hardFallback);
+        int avatarColor = isAnim ? 0 : -1;
+
+        String status;
+        String badge;
+        int badgeStyle;
+        if (!TextUtils.isEmpty(slotValue)) {
+            status = isAnim ? "Custom: Telegram Animated Avatar/Sticker" : ("Custom: " + slotValue);
+            badge = "Custom";
+            badgeStyle = EveAdminUiChrome.AvatarRowCell.BADGE_BLUE;
+        } else if (!globalMode && !TextUtils.isEmpty(globalFallback)) {
+            status = "Using Global Default (tap to override)";
+            badge = "Global";
+            badgeStyle = EveAdminUiChrome.AvatarRowCell.BADGE_NEUTRAL;
+        } else {
+            status = baseSubtitle;
+            badge = "Default";
+            badgeStyle = EveAdminUiChrome.AvatarRowCell.BADGE_NEUTRAL;
+        }
+        return EveAdminUiChrome.AvatarRowCell.Factory.of(
+                id,
+                null,
+                new EveAdminUiChrome.AvatarRowCell.Payload(
+                        seed, title, status, null, avatarEmoji, avatarColor, badge, badgeStyle));
+    }
+
     private void onClick(UItem item, View view, int position, float x, float y) {
-        if (item.id == ID_APPLY_ALL) {
+        if (item.id == ID_SLOT_HERO) {
+            openSlotPicker(SLOT_HERO);
+        } else if (item.id == ID_SLOT_RANK1) {
+            openSlotPicker(SLOT_RANK1);
+        } else if (item.id == ID_SLOT_RANK2) {
+            openSlotPicker(SLOT_RANK2);
+        } else if (item.id == ID_SLOT_RANK3) {
+            openSlotPicker(SLOT_RANK3);
+        } else if (item.id == ID_APPLY_ALL) {
             applyToAllExams = !applyToAllExams;
             if (listView != null && listView.adapter != null) {
                 listView.adapter.update(true);
@@ -570,18 +600,6 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
         if (previewHeader != null) {
             String examName = exam != null && exam.examName != null ? exam.examName : "";
             previewHeader.bind(effective, globalMode, examName, cur.hasCustomIcons());
-        }
-        if (heroRow != null) {
-            heroRow.bind("lb_prev_hero", cur.heroIcon, fallback.heroIcon, "\uD83C\uDFC6", globalMode);
-        }
-        if (rank1Row != null) {
-            rank1Row.bind("lb_prev_r1", cur.rank1Icon, fallback.rank1Icon, "\uD83E\uDD47", globalMode);
-        }
-        if (rank2Row != null) {
-            rank2Row.bind("lb_prev_r2", cur.rank2Icon, fallback.rank2Icon, "\uD83E\uDD48", globalMode);
-        }
-        if (rank3Row != null) {
-            rank3Row.bind("lb_prev_r3", cur.rank3Icon, fallback.rank3Icon, "\uD83E\uDD49", globalMode);
         }
         updateSubtitle();
     }
@@ -842,113 +860,21 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
             scopeBadge.setTextColor(accent);
             scopeBadge.setBackground(Theme.createRoundRectDrawable(dp(12), Theme.multAlpha(accent, 0.12f)));
 
-            int[] ringColors = new int[]{0xFFF4B400, 0xFF9AA4B2, 0xFFCD7F32};
+            int[] ringColors = new int[]{
+                    Theme.getColor(Theme.key_statisticChartLine_golden, rp),
+                    Theme.getColor(Theme.key_windowBackgroundWhiteGrayText2, rp),
+                    Theme.getColor(Theme.key_statisticChartLine_orange, rp)
+            };
             for (int i = 0; i < 3; i++) {
                 if (podiumCards[i] != null) {
-                    GradientDrawable bg = new GradientDrawable();
-                    bg.setCornerRadius(dp(14));
-                    bg.setColor(Theme.multAlpha(ringColors[i], Theme.isCurrentThemeDark() ? 0.18f : 0.10f));
-                    bg.setStroke(dp(1.2f), Theme.multAlpha(ringColors[i], 0.45f));
-                    podiumCards[i].setBackground(bg);
+                    podiumCards[i].setBackground(Theme.createRoundRectDrawable(
+                            dp(14),
+                            Theme.multAlpha(ringColors[i], Theme.isCurrentThemeDark() ? 0.20f : 0.12f)));
                 }
                 if (rankTitles[i] != null) {
                     rankTitles[i].setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
                 }
             }
-        }
-    }
-
-    private static final class SlotRowView extends LinearLayout {
-        private final Theme.ResourcesProvider rp;
-        private final TextView titleTv;
-        private final TextView subtitleTv;
-        private final BackupImageView animView;
-        private final AnimatedEmojiSpan.TextViewEmojis emojiView;
-        private final FrameLayout previewFrame;
-        private final View divider;
-        private final String baseSubtitle;
-
-        SlotRowView(
-                Context context,
-                Theme.ResourcesProvider rp,
-                String title,
-                String baseSubtitle,
-                String fallbackEmoji,
-                OnClickListener onClick) {
-            super(context);
-            this.rp = rp;
-            this.baseSubtitle = baseSubtitle;
-            setOrientation(VERTICAL);
-            setLayoutParams(new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            setOnClickListener(onClick);
-
-            LinearLayout row = new LinearLayout(context);
-            row.setOrientation(HORIZONTAL);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(dp(20), dp(12), dp(18), dp(12));
-
-            LinearLayout textCol = new LinearLayout(context);
-            textCol.setOrientation(VERTICAL);
-            titleTv = new TextView(context);
-            titleTv.setText(title);
-            titleTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15.5f);
-            titleTv.setTypeface(AndroidUtilities.bold());
-            textCol.addView(titleTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-
-            subtitleTv = new TextView(context);
-            subtitleTv.setText(baseSubtitle);
-            subtitleTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
-            textCol.addView(subtitleTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 0));
-
-            row.addView(textCol, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, 0, 0, 12, 0));
-
-            previewFrame = new FrameLayout(context);
-            animView = new BackupImageView(context);
-            animView.setRoundRadius(dp(18));
-            previewFrame.addView(animView, LayoutHelper.createFrame(36, 36, Gravity.CENTER));
-            emojiView = EveAnimatedEmojiHelper.createEmojiTextView(context);
-            emojiView.setGravity(Gravity.CENTER);
-            previewFrame.addView(emojiView, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER));
-            row.addView(previewFrame, LayoutHelper.createLinear(44, 44));
-
-            addView(row, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-
-            divider = new View(context);
-            LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(LayoutHelper.MATCH_PARENT, 1);
-            divLp.leftMargin = dp(20);
-            addView(divider, divLp);
-
-            bind("init", "", "", fallbackEmoji, true);
-            updateColors();
-        }
-
-        void bind(String seed, String slotValue, String globalFallback, String hardFallback, boolean globalMode) {
-            String effective = !TextUtils.isEmpty(slotValue) ? slotValue : (!globalMode ? globalFallback : "");
-            EveAdminAvatarChrome.bindLeaderboardSlotIcon(animView, emojiView, seed, effective, hardFallback, 36, 26);
-
-            String status;
-            if (!TextUtils.isEmpty(slotValue)) {
-                status = EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(slotValue) != null
-                        ? "Custom: Telegram Animated Avatar/Sticker"
-                        : "Custom Emoji Selected";
-            } else if (!globalMode && !TextUtils.isEmpty(globalFallback)) {
-                status = "Using Global Default (tap to override)";
-            } else {
-                status = baseSubtitle;
-            }
-            subtitleTv.setText(status);
-        }
-
-        void updateColors() {
-            setBackground(Theme.createSelectorWithBackgroundDrawable(
-                    Theme.getColor(Theme.key_windowBackgroundWhite, rp),
-                    Theme.getColor(Theme.key_listSelector, rp)));
-            titleTv.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
-            subtitleTv.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp));
-            previewFrame.setBackground(Theme.createRoundRectDrawable(
-                    dp(12),
-                    Theme.getColor(Theme.key_windowBackgroundGray, rp)));
-            divider.setBackgroundColor(Theme.getColor(Theme.key_divider, rp));
         }
     }
 }

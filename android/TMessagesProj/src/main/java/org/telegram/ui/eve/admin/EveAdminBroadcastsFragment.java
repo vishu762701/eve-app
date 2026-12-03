@@ -593,7 +593,7 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
         if (item.id == ID_STUDENT_QUIZZES) {
             try {
                 if (getParentActivity() != null && getParentLayout() != null) {
-                    presentFragment(new EveAdminPollsFragment());
+                    EveAdminUiChrome.safePresentFragment(this, new EveAdminPollsFragment());
                 }
             } catch (Throwable t) {
                 FileLog.e("EveAdminBroadcastsFragment: open quizzes failed", t);

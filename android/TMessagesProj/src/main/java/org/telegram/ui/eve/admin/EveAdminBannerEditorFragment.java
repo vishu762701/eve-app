@@ -503,7 +503,7 @@ public class EveAdminBannerEditorFragment extends BaseFragment {
                     } catch (Throwable ignored) {}
                 });
             });
-            presentFragment(cropActivity);
+            EveAdminUiChrome.safePresentFragment(this, cropActivity);
         } catch (Throwable t) {
             EveErrorReporter.report("EveAdminBannerEditorFragment", "openPhotoCropper failed", t);
         }

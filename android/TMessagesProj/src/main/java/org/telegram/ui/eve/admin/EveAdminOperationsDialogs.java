@@ -452,7 +452,7 @@ public final class EveAdminOperationsDialogs {
                     icons,
                     idx -> {
                         if (idx == 0) {
-                            fragment.presentFragment(new EveAdminStudentsFragment());
+                            EveAdminUiChrome.safePresentFragment(fragment, new EveAdminStudentsFragment());
                         } else {
                             EveAdminModels.PremiumUserItem u = users.get(idx - 1);
                             EveAdminDialogUi.showIconActionSheet(

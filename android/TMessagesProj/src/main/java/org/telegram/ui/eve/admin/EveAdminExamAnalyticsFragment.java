@@ -4,24 +4,17 @@ import static org.telegram.messenger.AndroidUtilities.dp;
 
 import android.content.Context;
 import android.text.TextUtils;
-import android.util.TypedValue;
-import android.view.Gravity;
 import android.view.View;
-import android.widget.LinearLayout;
-import android.widget.TextView;
 
 import androidx.annotation.Nullable;
 
-import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
-import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.IconBackgroundColors;
-import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
@@ -33,7 +26,6 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
-import java.util.Objects;
 
 /**
  * Full-screen Exam & Score Analytics screen with attempt totals, average and highest score per exam,
@@ -50,12 +42,16 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
     private static final int ID_SUM_AVG = 203;
     private static final int BASE_EXAM_ID = 1000;
     private static final int BASE_QUESTION_ID = 5000;
+    private static final int BASE_WEAK_TOPIC_ID = 8000;
+    private static final int BASE_QUALITY_ID = 9000;
 
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
     private UniversalRecyclerView listView;
     private EveAdminUiChrome.Chrome chrome;
     private List<EveAdminModels.ExamAnalyticsItem> analytics = Collections.emptyList();
     private List<EveAdminModels.QuestionAnalyticsItem> questionAnalytics = Collections.emptyList();
+    private List<EveAdminModels.WeakTopicItem> weakTopics = Collections.emptyList();
+    private List<EveAdminModels.QuestionQualityItem> questionQuality = Collections.emptyList();
     private String searchQuery = "";
     private int selectedDays = 0;
     private boolean loading = true;
@@ -182,10 +178,18 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
     private static final class AnalyticsBundle {
         final List<EveAdminModels.ExamAnalyticsItem> exams;
         final List<EveAdminModels.QuestionAnalyticsItem> questions;
+        final List<EveAdminModels.WeakTopicItem> weakTopics;
+        final List<EveAdminModels.QuestionQualityItem> questionQuality;
 
-        AnalyticsBundle(List<EveAdminModels.ExamAnalyticsItem> exams, List<EveAdminModels.QuestionAnalyticsItem> questions) {
+        AnalyticsBundle(
+                List<EveAdminModels.ExamAnalyticsItem> exams,
+                List<EveAdminModels.QuestionAnalyticsItem> questions,
+                List<EveAdminModels.WeakTopicItem> weakTopics,
+                List<EveAdminModels.QuestionQualityItem> questionQuality) {
             this.exams = exams;
             this.questions = questions;
+            this.weakTopics = weakTopics != null ? weakTopics : Collections.emptyList();
+            this.questionQuality = questionQuality != null ? questionQuality : Collections.emptyList();
         }
     }
 
@@ -235,6 +239,12 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
                         questionAnalytics = (data != null && data.questions != null)
                                 ? data.questions
                                 : Collections.emptyList();
+                        weakTopics = (data != null && data.weakTopics != null)
+                                ? data.weakTopics
+                                : Collections.emptyList();
+                        questionQuality = (data != null && data.questionQuality != null)
+                                ? data.questionQuality
+                                : Collections.emptyList();
                         if (simpleActionBar != null) {
                             simpleActionBar.setSubtitle(rangeLabelForDays(selectedDays) + " • " + analytics.size() + " exams");
                         }
@@ -266,7 +276,21 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
                 EveErrorReporter.report("EveAdminExamAnalyticsFragment", "fetchQuestionAnalytics partial failure", t);
                 qList = Collections.emptyList();
             }
-            repo.postSuccess(cb, new AnalyticsBundle(examList, qList));
+            List<EveAdminModels.WeakTopicItem> topicsList;
+            try {
+                topicsList = repo.fetchWeakTopics(token, null);
+            } catch (Throwable t) {
+                EveErrorReporter.report("EveAdminExamAnalyticsFragment", "fetchWeakTopics partial failure", t);
+                topicsList = Collections.emptyList();
+            }
+            List<EveAdminModels.QuestionQualityItem> qualList;
+            try {
+                qualList = repo.fetchQuestionQuality(token, null, 25);
+            } catch (Throwable t) {
+                EveErrorReporter.report("EveAdminExamAnalyticsFragment", "fetchQuestionQuality partial failure", t);
+                qualList = Collections.emptyList();
+            }
+            repo.postSuccess(cb, new AnalyticsBundle(examList, qList, topicsList, qualList));
         });
     }
 
@@ -286,7 +310,9 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
     private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
         EveAdminUiChrome.addTopSpace(items);
 
-        items.add(RangeChipsView.Factory.of(ID_RANGE_CHIPS, selectedDays, this::selectDays));
+        final int[] dayValues = new int[]{7, 30, 0};
+        int rangeIdx = selectedDays == 7 ? 0 : (selectedDays == 30 ? 1 : 2);
+        items.add(UItem.asSlideView(new String[]{"7 Days", "30 Days", "All Time"}, rangeIdx, idx -> selectDays(dayValues[idx])));
         items.add(UItem.asShadow(null));
 
         if (!errorText.isEmpty()) {
@@ -355,22 +381,22 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
             items.add(UItem.asShadow(searchQuery.trim().isEmpty()
                     ? "No exam attempts recorded yet."
                     : "No exams matching \"" + searchQuery.trim() + "\"."));
-            return;
+        } else {
+            for (int i = 0; i < visibleExams.size(); i++) {
+                EveAdminModels.ExamAnalyticsItem item = visibleExams.get(i);
+                String sub = String.format(Locale.US, "%s • %d attempts • Avg %.1f • High %.1f",
+                        item.category, item.attemptCount, item.averageScore, item.highestScore);
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        BASE_EXAM_ID + i,
+                        item.attemptCount > 0 ? IconBackgroundColors.CYAN.top : IconBackgroundColors.GRAY.top,
+                        item.attemptCount > 0 ? IconBackgroundColors.CYAN.bottom : IconBackgroundColors.GRAY.bottom,
+                        R.drawable.msg_stats,
+                        EveAnimatedEmojiHelper.decode(item.examName, null),
+                        sub,
+                        item.attemptCount > 0 ? String.format(Locale.US, "%.1f", item.highestScore) : "0"));
+            }
+            items.add(UItem.asShadow("Tap any exam to open its Exam Detail & Mock Tests hub."));
         }
-        for (int i = 0; i < visibleExams.size(); i++) {
-            EveAdminModels.ExamAnalyticsItem item = visibleExams.get(i);
-            String sub = String.format(Locale.US, "%s • %d attempts • Avg %.1f • High %.1f",
-                    item.category, item.attemptCount, item.averageScore, item.highestScore);
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    BASE_EXAM_ID + i,
-                    item.attemptCount > 0 ? IconBackgroundColors.CYAN.top : IconBackgroundColors.GRAY.top,
-                    item.attemptCount > 0 ? IconBackgroundColors.CYAN.bottom : IconBackgroundColors.GRAY.bottom,
-                    R.drawable.msg_stats,
-                    EveAnimatedEmojiHelper.decode(item.examName, null),
-                    sub,
-                    item.attemptCount > 0 ? String.format(Locale.US, "%.1f", item.highestScore) : "0"));
-        }
-        items.add(UItem.asShadow("Tap any exam to open its Exam Detail & Mock Tests hub."));
 
         List<EveAdminModels.QuestionAnalyticsItem> visibleQuestions = getFilteredQuestions();
         items.add(UItem.asHeader("Question Analytics (Hardest Questions)"));
@@ -400,6 +426,89 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
             }
             items.add(UItem.asShadow("Sorted by highest wrong rate across student attempts."));
         }
+
+        List<EveAdminModels.WeakTopicItem> visibleTopics = getFilteredWeakTopics();
+        items.add(UItem.asHeader("Weak Topics (Lowest Accuracy)"));
+        if (visibleTopics.isEmpty()) {
+            items.add(UItem.asShadow("No topic accuracy metrics recorded yet."));
+        } else {
+            int maxT = Math.min(10, visibleTopics.size());
+            for (int i = 0; i < maxT; i++) {
+                EveAdminModels.WeakTopicItem t = visibleTopics.get(i);
+                IconBackgroundColors bg = t.accuracyPct < 50.0
+                        ? IconBackgroundColors.RED
+                        : (t.accuracyPct < 70.0 ? IconBackgroundColors.ORANGE : IconBackgroundColors.GREEN);
+                String tSub = String.format(Locale.US, "%d answers • %d wrong • %.0fs avg time",
+                        t.totalAnswers, t.wrongCount, t.avgTimeSeconds);
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        BASE_WEAK_TOPIC_ID + i,
+                        bg.top, bg.bottom,
+                        R.drawable.msg_list,
+                        t.topic,
+                        tSub,
+                        String.format(Locale.US, "%.1f%%", t.accuracyPct)));
+            }
+            items.add(UItem.asShadow("Topics ranked from lowest student accuracy to highest."));
+        }
+
+        List<EveAdminModels.QuestionQualityItem> visibleQuality = getFilteredQuality();
+        items.add(UItem.asHeader("Question Quality & Anomalies"));
+        if (visibleQuality.isEmpty()) {
+            items.add(UItem.asShadow("No flagged or anomalous questions detected."));
+        } else {
+            int maxQual = Math.min(10, visibleQuality.size());
+            for (int i = 0; i < maxQual; i++) {
+                EveAdminModels.QuestionQualityItem qq = visibleQuality.get(i);
+                String title = !TextUtils.isEmpty(qq.questionText) ? qq.questionText : ("Question " + qq.questionId);
+                if (title.length() > 70) {
+                    title = title.substring(0, 67) + "...";
+                }
+                StringBuilder subSb = new StringBuilder();
+                if (!qq.flagsSummary.isEmpty()) subSb.append(qq.flagsSummary).append(" • ");
+                subSb.append(String.format(Locale.US, "%d attempts • %.0fs avg", qq.attempts, qq.avgTimeSeconds));
+                if (qq.openReportCount > 0) subSb.append(" • ").append(qq.openReportCount).append(" open flags");
+                IconBackgroundColors qBg = qq.openReportCount > 0 || qq.errorRatePct >= 65.0
+                        ? IconBackgroundColors.RED
+                        : IconBackgroundColors.ORANGE;
+                String badge = qq.openReportCount > 0
+                        ? (qq.openReportCount + " flags")
+                        : String.format(Locale.US, "%.0f%% err", qq.errorRatePct);
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        BASE_QUALITY_ID + i,
+                        qBg.top, qBg.bottom,
+                        qq.openReportCount > 0 ? R.drawable.msg_report : R.drawable.msg_warning,
+                        title,
+                        subSb.toString(),
+                        badge));
+            }
+            items.add(UItem.asShadow("Combines student reports, high wrong rates, skip spikes & timing anomalies."));
+        }
+    }
+
+    private List<EveAdminModels.WeakTopicItem> getFilteredWeakTopics() {
+        String q = searchQuery != null ? searchQuery.trim().toLowerCase(Locale.US) : "";
+        if (q.isEmpty()) return weakTopics;
+        List<EveAdminModels.WeakTopicItem> out = new ArrayList<>();
+        for (EveAdminModels.WeakTopicItem item : weakTopics) {
+            if (item.topic.toLowerCase(Locale.US).contains(q)) {
+                out.add(item);
+            }
+        }
+        return out;
+    }
+
+    private List<EveAdminModels.QuestionQualityItem> getFilteredQuality() {
+        String q = searchQuery != null ? searchQuery.trim().toLowerCase(Locale.US) : "";
+        if (q.isEmpty()) return questionQuality;
+        List<EveAdminModels.QuestionQualityItem> out = new ArrayList<>();
+        for (EveAdminModels.QuestionQualityItem item : questionQuality) {
+            if (item.questionText.toLowerCase(Locale.US).contains(q)
+                    || item.topic.toLowerCase(Locale.US).contains(q)
+                    || item.flagsSummary.toLowerCase(Locale.US).contains(q)) {
+                out.add(item);
+            }
+        }
+        return out;
     }
 
     private List<EveAdminModels.ExamAnalyticsItem> getFilteredAnalytics() {
@@ -449,7 +558,7 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
         if (cached != null) {
             for (EveAdminModels.AdminExamItem ex : cached.exams) {
                 if (analyticsItem.examId.equals(ex.id)) {
-                    presentFragment(new EveAdminExamDetailFragment(ex, cached.generatedTests, this::reload));
+                    EveAdminUiChrome.safePresentFragment(this, new EveAdminExamDetailFragment(ex, cached.generatedTests, this::reload));
                     return;
                 }
             }
@@ -463,7 +572,9 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
                 if (destroyed || data == null) return;
                 for (EveAdminModels.AdminExamItem ex : data.exams) {
                     if (analyticsItem.examId.equals(ex.id)) {
-                        presentFragment(new EveAdminExamDetailFragment(ex, data.generatedTests, EveAdminExamAnalyticsFragment.this::reload));
+                        EveAdminUiChrome.safePresentFragment(
+                                EveAdminExamAnalyticsFragment.this,
+                                new EveAdminExamDetailFragment(ex, data.generatedTests, EveAdminExamAnalyticsFragment.this::reload));
                         return;
                     }
                 }
@@ -479,105 +590,5 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
                 }
             }
         });
-    }
-
-    private interface IntConsumer {
-        void accept(int val);
-    }
-
-    private static final class RangeChipsView extends LinearLayout implements Theme.Colorable {
-        private final Theme.ResourcesProvider resourcesProvider;
-        private final TextView[] chips = new TextView[3];
-        private final int[] dayValues = new int[] { 7, 30, 0 };
-        private final String[] labels = new String[] { "7 Days", "30 Days", "All Time" };
-        private int activeDays = 0;
-
-        RangeChipsView(Context context, Theme.ResourcesProvider rp) {
-            super(context);
-            this.resourcesProvider = rp;
-            setOrientation(HORIZONTAL);
-            setPadding(dp(14), dp(8), dp(14), dp(8));
-            for (int i = 0; i < chips.length; i++) {
-                TextView tv = new TextView(context);
-                tv.setText(labels[i]);
-                tv.setGravity(Gravity.CENTER);
-                tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
-                tv.setTypeface(AndroidUtilities.bold());
-                chips[i] = tv;
-                addView(tv, LayoutHelper.createLinear(0, 36, 1f, i == 0 ? 0 : 4, 0, i == 2 ? 0 : 4, 0));
-            }
-            updateColors();
-        }
-
-        void bind(int selectedDays, IntConsumer onPick) {
-            this.activeDays = selectedDays;
-            for (int i = 0; i < chips.length; i++) {
-                final int d = dayValues[i];
-                chips[i].setOnClickListener(v -> {
-                    if (onPick != null) onPick.accept(d);
-                });
-            }
-            updateColors();
-        }
-
-        @Override
-        public void updateColors() {
-            int accent = Theme.getColor(Theme.key_featuredStickers_addButton, resourcesProvider);
-            int accentText = Theme.getColor(Theme.key_featuredStickers_buttonText, resourcesProvider);
-            int grayBg = Theme.getColor(Theme.key_windowBackgroundGray, resourcesProvider);
-            int normalText = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, resourcesProvider);
-            for (int i = 0; i < chips.length; i++) {
-                boolean active = dayValues[i] == activeDays;
-                chips[i].setBackground(Theme.createRoundRectDrawable(dp(10), active ? accent : grayBg));
-                chips[i].setTextColor(active ? accentText : normalText);
-            }
-        }
-
-        static final class Payload {
-            final int selectedDays;
-            final IntConsumer onPick;
-
-            Payload(int selectedDays, IntConsumer onPick) {
-                this.selectedDays = selectedDays;
-                this.onPick = onPick;
-            }
-        }
-
-        static final class Factory extends UItem.UItemFactory<RangeChipsView> {
-            static { setup(new Factory()); }
-
-            @Override
-            public RangeChipsView createView(Context context, RecyclerListView listView, int currentAccount, int classGuid, Theme.ResourcesProvider rp) {
-                return new RangeChipsView(context, rp);
-            }
-
-            @Override
-            public void bindView(View view, UItem item, boolean divider, UniversalAdapter adapter, UniversalRecyclerView listView) {
-                if (view instanceof RangeChipsView && item.object instanceof Payload) {
-                    Payload p = (Payload) item.object;
-                    ((RangeChipsView) view).bind(p.selectedDays, p.onPick);
-                }
-            }
-
-            @Override
-            public boolean equals(UItem a, UItem b) {
-                return a.id == b.id;
-            }
-
-            @Override
-            public boolean contentsEquals(UItem a, UItem b) {
-                if (!(a.object instanceof Payload) || !(b.object instanceof Payload)) {
-                    return Objects.equals(a.object, b.object);
-                }
-                return ((Payload) a.object).selectedDays == ((Payload) b.object).selectedDays;
-            }
-
-            static UItem of(int id, int selectedDays, IntConsumer onPick) {
-                UItem item = UItem.ofFactory(Factory.class);
-                item.id = id;
-                item.object = new Payload(selectedDays, onPick);
-                return item;
-            }
-        }
     }
 }

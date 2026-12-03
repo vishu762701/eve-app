@@ -52,6 +52,7 @@ import java.util.UUID;
  */
 public class EveAdminStudentDetailFragment extends BaseFragment {
 
+    private static final int ID_STUDENT_HEADER = 99;
     private static final int ID_INFO_EMAIL = 101;
     private static final int ID_INFO_USERNAME = 103;
     private static final int ID_INFO_PHONE = 104;
@@ -82,7 +83,6 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
     private EveAdminModels.AdminProfile adminProfile;
 
     private UniversalRecyclerView listView;
-    private StudentHeaderView headerView;
     private final List<EveAdminModels.StudentAttemptItem> attempts = new ArrayList<>();
     private final List<EveAdminModels.AuditLogEntry> adminActions = new ArrayList<>();
     private boolean loadingAttempts = true;
@@ -138,9 +138,6 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
         destroyed = false;
         setHasOwnBackground(true);
 
-        headerView = new StudentHeaderView(context, getResourceProvider());
-        headerView.bind(student);
-
         EveAdminUiChrome.Chrome chrome = EveAdminUiChrome.setup(
                 this,
                 context,
@@ -162,11 +159,7 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
                         }
                     }
                 },
-                () -> {
-                    if (headerView != null) {
-                        headerView.updateColors();
-                    }
-                }
+                null
         );
         listView = chrome.listView;
 
@@ -280,9 +273,6 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
     }
 
     private void updateList() {
-        if (headerView != null && student != null) {
-            headerView.bind(student);
-        }
         if (listView != null && listView.adapter != null) {
             listView.adapter.update(true);
         }
@@ -312,7 +302,23 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
     private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
         EveAdminUiChrome.addTopSpace(items);
 
-        items.add(UItem.asCustom(headerView));
+        String handleSub = !student.username.isEmpty()
+                ? "@" + student.username
+                : (!student.email.isEmpty() ? student.email : "Student");
+        String statusBadge = student.disabled ? "Suspended" : (student.isPremium ? "Premium" : "Active");
+        int badgeStyle = student.disabled
+                ? EveAdminUiChrome.AvatarRowCell.BADGE_RED
+                : (student.isPremium ? EveAdminUiChrome.AvatarRowCell.BADGE_PURPLE : EveAdminUiChrome.AvatarRowCell.BADGE_BLUE);
+        items.add(EveAdminUiChrome.AvatarRowCell.Factory.of(
+                ID_STUDENT_HEADER,
+                student,
+                new EveAdminUiChrome.AvatarRowCell.Payload(
+                        student.id,
+                        student.displayName,
+                        handleSub,
+                        student.photoUrl,
+                        statusBadge,
+                        badgeStyle)));
         items.add(UItem.asShadow(null));
 
         items.add(UItem.asHeader("Account Information"));
@@ -369,7 +375,7 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
                 if (!student.isPremium) {
                     items.add(SettingsActivity.SettingCell.Factory.of(
                             ID_ACT_GRANT_PREMIUM,
-                            0xFFB659FF, 0xFF617CFF,
+                            IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
                             R.drawable.msg_gift_premium,
                             "Grant EVE Premium",
                             "Choose duration (days or Lifetime)",
@@ -515,7 +521,7 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
                 loadStudentData();
                 break;
             case ID_VIEW_FULL_ATTEMPTS:
-                presentFragment(new AttemptHistoryFragment(student.displayName, new ArrayList<>(attempts)));
+                EveAdminUiChrome.safePresentFragment(this, new AttemptHistoryFragment(student.displayName, new ArrayList<>(attempts)));
                 break;
         }
     }
@@ -896,85 +902,6 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
             work.run(token);
             repo.postSuccess(cb, successMsg);
         });
-    }
-
-    private static final class StudentHeaderView extends LinearLayout implements Theme.Colorable {
-
-        private final Theme.ResourcesProvider resourcesProvider;
-        private final AvatarDrawable avatarDrawable;
-        private final BackupImageView avatarView;
-        private final TextView nameView;
-        private final TextView usernameView;
-        private final TextView badgeView;
-        private boolean isDisabled;
-
-        StudentHeaderView(Context context, Theme.ResourcesProvider resourcesProvider) {
-            super(context);
-            this.resourcesProvider = resourcesProvider;
-            setOrientation(VERTICAL);
-            setGravity(Gravity.CENTER_HORIZONTAL);
-            setPadding(dp(20), dp(18), dp(20), dp(18));
-
-            avatarDrawable = new AvatarDrawable();
-            avatarView = new BackupImageView(context);
-            avatarView.setRoundRadius(dp(36));
-            addView(avatarView, LayoutHelper.createLinear(72, 72, Gravity.CENTER_HORIZONTAL, 0, 0, 0, 12));
-
-            nameView = new TextView(context);
-            nameView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 20);
-            nameView.setTypeface(AndroidUtilities.bold());
-            nameView.setGravity(Gravity.CENTER);
-            nameView.setSingleLine(true);
-            nameView.setEllipsize(TextUtils.TruncateAt.END);
-            addView(nameView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-
-            usernameView = new TextView(context);
-            usernameView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
-            usernameView.setGravity(Gravity.CENTER);
-            usernameView.setSingleLine(true);
-            usernameView.setEllipsize(TextUtils.TruncateAt.END);
-            addView(usernameView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 4, 0, 10));
-
-            badgeView = new TextView(context);
-            badgeView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
-            badgeView.setTypeface(AndroidUtilities.bold());
-            badgeView.setPadding(dp(12), dp(4), dp(12), dp(4));
-            addView(badgeView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL));
-
-            updateColors();
-        }
-
-        void bind(EveAdminModels.AdminStudentItem student) {
-            this.isDisabled = student.disabled;
-            EveAdminUiChrome.bindStudentAvatar(avatarView, avatarDrawable, student, 72);
-            nameView.setText(student.displayName);
-            usernameView.setText(!student.username.isEmpty() ? "@" + student.username : (!student.email.isEmpty() ? student.email : "Student"));
-            badgeView.setText(student.disabled ? "Suspended" : (student.isPremium ? "Premium Student" : "Active"));
-            updateColors();
-        }
-
-        @Override
-        public void updateColors() {
-            nameView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, resourcesProvider));
-            usernameView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, resourcesProvider));
-            if (isDisabled) {
-                int red = Theme.getColor(Theme.key_text_RedRegular, resourcesProvider);
-                badgeView.setTextColor(red);
-                badgeView.setBackground(Theme.createRoundRectDrawable(dp(12), Theme.multAlpha(red, 0.14f)));
-            } else {
-                int activeColor = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, resourcesProvider);
-                badgeView.setTextColor(activeColor);
-                badgeView.setBackground(Theme.createRoundRectDrawable(dp(12), Theme.multAlpha(activeColor, 0.14f)));
-            }
-        }
-
-        @Override
-        public void addColorKeys(HashSet<Integer> colors) {
-            colors.add(Theme.key_windowBackgroundWhiteBlackText);
-            colors.add(Theme.key_windowBackgroundWhiteGrayText);
-            colors.add(Theme.key_text_RedRegular);
-            colors.add(Theme.key_windowBackgroundWhiteBlueText);
-        }
     }
 
     public static final class PerformanceSummary {

@@ -386,8 +386,8 @@ public final class EveAdminAvatarChrome {
                 }
                 int badgeBg = Theme.getColor(Theme.key_chats_verifiedBackground, rp);
                 int badgeFg = Theme.getColor(Theme.key_chats_verifiedCheck, rp);
-                if (badgeBg == 0) badgeBg = 0xFF3390EC;
-                if (badgeFg == 0) badgeFg = 0xFFFFFFFF;
+                if (badgeBg == 0) badgeBg = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
+                if (badgeFg == 0) badgeFg = Theme.getColor(Theme.key_featuredStickers_buttonText, rp);
                 bgPaint.setColor(badgeBg);
                 checkPaint.setColor(badgeFg);
                 checkPaint.setStrokeWidth(dp(1.6f));

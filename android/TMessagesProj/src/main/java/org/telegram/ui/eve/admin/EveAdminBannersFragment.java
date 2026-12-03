@@ -6,19 +6,12 @@ import android.app.Activity;
 import android.content.Context;
 import android.text.InputType;
 import android.text.TextUtils;
-import android.util.TypedValue;
-import android.view.Gravity;
 import android.view.View;
-import android.widget.FrameLayout;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.TextView;
 
-import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import org.telegram.messenger.AndroidUtilities;
-import org.telegram.messenger.ImageLocation;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.ActionBar;
@@ -27,7 +20,6 @@ import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
 import org.telegram.ui.ActionBar.Theme;
-import org.telegram.ui.Components.BackupImageView;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.EditTextBoldCursor;
 import org.telegram.ui.Components.FlickerLoadingView;
@@ -44,10 +36,7 @@ import org.telegram.ui.eve.auth.EveBackendClient;
 
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
-import java.util.Objects;
 
 /**
  * Edge-to-Edge Home Screen Banners Manager supporting Image/GIF/Video banners,
@@ -189,7 +178,7 @@ public class EveAdminBannersFragment extends BaseFragment {
     }
 
     private void openBannerEditor() {
-        presentFragment(new EveAdminBannerEditorFragment(this::reload));
+        EveAdminUiChrome.safePresentFragment(this, new EveAdminBannerEditorFragment(this::reload));
     }
 
     private void reload() {
@@ -322,7 +311,23 @@ public class EveAdminBannersFragment extends BaseFragment {
             adapter.reorderSectionStart();
         }
         for (int i = 0; i < filteredBanners.size(); i++) {
-            items.add(BannerRowCell.Factory.of(BASE_BANNER_ID + i, filteredBanners.get(i), i));
+            EveAdminModels.BannerItem b = filteredBanners.get(i);
+            String mediaBadge = b.isVideo() ? "Video" : "Photo";
+            String title = !TextUtils.isEmpty(b.linkLabel) ? b.linkLabel : ("Banner #" + (i + 1));
+            String linkTag = !TextUtils.isEmpty(b.linkUrl) ? ("Linked \u2022 " + b.linkUrl) : "Display only (no link)";
+            String photoUrl = !b.isVideo() ? EveBackendClient.resolveMediaUrl(b.imageUrl) : "";
+            items.add(EveAdminUiChrome.AvatarRowCell.Factory.of(
+                    BASE_BANNER_ID + i,
+                    b,
+                    new EveAdminUiChrome.AvatarRowCell.Payload(
+                            "banner_" + b.id,
+                            title,
+                            mediaBadge + " \u2022 " + linkTag,
+                            photoUrl,
+                            b.isVideo() ? "\uD83C\uDFAC" : "",
+                            -1,
+                            b.active ? ("#" + (i + 1) + " \u2022 Active") : "Hidden",
+                            b.active ? EveAdminUiChrome.AvatarRowCell.BADGE_GREEN : EveAdminUiChrome.AvatarRowCell.BADGE_NEUTRAL)));
         }
         if (canDrag && adapter != null) {
             adapter.reorderSectionEnd();
@@ -595,165 +600,5 @@ public class EveAdminBannersFragment extends BaseFragment {
         builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
         builder.makeRed(AlertDialog.BUTTON_POSITIVE);
         showDialog(builder.create());
-    }
-
-    private static final class BannerRowCell extends FrameLayout implements Theme.Colorable {
-
-        private final Theme.ResourcesProvider rp;
-        private final BackupImageView thumbView;
-        private final ImageView videoBadgeIcon;
-        private final TextView titleView;
-        private final TextView subView;
-        private final TextView badgeView;
-        private boolean isVideo;
-        private boolean isActive;
-
-        BannerRowCell(Context context, Theme.ResourcesProvider rp) {
-            super(context);
-            this.rp = rp;
-
-            FrameLayout thumbFrame = new FrameLayout(context);
-            thumbView = new BackupImageView(context);
-            thumbView.setRoundRadius(dp(10));
-            thumbFrame.addView(thumbView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
-
-            videoBadgeIcon = new ImageView(context);
-            videoBadgeIcon.setImageResource(R.drawable.msg_video);
-            videoBadgeIcon.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-            videoBadgeIcon.setVisibility(GONE);
-            thumbFrame.addView(videoBadgeIcon, LayoutHelper.createFrame(22, 22, Gravity.CENTER));
-
-            LinearLayout col = new LinearLayout(context);
-            col.setOrientation(LinearLayout.VERTICAL);
-
-            titleView = new TextView(context);
-            titleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15.5f);
-            titleView.setTypeface(AndroidUtilities.bold());
-            titleView.setSingleLine(true);
-            titleView.setEllipsize(TextUtils.TruncateAt.END);
-            col.addView(titleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-
-            subView = new TextView(context);
-            subView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
-            subView.setSingleLine(true);
-            subView.setEllipsize(TextUtils.TruncateAt.END);
-            col.addView(subView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 0));
-
-            badgeView = new TextView(context);
-            badgeView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
-            badgeView.setTypeface(AndroidUtilities.bold());
-            badgeView.setPadding(dp(8), dp(3), dp(8), dp(3));
-
-            LinearLayout row = new LinearLayout(context);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            row.addView(thumbFrame, LayoutHelper.createLinear(68, 44, Gravity.CENTER_VERTICAL, 16, 0, 12, 0));
-            row.addView(col, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, Gravity.CENTER_VERTICAL, 0, 0, 8, 0));
-            row.addView(badgeView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL, 0, 0, 16, 0));
-
-            addView(row, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL, 0, 10, 0, 10));
-            updateColors();
-        }
-
-        void bind(EveAdminModels.BannerItem b, int index) {
-            this.isVideo = b.isVideo();
-            this.isActive = b.active;
-
-            String mediaBadge = isVideo ? "Video" : "Photo";
-            String title = !TextUtils.isEmpty(b.linkLabel) ? b.linkLabel : ("Banner #" + (index + 1));
-            titleView.setText(title);
-
-            String linkTag = !TextUtils.isEmpty(b.linkUrl) ? ("Linked \u2022 " + b.linkUrl) : "Display only (no link)";
-            subView.setText(mediaBadge + " \u2022 " + linkTag);
-
-            badgeView.setText(b.active ? ("#" + (index + 1) + " \u2022 Active") : "Hidden");
-
-            String resolvedUrl = EveBackendClient.resolveMediaUrl(b.imageUrl);
-            if (!isVideo && !resolvedUrl.isEmpty()) {
-                videoBadgeIcon.setVisibility(GONE);
-                thumbView.setImage(ImageLocation.getForPath(resolvedUrl), "100_100", (android.graphics.drawable.Drawable) null, null);
-            } else {
-                videoBadgeIcon.setVisibility(isVideo ? VISIBLE : GONE);
-                thumbView.setImageBitmap(null);
-            }
-            updateColors();
-        }
-
-        @Override
-        public void updateColors() {
-            titleView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
-            int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
-            subView.setTextColor(gray);
-            thumbView.setBackground(Theme.createRoundRectDrawable(dp(10), Theme.multAlpha(gray, 0.14f)));
-            videoBadgeIcon.setColorFilter(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp));
-
-            int badgeColor = Theme.getColor(
-                    isActive ? Theme.key_windowBackgroundWhiteGreenText : Theme.key_windowBackgroundWhiteGrayText, rp);
-            badgeView.setTextColor(badgeColor);
-            badgeView.setBackground(Theme.createRoundRectDrawable(dp(10), Theme.multAlpha(badgeColor, 0.13f)));
-        }
-
-        @Override
-        public void addColorKeys(HashSet<Integer> colors) {
-            colors.add(Theme.key_windowBackgroundWhiteBlackText);
-            colors.add(Theme.key_windowBackgroundWhiteGrayText);
-            colors.add(Theme.key_windowBackgroundWhiteGreenText);
-            colors.add(Theme.key_windowBackgroundWhiteBlueText);
-        }
-
-        @Override
-        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-            super.onMeasure(
-                    MeasureSpec.makeMeasureSpec(MeasureSpec.getSize(widthMeasureSpec), MeasureSpec.EXACTLY),
-                    MeasureSpec.makeMeasureSpec(dp(64), MeasureSpec.EXACTLY));
-        }
-
-        static final class Factory extends UItem.UItemFactory<BannerRowCell> {
-            static { setup(new Factory()); }
-
-            @Override
-            public BannerRowCell createView(Context context, RecyclerListView listView, int currentAccount, int classGuid, Theme.ResourcesProvider resourcesProvider) {
-                return new BannerRowCell(context, resourcesProvider);
-            }
-
-            @Override
-            public void bindView(View view, UItem item, boolean divider, UniversalAdapter adapter, UniversalRecyclerView listView) {
-                if (item.object instanceof EveAdminModels.BannerItem) {
-                    ((BannerRowCell) view).bind((EveAdminModels.BannerItem) item.object, item.intValue);
-                }
-            }
-
-            @Override
-            public boolean equals(UItem a, UItem b) {
-                if (a.object instanceof EveAdminModels.BannerItem && b.object instanceof EveAdminModels.BannerItem) {
-                    return TextUtils.equals(((EveAdminModels.BannerItem) a.object).id,
-                            ((EveAdminModels.BannerItem) b.object).id);
-                }
-                return a.id == b.id;
-            }
-
-            @Override
-            public boolean contentsEquals(UItem a, UItem b) {
-                if (a.object instanceof EveAdminModels.BannerItem && b.object instanceof EveAdminModels.BannerItem) {
-                    EveAdminModels.BannerItem ba = (EveAdminModels.BannerItem) a.object;
-                    EveAdminModels.BannerItem bb = (EveAdminModels.BannerItem) b.object;
-                    return ba.active == bb.active
-                            && ba.sortOrder == bb.sortOrder
-                            && Objects.equals(ba.mediaType, bb.mediaType)
-                            && TextUtils.equals(ba.imageUrl, bb.imageUrl)
-                            && TextUtils.equals(ba.linkUrl, bb.linkUrl)
-                            && TextUtils.equals(ba.linkLabel, bb.linkLabel);
-                }
-                return Objects.equals(a.object, b.object);
-            }
-
-            static UItem of(int id, EveAdminModels.BannerItem banner, int index) {
-                UItem item = UItem.ofFactory(Factory.class);
-                item.id = id;
-                item.object = banner;
-                item.intValue = index;
-                return item;
-            }
-        }
     }
 }

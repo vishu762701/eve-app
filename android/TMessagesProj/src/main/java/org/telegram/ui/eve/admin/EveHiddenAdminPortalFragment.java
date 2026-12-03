@@ -79,7 +79,7 @@ public class EveHiddenAdminPortalFragment extends BaseFragment {
         EveAuthManager auth = EveAuthManager.getInstance();
         if (auth.isSignedInAccount() && EveAdminConfig.isAdminAvailable()) {
             EveAdminConfig.markAdminPortalUnlocked(auth.getCachedProfile());
-            hostFragment.presentFragment(new EveHiddenAdminPortalFragment());
+            EveAdminUiChrome.safePresentFragment(hostFragment, new EveHiddenAdminPortalFragment());
             return;
         }
         EveAdminConfig.clearAdminPortalUnlocked();
@@ -107,7 +107,7 @@ public class EveHiddenAdminPortalFragment extends BaseFragment {
                     EveAdminConfig.markAdminPortalUnlocked(synced);
                     BulletinFactory.of(hostFragment)
                             .createSimpleBulletin(R.raw.contact_check, "Admin verified: " + synced.email).show();
-                    hostFragment.presentFragment(new EveHiddenAdminPortalFragment());
+                    EveAdminUiChrome.safePresentFragment(hostFragment, new EveHiddenAdminPortalFragment());
                 } else {
                     EveAdminConfig.clearAdminPortalUnlocked();
                     BulletinFactory.of(hostFragment)
@@ -213,7 +213,7 @@ public class EveHiddenAdminPortalFragment extends BaseFragment {
 
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_ADMIN_CONTROL_CENTER,
-                0xFF3D8BEB, 0xFF2A6FD9,
+                IconBackgroundColors.BLUE_DEEP.top, IconBackgroundColors.BLUE_DEEP.bottom,
                 R.drawable.settings_devices,
                 "EVE Admin Control Center",
                 LocaleController.getString(R.string.EveAdminControlCenterSubtitle)));
@@ -245,7 +245,7 @@ public class EveHiddenAdminPortalFragment extends BaseFragment {
         switch (item.id) {
             case ID_ADMIN_CONTROL_CENTER:
                 if (EveAdminConfig.isAdminAvailable()) {
-                    presentFragment(new EveAdminControlCenterActivity());
+                    EveAdminUiChrome.safePresentFragment(this, new EveAdminControlCenterActivity());
                 } else {
                     BulletinFactory.of(this).createErrorBulletin(ACCESS_DENIED_MESSAGE).show();
                 }
@@ -309,7 +309,7 @@ public class EveHiddenAdminPortalFragment extends BaseFragment {
                             }
                         });
                     } else if (which == 1) {
-                        auth.signOut(activity, () -> presentFragment(new EveSignInFragment(), true));
+                        auth.signOut(activity, () -> EveAdminUiChrome.safePresentFragment(this, new EveSignInFragment(), true));
                     }
                 });
     }

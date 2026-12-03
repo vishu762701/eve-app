@@ -269,9 +269,20 @@ public class EveAdminGeneratedTestDetailFragment extends BaseFragment {
             return;
         }
         for (int i = 0; i < questions.size(); i++) {
-            items.add(QuestionPreviewRow.Factory.of(BASE_QUESTION_ID + i, i + 1, questions.get(i)));
+            EveAdminModels.AdminQuestionItem q = questions.get(i);
+            String prompt = !TextUtils.isEmpty(q.questionText) ? q.questionText : q.questionTextHi;
+            String summary = "A) " + q.optionA + " | B) " + q.optionB
+                    + "\nC) " + q.optionC + " | D) " + q.optionD;
+            String badge = "Ans: " + (TextUtils.isEmpty(q.correctAnswer) ? "?" : q.correctAnswer);
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    BASE_QUESTION_ID + i,
+                    IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
+                    R.drawable.msg_list,
+                    (i + 1) + ". " + prompt,
+                    summary,
+                    badge));
         }
-        items.add(UItem.asShadow(null));
+        items.add(UItem.asShadow("Tap any question row to inspect full options and explanation."));
     }
 
     private void onClick(UItem item, View view, int position, float x, float y) {
@@ -284,6 +295,11 @@ public class EveAdminGeneratedTestDetailFragment extends BaseFragment {
             promptRejectReason();
         } else if (item.id == ID_REGENERATE) {
             confirmRegenerate();
+        } else if (item.id >= BASE_QUESTION_ID) {
+            int idx = item.id - BASE_QUESTION_ID;
+            if (idx >= 0 && idx < questions.size()) {
+                showQuestionDetailDialog(idx + 1, questions.get(idx));
+            }
         }
     }
 
@@ -397,81 +413,24 @@ public class EveAdminGeneratedTestDetailFragment extends BaseFragment {
                 .create());
     }
 
-    private static final class QuestionPreviewRow extends LinearLayout {
-        private final Theme.ResourcesProvider rp;
-        private final TextView qTitle, optionsText, answerText, expText;
-
-        QuestionPreviewRow(Context context, Theme.ResourcesProvider rp) {
-            super(context);
-            this.rp = rp;
-            setOrientation(VERTICAL);
-            setPadding(dp(16), dp(12), dp(16), dp(12));
-
-            qTitle = new TextView(context);
-            qTitle.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15f);
-            qTitle.setTypeface(AndroidUtilities.bold());
-            addView(qTitle, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 6));
-
-            optionsText = new TextView(context);
-            optionsText.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
-            optionsText.setLineSpacing(dp(2), 1f);
-            addView(optionsText, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 6));
-
-            answerText = new TextView(context);
-            answerText.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13f);
-            answerText.setTypeface(AndroidUtilities.bold());
-            addView(answerText, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 4));
-
-            expText = new TextView(context);
-            expText.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
-            addView(expText, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-
-            updateColors();
+    private void showQuestionDetailDialog(int number, EveAdminModels.AdminQuestionItem q) {
+        Activity act = getParentActivity();
+        if (act == null || q == null) return;
+        StringBuilder msg = new StringBuilder();
+        String prompt = !TextUtils.isEmpty(q.questionText) ? q.questionText : q.questionTextHi;
+        msg.append(prompt).append("\n\n");
+        msg.append("A) ").append(q.optionA).append("\n");
+        msg.append("B) ").append(q.optionB).append("\n");
+        msg.append("C) ").append(q.optionC).append("\n");
+        msg.append("D) ").append(q.optionD).append("\n\n");
+        msg.append("Correct Answer: ").append(TextUtils.isEmpty(q.correctAnswer) ? "?" : q.correctAnswer);
+        if (!TextUtils.isEmpty(q.explanation)) {
+            msg.append("\n\nExplanation: ").append(q.explanation);
         }
-
-        void bind(int index, EveAdminModels.AdminQuestionItem q) {
-            qTitle.setText(index + ". " + (!TextUtils.isEmpty(q.questionText) ? q.questionText : q.questionTextHi));
-            optionsText.setText("A) " + q.optionA + "\nB) " + q.optionB + "\nC) " + q.optionC + "\nD) " + q.optionD);
-            answerText.setText("Correct Answer: " + (TextUtils.isEmpty(q.correctAnswer) ? "?" : q.correctAnswer));
-            if (!TextUtils.isEmpty(q.explanation)) {
-                expText.setText("Explanation: " + q.explanation);
-                expText.setVisibility(VISIBLE);
-            } else {
-                expText.setVisibility(GONE);
-            }
-            updateColors();
-        }
-
-        void updateColors() {
-            setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite, rp));
-            qTitle.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
-            optionsText.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp));
-            answerText.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGreenText, rp));
-            expText.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp));
-        }
-
-        static final class Factory extends UItem.UItemFactory<QuestionPreviewRow> {
-            static { setup(new Factory()); }
-
-            @Override
-            public QuestionPreviewRow createView(Context context, RecyclerListView listView, int currentAccount, int classGuid, Theme.ResourcesProvider resourcesProvider) {
-                return new QuestionPreviewRow(context, resourcesProvider);
-            }
-
-            @Override
-            public void bindView(View view, UItem item, boolean divider, UniversalAdapter adapter, UniversalRecyclerView listView) {
-                if (item.object instanceof EveAdminModels.AdminQuestionItem) {
-                    ((QuestionPreviewRow) view).bind(item.intValue, (EveAdminModels.AdminQuestionItem) item.object);
-                }
-            }
-
-            static UItem of(int id, int number, EveAdminModels.AdminQuestionItem q) {
-                UItem item = UItem.ofFactory(Factory.class);
-                item.id = id;
-                item.intValue = number;
-                item.object = q;
-                return item;
-            }
-        }
+        showDialog(new AlertDialog.Builder(act, getResourceProvider())
+                .setTitle("Question #" + number)
+                .setMessage(msg.toString())
+                .setPositiveButton(LocaleController.getString(R.string.OK), null)
+                .create());
     }
 }

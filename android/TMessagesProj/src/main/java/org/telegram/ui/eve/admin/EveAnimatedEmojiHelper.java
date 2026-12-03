@@ -2,7 +2,6 @@ package org.telegram.ui.eve.admin;
 
 import android.content.Context;
 import android.graphics.Paint;
-import android.graphics.drawable.GradientDrawable;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.SpannableStringBuilder;
@@ -19,6 +18,7 @@ import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.core.graphics.ColorUtils;
 
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.Emoji;
@@ -29,6 +29,7 @@ import org.telegram.ui.ActionBar.BottomSheet;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.AnimatedEmojiDrawable;
 import org.telegram.ui.Components.AnimatedEmojiSpan;
+import org.telegram.ui.Components.AvatarConstructorFragment;
 import org.telegram.ui.Components.EditTextEmoji;
 import org.telegram.ui.Components.EmojiView;
 import org.telegram.ui.Components.LayoutHelper;
@@ -293,11 +294,9 @@ public final class EveAnimatedEmojiHelper {
                 field.setSelection(Math.max(0, Math.min(field.length(), selLen)));
             }
         }
-        GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(AndroidUtilities.dp(10));
-        bg.setColor(Theme.multAlpha(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp), 0.08f));
-        bg.setStroke(Math.max(1, AndroidUtilities.dp(0.75f)), Theme.multAlpha(Theme.getColor(Theme.key_divider, rp), 0.7f));
-        field.setBackground(bg);
+        field.setBackground(Theme.createRoundRectDrawable(
+                AndroidUtilities.dp(10),
+                Theme.multAlpha(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp), 0.08f)));
         field.setPadding(AndroidUtilities.dp(10), AndroidUtilities.dp(4), AndroidUtilities.dp(4), AndroidUtilities.dp(4));
         return field;
     }
@@ -509,7 +508,7 @@ public final class EveAnimatedEmojiHelper {
             if (compactRgb) {
                 sb.append(String.format(Locale.US, "%06X", c & 0xFFFFFF));
             } else {
-                sb.append(String.format(Locale.US, "%08X", c | 0xFF000000));
+                sb.append(String.format(Locale.US, "%08X", ColorUtils.setAlphaComponent(c, 255)));
             }
             appended++;
         }
@@ -580,18 +579,18 @@ public final class EveAnimatedEmojiHelper {
                 if (hex.isEmpty()) continue;
                 try {
                     long parsed = Long.parseLong(hex, 16);
-                    if (hex.length() <= 6) {
-                        parsed |= 0xFF000000L;
-                    }
-                    colors.add((int) parsed);
+                    int argb = hex.length() <= 6
+                            ? ColorUtils.setAlphaComponent((int) parsed, 255)
+                            : (int) parsed;
+                    colors.add(argb);
                 } catch (Throwable ignored) {
                     // Skip invalid hex color channel token and keep valid entries/defaults.
                 }
             }
         }
         if (colors.isEmpty()) {
-            colors.add(0xFF5A8FBB);
-            colors.add(0xFF3E709C);
+            colors.add(AvatarConstructorFragment.defaultColors[0][0]);
+            colors.add(AvatarConstructorFragment.defaultColors[0][1]);
         }
         int[] out = new int[colors.size()];
         for (int i = 0; i < colors.size(); i++) {
@@ -632,11 +631,11 @@ public final class EveAnimatedEmojiHelper {
             @Nullable int[] backgroundColors) {
         if (backgroundColors != null && backgroundColors.length > 0) {
             for (int c : backgroundColors) {
-                target.add(c | 0xFF000000);
+                target.add(ColorUtils.setAlphaComponent(c, 255));
             }
         } else {
-            target.add(0xFF5A8FBB);
-            target.add(0xFF3E709C);
+            target.add(AvatarConstructorFragment.defaultColors[0][0]);
+            target.add(AvatarConstructorFragment.defaultColors[0][1]);
         }
     }
 

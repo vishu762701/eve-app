@@ -301,7 +301,7 @@ public class EveAdminPremiumConfigFragment extends BaseFragment {
         items.add(UItem.asCheck(ID_ENABLE_PREMIUM, "Enable EVE Premium").setChecked(isEnabled));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_PLAN_NAME,
-                0xFFB659FF, 0xFF617CFF,
+                IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
                 R.drawable.settings_premium,
                 "Plan Name",
                 !TextUtils.isEmpty(planName) ? planName : "Tap to set plan name",

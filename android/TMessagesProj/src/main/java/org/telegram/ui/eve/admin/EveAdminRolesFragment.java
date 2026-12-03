@@ -26,6 +26,7 @@ import org.telegram.ui.Components.IconBackgroundColors;
 import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
+import org.telegram.ui.Components.StickerEmptyView;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalRecyclerView;
@@ -233,6 +234,15 @@ public class EveAdminRolesFragment extends BaseFragment {
         if (chrome != null) {
             if (!loading && admins.isEmpty() && !errorText.isEmpty()) {
                 chrome.showErrorState("Couldn't Load Admin Roles", errorText, this::reload);
+            } else if (!loading && errorText.isEmpty() && filteredAdmins.isEmpty()) {
+                chrome.showEmptyState(
+                        "No Admins Found",
+                        searchQuery.trim().isEmpty()
+                                ? "No delegated admins configured."
+                                : "No admins matching \"" + searchQuery.trim() + "\".",
+                        StickerEmptyView.STICKER_TYPE_SEARCH,
+                        null,
+                        null);
             } else {
                 chrome.hideEmptyState();
             }
@@ -372,7 +382,7 @@ public class EveAdminRolesFragment extends BaseFragment {
         }
         if (item.id >= BASE_ADMIN_ID && item.object instanceof EveAdminModels.AdminMemberItem) {
             EveAdminModels.AdminMemberItem member = (EveAdminModels.AdminMemberItem) item.object;
-            presentFragment(new EveAdminRoleEditFragment(member, this::reload));
+            EveAdminUiChrome.safePresentFragment(this, new EveAdminRoleEditFragment(member, this::reload));
         }
     }
 
@@ -383,7 +393,7 @@ public class EveAdminRolesFragment extends BaseFragment {
         EveAdminModels.AdminMemberItem member = (EveAdminModels.AdminMemberItem) item.object;
         ItemOptions options = ItemOptions.makeOptions(this, view);
         options.add(R.drawable.msg_edit, member.isOwner ? "Inspect Owner Permissions" : "Edit Role & Permissions", () ->
-                presentFragment(new EveAdminRoleEditFragment(member, this::reload)));
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminRoleEditFragment(member, this::reload)));
         if (!member.isOwner) {
             options.add(R.drawable.msg_delete, "Remove Admin", true, () -> confirmRemoveAdmin(member));
         }

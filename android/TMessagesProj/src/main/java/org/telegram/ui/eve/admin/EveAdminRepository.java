@@ -41,14 +41,30 @@ public final class EveAdminRepository {
         public final EveAdminModels.AppConfigModel appConfig;
         public final List<EveAdminModels.SystemServiceStatus> serviceStatuses;
         public final List<EveAdminModels.GenerationJobItem> generationJobs;
+        public final EveAdminModels.FunnelAnalyticsData funnel;
+        public final EveAdminModels.ContentGapsData contentGaps;
+        public final EveAdminModels.RevenueAnalyticsData revenue;
 
         public InsightsBundle(
                 EveAdminModels.AppConfigModel appConfig,
                 List<EveAdminModels.SystemServiceStatus> serviceStatuses,
                 List<EveAdminModels.GenerationJobItem> generationJobs) {
+            this(appConfig, serviceStatuses, generationJobs, null, null, null);
+        }
+
+        public InsightsBundle(
+                EveAdminModels.AppConfigModel appConfig,
+                List<EveAdminModels.SystemServiceStatus> serviceStatuses,
+                List<EveAdminModels.GenerationJobItem> generationJobs,
+                EveAdminModels.FunnelAnalyticsData funnel,
+                EveAdminModels.ContentGapsData contentGaps,
+                EveAdminModels.RevenueAnalyticsData revenue) {
             this.appConfig = appConfig;
             this.serviceStatuses = serviceStatuses != null ? serviceStatuses : Collections.emptyList();
             this.generationJobs = generationJobs != null ? generationJobs : Collections.emptyList();
+            this.funnel = funnel;
+            this.contentGaps = contentGaps;
+            this.revenue = revenue;
         }
     }
 
@@ -741,6 +757,26 @@ public final class EveAdminRepository {
 
     public List<EveAdminModels.QuestionAnalyticsItem> fetchQuestionAnalytics(String token, String examId) throws EveBackendClient.BackendException {
         return system.fetchQuestionAnalytics(token, examId);
+    }
+
+    public List<EveAdminModels.WeakTopicItem> fetchWeakTopics(String token, String examId) throws EveBackendClient.BackendException {
+        return system.fetchWeakTopics(token, examId);
+    }
+
+    public EveAdminModels.FunnelAnalyticsData fetchFunnelAnalytics(String token) throws EveBackendClient.BackendException {
+        return system.fetchFunnelAnalytics(token);
+    }
+
+    public List<EveAdminModels.QuestionQualityItem> fetchQuestionQuality(String token, String examId, int limit) throws EveBackendClient.BackendException {
+        return system.fetchQuestionQuality(token, examId, limit);
+    }
+
+    public EveAdminModels.ContentGapsData fetchContentGaps(String token) throws EveBackendClient.BackendException {
+        return system.fetchContentGaps(token);
+    }
+
+    public EveAdminModels.RevenueAnalyticsData fetchRevenueAnalytics(String token) throws EveBackendClient.BackendException {
+        return system.fetchRevenueAnalytics(token);
     }
 
     public List<EveAdminModels.CrashSignatureItem> fetchCrashSignatures(String token) throws EveBackendClient.BackendException {

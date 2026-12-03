@@ -5,6 +5,7 @@
 import { Hono } from "hono";
 import { requireAdmin } from "../middleware/authMiddleware";
 import { AdminAppEnv } from "./admin/common";
+import { adminAnalyticsRoutes } from "./admin/adminAnalytics";
 import { adminConfigRoutes } from "./admin/adminConfig";
 import { adminDashboardRoutes } from "./admin/adminDashboard";
 import { adminPremiumRoutes } from "./admin/adminPremium";
@@ -18,6 +19,7 @@ export const adminRoutes = new Hono<AdminAppEnv>();
 adminRoutes.use("*", requireAdmin);
 
 adminRoutes.route("/", adminDashboardRoutes);
+adminRoutes.route("/", adminAnalyticsRoutes);
 adminRoutes.route("/", adminRolesRoutes);
 adminRoutes.route("/", adminUsersRoutes);
 adminRoutes.route("/", adminConfigRoutes);

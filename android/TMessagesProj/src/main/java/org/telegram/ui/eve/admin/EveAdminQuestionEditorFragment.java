@@ -64,10 +64,10 @@ public class EveAdminQuestionEditorFragment extends BaseFragment {
     @Nullable private final Runnable onSaved;
 
     private UniversalRecyclerView listView;
-    private EditorFormView editorForm;
-    private StudentPreviewCard previewCard;
-    private PyqFieldsView pyqFieldsView;
-    private HindiFieldsView hindiFieldsView;
+    private EditorFormHolder editorForm;
+    private StudentPreviewHolder previewCard;
+    private PyqFieldsHolder pyqFieldsView;
+    private HindiFieldsHolder hindiFieldsView;
 
     private boolean isPyq;
     private boolean showHindiFields;
@@ -146,10 +146,10 @@ public class EveAdminQuestionEditorFragment extends BaseFragment {
         destroyed = false;
         setHasOwnBackground(true);
 
-        previewCard = new StudentPreviewCard(context, getResourceProvider());
-        editorForm = new EditorFormView(context, getResourceProvider(), topicSuggestions, this::refreshLivePreview);
-        pyqFieldsView = new PyqFieldsView(context, getResourceProvider(), this::refreshLivePreview);
-        hindiFieldsView = new HindiFieldsView(context, getResourceProvider(), this::refreshLivePreview);
+        previewCard = new StudentPreviewHolder(context, getResourceProvider());
+        editorForm = new EditorFormHolder(context, getResourceProvider(), topicSuggestions, this::refreshLivePreview);
+        pyqFieldsView = new PyqFieldsHolder(context, getResourceProvider(), this::refreshLivePreview);
+        hindiFieldsView = new HindiFieldsHolder(context, getResourceProvider(), this::refreshLivePreview);
 
         if (existing != null) {
             editorForm.bind(existing);
@@ -249,7 +249,7 @@ public class EveAdminQuestionEditorFragment extends BaseFragment {
         EveAdminUiChrome.addTopSpace(items);
 
         items.add(UItem.asHeader("Question & Options (English)"));
-        items.add(UItem.asCustom(editorForm));
+        items.add(UItem.asCustom(editorForm.view));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_AI_FORMAT_EXP,
                 IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
@@ -262,19 +262,19 @@ public class EveAdminQuestionEditorFragment extends BaseFragment {
         items.add(UItem.asHeader("Hindi Translation (" + exam.aiLanguage.toUpperCase(Locale.US) + " Exam Mode)"));
         items.add(UItem.asCheck(ID_TOGGLE_HINDI, "Show Hindi Fields").setChecked(showHindiFields));
         if (showHindiFields) {
-            items.add(UItem.asCustom(hindiFieldsView));
+            items.add(UItem.asCustom(hindiFieldsView.view));
         }
         items.add(UItem.asShadow(null));
 
         items.add(UItem.asHeader("Previous Year Question (PYQ) Tag"));
         items.add(UItem.asCheck(ID_PYQ_TOGGLE, "Previous Year Question (PYQ)").setChecked(isPyq));
         if (isPyq) {
-            items.add(UItem.asCustom(pyqFieldsView));
+            items.add(UItem.asCustom(pyqFieldsView.view));
         }
         items.add(UItem.asShadow(null));
 
         items.add(UItem.asHeader("Live Student Preview"));
-        items.add(UItem.asCustom(previewCard));
+        items.add(UItem.asCustom(previewCard.view));
         items.add(UItem.asShadow(null));
 
         if (existing != null) {
@@ -450,7 +450,8 @@ public class EveAdminQuestionEditorFragment extends BaseFragment {
                 .create());
     }
 
-    private static final class EditorFormView extends LinearLayout {
+    private static final class EditorFormHolder {
+        final LinearLayout view;
         private final Theme.ResourcesProvider rp;
         private final EditTextBoldCursor questionInput, optAInput, optBInput, optCInput, optDInput, topicInput, expInput;
         private final TextView errQ, errA, errB, errC, errD, errAns, errTopic, errExp;
@@ -459,11 +460,11 @@ public class EveAdminQuestionEditorFragment extends BaseFragment {
         private final ArrayList<TextView> topicChipViews = new ArrayList<>();
         private String selectedAnswer = "A";
 
-        EditorFormView(Context context, Theme.ResourcesProvider rp, List<String> suggestions, Runnable onEdited) {
-            super(context);
+        EditorFormHolder(Context context, Theme.ResourcesProvider rp, List<String> suggestions, Runnable onEdited) {
             this.rp = rp;
-            setOrientation(VERTICAL);
-            setPadding(dp(16), dp(12), dp(16), dp(12));
+            view = new LinearLayout(context);
+            view.setOrientation(LinearLayout.VERTICAL);
+            view.setPadding(dp(16), dp(12), dp(16), dp(12));
 
             addLabel(context, "Question Text *");
             questionInput = addInput(context, "Enter full question stem...", true, onEdited);
@@ -487,7 +488,7 @@ public class EveAdminQuestionEditorFragment extends BaseFragment {
 
             addLabel(context, "Correct Answer *");
             LinearLayout ansRow = new LinearLayout(context);
-            ansRow.setOrientation(HORIZONTAL);
+            ansRow.setOrientation(LinearLayout.HORIZONTAL);
             for (int i = 0; i < 4; i++) {
                 final String key = ANSWER_KEYS[i];
                 TextView chip = new TextView(context);
@@ -504,7 +505,7 @@ public class EveAdminQuestionEditorFragment extends BaseFragment {
                 ansChips[i] = chip;
                 ansRow.addView(chip, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, i == 0 ? 0 : 4, 0, i == 3 ? 0 : 4, 0));
             }
-            addView(ansRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 4));
+            view.addView(ansRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 4));
             errAns = addErrorView(context);
 
             addLabel(context, "Topic (starts empty — pick or type)");
@@ -515,7 +516,7 @@ public class EveAdminQuestionEditorFragment extends BaseFragment {
                 android.widget.HorizontalScrollView hsv = new android.widget.HorizontalScrollView(context);
                 hsv.setHorizontalScrollBarEnabled(false);
                 LinearLayout chipBar = new LinearLayout(context);
-                chipBar.setOrientation(HORIZONTAL);
+                chipBar.setOrientation(LinearLayout.HORIZONTAL);
                 int maxChips = Math.min(12, suggestions.size());
                 for (int i = 0; i < maxChips; i++) {
                     String sug = suggestions.get(i);
@@ -532,7 +533,7 @@ public class EveAdminQuestionEditorFragment extends BaseFragment {
                     chipBar.addView(chip, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 4, 6, 4));
                 }
                 hsv.addView(chipBar);
-                addView(hsv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+                view.addView(hsv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
             }
 
             addLabel(context, "Explanation");
@@ -547,7 +548,7 @@ public class EveAdminQuestionEditorFragment extends BaseFragment {
             tv.setText(txt);
             tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
             tv.setTypeface(AndroidUtilities.bold());
-            addView(tv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, headers.isEmpty() ? 0 : 10, 0, 4));
+            view.addView(tv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, headers.isEmpty() ? 0 : 10, 0, 4));
             headers.add(tv);
         }
 
@@ -574,15 +575,15 @@ public class EveAdminQuestionEditorFragment extends BaseFragment {
                     if (onEdited != null) onEdited.run();
                 }
             });
-            addView(et, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+            view.addView(et, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
             return et;
         }
 
         private TextView addErrorView(Context ctx) {
             TextView tv = new TextView(ctx);
             tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
-            tv.setVisibility(GONE);
-            addView(tv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 2));
+            tv.setVisibility(View.GONE);
+            view.addView(tv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 2));
             return tv;
         }
 
@@ -624,15 +625,15 @@ public class EveAdminQuestionEditorFragment extends BaseFragment {
 
         private static void setErr(TextView tv, String msg) {
             if (TextUtils.isEmpty(msg)) {
-                tv.setVisibility(GONE);
+                tv.setVisibility(View.GONE);
             } else {
                 tv.setText(msg);
-                tv.setVisibility(VISIBLE);
+                tv.setVisibility(View.VISIBLE);
             }
         }
 
         void updateColors() {
-            setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite, rp));
+            view.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite, rp));
             int blue = Theme.getColor(Theme.key_windowBackgroundWhiteBlueHeader, rp);
             int text = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
             int hint = Theme.getColor(Theme.key_windowBackgroundWhiteHintText, rp);
@@ -683,15 +684,16 @@ public class EveAdminQuestionEditorFragment extends BaseFragment {
         }
     }
 
-    private static final class HindiFieldsView extends LinearLayout {
+    private static final class HindiFieldsHolder {
+        final LinearLayout view;
         private final Theme.ResourcesProvider rp;
         private final EditTextBoldCursor qHi, aHi, bHi, cHi, dHi, expHi;
 
-        HindiFieldsView(Context context, Theme.ResourcesProvider rp, Runnable onEdited) {
-            super(context);
+        HindiFieldsHolder(Context context, Theme.ResourcesProvider rp, Runnable onEdited) {
             this.rp = rp;
-            setOrientation(VERTICAL);
-            setPadding(dp(16), dp(10), dp(16), dp(12));
+            view = new LinearLayout(context);
+            view.setOrientation(LinearLayout.VERTICAL);
+            view.setPadding(dp(16), dp(10), dp(16), dp(12));
 
             qHi = addField(context, "Question (Hindi)", true, onEdited);
             aHi = addField(context, "Option A (Hindi)", false, onEdited);
@@ -719,7 +721,7 @@ public class EveAdminQuestionEditorFragment extends BaseFragment {
                 @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
                 @Override public void afterTextChanged(Editable s) { if (onEdited != null) onEdited.run(); }
             });
-            addView(et, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
+            view.addView(et, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
             return et;
         }
 
@@ -737,7 +739,7 @@ public class EveAdminQuestionEditorFragment extends BaseFragment {
         }
 
         void updateColors() {
-            setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite, rp));
+            view.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite, rp));
             int text = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
             int hint = Theme.getColor(Theme.key_windowBackgroundWhiteHintText, rp);
             int cursor = Theme.getColor(Theme.key_windowBackgroundWhiteValueText, rp);
@@ -760,19 +762,20 @@ public class EveAdminQuestionEditorFragment extends BaseFragment {
         private static String val(EditTextBoldCursor et) { return et.getText() != null ? et.getText().toString().trim() : ""; }
     }
 
-    private static final class PyqFieldsView extends LinearLayout {
+    private static final class PyqFieldsHolder {
+        final LinearLayout view;
         private final Theme.ResourcesProvider rp;
         private final EditTextBoldCursor yearInput, paperInput;
         private final TextView errView;
 
-        PyqFieldsView(Context context, Theme.ResourcesProvider rp, Runnable onEdited) {
-            super(context);
+        PyqFieldsHolder(Context context, Theme.ResourcesProvider rp, Runnable onEdited) {
             this.rp = rp;
-            setOrientation(VERTICAL);
-            setPadding(dp(16), dp(8), dp(16), dp(12));
+            view = new LinearLayout(context);
+            view.setOrientation(LinearLayout.VERTICAL);
+            view.setPadding(dp(16), dp(8), dp(16), dp(12));
 
             LinearLayout row = new LinearLayout(context);
-            row.setOrientation(HORIZONTAL);
+            row.setOrientation(LinearLayout.HORIZONTAL);
             yearInput = new EditTextBoldCursor(context);
             yearInput.setHint("Year (e.g. 2023)");
             yearInput.setInputType(InputType.TYPE_CLASS_NUMBER);
@@ -796,12 +799,12 @@ public class EveAdminQuestionEditorFragment extends BaseFragment {
 
             row.addView(yearInput, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1.0f, 0, 0, 8, 0));
             row.addView(paperInput, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 2.0f));
-            addView(row, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+            view.addView(row, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
             errView = new TextView(context);
             errView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
-            errView.setVisibility(GONE);
-            addView(errView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 4, 0, 0));
+            errView.setVisibility(View.GONE);
+            view.addView(errView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 4, 0, 0));
 
             updateColors();
         }
@@ -817,12 +820,12 @@ public class EveAdminQuestionEditorFragment extends BaseFragment {
         }
 
         void showError(String msg) {
-            if (TextUtils.isEmpty(msg)) errView.setVisibility(GONE);
-            else { errView.setText(msg); errView.setVisibility(VISIBLE); }
+            if (TextUtils.isEmpty(msg)) errView.setVisibility(View.GONE);
+            else { errView.setText(msg); errView.setVisibility(View.VISIBLE); }
         }
 
         void updateColors() {
-            setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite, rp));
+            view.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite, rp));
             int text = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
             int hint = Theme.getColor(Theme.key_windowBackgroundWhiteHintText, rp);
             int cursor = Theme.getColor(Theme.key_windowBackgroundWhiteValueText, rp);
@@ -840,37 +843,38 @@ public class EveAdminQuestionEditorFragment extends BaseFragment {
         String getPaperText() { return paperInput.getText() != null ? paperInput.getText().toString().trim() : ""; }
     }
 
-    private static final class StudentPreviewCard extends LinearLayout {
+    private static final class StudentPreviewHolder {
+        final LinearLayout view;
         private final Theme.ResourcesProvider rp;
         private final TextView metaLine, questionView, hindiPreviewView;
         private final TextView[] optionViews = new TextView[4];
 
-        StudentPreviewCard(Context context, Theme.ResourcesProvider rp) {
-            super(context);
+        StudentPreviewHolder(Context context, Theme.ResourcesProvider rp) {
             this.rp = rp;
-            setOrientation(VERTICAL);
-            setPadding(dp(16), dp(14), dp(16), dp(14));
+            view = new LinearLayout(context);
+            view.setOrientation(LinearLayout.VERTICAL);
+            view.setPadding(dp(16), dp(14), dp(16), dp(14));
 
             metaLine = new TextView(context);
             metaLine.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
             metaLine.setTypeface(AndroidUtilities.bold());
-            addView(metaLine, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 6));
+            view.addView(metaLine, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 6));
 
             questionView = new TextView(context);
             questionView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15.5f);
             questionView.setTypeface(AndroidUtilities.bold());
-            addView(questionView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 6));
+            view.addView(questionView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 6));
 
             hindiPreviewView = new TextView(context);
             hindiPreviewView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f);
-            hindiPreviewView.setVisibility(GONE);
-            addView(hindiPreviewView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
+            hindiPreviewView.setVisibility(View.GONE);
+            view.addView(hindiPreviewView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
 
             for (int i = 0; i < 4; i++) {
                 optionViews[i] = new TextView(context);
                 optionViews[i].setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f);
                 optionViews[i].setPadding(dp(12), dp(8), dp(12), dp(8));
-                addView(optionViews[i], LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 6));
+                view.addView(optionViews[i], LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 6));
             }
             updateColors();
         }
@@ -888,9 +892,9 @@ public class EveAdminQuestionEditorFragment extends BaseFragment {
             questionView.setText(!TextUtils.isEmpty(q) ? q : "Question preview appears here as you type...");
             if (!TextUtils.isEmpty(qHi)) {
                 hindiPreviewView.setText(qHi);
-                hindiPreviewView.setVisibility(VISIBLE);
+                hindiPreviewView.setVisibility(View.VISIBLE);
             } else {
-                hindiPreviewView.setVisibility(GONE);
+                hindiPreviewView.setVisibility(View.GONE);
             }
             String[] opts = new String[] { a, b, c, d };
             int text = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
@@ -906,7 +910,7 @@ public class EveAdminQuestionEditorFragment extends BaseFragment {
         }
 
         void updateColors() {
-            setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite, rp));
+            view.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite, rp));
             metaLine.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp));
             questionView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
             hindiPreviewView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp));

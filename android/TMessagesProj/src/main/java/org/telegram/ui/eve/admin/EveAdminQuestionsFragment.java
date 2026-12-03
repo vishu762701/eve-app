@@ -5,16 +5,10 @@ import static org.telegram.messenger.AndroidUtilities.dp;
 import android.app.Activity;
 import android.content.Context;
 import android.text.TextUtils;
-import android.util.TypedValue;
-import android.view.Gravity;
 import android.view.View;
 import android.widget.EditText;
-import android.widget.FrameLayout;
-import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
-import android.widget.TextView;
 
-import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import org.telegram.messenger.AndroidUtilities;
@@ -45,7 +39,6 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Objects;
 
 /**
  * Edge-to-Edge Exam-scoped Question Bank list with Topic/PYQ/Flagged/Language filters,
@@ -65,6 +58,9 @@ public class EveAdminQuestionsFragment extends BaseFragment {
 
     private static final int ID_RETRY = 101;
     private static final int ID_BULK_IMPORT_ROW = 102;
+    private static final int ID_FILTER_TOPIC = 103;
+    private static final int ID_FILTER_LANG = 104;
+    private static final int ID_FILTER_CLEAR = 105;
     private static final int BASE_QUESTION_ID = 1000;
 
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
@@ -72,7 +68,6 @@ public class EveAdminQuestionsFragment extends BaseFragment {
     private UniversalRecyclerView listView;
     private EveAdminUiChrome.Chrome chrome;
     private ActionBarMenuItem searchItem;
-    private FilterBarView filterBar;
 
     private boolean loading = true;
     private boolean destroyed = false;
@@ -144,14 +139,6 @@ public class EveAdminQuestionsFragment extends BaseFragment {
         destroyed = false;
         setHasOwnBackground(true);
 
-        filterBar = new FilterBarView(context, getResourceProvider(), new FilterBarView.Delegate() {
-            @Override public void onTopicClicked() { showTopicFilterPicker(); }
-            @Override public void onTogglePyq() { pyqOnly = !pyqOnly; applyFilter(); }
-            @Override public void onToggleFlagged() { flaggedOnly = !flaggedOnly; applyFilter(); }
-            @Override public void onLanguageClicked() { cycleLanguageFilter(); }
-            @Override public void onClearFilters() { clearAllFilters(); }
-        });
-
         chrome = EveAdminUiChrome.setup(
                 this,
                 context,
@@ -178,7 +165,9 @@ public class EveAdminQuestionsFragment extends BaseFragment {
                         } else if (id == MENU_ADD) {
                             openQuestionEditor(null);
                         } else if (id == MENU_IMPORT_JSON) {
-                            presentFragment(new EveAdminBulkImportFragment(exam, "", EveAdminQuestionsFragment.this::reload));
+                            EveAdminUiChrome.safePresentFragment(
+                                    EveAdminQuestionsFragment.this,
+                                    new EveAdminBulkImportFragment(exam, "", EveAdminQuestionsFragment.this::reload));
                         } else if (id == MENU_CLEAR_FILTERS) {
                             clearAllFilters();
                         } else if (id == ACTION_BULK_TOPIC) {
@@ -188,9 +177,7 @@ public class EveAdminQuestionsFragment extends BaseFragment {
                         }
                     }
                 },
-                () -> {
-                    if (filterBar != null) filterBar.updateColors();
-                }
+                null
         );
         listView = chrome.listView;
 
@@ -234,7 +221,7 @@ public class EveAdminQuestionsFragment extends BaseFragment {
     }
 
     private void openQuestionEditor(@Nullable EveAdminModels.AdminQuestionItem q) {
-        presentFragment(new EveAdminQuestionEditorFragment(exam, q, distinctTopics, this::reload));
+        EveAdminUiChrome.safePresentFragment(this, new EveAdminQuestionEditorFragment(exam, q, distinctTopics, this::reload));
     }
 
     @Override
@@ -364,9 +351,6 @@ public class EveAdminQuestionsFragment extends BaseFragment {
             if (!langFilter.isEmpty() && !langFilter.equals(item.languageBadge())) continue;
             filteredQuestions.add(item);
         }
-        if (filterBar != null) {
-            filterBar.bindState(topicFilter, pyqOnly, flaggedOnly, langFilter);
-        }
         if (searchItem != null) {
             searchItem.setVisibility(allQuestions.isEmpty() ? View.GONE : View.VISIBLE);
         }
@@ -433,7 +417,28 @@ public class EveAdminQuestionsFragment extends BaseFragment {
                 "2-step preview & chunked upload • Bank: " + allQuestions.size() + " / " + exam.questionCount + " Qs required per test",
                 null));
         if (!allQuestions.isEmpty()) {
-            items.add(UItem.asCustom(filterBar));
+            String topicVal = TextUtils.isEmpty(topicFilter)
+                    ? "All"
+                    : ("__UNTAGGED__".equals(topicFilter) ? "Untagged" : topicFilter);
+            String langVal = TextUtils.isEmpty(langFilter) ? "All" : langFilter;
+            int modeIdx = flaggedOnly ? 2 : (pyqOnly ? 1 : 0);
+            items.add(UItem.asSlideView(
+                    new String[]{"All Questions", "PYQ Only", "Flagged Only"},
+                    modeIdx,
+                    idx -> {
+                        boolean nextPyq = idx == 1;
+                        boolean nextFlagged = idx == 2;
+                        if (pyqOnly != nextPyq || flaggedOnly != nextFlagged) {
+                            pyqOnly = nextPyq;
+                            flaggedOnly = nextFlagged;
+                            applyFilter();
+                        }
+                    }));
+            items.add(UItem.asButton(ID_FILTER_TOPIC, R.drawable.msg_folders, "Filter by Topic", topicVal));
+            items.add(UItem.asButton(ID_FILTER_LANG, R.drawable.msg_translate, "Language Filter", langVal));
+            if (hasActiveFilters()) {
+                items.add(UItem.asButton(ID_FILTER_CLEAR, R.drawable.msg_retry, "Clear All Filters").red());
+            }
         }
         items.add(UItem.asShadow(null));
 
@@ -444,9 +449,37 @@ public class EveAdminQuestionsFragment extends BaseFragment {
             return;
         }
 
+        items.add(UItem.asHeader("Questions (" + filteredQuestions.size() + ")"));
         for (int i = 0; i < filteredQuestions.size(); i++) {
             EveAdminModels.AdminQuestionItem q = filteredQuestions.get(i);
-            items.add(QuestionRowCell.Factory.of(BASE_QUESTION_ID + i, i + 1, q, selectedIds.contains(q.id)));
+            boolean sel = selectedIds.contains(q.id);
+            String rawQ = !TextUtils.isEmpty(q.questionText) ? q.questionText : q.questionTextHi;
+            String title = "Q" + (i + 1) + ": " + rawQ;
+            if (title.length() > 88) {
+                title = title.substring(0, 85) + "...";
+            }
+            StringBuilder sub = new StringBuilder();
+            sub.append(q.topic.isEmpty() ? "Untagged" : q.topic)
+                    .append(" • ").append(q.languageBadge());
+            if (q.isPyq) {
+                sub.append(" • ").append(q.pyqYear > 0 ? ("PYQ " + q.pyqYear) : "PYQ");
+            }
+            if (q.isFlagged) {
+                sub.append(" • ").append(q.flagCount > 1 ? ("Flagged (" + q.flagCount + ")") : "Flagged");
+            }
+            IconBackgroundColors iconBg = sel
+                    ? IconBackgroundColors.BLUE
+                    : (q.isFlagged ? IconBackgroundColors.RED : (q.isPyq ? IconBackgroundColors.ORANGE : IconBackgroundColors.GREEN));
+            int iconRes = sel
+                    ? R.drawable.ic_ab_done
+                    : (q.isFlagged ? R.drawable.msg_warning : R.drawable.msg_list);
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    BASE_QUESTION_ID + i,
+                    iconBg.top, iconBg.bottom,
+                    iconRes,
+                    title,
+                    sub.toString(),
+                    sel ? "Selected" : (q.correctAnswer.isEmpty() ? "?" : q.correctAnswer)));
         }
     }
 
@@ -454,7 +487,13 @@ public class EveAdminQuestionsFragment extends BaseFragment {
         if (item.id == ID_RETRY) {
             reload();
         } else if (item.id == ID_BULK_IMPORT_ROW) {
-            presentFragment(new EveAdminBulkImportFragment(exam, "", this::reload));
+            EveAdminUiChrome.safePresentFragment(this, new EveAdminBulkImportFragment(exam, "", this::reload));
+        } else if (item.id == ID_FILTER_TOPIC) {
+            showTopicFilterPicker();
+        } else if (item.id == ID_FILTER_LANG) {
+            cycleLanguageFilter();
+        } else if (item.id == ID_FILTER_CLEAR) {
+            clearAllFilters();
         } else if (item.id >= BASE_QUESTION_ID) {
             int idx = item.id - BASE_QUESTION_ID;
             if (idx >= 0 && idx < filteredQuestions.size()) {
@@ -562,285 +601,5 @@ public class EveAdminQuestionsFragment extends BaseFragment {
                 .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
                 .makeRed(AlertDialog.BUTTON_POSITIVE)
                 .create());
-    }
-
-    private static final class FilterBarView extends LinearLayout {
-        interface Delegate {
-            void onTopicClicked();
-            void onTogglePyq();
-            void onToggleFlagged();
-            void onLanguageClicked();
-            void onClearFilters();
-        }
-
-        private final Theme.ResourcesProvider rp;
-        private final TextView topicChip, pyqChip, flaggedChip, langChip, clearChip;
-        private boolean pyqActive, flaggedActive, topicActive, langActive;
-
-        FilterBarView(Context context, Theme.ResourcesProvider rp, Delegate delegate) {
-            super(context);
-            this.rp = rp;
-            setOrientation(HORIZONTAL);
-            setPadding(dp(12), dp(8), dp(12), dp(8));
-
-            HorizontalScrollView scroller = new HorizontalScrollView(context);
-            scroller.setHorizontalScrollBarEnabled(false);
-
-            LinearLayout row = new LinearLayout(context);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            topicChip = makeChip(context, "Topic: All", v -> delegate.onTopicClicked());
-            pyqChip = makeChip(context, "PYQ", v -> delegate.onTogglePyq());
-            flaggedChip = makeChip(context, "Flagged", v -> delegate.onToggleFlagged());
-            langChip = makeChip(context, "Lang: All", v -> delegate.onLanguageClicked());
-            clearChip = makeChip(context, "Clear", v -> delegate.onClearFilters());
-            clearChip.setVisibility(GONE);
-
-            for (TextView c : new TextView[] { topicChip, pyqChip, flaggedChip, langChip, clearChip }) {
-                row.addView(c, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 8, 0));
-            }
-            scroller.addView(row);
-            addView(scroller, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-            updateColors();
-        }
-
-        private static TextView makeChip(Context ctx, String txt, View.OnClickListener click) {
-            TextView tv = new TextView(ctx);
-            tv.setText(txt);
-            tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
-            tv.setTypeface(AndroidUtilities.bold());
-            tv.setPadding(dp(12), dp(6), dp(12), dp(6));
-            tv.setOnClickListener(click);
-            return tv;
-        }
-
-        void bindState(String topic, boolean pyq, boolean flagged, String lang) {
-            topicActive = !TextUtils.isEmpty(topic);
-            pyqActive = pyq;
-            flaggedActive = flagged;
-            langActive = !TextUtils.isEmpty(lang);
-
-            topicChip.setText(topicActive ? ("Topic: " + ("__UNTAGGED__".equals(topic) ? "Untagged" : topic)) : "Topic: All");
-            langChip.setText(langActive ? ("Lang: " + lang) : "Lang: All");
-            clearChip.setVisibility((topicActive || pyqActive || flaggedActive || langActive) ? VISIBLE : GONE);
-            updateColors();
-        }
-
-        void updateColors() {
-            setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite, rp));
-            int blue = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp);
-            int red = Theme.getColor(Theme.key_text_RedRegular, rp);
-            int text = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
-            int grayBg = Theme.getColor(Theme.key_windowBackgroundGray, rp);
-
-            style(topicChip, topicActive, blue, text, grayBg);
-            style(pyqChip, pyqActive, blue, text, grayBg);
-            style(flaggedChip, flaggedActive, red, text, grayBg);
-            style(langChip, langActive, blue, text, grayBg);
-            clearChip.setTextColor(red);
-            clearChip.setBackground(Theme.createRoundRectDrawable(dp(12), Theme.multAlpha(red, 0.12f)));
-        }
-
-        private static void style(TextView tv, boolean active, int accent, int text, int grayBg) {
-            tv.setTextColor(active ? accent : text);
-            tv.setBackground(Theme.createRoundRectDrawable(dp(12), active ? Theme.multAlpha(accent, 0.16f) : grayBg));
-        }
-    }
-
-    public static final class QuestionRowCell extends FrameLayout implements Theme.Colorable {
-
-        private final Theme.ResourcesProvider resourcesProvider;
-        private final TextView numberBadge;
-        private final TextView questionView;
-        private final TextView metaView;
-        private final TextView ansBadge;
-        private final TextView pyqBadge;
-        private final TextView langBadge;
-        private final TextView flaggedBadge;
-        private boolean isFlagged;
-
-        public QuestionRowCell(Context context, Theme.ResourcesProvider resourcesProvider) {
-            super(context);
-            this.resourcesProvider = resourcesProvider;
-
-            numberBadge = new TextView(context);
-            numberBadge.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
-            numberBadge.setTypeface(AndroidUtilities.bold());
-            numberBadge.setGravity(Gravity.CENTER);
-
-            LinearLayout center = new LinearLayout(context);
-            center.setOrientation(LinearLayout.VERTICAL);
-
-            questionView = new TextView(context);
-            questionView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
-            questionView.setMaxLines(2);
-            questionView.setEllipsize(TextUtils.TruncateAt.END);
-            center.addView(questionView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-
-            LinearLayout metaBadges = new LinearLayout(context);
-            metaBadges.setOrientation(LinearLayout.HORIZONTAL);
-            metaBadges.setGravity(Gravity.CENTER_VERTICAL);
-
-            metaView = new TextView(context);
-            metaView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
-            metaView.setSingleLine(true);
-            metaView.setEllipsize(TextUtils.TruncateAt.END);
-            metaBadges.addView(metaView, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, Gravity.CENTER_VERTICAL, 0, 0, 6, 0));
-
-            langBadge = makePill(context);
-            pyqBadge = makePill(context);
-            flaggedBadge = makePill(context);
-            metaBadges.addView(langBadge, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL, 0, 0, 4, 0));
-            metaBadges.addView(pyqBadge, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL, 0, 0, 4, 0));
-            metaBadges.addView(flaggedBadge, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL));
-
-            center.addView(metaBadges, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 4, 0, 0));
-
-            ansBadge = new TextView(context);
-            ansBadge.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
-            ansBadge.setTypeface(AndroidUtilities.bold());
-            ansBadge.setSingleLine(true);
-            ansBadge.setPadding(dp(8), dp(3), dp(8), dp(3));
-
-            LinearLayout row = new LinearLayout(context);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            if (LocaleController.isRTL) {
-                row.addView(ansBadge, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL, 16, 0, 8, 0));
-                row.addView(center, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, Gravity.CENTER_VERTICAL, 8, 0, 12, 0));
-                row.addView(numberBadge, LayoutHelper.createLinear(32, 32, Gravity.CENTER_VERTICAL, 0, 0, 16, 0));
-            } else {
-                row.addView(numberBadge, LayoutHelper.createLinear(32, 32, Gravity.CENTER_VERTICAL, 16, 0, 12, 0));
-                row.addView(center, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, Gravity.CENTER_VERTICAL, 0, 0, 8, 0));
-                row.addView(ansBadge, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL, 0, 0, 16, 0));
-            }
-            addView(row, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL, 0, 10, 0, 10));
-            updateColors();
-        }
-
-        private static TextView makePill(Context ctx) {
-            TextView tv = new TextView(ctx);
-            tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10.5f);
-            tv.setTypeface(AndroidUtilities.bold());
-            tv.setPadding(dp(6), dp(2), dp(6), dp(2));
-            return tv;
-        }
-
-        public void bind(int number, EveAdminModels.AdminQuestionItem q, boolean selected) {
-            this.isFlagged = q.isFlagged;
-            numberBadge.setText(selected ? "\u2713" : ("Q" + number));
-            questionView.setText(!TextUtils.isEmpty(q.questionText) ? q.questionText : q.questionTextHi);
-            metaView.setText(q.topic.isEmpty() ? "Untagged" : q.topic);
-            ansBadge.setText(selected ? "Selected" : (q.correctAnswer.isEmpty() ? "?" : q.correctAnswer));
-
-            langBadge.setText(q.languageBadge());
-            langBadge.setVisibility(VISIBLE);
-
-            if (q.isPyq) {
-                pyqBadge.setText(q.pyqYear > 0 ? ("PYQ " + q.pyqYear) : "PYQ");
-                pyqBadge.setVisibility(VISIBLE);
-            } else {
-                pyqBadge.setVisibility(GONE);
-            }
-
-            if (q.isFlagged) {
-                flaggedBadge.setText(q.flagCount > 1 ? ("Flagged (" + q.flagCount + ")") : "Flagged");
-                flaggedBadge.setVisibility(VISIBLE);
-            } else {
-                flaggedBadge.setVisibility(GONE);
-            }
-
-            updateColors();
-            if (selected) {
-                setBackgroundColor(Theme.multAlpha(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, resourcesProvider), 0.10f));
-            } else {
-                setBackground(null);
-            }
-        }
-
-        @Override
-        public void updateColors() {
-            int blue = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, resourcesProvider);
-            numberBadge.setTextColor(blue);
-            numberBadge.setBackground(Theme.createRoundRectDrawable(dp(16), Theme.multAlpha(blue, 0.12f)));
-            questionView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, resourcesProvider));
-            metaView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, resourcesProvider));
-
-            int green = Theme.getColor(Theme.key_windowBackgroundWhiteGreenText, resourcesProvider);
-            ansBadge.setTextColor(green);
-            ansBadge.setBackground(Theme.createRoundRectDrawable(dp(8), Theme.multAlpha(green, 0.12f)));
-
-            langBadge.setTextColor(blue);
-            langBadge.setBackground(Theme.createRoundRectDrawable(dp(6), Theme.multAlpha(blue, 0.12f)));
-
-            int orange = Theme.getColor(Theme.key_color_orange, resourcesProvider);
-            pyqBadge.setTextColor(orange);
-            pyqBadge.setBackground(Theme.createRoundRectDrawable(dp(6), Theme.multAlpha(orange, 0.14f)));
-
-            int red = Theme.getColor(Theme.key_text_RedRegular, resourcesProvider);
-            flaggedBadge.setTextColor(isFlagged ? red : blue);
-            flaggedBadge.setBackground(Theme.createRoundRectDrawable(dp(6), Theme.multAlpha(red, 0.14f)));
-        }
-
-        @Override
-        public void addColorKeys(HashSet<Integer> colors) {
-            colors.add(Theme.key_windowBackgroundWhiteBlueText);
-            colors.add(Theme.key_windowBackgroundWhiteBlackText);
-            colors.add(Theme.key_windowBackgroundWhiteGrayText);
-            colors.add(Theme.key_windowBackgroundWhiteGreenText);
-            colors.add(Theme.key_color_orange);
-            colors.add(Theme.key_text_RedRegular);
-        }
-
-        public static final class Factory extends UItem.UItemFactory<QuestionRowCell> {
-            static { setup(new Factory()); }
-
-            @Override
-            public QuestionRowCell createView(Context context, RecyclerListView listView, int currentAccount, int classGuid, Theme.ResourcesProvider resourcesProvider) {
-                return new QuestionRowCell(context, resourcesProvider);
-            }
-
-            @Override
-            public void bindView(View view, UItem item, boolean divider, UniversalAdapter adapter, UniversalRecyclerView listView) {
-                if (item.object instanceof EveAdminModels.AdminQuestionItem) {
-                    ((QuestionRowCell) view).bind(item.intValue, (EveAdminModels.AdminQuestionItem) item.object, item.checked);
-                }
-            }
-
-            @Override
-            public boolean equals(UItem a, UItem b) {
-                if (a.object instanceof EveAdminModels.AdminQuestionItem && b.object instanceof EveAdminModels.AdminQuestionItem) {
-                    return TextUtils.equals(((EveAdminModels.AdminQuestionItem) a.object).id,
-                            ((EveAdminModels.AdminQuestionItem) b.object).id);
-                }
-                return a.id == b.id;
-            }
-
-            @Override
-            public boolean contentsEquals(UItem a, UItem b) {
-                if (a.object instanceof EveAdminModels.AdminQuestionItem && b.object instanceof EveAdminModels.AdminQuestionItem) {
-                    EveAdminModels.AdminQuestionItem qa = (EveAdminModels.AdminQuestionItem) a.object;
-                    EveAdminModels.AdminQuestionItem qb = (EveAdminModels.AdminQuestionItem) b.object;
-                    return a.intValue == b.intValue
-                            && a.checked == b.checked
-                            && qa.isPyq == qb.isPyq
-                            && qa.isFlagged == qb.isFlagged
-                            && qa.flagCount == qb.flagCount
-                            && TextUtils.equals(qa.questionText, qb.questionText)
-                            && TextUtils.equals(qa.topic, qb.topic)
-                            && TextUtils.equals(qa.correctAnswer, qb.correctAnswer)
-                            && TextUtils.equals(qa.languageBadge(), qb.languageBadge());
-                }
-                return Objects.equals(a.object, b.object);
-            }
-
-            public static UItem of(int id, int number, EveAdminModels.AdminQuestionItem question, boolean selected) {
-                UItem item = UItem.ofFactory(Factory.class);
-                item.id = id;
-                item.intValue = number;
-                item.object = question;
-                item.checked = selected;
-                return item;
-            }
-        }
     }
 }

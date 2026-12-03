@@ -295,12 +295,12 @@ public final class EveAdminQuestionDialogs {
             EveAdminRepository repo,
             List<EveAdminModels.AdminExamItem> exams) {
         if (fragment == null) return;
-        fragment.presentFragment(new EveAdminExamPickerFragment(
+        EveAdminUiChrome.safePresentFragment(fragment, new EveAdminExamPickerFragment(
                 "Question Bank",
                 "Pick exam",
                 EveAdminControlCenterActivity.KEY_LAST_QUESTIONS_EXAM_ID,
                 exams,
-                (pickerFragment, picked, allExams) -> pickerFragment.presentFragment(
+                (pickerFragment, picked, allExams) -> EveAdminUiChrome.safePresentFragment(pickerFragment,
                         new EveAdminQuestionsFragment(picked), true)));
     }
 
@@ -500,7 +500,7 @@ public final class EveAdminQuestionDialogs {
             Runnable onPickFile,
             Runnable onImported) {
         if (fragment == null) return;
-        fragment.presentFragment(new EveAdminBulkImportFragment(exam, prefillText, onImported));
+        EveAdminUiChrome.safePresentFragment(fragment, new EveAdminBulkImportFragment(exam, prefillText, onImported));
     }
 
     public static void showQuestionActions(
@@ -519,6 +519,6 @@ public final class EveAdminQuestionDialogs {
             EveAdminModels.AdminQuestionItem existing,
             Runnable onSaved) {
         if (fragment == null) return;
-        fragment.presentFragment(new EveAdminQuestionEditorFragment(exam, existing, null, onSaved));
+        EveAdminUiChrome.safePresentFragment(fragment, new EveAdminQuestionEditorFragment(exam, existing, null, onSaved));
     }
 }

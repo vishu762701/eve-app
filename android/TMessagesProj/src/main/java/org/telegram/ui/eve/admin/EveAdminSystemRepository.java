@@ -336,8 +336,47 @@ public final class EveAdminSystemRepository {
                     return Collections.emptyList();
                 }
             });
+            Future<EveAdminModels.FunnelAnalyticsData> funnelFuture = core.executor.submit(() -> {
+                if (!EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_VIEW_ANALYTICS_LOGS)) {
+                    return null;
+                }
+                try {
+                    return fetchFunnelAnalytics(token);
+                } catch (Throwable t) {
+                    EveErrorReporter.report("EveAdminSystemRepository", "loadInsightsOverview funnel failed", t);
+                    return null;
+                }
+            });
+            Future<EveAdminModels.ContentGapsData> gapsFuture = core.executor.submit(() -> {
+                if (!EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_VIEW_ANALYTICS_LOGS)) {
+                    return null;
+                }
+                try {
+                    return fetchContentGaps(token);
+                } catch (Throwable t) {
+                    EveErrorReporter.report("EveAdminSystemRepository", "loadInsightsOverview contentGaps failed", t);
+                    return null;
+                }
+            });
+            Future<EveAdminModels.RevenueAnalyticsData> revFuture = core.executor.submit(() -> {
+                if (!EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_PREMIUM)) {
+                    return null;
+                }
+                try {
+                    return fetchRevenueAnalytics(token);
+                } catch (Throwable t) {
+                    EveErrorReporter.report("EveAdminSystemRepository", "loadInsightsOverview revenue failed", t);
+                    return null;
+                }
+            });
             try {
-                core.postSuccess(callback, new EveAdminRepository.InsightsBundle(cfgFuture.get(), healthFuture.get(), jobsFuture.get()));
+                core.postSuccess(callback, new EveAdminRepository.InsightsBundle(
+                        cfgFuture.get(),
+                        healthFuture.get(),
+                        jobsFuture.get(),
+                        funnelFuture.get(),
+                        gapsFuture.get(),
+                        revFuture.get()));
             } catch (Exception ex) {
                 throw EveAdminRepoCore.unwrapBackendException(ex, "/api/admin/system/health");
             }
@@ -496,6 +535,39 @@ public final class EveAdminSystemRepository {
         JSONObject root = core.client.getJsonRoot(path, token);
         JSONArray arr = root != null ? root.optJSONArray("data") : null;
         return EveAdminModels.QuestionAnalyticsItem.parseList(arr);
+    }
+
+    public List<EveAdminModels.WeakTopicItem> fetchWeakTopics(String token, String examId) throws EveBackendClient.BackendException {
+        String path = "/api/admin/analytics/weak-topics" + (examId != null && !examId.trim().isEmpty() ? ("?examId=" + EveAdminRepoCore.encode(examId.trim())) : "");
+        JSONObject root = core.client.getJsonRoot(path, token);
+        JSONObject data = root != null ? root.optJSONObject("data") : null;
+        return EveAdminModels.WeakTopicItem.parseList(data != null ? data.optJSONArray("topics") : null);
+    }
+
+    public EveAdminModels.FunnelAnalyticsData fetchFunnelAnalytics(String token) throws EveBackendClient.BackendException {
+        JSONObject root = core.client.getJsonRoot("/api/admin/analytics/funnel", token);
+        return EveAdminModels.FunnelAnalyticsData.fromJson(root != null ? root.optJSONObject("data") : null);
+    }
+
+    public List<EveAdminModels.QuestionQualityItem> fetchQuestionQuality(String token, String examId, int limit) throws EveBackendClient.BackendException {
+        int clamped = Math.max(1, Math.min(100, limit));
+        StringBuilder path = new StringBuilder("/api/admin/analytics/question-quality?limit=").append(clamped);
+        if (examId != null && !examId.trim().isEmpty()) {
+            path.append("&examId=").append(EveAdminRepoCore.encode(examId.trim()));
+        }
+        JSONObject root = core.client.getJsonRoot(path.toString(), token);
+        JSONObject data = root != null ? root.optJSONObject("data") : null;
+        return EveAdminModels.QuestionQualityItem.parseList(data != null ? data.optJSONArray("questions") : null);
+    }
+
+    public EveAdminModels.ContentGapsData fetchContentGaps(String token) throws EveBackendClient.BackendException {
+        JSONObject root = core.client.getJsonRoot("/api/admin/analytics/content-gaps", token);
+        return EveAdminModels.ContentGapsData.fromJson(root != null ? root.optJSONObject("data") : null);
+    }
+
+    public EveAdminModels.RevenueAnalyticsData fetchRevenueAnalytics(String token) throws EveBackendClient.BackendException {
+        JSONObject root = core.client.getJsonRoot("/api/admin/analytics/revenue", token);
+        return EveAdminModels.RevenueAnalyticsData.fromJson(root != null ? root.optJSONObject("data") : null);
     }
 
     public List<EveAdminModels.CrashSignatureItem> fetchCrashSignatures(String token, String status) throws EveBackendClient.BackendException {

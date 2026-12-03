@@ -398,6 +398,10 @@ public final class EveAdminUiChrome {
     private static long lastFragmentNavUptimeMs;
 
     public static boolean safePresentFragment(@Nullable BaseFragment host, @Nullable BaseFragment target) {
+        return safePresentFragment(host, target, false);
+    }
+
+    public static boolean safePresentFragment(@Nullable BaseFragment host, @Nullable BaseFragment target, boolean removeLast) {
         if (host == null || target == null || host.isFragmentFinishing()) {
             return false;
         }
@@ -410,7 +414,7 @@ public final class EveAdminUiChrome {
             return false;
         }
         lastFragmentNavUptimeMs = now;
-        return host.presentFragment(target);
+        return host.presentFragment(target, removeLast);
     }
 
     public static void safeFinishWithBulletin(@Nullable BaseFragment host, @NonNull String message) {

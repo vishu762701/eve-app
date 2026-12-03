@@ -14,6 +14,7 @@ import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.IconBackgroundColors;
 import org.telegram.ui.Components.RecyclerListView;
+import org.telegram.ui.Components.StickerEmptyView;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalRecyclerView;
@@ -200,6 +201,13 @@ public class EveAdminIncidentsBoardFragment extends BaseFragment {
         if (chrome != null) {
             if (!loading && board == null && !errorText.isEmpty()) {
                 chrome.showErrorState("Couldn't Load Incidents Board", errorText, this::reload);
+            } else if (!loading && errorText.isEmpty() && board == null) {
+                chrome.showEmptyState(
+                        "No Incident Telemetry",
+                        "No crash or scheduler telemetry available yet.",
+                        StickerEmptyView.STICKER_TYPE_NO_CONTACTS,
+                        "Refresh",
+                        this::reload);
             } else {
                 chrome.hideEmptyState();
             }
@@ -317,13 +325,13 @@ public class EveAdminIncidentsBoardFragment extends BaseFragment {
         if (item.id == ID_RETRY) {
             reload();
         } else if (item.id == ID_OPEN_CRASHES || (item.id >= BASE_CRASH_ID && item.id < BASE_GEN_ERR_ID)) {
-            presentFragment(new EveAdminCrashReportsFragment(profile));
+            EveAdminUiChrome.safePresentFragment(this, new EveAdminCrashReportsFragment(profile));
         } else if (item.id == ID_OPEN_API_USAGE) {
-            presentFragment(new EveAdminApiUsageFragment());
+            EveAdminUiChrome.safePresentFragment(this, new EveAdminApiUsageFragment());
         } else if (item.id == ID_OPEN_CRON_DETAILS) {
-            presentFragment(new EveAdminInsightsAndSystemFragment(profile));
+            EveAdminUiChrome.safePresentFragment(this, new EveAdminInsightsAndSystemFragment(profile));
         } else if (item.id == ID_OPEN_GEN_QUEUE || item.id >= BASE_GEN_ERR_ID) {
-            presentFragment(new EveAdminGeneratedTestsReviewFragment());
+            EveAdminUiChrome.safePresentFragment(this, new EveAdminGeneratedTestsReviewFragment());
         }
     }
 }

@@ -476,26 +476,26 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                         EveAdminUiChrome.AvatarRowCell.BADGE_BLUE)));
         items.add(UItem.asShadow(null));
 
-        // Read-only Status Chip Row (Maintenance & Version visibility; tapping opens single editor)
+        // Read-only Status Row (Maintenance & Version visibility; tapping opens single editor)
         EveAdminModels.AppConfigModel effectiveCfg = appConfig != null ? appConfig : repo.getCachedAppConfig();
         boolean maintenanceActive = effectiveCfg != null && effectiveCfg.maintenanceMode;
         int minVer = effectiveCfg != null ? Math.max(1, effectiveCfg.minSupportedVersionCode) : 1;
-        Activity statusAct = getParentActivity();
-        Context statusCtx = statusAct != null ? statusAct : (listView != null ? listView.getContext() : null);
-        if (statusCtx != null) {
-            MaintenanceStatusChipView chipView = new MaintenanceStatusChipView(
-                    statusCtx,
-                    getResourceProvider(),
-                    maintenanceActive,
-                    minVer,
-                    hasSnapshot ? snapshot.pendingReports : 0,
-                    hasSnapshot ? snapshot.pendingTransactions : 0);
-            boolean canOpenConfig = !hasSnapshot || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_CONFIG);
-            if (canOpenConfig) {
-                chipView.setOnClickListener(v -> openMaintenanceEditor());
-            }
-            items.add(UItem.asCustom(ID_STATUS_CHIP_ROW, chipView));
+        boolean canOpenConfig = !hasSnapshot || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_CONFIG);
+        StringBuilder statusSub = new StringBuilder("Min v").append(minVer);
+        if (hasSnapshot && snapshot.pendingReports > 0) {
+            statusSub.append(" \u2022 ").append(snapshot.pendingReports).append(" Flags");
         }
+        if (hasSnapshot && snapshot.pendingTransactions > 0) {
+            statusSub.append(" \u2022 ").append(snapshot.pendingTransactions).append(" Orders");
+        }
+        IconBackgroundColors statusBg = maintenanceActive ? IconBackgroundColors.RED : IconBackgroundColors.GREEN;
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_STATUS_CHIP_ROW,
+                statusBg.top, statusBg.bottom,
+                maintenanceActive ? R.drawable.msg_warning : R.drawable.msg_online,
+                maintenanceActive ? "Maintenance Mode ON" : "System Online",
+                statusSub.toString(),
+                canOpenConfig ? "Edit" : (maintenanceActive ? "Maint" : "Live")));
         items.add(UItem.asShadow(null));
 
         boolean canAdmins = !hasSnapshot || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_ADMINS_RIGHTS);
@@ -634,7 +634,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
             items.add(UItem.asHeader("Revenue"));
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_MOD_PREMIUM_HUB,
-                    0xFFB659FF, 0xFF617CFF,
+                    IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
                     R.drawable.settings_premium,
                     "Premium & Payments",
                     hasSnapshot
@@ -746,7 +746,9 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                 startAdminSignIn();
                 break;
             case ID_STATUS_CHIP_ROW:
-                openMaintenanceEditor();
+                if (snapshot == null || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_CONFIG)) {
+                    openMaintenanceEditor();
+                }
                 break;
             case ID_MOD_EXAMS:
                 EveAdminUiChrome.safePresentFragment(this, new EveAdminExamsFragment());
@@ -1108,7 +1110,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                 "AI Prompt Studio",
                 "Pick exam",
                 KEY_LAST_PROMPT_EXAM_ID,
-                (pickerFragment, examItem, allExams) -> pickerFragment.presentFragment(
+                (pickerFragment, examItem, allExams) -> EveAdminUiChrome.safePresentFragment(pickerFragment,
                         new EveAdminExamPromptFragment(examItem, allExams, this::refreshDashboard), true));
     }
 
@@ -1117,7 +1119,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                 "Question Bank",
                 "Pick exam",
                 KEY_LAST_QUESTIONS_EXAM_ID,
-                (pickerFragment, examItem, allExams) -> pickerFragment.presentFragment(
+                (pickerFragment, examItem, allExams) -> EveAdminUiChrome.safePresentFragment(pickerFragment,
                         new EveAdminQuestionsFragment(examItem), true));
     }
 
@@ -1136,43 +1138,6 @@ public class EveAdminControlCenterActivity extends BaseFragment {
             }
         }
         EveAdminUiChrome.safePresentFragment(this, new EveAdminExamPickerFragment(title, subtitle, prefKey, examList, onPicked));
-    }
-
-    private static final class MaintenanceStatusChipView extends LinearLayout {
-        MaintenanceStatusChipView(
-                Context context,
-                @Nullable Theme.ResourcesProvider rp,
-                boolean maintenanceActive,
-                int minVersionCode,
-                int pendingReports,
-                int pendingOrders) {
-            super(context);
-            setOrientation(HORIZONTAL);
-            setPadding(dp(16), dp(6), dp(16), dp(6));
-
-            addChip(context, rp,
-                    maintenanceActive ? "Maintenance Mode ON" : "System Online",
-                    maintenanceActive ? Theme.key_text_RedRegular : Theme.key_windowBackgroundWhiteGreenText);
-            addChip(context, rp, "Min v" + minVersionCode, Theme.key_windowBackgroundWhiteBlueText);
-            if (pendingReports > 0) {
-                addChip(context, rp, pendingReports + " Flags", Theme.key_text_RedRegular);
-            }
-            if (pendingOrders > 0) {
-                addChip(context, rp, pendingOrders + " Orders", Theme.key_windowBackgroundWhiteBlueText);
-            }
-        }
-
-        private void addChip(Context context, @Nullable Theme.ResourcesProvider rp, String text, int colorKey) {
-            int fg = Theme.getColor(colorKey, rp);
-            TextView chip = new TextView(context);
-            chip.setText(text);
-            chip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
-            chip.setTypeface(AndroidUtilities.bold());
-            chip.setTextColor(fg);
-            chip.setBackground(Theme.createRoundRectDrawable(dp(12), Theme.multAlpha(fg, 0.13f)));
-            chip.setPadding(dp(10), dp(5), dp(10), dp(5));
-            addView(chip, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 8, 0));
-        }
     }
 
     private void startAdminSignIn() {

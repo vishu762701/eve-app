@@ -46,6 +46,7 @@ import java.util.Locale;
  */
 public class EveAdminFlaggedQuestionFixFragment extends BaseFragment {
 
+    private static final int ID_REPORT_SUMMARY = 200;
     private static final int ID_SAVE_FIX = 201;
     private static final int ID_DISMISS_REPORT = 202;
     private static final int ID_DELETE_QUESTION = 203;
@@ -59,8 +60,7 @@ public class EveAdminFlaggedQuestionFixFragment extends BaseFragment {
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
 
     private UniversalRecyclerView listView;
-    private ReportHeaderView reportCard;
-    private QuestionEditorCard editorCard;
+    private QuestionEditorHolder editorCard;
 
     private EveAdminModels.AdminQuestionItem loadedQuestion;
     private boolean loadingQuestion = true;
@@ -111,10 +111,7 @@ public class EveAdminFlaggedQuestionFixFragment extends BaseFragment {
         destroyed = false;
         setHasOwnBackground(true);
 
-        reportCard = new ReportHeaderView(context, getResourceProvider());
-        reportCard.bind(report);
-
-        editorCard = new QuestionEditorCard(context, getResourceProvider());
+        editorCard = new QuestionEditorHolder(context, getResourceProvider());
         editorCard.bindFallback(report);
 
         EveAdminUiChrome.Chrome chrome = EveAdminUiChrome.setup(
@@ -139,7 +136,6 @@ public class EveAdminFlaggedQuestionFixFragment extends BaseFragment {
                     }
                 },
                 () -> {
-                    if (reportCard != null) reportCard.updateColors();
                     if (editorCard != null) editorCard.updateColors();
                 }
         );
@@ -250,8 +246,20 @@ public class EveAdminFlaggedQuestionFixFragment extends BaseFragment {
     private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
         EveAdminUiChrome.addTopSpace(items);
 
-        items.add(UItem.asCustom(reportCard));
-        items.add(UItem.asShadow(null));
+        String reason = !TextUtils.isEmpty(report.reason) ? report.reason : "Flagged Issue";
+        String examLabel = !TextUtils.isEmpty(report.examName) ? EveAnimatedEmojiHelper.stripMarkupToPlainText(report.examName) : "Exam";
+        String reporter = !TextUtils.isEmpty(report.studentEmail) ? report.studentEmail : "Student";
+        String when = EveAdminUiChrome.formatDateTime(report.timestamp);
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_REPORT_SUMMARY,
+                IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
+                R.drawable.msg_warning,
+                reason,
+                examLabel + " \u2022 Reported by " + reporter + " \u2022 " + when,
+                report.status.toUpperCase(Locale.US)));
+        items.add(UItem.asShadow(!TextUtils.isEmpty(report.comment)
+                ? ("Student note: \"" + report.comment + "\"")
+                : null));
 
         if (!loadError.isEmpty()) {
             items.add(SettingsActivity.SettingCell.Factory.of(
@@ -274,7 +282,9 @@ public class EveAdminFlaggedQuestionFixFragment extends BaseFragment {
 
         if (loadedQuestion != null || !TextUtils.isEmpty(report.questionId)) {
             items.add(UItem.asHeader("Edit Question & Answer"));
-            items.add(UItem.asCustom(editorCard));
+            if (editorCard != null) {
+                items.add(UItem.asCustom(editorCard.view));
+            }
             items.add(UItem.asShadow("Saving will immediately update the live test/question bank and mark all pending flags for this question resolved."));
 
             items.add(UItem.asHeader("Resolution Actions"));
@@ -441,72 +451,8 @@ public class EveAdminFlaggedQuestionFixFragment extends BaseFragment {
         }
     }
 
-    private static final class ReportHeaderView extends LinearLayout {
-        private final Theme.ResourcesProvider rp;
-        private final TextView titleView;
-        private final TextView metaView;
-        private final TextView commentView;
-        private final Paint cardPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-
-        ReportHeaderView(Context context, Theme.ResourcesProvider rp) {
-            super(context);
-            this.rp = rp;
-            setOrientation(VERTICAL);
-            setWillNotDraw(false);
-            setPadding(dp(16), dp(14), dp(16), dp(14));
-
-            titleView = new TextView(context);
-            titleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
-            titleView.setTypeface(AndroidUtilities.bold());
-            addView(titleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-
-            metaView = new TextView(context);
-            metaView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
-            addView(metaView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 4, 0, 0));
-
-            commentView = new TextView(context);
-            commentView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
-            commentView.setPadding(dp(10), dp(8), dp(10), dp(8));
-            addView(commentView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 8, 0, 0));
-
-            updateColors();
-        }
-
-        void bind(EveAdminModels.QuestionReportItem report) {
-            String reason = !TextUtils.isEmpty(report.reason) ? report.reason : "Flagged Issue";
-            titleView.setText(reason + " • " + report.status.toUpperCase(Locale.US));
-            String exam = !TextUtils.isEmpty(report.examName) ? EveAnimatedEmojiHelper.stripMarkupToPlainText(report.examName) : "Exam";
-            String reporter = !TextUtils.isEmpty(report.studentEmail) ? report.studentEmail : "Student";
-            String when = EveAdminUiChrome.formatDateTime(report.timestamp);
-            metaView.setText(exam + " • Reported by " + reporter + " • " + when);
-
-            if (!TextUtils.isEmpty(report.comment)) {
-                commentView.setVisibility(VISIBLE);
-                commentView.setText("Student note: \"" + report.comment + "\"");
-            } else {
-                commentView.setVisibility(GONE);
-            }
-        }
-
-        void updateColors() {
-            cardPaint.setColor(Theme.getColor(Theme.key_windowBackgroundWhite, rp));
-            titleView.setTextColor(Theme.getColor(Theme.key_text_RedBold, rp));
-            metaView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText3, rp));
-            commentView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
-            commentView.setBackground(Theme.createRoundRectDrawable(
-                    dp(8),
-                    Theme.multAlpha(Theme.getColor(Theme.key_featuredStickers_addButton, rp), 0.10f)));
-            invalidate();
-        }
-
-        @Override
-        protected void onDraw(Canvas canvas) {
-            super.onDraw(canvas);
-            canvas.drawRect(0, 0, getWidth(), getHeight(), cardPaint);
-        }
-    }
-
-    private static final class QuestionEditorCard extends LinearLayout {
+    private static final class QuestionEditorHolder {
+        final LinearLayout view;
         private final Theme.ResourcesProvider rp;
         private final EditTextBoldCursor questionInput;
         private final EditTextBoldCursor optionAInput;
@@ -523,11 +469,11 @@ public class EveAdminFlaggedQuestionFixFragment extends BaseFragment {
         private final ArrayList<EditTextBoldCursor> fields = new ArrayList<>();
         private String selectedCorrect = "A";
 
-        QuestionEditorCard(Context context, Theme.ResourcesProvider rp) {
-            super(context);
+        QuestionEditorHolder(Context context, Theme.ResourcesProvider rp) {
             this.rp = rp;
-            setOrientation(VERTICAL);
-            setPadding(dp(16), dp(12), dp(16), dp(14));
+            view = new LinearLayout(context);
+            view.setOrientation(LinearLayout.VERTICAL);
+            view.setPadding(dp(16), dp(12), dp(16), dp(14));
 
             questionInput = addField(context, "Question Text", "Enter full question stem", true, 3);
             optionAInput = addField(context, "Option A", "Option A text", false, 1);
@@ -539,15 +485,15 @@ public class EveAdminFlaggedQuestionFixFragment extends BaseFragment {
             answerHeader.setText("Correct Answer");
             answerHeader.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
             answerHeader.setTypeface(AndroidUtilities.bold());
-            addView(answerHeader, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 12, 0, 6));
+            view.addView(answerHeader, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 12, 0, 6));
             fieldLabels.add(answerHeader);
 
             LinearLayout radiosWrap = new LinearLayout(context);
-            radiosWrap.setOrientation(HORIZONTAL);
+            radiosWrap.setOrientation(LinearLayout.HORIZONTAL);
             for (int i = 0; i < 4; i++) {
                 final int idx = i;
                 LinearLayout row = new LinearLayout(context);
-                row.setOrientation(HORIZONTAL);
+                row.setOrientation(LinearLayout.HORIZONTAL);
                 row.setGravity(Gravity.CENTER);
                 row.setPadding(dp(8), dp(8), dp(8), dp(8));
 
@@ -572,7 +518,7 @@ public class EveAdminFlaggedQuestionFixFragment extends BaseFragment {
                 radioLabels[i] = label;
                 radiosWrap.addView(row, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, i == 0 ? 0 : 4, 0, i == 3 ? 0 : 4, 0));
             }
-            addView(radiosWrap, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 4));
+            view.addView(radiosWrap, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 4));
 
             explanationInput = addField(context, "Explanation / Solution", "Step-by-step explanation shown after submission", true, 3);
             topicInput = addField(context, "Topic / Subject Tag", "e.g. Polity, Quantitative Aptitude", false, 1);
@@ -585,7 +531,7 @@ public class EveAdminFlaggedQuestionFixFragment extends BaseFragment {
             tv.setText(label);
             tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
             tv.setTypeface(AndroidUtilities.bold());
-            addView(tv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 10, 0, 4));
+            view.addView(tv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 10, 0, 4));
             fieldLabels.add(tv);
 
             EditTextBoldCursor et = new EditTextBoldCursor(context);
@@ -604,7 +550,7 @@ public class EveAdminFlaggedQuestionFixFragment extends BaseFragment {
                 et.setSingleLine(true);
                 et.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
             }
-            addView(et, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+            view.addView(et, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
             fields.add(et);
             return et;
         }
@@ -656,7 +602,7 @@ public class EveAdminFlaggedQuestionFixFragment extends BaseFragment {
         }
 
         void updateColors() {
-            setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite, rp));
+            view.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite, rp));
             int blue = Theme.getColor(Theme.key_windowBackgroundWhiteBlueHeader, rp);
             int text = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
             int hint = Theme.getColor(Theme.key_windowBackgroundWhiteHintText, rp);

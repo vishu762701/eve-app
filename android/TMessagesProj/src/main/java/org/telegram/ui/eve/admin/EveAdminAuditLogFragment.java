@@ -20,6 +20,7 @@ import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.IconBackgroundColors;
 import org.telegram.ui.Components.RecyclerListView;
+import org.telegram.ui.Components.StickerEmptyView;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalRecyclerView;
@@ -356,6 +357,13 @@ public class EveAdminAuditLogFragment extends BaseFragment {
         if (chrome != null) {
             if (!loading && entries.isEmpty() && !errorText.isEmpty()) {
                 chrome.showErrorState("Couldn't Load Audit Log", errorText, this::reload);
+            } else if (!loading && errorText.isEmpty() && !isShowingCategoriesHome() && filteredEntries.isEmpty()) {
+                chrome.showEmptyState(
+                        "No Audit Entries",
+                        "No audit entries found in this view.",
+                        StickerEmptyView.STICKER_TYPE_SEARCH,
+                        null,
+                        null);
             } else {
                 chrome.hideEmptyState();
             }

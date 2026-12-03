@@ -232,7 +232,7 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
                             finishFragment();
                         } else if (id == MENU_ADD) {
                             if (scopedExam != null) {
-                                presentFragment(new EveAdminExamPromptFragment(
+                                EveAdminUiChrome.safePresentFragment(EveAdminGeneratedTestsFragment.this, new EveAdminExamPromptFragment(
                                         scopedExam, exams, EveAdminGeneratedTestsFragment.this::reload));
                             } else {
                                 EveAdminDialogs.showGenerateTestDialog(
@@ -540,11 +540,11 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
         if (item.id == ID_RETRY) {
             reload();
         } else if (item.id == ID_OPEN_REVIEW_QUEUE) {
-            presentFragment(new EveAdminGeneratedTestsReviewFragment());
+            EveAdminUiChrome.safePresentFragment(this, new EveAdminGeneratedTestsReviewFragment());
         } else if (item.id >= BASE_EXAM_ID && item.id < BASE_TEST_ID) {
             int idx = item.id - BASE_EXAM_ID;
             if (idx >= 0 && idx < filteredDirectoryExams.size()) {
-                presentFragment(new EveAdminGeneratedTestsFragment(filteredDirectoryExams.get(idx)));
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminGeneratedTestsFragment(filteredDirectoryExams.get(idx)));
             }
         } else if (item.id >= BASE_TEST_ID) {
             int idx = item.id - BASE_TEST_ID;

@@ -239,11 +239,11 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
 
     private void onClick(UItem item, View view, int position, float x, float y) {
         if (item.id == ID_PLAN_UPI_QR) {
-            presentFragment(new EveAdminPremiumConfigFragment());
+            EveAdminUiChrome.safePresentFragment(this, new EveAdminPremiumConfigFragment());
         } else if (item.id == ID_SUBSCRIBERS) {
-            presentFragment(new EveAdminPremiumUsersFragment());
+            EveAdminUiChrome.safePresentFragment(this, new EveAdminPremiumUsersFragment());
         } else if (item.id == ID_PAYMENT_ORDERS) {
-            presentFragment(new EveAdminPaymentsFragment());
+            EveAdminUiChrome.safePresentFragment(this, new EveAdminPaymentsFragment());
         } else if (item.id == ID_RESET_DEMO_PLAN) {
             confirmResetDemoPlan();
         } else if (item.id == ID_CLEAR_TEST_ORDERS) {

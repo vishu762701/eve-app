@@ -305,4 +305,99 @@ public class EveAdminMasteryT7Test {
         assertFalse(subs.get(0).active);
         assertEquals("REVOKED", subs.get(0).status);
     }
+
+    @Test
+    public void mission5_analyticsAndQualityRoutes_hitExactEndpointsAndParseAllPayloads() throws Exception {
+        List<String> requests = new ArrayList<>();
+        EveBackendClient client = new EveBackendClient("https://eve-backend.anyqueairdrop.workers.dev", (method, url, token, body) -> {
+            requests.add(method + " " + url);
+            if (url.contains("/api/admin/analytics/weak-topics")) {
+                return new EveBackendClient.HttpResponse(200, "{\"success\":true,\"data\":{\"topics\":["
+                        + "{\"topic\":\"Trigonometry\",\"totalAnswers\":12,\"correctCount\":3,\"wrongCount\":8,\"unattemptedCount\":1,\"accuracyPct\":25.0,\"wrongRatePct\":66.7,\"avgTimeSeconds\":14.5}"
+                        + "]}}");
+            }
+            if (url.contains("/api/admin/analytics/funnel")) {
+                return new EveBackendClient.HttpResponse(200, "{\"success\":true,\"data\":{"
+                        + "\"totalUsers\":120,\"totalStudents\":100,\"studentsStarted\":80,\"studentsCompleted\":60,\"repeatStudents\":30,"
+                        + "\"activeStudents7d\":45,\"activeStudents30d\":70,\"totalSessionsStarted\":90,\"totalCompletedAttempts\":65,\"abandonedSessions\":25,"
+                        + "\"activationRatePct\":60.0,\"sessionCompletionRatePct\":72.2,\"repeatAttemptRatePct\":50.0,\"retention7dPct\":45.0,\"retention30dPct\":70.0"
+                        + "}}");
+            }
+            if (url.contains("/api/admin/analytics/question-quality")) {
+                return new EveBackendClient.HttpResponse(200, "{\"success\":true,\"data\":{\"questions\":["
+                        + "{\"questionId\":\"q-9\",\"examId\":\"ex-1\",\"examName\":\"SSC CGL\",\"questionNumber\":4,\"questionText\":\"Find x?\",\"topic\":\"Algebra\","
+                        + "\"attempts\":20,\"wrongCount\":15,\"unattemptedCount\":2,\"accuracyPct\":15.0,\"errorRatePct\":75.0,\"skipRatePct\":10.0,\"avgTimeSeconds\":3.5,"
+                        + "\"reportCount\":2,\"openReportCount\":1,\"flags\":[\"student_flagged\",\"high_error_rate\",\"anomaly_too_fast\"],\"severityScore\":215.0}"
+                        + "]}}");
+            }
+            if (url.contains("/api/admin/analytics/content-gaps")) {
+                return new EveBackendClient.HttpResponse(200, "{\"success\":true,\"data\":{"
+                        + "\"totalActiveExams\":10,\"missingSyllabusCount\":2,\"zeroQuestionBankCount\":1,\"failedGenerationCount\":1,\"zeroAttemptsCount\":3,\"pendingReviewTestsCount\":4,"
+                        + "\"missingSyllabus\":[{\"id\":\"ex-2\",\"examName\":\"UPSC\",\"category\":\"UPSC\"}],"
+                        + "\"zeroQuestionBank\":[{\"id\":\"ex-2\",\"examName\":\"UPSC\",\"category\":\"UPSC\"}],"
+                        + "\"failedGeneration\":[{\"id\":\"ex-3\",\"examName\":\"Banking\",\"category\":\"Banking\",\"error\":\"Quota\"}],"
+                        + "\"zeroAttempts\":[]"
+                        + "}}");
+            }
+            if (url.contains("/api/admin/analytics/revenue")) {
+                return new EveBackendClient.HttpResponse(200, "{\"success\":true,\"data\":{"
+                        + "\"currency\":\"INR\",\"grossRevenueInr\":4950,\"last7dRevenueInr\":990,\"last30dRevenueInr\":2970,"
+                        + "\"totalOrders\":55,\"paidOrdersCount\":50,\"failedOrdersCount\":5,\"pendingOrdersCount\":0,\"refundedOrdersCount\":0,"
+                        + "\"orderSuccessRatePct\":90.9,\"activeSubscribers\":42,\"lifetimeSubscribers\":10,\"expiringSoon7d\":6"
+                        + "}}");
+            }
+            return new EveBackendClient.HttpResponse(404, "{\"success\":false}");
+        });
+
+        EveAdminRepository repo = new EveAdminRepository(client);
+
+        List<EveAdminModels.WeakTopicItem> topics = repo.fetchWeakTopics("jwt", "ex-1");
+        assertEquals(1, topics.size());
+        assertEquals("Trigonometry", topics.get(0).topic);
+        assertEquals(25.0, topics.get(0).accuracyPct, 0.01);
+        assertEquals(14.5, topics.get(0).avgTimeSeconds, 0.01);
+
+        EveAdminModels.FunnelAnalyticsData funnel = repo.fetchFunnelAnalytics("jwt");
+        assertEquals(100, funnel.totalStudents);
+        assertEquals(25, funnel.abandonedSessions);
+        assertEquals(72.2, funnel.sessionCompletionRatePct, 0.01);
+
+        List<EveAdminModels.QuestionQualityItem> qual = repo.fetchQuestionQuality("jwt", "ex-1", 25);
+        assertEquals(1, qual.size());
+        assertEquals("q-9", qual.get(0).questionId);
+        assertTrue(qual.get(0).flagsSummary.contains("Flagged"));
+        assertTrue(qual.get(0).flagsSummary.contains("High Error"));
+        assertTrue(qual.get(0).flagsSummary.contains("Too Fast"));
+
+        EveAdminModels.ContentGapsData gaps = repo.fetchContentGaps("jwt");
+        assertEquals(10, gaps.totalActiveExams);
+        assertEquals(2, gaps.missingSyllabusCount);
+        assertEquals(4, gaps.pendingReviewTestsCount);
+        assertEquals("UPSC", gaps.missingSyllabus.get(0).examName);
+
+        EveAdminModels.RevenueAnalyticsData rev = repo.fetchRevenueAnalytics("jwt");
+        assertEquals(4950L, rev.grossRevenueInr);
+        assertEquals(90.9, rev.orderSuccessRatePct, 0.01);
+        assertEquals(42, rev.activeSubscribers);
+        assertEquals(6, rev.expiringSoon7d);
+
+        assertTrue(requests.stream().anyMatch(r -> r.equals("GET https://eve-backend.anyqueairdrop.workers.dev/api/admin/analytics/weak-topics?examId=ex-1")));
+        assertTrue(requests.stream().anyMatch(r -> r.equals("GET https://eve-backend.anyqueairdrop.workers.dev/api/admin/analytics/funnel")));
+        assertTrue(requests.stream().anyMatch(r -> r.equals("GET https://eve-backend.anyqueairdrop.workers.dev/api/admin/analytics/question-quality?limit=25&examId=ex-1")));
+        assertTrue(requests.stream().anyMatch(r -> r.equals("GET https://eve-backend.anyqueairdrop.workers.dev/api/admin/analytics/content-gaps")));
+        assertTrue(requests.stream().anyMatch(r -> r.equals("GET https://eve-backend.anyqueairdrop.workers.dev/api/admin/analytics/revenue")));
+    }
+
+    @Test
+    public void mission5_analyticsParsers_handleEmptyAndNullSafely() {
+        assertTrue(EveAdminModels.WeakTopicItem.parseList(null).isEmpty());
+        assertTrue(EveAdminModels.QuestionQualityItem.parseList(null).isEmpty());
+        EveAdminModels.FunnelAnalyticsData emptyFunnel = EveAdminModels.FunnelAnalyticsData.fromJson(null);
+        assertEquals(0, emptyFunnel.totalStudents);
+        EveAdminModels.ContentGapsData emptyGaps = EveAdminModels.ContentGapsData.fromJson(null);
+        assertEquals(0, emptyGaps.missingSyllabusCount);
+        EveAdminModels.RevenueAnalyticsData emptyRev = EveAdminModels.RevenueAnalyticsData.fromJson(null);
+        assertEquals("INR", emptyRev.currency);
+        assertEquals(0L, emptyRev.grossRevenueInr);
+    }
 }
