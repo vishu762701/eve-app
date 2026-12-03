@@ -189,16 +189,22 @@ public class EveAdminLeaderboardThemeTest {
         assertFalse(items.isEmpty());
         assertEquals(org.telegram.ui.Components.UniversalAdapter.VIEW_TYPE_SPACE, items.get(0).viewType);
 
-        Set<Integer> customIds = new HashSet<>();
+        Set<Integer> uniqueItemIds = new HashSet<>();
         int customCount = 0;
+        int slotFactoryCount = 0;
         for (UItem item : items) {
+            if (item.id > 0) {
+                assertTrue("Duplicate UItem id: " + item.id, uniqueItemIds.add(item.id));
+            }
             if (item.viewType == org.telegram.ui.Components.UniversalAdapter.VIEW_TYPE_CUSTOM) {
                 customCount++;
                 assertTrue("Custom UItem must have non-zero unique id", item.id > 0);
-                assertTrue("Duplicate custom UItem id: " + item.id, customIds.add(item.id));
+            } else if (item.id >= 211 && item.id <= 214) {
+                slotFactoryCount++;
             }
         }
-        assertEquals(5, customCount);
+        assertEquals(1, customCount);
+        assertEquals(4, slotFactoryCount);
 
         fragment.onResume();
         fragment.onPause();
