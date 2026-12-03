@@ -21,6 +21,7 @@ import org.telegram.ui.eve.auth.EveAuthManager;
 import org.telegram.ui.eve.auth.EveBackendClient;
 import org.telegram.ui.eve.auth.EveLocalDiskCache;
 import org.telegram.ui.eve.polls.EvePollModel;
+import org.telegram.ui.eve.rooms.EveVirtualPeerRegistry;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -1971,5 +1972,181 @@ public final class EveExamRepository {
                 listener.onExamCatalogUpdated(result);
             }
         });
+    }
+
+    public void loadStudyHubSummary(ApiCallback<EveExamModels.StudyHubSummary> callback) {
+        withFreshToken(callback, token -> {
+            JSONObject root = backendClient.getJsonRoot("/api/attempts/study-summary?tzOffsetMinutes=330", token);
+            JSONObject data = root.optJSONObject("data");
+            postComplete(callback, parseStudyHubSummary(data), "");
+        });
+    }
+
+    public void updateDailyStudyGoal(int dailyQuestionGoal, ApiCallback<Integer> callback) {
+        withFreshToken(callback, token -> {
+            JSONObject payload = new JSONObject();
+            payload.put("dailyQuestionGoal", dailyQuestionGoal);
+            JSONObject root = backendClient.putJsonRoot("/api/attempts/study-goal", token, payload);
+            JSONObject data = root.optJSONObject("data");
+            int savedGoal = data != null ? data.optInt("dailyQuestionGoal", dailyQuestionGoal) : dailyQuestionGoal;
+            postComplete(callback, savedGoal, "");
+        });
+    }
+
+    public void loadBookmarks(ApiCallback<List<EveExamModels.BookmarkedQuestion>> callback) {
+        withFreshToken(callback, token -> {
+            JSONObject root = backendClient.getJsonRoot("/api/bookmarks", token);
+            postComplete(callback, parseBookmarkedQuestions(root.optJSONArray("data")), "");
+        });
+    }
+
+    public void updateBookmarkNote(String questionId, String personalNote, ApiCallback<String> callback) {
+        withFreshToken(callback, token -> {
+            String safeId = URLEncoder.encode(questionId != null ? questionId : "", StandardCharsets.UTF_8.name());
+            JSONObject payload = new JSONObject();
+            payload.put("personalNote", personalNote != null ? personalNote : "");
+            JSONObject root = backendClient.putJsonRoot("/api/bookmarks/" + safeId + "/note", token, payload);
+            JSONObject data = root.optJSONObject("data");
+            String savedNote = data != null ? data.optString("personalNote", "") : "";
+            postComplete(callback, savedNote, "");
+        });
+    }
+
+    public void removeBookmark(String questionId, ApiCallback<Boolean> callback) {
+        withFreshToken(callback, token -> {
+            String safeId = URLEncoder.encode(questionId != null ? questionId : "", StandardCharsets.UTF_8.name());
+            backendClient.deleteJsonRoot("/api/bookmarks/" + safeId, token);
+            postComplete(callback, true, "");
+        });
+    }
+
+    public void loadAccessibleRooms(ApiCallback<List<EveVirtualPeerRegistry.RoomDescriptor>> callback) {
+        withFreshToken(callback, token -> {
+            JSONObject root = backendClient.getJsonRoot("/api/rooms", token);
+            JSONArray arr = root.optJSONArray("data");
+            List<EveVirtualPeerRegistry.RoomDescriptor> list = new ArrayList<>();
+            if (arr != null) {
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject obj = arr.optJSONObject(i);
+                    if (obj == null) continue;
+                    EveVirtualPeerRegistry.RoomDescriptor desc = EveVirtualPeerRegistry.RoomDescriptor.fromJson(obj);
+                    if (!desc.id.isEmpty()) {
+                        list.add(desc);
+                    }
+                }
+            }
+            postComplete(callback, list, "");
+        });
+    }
+
+    public static EveExamModels.StudyHubSummary parseStudyHubSummary(@Nullable JSONObject data) {
+        if (data == null) {
+            return new EveExamModels.StudyHubSummary(0, 0, "", "", 0, 0, 20, 0L, 0, Collections.emptyList(), Collections.emptyList());
+        }
+        List<EveExamModels.StudyTopicStat> weakTopics = new ArrayList<>();
+        JSONArray weakArr = data.optJSONArray("weakTopics");
+        if (weakArr != null) {
+            for (int i = 0; i < weakArr.length(); i++) {
+                JSONObject o = weakArr.optJSONObject(i);
+                if (o == null) continue;
+                String topic = cleanOptString(o, "topic", "");
+                if (topic.isEmpty()) continue;
+                weakTopics.add(new EveExamModels.StudyTopicStat(
+                        topic,
+                        o.optInt("totalCount", 0),
+                        o.optInt("attemptedCount", 0),
+                        o.optInt("correctCount", 0),
+                        o.optInt("wrongCount", 0),
+                        o.optInt("accuracyPercent", 0)
+                ));
+            }
+        }
+        List<EveExamModels.StudyWrongQuestion> wrongQueue = new ArrayList<>();
+        JSONArray wrongArr = data.optJSONArray("wrongRevisionQueue");
+        if (wrongArr != null) {
+            for (int i = 0; i < wrongArr.length(); i++) {
+                JSONObject o = wrongArr.optJSONObject(i);
+                if (o == null) continue;
+                wrongQueue.add(new EveExamModels.StudyWrongQuestion(
+                        cleanOptString(o, "questionId", ""),
+                        cleanOptString(o, "questionText", ""),
+                        cleanOptString(o, "questionTextHi", ""),
+                        cleanOptString(o, "optionA", ""),
+                        cleanOptString(o, "optionB", ""),
+                        cleanOptString(o, "optionC", ""),
+                        cleanOptString(o, "optionD", ""),
+                        cleanOptString(o, "optionAHi", ""),
+                        cleanOptString(o, "optionBHi", ""),
+                        cleanOptString(o, "optionCHi", ""),
+                        cleanOptString(o, "optionDHi", ""),
+                        cleanOptString(o, "selected", ""),
+                        cleanOptString(o, "selectedText", ""),
+                        cleanOptString(o, "selectedTextHi", ""),
+                        cleanOptString(o, "correct", ""),
+                        cleanOptString(o, "correctText", ""),
+                        cleanOptString(o, "correctTextHi", ""),
+                        cleanOptString(o, "explanation", ""),
+                        cleanOptString(o, "explanationHi", ""),
+                        cleanOptString(o, "topic", ""),
+                        cleanOptString(o, "examId", ""),
+                        cleanOptString(o, "examName", ""),
+                        o.optLong("timestamp", 0L),
+                        o.optBoolean("isPyq", false),
+                        o.optInt("pyqYear", 0),
+                        cleanOptString(o, "pyqPaper", "")
+                ));
+            }
+        }
+        return new EveExamModels.StudyHubSummary(
+                data.optInt("dailyStreak", 0),
+                data.optInt("longestStreak", 0),
+                cleanOptString(data, "lastActiveDate", ""),
+                cleanOptString(data, "todayDate", ""),
+                data.optInt("todayAttemptCount", 0),
+                data.optInt("todayQuestionsAnswered", 0),
+                data.optInt("dailyQuestionGoal", 20),
+                data.optLong("goalUpdatedAt", 0L),
+                data.optInt("bookmarksCount", 0),
+                weakTopics,
+                wrongQueue
+        );
+    }
+
+    public static List<EveExamModels.BookmarkedQuestion> parseBookmarkedQuestions(@Nullable JSONArray arr) {
+        List<EveExamModels.BookmarkedQuestion> list = new ArrayList<>();
+        if (arr == null) {
+            return list;
+        }
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            list.add(new EveExamModels.BookmarkedQuestion(
+                    cleanOptString(o, "questionId", ""),
+                    cleanOptString(o, "examId", ""),
+                    cleanOptString(o, "examName", ""),
+                    o.optInt("questionNumber", i + 1),
+                    cleanOptString(o, "questionText", ""),
+                    cleanOptString(o, "questionTextHi", ""),
+                    cleanOptString(o, "optionA", ""),
+                    cleanOptString(o, "optionB", ""),
+                    cleanOptString(o, "optionC", ""),
+                    cleanOptString(o, "optionD", ""),
+                    cleanOptString(o, "optionAHi", ""),
+                    cleanOptString(o, "optionBHi", ""),
+                    cleanOptString(o, "optionCHi", ""),
+                    cleanOptString(o, "optionDHi", ""),
+                    cleanOptString(o, "correctAnswer", ""),
+                    cleanOptString(o, "explanation", ""),
+                    cleanOptString(o, "explanationHi", ""),
+                    cleanOptString(o, "topic", ""),
+                    o.optBoolean("isPyq", false),
+                    o.optInt("pyqYear", 0),
+                    cleanOptString(o, "pyqPaper", ""),
+                    o.optLong("bookmarkedAt", 0L),
+                    cleanOptString(o, "personalNote", ""),
+                    o.optLong("noteUpdatedAt", 0L)
+            ));
+        }
+        return list;
     }
 }

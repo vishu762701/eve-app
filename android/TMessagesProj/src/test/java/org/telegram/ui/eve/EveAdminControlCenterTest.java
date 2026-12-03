@@ -131,7 +131,6 @@ public class EveAdminControlCenterTest {
         assertNotNull(org.telegram.ui.eve.admin.EveAdminGeneratedTestsFragment.class);
         assertNotNull(org.telegram.ui.eve.admin.EveAdminStudentsFragment.class);
         assertNotNull(org.telegram.ui.eve.admin.EveAdminStudentDetailFragment.class);
-        assertNotNull(org.telegram.ui.eve.admin.EveAdminContentAndCommsFragment.class);
         assertNotNull(org.telegram.ui.eve.admin.EveAdminInsightsAndSystemFragment.class);
 
         org.json.JSONArray studentsArr = new org.json.JSONArray()
@@ -309,7 +308,6 @@ public class EveAdminControlCenterTest {
                 "org.telegram.ui.eve.admin.EveAdminQuestionsFragment",
                 "org.telegram.ui.eve.admin.EveAdminStudentsFragment",
                 "org.telegram.ui.eve.admin.EveAdminStudentDetailFragment",
-                "org.telegram.ui.eve.admin.EveAdminContentAndCommsFragment",
                 "org.telegram.ui.eve.admin.EveAdminInsightsAndSystemFragment",
                 "org.telegram.ui.eve.admin.EveAdminPremiumUsersFragment",
                 "org.telegram.ui.eve.admin.EveAdminPaymentsFragment",

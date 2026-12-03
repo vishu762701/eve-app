@@ -13287,6 +13287,8 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             });
         });
         if (isEveExamsMode()) {
+            io.addGap();
+            io.add(R.drawable.msg_stats, "Study Hub", () -> presentFragment(new org.telegram.ui.eve.exams.EveStudyHubFragment()));
             io.show();
             io.setTranslationY(-dp(64));
             return;

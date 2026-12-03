@@ -350,7 +350,11 @@ public final class EveExamModels {
         }
 
         public boolean hasHindiVariant() {
-            return !questionTextHi.trim().isEmpty();
+            return !questionTextHi.trim().isEmpty()
+                    || !optionAHi.trim().isEmpty()
+                    || !optionBHi.trim().isEmpty()
+                    || !optionCHi.trim().isEmpty()
+                    || !optionDHi.trim().isEmpty();
         }
 
         public String getQuestionText(boolean preferHindi) {
@@ -476,6 +480,13 @@ public final class EveExamModels {
 
         public String getLocalizedExplanation(boolean hi) {
             return (hi && !explanationHi.trim().isEmpty()) ? explanationHi : explanation;
+        }
+
+        public boolean hasHindiVariant() {
+            return !questionTextHi.trim().isEmpty()
+                    || !selectedTextHi.trim().isEmpty()
+                    || !correctTextHi.trim().isEmpty()
+                    || !explanationHi.trim().isEmpty();
         }
     }
 
@@ -832,5 +843,291 @@ public final class EveExamModels {
             return base + "__" + test;
         }
         return !base.isEmpty() ? base : test;
+    }
+
+    public static final class StudyTopicStat {
+        public final String topic;
+        public final int totalCount;
+        public final int attemptedCount;
+        public final int correctCount;
+        public final int wrongCount;
+        public final int accuracyPercent;
+
+        public StudyTopicStat(String topic, int totalCount, int attemptedCount, int correctCount, int wrongCount, int accuracyPercent) {
+            this.topic = topic != null ? topic.trim() : "";
+            this.totalCount = Math.max(0, totalCount);
+            this.attemptedCount = Math.max(0, attemptedCount);
+            this.correctCount = Math.max(0, correctCount);
+            this.wrongCount = Math.max(0, wrongCount);
+            this.accuracyPercent = Math.max(0, Math.min(100, accuracyPercent));
+        }
+    }
+
+    public static final class StudyWrongQuestion {
+        public final String questionId;
+        public final String questionText;
+        public final String questionTextHi;
+        public final String optionA;
+        public final String optionB;
+        public final String optionC;
+        public final String optionD;
+        public final String optionAHi;
+        public final String optionBHi;
+        public final String optionCHi;
+        public final String optionDHi;
+        public final String selected;
+        public final String selectedText;
+        public final String selectedTextHi;
+        public final String correct;
+        public final String correctText;
+        public final String correctTextHi;
+        public final String explanation;
+        public final String explanationHi;
+        public final String topic;
+        public final String examId;
+        public final String examName;
+        public final long timestamp;
+        public final boolean isPyq;
+        public final int pyqYear;
+        public final String pyqPaper;
+
+        public StudyWrongQuestion(
+                String questionId,
+                String questionText,
+                String questionTextHi,
+                String optionA,
+                String optionB,
+                String optionC,
+                String optionD,
+                String optionAHi,
+                String optionBHi,
+                String optionCHi,
+                String optionDHi,
+                String selected,
+                String selectedText,
+                String selectedTextHi,
+                String correct,
+                String correctText,
+                String correctTextHi,
+                String explanation,
+                String explanationHi,
+                String topic,
+                String examId,
+                String examName,
+                long timestamp,
+                boolean isPyq,
+                int pyqYear,
+                String pyqPaper) {
+            this.questionId = questionId != null ? questionId : "";
+            this.questionText = questionText != null ? questionText : "";
+            this.questionTextHi = questionTextHi != null ? questionTextHi : "";
+            this.optionA = optionA != null ? optionA : "";
+            this.optionB = optionB != null ? optionB : "";
+            this.optionC = optionC != null ? optionC : "";
+            this.optionD = optionD != null ? optionD : "";
+            this.optionAHi = optionAHi != null ? optionAHi : "";
+            this.optionBHi = optionBHi != null ? optionBHi : "";
+            this.optionCHi = optionCHi != null ? optionCHi : "";
+            this.optionDHi = optionDHi != null ? optionDHi : "";
+            this.selected = selected != null ? selected : "";
+            this.selectedText = selectedText != null ? selectedText : "";
+            this.selectedTextHi = selectedTextHi != null ? selectedTextHi : "";
+            this.correct = correct != null ? correct : "";
+            this.correctText = correctText != null ? correctText : "";
+            this.correctTextHi = correctTextHi != null ? correctTextHi : "";
+            this.explanation = explanation != null ? explanation : "";
+            this.explanationHi = explanationHi != null ? explanationHi : "";
+            this.topic = topic != null ? topic.trim() : "";
+            this.examId = examId != null ? examId : "";
+            this.examName = examName != null ? examName : "";
+            this.timestamp = Math.max(0L, timestamp);
+            this.isPyq = isPyq;
+            this.pyqYear = Math.max(0, pyqYear);
+            this.pyqPaper = pyqPaper != null ? pyqPaper : "";
+        }
+
+        public boolean hasHindiVariant() {
+            return !questionTextHi.trim().isEmpty()
+                    || !explanationHi.trim().isEmpty()
+                    || !optionAHi.trim().isEmpty()
+                    || !optionBHi.trim().isEmpty()
+                    || !optionCHi.trim().isEmpty()
+                    || !optionDHi.trim().isEmpty()
+                    || !selectedTextHi.trim().isEmpty()
+                    || !correctTextHi.trim().isEmpty();
+        }
+
+        public String getLocalizedQuestion(boolean hi) {
+            return (hi && !questionTextHi.trim().isEmpty()) ? questionTextHi : questionText;
+        }
+
+        public String getLocalizedSelectedText(boolean hi) {
+            return (hi && !selectedTextHi.trim().isEmpty()) ? selectedTextHi : selectedText;
+        }
+
+        public String getLocalizedCorrectText(boolean hi) {
+            return (hi && !correctTextHi.trim().isEmpty()) ? correctTextHi : correctText;
+        }
+
+        public String getLocalizedExplanation(boolean hi) {
+            return (hi && !explanationHi.trim().isEmpty()) ? explanationHi : explanation;
+        }
+    }
+
+    public static final class BookmarkedQuestion {
+        public final String questionId;
+        public final String examId;
+        public final String examName;
+        public final int questionNumber;
+        public final String questionText;
+        public final String questionTextHi;
+        public final String optionA;
+        public final String optionB;
+        public final String optionC;
+        public final String optionD;
+        public final String optionAHi;
+        public final String optionBHi;
+        public final String optionCHi;
+        public final String optionDHi;
+        public final String correctAnswer;
+        public final String explanation;
+        public final String explanationHi;
+        public final String topic;
+        public final boolean isPyq;
+        public final int pyqYear;
+        public final String pyqPaper;
+        public final long bookmarkedAt;
+        public final String personalNote;
+        public final long noteUpdatedAt;
+
+        public BookmarkedQuestion(
+                String questionId,
+                String examId,
+                String examName,
+                int questionNumber,
+                String questionText,
+                String questionTextHi,
+                String optionA,
+                String optionB,
+                String optionC,
+                String optionD,
+                String optionAHi,
+                String optionBHi,
+                String optionCHi,
+                String optionDHi,
+                String correctAnswer,
+                String explanation,
+                String explanationHi,
+                String topic,
+                boolean isPyq,
+                int pyqYear,
+                String pyqPaper,
+                long bookmarkedAt,
+                String personalNote,
+                long noteUpdatedAt) {
+            this.questionId = questionId != null ? questionId : "";
+            this.examId = examId != null ? examId : "";
+            this.examName = examName != null ? examName : "";
+            this.questionNumber = Math.max(1, questionNumber);
+            this.questionText = questionText != null ? questionText : "";
+            this.questionTextHi = questionTextHi != null ? questionTextHi : "";
+            this.optionA = optionA != null ? optionA : "";
+            this.optionB = optionB != null ? optionB : "";
+            this.optionC = optionC != null ? optionC : "";
+            this.optionD = optionD != null ? optionD : "";
+            this.optionAHi = optionAHi != null ? optionAHi : "";
+            this.optionBHi = optionBHi != null ? optionBHi : "";
+            this.optionCHi = optionCHi != null ? optionCHi : "";
+            this.optionDHi = optionDHi != null ? optionDHi : "";
+            this.correctAnswer = correctAnswer != null ? correctAnswer : "";
+            this.explanation = explanation != null ? explanation : "";
+            this.explanationHi = explanationHi != null ? explanationHi : "";
+            this.topic = topic != null ? topic.trim() : "";
+            this.isPyq = isPyq;
+            this.pyqYear = Math.max(0, pyqYear);
+            this.pyqPaper = pyqPaper != null ? pyqPaper : "";
+            this.bookmarkedAt = Math.max(0L, bookmarkedAt);
+            this.personalNote = personalNote != null ? personalNote : "";
+            this.noteUpdatedAt = Math.max(0L, noteUpdatedAt);
+        }
+
+        public boolean hasHindiVariant() {
+            return !questionTextHi.trim().isEmpty()
+                    || !explanationHi.trim().isEmpty()
+                    || !optionAHi.trim().isEmpty()
+                    || !optionBHi.trim().isEmpty()
+                    || !optionCHi.trim().isEmpty()
+                    || !optionDHi.trim().isEmpty();
+        }
+
+        public String getLocalizedQuestion(boolean hi) {
+            return (hi && !questionTextHi.trim().isEmpty()) ? questionTextHi : questionText;
+        }
+
+        public String getLocalizedExplanation(boolean hi) {
+            return (hi && !explanationHi.trim().isEmpty()) ? explanationHi : explanation;
+        }
+
+        public BookmarkedQuestion withPersonalNote(String nextNote, long nextUpdatedAt) {
+            return new BookmarkedQuestion(
+                    questionId, examId, examName, questionNumber,
+                    questionText, questionTextHi,
+                    optionA, optionB, optionC, optionD,
+                    optionAHi, optionBHi, optionCHi, optionDHi,
+                    correctAnswer, explanation, explanationHi,
+                    topic, isPyq, pyqYear, pyqPaper,
+                    bookmarkedAt, nextNote, nextUpdatedAt);
+        }
+    }
+
+    public static final class StudyHubSummary {
+        public final int dailyStreak;
+        public final int longestStreak;
+        public final String lastActiveDate;
+        public final String todayDate;
+        public final int todayAttemptCount;
+        public final int todayQuestionsAnswered;
+        public final int dailyQuestionGoal;
+        public final long goalUpdatedAt;
+        public final int bookmarksCount;
+        public final List<StudyTopicStat> weakTopics;
+        public final List<StudyWrongQuestion> wrongRevisionQueue;
+
+        public StudyHubSummary(
+                int dailyStreak,
+                int longestStreak,
+                String lastActiveDate,
+                String todayDate,
+                int todayAttemptCount,
+                int todayQuestionsAnswered,
+                int dailyQuestionGoal,
+                long goalUpdatedAt,
+                int bookmarksCount,
+                List<StudyTopicStat> weakTopics,
+                List<StudyWrongQuestion> wrongRevisionQueue) {
+            this.dailyStreak = Math.max(0, dailyStreak);
+            this.longestStreak = Math.max(0, longestStreak);
+            this.lastActiveDate = lastActiveDate != null ? lastActiveDate : "";
+            this.todayDate = todayDate != null ? todayDate : "";
+            this.todayAttemptCount = Math.max(0, todayAttemptCount);
+            this.todayQuestionsAnswered = Math.max(0, todayQuestionsAnswered);
+            this.dailyQuestionGoal = Math.max(5, Math.min(200, dailyQuestionGoal));
+            this.goalUpdatedAt = Math.max(0L, goalUpdatedAt);
+            this.bookmarksCount = Math.max(0, bookmarksCount);
+            this.weakTopics = weakTopics != null ? Collections.unmodifiableList(new ArrayList<>(weakTopics)) : Collections.emptyList();
+            this.wrongRevisionQueue = wrongRevisionQueue != null ? Collections.unmodifiableList(new ArrayList<>(wrongRevisionQueue)) : Collections.emptyList();
+        }
+
+        public int goalProgressPercent() {
+            return Math.min(100, Math.round((todayQuestionsAnswered * 100f) / Math.max(1, dailyQuestionGoal)));
+        }
+
+        public StudyHubSummary withDailyGoal(int nextGoal) {
+            return new StudyHubSummary(
+                    dailyStreak, longestStreak, lastActiveDate, todayDate,
+                    todayAttemptCount, todayQuestionsAnswered,
+                    nextGoal, System.currentTimeMillis(), bookmarksCount,
+                    weakTopics, wrongRevisionQueue);
+        }
     }
 }

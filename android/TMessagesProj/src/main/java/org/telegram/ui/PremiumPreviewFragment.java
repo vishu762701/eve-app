@@ -157,6 +157,8 @@ public class PremiumPreviewFragment extends BaseFragment implements Notification
     int moreFeaturesEndRow;
     int sectionRow;
     int helpUsRow;
+    int eveRestoreStatusRow;
+    int eveExpiryBannerRow;
     int statusRow;
     int privacyRow;
     int lastPaddingRow;
@@ -840,6 +842,10 @@ public class PremiumPreviewFragment extends BaseFragment implements Notification
             if (!getUserConfig().isClientActivated()) {
                 return;
             }
+            if (position == eveRestoreStatusRow && isEvePremiumTransformEnabled() && type == FEATURES_PREMIUM) {
+                loadEvePremiumData(true);
+                return;
+            }
             if (position == showAdsRow) {
                 TLRPC.UserFull userFull = getMessagesController().getUserFull(getUserConfig().getClientUserId());
                 if (userFull == null) return;
@@ -1452,11 +1458,19 @@ public class PremiumPreviewFragment extends BaseFragment implements Notification
         showAdsHeaderRow = -1;
         showAdsRow = -1;
         showAdsInfoRow = -1;
+        eveRestoreStatusRow = -1;
+        eveExpiryBannerRow = -1;
 
         paddingRow = rowCount++;
         featuresStartRow = rowCount;
         rowCount += premiumFeatures.size();
         featuresEndRow = rowCount;
+        if (isEvePremiumTransformEnabled() && type == FEATURES_PREMIUM) {
+            eveRestoreStatusRow = rowCount++;
+            if (buildEveExpiryReminderText(evePremiumSnapshot, System.currentTimeMillis()) != null) {
+                eveExpiryBannerRow = rowCount++;
+            }
+        }
         if (type == FEATURES_BUSINESS && getUserConfig().isPremium()) {
             sectionRow = rowCount++;
             moreHeaderRow = rowCount++;
@@ -1542,7 +1556,8 @@ public class PremiumPreviewFragment extends BaseFragment implements Notification
             TYPE_SHADOW = 5,
             TYPE_BOTTOM_PADDING = 6,
             TYPE_HEADER = 7,
-            TYPE_CHECK = 8;
+            TYPE_CHECK = 8,
+            TYPE_EVE_ACTION = 9;
 
         @NonNull
         @Override
@@ -1618,6 +1633,9 @@ public class PremiumPreviewFragment extends BaseFragment implements Notification
                 case TYPE_CHECK:
                     view = new TextCell(context, 23, false, true, resourceProvider);
                     break;
+                case TYPE_EVE_ACTION:
+                    view = new TextCell(context, resourceProvider);
+                    break;
             }
             view.setLayoutParams(new RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             return new RecyclerListView.Holder(view);
@@ -1629,6 +1647,17 @@ public class PremiumPreviewFragment extends BaseFragment implements Notification
                 ((PremiumFeatureCell) holder.itemView).setData(premiumFeatures.get(position - featuresStartRow), position != featuresEndRow - 1);
             } else if (position >= moreFeaturesStartRow && position < moreFeaturesEndRow) {
                 ((PremiumFeatureCell) holder.itemView).setData(morePremiumFeatures.get(position - moreFeaturesStartRow), position != moreFeaturesEndRow - 1);
+            } else if (position == eveRestoreStatusRow) {
+                TextCell actionCell = (TextCell) holder.itemView;
+                actionCell.setTextAndIcon(evePremiumLoading ? "Refreshing Status..." : "Restore / Refresh Status", R.drawable.msg_retry, false);
+            } else if (position == eveExpiryBannerRow) {
+                TextInfoPrivacyCell expiryCell = (TextInfoPrivacyCell) holder.itemView;
+                if (!whiteBackground) {
+                    expiryCell.setTextColor(Theme.multAlpha(0xFFFFFFFF, 0.88f));
+                }
+                expiryCell.setFixedSize(0);
+                String reminder = buildEveExpiryReminderText(evePremiumSnapshot, System.currentTimeMillis());
+                expiryCell.setText(reminder != null ? reminder : "");
             } else if (position == sectionRow) {
                 TextInfoPrivacyCell privacyCell = (TextInfoPrivacyCell) holder.itemView;
                 privacyCell.setText("");
@@ -1742,7 +1771,7 @@ public class PremiumPreviewFragment extends BaseFragment implements Notification
                 return TYPE_FEATURE;
             } else if (position == helpUsRow) {
                 return TYPE_HELP_US;
-            } else if (position == sectionRow || position == statusRow || position == privacyRow || position == showAdsInfoRow) {
+            } else if (position == sectionRow || position == statusRow || position == privacyRow || position == showAdsInfoRow || position == eveExpiryBannerRow) {
                 return TYPE_SHADOW;
             } else if (position == lastPaddingRow) {
                 return TYPE_BOTTOM_PADDING;
@@ -1750,13 +1779,17 @@ public class PremiumPreviewFragment extends BaseFragment implements Notification
                 return TYPE_HEADER;
             } else if (position == showAdsRow) {
                 return TYPE_CHECK;
+            } else if (position == eveRestoreStatusRow) {
+                return TYPE_EVE_ACTION;
             }
             return TYPE_PADDING;
         }
 
         @Override
         public boolean isEnabled(RecyclerView.ViewHolder holder) {
-            return holder.getItemViewType() == TYPE_FEATURE || holder.getItemViewType() == TYPE_CHECK;
+            return holder.getItemViewType() == TYPE_FEATURE
+                    || holder.getItemViewType() == TYPE_CHECK
+                    || holder.getItemViewType() == TYPE_EVE_ACTION;
         }
     }
 
@@ -2203,11 +2236,46 @@ public class PremiumPreviewFragment extends BaseFragment implements Notification
         }
     }
 
+    @Nullable
+    public static String buildEveExpiryReminderText(
+            @Nullable org.telegram.ui.eve.premium.EvePremiumRepository.PremiumSnapshot snap,
+            long nowMs) {
+        if (org.telegram.ui.eve.admin.EveAdminConfig.hasEvePremiumAccess()) {
+            return null;
+        }
+        if (snap == null || snap.status == null || !snap.status.isPremium || snap.status.isLifetime || snap.status.expiresAt == null) {
+            return null;
+        }
+        long expiresAtMs = snap.status.expiresAt.longValue();
+        if (expiresAtMs <= 0L) {
+            return null;
+        }
+        long diffMs = expiresAtMs - nowMs;
+        if (diffMs < 0L) {
+            return null;
+        }
+        long daysLeft = (diffMs + 86_399_999L) / 86_400_000L;
+        if (daysLeft > 7L) {
+            return null;
+        }
+        if (daysLeft <= 1L) {
+            return "Your EVE Premium expires in 1 day. Renew anytime to keep uninterrupted access.";
+        }
+        return "Your EVE Premium expires in " + daysLeft + " days. Renew anytime to keep uninterrupted access.";
+    }
+
     private void loadEvePremiumData() {
+        loadEvePremiumData(false);
+    }
+
+    private void loadEvePremiumData(boolean showFeedback) {
         if (evePremiumLoading) {
             return;
         }
         evePremiumLoading = true;
+        if (showFeedback && listView != null && listView.getAdapter() != null && eveRestoreStatusRow >= 0) {
+            listView.getAdapter().notifyItemChanged(eveRestoreStatusRow);
+        }
         org.telegram.ui.eve.premium.EvePremiumRepository.getInstance().loadSnapshot((snap, err) -> {
             evePremiumLoading = false;
             if (snap != null) {
@@ -2220,6 +2288,21 @@ public class PremiumPreviewFragment extends BaseFragment implements Notification
                 updateButtonText(false);
                 if (listView != null && listView.getAdapter() != null) {
                     listView.getAdapter().notifyDataSetChanged();
+                }
+                if (showFeedback) {
+                    String msg = (org.telegram.ui.eve.admin.EveAdminConfig.hasEvePremiumAccess() || snap.status.isPremium)
+                            ? getString(R.string.EvePremiumActive)
+                            : "Premium status refreshed";
+                    BulletinFactory.of(this).createSimpleBulletin(R.raw.contact_check, msg).show();
+                }
+            } else {
+                if (listView != null && listView.getAdapter() != null && eveRestoreStatusRow >= 0) {
+                    listView.getAdapter().notifyItemChanged(eveRestoreStatusRow);
+                }
+                if (showFeedback) {
+                    BulletinFactory.of(this)
+                            .createErrorBulletin(err != null && !err.isEmpty() ? err : "Unable to refresh Premium status.")
+                            .show();
                 }
             }
         });

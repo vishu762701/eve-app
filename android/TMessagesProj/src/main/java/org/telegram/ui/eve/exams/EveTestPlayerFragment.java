@@ -572,6 +572,9 @@ public class EveTestPlayerFragment extends BaseFragment {
                     } else if (id == ID_TOGGLE_LANG) {
                         preferHindi = !preferHindi;
                         renderCurrentQuestion();
+                        BulletinFactory.of(EveTestPlayerFragment.this)
+                                .createSimpleBulletin(R.raw.info, preferHindi ? "Switched to हिन्दी" : "Switched to English")
+                                .show();
                     } else if (id == ID_PALETTE_MENU) {
                         showQuestionPaletteSheet();
                     } else if (id == ID_SUBMIT_MENU) {

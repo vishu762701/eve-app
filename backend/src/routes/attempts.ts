@@ -6,6 +6,7 @@ import { parseAndValidateQuestions } from "../ai/generator";
 import { Hono } from "hono";
 import { AttemptAnswerRow, AttemptRow, AttemptSessionRow, AuthUser, Env, ExamRow, GeneratedTestRow, QuestionRow } from "../types";
 import { hideAnswers } from "../util/clientProtocol";
+import { getReadDb } from "../util/d1Session";
 import { purgeEdgeCache } from "../util/edgeCache";
 import { isUserPremium } from "./premium";
 
@@ -1241,15 +1242,8 @@ attemptRoutes.get("/mistakes", async (c) => {
   return c.json({ success: true, data: results || [] });
 });
 
-// GET /api/attempts/streak - Study streak & daily goal calculation
-attemptRoutes.get("/streak", async (c) => {
-  const user = c.get("user");
-  const db = c.env.DB;
-
-  const rawTz = parseInt(c.req.query("tzOffsetMinutes") || "0", 10);
-  const tz = isNaN(rawTz) ? 0 : Math.max(-840, Math.min(840, rawTz));
-
-  // Get distinct local dates from attempts (all attempts, practice included)
+async function computeStreakStats(db: Env["DB"], userId: string, tzOffsetMinutes: number) {
+  const tz = isNaN(tzOffsetMinutes) ? 0 : Math.max(-840, Math.min(840, tzOffsetMinutes));
   const { results } = await db
     .prepare(
       `SELECT date((timestamp / 1000) + ? * 60, 'unixepoch') AS local_date, COUNT(*) AS count
@@ -1258,27 +1252,22 @@ attemptRoutes.get("/streak", async (c) => {
        GROUP BY local_date
        ORDER BY local_date DESC`
     )
-    .bind(tz, user.uid)
+    .bind(tz, userId)
     .all<{ local_date: string; count: number }>();
 
   const dateList = (results || []).map((r) => ({
     date: r.local_date,
-    count: r.count,
+    count: Number(r.count || 0),
   }));
 
   const now = Date.now();
   const todayDateStr = new Date(now + tz * 60000).toISOString().slice(0, 10);
   const yesterdayDateStr = new Date(now + tz * 60000 - 86400000).toISOString().slice(0, 10);
 
-  let todayCount = 0;
   const todayRow = dateList.find((d) => d.date === todayDateStr);
-  if (todayRow) {
-    todayCount = todayRow.count;
-  }
-
+  const todayCount = todayRow ? todayRow.count : 0;
   const lastActiveDate = dateList.length > 0 ? dateList[0].date : null;
 
-  // Compute currentStreak: counts consecutive days ending today OR yesterday
   let currentStreak = 0;
   if (dateList.length > 0) {
     const firstDate = dateList[0].date;
@@ -1296,11 +1285,9 @@ attemptRoutes.get("/streak", async (c) => {
     }
   }
 
-  // Compute longestStreak across the entire history
   let longestStreak = 0;
   let tempStreak = 0;
   let prevEpochDay: number | null = null;
-
   for (const entry of dateList) {
     const entryEpochDay = Math.floor(new Date(entry.date + "T00:00:00Z").getTime() / 86400000);
     if (prevEpochDay === null || entryEpochDay === prevEpochDay - 1) {
@@ -1314,13 +1301,232 @@ attemptRoutes.get("/streak", async (c) => {
     }
   }
 
+  return { currentStreak, longestStreak, todayCount, lastActiveDate, todayDateStr, tz };
+}
+
+// GET /api/attempts/streak - Study streak & daily goal calculation
+attemptRoutes.get("/streak", async (c) => {
+  const user = c.get("user");
+  const rawTz = parseInt(c.req.query("tzOffsetMinutes") || "0", 10);
+  const stats = await computeStreakStats(getReadDb(c.env.DB), user.uid, rawTz);
+
   return c.json({
     success: true,
     data: {
-      currentStreak,
-      longestStreak,
-      todayCount,
-      lastActiveDate,
+      currentStreak: stats.currentStreak,
+      longestStreak: stats.longestStreak,
+      todayCount: stats.todayCount,
+      lastActiveDate: stats.lastActiveDate,
+    },
+  });
+});
+
+// GET /api/attempts/study-summary - Student Study Hub (IST streak, daily goal, weak topics, wrong revision queue)
+attemptRoutes.get("/study-summary", async (c) => {
+  const user = c.get("user");
+  const db = getReadDb(c.env.DB);
+  const rawTz = parseInt(c.req.query("tzOffsetMinutes") || "330", 10);
+
+  const [streak, goalRow, todayAttemptAnsRow, todayRowCountRes, weakTopicsRes, wrongQueueRes, bookmarkCountRow] =
+    await Promise.all([
+      computeStreakStats(db, user.uid, rawTz),
+      db
+        .prepare("SELECT daily_question_goal, updated_at FROM student_study_goals WHERE user_id = ?")
+        .bind(user.uid)
+        .first<{ daily_question_goal: number; updated_at: number }>(),
+      db
+        .prepare(
+          `SELECT COALESCE(SUM(correct + wrong), 0) as answered
+           FROM attempts
+           WHERE user_id = ? AND date((timestamp / 1000) + ? * 60, 'unixepoch') = ?`
+        )
+        .bind(user.uid, isNaN(rawTz) ? 330 : Math.max(-840, Math.min(840, rawTz)), new Date(Date.now() + (isNaN(rawTz) ? 330 : Math.max(-840, Math.min(840, rawTz))) * 60000).toISOString().slice(0, 10))
+        .first<{ answered: number }>(),
+      db
+        .prepare(
+          `SELECT COUNT(*) as answered
+           FROM attempt_answers aa
+           JOIN attempts a ON aa.attempt_id = a.id
+           WHERE a.user_id = ?
+             AND date((a.timestamp / 1000) + ? * 60, 'unixepoch') = ?
+             AND TRIM(COALESCE(aa.selected, '')) != ''`
+        )
+        .bind(user.uid, isNaN(rawTz) ? 330 : Math.max(-840, Math.min(840, rawTz)), new Date(Date.now() + (isNaN(rawTz) ? 330 : Math.max(-840, Math.min(840, rawTz))) * 60000).toISOString().slice(0, 10))
+        .first<{ answered: number }>(),
+      db
+        .prepare(
+          `SELECT TRIM(aa.topic) as topic,
+                  COUNT(*) as totalCount,
+                  SUM(CASE WHEN TRIM(COALESCE(aa.selected, '')) != '' THEN 1 ELSE 0 END) as attemptedCount,
+                  SUM(CASE WHEN TRIM(COALESCE(aa.selected, '')) != '' AND aa.selected = aa.correct THEN 1 ELSE 0 END) as correctCount,
+                  SUM(CASE WHEN TRIM(COALESCE(aa.selected, '')) != '' AND aa.selected != aa.correct THEN 1 ELSE 0 END) as wrongCount
+           FROM attempt_answers aa
+           JOIN attempts a ON aa.attempt_id = a.id
+           WHERE a.user_id = ?
+             AND TRIM(COALESCE(aa.topic, '')) != ''
+           GROUP BY TRIM(aa.topic)`
+        )
+        .bind(user.uid)
+        .all<{ topic: string; totalCount: number; attemptedCount: number; correctCount: number; wrongCount: number }>(),
+      db
+        .prepare(
+          `WITH ranked_answers AS (
+             SELECT
+               aa.question_id as questionId,
+               aa.question_text as questionText,
+               aa.question_text_hi as questionTextHi,
+               aa.selected as selected,
+               aa.selected_text as selectedText,
+               aa.selected_text_hi as selectedTextHi,
+               aa.correct as correct,
+               aa.correct_text as correctText,
+               aa.correct_text_hi as correctTextHi,
+               aa.explanation as explanation,
+               aa.explanation_hi as explanationHi,
+               aa.topic as topic,
+               a.exam_id as examId,
+               a.exam_name as examName,
+               a.timestamp as timestamp,
+               q.option_a as optionA,
+               q.option_b as optionB,
+               q.option_c as optionC,
+               q.option_d as optionD,
+               q.option_a_hi as optionAHi,
+               q.option_b_hi as optionBHi,
+               q.option_c_hi as optionCHi,
+               q.option_d_hi as optionDHi,
+               COALESCE(q.is_pyq, 0) as isPyq,
+               COALESCE(q.pyq_year, 0) as pyqYear,
+               COALESCE(q.pyq_paper, '') as pyqPaper,
+               ROW_NUMBER() OVER (PARTITION BY aa.question_id ORDER BY a.timestamp DESC) as rn
+             FROM attempt_answers aa
+             JOIN attempts a ON aa.attempt_id = a.id
+             LEFT JOIN questions q ON q.id = aa.question_id
+             WHERE a.user_id = ?
+           )
+           SELECT questionId, questionText, questionTextHi,
+                  optionA, optionB, optionC, optionD,
+                  optionAHi, optionBHi, optionCHi, optionDHi,
+                  selected, selectedText, selectedTextHi,
+                  correct, correctText, correctTextHi,
+                  explanation, explanationHi, topic, examId, examName, timestamp,
+                  isPyq, pyqYear, pyqPaper
+           FROM ranked_answers
+           WHERE rn = 1
+             AND TRIM(COALESCE(selected, '')) != ''
+             AND selected != correct
+           ORDER BY timestamp DESC
+           LIMIT 30`
+        )
+        .bind(user.uid)
+        .all<any>(),
+      db
+        .prepare("SELECT COUNT(*) as cnt FROM bookmarks WHERE user_id = ?")
+        .bind(user.uid)
+        .first<{ cnt: number }>(),
+    ]);
+
+  const dailyQuestionGoal = goalRow && Number(goalRow.daily_question_goal) >= 5
+    ? Math.min(200, Number(goalRow.daily_question_goal))
+    : 20;
+  const todayQuestionsAnswered = Math.max(
+    Number(todayAttemptAnsRow?.answered || 0),
+    Number(todayRowCountRes?.answered || 0)
+  );
+
+  const weakTopics = (weakTopicsRes.results || [])
+    .map((row) => {
+      const totalCount = Number(row.totalCount || 0);
+      const attemptedCount = Number(row.attemptedCount || 0);
+      const correctCount = Number(row.correctCount || 0);
+      const wrongCount = Number(row.wrongCount || 0);
+      const denom = attemptedCount > 0 ? attemptedCount : Math.max(1, totalCount);
+      const accuracyPercent = Math.round((correctCount * 100) / denom);
+      return {
+        topic: String(row.topic || ""),
+        totalCount,
+        attemptedCount,
+        correctCount,
+        wrongCount,
+        accuracyPercent,
+      };
+    })
+    .filter((item) => item.attemptedCount > 0)
+    .sort((a, b) => a.accuracyPercent - b.accuracyPercent || b.wrongCount - a.wrongCount || b.totalCount - a.totalCount)
+    .slice(0, 12);
+
+  const wrongRevisionQueue = (wrongQueueRes.results || []).map((r) => ({
+    questionId: String(r.questionId || ""),
+    questionText: String(r.questionText || ""),
+    questionTextHi: String(r.questionTextHi || ""),
+    optionA: String(r.optionA || ""),
+    optionB: String(r.optionB || ""),
+    optionC: String(r.optionC || ""),
+    optionD: String(r.optionD || ""),
+    optionAHi: String(r.optionAHi || ""),
+    optionBHi: String(r.optionBHi || ""),
+    optionCHi: String(r.optionCHi || ""),
+    optionDHi: String(r.optionDHi || ""),
+    selected: String(r.selected || ""),
+    selectedText: String(r.selectedText || ""),
+    selectedTextHi: String(r.selectedTextHi || ""),
+    correct: String(r.correct || ""),
+    correctText: String(r.correctText || ""),
+    correctTextHi: String(r.correctTextHi || ""),
+    explanation: String(r.explanation || ""),
+    explanationHi: String(r.explanationHi || ""),
+    topic: String(r.topic || ""),
+    examId: String(r.examId || ""),
+    examName: String(r.examName || ""),
+    timestamp: Number(r.timestamp || 0),
+    isPyq: Boolean(r.isPyq),
+    pyqYear: Number(r.pyqYear || 0),
+    pyqPaper: String(r.pyqPaper || ""),
+  }));
+
+  return c.json({
+    success: true,
+    data: {
+      dailyStreak: streak.currentStreak,
+      longestStreak: streak.longestStreak,
+      lastActiveDate: streak.lastActiveDate,
+      todayDate: streak.todayDateStr,
+      todayAttemptCount: streak.todayCount,
+      todayQuestionsAnswered,
+      dailyQuestionGoal,
+      goalUpdatedAt: Number(goalRow?.updated_at || 0),
+      bookmarksCount: Number(bookmarkCountRow?.cnt || 0),
+      weakTopics,
+      wrongRevisionQueue,
+    },
+  });
+});
+
+// PUT /api/attempts/study-goal - Set daily question goal (5..200)
+attemptRoutes.put("/study-goal", async (c) => {
+  const user = c.get("user");
+  const body = await c.req.json().catch(() => ({}));
+  const goalNum = Number(body.dailyQuestionGoal);
+  if (!Number.isInteger(goalNum) || goalNum < 5 || goalNum > 200) {
+    return c.json({ success: false, error: "dailyQuestionGoal must be an integer between 5 and 200" }, 400);
+  }
+  const now = Date.now();
+  await c.env.DB
+    .prepare(
+      `INSERT INTO student_study_goals (user_id, daily_question_goal, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET
+         daily_question_goal = excluded.daily_question_goal,
+         updated_at = excluded.updated_at`
+    )
+    .bind(user.uid, goalNum, now)
+    .run();
+
+  return c.json({
+    success: true,
+    data: {
+      dailyQuestionGoal: goalNum,
+      updatedAt: now,
     },
   });
 });

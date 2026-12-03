@@ -4,6 +4,7 @@
 
 import { Hono } from "hono";
 import { AuthUser, Env } from "../types";
+import { getReadDb } from "../util/d1Session";
 
 export const bookmarkRoutes = new Hono<{ Bindings: Env; Variables: { user: AuthUser } }>();
 
@@ -25,7 +26,7 @@ bookmarkRoutes.get("/ids", async (c) => {
 // Only return correct answers and explanations for questions the user has already submitted
 bookmarkRoutes.get("/", async (c) => {
   const user = c.get("user");
-  const db = c.env.DB;
+  const db = getReadDb(c.env.DB);
 
   const { results } = await db
     .prepare(
@@ -70,9 +71,53 @@ bookmarkRoutes.get("/", async (c) => {
     pyqYear: r.pyq_year || 0,
     pyqPaper: r.pyq_paper || "",
     bookmarkedAt: r.bookmarked_at,
+    personalNote: String(r.personal_note || ""),
+    noteUpdatedAt: Number(r.note_updated_at || 0),
   }));
 
   return c.json({ success: true, data: list });
+});
+
+// PUT /api/bookmarks/:questionId/note - Save/update student personal note (max 500 chars)
+bookmarkRoutes.put("/:questionId/note", async (c) => {
+  const user = c.get("user");
+  const questionId = decodeURIComponent(String(c.req.param("questionId") || "")).trim();
+  if (!questionId) {
+    return c.json({ success: false, error: "questionId is required" }, 400);
+  }
+
+  const body = await c.req.json().catch(() => ({}));
+  const rawNote = body.personalNote !== undefined ? body.personalNote : body.note;
+  const personalNote = String(rawNote ?? "").trim();
+  if (personalNote.length > 500) {
+    return c.json({ success: false, error: "Personal note must be 500 characters or less" }, 400);
+  }
+
+  const db = c.env.DB;
+  const compositeId = `${user.uid}_${questionId}`;
+  const existing = await db
+    .prepare("SELECT id, question_id FROM bookmarks WHERE (id = ? OR id = ? OR question_id = ?) AND user_id = ? LIMIT 1")
+    .bind(compositeId, questionId, questionId, user.uid)
+    .first<{ id: string; question_id: string }>();
+
+  if (!existing) {
+    return c.json({ success: false, error: "Bookmark not found" }, 404);
+  }
+
+  const now = Date.now();
+  await db
+    .prepare("UPDATE bookmarks SET personal_note = ?, note_updated_at = ? WHERE id = ? AND user_id = ?")
+    .bind(personalNote, now, existing.id, user.uid)
+    .run();
+
+  return c.json({
+    success: true,
+    data: {
+      questionId: existing.question_id || questionId,
+      personalNote,
+      noteUpdatedAt: now,
+    },
+  });
 });
 
 // POST /api/bookmarks - Add bookmark

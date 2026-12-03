@@ -65,6 +65,7 @@ public class EveTestResultFragment extends BaseFragment {
     private static final int SUB_DOWNLOAD_PDF = 101;
 
     private static final int ID_HERO_CARD = 100;
+    private static final int ID_RANK_PREDICTION = 120;
     private static final int ID_TIME_CHART = 150;
     private static final int ID_ACTION_LEADERBOARD = 201;
     private static final int ID_ACTION_RETAKE = 202;
@@ -117,6 +118,7 @@ public class EveTestResultFragment extends BaseFragment {
     }
     private int currentFilter = FILTER_ALL;
     private String rankText = "";
+    private EveExamModels.LeaderboardStats leaderboardStats;
     private boolean destroyed = false;
     private final Set<String> expandedExplanations = new HashSet<>();
 
@@ -191,6 +193,9 @@ public class EveTestResultFragment extends BaseFragment {
                         } else if (id == MENU_TOGGLE_LANG) {
                             preferHindi = !preferHindi;
                             updateList();
+                            BulletinFactory.of(EveTestResultFragment.this)
+                                    .createSimpleBulletin(R.raw.info, preferHindi ? "Switched to हिन्दी" : "Switched to English")
+                                    .show();
                         } else if (id == MENU_LEADERBOARD) {
                             openLeaderboard();
                         } else if (id == SUB_DOWNLOAD_PDF) {
@@ -208,7 +213,7 @@ public class EveTestResultFragment extends BaseFragment {
             boolean hasHindi = false;
             if (result != null) {
                 for (EveExamModels.AttemptAnswerReview ans : result.answers) {
-                    if (!ans.questionTextHi.isEmpty() || !ans.explanationHi.isEmpty()) {
+                    if (ans.hasHindiVariant()) {
                         hasHindi = true;
                         break;
                     }
@@ -239,19 +244,40 @@ public class EveTestResultFragment extends BaseFragment {
         updateList();
         EveExamRepository.getInstance().loadLeaderboard(attemptKey, (bundle, err) -> {
             if (destroyed) return;
-            if (bundle == null || bundle.stats == null || bundle.stats.myRank == null) {
-                rankText = LocaleController.getString(R.string.EveYourRank) + ": Unranked";
+            leaderboardStats = bundle != null ? bundle.stats : null;
+            if (leaderboardStats == null || leaderboardStats.myRank == null) {
+                rankText = "";
             } else {
-                String pct = bundle.stats.myPercentile != null
-                        ? String.format(Locale.US, " • %.1f%%ile", bundle.stats.myPercentile)
+                String pct = leaderboardStats.myPercentile != null
+                        ? String.format(Locale.US, " • %.1f%%ile", leaderboardStats.myPercentile)
                         : "";
                 rankText = LocaleController.getString(R.string.EveYourRank)
-                        + ": #" + bundle.stats.myRank + " / " + bundle.stats.participants
+                        + ": #" + leaderboardStats.myRank + " / " + leaderboardStats.participants
                         + pct
-                        + " (Topper: " + formatScore(bundle.stats.topperScore) + ")";
+                        + " (Topper: " + formatScore(leaderboardStats.topperScore) + ")";
             }
             updateList();
         });
+    }
+
+    @Nullable
+    public static String buildRankPredictionTitle(@Nullable EveExamModels.LeaderboardStats stats) {
+        if (stats == null || stats.myRank == null || stats.participants < 2) {
+            return null;
+        }
+        String pct = stats.myPercentile != null
+                ? String.format(Locale.US, " • %.1f%%ile", stats.myPercentile)
+                : "";
+        return "Predicted Rank #" + stats.myRank + " / " + stats.participants + pct;
+    }
+
+    @NonNull
+    public static String buildRankPredictionSubtitle(@NonNull EveExamModels.LeaderboardStats stats, double myScore) {
+        double gap = Math.max(0.0, stats.topperScore - myScore);
+        String gapLabel = gap <= 1e-6
+                ? "Topper Score!"
+                : (formatScore(gap) + " behind Topper (" + formatScore(stats.topperScore) + ")");
+        return gapLabel + " • Avg: " + formatScore(stats.averageScore);
     }
 
     private void updateList() {
@@ -294,6 +320,20 @@ public class EveTestResultFragment extends BaseFragment {
 
         CutoffEvaluation cutoffEval = resolveCutoffEvaluation();
         items.add(HeroSummaryView.Factory.of(ID_HERO_CARD, result, rankText, cutoffEval));
+        String rankTitle = buildRankPredictionTitle(leaderboardStats);
+        if (rankTitle != null && leaderboardStats != null) {
+            String rankSub = buildRankPredictionSubtitle(leaderboardStats, result.score);
+            String badge = leaderboardStats.myPercentile != null
+                    ? String.format(Locale.US, "%.1f%%", leaderboardStats.myPercentile)
+                    : null;
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_RANK_PREDICTION,
+                    IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
+                    R.drawable.msg_stats,
+                    rankTitle,
+                    rankSub,
+                    badge));
+        }
         items.add(UItem.asShadow(null));
 
         if (result.answers != null && !result.answers.isEmpty()) {
@@ -367,7 +407,7 @@ public class EveTestResultFragment extends BaseFragment {
     }
 
     private void onClick(UItem item, View view, int position, float x, float y) {
-        if (item.id == ID_ACTION_LEADERBOARD) {
+        if (item.id == ID_ACTION_LEADERBOARD || item.id == ID_RANK_PREDICTION) {
             openLeaderboard();
         } else if (item.id == ID_ACTION_RETAKE) {
             promptReattempt();
