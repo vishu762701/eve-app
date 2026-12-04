@@ -430,9 +430,24 @@ public class EveAuthSuiteTest {
     }
 
     @Test
+    @Config(shadows = {
+            org.telegram.ui.eve.admin.EveAdminLeaderboardThemeTest.ShadowConnectionsManager.class,
+            org.telegram.ui.eve.admin.EveAdminLeaderboardThemeTest.ShadowMessagesStorage.class,
+            org.telegram.ui.eve.admin.EveAdminLeaderboardThemeTest.ShadowLocalization.class,
+            org.telegram.ui.eve.admin.EveAdminLeaderboardThemeTest.ShadowLocationController.class
+    })
     public void eveMaintenanceFragment_customVisualAndSwitchAccountRenderWithoutGradientDrawable() throws Exception {
         Context context = ApplicationProvider.getApplicationContext();
         ApplicationLoader.applicationContext = context;
+        ApplicationLoader.applicationHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+        if (ApplicationLoader.applicationLoaderInstance == null) {
+            ApplicationLoader.applicationLoaderInstance = new ApplicationLoader() {
+                @Override
+                protected String onGetApplicationId() {
+                    return "com.eve.app";
+                }
+            };
+        }
 
         EveMaintenanceFragment fragment = new EveMaintenanceFragment(
                 "Scheduled upgrade in progress",

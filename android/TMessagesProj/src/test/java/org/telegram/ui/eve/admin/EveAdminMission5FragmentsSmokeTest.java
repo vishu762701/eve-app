@@ -240,6 +240,7 @@ public class EveAdminMission5FragmentsSmokeTest {
         assertNotNull(hub.createView(context));
         assertNotNull(hub.getListViewForSimpleGlass());
 
+        setField(hub, "loading", false);
         ArrayList<UItem> homeItems = new ArrayList<>();
         Method fillItems = EveAdminControlCenterActivity.class.getDeclaredMethod("fillItems", ArrayList.class, UniversalAdapter.class);
         fillItems.setAccessible(true);
