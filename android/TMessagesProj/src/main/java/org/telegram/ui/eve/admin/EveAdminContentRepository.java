@@ -364,9 +364,6 @@ public final class EveAdminContentRepository {
             if (scheduledAtMs > 0L) {
                 payload.put("scheduledAt", scheduledAtMs);
             }
-            if (dispatchedToTelegram) {
-                payload.put("dispatchedToTelegram", true);
-            }
         } catch (JSONException ignored) {
             // Literal JSON keys cannot throw JSONException.
         }
