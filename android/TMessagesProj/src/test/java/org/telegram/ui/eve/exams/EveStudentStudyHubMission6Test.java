@@ -151,7 +151,9 @@ public class EveStudentStudyHubMission6Test {
                 3, 5, "2026-12-03", "2026-12-03", 1, 10, 20, 1733210000000L, 1,
                 Collections.singletonList(new EveExamModels.StudyTopicStat("Polity", 10, 8, 2, 6, 25)),
                 Collections.singletonList(new EveExamModels.StudyWrongQuestion(
-                        "q-1", "Fundamental Rights?", "", "B", "Part II", "", "C", "Part III", "",
+                        "q-1", "Fundamental Rights?", "",
+                        "Part I", "Part II", "Part III", "Part IV", "", "", "", "",
+                        "B", "Part II", "", "C", "Part III", "",
                         "Part III.", "", "Polity", "ssc", "SSC CGL", 1733210000000L, false, 0, ""))));
 
         Field bookmarksField = EveStudyHubFragment.class.getDeclaredField("bookmarks");

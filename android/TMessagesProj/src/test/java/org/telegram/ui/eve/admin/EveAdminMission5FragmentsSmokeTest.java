@@ -175,7 +175,9 @@ public class EveAdminMission5FragmentsSmokeTest {
         SimpleActionBar bar = fragment.createSimpleActionBar(context);
         assertNotNull(name + " SimpleActionBar null", bar);
 
-        View root = fragment.createView(context);
+        Method createViewMethod = findMethod(fragment.getClass(), "createView", Context.class);
+        createViewMethod.setAccessible(true);
+        View root = (View) createViewMethod.invoke(fragment, context);
         assertNotNull(name + " createView returned null", root);
 
         Method getList = findMethod(fragment.getClass(), "getListViewForSimpleGlass");
