@@ -386,23 +386,25 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
         }
         EveAdminUiChrome.addTopSpace(items);
 
-        items.add(UItem.asHeader("EVE Announcements Channel & Quizzes"));
+        items.add(UItem.asHeader("Linked Telegram Channel & Quizzes"));
+        String tgChannel = appConfig != null ? appConfig.officialTelegramChannelUsername : "";
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_OPEN_ANNOUNCEMENTS_CHAT,
                 IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
                 R.drawable.msg_channel,
                 "Open Announcements Channel",
-                "Post, edit, pin, attach media & run polls in native ChatActivity (100% EVE Backend)",
+                !TextUtils.isEmpty(tgChannel)
+                        ? ("Opens " + tgChannel + " directly in native Telegram ChatActivity")
+                        : "Link a Telegram channel username below to open Announcements",
                 "Open"));
-        String tgChannel = appConfig != null ? appConfig.officialTelegramChannelUsername : "";
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_OFFICIAL_TG_CHANNEL,
                 IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
                 R.drawable.msg_link,
-                "External Telegram Community Link",
+                "Linked Telegram Channel",
                 TextUtils.isEmpty(tgChannel)
-                        ? "Not linked — optional external @channel link"
-                        : (tgChannel + " • External community link only"),
+                        ? "Not linked — set @channel_username"
+                        : (tgChannel + " • Active destination for Announcements"),
                 TextUtils.isEmpty(tgChannel) ? "Link" : "Edit"));
         String chName = appConfig != null && !TextUtils.isEmpty(appConfig.announcementChannelName)
                 ? appConfig.announcementChannelName : "Announcements";
@@ -821,7 +823,7 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
 
             AlertDialog.Builder builder = new AlertDialog.Builder(activity, rp);
             builder.setTitle("Official Telegram Channel");
-            builder.setMessage("Enter @username or t.me link for your Telegram Announcements & Native Quizzes channel. Leave blank to fall back to built-in EVE Announcements.");
+            builder.setMessage("Enter @username or t.me link for your official Telegram Announcements channel.");
             builder.setView(box);
             builder.setPositiveButton("Save", (d, w) -> {
                 String nextChannel = input.getText() != null ? input.getText().toString().trim() : "";
@@ -1196,10 +1198,21 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                             repo.postSuccess(cb, null);
                         });
                     } else {
-                        repo.runWithAdminToken(cb, token -> {
-                            repo.sendBroadcast(token, title, msg, docId, accessHash, dcId, stEmoji, 0L, false);
-                            repo.postSuccess(cb, null);
-                        });
+                        String channelUsername = appConfig != null ? appConfig.officialTelegramChannelUsername : "";
+                        org.telegram.ui.eve.auth.EveTelegramSessionManager.getInstance()
+                                .dispatchChannelBroadcastViaMtproto(
+                                        currentAccount,
+                                        channelUsername,
+                                        title,
+                                        msg,
+                                        doc,
+                                        0L,
+                                        dispatchedViaMtproto -> repo.runWithAdminToken(cb, token -> {
+                                            repo.sendBroadcast(
+                                                    token, title, msg, docId, accessHash, dcId, stEmoji, 0L,
+                                                    Boolean.TRUE.equals(dispatchedViaMtproto));
+                                            repo.postSuccess(cb, null);
+                                        }));
                     }
                 } catch (Throwable t) {
                     FileLog.e("EveAdminBroadcastsFragment: sendBroadcast click failed", t);
@@ -1318,7 +1331,7 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
         String targetLabel = !TextUtils.isEmpty(safeTitle) ? ("\"" + safeTitle + "\"") : "this announcement";
         AlertDialog.Builder builder = new AlertDialog.Builder(activity, getResourceProvider());
         builder.setTitle("Delete Broadcast");
-        builder.setMessage("Remove " + targetLabel + " from EVE Announcements?");
+        builder.setMessage("Remove " + targetLabel + " from broadcast history?");
         builder.setPositiveButton("Delete", (d, w) -> {
             final List<EveAdminModels.BroadcastItem> prev = new ArrayList<>(broadcasts);
             List<EveAdminModels.BroadcastItem> remaining = new ArrayList<>(broadcasts.size());

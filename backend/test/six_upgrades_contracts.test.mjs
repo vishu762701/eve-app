@@ -59,6 +59,10 @@ function buildTestWorker(d1, { r2 = null, user = null } = {}) {
     const config = await readAppConfig(c.env.DB);
     return serveStoredAvatarResponse(c, config.announcementChannelAvatarUrl, "channel-avatars/");
   });
+  app.get("/api/maintenance/avatar", async (c) => {
+    const config = await readAppConfig(c.env.DB);
+    return serveStoredAvatarResponse(c, config.maintenanceAvatarUrl, "maintenance-avatars/");
+  });
   // Optional authMiddleware simulator for maintenance/public checks when token bypass isn't mocked
   app.route("/api/exams", examRoutes);
   app.route("/api/generated-tests", generatedTestRoutes);
@@ -243,6 +247,70 @@ test("Announcement channel avatar upload, public read, rename, and delete work w
   const delRes = await commsApp.request("http://localhost/api/admin/announcement-channel/avatar", { method: "DELETE" });
   assert.equal(delRes.status, 200);
   assert.equal((await delRes.json()).data.announcementChannelAvatarUrl, "");
+  assert.equal(r2.objects.size, 0);
+});
+
+test("Maintenance visual upload, emoji descriptor, public /api/app-config & /api/maintenance/avatar, and delete work with permission enforcement", async () => {
+  const { sqlite, d1 } = isolatedD1();
+  seedAdminsAndCatalog(sqlite);
+  const r2 = createMockR2Bucket();
+
+  const viewerApp = buildTestWorker(d1, { r2, user: { uid: "v-1", email: "viewer@eve.app", isAdmin: true } });
+  const denied = await viewerApp.request("http://localhost/api/admin/app-config/maintenance-avatar", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ avatarEmoji: "tg_anim:5368324170671202286:ff5a8fbb,ff3e709c" }),
+  });
+  assert.equal(denied.status, 403);
+
+  const ownerApp = buildTestWorker(d1, { r2, user: { uid: "own-1", email: "pronlike9@gmail.com", isAdmin: true } });
+  const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 1, 4, 5, 6, 7]);
+  const uploadRes = await ownerApp.request("http://localhost/api/admin/app-config/maintenance-avatar", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      base64: Buffer.from(pngBytes).toString("base64"),
+      mimeType: "image/png",
+      avatarEmoji: "tg_anim:5368324170671202286:ff5a8fbb,ff3e709c",
+    }),
+  });
+  assert.equal(uploadRes.status, 200);
+  const uploadJson = await uploadRes.json();
+  assert.ok(uploadJson.data.maintenanceAvatarUrl.startsWith("/api/maintenance/avatar?k=maintenance-avatars"));
+  assert.equal(uploadJson.data.maintenanceAvatarEmoji, "tg_anim:5368324170671202286:ff5a8fbb,ff3e709c");
+  assert.equal(r2.objects.size, 1);
+
+  const adminCfgRes = await ownerApp.request("http://localhost/api/admin/app-config");
+  assert.equal(adminCfgRes.status, 200);
+  const adminCfg = await adminCfgRes.json();
+  assert.equal(adminCfg.data.maintenanceAvatarUrl, uploadJson.data.maintenanceAvatarUrl);
+  assert.equal(adminCfg.data.maintenanceAvatarEmoji, "tg_anim:5368324170671202286:ff5a8fbb,ff3e709c");
+
+  const publicCfgRes = await buildTestWorker(d1, { r2 }).request("http://localhost/api/app-config");
+  assert.equal(publicCfgRes.status, 200);
+  const publicCfg = await publicCfgRes.json();
+  assert.equal(publicCfg.data.maintenanceAvatarUrl, uploadJson.data.maintenanceAvatarUrl);
+  assert.equal(publicCfg.data.maintenanceAvatarEmoji, "tg_anim:5368324170671202286:ff5a8fbb,ff3e709c");
+
+  const publicImgRes = await buildTestWorker(d1, { r2 }).request(`http://localhost${uploadJson.data.maintenanceAvatarUrl}`);
+  assert.equal(publicImgRes.status, 200);
+  assert.deepEqual(new Uint8Array(await publicImgRes.arrayBuffer()), pngBytes);
+
+  const emojiOnlyRes = await ownerApp.request("http://localhost/api/admin/app-config/maintenance-avatar", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ avatarEmoji: "tg_anim_st:12:34:56:ff112233", preserveAvatarUrl: true }),
+  });
+  assert.equal(emojiOnlyRes.status, 200);
+  const emojiOnlyJson = await emojiOnlyRes.json();
+  assert.equal(emojiOnlyJson.data.maintenanceAvatarUrl, uploadJson.data.maintenanceAvatarUrl);
+  assert.equal(emojiOnlyJson.data.maintenanceAvatarEmoji, "tg_anim_st:12:34:56:ff112233");
+
+  const delRes = await ownerApp.request("http://localhost/api/admin/app-config/maintenance-avatar", { method: "DELETE" });
+  assert.equal(delRes.status, 200);
+  const delJson = await delRes.json();
+  assert.equal(delJson.data.maintenanceAvatarUrl, "");
+  assert.equal(delJson.data.maintenanceAvatarEmoji, "");
   assert.equal(r2.objects.size, 0);
 });
 

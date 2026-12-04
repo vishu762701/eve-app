@@ -6,6 +6,8 @@ import android.app.Activity;
 import android.app.DatePickerDialog;
 import android.app.TimePickerDialog;
 import android.content.Context;
+import android.content.Intent;
+import android.graphics.Bitmap;
 import android.text.Editable;
 import android.text.InputFilter;
 import android.text.InputType;
@@ -180,12 +182,14 @@ public final class EveAdminConfigSubScreens {
         private static final int ID_BANNER_INFO = 107;
         private static final int ID_BANNER_WARN = 108;
         private static final int ID_BYPASS = 109;
+        private static final int ID_VISUAL = 110;
 
         private final EveAdminModels.AppConfigModel baseline;
         private final OnConfigSaved onSaved;
 
         private UniversalRecyclerView listView;
         private EveAdminUiChrome.Chrome chrome;
+        private EveTelegramAvatarPicker visualPicker;
         private LinearLayout msgCard;
         private EditTextBoldCursor msgInput;
         private TextView msgCounter;
@@ -199,6 +203,8 @@ public final class EveAdminConfigSubScreens {
         private long maintenanceEndAt;
         private String bannerType;
         private boolean adminBypass;
+        private String maintenanceAvatarUrl;
+        private String maintenanceAvatarEmoji;
         private boolean saving = false;
         private boolean destroyed = false;
 
@@ -212,6 +218,8 @@ public final class EveAdminConfigSubScreens {
             this.maintenanceEndAt = this.baseline.maintenanceEndAt;
             this.bannerType = this.baseline.maintenanceBannerType;
             this.adminBypass = this.baseline.maintenanceAdminBypass;
+            this.maintenanceAvatarUrl = this.baseline.maintenanceAvatarUrl != null ? this.baseline.maintenanceAvatarUrl : "";
+            this.maintenanceAvatarEmoji = this.baseline.maintenanceAvatarEmoji != null ? this.baseline.maintenanceAvatarEmoji : "";
         }
 
         @Override public boolean onFragmentCreate() { return EveAdminConfig.isAdminAvailable() && super.onFragmentCreate(); }
@@ -280,6 +288,33 @@ public final class EveAdminConfigSubScreens {
                         }
                     }, null);
             listView = chrome.listView;
+            visualPicker = new EveTelegramAvatarPicker(this, true, new EveTelegramAvatarPicker.Delegate() {
+                @Override
+                public void onAvatarCaptured(byte[] imageBytes, String mimeType, @Nullable Bitmap previewBitmap) {
+                    uploadMaintenanceVisual(imageBytes, mimeType, null);
+                }
+
+                @Override
+                public void onAnimatedEmojiAvatarCaptured(
+                        long documentId, int[] backgroundColors, byte[] fallbackPngBytes, String mimeType, @Nullable Bitmap previewBitmap) {
+                    String descriptor = EveAnimatedEmojiHelper.encodeAnimatedAvatarDescriptor(documentId, backgroundColors);
+                    uploadMaintenanceVisual(fallbackPngBytes, mimeType, descriptor);
+                }
+
+                @Override
+                public void onAnimatedStickerAvatarCaptured(
+                        long stickersetId, long stickersetAccessHash, long stickerId,
+                        int[] backgroundColors, byte[] fallbackPngBytes, String mimeType, @Nullable Bitmap previewBitmap) {
+                    String descriptor = EveAnimatedEmojiHelper.encodeAnimatedStickerAvatarDescriptor(
+                            stickersetId, stickersetAccessHash, stickerId, backgroundColors);
+                    uploadMaintenanceVisual(fallbackPngBytes, mimeType, descriptor);
+                }
+
+                @Override
+                public void onAvatarRemoved() {
+                    removeMaintenanceVisual();
+                }
+            });
             if (simpleActionBar != null) {
                 SimpleActionBarMenu menu = simpleActionBar.createMenu();
                 menu.addItem(MENU_SAVE, R.drawable.ic_ab_done, rp);
@@ -351,6 +386,24 @@ public final class EveAdminConfigSubScreens {
             }
             items.add(UItem.asShadow("Leave unscheduled to control maintenance strictly via the toggle above."));
 
+            items.add(UItem.asHeader("Maintenance Screen Visual"));
+            boolean hasVisual = !TextUtils.isEmpty(maintenanceAvatarUrl) || !TextUtils.isEmpty(maintenanceAvatarEmoji);
+            items.add(EveAdminUiChrome.AvatarRowCell.Factory.of(
+                    ID_VISUAL,
+                    "maintenance_visual",
+                    new EveAdminUiChrome.AvatarRowCell.Payload(
+                            "eve_maintenance_visual",
+                            "Maintenance Visual",
+                            hasVisual
+                                    ? "Custom Photo, Animated Emoji, or Sticker • Tap to change or clear"
+                                    : "Default Telegram duck animation • Tap to set Photo, Emoji, or Sticker",
+                            maintenanceAvatarUrl,
+                            maintenanceAvatarEmoji,
+                            4,
+                            hasVisual ? "Custom" : "Default",
+                            hasVisual ? EveAdminUiChrome.AvatarRowCell.BADGE_BLUE : EveAdminUiChrome.AvatarRowCell.BADGE_NEUTRAL)));
+            items.add(UItem.asShadow("Displayed inside a 112dp circular frame on the student Maintenance Mode screen."));
+
             items.add(UItem.asHeader("Admin Access"));
             items.add(UItem.asCheck(ID_BYPASS, "Allow Admins to Bypass Maintenance").setChecked(adminBypass));
             items.add(UItem.asShadow(formatUpdatedFooter(baseline,
@@ -375,10 +428,92 @@ public final class EveAdminConfigSubScreens {
                 maintenanceStartAt = 0L;
                 maintenanceEndAt = 0L;
                 refresh();
+            } else if (item.id == ID_VISUAL) {
+                if (visualPicker != null) {
+                    boolean hasVisual = !TextUtils.isEmpty(maintenanceAvatarUrl) || !TextUtils.isEmpty(maintenanceAvatarEmoji);
+                    visualPicker.open(hasVisual);
+                }
             } else if (item.id == ID_BYPASS) {
                 adminBypass = !adminBypass;
                 refresh();
             }
+        }
+
+        private void uploadMaintenanceVisual(byte[] bytes, String mimeType, @Nullable String avatarEmojiDescriptor) {
+            if (destroyed || saving) return;
+            saving = true;
+            EveAdminRepository repo = EveAdminRepository.getInstance();
+            EveAdminRepository.ResultCallback<EveAdminModels.AppConfigModel> cb =
+                    new EveAdminRepository.ResultCallback<EveAdminModels.AppConfigModel>() {
+                        @Override
+                        public void onSuccess(EveAdminModels.AppConfigModel data) {
+                            if (destroyed) return;
+                            saving = false;
+                            if (data != null) {
+                                maintenanceAvatarUrl = data.maintenanceAvatarUrl != null ? data.maintenanceAvatarUrl : "";
+                                maintenanceAvatarEmoji = data.maintenanceAvatarEmoji != null ? data.maintenanceAvatarEmoji : "";
+                                if (onSaved != null) {
+                                    onSaved.onSaved(data);
+                                }
+                            }
+                            refresh();
+                            if (getParentLayout() != null) {
+                                BulletinFactory.of(MaintenanceSubFragment.this)
+                                        .createSimpleBulletin(R.raw.contact_check, "Maintenance visual updated")
+                                        .show();
+                            }
+                        }
+
+                        @Override
+                        public void onError(String message, int httpStatus) {
+                            if (destroyed) return;
+                            saving = false;
+                            if (getParentLayout() != null) {
+                                BulletinFactory.of(MaintenanceSubFragment.this)
+                                        .createErrorBulletin(!TextUtils.isEmpty(message) ? message : "Failed to upload maintenance visual.")
+                                        .show();
+                            }
+                        }
+                    };
+            repo.runWithAdminToken(cb, token -> repo.postSuccess(
+                    cb, repo.uploadMaintenanceAvatar(token, bytes, mimeType, avatarEmojiDescriptor)));
+        }
+
+        private void removeMaintenanceVisual() {
+            if (destroyed || saving) return;
+            saving = true;
+            EveAdminRepository repo = EveAdminRepository.getInstance();
+            EveAdminRepository.ResultCallback<EveAdminModels.AppConfigModel> cb =
+                    new EveAdminRepository.ResultCallback<EveAdminModels.AppConfigModel>() {
+                        @Override
+                        public void onSuccess(EveAdminModels.AppConfigModel data) {
+                            if (destroyed) return;
+                            saving = false;
+                            maintenanceAvatarUrl = data != null && data.maintenanceAvatarUrl != null ? data.maintenanceAvatarUrl : "";
+                            maintenanceAvatarEmoji = data != null && data.maintenanceAvatarEmoji != null ? data.maintenanceAvatarEmoji : "";
+                            if (onSaved != null && data != null) {
+                                onSaved.onSaved(data);
+                            }
+                            refresh();
+                            if (getParentLayout() != null) {
+                                BulletinFactory.of(MaintenanceSubFragment.this)
+                                        .createSimpleBulletin(R.raw.ic_delete, "Maintenance visual reset to default")
+                                        .show();
+                            }
+                        }
+
+                        @Override
+                        public void onError(String message, int httpStatus) {
+                            if (destroyed) return;
+                            saving = false;
+                            if (getParentLayout() != null) {
+                                BulletinFactory.of(MaintenanceSubFragment.this)
+                                        .createErrorBulletin(!TextUtils.isEmpty(message) ? message : "Failed to reset maintenance visual.")
+                                        .show();
+                            }
+                        }
+                    };
+            repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.deleteMaintenanceAvatar(token)));
         }
 
         private void confirmToggleMaintenance() {
@@ -463,7 +598,39 @@ public final class EveAdminConfigSubScreens {
                     () -> { if (!destroyed) saving = false; });
         }
 
-        @Override public void onFragmentDestroy() { destroyed = true; super.onFragmentDestroy(); }
+        @Override
+        public void onResume() {
+            super.onResume();
+            if (visualPicker != null) visualPicker.onResume();
+        }
+
+        @Override
+        public void onPause() {
+            if (visualPicker != null) visualPicker.onPause();
+            super.onPause();
+        }
+
+        @Override
+        public void onActivityResultFragment(int requestCode, int resultCode, Intent data) {
+            if (visualPicker != null) visualPicker.onActivityResult(requestCode, resultCode, data);
+            super.onActivityResultFragment(requestCode, resultCode, data);
+        }
+
+        @Override
+        public void onRequestPermissionsResultFragment(int requestCode, String[] permissions, int[] grantResults) {
+            if (visualPicker != null) visualPicker.onRequestPermissionsResult(requestCode, permissions, grantResults);
+            super.onRequestPermissionsResultFragment(requestCode, permissions, grantResults);
+        }
+
+        @Override
+        public void onFragmentDestroy() {
+            destroyed = true;
+            if (visualPicker != null) {
+                visualPicker.destroy();
+                visualPicker = null;
+            }
+            super.onFragmentDestroy();
+        }
     }
 
     // =========================================================================

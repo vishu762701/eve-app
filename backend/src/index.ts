@@ -125,6 +125,20 @@ app.get("/api/announcement-channel/avatar", async (c) => {
   }
 });
 
+// Public Maintenance Screen Visual Avatar Reader
+app.get("/api/maintenance/avatar", async (c) => {
+  try {
+    const config = await readAppConfig(getReadDb(c.env.DB));
+    return await serveStoredAvatarResponse(
+      c,
+      config.maintenanceAvatarUrl,
+      "maintenance-avatars/"
+    );
+  } catch {
+    return c.json({ success: false, error: "Maintenance avatar unavailable" }, 404);
+  }
+});
+
 // Public Floating Community Link
 app.get("/api/floating-link", async (c) => {
   const db = getReadDb(c.env.DB);

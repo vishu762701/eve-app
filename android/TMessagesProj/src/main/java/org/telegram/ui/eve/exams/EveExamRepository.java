@@ -21,7 +21,6 @@ import org.telegram.ui.eve.auth.EveAuthManager;
 import org.telegram.ui.eve.auth.EveBackendClient;
 import org.telegram.ui.eve.auth.EveLocalDiskCache;
 import org.telegram.ui.eve.polls.EvePollModel;
-import org.telegram.ui.eve.rooms.EveVirtualPeerRegistry;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -2017,25 +2016,6 @@ public final class EveExamRepository {
             String safeId = URLEncoder.encode(questionId != null ? questionId : "", StandardCharsets.UTF_8.name());
             backendClient.deleteJsonRoot("/api/bookmarks/" + safeId, token);
             postComplete(callback, true, "");
-        });
-    }
-
-    public void loadAccessibleRooms(ApiCallback<List<EveVirtualPeerRegistry.RoomDescriptor>> callback) {
-        withFreshToken(callback, token -> {
-            JSONObject root = backendClient.getJsonRoot("/api/rooms", token);
-            JSONArray arr = root.optJSONArray("data");
-            List<EveVirtualPeerRegistry.RoomDescriptor> list = new ArrayList<>();
-            if (arr != null) {
-                for (int i = 0; i < arr.length(); i++) {
-                    JSONObject obj = arr.optJSONObject(i);
-                    if (obj == null) continue;
-                    EveVirtualPeerRegistry.RoomDescriptor desc = EveVirtualPeerRegistry.RoomDescriptor.fromJson(obj);
-                    if (!desc.id.isEmpty()) {
-                        list.add(desc);
-                    }
-                }
-            }
-            postComplete(callback, list, "");
         });
     }
 

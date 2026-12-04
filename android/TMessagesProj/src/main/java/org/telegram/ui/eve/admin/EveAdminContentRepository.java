@@ -322,6 +322,9 @@ public final class EveAdminContentRepository {
             if (scheduledAtMs > 0L) {
                 payload.put("scheduledAt", scheduledAtMs);
             }
+            if (dispatchedToTelegram) {
+                payload.put("dispatchedToTelegram", true);
+            }
             if (stickerDocId != null && !stickerDocId.trim().isEmpty()) {
                 payload.put("stickerDocId", stickerDocId.trim());
                 payload.put("stickerAccessHash", stickerAccessHash != null ? stickerAccessHash.trim() : "");
@@ -360,6 +363,9 @@ public final class EveAdminContentRepository {
             payload.put("message", message != null ? message.trim() : "");
             if (scheduledAtMs > 0L) {
                 payload.put("scheduledAt", scheduledAtMs);
+            }
+            if (dispatchedToTelegram) {
+                payload.put("dispatchedToTelegram", true);
             }
         } catch (JSONException ignored) {
             // Literal JSON keys cannot throw JSONException.
@@ -491,23 +497,33 @@ public final class EveAdminContentRepository {
         return EveAdminModels.AppConfigModel.fromJson(data);
     }
 
-    public EveAdminModels.AppConfigModel uploadAnnouncementChannelAvatar(String token, byte[] imageBytes, String mimeType, String avatarEmojiDescriptor) throws EveBackendClient.BackendException {
+    private EveAdminModels.AppConfigModel uploadConfigAvatar(
+            String endpoint,
+            String emptyErrorMessage,
+            String token,
+            byte[] imageBytes,
+            String mimeType,
+            String avatarEmojiDescriptor) throws EveBackendClient.BackendException {
         if (imageBytes == null || imageBytes.length == 0) {
-            throw new IllegalArgumentException("Channel avatar image is empty");
+            throw new IllegalArgumentException(emptyErrorMessage);
         }
         String effectiveMime = mimeType != null && !mimeType.trim().isEmpty() ? mimeType.trim() : "image/jpeg";
         Map<String, String> headers = null;
         if (avatarEmojiDescriptor != null && !avatarEmojiDescriptor.trim().isEmpty()) {
             headers = Collections.singletonMap("X-Eve-Avatar-Emoji", avatarEmojiDescriptor.trim());
         }
-        JSONObject root = core.client.postBinaryRoot("/api/admin/announcement-channel/avatar", token, effectiveMime, imageBytes, headers);
+        JSONObject root = core.client.postBinaryRoot(endpoint, token, effectiveMime, imageBytes, headers);
         JSONObject data = root != null ? root.optJSONObject("data") : null;
         core.invalidateConfigCaches();
-        if (data != null) core.putSwrJson("app_config", data.toString());
+        if (data != null) {
+            core.putSwrJson("app_config", data.toString());
+            org.telegram.ui.eve.exams.EveExamRepository.getInstance().updateCachedAppConfig(data);
+        }
         return EveAdminModels.AppConfigModel.fromJson(data);
     }
 
-    public EveAdminModels.AppConfigModel updateAnnouncementChannelAvatarEmoji(
+    private EveAdminModels.AppConfigModel updateConfigAvatarEmoji(
+            String endpoint,
             String token,
             String avatarEmojiDescriptor,
             boolean preserveAvatarUrl) throws EveBackendClient.BackendException {
@@ -520,19 +536,55 @@ public final class EveAdminContentRepository {
         } catch (JSONException ignored) {
             // Literal JSON keys cannot throw JSONException.
         }
-        JSONObject root = core.client.postJsonRoot("/api/admin/announcement-channel/avatar", token, payload);
+        JSONObject root = core.client.postJsonRoot(endpoint, token, payload);
         JSONObject data = root != null ? root.optJSONObject("data") : null;
         core.invalidateConfigCaches();
-        if (data != null) core.putSwrJson("app_config", data.toString());
+        if (data != null) {
+            core.putSwrJson("app_config", data.toString());
+            org.telegram.ui.eve.exams.EveExamRepository.getInstance().updateCachedAppConfig(data);
+        }
         return EveAdminModels.AppConfigModel.fromJson(data);
     }
 
-    public EveAdminModels.AppConfigModel deleteAnnouncementChannelAvatar(String token) throws EveBackendClient.BackendException {
-        JSONObject root = core.client.deleteJsonRoot("/api/admin/announcement-channel/avatar", token);
+    private EveAdminModels.AppConfigModel deleteConfigAvatar(String endpoint, String token) throws EveBackendClient.BackendException {
+        JSONObject root = core.client.deleteJsonRoot(endpoint, token);
         JSONObject data = root != null ? root.optJSONObject("data") : null;
         core.invalidateConfigCaches();
-        if (data != null) core.putSwrJson("app_config", data.toString());
+        if (data != null) {
+            core.putSwrJson("app_config", data.toString());
+            org.telegram.ui.eve.exams.EveExamRepository.getInstance().updateCachedAppConfig(data);
+        }
         return EveAdminModels.AppConfigModel.fromJson(data);
+    }
+
+    public EveAdminModels.AppConfigModel uploadAnnouncementChannelAvatar(String token, byte[] imageBytes, String mimeType, String avatarEmojiDescriptor) throws EveBackendClient.BackendException {
+        return uploadConfigAvatar("/api/admin/announcement-channel/avatar", "Channel avatar image is empty", token, imageBytes, mimeType, avatarEmojiDescriptor);
+    }
+
+    public EveAdminModels.AppConfigModel updateAnnouncementChannelAvatarEmoji(
+            String token,
+            String avatarEmojiDescriptor,
+            boolean preserveAvatarUrl) throws EveBackendClient.BackendException {
+        return updateConfigAvatarEmoji("/api/admin/announcement-channel/avatar", token, avatarEmojiDescriptor, preserveAvatarUrl);
+    }
+
+    public EveAdminModels.AppConfigModel deleteAnnouncementChannelAvatar(String token) throws EveBackendClient.BackendException {
+        return deleteConfigAvatar("/api/admin/announcement-channel/avatar", token);
+    }
+
+    public EveAdminModels.AppConfigModel uploadMaintenanceAvatar(String token, byte[] imageBytes, String mimeType, String avatarEmojiDescriptor) throws EveBackendClient.BackendException {
+        return uploadConfigAvatar("/api/admin/app-config/maintenance-avatar", "Maintenance visual image is empty", token, imageBytes, mimeType, avatarEmojiDescriptor);
+    }
+
+    public EveAdminModels.AppConfigModel updateMaintenanceAvatarEmoji(
+            String token,
+            String avatarEmojiDescriptor,
+            boolean preserveAvatarUrl) throws EveBackendClient.BackendException {
+        return updateConfigAvatarEmoji("/api/admin/app-config/maintenance-avatar", token, avatarEmojiDescriptor, preserveAvatarUrl);
+    }
+
+    public EveAdminModels.AppConfigModel deleteMaintenanceAvatar(String token) throws EveBackendClient.BackendException {
+        return deleteConfigAvatar("/api/admin/app-config/maintenance-avatar", token);
     }
 
     public List<EveAdminModels.FeedbackMessageItem> fetchFeedbackMessages(String token) throws EveBackendClient.BackendException {

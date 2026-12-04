@@ -121,6 +121,7 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
     @Nullable
     private Runnable eveAvatarOverride;
     private boolean eveHeaderLocked;
+    private boolean eveHideSubtitle;
 
     public void setEveAvatarOverride(@Nullable Runnable override) {
         this.eveAvatarOverride = override;
@@ -137,6 +138,11 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
         if (avatarImageView != null) {
             avatarImageView.setClickable(!locked);
         }
+    }
+
+    public void setEveHideSubtitle(boolean hide) {
+        this.eveHideSubtitle = hide;
+        updateSubtitle(false);
     }
 
     public AvatarDrawable getAvatarDrawable() {
@@ -270,6 +276,9 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
                 ScaleStateListAnimator.apply(avatarImageView, .05f, 1.2f);
             }
             avatarImageView.setOnClickListener(v -> {
+                if (eveHeaderLocked) {
+                    return;
+                }
                 if (!onAvatarClick()) {
                     openProfile(true);
                 }
@@ -639,9 +648,6 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
                 parentFragment.presentFragment(fragment, removeLast);
             }
         } else if (chat != null) {
-            if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualChatId(chat.id)) {
-                return;
-            }
             Bundle args = new Bundle();
             args.putLong("chat_id", chat.id);
             if (parentFragment.getChatMode() == ChatActivity.MODE_SAVED) {
@@ -1098,6 +1104,15 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
 
     public void updateSubtitle(boolean animated) {
         if (parentFragment == null) {
+            return;
+        }
+        if (eveHideSubtitle) {
+            if (getSubtitleTextView().getVisibility() != GONE) {
+                getSubtitleTextView().setVisibility(GONE);
+            }
+            if (titleTextView != null) {
+                titleTextView.setTranslationY(dp(9.7f));
+            }
             return;
         }
 TLRPC.User user = parentFragment.getCurrentUser();

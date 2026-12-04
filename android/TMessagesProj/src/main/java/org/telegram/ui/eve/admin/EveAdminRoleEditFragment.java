@@ -381,7 +381,7 @@ public class EveAdminRoleEditFragment extends BaseFragment {
     }
 
     private void onClick(UItem item, View view, int position, float x, float y) {
-        if (saving || isReadOnlyOwner()) {
+        if (item == null || saving || isReadOnlyOwner()) {
             return;
         }
         if (item.id == ID_REMOVE_ADMIN && existing != null) {

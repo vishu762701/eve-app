@@ -6635,7 +6635,12 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
             return;
         }
         if (cfg.maintenanceMode && !org.telegram.ui.eve.admin.EveAdminConfig.isAdminAvailable()) {
-            presentEveMaintenanceOverlay(cfg.maintenanceMessage, cfg.maintenanceEta, cfg.maintenanceBannerType);
+            presentEveMaintenanceOverlay(
+                    cfg.maintenanceMessage,
+                    cfg.maintenanceEta,
+                    cfg.maintenanceBannerType,
+                    cfg.maintenanceAvatarUrl,
+                    cfg.maintenanceAvatarEmoji);
             return;
         }
         checkEveAppUpdatePrompt(cfg);
@@ -6721,6 +6726,14 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
     }
 
     private void presentEveMaintenanceOverlay(String message, String eta, String bannerType) {
+        org.telegram.ui.eve.auth.EveBackendClient.AppConfigResult cached =
+                org.telegram.ui.eve.exams.EveExamRepository.getInstance().getCachedAppConfig();
+        String avatarUrl = cached != null && cached.maintenanceAvatarUrl != null ? cached.maintenanceAvatarUrl : "";
+        String avatarEmoji = cached != null && cached.maintenanceAvatarEmoji != null ? cached.maintenanceAvatarEmoji : "";
+        presentEveMaintenanceOverlay(message, eta, bannerType, avatarUrl, avatarEmoji);
+    }
+
+    private void presentEveMaintenanceOverlay(String message, String eta, String bannerType, String avatarUrl, String avatarEmoji) {
         if (actionBarLayout == null || isFinishing()) {
             return;
         }
@@ -6731,11 +6744,11 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
             return;
         }
         if (top instanceof org.telegram.ui.eve.auth.EveMaintenanceFragment) {
-            ((org.telegram.ui.eve.auth.EveMaintenanceFragment) top).updateStatus(message, eta, bannerType);
+            ((org.telegram.ui.eve.auth.EveMaintenanceFragment) top).updateStatus(message, eta, bannerType, avatarUrl, avatarEmoji);
             return;
         }
         actionBarLayout.presentFragment(
-                new org.telegram.ui.eve.auth.EveMaintenanceFragment(message, eta, bannerType, this::checkEveMaintenanceOnResume),
+                new org.telegram.ui.eve.auth.EveMaintenanceFragment(message, eta, bannerType, avatarUrl, avatarEmoji, this::checkEveMaintenanceOnResume),
                 false, true, true, false);
     }
 

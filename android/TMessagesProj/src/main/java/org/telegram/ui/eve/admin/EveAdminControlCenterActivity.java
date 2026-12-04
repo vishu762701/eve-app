@@ -47,8 +47,8 @@ import java.util.Locale;
 
 /**
  * EVE Admin Control Center organized cleanly into a compact Status card with a
- * read-only Maintenance indicator chip and 5 grouped Telegram Settings cards:
- * Content, People, Revenue, Quality, and System.
+ * read-only Maintenance indicator chip and 3 grouped Telegram Settings cards
+ * (14 clean modules): Content & Exams, People & Revenue, and Quality & System.
  *
  * <p>Scope note: Authoritative Android admin workflows live natively here.
  * The Cloudflare Worker Telegram Mini App ({@code /admin-miniapp}) stays
@@ -74,7 +74,6 @@ public class EveAdminControlCenterActivity extends BaseFragment {
     private static final int ID_MOD_AI_PROMPT_STUDIO = 1106;
     private static final int ID_MOD_TEST_REVIEW_QUEUE = 1107;
     private static final int ID_MOD_LEADERBOARD_APPEARANCE = 1108;
-    private static final int ID_MOD_ROOMS = 1109;
 
     // 2. People
     private static final int ID_MOD_STUDENTS = 1301;
@@ -105,26 +104,24 @@ public class EveAdminControlCenterActivity extends BaseFragment {
 
     @NonNull
     public static List<String> getGroupedCategoryTitles() {
-        return Arrays.asList("Content", "People", "Revenue", "Quality", "System");
+        return Arrays.asList("Content & Exams", "People & Revenue", "Quality & System");
     }
 
     @NonNull
     public static List<String> getOrderedModuleTitles() {
         return Arrays.asList(
-                "Exams",
-                "Generated Tests",
-                "Questions",
+                "Exams & Syllabus",
+                "Mock Tests",
+                "Question Bank",
+                "AI Prompt Studio",
                 "Home Banners",
                 "Announcements & Quizzes",
-                "AI Prompt Studio",
+                "Leaderboard Appearance",
                 "Students",
                 "Admin Roles",
                 "Premium & Payments",
-                "Moderation & Reports",
-                "Feedback",
-                "Crash Reports",
+                "Moderation Inbox",
                 "Analytics & Health",
-                "API Usage",
                 "App & AI Settings",
                 "Audit Log"
         );
@@ -516,15 +513,15 @@ public class EveAdminControlCenterActivity extends BaseFragment {
         boolean canStudents = !hasSnapshot || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_USERS);
         boolean canConfig = !hasSnapshot || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_CONFIG);
 
-        // Card 1: Content
-        if (canExams || canGeneratedTests || canQuestions || canAnnouncements || canBanners) {
-            items.add(UItem.asHeader("Content"));
+        // Card 1: Content & Exams (7 clean rows)
+        if (canExams || canGeneratedTests || canQuestions || canBanners || canAnnouncements || canConfig) {
+            items.add(UItem.asHeader("Content & Exams"));
             if (canExams) {
                 items.add(SettingsActivity.SettingCell.Factory.of(
                         ID_MOD_EXAMS,
                         IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
                         R.drawable.msg_folders,
-                        "Exams",
+                        "Exams & Syllabus",
                         hasSnapshot
                                 ? (snapshot.publishedExams + " live \u2022 " + snapshot.draftExams + " paused \u2022 Sub-Exams & Bank")
                                 : "Sub-Exams, Cutoffs, Schedule & Syllabus PDF",
@@ -535,26 +532,28 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                         ID_MOD_GENERATED_TESTS,
                         IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
                         R.drawable.msg_list,
-                        "Generated Tests",
+                        "Mock Tests",
                         hasSnapshot
-                                ? (snapshot.liveTests + " live \u2022 " + snapshot.draftTests + " draft")
-                                : "Publish, preview, assemble & schedule mock tests",
+                                ? (snapshot.liveTests + " live \u2022 " + snapshot.draftTests + " in Review Queue")
+                                : "Exam-first Mock Tests & Review Queue inside",
                         hasSnapshot ? String.valueOf(snapshot.totalTests) : null));
-                items.add(SettingsActivity.SettingCell.Factory.of(
-                        ID_MOD_TEST_REVIEW_QUEUE,
-                        IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
-                        R.drawable.msg_recent,
-                        "Test Review Queue",
-                        "Approve, reject, regenerate & view AI errors",
-                        hasSnapshot && snapshot.draftTests > 0 ? String.valueOf(snapshot.draftTests) : null));
             }
             if (canQuestions) {
                 items.add(SettingsActivity.SettingCell.Factory.of(
                         ID_MOD_QUESTIONS,
                         IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
                         R.drawable.msg_info,
-                        "Questions",
-                        "Searchable exam picker, question bank & bulk CSV/JSON import",
+                        "Question Bank",
+                        "Searchable Exam Picker & Bulk CSV/JSON Import",
+                        null));
+            }
+            if (canExams) {
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        ID_MOD_AI_PROMPT_STUDIO,
+                        IconBackgroundColors.BLUE_ALT.top, IconBackgroundColors.BLUE_ALT.bottom,
+                        R.drawable.msg_edit,
+                        "AI Prompt Studio",
+                        "Searchable exam picker & AI mock test prompt templates",
                         null));
             }
             if (canBanners) {
@@ -572,26 +571,10 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                         IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
                         R.drawable.msg_send,
                         "Announcements & Quizzes",
-                        "Broadcast channel, stickers, emojis & student quizzes",
-                        null));
-                items.add(SettingsActivity.SettingCell.Factory.of(
-                        ID_MOD_ROOMS,
-                        IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
-                        R.drawable.msg_groups,
-                        "Rooms & Groups",
-                        "Channels, study groups, permissions, mutes & invites",
+                        "Linked Telegram Channel, Broadcasts & Quizzes",
                         null));
             }
-            if (canExams) {
-                items.add(SettingsActivity.SettingCell.Factory.of(
-                        ID_MOD_AI_PROMPT_STUDIO,
-                        IconBackgroundColors.BLUE_ALT.top, IconBackgroundColors.BLUE_ALT.bottom,
-                        R.drawable.msg_edit,
-                        "AI Prompt Studio",
-                        "Searchable exam picker & AI mock test prompt templates",
-                        null));
-            }
-            if (EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_CONFIG)) {
+            if (canConfig) {
                 items.add(SettingsActivity.SettingCell.Factory.of(
                         ID_MOD_LEADERBOARD_APPEARANCE,
                         IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
@@ -603,9 +586,9 @@ public class EveAdminControlCenterActivity extends BaseFragment {
             items.add(UItem.asShadow(null));
         }
 
-        // Card 2: People
-        if (canStudents || canAdmins) {
-            items.add(UItem.asHeader("People"));
+        // Card 2: People & Revenue (3 clean rows)
+        if (canStudents || canAdmins || canPremium) {
+            items.add(UItem.asHeader("People & Revenue"));
             if (canStudents) {
                 items.add(SettingsActivity.SettingCell.Factory.of(
                         ID_MOD_STUDENTS,
@@ -626,65 +609,32 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                         "Delegate granular team rights & permissions",
                         null));
             }
+            if (canPremium) {
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        ID_MOD_PREMIUM_HUB,
+                        IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
+                        R.drawable.settings_premium,
+                        "Premium & Payments",
+                        hasSnapshot
+                                ? ("\u20B9" + snapshot.totalRevenueInr + " earned \u2022 " + snapshot.activePremiumUsers + " active \u2022 " + snapshot.pendingTransactions + " pending")
+                                : "Plans & UPI QR, Subscribers & Payment Orders",
+                        hasSnapshot && snapshot.pendingTransactions > 0 ? String.valueOf(snapshot.pendingTransactions) : null));
+            }
             items.add(UItem.asShadow(null));
         }
 
-        // Card 3: Revenue
-        if (canPremium) {
-            items.add(UItem.asHeader("Revenue"));
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_MOD_PREMIUM_HUB,
-                    IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                    R.drawable.settings_premium,
-                    "Premium & Payments",
-                    hasSnapshot
-                            ? ("\u20B9" + snapshot.totalRevenueInr + " earned \u2022 " + snapshot.activePremiumUsers + " active \u2022 " + snapshot.pendingTransactions + " pending")
-                            : "Plans & UPI QR, Subscribers & Payment Orders",
-                    hasSnapshot && snapshot.pendingTransactions > 0 ? String.valueOf(snapshot.pendingTransactions) : null));
-            items.add(UItem.asShadow(null));
-        }
-
-        // Card 4: Quality
-        if (canModeration || canAnalytics) {
-            items.add(UItem.asHeader("Quality"));
+        // Card 3: Quality & System (4 clean rows)
+        if (canModeration || canAnalytics || canConfig) {
+            items.add(UItem.asHeader("Quality & System"));
             if (canModeration) {
                 items.add(SettingsActivity.SettingCell.Factory.of(
                         ID_MOD_MODERATION_INBOX,
-                        IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
+                        IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
                         R.drawable.msg_discuss,
                         "Moderation Inbox",
-                        "Unified reports & student feedback workflow (New / Active / Resolved)",
-                        null));
-                items.add(SettingsActivity.SettingCell.Factory.of(
-                        ID_MOD_REPORTS,
-                        IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
-                        R.drawable.msg_report,
-                        "Moderation & Reports",
-                        "Flagged questions fixer & pending student reports",
+                        "Unified Flagged Questions & Student Feedback",
                         hasSnapshot && snapshot.pendingReports > 0 ? String.valueOf(snapshot.pendingReports) : null));
-                items.add(SettingsActivity.SettingCell.Factory.of(
-                        ID_MOD_FEEDBACK,
-                        IconBackgroundColors.BLUE_LIGHT.top, IconBackgroundColors.BLUE_LIGHT.bottom,
-                        R.drawable.settings_ask,
-                        "Feedback",
-                        "Student feedback messages, replies & topic posts",
-                        null));
             }
-            if (canAnalytics) {
-                items.add(SettingsActivity.SettingCell.Factory.of(
-                        ID_MOD_CRASHES,
-                        IconBackgroundColors.ORANGE_DEEP.top, IconBackgroundColors.ORANGE_DEEP.bottom,
-                        R.drawable.settings_sounds,
-                        "Crash Reports",
-                        "Aggregated crash signatures, top frames & incidents",
-                        null));
-            }
-            items.add(UItem.asShadow(null));
-        }
-
-        // Card 5: System
-        if (canConfig || canAnalytics) {
-            items.add(UItem.asHeader("System"));
             if (canAnalytics) {
                 items.add(SettingsActivity.SettingCell.Factory.of(
                         ID_MOD_INSIGHTS_SYSTEM,
@@ -692,23 +642,9 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                         R.drawable.msg_stats,
                         "Analytics & Health",
                         hasSnapshot
-                                ? (snapshot.completedAttempts + " attempts \u2022 Avg " + String.format(Locale.US, "%.1f", snapshot.averageScorePct) + " \u2022 D1/KV & Jobs")
-                                : "Exam analytics, leaderboard, D1/KV health & generation jobs",
+                                ? (snapshot.completedAttempts + " attempts \u2022 Avg " + String.format(Locale.US, "%.1f", snapshot.averageScorePct) + " \u2022 Weak Topics, Crashes & API")
+                                : "Weak Topics, Funnel, Quality, Gaps, Incidents & Crashes",
                         hasSnapshot ? String.valueOf(snapshot.completedAttempts) : null));
-                items.add(SettingsActivity.SettingCell.Factory.of(
-                        ID_MOD_INCIDENTS_BOARD,
-                        IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
-                        R.drawable.msg_warning,
-                        "Health & Incidents Board",
-                        "Open crashes, cron scheduler, API usage & AI errors",
-                        null));
-                items.add(SettingsActivity.SettingCell.Factory.of(
-                        ID_MOD_API_USAGE,
-                        IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                        R.drawable.msg_recent,
-                        "API Usage",
-                        "Monthly AI calls, creations & cost telemetry",
-                        null));
             }
             if (canConfig) {
                 items.add(SettingsActivity.SettingCell.Factory.of(
@@ -716,7 +652,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                         IconBackgroundColors.BLUE_ALT.top, IconBackgroundColors.BLUE_ALT.bottom,
                         R.drawable.msg_settings,
                         "App & AI Settings",
-                        "Maintenance Mode editor, min version, AI provider & legal copy",
+                        "7-row Config Hub: Maintenance, min version, AI & legal",
                         maintenanceActive ? "Maint ON" : "Online"));
             }
             if (canAnalytics) {
@@ -733,7 +669,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
     }
 
     private void onClick(UItem item, View view, int position, float x, float y) {
-        if (!EveAdminConfig.isAdminAvailable()) {
+        if (item == null || !EveAdminConfig.isAdminAvailable()) {
             return;
         }
         EveAdminModels.AdminProfile profile = snapshot != null ? snapshot.adminProfile : null;
@@ -767,9 +703,6 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                 break;
             case ID_MOD_ANNOUNCEMENTS_QUIZZES:
                 EveAdminUiChrome.safePresentFragment(this, new EveAdminBroadcastsFragment());
-                break;
-            case ID_MOD_ROOMS:
-                EveAdminUiChrome.safePresentFragment(this, new EveAdminRoomsFragment());
                 break;
             case ID_MOD_AI_PROMPT_STUDIO:
                 openAiPromptStudio();
@@ -870,27 +803,26 @@ public class EveAdminControlCenterActivity extends BaseFragment {
         EveAdminModels.AdminProfile profile = snapshot != null ? snapshot.adminProfile : null;
         boolean hasSnapshot = snapshot != null;
         Object[][] quickModules = new Object[][] {
-                { ID_MOD_EXAMS, "Exams", "Content" },
-                { ID_MOD_GENERATED_TESTS, "Generated Tests", "Content" },
-                { ID_MOD_TEST_REVIEW_QUEUE, "Test Review Queue", "Content" },
-                { ID_MOD_QUESTIONS, "Questions", "Content" },
-                { ID_MOD_BANNERS, "Home Banners", "Content" },
-                { ID_MOD_ANNOUNCEMENTS_QUIZZES, "Announcements & Quizzes", "Content" },
-                { ID_MOD_ROOMS, "Rooms & Groups", "Content" },
-                { ID_MOD_AI_PROMPT_STUDIO, "AI Prompt Studio", "Content" },
-                { ID_MOD_LEADERBOARD_APPEARANCE, "Leaderboard Appearance", "Content" },
-                { ID_MOD_STUDENTS, "Students", "People" },
-                { ID_MOD_ADMINS, "Admin Roles", "People" },
-                { ID_MOD_PREMIUM_HUB, "Premium & Payments", "Revenue" },
-                { ID_MOD_MODERATION_INBOX, "Moderation Inbox", "Quality" },
-                { ID_MOD_REPORTS, "Moderation & Reports", "Quality" },
-                { ID_MOD_FEEDBACK, "Feedback", "Quality" },
-                { ID_MOD_CRASHES, "Crash Reports", "Quality" },
-                { ID_MOD_INSIGHTS_SYSTEM, "Analytics & Health", "System" },
-                { ID_MOD_INCIDENTS_BOARD, "Health & Incidents Board", "System" },
-                { ID_MOD_API_USAGE, "API Usage", "System" },
-                { ID_MOD_APP_CONFIG, "App & AI Settings", "System" },
-                { ID_MOD_AUDIT, "Audit Log", "System" },
+                { ID_MOD_EXAMS, "Exams & Syllabus", "Content & Exams" },
+                { ID_MOD_GENERATED_TESTS, "Mock Tests", "Content & Exams" },
+                { ID_MOD_TEST_REVIEW_QUEUE, "Test Review Queue", "Content & Exams" },
+                { ID_MOD_QUESTIONS, "Question Bank", "Content & Exams" },
+                { ID_MOD_AI_PROMPT_STUDIO, "AI Prompt Studio", "Content & Exams" },
+                { ID_MOD_BANNERS, "Home Banners", "Content & Exams" },
+                { ID_MOD_ANNOUNCEMENTS_QUIZZES, "Announcements & Quizzes", "Content & Exams" },
+                { ID_MOD_LEADERBOARD_APPEARANCE, "Leaderboard Appearance", "Content & Exams" },
+                { ID_MOD_STUDENTS, "Students", "People & Revenue" },
+                { ID_MOD_ADMINS, "Admin Roles", "People & Revenue" },
+                { ID_MOD_PREMIUM_HUB, "Premium & Payments", "People & Revenue" },
+                { ID_MOD_MODERATION_INBOX, "Moderation Inbox", "Quality & System" },
+                { ID_MOD_REPORTS, "Flagged Questions & Reports", "Quality & System" },
+                { ID_MOD_FEEDBACK, "Student Feedback", "Quality & System" },
+                { ID_MOD_INSIGHTS_SYSTEM, "Analytics & Health", "Quality & System" },
+                { ID_MOD_INCIDENTS_BOARD, "Health & Incidents Board", "Quality & System" },
+                { ID_MOD_CRASHES, "Crash Reports", "Quality & System" },
+                { ID_MOD_API_USAGE, "API Usage", "Quality & System" },
+                { ID_MOD_APP_CONFIG, "App & AI Settings", "Quality & System" },
+                { ID_MOD_AUDIT, "Audit Log", "Quality & System" },
         };
         for (Object[] mod : quickModules) {
             int modId = (Integer) mod[0];
@@ -1017,7 +949,6 @@ public class EveAdminControlCenterActivity extends BaseFragment {
             case ID_MOD_BANNERS:
                 return EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_CONTENT);
             case ID_MOD_ANNOUNCEMENTS_QUIZZES:
-            case ID_MOD_ROOMS:
                 return EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_SEND_BROADCASTS)
                         || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MODERATE_FEEDBACK);
             case ID_MOD_LEADERBOARD_APPEARANCE:

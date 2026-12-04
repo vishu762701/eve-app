@@ -30,7 +30,6 @@ import org.telegram.ui.eve.exams.EveResultHistoryFragment;
 import org.telegram.ui.eve.exams.EveTestPlayerFragment;
 import org.telegram.ui.eve.exams.EveTestResultFragment;
 import org.telegram.ui.eve.notifications.EveNotificationHelper;
-import org.telegram.ui.eve.rooms.EveVirtualPeerRegistry;
 
 import java.util.HashMap;
 import java.util.List;
@@ -126,7 +125,6 @@ public class EveStudentExamExecutionTest {
         assertNotNull(EveTestResultFragment.class);
         assertNotNull(EveResultHistoryFragment.class);
         assertNotNull(EveLeaderboardFragment.class);
-        assertNotNull(EveVirtualPeerRegistry.class);
     }
 
     @Test
@@ -195,7 +193,6 @@ public class EveStudentExamExecutionTest {
         assertEquals(Integer.valueOf(0), secondVote.myVoteIndex);
         assertEquals(11, secondVote.totalVotes);
 
-        assertNotNull(Class.forName("org.telegram.ui.eve.rooms.EveVirtualChatTransport"));
         assertNotNull(Class.forName("org.telegram.ui.eve.exams.EveExamTestsFragment"));
 
         org.telegram.ui.eve.exams.EveLeaderboardFragment studentLb =
@@ -487,7 +484,6 @@ public class EveStudentExamExecutionTest {
         assertNotNull(Class.forName("org.telegram.ui.eve.exams.EveExamChatRowCell"));
         assertNotNull(Class.forName("org.telegram.ui.eve.exams.EveExamChatRowCell$Payload"));
         assertNotNull(Class.forName("org.telegram.ui.eve.exams.EveExamChatRowCell$Factory"));
-        assertNotNull(Class.forName("org.telegram.ui.eve.rooms.EveVirtualMessageMapper"));
 
         java.util.Map<String, Double> cutoffs = new java.util.HashMap<>();
         cutoffs.put("General", 15.0);
@@ -533,9 +529,6 @@ public class EveStudentExamExecutionTest {
         assertNotNull(org.telegram.ui.Components.EditTextEmoji.class.getMethod(
                 "setStickerSelectedListener",
                 org.telegram.ui.Components.EditTextEmoji.StickerSelectedListener.class));
-
-        assertTrue(EveVirtualPeerRegistry.isVirtualDialogId(EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID));
-        assertFalse(EveVirtualPeerRegistry.isVirtualDialogId(-1001234567890L));
 
         org.telegram.ui.eve.admin.EveAdminBroadcastsFragment adminBcFrag =
                 new org.telegram.ui.eve.admin.EveAdminBroadcastsFragment();

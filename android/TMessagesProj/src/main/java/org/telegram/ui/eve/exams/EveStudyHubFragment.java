@@ -34,20 +34,19 @@ import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
 import org.telegram.ui.ActionBar.SimpleActionBarMenuItem;
 import org.telegram.ui.ActionBar.Theme;
-import org.telegram.ui.ChatActivity;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.EditTextBoldCursor;
 import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.IconBackgroundColors;
 import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.LayoutHelper;
+import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalRecyclerView;
 import org.telegram.ui.SettingsActivity;
 import org.telegram.ui.eve.admin.EveAdminUiChrome;
 import org.telegram.ui.eve.admin.EveAnimatedEmojiHelper;
-import org.telegram.ui.eve.rooms.EveVirtualPeerRegistry;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -61,7 +60,6 @@ import java.util.Locale;
  *     <li>Weak Topics sorted by lowest accuracy & attempt volume</li>
  *     <li>Wrong-Answer Revision queue with EN/HI toggle flashcard dialog</li>
  *     <li>Bookmarks with Personal Notes (edit up to 500 chars, remove)</li>
- *     <li>Accessible Study Groups & Channels opening directly in Telegram Chat</li>
  * </ul>
  */
 public class EveStudyHubFragment extends BaseFragment {
@@ -75,7 +73,6 @@ public class EveStudyHubFragment extends BaseFragment {
     private static final int BASE_WEAK_TOPIC_ID = 1000;
     private static final int BASE_WRONG_ID = 2000;
     private static final int BASE_BOOKMARK_ID = 3000;
-    private static final int BASE_ROOM_ID = 4000;
 
     private UniversalRecyclerView listView;
     private SimpleActionBarMenuItem langMenuItem;
@@ -83,15 +80,12 @@ public class EveStudyHubFragment extends BaseFragment {
     @Nullable
     private EveExamModels.StudyHubSummary summary;
     private List<EveExamModels.BookmarkedQuestion> bookmarks = Collections.emptyList();
-    private List<EveVirtualPeerRegistry.RoomDescriptor> rooms = Collections.emptyList();
 
     private boolean preferHindi = safeIsHindiSelected();
     private boolean loadingSummary = true;
     private boolean loadingBookmarks = true;
-    private boolean loadingRooms = true;
     private String summaryError = "";
     private String bookmarksError = "";
-    private String roomsError = "";
     private boolean destroyed = false;
 
     private static boolean safeIsHindiSelected() {
@@ -100,6 +94,37 @@ public class EveStudyHubFragment extends BaseFragment {
         } catch (Throwable ignored) {
             return false;
         }
+    }
+
+    @Override
+    public boolean onFragmentCreate() {
+        return super.onFragmentCreate();
+    }
+
+    @Override
+    protected boolean useSimpleActionBar() {
+        return true;
+    }
+
+    @Override
+    protected boolean useFadeDrawableForActionBar() {
+        return false;
+    }
+
+    @Nullable
+    @Override
+    protected RecyclerListView getListViewForSimpleGlass() {
+        return listView;
+    }
+
+    @Override
+    public boolean isSupportEdgeToEdge() {
+        return true;
+    }
+
+    @Override
+    public boolean drawEdgeNavigationBar() {
+        return false;
     }
 
     @Override
@@ -127,9 +152,7 @@ public class EveStudyHubFragment extends BaseFragment {
                         } else if (id == MENU_TOGGLE_LANG) {
                             preferHindi = !preferHindi;
                             updateList();
-                            BulletinFactory.of(EveStudyHubFragment.this)
-                                    .createSimpleBulletin(R.raw.info, preferHindi ? "Switched to हिन्दी" : "Switched to English")
-                                    .show();
+                            showSimpleBulletin(R.raw.info, preferHindi ? "Switched to हिन्दी" : "Switched to English");
                         } else if (id == MENU_SYNC_HUB) {
                             reloadAll();
                         }
@@ -157,18 +180,31 @@ public class EveStudyHubFragment extends BaseFragment {
         super.onFragmentDestroy();
     }
 
+    private void showSimpleBulletin(int rawRes, String message) {
+        if (destroyed || isFragmentFinishing() || getParentLayout() == null || TextUtils.isEmpty(message)) {
+            return;
+        }
+        BulletinFactory.of(this).createSimpleBulletin(rawRes, message).show();
+    }
+
+    private void showErrorBulletin(String message) {
+        if (destroyed || isFragmentFinishing() || getParentLayout() == null || TextUtils.isEmpty(message)) {
+            return;
+        }
+        BulletinFactory.of(this).createErrorBulletin(message).show();
+    }
+
     private void reloadAll() {
+        if (destroyed) return;
         loadingSummary = true;
         loadingBookmarks = true;
-        loadingRooms = true;
         summaryError = "";
         bookmarksError = "";
-        roomsError = "";
         updateList();
 
         EveExamRepository repo = EveExamRepository.getInstance();
         repo.loadStudyHubSummary((loadedSummary, err) -> {
-            if (destroyed) return;
+            if (destroyed || isFragmentFinishing()) return;
             loadingSummary = false;
             if (loadedSummary != null) {
                 summary = loadedSummary;
@@ -181,7 +217,7 @@ public class EveStudyHubFragment extends BaseFragment {
         });
 
         repo.loadBookmarks((loadedBookmarks, err) -> {
-            if (destroyed) return;
+            if (destroyed || isFragmentFinishing()) return;
             loadingBookmarks = false;
             if (loadedBookmarks != null) {
                 bookmarks = loadedBookmarks;
@@ -190,18 +226,6 @@ public class EveStudyHubFragment extends BaseFragment {
                 bookmarksError = !TextUtils.isEmpty(err) ? err : "Unable to load bookmarks.";
             }
             refreshLangToggleVisibility();
-            updateList();
-        });
-
-        repo.loadAccessibleRooms((loadedRooms, err) -> {
-            if (destroyed) return;
-            loadingRooms = false;
-            if (loadedRooms != null) {
-                rooms = loadedRooms;
-                roomsError = "";
-            } else {
-                roomsError = !TextUtils.isEmpty(err) ? err : "Unable to load study rooms.";
-            }
             updateList();
         });
     }
@@ -235,6 +259,7 @@ public class EveStudyHubFragment extends BaseFragment {
     }
 
     private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
+        if (items == null) return;
         EveAdminUiChrome.addTopSpace(items);
 
         // 1. Daily Streak & Goal
@@ -243,7 +268,7 @@ public class EveStudyHubFragment extends BaseFragment {
             items.add(UItem.asFlicker(FlickerLoadingView.DIALOG_CELL_TYPE));
         } else if (summary == null) {
             items.add(UItem.asButton(ID_RETRY_ALL, R.drawable.msg_retry, "Retry Loading Study Hub"));
-            if (!summaryError.isEmpty()) {
+            if (!TextUtils.isEmpty(summaryError)) {
                 items.add(UItem.asShadow(summaryError));
             }
         } else {
@@ -276,21 +301,25 @@ public class EveStudyHubFragment extends BaseFragment {
 
         // 2. Weak Topics
         items.add(UItem.asHeader("Weak Topics"));
+        List<EveExamModels.StudyTopicStat> weakTopics = summary != null && summary.weakTopics != null
+                ? summary.weakTopics : Collections.emptyList();
         if (loadingSummary && summary == null) {
             items.add(UItem.asFlicker(FlickerLoadingView.DIALOG_CELL_TYPE));
-        } else if (summary == null || summary.weakTopics.isEmpty()) {
+        } else if (weakTopics.isEmpty()) {
             items.add(UItem.asShadow("Complete a mock test to see topic-wise accuracy ranked weakest first."));
         } else {
-            for (int i = 0; i < summary.weakTopics.size(); i++) {
-                EveExamModels.StudyTopicStat t = summary.weakTopics.get(i);
+            for (int i = 0; i < weakTopics.size(); i++) {
+                EveExamModels.StudyTopicStat t = weakTopics.get(i);
+                if (t == null) continue;
                 IconBackgroundColors color = t.accuracyPercent < 40
                         ? IconBackgroundColors.RED
                         : (t.accuracyPercent < 70 ? IconBackgroundColors.ORANGE : IconBackgroundColors.GREEN);
+                String topicTitle = !TextUtils.isEmpty(t.topic) ? t.topic : "Topic";
                 items.add(SettingsActivity.SettingCell.Factory.of(
                         BASE_WEAK_TOPIC_ID + i,
                         color.top, color.bottom,
                         R.drawable.msg_stats,
-                        t.topic,
+                        topicTitle,
                         t.correctCount + " / " + t.attemptedCount + " correct • " + t.wrongCount + " wrong",
                         t.accuracyPercent + "%"));
             }
@@ -298,22 +327,24 @@ public class EveStudyHubFragment extends BaseFragment {
         }
 
         // 3. Wrong-Answer Revision
-        int wrongCount = summary != null ? summary.wrongRevisionQueue.size() : 0;
-        items.add(UItem.asHeader("Wrong-Answer Revision (" + wrongCount + ")"));
+        List<EveExamModels.StudyWrongQuestion> wrongQueue = summary != null && summary.wrongRevisionQueue != null
+                ? summary.wrongRevisionQueue : Collections.emptyList();
+        items.add(UItem.asHeader("Wrong-Answer Revision (" + wrongQueue.size() + ")"));
         if (loadingSummary && summary == null) {
             items.add(UItem.asFlicker(FlickerLoadingView.DIALOG_CELL_TYPE));
-        } else if (summary == null || summary.wrongRevisionQueue.isEmpty()) {
+        } else if (wrongQueue.isEmpty()) {
             items.add(UItem.asShadow("No recent wrong answers pending revision."));
         } else {
-            for (int i = 0; i < summary.wrongRevisionQueue.size(); i++) {
-                EveExamModels.StudyWrongQuestion q = summary.wrongRevisionQueue.get(i);
+            for (int i = 0; i < wrongQueue.size(); i++) {
+                EveExamModels.StudyWrongQuestion q = wrongQueue.get(i);
+                if (q == null) continue;
                 String rawText = EveAnimatedEmojiHelper.stripMarkupToPlainText(q.getLocalizedQuestion(preferHindi));
-                String title = rawText.isEmpty() ? "Submitted Question" : rawText;
+                String title = TextUtils.isEmpty(rawText) ? "Submitted Question" : rawText;
                 StringBuilder sub = new StringBuilder();
-                if (!q.topic.isEmpty()) sub.append(q.topic).append(" • ");
-                if (!q.examName.isEmpty()) sub.append(q.examName).append(" • ");
-                sub.append("Picked ").append(q.selected.isEmpty() ? "-" : q.selected)
-                        .append(" • Ans ").append(q.correct);
+                if (!TextUtils.isEmpty(q.topic)) sub.append(q.topic).append(" • ");
+                if (!TextUtils.isEmpty(q.examName)) sub.append(q.examName).append(" • ");
+                sub.append("Picked ").append(TextUtils.isEmpty(q.selected) ? "-" : q.selected)
+                        .append(" • Ans ").append(TextUtils.isEmpty(q.correct) ? "-" : q.correct);
                 String badge = q.isPyq && q.pyqYear > 0 ? ("PYQ " + q.pyqYear) : "Revise";
                 items.add(SettingsActivity.SettingCell.Factory.of(
                         BASE_WRONG_ID + i,
@@ -327,25 +358,28 @@ public class EveStudyHubFragment extends BaseFragment {
         }
 
         // 4. Bookmarks & Personal Notes
-        items.add(UItem.asHeader("Bookmarks & Personal Notes (" + bookmarks.size() + ")"));
-        if (loadingBookmarks && bookmarks.isEmpty()) {
+        List<EveExamModels.BookmarkedQuestion> safeBookmarks = bookmarks != null ? bookmarks : Collections.emptyList();
+        items.add(UItem.asHeader("Bookmarks & Personal Notes (" + safeBookmarks.size() + ")"));
+        if (loadingBookmarks && safeBookmarks.isEmpty()) {
             items.add(UItem.asFlicker(FlickerLoadingView.DIALOG_CELL_TYPE));
-        } else if (!bookmarksError.isEmpty() && bookmarks.isEmpty()) {
+        } else if (!TextUtils.isEmpty(bookmarksError) && safeBookmarks.isEmpty()) {
             items.add(UItem.asShadow(bookmarksError));
-        } else if (bookmarks.isEmpty()) {
+        } else if (safeBookmarks.isEmpty()) {
             items.add(UItem.asShadow("Bookmark questions during practice or review to add personal revision notes."));
         } else {
-            for (int i = 0; i < bookmarks.size(); i++) {
-                EveExamModels.BookmarkedQuestion b = bookmarks.get(i);
+            for (int i = 0; i < safeBookmarks.size(); i++) {
+                EveExamModels.BookmarkedQuestion b = safeBookmarks.get(i);
+                if (b == null) continue;
                 String qTitle = EveAnimatedEmojiHelper.stripMarkupToPlainText(b.getLocalizedQuestion(preferHindi));
-                if (qTitle.isEmpty()) qTitle = "Question #" + b.questionNumber;
+                if (TextUtils.isEmpty(qTitle)) qTitle = "Question #" + b.questionNumber;
+                String note = b.personalNote != null ? b.personalNote.trim() : "";
                 String sub;
-                if (!b.personalNote.trim().isEmpty()) {
-                    sub = "Note: " + b.personalNote.trim();
-                } else if (!b.topic.isEmpty()) {
-                    sub = b.topic + (!b.examName.isEmpty() ? " • " + b.examName : "");
+                if (!note.isEmpty()) {
+                    sub = "Note: " + note;
+                } else if (!TextUtils.isEmpty(b.topic)) {
+                    sub = b.topic + (!TextUtils.isEmpty(b.examName) ? " • " + b.examName : "");
                 } else {
-                    sub = !b.examName.isEmpty() ? b.examName : "Tap to view or add personal note";
+                    sub = !TextUtils.isEmpty(b.examName) ? b.examName : "Tap to view or add personal note";
                 }
                 items.add(SettingsActivity.SettingCell.Factory.of(
                         BASE_BOOKMARK_ID + i,
@@ -353,45 +387,16 @@ public class EveStudyHubFragment extends BaseFragment {
                         R.drawable.msg_view_file,
                         qTitle,
                         sub,
-                        b.personalNote.trim().isEmpty() ? null : "Note"));
+                        note.isEmpty() ? null : "Note"));
             }
             items.add(UItem.asShadow("Tap any bookmarked question to view details, edit your note, or remove it."));
-        }
-
-        // 5. Study Groups & Channels
-        items.add(UItem.asHeader("Study Groups & Channels (" + rooms.size() + ")"));
-        if (loadingRooms && rooms.isEmpty()) {
-            items.add(UItem.asFlicker(FlickerLoadingView.DIALOG_CELL_TYPE));
-        } else if (!roomsError.isEmpty() && rooms.isEmpty()) {
-            items.add(UItem.asShadow(roomsError));
-        } else if (rooms.isEmpty()) {
-            items.add(UItem.asShadow("No accessible channels or study groups found."));
-        } else {
-            for (int i = 0; i < rooms.size(); i++) {
-                EveVirtualPeerRegistry.RoomDescriptor r = rooms.get(i);
-                IconBackgroundColors bg = "channel".equals(r.roomType)
-                        ? IconBackgroundColors.BLUE
-                        : ("direct".equals(r.roomType) ? IconBackgroundColors.PURPLE : IconBackgroundColors.GREEN);
-                int iconRes = "channel".equals(r.roomType)
-                        ? R.drawable.msg_channel
-                        : ("direct".equals(r.roomType) ? R.drawable.msg_secret : R.drawable.msg_groups);
-                String typeLabel = "channel".equals(r.roomType) ? "Channel"
-                        : ("direct".equals(r.roomType) ? "Direct" : "Study Group");
-                String sub = typeLabel + " • " + r.memberCount + " members";
-                String badge = r.slowModeSeconds > 0 ? (r.slowModeSeconds + "s") : null;
-                items.add(SettingsActivity.SettingCell.Factory.of(
-                        BASE_ROOM_ID + i,
-                        bg.top, bg.bottom,
-                        iconRes,
-                        r.title,
-                        sub,
-                        badge));
-            }
-            items.add(UItem.asShadow("Tap any channel or study group to open its Telegram feed."));
         }
     }
 
     private void onClick(UItem item, View view, int position, float x, float y) {
+        if (item == null || destroyed || isFragmentFinishing()) {
+            return;
+        }
         if (item.id == ID_RETRY_ALL || item.id == ID_STREAK_STATUS) {
             reloadAll();
             return;
@@ -402,32 +407,31 @@ public class EveStudyHubFragment extends BaseFragment {
         }
         if (item.id >= BASE_WEAK_TOPIC_ID && item.id < BASE_WRONG_ID) {
             int idx = item.id - BASE_WEAK_TOPIC_ID;
-            if (summary != null && idx >= 0 && idx < summary.weakTopics.size()) {
+            if (summary != null && summary.weakTopics != null && idx >= 0 && idx < summary.weakTopics.size()) {
                 EveExamModels.StudyTopicStat t = summary.weakTopics.get(idx);
-                BulletinFactory.of(this)
-                        .createSimpleBulletin(R.raw.info, t.topic + ": " + t.accuracyPercent + "% (" + t.correctCount + "/" + t.attemptedCount + ")")
-                        .show();
+                if (t != null) {
+                    showSimpleBulletin(R.raw.info, t.topic + ": " + t.accuracyPercent + "% (" + t.correctCount + "/" + t.attemptedCount + ")");
+                }
             }
             return;
         }
         if (item.id >= BASE_WRONG_ID && item.id < BASE_BOOKMARK_ID) {
             int idx = item.id - BASE_WRONG_ID;
-            if (summary != null && idx >= 0 && idx < summary.wrongRevisionQueue.size()) {
-                openWrongRevisionDialog(summary.wrongRevisionQueue.get(idx), preferHindi);
+            if (summary != null && summary.wrongRevisionQueue != null && idx >= 0 && idx < summary.wrongRevisionQueue.size()) {
+                EveExamModels.StudyWrongQuestion q = summary.wrongRevisionQueue.get(idx);
+                if (q != null) {
+                    openWrongRevisionDialog(q, preferHindi);
+                }
             }
             return;
         }
-        if (item.id >= BASE_BOOKMARK_ID && item.id < BASE_ROOM_ID) {
+        if (item.id >= BASE_BOOKMARK_ID) {
             int idx = item.id - BASE_BOOKMARK_ID;
-            if (idx >= 0 && idx < bookmarks.size()) {
-                openBookmarkActions(bookmarks.get(idx), view);
-            }
-            return;
-        }
-        if (item.id >= BASE_ROOM_ID) {
-            int idx = item.id - BASE_ROOM_ID;
-            if (idx >= 0 && idx < rooms.size()) {
-                openRoomInChat(rooms.get(idx));
+            if (bookmarks != null && idx >= 0 && idx < bookmarks.size()) {
+                EveExamModels.BookmarkedQuestion b = bookmarks.get(idx);
+                if (b != null) {
+                    openBookmarkActions(b, view);
+                }
             }
         }
     }
@@ -464,26 +468,27 @@ public class EveStudyHubFragment extends BaseFragment {
         dialog.setOnShowListener(d -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             int parsed = -1;
             try {
-                parsed = Integer.parseInt(input.getText().toString().trim());
+                CharSequence cs = input.getText();
+                parsed = Integer.parseInt(cs != null ? cs.toString().trim() : "");
             } catch (NumberFormatException ignored) {
             }
             if (parsed < 5 || parsed > 200) {
-                BulletinFactory.of(this).createErrorBulletin("Enter a goal between 5 and 200.").show();
+                showErrorBulletin("Enter a goal between 5 and 200.");
                 return;
             }
             int finalGoal = parsed;
             dialog.dismiss();
             EveExamRepository.getInstance().updateDailyStudyGoal(finalGoal, (saved, err) -> {
-                if (destroyed) return;
+                if (destroyed || isFragmentFinishing()) return;
                 if (saved == null) {
-                    BulletinFactory.of(this).createErrorBulletin(!TextUtils.isEmpty(err) ? err : "Failed to save goal.").show();
+                    showErrorBulletin(!TextUtils.isEmpty(err) ? err : "Failed to save goal.");
                     return;
                 }
                 if (summary != null) {
                     summary = summary.withDailyGoal(saved);
                     updateList();
                 }
-                BulletinFactory.of(this).createSimpleBulletin(R.raw.contact_check, "Daily goal set to " + saved + " questions").show();
+                showSimpleBulletin(R.raw.contact_check, "Daily goal set to " + saved + " questions");
             });
         }));
         showDialog(dialog);
@@ -622,15 +627,16 @@ public class EveStudyHubFragment extends BaseFragment {
         builder.setView(container);
         builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
         builder.setPositiveButton("Save Note", (d, w) -> {
-            String noteText = input.getText().toString().trim();
+            CharSequence cs = input.getText();
+            String noteText = cs != null ? cs.toString().trim() : "";
             if (noteText.length() > 500) {
-                BulletinFactory.of(this).createErrorBulletin("Note must be 500 characters or less.").show();
+                showErrorBulletin("Note must be 500 characters or less.");
                 return;
             }
             EveExamRepository.getInstance().updateBookmarkNote(b.questionId, noteText, (savedNote, err) -> {
-                if (destroyed) return;
+                if (destroyed || isFragmentFinishing()) return;
                 if (savedNote == null) {
-                    BulletinFactory.of(this).createErrorBulletin(!TextUtils.isEmpty(err) ? err : "Failed to save note.").show();
+                    showErrorBulletin(!TextUtils.isEmpty(err) ? err : "Failed to save note.");
                     return;
                 }
                 List<EveExamModels.BookmarkedQuestion> next = new ArrayList<>(bookmarks.size());
@@ -644,7 +650,7 @@ public class EveStudyHubFragment extends BaseFragment {
                 }
                 bookmarks = next;
                 updateList();
-                BulletinFactory.of(this).createSimpleBulletin(R.raw.contact_check, savedNote.isEmpty() ? "Personal note cleared" : "Personal note saved").show();
+                showSimpleBulletin(R.raw.contact_check, savedNote.isEmpty() ? "Personal note cleared" : "Personal note saved");
             });
         });
         showDialog(builder.create());
@@ -658,9 +664,9 @@ public class EveStudyHubFragment extends BaseFragment {
         builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
         builder.setPositiveButton("Remove", (d, w) -> {
             EveExamRepository.getInstance().removeBookmark(b.questionId, (ok, err) -> {
-                if (destroyed) return;
+                if (destroyed || isFragmentFinishing()) return;
                 if (ok == null || !ok) {
-                    BulletinFactory.of(this).createErrorBulletin(!TextUtils.isEmpty(err) ? err : "Failed to remove bookmark.").show();
+                    showErrorBulletin(!TextUtils.isEmpty(err) ? err : "Failed to remove bookmark.");
                     return;
                 }
                 List<EveExamModels.BookmarkedQuestion> next = new ArrayList<>(bookmarks.size());
@@ -671,16 +677,10 @@ public class EveStudyHubFragment extends BaseFragment {
                 }
                 bookmarks = next;
                 updateList();
-                BulletinFactory.of(this).createSimpleBulletin(R.raw.info, "Bookmark removed").show();
+                showSimpleBulletin(R.raw.info, "Bookmark removed");
             });
         });
         builder.makeRed(AlertDialog.BUTTON_POSITIVE);
         showDialog(builder.create());
-    }
-
-    private void openRoomInChat(@NonNull EveVirtualPeerRegistry.RoomDescriptor room) {
-        if (destroyed || getParentActivity() == null) return;
-        EveVirtualPeerRegistry.registerVirtualRoom(currentAccount, room);
-        presentFragment(new ChatActivity(EveVirtualPeerRegistry.buildVirtualRoomChatArgs(room)));
     }
 }

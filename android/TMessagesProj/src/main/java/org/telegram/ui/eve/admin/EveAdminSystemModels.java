@@ -375,13 +375,16 @@ public final class EveAdminSystemModels {
         org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme lbTheme =
                 org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme.fromJson(lbThemeObj);
 
+        String maintAvatarUrl = clean(data, "maintenanceAvatarUrl", clean(data, "maintenance_avatar_url", ""));
+        String maintAvatarEmoji = clean(data, "maintenanceAvatarEmoji", clean(data, "maintenance_avatar_emoji", ""));
+
         return new EveAdminModels.AppConfigModel(
                 minVer, latestVer, updateUrl, updateMessage,
                 maint, msg, eta, maintStart, maintEnd, bannerType, adminBypass,
                 pub, chName, chAvatar, chAvatarEmoji,
                 tgChannel, tgSupport,
                 aiProvider, aiModel, enabledProviders, failoverOrder, aiTimeoutMs,
-                secrets, updatedAt, updatedBy, lbTheme);
+                secrets, updatedAt, updatedBy, lbTheme, maintAvatarUrl, maintAvatarEmoji);
     }
 
     public static List<EveAdminModels.GenerationJobItem> parseGenerationJobList(JSONArray arr) {

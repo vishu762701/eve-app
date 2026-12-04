@@ -2,64 +2,108 @@ package org.telegram.ui.eve.auth;
 
 import static org.telegram.messenger.AndroidUtilities.dp;
 
+import android.app.Activity;
 import android.content.Context;
 import android.graphics.Color;
-import android.graphics.PorterDuff;
-import android.graphics.PorterDuffColorFilter;
-import android.graphics.drawable.GradientDrawable;
+import android.graphics.Outline;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewOutlineProvider;
 import android.widget.FrameLayout;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import androidx.annotation.NonNull;
+
 import org.telegram.messenger.AndroidUtilities;
+import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
+import org.telegram.messenger.UserConfig;
 import org.telegram.ui.ActionBar.ActionBar;
+import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.Theme;
+import org.telegram.ui.Components.AvatarDrawable;
+import org.telegram.ui.Components.BackupImageView;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.LayoutHelper;
+import org.telegram.ui.Components.RLottieImageView;
 import org.telegram.ui.Components.RadialProgressView;
+import org.telegram.ui.LaunchActivity;
+import org.telegram.ui.eve.admin.EveAdminAvatarChrome;
 import org.telegram.ui.eve.admin.EveAdminConfig;
 import org.telegram.ui.eve.exams.EveExamRepository;
+
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Full-screen Telegram-native Maintenance Mode screen for students.
  * Non-dismissible while maintenance_mode is true and caller is not an Admin/Owner.
- * Automatically dismisses as soon as server /api/app-config returns maintenanceMode=false.
+ * Automatically dismisses as soon as server /api/app-config returns maintenanceMode=false
+ * or the user switches into an authorized Admin account.
  */
 public class EveMaintenanceFragment extends BaseFragment {
+
+    private static final int VISUAL_SIZE_DP = 112;
 
     private String maintenanceMessage;
     private String maintenanceEta;
     private String maintenanceBannerType;
+    private String maintenanceAvatarUrl;
+    private String maintenanceAvatarEmoji;
     private Runnable onResolved;
     private boolean checking = false;
+    private boolean switchingAccount = false;
     private boolean destroyed = false;
 
+    private FrameLayout visualContainer;
+    private BackupImageView visualAvatarView;
+    private AvatarDrawable visualAvatarDrawable;
+    private RLottieImageView defaultLottieView;
     private TextView titleView;
     private TextView messageView;
     private TextView etaBadgeView;
     private TextView checkButton;
+    private TextView switchAccountButton;
     private RadialProgressView progressView;
-    private ImageView iconView;
-    private FrameLayout iconBadge;
 
     public EveMaintenanceFragment(String maintenanceMessage, Runnable onResolved) {
         this(maintenanceMessage, "", "info", onResolved);
     }
 
     public EveMaintenanceFragment(String maintenanceMessage, String maintenanceEta, String maintenanceBannerType, Runnable onResolved) {
+        this(maintenanceMessage, maintenanceEta, maintenanceBannerType,
+                cachedAvatarUrl(), cachedAvatarEmoji(), onResolved);
+    }
+
+    public EveMaintenanceFragment(
+            String maintenanceMessage,
+            String maintenanceEta,
+            String maintenanceBannerType,
+            String maintenanceAvatarUrl,
+            String maintenanceAvatarEmoji,
+            Runnable onResolved) {
         this.maintenanceMessage = maintenanceMessage != null && !maintenanceMessage.trim().isEmpty()
                 ? maintenanceMessage.trim()
                 : "Eve Mock Test is currently undergoing scheduled maintenance. Please check back shortly.";
         this.maintenanceEta = maintenanceEta != null ? maintenanceEta.trim() : "";
         this.maintenanceBannerType = "warning".equalsIgnoreCase(maintenanceBannerType) ? "warning" : "info";
+        this.maintenanceAvatarUrl = maintenanceAvatarUrl != null ? maintenanceAvatarUrl.trim() : "";
+        this.maintenanceAvatarEmoji = maintenanceAvatarEmoji != null ? maintenanceAvatarEmoji.trim() : "";
         this.onResolved = onResolved;
+    }
+
+    private static String cachedAvatarUrl() {
+        EveBackendClient.AppConfigResult cached = EveExamRepository.getInstance().getCachedAppConfig();
+        return cached != null && cached.maintenanceAvatarUrl != null ? cached.maintenanceAvatarUrl : "";
+    }
+
+    private static String cachedAvatarEmoji() {
+        EveBackendClient.AppConfigResult cached = EveExamRepository.getInstance().getCachedAppConfig();
+        return cached != null && cached.maintenanceAvatarEmoji != null ? cached.maintenanceAvatarEmoji : "";
     }
 
     public void updateMessage(String message) {
@@ -67,6 +111,10 @@ public class EveMaintenanceFragment extends BaseFragment {
     }
 
     public void updateStatus(String message, String eta, String bannerType) {
+        updateStatus(message, eta, bannerType, this.maintenanceAvatarUrl, this.maintenanceAvatarEmoji);
+    }
+
+    public void updateStatus(String message, String eta, String bannerType, String avatarUrl, String avatarEmoji) {
         if (message != null && !message.trim().isEmpty()) {
             this.maintenanceMessage = message.trim();
             if (messageView != null) {
@@ -75,6 +123,9 @@ public class EveMaintenanceFragment extends BaseFragment {
         }
         this.maintenanceEta = eta != null ? eta.trim() : "";
         this.maintenanceBannerType = "warning".equalsIgnoreCase(bannerType) ? "warning" : "info";
+        this.maintenanceAvatarUrl = avatarUrl != null ? avatarUrl.trim() : "";
+        this.maintenanceAvatarEmoji = avatarEmoji != null ? avatarEmoji.trim() : "";
+
         if (etaBadgeView != null) {
             if (TextUtils.isEmpty(this.maintenanceEta)) {
                 etaBadgeView.setVisibility(View.GONE);
@@ -83,6 +134,7 @@ public class EveMaintenanceFragment extends BaseFragment {
                 etaBadgeView.setVisibility(View.VISIBLE);
             }
         }
+        bindVisual();
         if (fragmentView != null) {
             applyColors(getResourceProvider());
         }
@@ -121,12 +173,7 @@ public class EveMaintenanceFragment extends BaseFragment {
         }
 
         Theme.ResourcesProvider rp = getResourceProvider();
-        FrameLayout root = new FrameLayout(context) {
-            @Override
-            public void setBackgroundColor(int color) {
-                super.setBackgroundColor(color);
-            }
-        };
+        FrameLayout root = new FrameLayout(context);
         root.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite, rp));
 
         LinearLayout center = new LinearLayout(context);
@@ -134,12 +181,32 @@ public class EveMaintenanceFragment extends BaseFragment {
         center.setGravity(Gravity.CENTER_HORIZONTAL);
         center.setPadding(dp(28), dp(24), dp(28), dp(24));
 
-        iconBadge = new FrameLayout(context);
-        iconView = new ImageView(context);
-        iconView.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-        iconView.setImageResource(R.drawable.msg_settings);
-        iconBadge.addView(iconView, LayoutHelper.createFrame(44, 44, Gravity.CENTER));
-        center.addView(iconBadge, LayoutHelper.createLinear(92, 92, Gravity.CENTER_HORIZONTAL, 0, 0, 0, 22));
+        visualContainer = new FrameLayout(context);
+        visualContainer.setClipToOutline(true);
+        visualContainer.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view, Outline outline) {
+                int w = view.getWidth();
+                int h = view.getHeight();
+                if (w <= 0 || h <= 0) {
+                    int side = dp(VISUAL_SIZE_DP);
+                    outline.setOval(0, 0, side, side);
+                } else {
+                    outline.setOval(0, 0, w, h);
+                }
+            }
+        });
+
+        visualAvatarDrawable = new AvatarDrawable();
+        visualAvatarView = new BackupImageView(context);
+        visualAvatarView.setRoundRadius(dp(VISUAL_SIZE_DP / 2f));
+        visualContainer.addView(visualAvatarView, LayoutHelper.createFrame(VISUAL_SIZE_DP, VISUAL_SIZE_DP, Gravity.CENTER));
+
+        defaultLottieView = new RLottieImageView(context);
+        defaultLottieView.setAutoRepeat(true);
+        visualContainer.addView(defaultLottieView, LayoutHelper.createFrame(VISUAL_SIZE_DP, VISUAL_SIZE_DP, Gravity.CENTER));
+
+        center.addView(visualContainer, LayoutHelper.createLinear(VISUAL_SIZE_DP, VISUAL_SIZE_DP, Gravity.CENTER_HORIZONTAL, 0, 0, 0, 22));
 
         titleView = new TextView(context);
         titleView.setText("Scheduled Maintenance");
@@ -186,11 +253,49 @@ public class EveMaintenanceFragment extends BaseFragment {
 
         center.addView(btnWrapper, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48));
 
+        switchAccountButton = new TextView(context);
+        switchAccountButton.setText("Switch Account");
+        switchAccountButton.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
+        switchAccountButton.setTypeface(AndroidUtilities.bold());
+        switchAccountButton.setGravity(Gravity.CENTER);
+        switchAccountButton.setPadding(dp(24), 0, dp(24), 0);
+        switchAccountButton.setOnClickListener(v -> handleSwitchAccount());
+        center.addView(switchAccountButton, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48, 0, 12, 0, 0));
+
         root.addView(center, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER));
+        bindVisual();
         applyColors(rp);
 
         fragmentView = root;
         return root;
+    }
+
+    private void bindVisual() {
+        if (visualAvatarView == null || defaultLottieView == null) {
+            return;
+        }
+        boolean hasCustomVisual = !TextUtils.isEmpty(maintenanceAvatarEmoji) || !TextUtils.isEmpty(maintenanceAvatarUrl);
+        if (hasCustomVisual) {
+            defaultLottieView.stopAnimation();
+            defaultLottieView.setVisibility(View.GONE);
+            visualAvatarView.setVisibility(View.VISIBLE);
+            EveAdminAvatarChrome.bindExamAvatar(
+                    visualAvatarView,
+                    visualAvatarDrawable,
+                    "eve_maintenance_visual",
+                    "Maintenance",
+                    maintenanceAvatarUrl,
+                    maintenanceAvatarEmoji,
+                    4,
+                    VISUAL_SIZE_DP,
+                    getResourceProvider());
+        } else {
+            visualAvatarView.setVisibility(View.GONE);
+            defaultLottieView.setVisibility(View.VISIBLE);
+            defaultLottieView.setAnimation(R.raw.utyan_empty, VISUAL_SIZE_DP, VISUAL_SIZE_DP);
+            defaultLottieView.setAutoRepeat(true);
+            defaultLottieView.playAnimation();
+        }
     }
 
     private void applyColors(Theme.ResourcesProvider rp) {
@@ -199,6 +304,8 @@ public class EveMaintenanceFragment extends BaseFragment {
         int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
         int blue = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
         int blueText = Theme.getColor(Theme.key_featuredStickers_buttonText, rp);
+        int secondaryBg = Theme.getColor(Theme.key_windowBackgroundGray, rp);
+        int secondaryText = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp);
         int accent = "warning".equalsIgnoreCase(maintenanceBannerType)
                 ? Theme.getColor(Theme.key_text_RedBold, rp)
                 : blue;
@@ -206,30 +313,122 @@ public class EveMaintenanceFragment extends BaseFragment {
         if (fragmentView != null) {
             fragmentView.setBackgroundColor(bg);
         }
-        GradientDrawable circle = new GradientDrawable();
-        circle.setShape(GradientDrawable.OVAL);
-        circle.setColor(Theme.multAlpha(accent, 0.14f));
-        iconBadge.setBackground(circle);
-        iconView.setColorFilter(new PorterDuffColorFilter(accent, PorterDuff.Mode.SRC_IN));
-
         if (etaBadgeView != null) {
-            GradientDrawable etaBg = new GradientDrawable();
-            etaBg.setCornerRadius(dp(12));
-            etaBg.setColor(Theme.multAlpha(accent, 0.12f));
-            etaBadgeView.setBackground(etaBg);
+            etaBadgeView.setBackground(Theme.createRoundRectDrawable(dp(12), Theme.multAlpha(accent, 0.12f)));
             etaBadgeView.setTextColor(accent);
         }
 
         titleView.setTextColor(black);
         messageView.setTextColor(gray);
         checkButton.setTextColor(blueText);
-        checkButton.setBackground(Theme.createSimpleSelectorRoundRectDrawable(
-                dp(14), blue, Theme.getColor(Theme.key_featuredStickers_addButtonPressed, rp)));
+        checkButton.setBackground(Theme.AdaptiveRipple.filledRect(blue, 14));
         progressView.setProgressColor(blueText);
+
+        if (switchAccountButton != null) {
+            switchAccountButton.setTextColor(secondaryText);
+            switchAccountButton.setBackground(Theme.AdaptiveRipple.filledRect(secondaryBg, 14));
+        }
+    }
+
+    private void handleSwitchAccount() {
+        if (checking || switchingAccount || destroyed) return;
+        Activity activity = getParentActivity();
+        if (activity == null) return;
+
+        List<Integer> activatedSlots = new ArrayList<>();
+        for (int i = 0; i < UserConfig.MAX_ACCOUNT_COUNT; i++) {
+            if (UserConfig.getInstance(i).isClientActivated()) {
+                activatedSlots.add(i);
+            }
+        }
+        if (activatedSlots.size() > 1 && activity instanceof LaunchActivity) {
+            Theme.ResourcesProvider rp = getResourceProvider();
+            CharSequence[] labels = new CharSequence[1 + activatedSlots.size()];
+            labels[0] = "Switch Google Account";
+            for (int idx = 0; idx < activatedSlots.size(); idx++) {
+                int slot = activatedSlots.get(idx);
+                labels[1 + idx] = slot == currentAccount
+                        ? ("Telegram Account " + (slot + 1) + " (Current)")
+                        : ("Switch to Telegram Account " + (slot + 1));
+            }
+            AlertDialog.Builder builder = new AlertDialog.Builder(activity, rp);
+            builder.setTitle("Switch Account");
+            builder.setItems(labels, (d, which) -> {
+                if (which == 0) {
+                    launchGoogleAccountPicker();
+                } else {
+                    int targetSlot = activatedSlots.get(which - 1);
+                    if (targetSlot != currentAccount && getParentActivity() instanceof LaunchActivity) {
+                        ((LaunchActivity) getParentActivity()).switchToAccount(targetSlot, true);
+                    }
+                }
+            });
+            builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
+            showDialog(builder.create());
+            return;
+        }
+        launchGoogleAccountPicker();
+    }
+
+    private void launchGoogleAccountPicker() {
+        Activity activity = getParentActivity();
+        if (activity == null || checking || switchingAccount || destroyed) {
+            return;
+        }
+        switchingAccount = true;
+        if (switchAccountButton != null) {
+            switchAccountButton.setText("Switching Account...");
+            switchAccountButton.setEnabled(false);
+        }
+
+        EveAuthManager.getInstance().signInWithGoogle(activity, new EveAuthManager.AuthCallback() {
+            @Override
+            public void onSuccess(@NonNull EveUserProfile profile, @NonNull EveAuthCoordinator.SyncOutcome syncOutcome) {
+                if (destroyed) return;
+                EveAuthManager.getInstance().ensureLocalUiUser(currentAccount);
+                EveExamRepository.getInstance().fetchAppConfig((cfg, err) -> {
+                    if (destroyed) return;
+                    resetSwitchButton();
+                    if (EveAdminConfig.isAdminAvailable() || (cfg != null && !cfg.maintenanceMode)) {
+                        if (onResolved != null) {
+                            onResolved.run();
+                        }
+                        finishFragment();
+                    } else {
+                        if (cfg != null) {
+                            updateStatus(cfg.maintenanceMessage, cfg.maintenanceEta, cfg.maintenanceBannerType,
+                                    cfg.maintenanceAvatarUrl, cfg.maintenanceAvatarEmoji);
+                        }
+                        if (getParentLayout() != null) {
+                            BulletinFactory.of(EveMaintenanceFragment.this)
+                                    .createSimpleBulletin(R.raw.info, "Signed in as " + profile.email + ". Maintenance is still active.")
+                                    .show();
+                        }
+                    }
+                });
+            }
+
+            @Override
+            public void onError(@NonNull String message, boolean accountDisabled) {
+                if (destroyed) return;
+                resetSwitchButton();
+                if (!TextUtils.isEmpty(message) && getParentLayout() != null) {
+                    BulletinFactory.of(EveMaintenanceFragment.this).createErrorBulletin(message).show();
+                }
+            }
+        });
+    }
+
+    private void resetSwitchButton() {
+        switchingAccount = false;
+        if (switchAccountButton != null) {
+            switchAccountButton.setText("Switch Account");
+            switchAccountButton.setEnabled(true);
+        }
     }
 
     public void recheckMaintenance() {
-        if (checking || destroyed) return;
+        if (checking || switchingAccount || destroyed) return;
         checking = true;
         if (checkButton != null) {
             checkButton.setText("Checking...");
@@ -249,8 +448,10 @@ public class EveMaintenanceFragment extends BaseFragment {
                 progressView.setVisibility(View.GONE);
             }
             if (cfg == null) {
-                BulletinFactory.of(this).createErrorBulletin(
-                        !TextUtils.isEmpty(err) ? err : "Could not reach server. Try again.").show();
+                if (getParentLayout() != null) {
+                    BulletinFactory.of(this).createErrorBulletin(
+                            !TextUtils.isEmpty(err) ? err : "Could not reach server. Try again.").show();
+                }
                 return;
             }
             if (!cfg.maintenanceMode || EveAdminConfig.isAdminAvailable()) {
@@ -259,15 +460,37 @@ public class EveMaintenanceFragment extends BaseFragment {
                 }
                 finishFragment();
             } else {
-                updateStatus(cfg.maintenanceMessage, cfg.maintenanceEta, cfg.maintenanceBannerType);
-                BulletinFactory.of(this).createSimpleBulletin(R.raw.info, "Maintenance is still ongoing.").show();
+                updateStatus(cfg.maintenanceMessage, cfg.maintenanceEta, cfg.maintenanceBannerType,
+                        cfg.maintenanceAvatarUrl, cfg.maintenanceAvatarEmoji);
+                if (getParentLayout() != null) {
+                    BulletinFactory.of(this).createSimpleBulletin(R.raw.info, "Maintenance is still ongoing.").show();
+                }
             }
         });
     }
 
     @Override
+    public void onResume() {
+        super.onResume();
+        if (defaultLottieView != null && defaultLottieView.getVisibility() == View.VISIBLE) {
+            defaultLottieView.playAnimation();
+        }
+    }
+
+    @Override
+    public void onPause() {
+        if (defaultLottieView != null) {
+            defaultLottieView.stopAnimation();
+        }
+        super.onPause();
+    }
+
+    @Override
     public void onFragmentDestroy() {
         destroyed = true;
+        if (defaultLottieView != null) {
+            defaultLottieView.stopAnimation();
+        }
         super.onFragmentDestroy();
     }
 }

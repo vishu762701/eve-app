@@ -147,7 +147,7 @@ public class EveAdminQuestionsFragment extends BaseFragment {
                 glassEngine,
                 getResourceProvider(),
                 "Question Bank",
-                exam.examName,
+                exam != null ? exam.examName : "",
                 false,
                 false,
                 this::fillItems,
@@ -414,7 +414,7 @@ public class EveAdminQuestionsFragment extends BaseFragment {
                 IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
                 R.drawable.msg_download,
                 "Bulk Import (JSON / CSV)",
-                "2-step preview & chunked upload • Bank: " + allQuestions.size() + " / " + exam.questionCount + " Qs required per test",
+                "2-step preview & chunked upload • Bank: " + allQuestions.size() + " / " + (exam != null ? exam.questionCount : 0) + " Qs required per test",
                 null));
         if (!allQuestions.isEmpty()) {
             String topicVal = TextUtils.isEmpty(topicFilter)
@@ -426,6 +426,7 @@ public class EveAdminQuestionsFragment extends BaseFragment {
                     new String[]{"All Questions", "PYQ Only", "Flagged Only"},
                     modeIdx,
                     idx -> {
+                        if (idx == null || idx < 0 || idx > 2) return;
                         boolean nextPyq = idx == 1;
                         boolean nextFlagged = idx == 2;
                         if (pyqOnly != nextPyq || flaggedOnly != nextFlagged) {
@@ -484,6 +485,9 @@ public class EveAdminQuestionsFragment extends BaseFragment {
     }
 
     private void onClick(UItem item, View view, int position, float x, float y) {
+        if (item == null) {
+            return;
+        }
         if (item.id == ID_RETRY) {
             reload();
         } else if (item.id == ID_BULK_IMPORT_ROW) {

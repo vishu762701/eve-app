@@ -408,7 +408,7 @@ public class EveAdminStudentsFragment extends BaseFragment {
                 },
                 filterIdx,
                 idx -> {
-                    if (idx >= 0 && idx < filterKeys.length && !Objects.equals(currentFilter, filterKeys[idx])) {
+                    if (idx != null && idx >= 0 && idx < filterKeys.length && !Objects.equals(currentFilter, filterKeys[idx])) {
                         currentFilter = filterKeys[idx];
                         loadPage(1, false);
                     }
@@ -508,6 +508,9 @@ public class EveAdminStudentsFragment extends BaseFragment {
     }
 
     private void onClick(UItem item, View view, int position, float x, float y) {
+        if (item == null) {
+            return;
+        }
         if (item.id == ID_RETRY) {
             reload();
         } else if (item.id == ID_LOAD_MORE) {

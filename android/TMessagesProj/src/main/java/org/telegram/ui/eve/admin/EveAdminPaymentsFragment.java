@@ -366,6 +366,9 @@ public class EveAdminPaymentsFragment extends BaseFragment {
     }
 
     private void onClick(UItem item, View view, int position, float x, float y) {
+        if (item == null) {
+            return;
+        }
         if (item.id == ID_RETRY) {
             reload();
             return;
@@ -472,10 +475,10 @@ public class EveAdminPaymentsFragment extends BaseFragment {
             setHasOwnBackground(true);
             EveAdminUiChrome.Chrome chrome = EveAdminUiChrome.setup(
                     this, context, simpleActionBar, getBaseSimpleGlass(), glassEngine, getResourceProvider(),
-                    "Order Detail", tx.orderId, true, true,
+                    "Order Detail", tx != null ? tx.orderId : "", true, true,
                     this::fillItems,
                     (item, v, pos, x, y) -> {
-                        if (item.id == ID_COPY_ORDER_ID && AndroidUtilities.addToClipboard(tx.orderId)) {
+                        if (item != null && tx != null && item.id == ID_COPY_ORDER_ID && AndroidUtilities.addToClipboard(tx.orderId)) {
                             BulletinFactory.of(this).createCopyBulletin("Order ID copied").show();
                         }
                     },

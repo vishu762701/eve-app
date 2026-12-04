@@ -393,6 +393,9 @@ public class EveAdminInsightsAndSystemFragment extends BaseFragment {
     }
 
     private void onClick(UItem item, View view, int position, float x, float y) {
+        if (item == null) {
+            return;
+        }
         switch (item.id) {
             case ID_EXAM_ANALYTICS:
                 EveAdminUiChrome.safePresentFragment(this, new EveAdminExamAnalyticsFragment());

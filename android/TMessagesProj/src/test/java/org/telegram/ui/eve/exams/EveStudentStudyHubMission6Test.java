@@ -7,35 +7,210 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import android.app.Application;
+import android.content.Context;
+import android.location.Location;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.View;
+import android.widget.TextView;
 
+import androidx.core.util.Consumer;
 import androidx.test.core.app.ApplicationProvider;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
+import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
 import org.telegram.messenger.ApplicationLoader;
+import org.telegram.messenger.ILocationServiceProvider;
+import org.telegram.ui.ActionBar.SimpleActionBar;
+import org.telegram.ui.Components.UItem;
+import org.telegram.ui.Components.UniversalAdapter;
+import org.telegram.ui.IntroActivity;
 import org.telegram.ui.PremiumPreviewFragment;
+import org.telegram.ui.eve.admin.EveAdminLeaderboardThemeTest;
 import org.telegram.ui.eve.premium.EvePremiumRepository;
 
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
 /**
  * Mission 6 regression tests covering Student Study Hub JSON parsers,
- * streak/daily goal math, bookmark personal notes, bilingual question detection,
+ * fragment lifecycle & SimpleGlass chrome contract, streak/daily goal math,
+ * bookmark personal notes, bilingual question detection,
  * Rank/Percentile & topper gap prediction, and Premium expiry reminder gating.
  */
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 35, manifest = Config.NONE, application = Application.class)
+@Config(
+        sdk = 35,
+        manifest = Config.NONE,
+        application = Application.class,
+        shadows = {
+                EveAdminLeaderboardThemeTest.ShadowConnectionsManager.class,
+                EveAdminLeaderboardThemeTest.ShadowMessagesStorage.class,
+                EveAdminLeaderboardThemeTest.ShadowLocalization.class,
+                EveAdminLeaderboardThemeTest.ShadowLocationController.class
+        }
+)
 public class EveStudentStudyHubMission6Test {
+
+    @After
+    public void tearDown() {
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+    }
 
     @Before
     public void setUp() {
-        ApplicationLoader.applicationContext = ApplicationProvider.getApplicationContext();
+        Context appContext = ApplicationProvider.getApplicationContext();
+        ApplicationLoader.applicationContext = appContext;
+        ApplicationLoader.applicationHandler = new Handler(Looper.getMainLooper());
+        if (ApplicationLoader.applicationLoaderInstance == null) {
+            ApplicationLoader.applicationLoaderInstance = new ApplicationLoader() {
+                @Override
+                protected String onGetApplicationId() {
+                    return "com.eve.app";
+                }
+
+                @Override
+                protected ILocationServiceProvider onCreateLocationServiceProvider() {
+                    return new ILocationServiceProvider() {
+                        @Override public void init(Context context) {}
+                        @Override public ILocationRequest onCreateLocationRequest() {
+                            return new ILocationRequest() {
+                                @Override public void setPriority(int priority) {}
+                                @Override public void setInterval(long interval) {}
+                                @Override public void setFastestInterval(long interval) {}
+                            };
+                        }
+                        @Override public IMapApiClient onCreateLocationServicesAPI(
+                                Context context,
+                                IAPIConnectionCallbacks connectionCallbacks,
+                                IAPIOnConnectionFailedListener failedListener) {
+                            return new IMapApiClient() {
+                                @Override public void connect() {}
+                                @Override public void disconnect() {}
+                            };
+                        }
+                        @Override public boolean checkServices() { return false; }
+                        @Override public void getLastLocation(Consumer<Location> callback) {}
+                        @Override public void requestLocationUpdates(ILocationRequest request, ILocationListener locationListener) {}
+                        @Override public void removeLocationUpdates(ILocationListener locationListener) {}
+                        @Override public void checkLocationSettings(ILocationRequest request, Consumer<Integer> callback) {}
+                    };
+                }
+            };
+        }
+    }
+
+    @Test
+    public void studyHubFragment_lifecycleCreateFillDestroy_enforcesSimpleGlassAndOmitsVirtualRooms() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        EveStudyHubFragment fragment = new EveStudyHubFragment();
+
+        Method useSimpleActionBar = EveStudyHubFragment.class.getDeclaredMethod("useSimpleActionBar");
+        useSimpleActionBar.setAccessible(true);
+        assertTrue((Boolean) useSimpleActionBar.invoke(fragment));
+
+        Method useFade = EveStudyHubFragment.class.getDeclaredMethod("useFadeDrawableForActionBar");
+        useFade.setAccessible(true);
+        assertFalse((Boolean) useFade.invoke(fragment));
+
+        assertTrue(fragment.isSupportEdgeToEdge());
+        assertFalse(fragment.drawEdgeNavigationBar());
+        assertTrue(fragment.onFragmentCreate());
+
+        SimpleActionBar bar = fragment.createSimpleActionBar(context);
+        assertNotNull(bar);
+
+        View root = fragment.createView(context);
+        assertNotNull(root);
+
+        Method getList = EveStudyHubFragment.class.getDeclaredMethod("getListViewForSimpleGlass");
+        getList.setAccessible(true);
+        assertNotNull(getList.invoke(fragment));
+
+        // Verify fillItems with empty/null state and with populated summary + bookmarks
+        Method fillItems = EveStudyHubFragment.class.getDeclaredMethod("fillItems", ArrayList.class, UniversalAdapter.class);
+        fillItems.setAccessible(true);
+
+        ArrayList<UItem> emptyItems = new ArrayList<>();
+        fillItems.invoke(fragment, emptyItems, null);
+        assertFalse(emptyItems.isEmpty());
+
+        Field summaryField = EveStudyHubFragment.class.getDeclaredField("summary");
+        summaryField.setAccessible(true);
+        summaryField.set(fragment, new EveExamModels.StudyHubSummary(
+                3, 5, "2026-12-03", "2026-12-03", 1, 10, 20, 1733210000000L, 1,
+                Collections.singletonList(new EveExamModels.StudyTopicStat("Polity", 10, 8, 2, 6, 25)),
+                Collections.singletonList(new EveExamModels.StudyWrongQuestion(
+                        "q-1", "Fundamental Rights?", "", "B", "Part II", "", "C", "Part III", "",
+                        "Part III.", "", "Polity", "ssc", "SSC CGL", 1733210000000L, false, 0, ""))));
+
+        Field bookmarksField = EveStudyHubFragment.class.getDeclaredField("bookmarks");
+        bookmarksField.setAccessible(true);
+        bookmarksField.set(fragment, Collections.singletonList(
+                new EveExamModels.BookmarkedQuestion(
+                        "q-b1", "upsc", "UPSC", 1, "Capital of India?", "", "A", "B", "C", "D",
+                        "", "", "", "", "A", "New Delhi", "", "Geography", false, 0, "",
+                        1733210000000L, "Revise GK", 1733210000000L)));
+
+        ArrayList<UItem> populatedItems = new ArrayList<>();
+        fillItems.invoke(fragment, populatedItems, null);
+
+        boolean hasStreakHeader = false;
+        boolean hasWeakTopicsHeader = false;
+        boolean hasWrongHeader = false;
+        boolean hasBookmarksHeader = false;
+        boolean hasRoomsHeader = false;
+        for (UItem item : populatedItems) {
+            if (item != null && item.text != null) {
+                String txt = item.text.toString();
+                if (txt.contains("Daily Study Streak")) hasStreakHeader = true;
+                if (txt.contains("Weak Topics")) hasWeakTopicsHeader = true;
+                if (txt.contains("Wrong-Answer Revision")) hasWrongHeader = true;
+                if (txt.contains("Bookmarks & Personal Notes")) hasBookmarksHeader = true;
+                if (txt.contains("Study Groups & Channels")) hasRoomsHeader = true;
+            }
+        }
+        assertTrue(hasStreakHeader);
+        assertTrue(hasWeakTopicsHeader);
+        assertTrue(hasWrongHeader);
+        assertTrue(hasBookmarksHeader);
+        assertFalse("Study Groups & Channels section must stay removed", hasRoomsHeader);
+
+        // Exercise null-safe onClick without ParentLayout
+        Method onClick = EveStudyHubFragment.class.getDeclaredMethod("onClick", UItem.class, View.class, int.class, float.class, float.class);
+        onClick.setAccessible(true);
+        onClick.invoke(fragment, null, null, 0, 0f, 0f);
+        onClick.invoke(fragment, UItem.asHeader("noop"), null, 0, 0f, 0f);
+
+        fragment.onFragmentDestroy();
+    }
+
+    @Test
+    public void introActivity_neverShowsHindiContinueSwitchText() throws Exception {
+        IntroActivity intro = new IntroActivity();
+        Field tvField = IntroActivity.class.getDeclaredField("switchLanguageTextView");
+        tvField.setAccessible(true);
+        TextView tv = new TextView(ApplicationProvider.getApplicationContext());
+        tv.setText("हिन्दी में जारी रखें");
+        tv.setVisibility(View.VISIBLE);
+        tvField.set(intro, tv);
+
+        Method checkContinue = IntroActivity.class.getDeclaredMethod("checkContinueText");
+        checkContinue.setAccessible(true);
+        checkContinue.invoke(intro);
+
+        assertEquals(View.GONE, tv.getVisibility());
+        assertEquals("", tv.getText().toString());
     }
 
     @Test

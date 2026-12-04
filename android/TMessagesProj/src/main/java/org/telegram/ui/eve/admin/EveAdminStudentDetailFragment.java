@@ -301,6 +301,9 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
 
     private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
         EveAdminUiChrome.addTopSpace(items);
+        if (student == null) {
+            return;
+        }
 
         String handleSub = !student.username.isEmpty()
                 ? "@" + student.username
@@ -490,6 +493,9 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
     }
 
     private void onClick(UItem item, View view, int position, float x, float y) {
+        if (item == null || student == null) {
+            return;
+        }
         switch (item.id) {
             case ID_INFO_EMAIL:
                 copyField("Email", student.email);

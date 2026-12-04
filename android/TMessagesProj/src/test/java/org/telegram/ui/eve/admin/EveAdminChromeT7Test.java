@@ -129,7 +129,7 @@ public class EveAdminChromeT7Test {
     }
 
     @Test
-    public void sendBroadcast_omitsDispatchedToTelegramFlag() throws Exception {
+    public void sendBroadcast_setsDispatchedToTelegramFlagOnlyWhenDispatched() throws Exception {
         AtomicReference<String> sentBody = new AtomicReference<>();
         EveBackendClient client = new EveBackendClient("https://eve-backend.anyqueairdrop.workers.dev", (method, url, token, body) -> {
             sentBody.set(body);
@@ -137,8 +137,12 @@ public class EveAdminChromeT7Test {
         });
         EveAdminRepository repo = new EveAdminRepository(client);
         repo.sendBroadcast("jwt-1", "Heading", "Hello", "", "", 0, "", 0L, true);
-        JSONObject payload = new JSONObject(sentBody.get());
-        assertFalse(payload.has("dispatchedToTelegram"));
+        JSONObject dispatchedPayload = new JSONObject(sentBody.get());
+        assertTrue(dispatchedPayload.optBoolean("dispatchedToTelegram", false));
+
+        repo.sendBroadcast("jwt-1", "Heading", "Scheduled", "", "", 0, "", 1700000000000L, false);
+        JSONObject pendingPayload = new JSONObject(sentBody.get());
+        assertFalse(pendingPayload.has("dispatchedToTelegram"));
     }
 
     @Test
@@ -190,5 +194,31 @@ public class EveAdminChromeT7Test {
         assertEquals("EVE Updates [tg_emoji:5368324170671202286:✨]", args.getString("eve_channel_name"));
         assertEquals("https://cdn.example/a.png", args.getString("eve_channel_avatar_url"));
         assertEquals("tg_anim:5368324170671202286:FF112233|1x", args.getString("eve_channel_avatar_emoji"));
+    }
+
+    @Test
+    public void announcements_sanitizeUsernameAndVirtualRoomClassesRemoved() throws Exception {
+        assertEquals("eve_updates", EveTelegramSessionManager.sanitizeUsernameForResolve("https://t.me/eve_updates?start=1"));
+        assertEquals("eve_updates", EveTelegramSessionManager.sanitizeUsernameForResolve("@eve_updates"));
+        assertEquals("", EveTelegramSessionManager.sanitizeUsernameForResolve("invalid space"));
+
+        assertNotNull(org.telegram.ui.Components.ChatAvatarContainer.class.getMethod("setEveHeaderLocked", boolean.class));
+        assertNotNull(org.telegram.ui.Components.ChatAvatarContainer.class.getMethod("setEveHideSubtitle", boolean.class));
+
+        ClassLoader cl = EveAdminChromeT7Test.class.getClassLoader();
+        for (String removed : new String[] {
+                "org.telegram.ui.eve.rooms.EveVirtualPeerRegistry",
+                "org.telegram.ui.eve.rooms.EveVirtualChatTransport",
+                "org.telegram.ui.eve.rooms.EveVirtualMessageMapper",
+                "org.telegram.ui.eve.admin.EveAdminRoomsFragment"
+        }) {
+            boolean found = true;
+            try {
+                Class.forName(removed, false, cl);
+            } catch (ClassNotFoundException expected) {
+                found = false;
+            }
+            assertFalse("Virtual room class should be removed: " + removed, found);
+        }
     }
 }

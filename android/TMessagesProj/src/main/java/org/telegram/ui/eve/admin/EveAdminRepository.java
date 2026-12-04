@@ -665,6 +665,18 @@ public final class EveAdminRepository {
         return content.deleteAnnouncementChannelAvatar(token);
     }
 
+    public EveAdminModels.AppConfigModel uploadMaintenanceAvatar(String token, byte[] imageBytes, String mimeType, String avatarEmojiDescriptor) throws EveBackendClient.BackendException {
+        return content.uploadMaintenanceAvatar(token, imageBytes, mimeType, avatarEmojiDescriptor);
+    }
+
+    public EveAdminModels.AppConfigModel updateMaintenanceAvatarEmoji(String token, String avatarEmojiDescriptor, boolean preserveAvatarUrl) throws EveBackendClient.BackendException {
+        return content.updateMaintenanceAvatarEmoji(token, avatarEmojiDescriptor, preserveAvatarUrl);
+    }
+
+    public EveAdminModels.AppConfigModel deleteMaintenanceAvatar(String token) throws EveBackendClient.BackendException {
+        return content.deleteMaintenanceAvatar(token);
+    }
+
     public List<EveAdminModels.FeedbackMessageItem> fetchFeedbackMessages(String token) throws EveBackendClient.BackendException {
         return content.fetchFeedbackMessages(token);
     }

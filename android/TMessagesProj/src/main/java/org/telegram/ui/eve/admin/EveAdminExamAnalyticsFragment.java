@@ -316,7 +316,11 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
 
         final int[] dayValues = new int[]{7, 30, 0};
         int rangeIdx = selectedDays == 7 ? 0 : (selectedDays == 30 ? 1 : 2);
-        items.add(UItem.asSlideView(new String[]{"7 Days", "30 Days", "All Time"}, rangeIdx, idx -> selectDays(dayValues[idx])));
+        items.add(UItem.asSlideView(new String[]{"7 Days", "30 Days", "All Time"}, rangeIdx, idx -> {
+            if (idx != null && idx >= 0 && idx < dayValues.length) {
+                selectDays(dayValues[idx]);
+            }
+        }));
         items.add(UItem.asShadow(null));
 
         if (!errorText.isEmpty()) {
@@ -555,6 +559,9 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
     }
 
     private void onClick(UItem item, View view, int position, float x, float y) {
+        if (item == null) {
+            return;
+        }
         if (item.id == ID_RETRY) {
             reload();
             return;

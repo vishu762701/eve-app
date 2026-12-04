@@ -428,6 +428,7 @@ public class IntroActivity extends BaseFragment implements NotificationCenter.No
         switchLanguageTextView = new TextView(context);
         switchLanguageTextView.setGravity(Gravity.CENTER);
         switchLanguageTextView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
+        switchLanguageTextView.setVisibility(View.GONE);
         frameContainerView.addView(switchLanguageTextView, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, 30, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, 0, 0, 0, 20));
         switchLanguageTextView.setOnClickListener(v -> {
             if (startPressed || localeInfo == null) {
@@ -509,21 +510,10 @@ public class IntroActivity extends BaseFragment implements NotificationCenter.No
     }
 
     private void checkContinueText() {
-        // EVE-PATCH: Offer local English/Hindi switch on Onboarding without calling Telegram langpack MTProto RPCs.
-        LocaleController.LocaleInfo englishInfo = LocaleController.getInstance().getLanguageFromDict("en");
-        LocaleController.LocaleInfo hindiInfo = LocaleController.getInstance().getLanguageFromDict(LocaleController.EVE_HINDI_LANGUAGE_CODE);
-        LocaleController.LocaleInfo currentLocaleInfo = LocaleController.getInstance().getCurrentLocaleInfo();
-        String currentCode = currentLocaleInfo != null ? currentLocaleInfo.shortName : "en";
-        if (LocaleController.EVE_HINDI_LANGUAGE_CODE.equalsIgnoreCase(currentCode) && englishInfo != null) {
-            localeInfo = englishInfo;
-            switchLanguageTextView.setText("Continue in English");
-            switchLanguageTextView.setVisibility(View.VISIBLE);
-        } else if (hindiInfo != null) {
-            localeInfo = hindiInfo;
-            switchLanguageTextView.setText("हिन्दी में जारी रखें");
-            switchLanguageTextView.setVisibility(View.VISIBLE);
-        } else {
-            localeInfo = null;
+        // EVE-PATCH: Permanently hide onboarding language switcher ("हिन्दी में जारी रखें") — app UI is English-only.
+        localeInfo = null;
+        if (switchLanguageTextView != null) {
+            switchLanguageTextView.setText("");
             switchLanguageTextView.setVisibility(View.GONE);
         }
     }

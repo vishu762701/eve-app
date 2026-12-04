@@ -245,6 +245,30 @@ async function handleUpdateAppConfig(c: Context<AdminAppEnv>) {
     maintenanceAdminBypass = rawAdminBypassProvided;
   }
 
+  const rawMaintAvatarProvided =
+    body.maintenance_avatar_url !== undefined ? body.maintenance_avatar_url : body.maintenanceAvatarUrl;
+  let maintenanceAvatarUrl = String(
+    prevConfig.maintenance_avatar_url ?? prevConfig.maintenanceAvatarUrl ?? ""
+  ).trim();
+  if (rawMaintAvatarProvided !== undefined && rawMaintAvatarProvided !== null) {
+    if (typeof rawMaintAvatarProvided !== "string" || rawMaintAvatarProvided.length > 1024) {
+      return adminError(c, 400, "INVALID_MAINTENANCE_AVATAR", "maintenanceAvatarUrl must be a string up to 1024 characters");
+    }
+    maintenanceAvatarUrl = rawMaintAvatarProvided.trim();
+  }
+
+  const rawMaintAvatarEmojiProvided =
+    body.maintenance_avatar_emoji !== undefined ? body.maintenance_avatar_emoji : body.maintenanceAvatarEmoji;
+  let maintenanceAvatarEmoji = String(
+    prevConfig.maintenance_avatar_emoji ?? prevConfig.maintenanceAvatarEmoji ?? ""
+  ).trim();
+  if (rawMaintAvatarEmojiProvided !== undefined && rawMaintAvatarEmojiProvided !== null) {
+    if (typeof rawMaintAvatarEmojiProvided !== "string" || rawMaintAvatarEmojiProvided.length > 128) {
+      return adminError(c, 400, "INVALID_MAINTENANCE_AVATAR", "maintenanceAvatarEmoji must be a string up to 128 characters");
+    }
+    maintenanceAvatarEmoji = rawMaintAvatarEmojiProvided.trim();
+  }
+
   // 4. Validate default_publish_mode (Global default: 'draft' or 'live' only)
   const rawPubProvided =
     body.default_publish_mode !== undefined ? body.default_publish_mode : body.defaultPublishMode;
@@ -432,6 +456,14 @@ async function handleUpdateAppConfig(c: Context<AdminAppEnv>) {
     configObj.maintenance_admin_bypass = maintenanceAdminBypass;
     configObj.maintenanceAdminBypass = maintenanceAdminBypass;
   }
+  if (rawMaintAvatarProvided !== undefined || prevConfig.maintenance_avatar_url !== undefined || prevConfig.maintenanceAvatarUrl !== undefined) {
+    configObj.maintenance_avatar_url = maintenanceAvatarUrl;
+    configObj.maintenanceAvatarUrl = maintenanceAvatarUrl;
+  }
+  if (rawMaintAvatarEmojiProvided !== undefined || prevConfig.maintenance_avatar_emoji !== undefined || prevConfig.maintenanceAvatarEmoji !== undefined) {
+    configObj.maintenance_avatar_emoji = maintenanceAvatarEmoji;
+    configObj.maintenanceAvatarEmoji = maintenanceAvatarEmoji;
+  }
   if (rawEnabledProvided !== undefined || prevConfig.ai_enabled_providers !== undefined) {
     configObj.ai_enabled_providers = aiEnabledProviders;
     configObj.aiEnabledProviders = aiEnabledProviders;
@@ -502,6 +534,14 @@ async function handleUpdateAppConfig(c: Context<AdminAppEnv>) {
   if (rawAdminBypassProvided !== undefined && rawAdminBypassProvided !== null) {
     patch.maintenance_admin_bypass = maintenanceAdminBypass;
     patch.maintenanceAdminBypass = maintenanceAdminBypass;
+  }
+  if (rawMaintAvatarProvided !== undefined && rawMaintAvatarProvided !== null) {
+    patch.maintenance_avatar_url = maintenanceAvatarUrl;
+    patch.maintenanceAvatarUrl = maintenanceAvatarUrl;
+  }
+  if (rawMaintAvatarEmojiProvided !== undefined && rawMaintAvatarEmojiProvided !== null) {
+    patch.maintenance_avatar_emoji = maintenanceAvatarEmoji;
+    patch.maintenanceAvatarEmoji = maintenanceAvatarEmoji;
   }
   if (rawPubProvided !== undefined && rawPubProvided !== null) {
     patch.default_publish_mode = defaultPublishMode;
@@ -717,19 +757,52 @@ adminConfigRoutes.put("/announcement-channel", async (c) => {
   return c.json({ success: true, data: updated });
 });
 
-// POST /api/admin/announcement-channel/avatar - Upload Home Announcements Channel circular avatar
-adminConfigRoutes.post("/announcement-channel/avatar", async (c) => {
+interface ConfigAvatarTarget {
+  storagePrefix: string;
+  proxyPath: string;
+  urlSnake: "announcement_channel_avatar_url" | "maintenance_avatar_url";
+  urlCamel: "announcementChannelAvatarUrl" | "maintenanceAvatarUrl";
+  emojiSnake: "announcement_channel_avatar_emoji" | "maintenance_avatar_emoji";
+  emojiCamel: "announcementChannelAvatarEmoji" | "maintenanceAvatarEmoji";
+  auditUpdateAction: string;
+  auditDeleteAction: string;
+  label: string;
+}
+
+const ANNOUNCEMENT_AVATAR_TARGET: ConfigAvatarTarget = {
+  storagePrefix: "channel-avatars/",
+  proxyPath: "/api/announcement-channel/avatar",
+  urlSnake: "announcement_channel_avatar_url",
+  urlCamel: "announcementChannelAvatarUrl",
+  emojiSnake: "announcement_channel_avatar_emoji",
+  emojiCamel: "announcementChannelAvatarEmoji",
+  auditUpdateAction: "ANNOUNCEMENT_CHANNEL_AVATAR_UPDATED",
+  auditDeleteAction: "ANNOUNCEMENT_CHANNEL_AVATAR_DELETED",
+  label: "Announcements channel",
+};
+
+const MAINTENANCE_AVATAR_TARGET: ConfigAvatarTarget = {
+  storagePrefix: "maintenance-avatars/",
+  proxyPath: "/api/maintenance/avatar",
+  urlSnake: "maintenance_avatar_url",
+  urlCamel: "maintenanceAvatarUrl",
+  emojiSnake: "maintenance_avatar_emoji",
+  emojiCamel: "maintenanceAvatarEmoji",
+  auditUpdateAction: "MAINTENANCE_AVATAR_UPDATED",
+  auditDeleteAction: "MAINTENANCE_AVATAR_DELETED",
+  label: "Maintenance screen",
+};
+
+async function handleConfigAvatarUpload(c: Context<AdminAppEnv>, target: ConfigAvatarTarget) {
   const user = c.get("user");
   const db = c.env.DB;
-  if (!(await requireAnnouncementChannelEditor(db, user?.email, c.env))) {
-    return adminError(c, 403, "MISSING_PERMISSION", "Missing send_broadcasts or config permission");
-  }
   const parsed = await parseAvatarUploadPayload(c);
   if (parsed.error) {
     return adminError(c, 400, "INVALID_AVATAR_UPLOAD", parsed.error);
   }
   const prev = await readAppConfig(db).catch(() => normalizeAppConfigObject({}));
-  const oldKey = extractStorageAvatarKey(prev.announcementChannelAvatarUrl, "channel-avatars/");
+  const prevAvatarUrl = prev[target.urlCamel] || "";
+  const oldKey = extractStorageAvatarKey(prevAvatarUrl, target.storagePrefix);
   const storage = new AssetStorage(c.env);
 
   if (parsed.imageBytes === null) {
@@ -738,17 +811,17 @@ adminConfigRoutes.post("/announcement-channel/avatar", async (c) => {
       return adminError(c, 400, "AVATAR_PAYLOAD_REQUIRED", "Provide an avatar image file, base64 payload, or avatarEmoji");
     }
     const preserveAvatarUrl = parsed.parsedBody?.preserveAvatarUrl === true;
-    const nextAvatarUrl = preserveAvatarUrl ? (prev.announcementChannelAvatarUrl || "") : "";
+    const nextAvatarUrl = preserveAvatarUrl ? prevAvatarUrl : "";
     const updated = normalizeAppConfigObject({
       ...prev,
-      announcement_channel_avatar_url: nextAvatarUrl,
-      announcement_channel_avatar_emoji: emojiRaw,
+      [target.urlSnake]: nextAvatarUrl,
+      [target.emojiSnake]: emojiRaw,
     });
     const patch = {
-      announcement_channel_avatar_url: nextAvatarUrl,
-      announcementChannelAvatarUrl: nextAvatarUrl,
-      announcement_channel_avatar_emoji: emojiRaw,
-      announcementChannelAvatarEmoji: emojiRaw,
+      [target.urlSnake]: nextAvatarUrl,
+      [target.urlCamel]: nextAvatarUrl,
+      [target.emojiSnake]: emojiRaw,
+      [target.emojiCamel]: emojiRaw,
     };
     const saveStmt = db
       .prepare(
@@ -756,8 +829,8 @@ adminConfigRoutes.post("/announcement-channel/avatar", async (c) => {
       )
       .bind(JSON.stringify(updated), Date.now(), user?.email || "admin", JSON.stringify(patch));
     const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
-      actionType: "ANNOUNCEMENT_CHANNEL_AVATAR_UPDATED",
-      description: "Updated Announcements channel emoji avatar",
+      actionType: target.auditUpdateAction,
+      description: `Updated ${target.label} emoji avatar`,
       targetType: "app_content",
       targetId: "app_config",
       metadata: { mode: "emoji", avatarEmoji: emojiRaw, preserveAvatarUrl },
@@ -777,21 +850,21 @@ adminConfigRoutes.post("/announcement-channel/avatar", async (c) => {
     return adminError(c, 400, "UNSUPPORTED_AVATAR_FORMAT", "Supported avatar formats: JPEG, PNG, WebP, GIF (max 5MB)");
   }
 
-  const storagePath = `channel-avatars/${crypto.randomUUID()}.${detected.ext}`;
+  const storagePath = `${target.storagePrefix}${crypto.randomUUID()}.${detected.ext}`;
   const storedLocation = await storage.uploadFile(storagePath, parsed.imageBytes, detected.mime);
-  const avatarUrl = buildAvatarProxyUrl("/api/announcement-channel/avatar", storagePath, storedLocation);
+  const avatarUrl = buildAvatarProxyUrl(target.proxyPath, storagePath, storedLocation);
   const headerEmoji = extractAvatarEmojiFromRequest(c, parsed.parsedBody);
 
   const updated = normalizeAppConfigObject({
     ...prev,
-    announcement_channel_avatar_url: avatarUrl,
-    announcement_channel_avatar_emoji: headerEmoji,
+    [target.urlSnake]: avatarUrl,
+    [target.emojiSnake]: headerEmoji,
   });
   const patch = {
-    announcement_channel_avatar_url: avatarUrl,
-    announcementChannelAvatarUrl: avatarUrl,
-    announcement_channel_avatar_emoji: headerEmoji,
-    announcementChannelAvatarEmoji: headerEmoji,
+    [target.urlSnake]: avatarUrl,
+    [target.urlCamel]: avatarUrl,
+    [target.emojiSnake]: headerEmoji,
+    [target.emojiCamel]: headerEmoji,
   };
   const saveStmt = db
     .prepare(
@@ -799,8 +872,8 @@ adminConfigRoutes.post("/announcement-channel/avatar", async (c) => {
     )
     .bind(JSON.stringify(updated), Date.now(), user?.email || "admin", JSON.stringify(patch));
   const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
-    actionType: "ANNOUNCEMENT_CHANNEL_AVATAR_UPDATED",
-    description: `Updated Announcements channel avatar (${detected.ext.toUpperCase()})`,
+    actionType: target.auditUpdateAction,
+    description: `Updated ${target.label} avatar (${detected.ext.toUpperCase()})`,
     targetType: "app_content",
     targetId: "app_config",
     metadata: { mime: detected.mime },
@@ -808,11 +881,11 @@ adminConfigRoutes.post("/announcement-channel/avatar", async (c) => {
   try {
     await runBatch(db, [saveStmt, auditStmt]);
   } catch (err) {
-    console.error("[admin/announcement-channel/avatar] persist failed:", err);
+    console.error(`[admin/${target.storagePrefix}] persist failed:`, err);
     try {
       await storage.deleteFiles([storagePath]);
     } catch {}
-    return adminError(c, 409, "AVATAR_SAVE_CONFLICT", "Could not save channel avatar; please retry");
+    return adminError(c, 409, "AVATAR_SAVE_CONFLICT", "Could not save avatar; please retry");
   }
   if (oldKey && oldKey !== storagePath) {
     try {
@@ -821,27 +894,23 @@ adminConfigRoutes.post("/announcement-channel/avatar", async (c) => {
   }
   await purgeEdgeCache(c, ["/api/app-config"]);
   return c.json({ success: true, data: updated });
-});
+}
 
-// DELETE /api/admin/announcement-channel/avatar - Clear Home Announcements Channel avatar
-adminConfigRoutes.delete("/announcement-channel/avatar", async (c) => {
+async function handleConfigAvatarDelete(c: Context<AdminAppEnv>, target: ConfigAvatarTarget) {
   const user = c.get("user");
   const db = c.env.DB;
-  if (!(await requireAnnouncementChannelEditor(db, user?.email, c.env))) {
-    return adminError(c, 403, "MISSING_PERMISSION", "Missing send_broadcasts or config permission");
-  }
   const prev = await readAppConfig(db).catch(() => normalizeAppConfigObject({}));
-  const oldKey = extractStorageAvatarKey(prev.announcementChannelAvatarUrl, "channel-avatars/");
+  const oldKey = extractStorageAvatarKey(prev[target.urlCamel] || "", target.storagePrefix);
   const updated = normalizeAppConfigObject({
     ...prev,
-    announcement_channel_avatar_url: "",
-    announcement_channel_avatar_emoji: "",
+    [target.urlSnake]: "",
+    [target.emojiSnake]: "",
   });
   const patch = {
-    announcement_channel_avatar_url: "",
-    announcementChannelAvatarUrl: "",
-    announcement_channel_avatar_emoji: "",
-    announcementChannelAvatarEmoji: "",
+    [target.urlSnake]: "",
+    [target.urlCamel]: "",
+    [target.emojiSnake]: "",
+    [target.emojiCamel]: "",
   };
   const saveStmt = db
     .prepare(
@@ -849,8 +918,8 @@ adminConfigRoutes.delete("/announcement-channel/avatar", async (c) => {
     )
     .bind(JSON.stringify(updated), Date.now(), user?.email || "admin", JSON.stringify(patch));
   const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
-    actionType: "ANNOUNCEMENT_CHANNEL_AVATAR_DELETED",
-    description: "Cleared Announcements channel avatar",
+    actionType: target.auditDeleteAction,
+    description: `Cleared ${target.label} avatar`,
     targetType: "app_content",
     targetId: "app_config",
   });
@@ -862,6 +931,34 @@ adminConfigRoutes.delete("/announcement-channel/avatar", async (c) => {
     } catch {}
   }
   return c.json({ success: true, data: updated });
+}
+
+// POST /api/admin/announcement-channel/avatar - Upload Home Announcements Channel circular avatar
+adminConfigRoutes.post("/announcement-channel/avatar", async (c) => {
+  const user = c.get("user");
+  if (!(await requireAnnouncementChannelEditor(c.env.DB, user?.email, c.env))) {
+    return adminError(c, 403, "MISSING_PERMISSION", "Missing send_broadcasts or config permission");
+  }
+  return handleConfigAvatarUpload(c, ANNOUNCEMENT_AVATAR_TARGET);
+});
+
+// DELETE /api/admin/announcement-channel/avatar - Clear Home Announcements Channel avatar
+adminConfigRoutes.delete("/announcement-channel/avatar", async (c) => {
+  const user = c.get("user");
+  if (!(await requireAnnouncementChannelEditor(c.env.DB, user?.email, c.env))) {
+    return adminError(c, 403, "MISSING_PERMISSION", "Missing send_broadcasts or config permission");
+  }
+  return handleConfigAvatarDelete(c, ANNOUNCEMENT_AVATAR_TARGET);
+});
+
+// POST /api/admin/app-config/maintenance-avatar - Upload Maintenance visual (photo/emoji/sticker)
+adminConfigRoutes.post("/app-config/maintenance-avatar", requirePermission("manage_config_maintenance"), async (c) => {
+  return handleConfigAvatarUpload(c, MAINTENANCE_AVATAR_TARGET);
+});
+
+// DELETE /api/admin/app-config/maintenance-avatar - Clear Maintenance visual back to default Lottie
+adminConfigRoutes.delete("/app-config/maintenance-avatar", requirePermission("manage_config_maintenance"), async (c) => {
+  return handleConfigAvatarDelete(c, MAINTENANCE_AVATAR_TARGET);
 });
 
 // GET /api/admin/floating-link

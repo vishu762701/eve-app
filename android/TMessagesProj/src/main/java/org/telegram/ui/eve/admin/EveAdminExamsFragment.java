@@ -402,7 +402,7 @@ public class EveAdminExamsFragment extends BaseFragment {
                     new String[]{"All", "Live", "Paused", "Draft", "Archived"},
                     statusFilter,
                     idx -> {
-                        if (statusFilter != idx) {
+                        if (idx != null && idx >= 0 && idx <= 4 && statusFilter != idx) {
                             if (reorderMode) toggleReorderMode(false);
                             statusFilter = idx;
                             applyFilter();
@@ -514,7 +514,7 @@ public class EveAdminExamsFragment extends BaseFragment {
     }
 
     private void onClick(UItem item, View view, int position, float x, float y) {
-        if (reorderMode) return;
+        if (item == null || reorderMode) return;
         if (item.id == ID_RETRY) {
             reload();
         } else if (item.id >= BASE_EXAM_ID) {

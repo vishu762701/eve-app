@@ -18,6 +18,9 @@ import org.telegram.messenger.AuthTokensHelper;
 import org.telegram.messenger.CallReceiver;
 
 import android.app.Application;
+import android.content.Context;
+import android.view.View;
+import android.widget.TextView;
 
 import androidx.test.core.app.ApplicationProvider;
 
@@ -401,5 +404,62 @@ public class EveAuthSuiteTest {
         assertEquals("EV-5T9X1B", roundTrip.eveId);
         assertFalse(org.telegram.messenger.UserConfig.getInstance(0).isClientActivated());
         assertNotNull(EveSignInFragment.class);
+    }
+
+    @Test
+    public void appConfigResult_roundTripsMaintenanceVisualFields() throws Exception {
+        JSONObject snakeJson = new JSONObject()
+                .put("maintenance_mode", true)
+                .put("maintenance_message", "Upgrading DB")
+                .put("maintenance_eta", "9:00 PM IST")
+                .put("maintenance_banner_type", "warning")
+                .put("maintenance_avatar_url", "/api/maintenance/avatar?k=maintenance-avatars/pic.png")
+                .put("maintenance_avatar_emoji", "tg_anim:5368324170671202286:ff5a8fbb,ff3e709c");
+
+        EveBackendClient.AppConfigResult parsed = EveBackendClient.AppConfigResult.fromJson(snakeJson);
+        assertTrue(parsed.maintenanceMode);
+        assertEquals("Upgrading DB", parsed.maintenanceMessage);
+        assertEquals("9:00 PM IST", parsed.maintenanceEta);
+        assertEquals("warning", parsed.maintenanceBannerType);
+        assertEquals("/api/maintenance/avatar?k=maintenance-avatars/pic.png", parsed.maintenanceAvatarUrl);
+        assertEquals("tg_anim:5368324170671202286:ff5a8fbb,ff3e709c", parsed.maintenanceAvatarEmoji);
+
+        EveBackendClient.AppConfigResult roundTrip = EveBackendClient.AppConfigResult.fromJson(parsed.toJson());
+        assertEquals(parsed.maintenanceAvatarUrl, roundTrip.maintenanceAvatarUrl);
+        assertEquals(parsed.maintenanceAvatarEmoji, roundTrip.maintenanceAvatarEmoji);
+    }
+
+    @Test
+    public void eveMaintenanceFragment_customVisualAndSwitchAccountRenderWithoutGradientDrawable() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        ApplicationLoader.applicationContext = context;
+
+        EveMaintenanceFragment fragment = new EveMaintenanceFragment(
+                "Scheduled upgrade in progress",
+                "10:00 PM IST",
+                "warning",
+                "/api/maintenance/avatar?k=maintenance-avatars/custom.png",
+                "tg_anim:5368324170671202286:ff5a8fbb,ff3e709c",
+                null);
+        assertTrue(fragment.onFragmentCreate());
+        assertFalse(fragment.onBackPressed(true));
+        assertFalse(fragment.isSwipeBackEnabled(null));
+
+        View root = fragment.createView(context);
+        assertNotNull(root);
+
+        java.lang.reflect.Field checkBtnField = EveMaintenanceFragment.class.getDeclaredField("checkButton");
+        checkBtnField.setAccessible(true);
+        TextView checkBtn = (TextView) checkBtnField.get(fragment);
+        assertNotNull(checkBtn);
+        assertEquals("Check Again", checkBtn.getText().toString());
+
+        java.lang.reflect.Field switchBtnField = EveMaintenanceFragment.class.getDeclaredField("switchAccountButton");
+        switchBtnField.setAccessible(true);
+        TextView switchBtn = (TextView) switchBtnField.get(fragment);
+        assertNotNull(switchBtn);
+        assertEquals("Switch Account", switchBtn.getText().toString());
+
+        fragment.onFragmentDestroy();
     }
 }

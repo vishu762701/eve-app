@@ -309,12 +309,12 @@ test("Broadcast animated sticker fields persist, validate, and serialize cleanly
   }
 });
 
-test("POST /api/broadcasts never forwards to Telegram Bot API and bridges cleanly to announcements room", async () => {
+test("POST /api/broadcasts dispatches directly to linked Telegram channel via Bot API unless dispatchedToTelegram=true, and never bridges to virtual rooms", async () => {
   const { sqlite, d1 } = isolatedD1();
   const originalFetch = globalThis.fetch;
   const botCalls = [];
   globalThis.fetch = async (url, init) => {
-    botCalls.push({ url: String(url), body: init?.body ? String(init.body) : null });
+    botCalls.push({ url: String(url), body: init?.body });
     return new Response(JSON.stringify({ ok: true, result: { message_id: 99 } }), {
       status: 200,
       headers: { "Content-Type": "application/json" },
@@ -323,7 +323,7 @@ test("POST /api/broadcasts never forwards to Telegram Bot API and bridges cleanl
   try {
     sqlite.prepare("INSERT INTO admins (email, created_at) VALUES (?, ?)").run("owner@test", 1);
     sqlite.prepare("INSERT INTO admin_rights (email, rights, updated_at) VALUES (?, ?, ?)")
-      .run("owner@test", JSON.stringify(["send_broadcasts", "manage_exams", "manage_generated_tests", "manage_config"]), 1);
+      .run("owner@test", JSON.stringify(["send_broadcasts", "manage_exams", "manage_generated_tests", "manage_config_maintenance"]), 1);
     sqlite.prepare(
       "INSERT INTO app_content (id, title, body, updated_at, updated_by) VALUES ('app_config', 'App Configuration', ?, ?, ?)"
     ).run(
@@ -347,6 +347,7 @@ test("POST /api/broadcasts never forwards to Telegram Bot API and bridges cleanl
     });
     app.route("/api/broadcasts", broadcastRoutes);
 
+    // 1. Server fallback dispatches via Telegram Bot API sendMessage when dispatchedToTelegram is false/omitted
     const res = await app.request("/api/broadcasts", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -357,15 +358,32 @@ test("POST /api/broadcasts never forwards to Telegram Bot API and bridges cleanl
     });
     assert.equal(res.status, 201);
     const body = await res.json();
-    assert.equal(body.data.dispatchedToTelegram, undefined);
-    assert.equal(botCalls.length, 0);
+    assert.equal(body.data.dispatchedToTelegram, true);
+    assert.equal(botCalls.length, 1);
+    assert.ok(botCalls[0].url.endsWith("/bot123456:TEST_BOT_TOKEN/sendMessage"));
+    const sentPayload = JSON.parse(String(botCalls[0].body));
+    assert.equal(sentPayload.chat_id, "@eve_official_chan");
+    assert.ok(sentPayload.text.includes("Alert <1>"));
+    assert.ok(sentPayload.text.includes("Live now 🔥"));
 
-    const bridged = sqlite.prepare("SELECT room_id, sender_name, text, status FROM eve_room_messages WHERE room_id = 'announcements'").get();
-    assert.equal(bridged.room_id, "announcements");
-    assert.equal(bridged.sender_name, "EVE Official");
-    assert.equal(bridged.status, "sent");
-    assert.ok(bridged.text.includes("Alert <1>"));
-    assert.ok(bridged.text.includes("Live now [tg_emoji:5368324170671202286:🔥]"));
+    // 2. When client already sent via Admin MTProto (dispatchedToTelegram=true), Bot API is NOT duplicated
+    const dupRes = await app.request("/api/broadcasts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: "MTProto Sent",
+        message: "Already delivered directly",
+        dispatchedToTelegram: true,
+      }),
+    });
+    assert.equal(dupRes.status, 201);
+    const dupBody = await dupRes.json();
+    assert.equal(dupBody.data.dispatchedToTelegram, true);
+    assert.equal(botCalls.length, 1);
+
+    // 3. Never bridge into virtual eve_room_messages
+    const bridged = sqlite.prepare("SELECT COUNT(*) as cnt FROM eve_room_messages WHERE room_id = 'announcements'").get();
+    assert.equal(Number(bridged.cnt || 0), 0);
   } finally {
     globalThis.fetch = originalFetch;
     sqlite.close();

@@ -248,6 +248,8 @@ export interface NormalizedAppConfig {
   maintenance_end_at: number;
   maintenance_banner_type: MaintenanceBannerType;
   maintenance_admin_bypass: boolean;
+  maintenance_avatar_url: string;
+  maintenance_avatar_emoji: string;
   default_publish_mode: string;
   announcement_channel_name: string;
   announcement_channel_avatar_url: string;
@@ -271,6 +273,8 @@ export interface NormalizedAppConfig {
   maintenanceEndAt: number;
   maintenanceBannerType: MaintenanceBannerType;
   maintenanceAdminBypass: boolean;
+  maintenanceAvatarUrl: string;
+  maintenanceAvatarEmoji: string;
   defaultPublishMode: string;
   announcementChannelName: string;
   announcementChannelAvatarUrl: string;
@@ -374,6 +378,14 @@ export function normalizeAppConfigObject(
   const bypassRaw = src.maintenance_admin_bypass ?? src.maintenanceAdminBypass;
   const maintenanceAdminBypass = bypassRaw === undefined ? true : Boolean(bypassRaw !== false);
 
+  const maintAvatarRaw = src.maintenance_avatar_url ?? src.maintenanceAvatarUrl;
+  const maintenanceAvatarUrl =
+    typeof maintAvatarRaw === "string" ? maintAvatarRaw.trim().slice(0, 1024) : "";
+
+  const maintAvatarEmojiRaw = src.maintenance_avatar_emoji ?? src.maintenanceAvatarEmoji;
+  const maintenanceAvatarEmoji =
+    typeof maintAvatarEmojiRaw === "string" ? maintAvatarEmojiRaw.trim().slice(0, 128) : "";
+
   const pubRaw = typeof (src.default_publish_mode ?? src.defaultPublishMode) === "string"
     ? String(src.default_publish_mode ?? src.defaultPublishMode).trim().toLowerCase()
     : "";
@@ -433,6 +445,8 @@ export function normalizeAppConfigObject(
     maintenance_end_at: maintenanceEndAt,
     maintenance_banner_type: maintenanceBannerType,
     maintenance_admin_bypass: maintenanceAdminBypass,
+    maintenance_avatar_url: maintenanceAvatarUrl,
+    maintenance_avatar_emoji: maintenanceAvatarEmoji,
     default_publish_mode: defaultPublishMode,
     announcement_channel_name: announcementChannelName,
     announcement_channel_avatar_url: announcementChannelAvatarUrl,
@@ -456,6 +470,8 @@ export function normalizeAppConfigObject(
     maintenanceEndAt,
     maintenanceBannerType,
     maintenanceAdminBypass,
+    maintenanceAvatarUrl,
+    maintenanceAvatarEmoji,
     defaultPublishMode,
     announcementChannelName,
     announcementChannelAvatarUrl,
@@ -504,6 +520,10 @@ export function toPublicAppConfig(cfg: NormalizedAppConfig) {
     maintenanceBannerType: cfg.maintenanceBannerType,
     maintenance_admin_bypass: cfg.maintenanceAdminBypass,
     maintenanceAdminBypass: cfg.maintenanceAdminBypass,
+    maintenance_avatar_url: cfg.maintenanceAvatarUrl,
+    maintenanceAvatarUrl: cfg.maintenanceAvatarUrl,
+    maintenance_avatar_emoji: cfg.maintenanceAvatarEmoji,
+    maintenanceAvatarEmoji: cfg.maintenanceAvatarEmoji,
     announcement_channel_name: cfg.announcementChannelName,
     announcementChannelName: cfg.announcementChannelName,
     announcement_channel_avatar_url: cfg.announcementChannelAvatarUrl,

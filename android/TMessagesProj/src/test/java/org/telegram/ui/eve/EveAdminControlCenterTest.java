@@ -733,21 +733,30 @@ public class EveAdminControlCenterTest {
         assertEquals(Boolean.FALSE, postVoteQuiz.isCorrect);
         assertEquals("Tokyo is the capital.", postVoteQuiz.explanation);
 
-        // 5. T4 Grouped Admin Dashboard modules (5 clean categories, zero duplicates) + AI Prompt Studio picker
+        // 5. Phase 5 Decluttered Grouped Admin Dashboard modules (3 clean categories, 14 unique rows) + AI Prompt Studio picker
         java.util.List<String> categoryTitles = EveAdminControlCenterActivity.getGroupedCategoryTitles();
-        assertEquals(Arrays.asList("Content", "People", "Revenue", "Quality", "System"), categoryTitles);
+        assertEquals(Arrays.asList("Content & Exams", "People & Revenue", "Quality & System"), categoryTitles);
 
         java.util.List<String> moduleTitles = EveAdminControlCenterActivity.getOrderedModuleTitles();
-        assertEquals(16, moduleTitles.size());
-        assertEquals(16, new java.util.HashSet<>(moduleTitles).size());
-        assertEquals("Exams", moduleTitles.get(0));
-        assertTrue(moduleTitles.contains("Generated Tests"));
-        assertTrue(moduleTitles.contains("Questions"));
+        assertEquals(14, moduleTitles.size());
+        assertEquals(14, new java.util.HashSet<>(moduleTitles).size());
+        assertEquals("Exams & Syllabus", moduleTitles.get(0));
+        assertTrue(moduleTitles.contains("Mock Tests"));
+        assertTrue(moduleTitles.contains("Question Bank"));
+        assertTrue(moduleTitles.contains("AI Prompt Studio"));
+        assertTrue(moduleTitles.contains("Home Banners"));
+        assertTrue(moduleTitles.contains("Announcements & Quizzes"));
+        assertTrue(moduleTitles.contains("Leaderboard Appearance"));
+        assertTrue(moduleTitles.contains("Students"));
+        assertTrue(moduleTitles.contains("Admin Roles"));
         assertTrue(moduleTitles.contains("Premium & Payments"));
-        assertTrue(moduleTitles.contains("Moderation & Reports"));
-        assertTrue(moduleTitles.contains("Feedback"));
-        assertTrue(moduleTitles.contains("Crash Reports"));
-        assertTrue(moduleTitles.contains("API Usage"));
+        assertTrue(moduleTitles.contains("Moderation Inbox"));
+        assertTrue(moduleTitles.contains("Analytics & Health"));
+        assertTrue(moduleTitles.contains("App & AI Settings"));
+        assertFalse(moduleTitles.contains("Moderation & Reports"));
+        assertFalse(moduleTitles.contains("Feedback"));
+        assertFalse(moduleTitles.contains("Crash Reports"));
+        assertFalse(moduleTitles.contains("API Usage"));
         assertEquals("Audit Log", moduleTitles.get(moduleTitles.size() - 1));
 
         java.util.List<EveAdminModels.AdminExamItem> pickerInput = Arrays.asList(

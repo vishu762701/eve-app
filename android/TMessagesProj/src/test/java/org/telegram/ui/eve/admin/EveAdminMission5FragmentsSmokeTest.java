@@ -1,0 +1,296 @@
+package org.telegram.ui.eve.admin;
+
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertTrue;
+
+import android.app.Application;
+import android.content.Context;
+import android.location.Location;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.View;
+
+import androidx.core.util.Consumer;
+import androidx.test.core.app.ApplicationProvider;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.Shadows;
+import org.robolectric.annotation.Config;
+import org.telegram.messenger.ApplicationLoader;
+import org.telegram.messenger.ILocationServiceProvider;
+import org.telegram.messenger.LocationController;
+import org.telegram.ui.ActionBar.BaseFragment;
+import org.telegram.ui.ActionBar.SimpleActionBar;
+import org.telegram.ui.Components.RecyclerListView;
+import org.telegram.ui.Components.UItem;
+import org.telegram.ui.Components.UniversalAdapter;
+
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
+/**
+ * Phase 4 Robolectric lifecycle & UI-contract smoke test across all 12 Mission 5
+ * rebuilt Admin fragments. Verifies SimpleGlass overrides, createView, fillItems
+ * unique IDs, UItem.asSlideView / asButtonCheck callbacks, and null-safe onClick.
+ */
+@RunWith(RobolectricTestRunner.class)
+@Config(
+        sdk = 35,
+        manifest = Config.NONE,
+        application = Application.class,
+        shadows = {
+                EveAdminLeaderboardThemeTest.ShadowConnectionsManager.class,
+                EveAdminLeaderboardThemeTest.ShadowMessagesStorage.class,
+                EveAdminLeaderboardThemeTest.ShadowLocalization.class,
+                EveAdminLeaderboardThemeTest.ShadowLocationController.class
+        }
+)
+public class EveAdminMission5FragmentsSmokeTest {
+
+    @Before
+    public void setUp() {
+        Context appContext = ApplicationProvider.getApplicationContext();
+        ApplicationLoader.applicationContext = appContext;
+        ApplicationLoader.applicationHandler = new Handler(Looper.getMainLooper());
+        if (ApplicationLoader.applicationLoaderInstance == null) {
+            ApplicationLoader.applicationLoaderInstance = new ApplicationLoader() {
+                @Override
+                protected String onGetApplicationId() {
+                    return "com.eve.app";
+                }
+
+                @Override
+                protected ILocationServiceProvider onCreateLocationServiceProvider() {
+                    return new ILocationServiceProvider() {
+                        @Override public void init(Context context) {}
+                        @Override public ILocationRequest onCreateLocationRequest() {
+                            return new ILocationRequest() {
+                                @Override public void setPriority(int priority) {}
+                                @Override public void setInterval(long interval) {}
+                                @Override public void setFastestInterval(long interval) {}
+                            };
+                        }
+                        @Override public IMapApiClient onCreateLocationServicesAPI(
+                                Context context,
+                                IAPIConnectionCallbacks connectionCallbacks,
+                                IAPIOnConnectionFailedListener failedListener) {
+                            return new IMapApiClient() {
+                                @Override public void connect() {}
+                                @Override public void disconnect() {}
+                            };
+                        }
+                        @Override public boolean checkServices() { return false; }
+                        @Override public void getLastLocation(Consumer<Location> callback) {}
+                        @Override public void requestLocationUpdates(ILocationRequest request, ILocationListener locationListener) {}
+                        @Override public void removeLocationUpdates(ILocationListener locationListener) {}
+                        @Override public void checkLocationSettings(ILocationRequest request, Consumer<Integer> callback) {}
+                    };
+                }
+            };
+        }
+    }
+
+    @After
+    public void tearDown() {
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+    }
+
+    @Test
+    public void allTwelveMission5AdminFragments_lifecycleCreateFillClickDestroy_neverCrash() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+
+        EveAdminModels.AdminExamItem sampleExam = new EveAdminModels.AdminExamItem(
+                "ex-smoke-1", "SSC CGL Tier 1", "SSC", 60, 100, "Mock 1", "0.25", "live", "");
+        EveAdminModels.AdminExamItem animatedExam = sampleExam.withAvatar(
+                "", "tg_anim:5368324170671202286:FF112233|1x", 1);
+
+        List<EveAdminModels.AdminStudentItem> students = EveAdminModels.AdminStudentItem.parseList(new JSONArray()
+                .put(new JSONObject()
+                        .put("id", "stu-1")
+                        .put("email", "student@example.com")
+                        .put("displayName", "Smoke Student")
+                        .put("category", "SSC")));
+        EveAdminModels.AdminStudentItem sampleStudent = students.get(0);
+
+        List<EveAdminModels.AdminMemberItem> members = EveAdminUserModels.parseAdminMemberList(new JSONArray()
+                .put(new JSONObject()
+                        .put("email", "mod@example.com")
+                        .put("customTitle", "Moderator")
+                        .put("isOwner", false)
+                        .put("rights", new JSONArray().put(EveAdminModels.RIGHT_MANAGE_EXAMS))));
+        EveAdminModels.AdminMemberItem sampleMember = members.get(0);
+
+        EveAdminModels.AdminProfile profile = new EveAdminModels.AdminProfile(
+                "owner@example.com", true, "Owner", Collections.emptySet());
+
+        List<BaseFragment> fragments = new ArrayList<>();
+        fragments.add(new EveAdminStudentsFragment());
+        fragments.add(new EveAdminQuestionsFragment(sampleExam));
+        fragments.add(new EveAdminExamsFragment());
+        fragments.add(new EveAdminGeneratedTestsReviewFragment());
+        fragments.add(new EveAdminPaymentsFragment());
+        fragments.add(new EveAdminBannersFragment());
+        fragments.add(new EveAdminRoleEditFragment(sampleMember, null));
+        fragments.add(new EveAdminExamAnalyticsFragment());
+        fragments.add(new EveAdminLeaderboardThemeFragment());
+        fragments.add(new EveAdminStudentDetailFragment(sampleStudent, null));
+        fragments.add(new EveAdminExamDetailFragment(animatedExam, Collections.emptyList(), null));
+        fragments.add(new EveAdminInsightsAndSystemFragment(profile));
+
+        for (BaseFragment fragment : fragments) {
+            exerciseFragmentLifecycleAndFilters(context, fragment, sampleExam);
+        }
+    }
+
+    private void exerciseFragmentLifecycleAndFilters(
+            Context context,
+            BaseFragment fragment,
+            EveAdminModels.AdminExamItem sampleExam) throws Exception {
+        String name = fragment.getClass().getSimpleName();
+
+        Method useSimple = findMethod(fragment.getClass(), "useSimpleActionBar");
+        useSimple.setAccessible(true);
+        assertTrue(name + " must use SimpleActionBar", (Boolean) useSimple.invoke(fragment));
+
+        Method useFade = findMethod(fragment.getClass(), "useFadeDrawableForActionBar");
+        useFade.setAccessible(true);
+        assertFalse(name + " must disable fade drawable", (Boolean) useFade.invoke(fragment));
+
+        assertTrue(name + " must support edge-to-edge", fragment.isSupportEdgeToEdge());
+        assertFalse(name + " must not draw edge nav bar", fragment.drawEdgeNavigationBar());
+
+        fragment.onFragmentCreate();
+        SimpleActionBar bar = fragment.createSimpleActionBar(context);
+        assertNotNull(name + " SimpleActionBar null", bar);
+
+        View root = fragment.createView(context);
+        assertNotNull(name + " createView returned null", root);
+
+        Method getList = findMethod(fragment.getClass(), "getListViewForSimpleGlass");
+        getList.setAccessible(true);
+        RecyclerListView list = (RecyclerListView) getList.invoke(fragment);
+        assertNotNull(name + " getListViewForSimpleGlass null", list);
+
+        // Seed lists for filter/slide coverage where slide rows only appear when populated
+        if (fragment instanceof EveAdminExamsFragment) {
+            setField(fragment, "exams", Collections.singletonList(sampleExam));
+            setField(fragment, "loading", false);
+        } else if (fragment instanceof EveAdminQuestionsFragment) {
+            List<EveAdminModels.AdminQuestionItem> qs = EveAdminExamModels.parseQuestionList(new JSONArray()
+                    .put(new JSONObject().put("id", "q1").put("examId", sampleExam.id).put("questionText", "2+2?").put("correctAnswer", "A")));
+            setField(fragment, "allQuestions", qs);
+            setField(fragment, "loading", false);
+        }
+
+        ArrayList<UItem> items = new ArrayList<>();
+        Method fillItems = findMethod(fragment.getClass(), "fillItems", ArrayList.class, UniversalAdapter.class);
+        fillItems.setAccessible(true);
+        fillItems.invoke(fragment, items, null);
+        assertFalse(name + " fillItems returned empty list", items.isEmpty());
+
+        Set<Integer> seenIds = new HashSet<>();
+        for (UItem u : items) {
+            if (u.id > 0) {
+                assertTrue(name + " duplicate positive UItem.id=" + u.id, seenIds.add(u.id));
+            }
+            if (u.viewType == UniversalAdapter.VIEW_TYPE_SLIDE) {
+                assertNotNull(name + " asSlideView missing intCallback", u.intCallback);
+                assertNotNull(name + " asSlideView missing texts", u.texts);
+                assertTrue(name + " asSlideView texts empty", u.texts.length >= 2);
+                // Simulate valid filter tap + out-of-range index to verify bounds guards
+                u.intCallback.run(1);
+                u.intCallback.run(-1);
+                u.intCallback.run(99);
+            }
+        }
+
+        Method onClick = findMethod(fragment.getClass(), "onClick", UItem.class, View.class, int.class, float.class, float.class);
+        onClick.setAccessible(true);
+        onClick.invoke(fragment, null, null, 0, 0f, 0f);
+        onClick.invoke(fragment, new UItem(UniversalAdapter.VIEW_TYPE_TEXT, false), null, 0, 0f, 0f);
+
+        fragment.onResume();
+        fragment.onPause();
+        fragment.onFragmentDestroy();
+    }
+
+    @Test
+    public void eveAdminControlCenterActivity_declutteredThreeCardsFourteenRows_andGlobalSearchWorks() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        EveAdminControlCenterActivity hub = new EveAdminControlCenterActivity();
+        assertTrue(hub.useSimpleActionBar());
+        assertFalse(hub.useFadeDrawableForActionBar());
+        assertTrue(hub.isSupportEdgeToEdge());
+        assertFalse(hub.drawEdgeNavigationBar());
+        assertNotNull(hub.createSimpleActionBar(context));
+        assertNotNull(hub.createView(context));
+        assertNotNull(hub.getListViewForSimpleGlass());
+
+        ArrayList<UItem> homeItems = new ArrayList<>();
+        Method fillItems = EveAdminControlCenterActivity.class.getDeclaredMethod("fillItems", ArrayList.class, UniversalAdapter.class);
+        fillItems.setAccessible(true);
+        fillItems.invoke(hub, homeItems, null);
+
+        List<String> headers = new ArrayList<>();
+        Set<Integer> seenIds = new HashSet<>();
+        int moduleCells = 0;
+        for (UItem u : homeItems) {
+            if (u.id > 0) {
+                assertTrue("Duplicate ControlCenter UItem id=" + u.id, seenIds.add(u.id));
+            }
+            if (u.viewType == UniversalAdapter.VIEW_TYPE_HEADER && u.text != null) {
+                headers.add(u.text.toString());
+            } else if (u.id >= 1101 && u.id < 2000) {
+                moduleCells++;
+            }
+        }
+        assertTrue(headers.contains("Content & Exams"));
+        assertTrue(headers.contains("People & Revenue"));
+        assertTrue(headers.contains("Quality & System"));
+        assertFalse(headers.contains("Revenue"));
+        assertFalse(headers.contains("Quality"));
+        assertTrue("Expected 14 home module rows, got " + moduleCells, moduleCells == 14);
+
+        setField(hub, "globalSearchQuery", "crash");
+        ArrayList<UItem> searchItems = new ArrayList<>();
+        fillItems.invoke(hub, searchItems, null);
+        assertTrue(searchItems.stream().anyMatch(u -> u.id == 1603));
+
+        Method onClick = findMethod(EveAdminControlCenterActivity.class, "onClick", UItem.class, View.class, int.class, float.class, float.class);
+        onClick.setAccessible(true);
+        onClick.invoke(hub, null, null, 0, 0f, 0f);
+        hub.onResume();
+        hub.onPause();
+        hub.onFragmentDestroy();
+    }
+
+    private static Method findMethod(Class<?> cls, String name, Class<?>... params) throws NoSuchMethodException {
+        Class<?> cur = cls;
+        while (cur != null) {
+            try {
+                return cur.getDeclaredMethod(name, params);
+            } catch (NoSuchMethodException ignored) {
+                cur = cur.getSuperclass();
+            }
+        }
+        throw new NoSuchMethodException(cls.getName() + "#" + name);
+    }
+
+    private static void setField(Object target, String fieldName, Object value) throws Exception {
+        Field f = target.getClass().getDeclaredField(fieldName);
+        f.setAccessible(true);
+        f.set(target, value);
+    }
+}

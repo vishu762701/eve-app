@@ -283,8 +283,8 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 getBaseSimpleGlass(),
                 glassEngine,
                 getResourceProvider(),
-                exam.examName,
-                buildSubtitle(),
+                exam != null ? exam.examName : "",
+                exam != null ? buildSubtitle() : "",
                 true,
                 true,
                 this::fillItems,
@@ -444,6 +444,9 @@ public class EveAdminExamDetailFragment extends BaseFragment {
 
     private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
         EveAdminUiChrome.addTopSpace(items);
+        if (exam == null) {
+            return;
+        }
 
         childSubExams = computeChildSubExams();
         ExamTestCountSummary testSummary = computeExamTestSummary(exam.id, childSubExams, allTests);
@@ -663,6 +666,9 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     }
 
     private void onClick(UItem item, View view, int position, float x, float y) {
+        if (item == null || exam == null) {
+            return;
+        }
         switch (item.id) {
             case ID_EXAM_HEADER:
                 showAvatarPickerDialog();

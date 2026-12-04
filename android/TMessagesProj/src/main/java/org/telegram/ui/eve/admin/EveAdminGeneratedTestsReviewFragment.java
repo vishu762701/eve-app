@@ -398,7 +398,7 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
                 },
                 activeTab,
                 tab -> {
-                    if (activeTab != tab) {
+                    if (tab != null && tab >= 0 && tab <= 3 && activeTab != tab) {
                         clearMultiSelect();
                         activeTab = tab;
                         applyFilter();
@@ -508,6 +508,9 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
     }
 
     private void onClick(UItem item, View view, int position, float x, float y) {
+        if (item == null) {
+            return;
+        }
         if (item.id == ID_RETRY) {
             reload();
             return;

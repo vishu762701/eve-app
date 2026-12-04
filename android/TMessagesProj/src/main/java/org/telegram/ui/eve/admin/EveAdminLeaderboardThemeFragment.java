@@ -414,6 +414,9 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
     }
 
     private void onClick(UItem item, View view, int position, float x, float y) {
+        if (item == null) {
+            return;
+        }
         if (item.id == ID_SLOT_HERO) {
             openSlotPicker(SLOT_HERO);
         } else if (item.id == ID_SLOT_RANK1) {
