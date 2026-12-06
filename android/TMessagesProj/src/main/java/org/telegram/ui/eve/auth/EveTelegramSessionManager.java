@@ -536,6 +536,21 @@ public final class EveTelegramSessionManager {
         return entities.isEmpty() ? null : entities;
     }
 
+    /**
+     * Returns true when a decoded broadcast message contains custom animated emoji entities
+     * and the sender's Telegram account does not have Telegram Premium (meaning Telegram servers
+     * would strip them to fallback glyphs such as 🔤 in public channels).
+     */
+    public static boolean shouldWarnNonPremiumCustomEmoji(
+            @Nullable CharSequence decoded,
+            boolean isSenderTelegramPremium) {
+        if (isSenderTelegramPremium) {
+            return false;
+        }
+        ArrayList<TLRPC.MessageEntity> entities = extractCustomEmojiEntities(decoded);
+        return entities != null && !entities.isEmpty();
+    }
+
     public void openAnnouncementsDestination(@Nullable BaseFragment host) {
         if (host == null || host.getParentActivity() == null) {
             return;

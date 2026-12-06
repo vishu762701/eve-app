@@ -278,4 +278,27 @@ public class EveTelegramDualSessionTest {
         assertTrue(imgItem.hasImage());
         assertFalse(imgItem.hasSticker());
     }
+
+    @Test
+    public void customEmojiEntityExtractionAndNonPremiumGuard_detectsCustomEmojisAndWarnsOnlyNonPremium() {
+        CharSequence decodedWithCustom = EveAnimatedEmojiHelper.decode(
+                "[tg_emoji:5368324170671202286:\u2620\uFE0F] Exam Update", null, true);
+        java.util.ArrayList<org.telegram.tgnet.TLRPC.MessageEntity> entities =
+                EveTelegramSessionManager.extractCustomEmojiEntities(decodedWithCustom);
+        assertNotNull(entities);
+        assertEquals(1, entities.size());
+        assertTrue(entities.get(0) instanceof org.telegram.tgnet.TLRPC.TL_messageEntityCustomEmoji);
+        assertEquals(5368324170671202286L,
+                ((org.telegram.tgnet.TLRPC.TL_messageEntityCustomEmoji) entities.get(0)).document_id);
+        assertEquals(0, entities.get(0).offset);
+        assertTrue(entities.get(0).length > 0);
+
+        assertTrue(EveTelegramSessionManager.shouldWarnNonPremiumCustomEmoji(decodedWithCustom, false));
+        assertFalse(EveTelegramSessionManager.shouldWarnNonPremiumCustomEmoji(decodedWithCustom, true));
+
+        CharSequence plainDecoded = EveAnimatedEmojiHelper.decode("Plain notice \u2764\uFE0F", null, true);
+        assertNull(EveTelegramSessionManager.extractCustomEmojiEntities(plainDecoded));
+        assertFalse(EveTelegramSessionManager.shouldWarnNonPremiumCustomEmoji(plainDecoded, false));
+        assertFalse(EveTelegramSessionManager.shouldWarnNonPremiumCustomEmoji(null, false));
+    }
 }

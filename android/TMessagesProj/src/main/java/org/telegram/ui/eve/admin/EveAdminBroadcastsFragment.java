@@ -1248,10 +1248,8 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                             ? (title + "\n\n" + msg)
                             : (!title.isEmpty() ? title : msg);
                     CharSequence decoded = EveAnimatedEmojiHelper.decode(combined, null);
-                    ArrayList<TLRPC.MessageEntity> customEntities =
-                            org.telegram.ui.eve.auth.EveTelegramSessionManager.extractCustomEmojiEntities(decoded);
-                    if (customEntities != null && !customEntities.isEmpty()
-                            && !org.telegram.messenger.UserConfig.getInstance(currentAccount).isPremium()) {
+                    if (org.telegram.ui.eve.auth.EveTelegramSessionManager.shouldWarnNonPremiumCustomEmoji(
+                            decoded, org.telegram.messenger.UserConfig.getInstance(currentAccount).isPremium())) {
                         AlertDialog.Builder warn = new AlertDialog.Builder(activity, rp);
                         warn.setTitle("Telegram Premium Required");
                         warn.setMessage("Telegram requires Telegram Premium on your sender account to post custom animated emojis in a public channel (without Premium, Telegram converts them to plain fallback symbols like \uD83D\uDD24). Use Animated Stickers for free animations, or send anyway?");

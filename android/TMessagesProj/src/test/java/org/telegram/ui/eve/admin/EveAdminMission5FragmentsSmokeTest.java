@@ -279,6 +279,53 @@ public class EveAdminMission5FragmentsSmokeTest {
         hub.onFragmentDestroy();
     }
 
+    @Test
+    public void chatAvatarContainer_eveAnnouncementOverrideAndLock_preserveAvatarAndBlockTouches() {
+        Context context = ApplicationProvider.getApplicationContext();
+        org.telegram.ui.Components.ChatAvatarContainer container =
+                new org.telegram.ui.Components.ChatAvatarContainer(context, null, false);
+        container.allowDrawStories = true;
+
+        container.setEveAnnouncementAvatar("Announcements", "", "");
+        assertNotNull(container.getAvatarImageView());
+        assertTrue(container.getAvatarImageView().getVisibility() == View.VISIBLE);
+        assertFalse(container.allowDrawStories);
+        Object expectedTag = container.getAvatarImageView().getTag();
+        assertNotNull(expectedTag);
+
+        org.telegram.tgnet.TLRPC.TL_channel channel = new org.telegram.tgnet.TLRPC.TL_channel();
+        channel.id = 123456L;
+        channel.title = "Hidden Channel";
+        container.setChatAvatar(channel);
+        assertTrue(expectedTag.equals(container.getAvatarImageView().getTag()));
+        assertTrue(container.getAvatarImageView().getVisibility() == View.VISIBLE);
+
+        org.telegram.tgnet.TLRPC.TL_user user = new org.telegram.tgnet.TLRPC.TL_user();
+        user.id = 654321L;
+        user.first_name = "Other";
+        container.setUserAvatar(user);
+        assertTrue(expectedTag.equals(container.getAvatarImageView().getTag()));
+
+        container.checkAndUpdateAvatar();
+        assertTrue(expectedTag.equals(container.getAvatarImageView().getTag()));
+
+        container.setEveHeaderLocked(true);
+        assertTrue(container.ignoreTouches);
+        assertFalse(container.isClickable());
+        assertFalse(container.getAvatarImageView().isClickable());
+        android.view.MotionEvent down = android.view.MotionEvent.obtain(
+                0L, 0L, android.view.MotionEvent.ACTION_DOWN, 10f, 10f, 0);
+        assertFalse(container.dispatchTouchEvent(down));
+        container.ignoreTouches = false;
+        assertFalse(container.dispatchTouchEvent(down));
+        down.recycle();
+
+        container.setEveHeaderLocked(false);
+        assertFalse(container.ignoreTouches);
+        assertTrue(container.isClickable());
+        assertTrue(container.getAvatarImageView().isClickable());
+    }
+
     private static Method findMethod(Class<?> cls, String name, Class<?>... params) throws NoSuchMethodException {
         Class<?> cur = cls;
         while (cur != null) {
