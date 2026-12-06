@@ -24,8 +24,6 @@ import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.UserConfig;
 import org.telegram.tgnet.TLRPC;
 import org.telegram.ui.eve.admin.EveAdminConfig;
-import org.telegram.ui.eve.admin.EveAdminModels;
-import org.telegram.ui.eve.admin.EveAdminRepository;
 import org.telegram.ui.eve.auth.EveBackendClient;
 import org.telegram.ui.eve.exams.EveExamRepository;
 
@@ -376,14 +374,7 @@ public final class EveVirtualPeerRegistry {
     }
 
     public static boolean isCurrentUserRoomAdmin() {
-        if (!EveAdminConfig.isAdminAvailable()) {
-            return false;
-        }
-        EveAdminModels.DashboardSnapshot snapshot = EveAdminRepository.getInstance().getCachedSnapshot();
-        if (snapshot != null && snapshot.adminProfile != null) {
-            return EveAdminConfig.hasRight(snapshot.adminProfile, EveAdminModels.RIGHT_SEND_BROADCASTS);
-        }
-        return true;
+        return EveAdminConfig.isAdminAvailable();
     }
 
     @NonNull
