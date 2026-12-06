@@ -28,6 +28,8 @@ import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.Implementation;
+import org.robolectric.annotation.Implements;
 import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.ILocationServiceProvider;
 import org.telegram.messenger.MessageObject;
@@ -40,11 +42,8 @@ import org.telegram.ui.Components.AnimatedEmojiSpan;
 import org.telegram.ui.Components.ChatActivityEnterView;
 import org.telegram.ui.eve.admin.EveAdminConfig;
 import org.telegram.ui.eve.admin.EveAdminLeaderboardThemeTest;
-import org.telegram.ui.eve.auth.EveAuthManager;
 import org.telegram.ui.eve.auth.EveBackendClient;
-import org.telegram.ui.eve.auth.EveUserProfile;
 
-import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -64,13 +63,25 @@ import java.util.concurrent.atomic.AtomicReference;
                 EveAdminLeaderboardThemeTest.ShadowConnectionsManager.class,
                 EveAdminLeaderboardThemeTest.ShadowMessagesStorage.class,
                 EveAdminLeaderboardThemeTest.ShadowLocalization.class,
-                EveAdminLeaderboardThemeTest.ShadowLocationController.class
+                EveAdminLeaderboardThemeTest.ShadowLocationController.class,
+                EveVirtualRoomsPhaseATest.ShadowEveAdminConfig.class
         }
 )
 public class EveVirtualRoomsPhaseATest {
 
+    @Implements(EveAdminConfig.class)
+    public static class ShadowEveAdminConfig {
+        static boolean adminOverride = false;
+
+        @Implementation
+        public static boolean isAdminAvailable() {
+            return adminOverride;
+        }
+    }
+
     @After
     public void tearDown() {
+        ShadowEveAdminConfig.adminOverride = false;
         Shadows.shadowOf(Looper.getMainLooper()).idle();
     }
 
@@ -320,17 +331,12 @@ public class EveVirtualRoomsPhaseATest {
 
     @Test
     public void virtualAnnouncements_adminAndStudentOnCreateAndCustomEmojiPremiumBypass() throws Exception {
-        Field cachedProfileField = EveAuthManager.class.getDeclaredField("cachedProfile");
-        cachedProfileField.setAccessible(true);
         try {
             EveBackendClient.AppConfigResult cfg = new EveBackendClient.AppConfigResult(
                     false, "", 1, "live", "EVE Announcements", "", "", "", "auto", "", "");
 
             // 1. Admin session: ChatActivity.onFragmentCreate succeeds & channel has admin_rights
-            EveUserProfile adminProfile = new EveUserProfile(
-                    "adm-1", "EVE0001", "Admin", "admin@eve.app", "", "google.com",
-                    true, EveUserProfile.STATUS_ACTIVE, true, "admin", "General", "", 1L, 1L, 1L, true);
-            cachedProfileField.set(EveAuthManager.getInstance(), adminProfile);
+            ShadowEveAdminConfig.adminOverride = true;
             assertTrue(EveAdminConfig.isAdminAvailable());
             assertTrue(EveVirtualPeerRegistry.isCurrentUserRoomAdmin());
 
@@ -341,10 +347,7 @@ public class EveVirtualRoomsPhaseATest {
             Shadows.shadowOf(Looper.getMainLooper()).idle();
 
             // 2. Student session: ChatActivity.onFragmentCreate succeeds with read-only peer
-            EveUserProfile studentProfile = new EveUserProfile(
-                    "stu-1", "EVE0002", "Student", "student@eve.app", "", "google.com",
-                    true, EveUserProfile.STATUS_ACTIVE, false, "", "General", "", 1L, 1L, 1L, true);
-            cachedProfileField.set(EveAuthManager.getInstance(), studentProfile);
+            ShadowEveAdminConfig.adminOverride = false;
             assertFalse(EveAdminConfig.isAdminAvailable());
             assertFalse(EveVirtualPeerRegistry.isCurrentUserRoomAdmin());
 
@@ -391,7 +394,7 @@ public class EveVirtualRoomsPhaseATest {
             assertTrue(decoded.entities.get(0) instanceof TLRPC.TL_messageEntityCustomEmoji);
             assertEquals(5368324170671202286L, ((TLRPC.TL_messageEntityCustomEmoji) decoded.entities.get(0)).document_id);
         } finally {
-            cachedProfileField.set(EveAuthManager.getInstance(), null);
+            ShadowEveAdminConfig.adminOverride = false;
         }
     }
 }

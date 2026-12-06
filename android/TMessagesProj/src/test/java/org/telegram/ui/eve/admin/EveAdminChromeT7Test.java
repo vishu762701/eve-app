@@ -206,19 +206,19 @@ public class EveAdminChromeT7Test {
         assertNotNull(org.telegram.ui.Components.ChatAvatarContainer.class.getMethod("setEveHideSubtitle", boolean.class));
 
         ClassLoader cl = EveAdminChromeT7Test.class.getClassLoader();
-        for (String removed : new String[] {
+        for (String restored : new String[] {
                 "org.telegram.ui.eve.rooms.EveVirtualPeerRegistry",
                 "org.telegram.ui.eve.rooms.EveVirtualChatTransport",
-                "org.telegram.ui.eve.rooms.EveVirtualMessageMapper",
-                "org.telegram.ui.eve.admin.EveAdminRoomsFragment"
+                "org.telegram.ui.eve.rooms.EveVirtualMessageMapper"
         }) {
-            boolean found = true;
-            try {
-                Class.forName(removed, false, cl);
-            } catch (ClassNotFoundException expected) {
-                found = false;
-            }
-            assertFalse("Virtual room class should be removed: " + removed, found);
+            assertNotNull("Virtual room class must exist: " + restored, Class.forName(restored, false, cl));
         }
+        boolean foundRoomsHub = true;
+        try {
+            Class.forName("org.telegram.ui.eve.admin.EveAdminRoomsFragment", false, cl);
+        } catch (ClassNotFoundException expected) {
+            foundRoomsHub = false;
+        }
+        assertFalse("Admin Rooms hub must stay removed from Control Center", foundRoomsHub);
     }
 }
