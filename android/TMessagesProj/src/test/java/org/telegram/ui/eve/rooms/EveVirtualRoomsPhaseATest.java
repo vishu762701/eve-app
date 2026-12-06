@@ -358,7 +358,10 @@ public class EveVirtualRoomsPhaseATest {
             Shadows.shadowOf(Looper.getMainLooper()).idle();
 
             // 3. Client-side Telegram Premium popup/check is bypassed ONLY on EVE virtual dialog IDs
-            UserConfig.getInstance(0).setCurrentUser(null);
+            TLRPC.TL_user nonPremiumUser = new TLRPC.TL_user();
+            nonPremiumUser.id = 123456L;
+            nonPremiumUser.premium = false;
+            UserConfig.getInstance(0).setCurrentUser(nonPremiumUser);
             assertFalse(UserConfig.getInstance(0).isPremium());
             SpannableStringBuilder msg = new SpannableStringBuilder("Exam alert 🔥");
             msg.setSpan(new AnimatedEmojiSpan(5368324170671202286L, null), 11, 13, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
