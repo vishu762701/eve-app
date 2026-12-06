@@ -698,8 +698,7 @@ public class ChatActivity extends BaseFragment implements
 
     private boolean isEveStudentAnnouncementsLock() {
         return eveAnnouncementsOverride
-                && !org.telegram.ui.eve.admin.EveAdminUiChrome.hasCachedAdminRight(
-                        org.telegram.ui.eve.admin.EveAdminModels.RIGHT_SEND_BROADCASTS);
+                && !org.telegram.ui.eve.admin.EveAdminConfig.isAdminAvailable();
     }
 
     public boolean isReport() {
@@ -1394,6 +1393,21 @@ public class ChatActivity extends BaseFragment implements
     }
 
     public void showHeaderItem(boolean show) {
+        if (isEveStudentAnnouncementsLock()) {
+            if (attachItem != null) {
+                attachItem.setVisibility(View.GONE);
+            }
+            if (headerItem != null) {
+                headerItem.setVisibility(View.GONE);
+            }
+            if (otherIcon != null) {
+                otherIcon.setIconVisible(false);
+            }
+            if (avatarContainer != null) {
+                avatarContainer.ignoreTouches = true;
+            }
+            return;
+        }
         if (show) {
             if (chatActivityEnterView.hasText() && TextUtils.isEmpty(chatActivityEnterView.getSlowModeTimer()) && !isSidebarAttach()) {
                 if (attachItem != null) {
@@ -2113,7 +2127,7 @@ public class ChatActivity extends BaseFragment implements
         @Override
         public void onUpdateSlowModeButton(View button, boolean show, CharSequence time) {
             showSlowModeHint(button, show, time);
-            if (headerItem != null && headerItem.getVisibility() != View.VISIBLE) {
+            if (!isEveStudentAnnouncementsLock() && headerItem != null && headerItem.getVisibility() != View.VISIBLE) {
                 headerItem.setVisibility(View.VISIBLE);
                 if (attachItem != null) {
                     attachItem.setVisibility(View.GONE);
@@ -2212,7 +2226,7 @@ public class ChatActivity extends BaseFragment implements
                 return;
             }
             if (headerItem != null) {
-                headerItem.setVisibility(View.VISIBLE);
+                headerItem.setVisibility(isEveStudentAnnouncementsLock() ? View.GONE : View.VISIBLE);
             }
             if (attachItem != null) {
                 attachItem.setVisibility(View.GONE);
@@ -2874,6 +2888,7 @@ public class ChatActivity extends BaseFragment implements
             .add(NotificationCenter.videoLoadingStateChanged)
             .add(NotificationCenter.scheduledMessagesUpdated)
             .add(NotificationCenter.diceStickersDidLoad)
+            .add(NotificationCenter.stickersDidLoad)
             .add(NotificationCenter.dialogDeleted)
             .add(NotificationCenter.chatAvailableReactionsUpdated)
             .add(NotificationCenter.dialogsUnreadReactionsCounterChanged)
@@ -2911,6 +2926,11 @@ public class ChatActivity extends BaseFragment implements
         }
 
         super.onFragmentCreate();
+
+        if (org.telegram.ui.eve.auth.EveTelegramSessionManager.getInstance().isRealMtprotoSession(currentAccount)) {
+            getMediaDataController().checkStickers(MediaDataController.TYPE_EMOJI);
+            getMediaDataController().checkStickers(MediaDataController.TYPE_EMOJIPACKS);
+        }
 
         if (chatMode == MODE_PINNED) {
             ArrayList<MessageObject> messageObjects = new ArrayList<>();
@@ -4043,19 +4063,7 @@ public class ChatActivity extends BaseFragment implements
             boolean studentLock = isEveStudentAnnouncementsLock();
             avatarContainer.setEveHeaderLocked(studentLock);
             avatarContainer.setEveHideSubtitle(true);
-            avatarContainer.setEveAvatarOverride(() -> {
-                String title = !TextUtils.isEmpty(eveChannelName) ? eveChannelName : "Announcements";
-                org.telegram.ui.eve.admin.EveAdminAvatarChrome.bindExamAvatar(
-                        avatarContainer.getAvatarImageView(),
-                        avatarContainer.getAvatarDrawable(),
-                        "eve_announcements_channel",
-                        title,
-                        eveChannelAvatarUrl,
-                        eveChannelAvatarEmoji,
-                        -1,
-                        42,
-                        themeDelegate);
-            });
+            avatarContainer.setEveAnnouncementAvatar(eveChannelName, eveChannelAvatarUrl, eveChannelAvatarEmoji);
         }
         updateTopicTitleIcon();
         if (inPreviewMode || inBubbleMode || isInsideContainer) {
@@ -4384,6 +4392,17 @@ public class ChatActivity extends BaseFragment implements
             closeTopicItem.setVisibility(currentChat != null && ChatObject.canManageTopic(currentAccount, currentChat, forumTopic) && forumTopic != null && !forumTopic.closed ? View.VISIBLE : View.GONE);
         }
         menu.setVisibility(inMenuMode ? View.GONE : View.VISIBLE);
+        if (isEveStudentAnnouncementsLock()) {
+            if (headerItem != null) {
+                headerItem.setVisibility(View.GONE);
+            }
+            if (otherIcon != null) {
+                otherIcon.setIconVisible(false);
+            }
+            if (searchIconItem != null) {
+                searchIconItem.setVisibility(View.GONE);
+            }
+        }
 
         updateTitle(false);
         avatarContainer.updateOnlineCount();
@@ -17968,7 +17987,7 @@ public class ChatActivity extends BaseFragment implements
                         }
                     }
 
-                    if (avatarContainer != null) {
+                    if (avatarContainer != null && !isEveStudentAnnouncementsLock()) {
                         avatarContainer.getLocationInWindow(pos);
                         AndroidUtilities.rectTmp2.set(pos[0] - off[0], pos[1] - off[1], pos[0] - off[0] + avatarContainer.getMeasuredWidth(), pos[1] - off[1] + avatarContainer.getMeasuredHeight());
                         if (AndroidUtilities.rectTmp2.contains((int) ev.getX(), (int) ev.getY())) {
@@ -17980,7 +17999,7 @@ public class ChatActivity extends BaseFragment implements
                         y = ev.getY();
                         pressTime = SystemClock.elapsedRealtime();
                         pressActionBar = pressedOnAction;
-                        if (avatarContainer != null) {
+                        if (avatarContainer != null && !isEveStudentAnnouncementsLock()) {
                             avatarContainer.bounce.setPressed(pressActionBar);
                         }
                         r = true;
@@ -24697,6 +24716,23 @@ public class ChatActivity extends BaseFragment implements
                     cell.setCurrentDiceValue(true);
                 }
             }
+        } else if (id == NotificationCenter.stickersDidLoad) {
+            int type = args.length > 0 && args[0] instanceof Integer ? (Integer) args[0] : -1;
+            if (type == MediaDataController.TYPE_EMOJI) {
+                boolean updated = false;
+                for (int a = 0; a < messages.size(); a++) {
+                    MessageObject msg = messages.get(a);
+                    if (msg != null && msg.emojiOnlyCount == 1 && !msg.isAnimatedEmoji()) {
+                        msg.resetLayout();
+                        msg.checkLayout();
+                        msg.generateThumbs(false);
+                        updated = true;
+                    }
+                }
+                if (updated && chatAdapter != null) {
+                    chatAdapter.notifyDataSetChanged();
+                }
+            }
         } else if (id == NotificationCenter.dialogDeleted) {
             long did = (Long) args[0];
             long topicId = args[1] instanceof Long ? (Long) args[1]: 0;
@@ -28555,7 +28591,7 @@ public class ChatActivity extends BaseFragment implements
                     otherIcon.setIconVisible(false);
                 }
                 if (headerItem != null) {
-                    headerItem.setVisibility(View.VISIBLE);
+                    headerItem.setVisibility(forceNoBottom ? View.GONE : View.VISIBLE);
                 }
             } else {
                 if (botUser != null && currentUser != null && currentUser.bot || currentUser != null && currentUser.id == UserObject.VERIFY || chatMode == MODE_SAVED && getSavedDialogId() != getUserConfig().getClientUserId()) {
@@ -38873,7 +38909,7 @@ public class ChatActivity extends BaseFragment implements
                 }
             } else {
                 if (headerItem != null) {
-                    headerItem.setVisibility(View.VISIBLE);
+                    headerItem.setVisibility(isEveStudentAnnouncementsLock() ? View.GONE : View.VISIBLE);
                 }
                 if (audioCallIconItem != null && showAudioCallAsIcon) {
                     audioCallIconItem.setVisibility(View.VISIBLE);

@@ -120,6 +120,7 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
     private Theme.ResourcesProvider resourcesProvider;
     @Nullable
     private Runnable eveAvatarOverride;
+    private boolean eveAnnouncementsAvatarActive;
     private boolean eveHeaderLocked;
     private boolean eveHideSubtitle;
 
@@ -132,11 +133,75 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
         }
     }
 
+    /**
+     * Binds and locks the circular 42dp announcement DP inside the ChatActivity glass pill,
+     * falling back to the real linked channel avatar if Admin has not configured a custom DP.
+     */
+    public void setEveAnnouncementAvatar(@Nullable String title, @Nullable String avatarUrl, @Nullable String avatarEmoji) {
+        this.eveAnnouncementsAvatarActive = true;
+        this.allowDrawStories = false;
+        setClipChildren(true);
+        if (avatarImageView != null) {
+            avatarImageIsHidden = false;
+            avatarImageView.setVisibility(VISIBLE);
+            avatarImageView.setRoundRadius(dp(21));
+            org.telegram.ui.eve.admin.EveAdminAvatarChrome.enforceCircularOutline(avatarImageView, 42);
+        }
+        setEveAvatarOverride(() -> {
+            if (avatarImageView == null) {
+                return;
+            }
+            avatarImageIsHidden = false;
+            if (avatarImageView.getVisibility() != VISIBLE) {
+                avatarImageView.setVisibility(VISIBLE);
+            }
+            avatarImageView.setRoundRadius(dp(21));
+            org.telegram.ui.eve.admin.EveAdminAvatarChrome.enforceCircularOutline(avatarImageView, 42);
+            boolean hasCustomAvatar = !TextUtils.isEmpty(avatarUrl) || !TextUtils.isEmpty(avatarEmoji);
+            TLRPC.Chat currentChat = parentFragment != null ? parentFragment.getCurrentChat() : null;
+            TLRPC.User currentUser = parentFragment != null ? parentFragment.getCurrentUser() : null;
+            if (hasCustomAvatar || (currentChat == null && currentUser == null)) {
+                String effectiveTitle = !TextUtils.isEmpty(title) ? title : "Announcements";
+                org.telegram.ui.eve.admin.EveAdminAvatarChrome.bindExamAvatar(
+                        avatarImageView,
+                        avatarDrawable,
+                        "eve_announcements_channel",
+                        effectiveTitle,
+                        avatarUrl,
+                        avatarEmoji,
+                        -1,
+                        42,
+                        resourcesProvider);
+            } else if (currentChat != null) {
+                avatarDrawable.setScaleSize(1f);
+                avatarDrawable.setInfo(currentAccount, currentChat);
+                avatarImageView.setAnimatedEmojiDrawable(null);
+                avatarImageView.setForUserOrChat(currentChat, avatarDrawable);
+                avatarImageView.setRoundRadius(dp(21));
+            } else {
+                avatarDrawable.setScaleSize(1f);
+                avatarDrawable.setInfo(currentAccount, currentUser);
+                avatarImageView.setAnimatedEmojiDrawable(null);
+                avatarImageView.setForUserOrChat(currentUser, avatarDrawable);
+                avatarImageView.setRoundRadius(dp(21));
+            }
+        });
+    }
+
     public void setEveHeaderLocked(boolean locked) {
         this.eveHeaderLocked = locked;
+        this.ignoreTouches = locked;
         setClickable(!locked);
+        setLongClickable(!locked);
         if (avatarImageView != null) {
             avatarImageView.setClickable(!locked);
+        }
+        if (titleTextView != null) {
+            titleTextView.setClickable(!locked);
+        }
+        if (locked) {
+            pressed = false;
+            bounce.setPressed(false);
         }
     }
 
@@ -229,7 +294,7 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
 
             @Override
             protected void onDraw(Canvas canvas) {
-                if (allowDrawStories && animatedEmojiDrawable == null) {
+                if (allowDrawStories && animatedEmojiDrawable == null && !eveAnnouncementsAvatarActive) {
                     if (storiesForceState != null) {
                     }
 
@@ -424,6 +489,11 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
 
     @Override
     public void setPressed(boolean pressed) {
+        if (eveHeaderLocked) {
+            super.setPressed(false);
+            bounce.setPressed(false);
+            return;
+        }
         super.setPressed(pressed);
         bounce.setPressed(pressed);
     }
@@ -469,7 +539,7 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
     public boolean ignoreTouches;
     @Override
     public boolean dispatchTouchEvent(MotionEvent ev) {
-        if (ignoreTouches) return false;
+        if (ignoreTouches || eveHeaderLocked) return false;
         return super.dispatchTouchEvent(ev);
     }
 
@@ -1107,11 +1177,16 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
             return;
         }
         if (eveHideSubtitle) {
-            if (getSubtitleTextView().getVisibility() != GONE) {
-                getSubtitleTextView().setVisibility(GONE);
+            View sub = getSubtitleTextView();
+            boolean changed = sub != null && sub.getVisibility() != GONE;
+            if (changed) {
+                sub.setVisibility(GONE);
             }
             if (titleTextView != null) {
-                titleTextView.setTranslationY(dp(9.7f));
+                titleTextView.setTranslationY(0);
+            }
+            if (changed) {
+                requestLayout();
             }
             return;
         }
@@ -1396,6 +1471,10 @@ TLRPC.User user = parentFragment.getCurrentUser();
     }
 
     public void setChatAvatar(TLRPC.Chat chat) {
+        if (eveAnnouncementsAvatarActive && eveAvatarOverride != null) {
+            eveAvatarOverride.run();
+            return;
+        }
         avatarDrawable.setInfo(currentAccount, chat);
         if (avatarImageView != null) {
             avatarImageView.setForUserOrChat(chat, avatarDrawable);
@@ -1408,6 +1487,10 @@ TLRPC.User user = parentFragment.getCurrentUser();
     }
 
     public void setUserAvatar(TLRPC.User user, boolean showSelf) {
+        if (eveAnnouncementsAvatarActive && eveAvatarOverride != null) {
+            eveAvatarOverride.run();
+            return;
+        }
         avatarDrawable.setInfo(currentAccount, user);
         if (UserObject.isReplyUser(user)) {
             avatarDrawable.setAvatarType(AvatarDrawable.AVATAR_TYPE_REPLIES);

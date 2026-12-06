@@ -1025,6 +1025,16 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
     private void showBroadcastComposer() {
         Activity activity = getParentActivity();
         if (destroyed || activity == null) return;
+        String linkedChannel = org.telegram.ui.eve.auth.EveTelegramSessionManager.sanitizeUsernameForResolve(
+                appConfig != null ? appConfig.officialTelegramChannelUsername : "");
+        if (linkedChannel.isEmpty()) {
+            BulletinFactory.of(this).createSimpleBulletin(
+                    R.raw.error,
+                    "Link a Telegram Channel first before sending broadcasts.",
+                    "Link",
+                    this::showEditOfficialTelegramChannelDialog).show();
+            return;
+        }
         try {
             Theme.ResourcesProvider rp = getResourceProvider();
 
@@ -1153,6 +1163,15 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
             });
             sendBtn.setOnClickListener(v -> {
                 try {
+                    String channelUsername = org.telegram.ui.eve.auth.EveTelegramSessionManager.sanitizeUsernameForResolve(
+                            appConfig != null ? appConfig.officialTelegramChannelUsername : "");
+                    if (channelUsername.isEmpty()) {
+                        BulletinFactory bf = host.sheet.topBulletinContainer != null
+                                ? BulletinFactory.of(host.sheet.topBulletinContainer, rp)
+                                : BulletinFactory.of(EveAdminBroadcastsFragment.this);
+                        bf.createErrorBulletin("Link a Telegram Channel first before sending broadcasts.").show();
+                        return;
+                    }
                     String title = EveAnimatedEmojiHelper.encode(titleInput.getText()).trim();
                     String msg = EveAnimatedEmojiHelper.encode(msgInput.getText()).trim();
                     if (title.isEmpty() && msg.isEmpty() && pickedSticker[0] == null) {
@@ -1170,50 +1189,78 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                     long scheduledAtMs = scheduleDelayMin[0] > 0L
                             ? System.currentTimeMillis() + scheduleDelayMin[0] * 60_000L
                             : 0L;
-                    titleInput.hidePopup(false);
-                    msgInput.hidePopup(false);
-                    titleInput.closeKeyboard();
-                    msgInput.closeKeyboard();
-                    host.sheet.dismiss();
 
-                    EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
-                        @Override
-                        public void onSuccess(Void data) {
-                            if (destroyed) return;
-                            BulletinFactory.of(EveAdminBroadcastsFragment.this)
-                                    .createSimpleBulletin(R.raw.contact_check, scheduledAtMs > 0L ? "Broadcast scheduled" : "Broadcast delivered").show();
-                            reload();
-                        }
+                    Runnable executeSend = () -> {
+                        titleInput.hidePopup(false);
+                        msgInput.hidePopup(false);
+                        titleInput.closeKeyboard();
+                        msgInput.closeKeyboard();
+                        host.sheet.dismiss();
 
-                        @Override
-                        public void onError(String message, int httpStatus) {
-                            if (destroyed) return;
-                            BulletinFactory.of(EveAdminBroadcastsFragment.this)
-                                    .createErrorBulletin(message != null ? message : "Send failed.").show();
+                        EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
+                            @Override
+                            public void onSuccess(Void data) {
+                                if (destroyed) return;
+                                BulletinFactory.of(EveAdminBroadcastsFragment.this)
+                                        .createSimpleBulletin(R.raw.contact_check, scheduledAtMs > 0L ? "Broadcast scheduled" : "Broadcast delivered").show();
+                                reload();
+                            }
+
+                            @Override
+                            public void onError(String message, int httpStatus) {
+                                if (destroyed) return;
+                                BulletinFactory.of(EveAdminBroadcastsFragment.this)
+                                        .createErrorBulletin(message != null ? message : "Send failed.").show();
+                            }
+                        };
+                        if (scheduledAtMs > 0L) {
+                            repo.runWithAdminToken(cb, token -> {
+                                repo.sendBroadcast(token, title, msg, docId, accessHash, dcId, stEmoji, scheduledAtMs, false);
+                                repo.postSuccess(cb, null);
+                            });
+                        } else {
+                            org.telegram.ui.eve.auth.EveTelegramSessionManager.getInstance()
+                                    .dispatchChannelBroadcastViaMtproto(
+                                            currentAccount,
+                                            channelUsername,
+                                            title,
+                                            msg,
+                                            doc,
+                                            0L,
+                                            dispatchedViaMtproto -> {
+                                                if (!Boolean.TRUE.equals(dispatchedViaMtproto)) {
+                                                    if (!destroyed) {
+                                                        BulletinFactory.of(EveAdminBroadcastsFragment.this)
+                                                                .createErrorBulletin("Could not post to linked Telegram channel. Verify Telegram sign-in and post permissions.").show();
+                                                    }
+                                                    return;
+                                                }
+                                                repo.runWithAdminToken(cb, token -> {
+                                                    repo.sendBroadcast(
+                                                            token, title, msg, docId, accessHash, dcId, stEmoji, 0L, true);
+                                                    repo.postSuccess(cb, null);
+                                                });
+                                            });
                         }
                     };
-                    if (scheduledAtMs > 0L) {
-                        repo.runWithAdminToken(cb, token -> {
-                            repo.sendBroadcast(token, title, msg, docId, accessHash, dcId, stEmoji, scheduledAtMs, false);
-                            repo.postSuccess(cb, null);
-                        });
-                    } else {
-                        String channelUsername = appConfig != null ? appConfig.officialTelegramChannelUsername : "";
-                        org.telegram.ui.eve.auth.EveTelegramSessionManager.getInstance()
-                                .dispatchChannelBroadcastViaMtproto(
-                                        currentAccount,
-                                        channelUsername,
-                                        title,
-                                        msg,
-                                        doc,
-                                        0L,
-                                        dispatchedViaMtproto -> repo.runWithAdminToken(cb, token -> {
-                                            repo.sendBroadcast(
-                                                    token, title, msg, docId, accessHash, dcId, stEmoji, 0L,
-                                                    Boolean.TRUE.equals(dispatchedViaMtproto));
-                                            repo.postSuccess(cb, null);
-                                        }));
+
+                    String combined = !title.isEmpty() && !msg.isEmpty()
+                            ? (title + "\n\n" + msg)
+                            : (!title.isEmpty() ? title : msg);
+                    CharSequence decoded = EveAnimatedEmojiHelper.decode(combined, null);
+                    ArrayList<TLRPC.MessageEntity> customEntities =
+                            org.telegram.ui.eve.auth.EveTelegramSessionManager.extractCustomEmojiEntities(decoded);
+                    if (customEntities != null && !customEntities.isEmpty()
+                            && !org.telegram.messenger.UserConfig.getInstance(currentAccount).isPremium()) {
+                        AlertDialog.Builder warn = new AlertDialog.Builder(activity, rp);
+                        warn.setTitle("Telegram Premium Required");
+                        warn.setMessage("Telegram requires Telegram Premium on your sender account to post custom animated emojis in a public channel (without Premium, Telegram converts them to plain fallback symbols like \uD83D\uDD24). Use Animated Stickers for free animations, or send anyway?");
+                        warn.setPositiveButton("Send Anyway", (d, w) -> executeSend.run());
+                        warn.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
+                        warn.create().show();
+                        return;
                     }
+                    executeSend.run();
                 } catch (Throwable t) {
                     FileLog.e("EveAdminBroadcastsFragment: sendBroadcast click failed", t);
                     BulletinFactory.of(EveAdminBroadcastsFragment.this)

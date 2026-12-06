@@ -6988,6 +6988,9 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         }
         if (!isEveExamsMode() && !onlySelect && folderId == 0 && communityId == 0) {
             getMediaDataController().checkStickers(MediaDataController.TYPE_EMOJI);
+        } else if (isEveExamsMode()
+                && org.telegram.ui.eve.auth.EveTelegramSessionManager.getInstance().isRealMtprotoSession(currentAccount)) {
+            getMediaDataController().checkStickers(MediaDataController.TYPE_EMOJI);
         }
         if (searchViewPager != null) {
             searchViewPager.onResume();
