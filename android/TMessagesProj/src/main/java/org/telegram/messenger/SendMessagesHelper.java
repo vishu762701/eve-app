@@ -2239,6 +2239,11 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
         if (messages == null || messages.isEmpty()) {
             return 0;
         }
+        if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(peer)) {
+            org.telegram.ui.eve.rooms.EveVirtualChatTransport.getInstance().forwardMessages(
+                    currentAccount, messages, peer, notify, scheduleDate);
+            return 0;
+        }
         int sendResult = 0;
         long myId = getUserConfig().getClientUserId();
         boolean isChannel = false;
@@ -3042,6 +3047,10 @@ TL_update.TL_updateQuickReplyMessage updateQuickReplyMessage = (TL_update.TL_upd
 
     public void editMessage(MessageObject messageObject, TLRPC.TL_inputPollAnswer pollToAddOptionMessageObject, TLRPC.TL_photo photo, VideoEditedInfo videoEditedInfo, TLRPC.TL_document document, String path, TLRPC.PhotoSize cover, HashMap<String, String> params, boolean retry, boolean hasMediaSpoilers, Object parentObject) {
         if (messageObject == null) {
+            return;
+        }
+        if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(messageObject.getDialogId())) {
+            org.telegram.ui.eve.rooms.EveVirtualChatTransport.getInstance().editMessage(currentAccount, messageObject);
             return;
         }
         if (params == null) {
@@ -3897,6 +3906,11 @@ TL_update.TL_updateQuickReplyMessage updateQuickReplyMessage = (TL_update.TL_upd
         if (messageObject == null) {
             return 0;
         }
+        if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(messageObject.getDialogId())) {
+            org.telegram.ui.eve.rooms.EveVirtualChatTransport.getInstance().sendVote(
+                    currentAccount, messageObject, answers, finishRunnable);
+            return 0;
+        }
         final String key = "poll_" + messageObject.getPollId();
         if (waitingForCallback.containsKey(key)) {
             return 0;
@@ -3985,6 +3999,11 @@ TL_update.TL_updateQuickReplyMessage updateQuickReplyMessage = (TL_update.TL_upd
         Runnable callback
     ) {
         if (messageObject == null || parentFragment == null) {
+            return;
+        }
+        if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(messageObject.getDialogId())) {
+            org.telegram.ui.eve.rooms.EveVirtualChatTransport.getInstance().sendReaction(
+                    currentAccount, messageObject, addedReaction, callback);
             return;
         }
         TLRPC.TL_messages_sendReaction req = new TLRPC.TL_messages_sendReaction();
@@ -4434,6 +4453,10 @@ TL_update.TL_updateQuickReplyMessage updateQuickReplyMessage = (TL_update.TL_upd
         TLRPC.TL_messageMediaToDo todo = sendMessageParams.todo;
         TLRPC.TL_messageMediaInvoice invoice = sendMessageParams.invoice;
         long peer = sendMessageParams.peer;
+        if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(peer)) {
+            org.telegram.ui.eve.rooms.EveVirtualChatTransport.getInstance().sendMessage(currentAccount, sendMessageParams);
+            return;
+        }
         String path = sendMessageParams.path;
         MessageObject replyToMsg = sendMessageParams.replyToMsg;
         MessageObject replyToTopMsg = sendMessageParams.replyToTopMsg;

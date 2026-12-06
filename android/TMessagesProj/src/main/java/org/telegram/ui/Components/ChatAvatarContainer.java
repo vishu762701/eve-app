@@ -718,6 +718,9 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
                 parentFragment.presentFragment(fragment, removeLast);
             }
         } else if (chat != null) {
+            if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualChatId(chat.id)) {
+                return;
+            }
             Bundle args = new Bundle();
             args.putLong("chat_id", chat.id);
             if (parentFragment.getChatMode() == ChatActivity.MODE_SAVED) {

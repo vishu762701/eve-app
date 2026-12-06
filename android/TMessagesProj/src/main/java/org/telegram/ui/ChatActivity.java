@@ -2656,6 +2656,11 @@ public class ChatActivity extends BaseFragment implements
 
 
         if (chatId != 0) {
+            if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualChatId(chatId)) {
+                eveAnnouncementsOverride = (chatId == org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.ANNOUNCEMENTS_CHAT_ID);
+                org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.registerVirtualRoomFromArgs(
+                        currentAccount, chatId, arguments);
+            }
             currentChat = getMessagesController().getChat(chatId);
             if (currentChat == null) {
                 final CountDownLatch countDownLatch = new CountDownLatch(1);
@@ -3214,7 +3219,7 @@ public class ChatActivity extends BaseFragment implements
     }
 
     private void fillInviterId(boolean load) {
-        if (currentChat == null || chatInfo == null || ChatObject.isNotInChat(currentChat) || currentChat.creator) {
+        if (currentChat == null || org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualChatId(currentChat.id) || chatInfo == null || ChatObject.isNotInChat(currentChat) || currentChat.creator) {
             return;
         }
         if (chatInfo.inviterId != 0) {
@@ -3285,6 +3290,9 @@ public class ChatActivity extends BaseFragment implements
 
     @Override
     public void onFragmentDestroy() {
+        if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(dialog_id)) {
+            org.telegram.ui.eve.rooms.EveVirtualChatTransport.getInstance().stopDeltaPolling(dialog_id);
+        }
         super.onFragmentDestroy();
         if (messageMetricsView != null) {
             messageMetricsView.finish();
@@ -23115,7 +23123,7 @@ public class ChatActivity extends BaseFragment implements
             if (currentChat != null && chatFull.id == currentChat.id) {
                 checkGroupEmojiPackHint();
                 if (chatFull instanceof TLRPC.TL_channelFull) {
-                    if (currentChat.megagroup && !ChatObject.isMonoForum(currentChat)) {
+                    if (currentChat.megagroup && !ChatObject.isMonoForum(currentChat) && !org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualChatId(currentChat.id)) {
                         int lastDate = 0;
                         if (chatFull.participants != null) {
                             for (int a = 0; a < chatFull.participants.participants.size(); a++) {
@@ -23134,7 +23142,7 @@ public class ChatActivity extends BaseFragment implements
                 long prevLinkedChatId = chatInfo != null ? chatInfo.linked_chat_id : 0;
                 chatInfo = chatFull;
                 gotChatInfo();
-                if (ChatObject.isBoostSupported(currentChat) && !ChatObject.isMonoForum(currentChat) /*chatMode != MODE_SUGGESTIONS*/) {
+                if (!org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(dialog_id) && ChatObject.isBoostSupported(currentChat) && !ChatObject.isMonoForum(currentChat) /*chatMode != MODE_SUGGESTIONS*/) {
                     getMessagesController().getBoostsController().getBoostsStats(dialog_id, boostsStatus -> {
                         if (boostsStatus == null) {
                             return;
@@ -30204,6 +30212,9 @@ public class ChatActivity extends BaseFragment implements
     @Override
     public void onResume() {
         super.onResume();
+        if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(dialog_id)) {
+            org.telegram.ui.eve.rooms.EveVirtualChatTransport.getInstance().startDeltaPolling(currentAccount, dialog_id);
+        }
         checkShowBlur(false);
         activityResumeTime = System.currentTimeMillis();
         if (openImport && getSendMessagesHelper().getImportingHistory(dialog_id) != null) {
@@ -30416,6 +30427,9 @@ public class ChatActivity extends BaseFragment implements
 
     @Override
     public void onPause() {
+        if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(dialog_id)) {
+            org.telegram.ui.eve.rooms.EveVirtualChatTransport.getInstance().stopDeltaPolling(dialog_id);
+        }
         super.onPause();
         scrolling = false;
         if (scrimPopupWindow != null) {
@@ -36194,6 +36208,13 @@ public class ChatActivity extends BaseFragment implements
     }
 
     private void openDiscussionMessageChat(long chatId, MessageObject originalMessage, int messageId, long linkedChatId, int maxReadId, int highlightMsgId, MessageObject fallbackMessage) {
+        if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualChatId(chatId)) {
+            if (!isEveStudentAnnouncementsLock()) {
+                org.telegram.ui.eve.rooms.EveVirtualChatTransport.getInstance().openCommentsThread(
+                        this, currentAccount, -chatId, messageId, originalMessage);
+            }
+            return;
+        }
         if (isEveStudentAnnouncementsLock()) {
             return;
         }
@@ -40207,7 +40228,8 @@ public class ChatActivity extends BaseFragment implements
 
         private void openProfile(TLRPC.Chat chat, boolean expandPhoto) {
             if (chat != null) {
-                if (isEveStudentAnnouncementsLock() && currentChat != null && chat.id == currentChat.id) {
+                if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualChatId(chat.id)
+                        || (isEveStudentAnnouncementsLock() && currentChat != null && chat.id == currentChat.id)) {
                     return;
                 }
                 Bundle args = new Bundle();

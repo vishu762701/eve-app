@@ -341,7 +341,11 @@ public class EmojiView extends FrameLayout implements
 
     private boolean allowEmojisForNonPremium;
     public void allowEmojisForNonPremium(boolean allow) {
+        boolean changed = allowEmojisForNonPremium != allow;
         allowEmojisForNonPremium = allow;
+        if (changed && emojiTabs != null) {
+            emojiTabs.updateEmojiPacks(getEmojipacks());
+        }
     }
 
     public void setShouldDrawBackground(boolean shouldDrawBackground) {

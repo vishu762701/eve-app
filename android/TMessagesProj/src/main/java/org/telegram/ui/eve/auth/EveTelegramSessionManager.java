@@ -13,17 +13,14 @@ import androidx.annotation.Nullable;
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.BuildVars;
-import org.telegram.messenger.ChatObject;
 import org.telegram.messenger.FileLog;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.R;
-import org.telegram.messenger.SendMessagesHelper;
 import org.telegram.messenger.UserConfig;
 import org.telegram.messenger.UserObject;
-import org.telegram.messenger.Utilities;
 import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.tgnet.TLObject;
 import org.telegram.tgnet.TLRPC;
@@ -34,12 +31,9 @@ import org.telegram.ui.Components.AnimatedEmojiSpan;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.LoginActivity;
 import org.telegram.ui.TopicsFragment;
-import org.telegram.ui.eve.admin.EveAdminConfig;
-import org.telegram.ui.eve.admin.EveAdminConfigSubScreens;
-import org.telegram.ui.eve.admin.EveAdminModels;
-import org.telegram.ui.eve.admin.EveAdminRepository;
 import org.telegram.ui.eve.admin.EveAnimatedEmojiHelper;
 import org.telegram.ui.eve.exams.EveExamRepository;
+import org.telegram.ui.eve.rooms.EveVirtualPeerRegistry;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -555,204 +549,15 @@ public final class EveTelegramSessionManager {
         if (host == null || host.getParentActivity() == null) {
             return;
         }
-        EveBackendClient.AppConfigResult cachedCfg = EveExamRepository.getInstance().getCachedAppConfig();
-        if (cachedCfg != null && !sanitizeUsernameForResolve(cachedCfg.officialTelegramChannelUsername).isEmpty()) {
-            openAnnouncementsWithConfig(host, cachedCfg);
-            return;
-        }
-        final AlertDialog[] progressHolder = new AlertDialog[1];
-        Activity act = host.getParentActivity();
-        if (act != null && !act.isFinishing()) {
-            progressHolder[0] = new AlertDialog(act, AlertDialog.ALERT_TYPE_SPINNER);
-            progressHolder[0].setCanCancel(true);
-            progressHolder[0].showDelayed(300);
-        }
-        EveExamRepository.getInstance().fetchAppConfig((freshCfg, err) -> AndroidUtilities.runOnUIThread(() -> {
-            if (progressHolder[0] != null) {
-                try {
-                    progressHolder[0].dismiss();
-                } catch (Throwable ignored) {
-                }
-            }
-            if (host.isFragmentFinishing() || host.getParentActivity() == null) {
-                return;
-            }
-            openAnnouncementsWithConfig(host, freshCfg != null ? freshCfg : cachedCfg);
-        }));
-    }
-
-    private void openAnnouncementsWithConfig(
-            @NonNull BaseFragment host,
-            @Nullable EveBackendClient.AppConfigResult cfg) {
-        Activity activity = host.getParentActivity();
-        if (activity == null || host.isFragmentFinishing()) {
-            return;
-        }
-        String channelUsername = cfg != null ? sanitizeUsernameForResolve(cfg.officialTelegramChannelUsername) : "";
-        if (channelUsername.isEmpty()) {
-            showUnlinkedAnnouncementsNotice(host);
-            return;
-        }
         final int account = UserConfig.selectedAccount;
-        if (!isRealMtprotoSession(account)) {
-            openTelegramLinkExternal(host, channelUsername);
-            return;
-        }
-        resolveAndOpenAnnouncementsChannel(host, account, channelUsername, cfg);
-    }
-
-    private void showUnlinkedAnnouncementsNotice(@NonNull BaseFragment host) {
-        Activity activity = host.getParentActivity();
-        if (activity == null || host.isFragmentFinishing()) {
-            return;
-        }
-        if (EveAdminConfig.isAdminAvailable()) {
-            AlertDialog.Builder builder = new AlertDialog.Builder(activity, host.getResourceProvider());
-            builder.setTitle("Announcements");
-            builder.setMessage("Announcements channel is not linked yet. Link your Telegram channel @username to enable announcements.");
-            builder.setPositiveButton("Link Channel", (d, w) -> {
-                EveAdminModels.AppConfigModel adminCfg = EveAdminRepository.getInstance().getCachedAppConfig();
-                host.presentFragment(new EveAdminConfigSubScreens.TelegramLinksSubFragment(adminCfg, null));
-            });
-            builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
-            host.showDialog(builder.create());
-            return;
-        }
-        if (host.getParentLayout() != null) {
-            BulletinFactory.of(host).createSimpleBulletin(R.raw.info, "Announcements channel is not linked yet.").show();
-        } else {
-            AlertDialog.Builder builder = new AlertDialog.Builder(activity, host.getResourceProvider());
-            builder.setTitle("Announcements");
-            builder.setMessage("Announcements channel is not linked yet.");
-            builder.setPositiveButton(LocaleController.getString(R.string.OK), null);
-            host.showDialog(builder.create());
-        }
-    }
-
-    private void resolveAndOpenAnnouncementsChannel(
-            @NonNull BaseFragment host,
-            int account,
-            @NonNull String channelUsername,
-            @Nullable EveBackendClient.AppConfigResult cfg) {
-        MessagesController mc = MessagesController.getInstance(account);
-        TLObject cached = mc.getUserOrChat(channelUsername);
-        TLRPC.Chat cachedChat = cached instanceof TLRPC.Chat && !((TLRPC.Chat) cached).min ? (TLRPC.Chat) cached : null;
-        TLRPC.User cachedUser = cached instanceof TLRPC.User && !((TLRPC.User) cached).min ? (TLRPC.User) cached : null;
-        if (cachedChat != null || cachedUser != null) {
-            host.presentFragment(new ChatActivity(buildAnnouncementsChatArgs(cachedUser, cachedChat, cfg)));
-            return;
-        }
-
-        Activity activity = host.getParentActivity();
-        if (activity == null || host.isFragmentFinishing()) {
-            return;
-        }
-        AlertDialog progressDialog = new AlertDialog(activity, AlertDialog.ALERT_TYPE_SPINNER);
-        final boolean[] canceled = new boolean[]{false};
-        TLRPC.TL_contacts_resolveUsername req = new TLRPC.TL_contacts_resolveUsername();
-        req.username = channelUsername;
-        final int reqId = ConnectionsManager.getInstance(account).sendRequest(req, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
-            try {
-                progressDialog.dismiss();
-            } catch (Throwable ignored) {
-            }
-            if (canceled[0] || host.isFragmentFinishing() || host.getParentActivity() == null) {
-                return;
-            }
-            if (error == null && response instanceof TLRPC.TL_contacts_resolvedPeer) {
-                TLRPC.TL_contacts_resolvedPeer res = (TLRPC.TL_contacts_resolvedPeer) response;
-                mc.putUsers(res.users, false);
-                mc.putChats(res.chats, false);
-                long peerId = MessageObject.getPeerId(res.peer);
-                TLRPC.Chat chat = peerId < 0 ? mc.getChat(-peerId) : null;
-                TLRPC.User user = peerId > 0 ? mc.getUser(peerId) : null;
-                if (chat != null || user != null) {
-                    host.presentFragment(new ChatActivity(buildAnnouncementsChatArgs(user, chat, cfg)));
-                    return;
-                }
-            }
-            if (!openTelegramLinkExternal(host, channelUsername) && host.getParentLayout() != null) {
-                BulletinFactory.of(host).createErrorBulletin(LocaleController.getString(R.string.NoUsernameFound)).show();
-            }
-        }));
-        progressDialog.setOnCancelListener(dialog -> {
-            canceled[0] = true;
-            ConnectionsManager.getInstance(account).cancelRequest(reqId, true);
-        });
-        host.showDialog(progressDialog);
-    }
-
-    public void dispatchChannelBroadcastViaMtproto(
-            int account,
-            @Nullable String rawChannelUsername,
-            @NonNull String title,
-            @NonNull String message,
-            @Nullable TLRPC.Document stickerDoc,
-            long scheduledAtMs,
-            @NonNull Utilities.Callback<Boolean> callback) {
-        String channelUsername = sanitizeUsernameForResolve(rawChannelUsername);
-        if (channelUsername.isEmpty() || !isRealMtprotoSession(account)) {
-            AndroidUtilities.runOnUIThread(() -> callback.run(false));
-            return;
-        }
-        String combined = !TextUtils.isEmpty(title) && !TextUtils.isEmpty(message)
-                ? (title + "\n\n" + message)
-                : (!TextUtils.isEmpty(title) ? title : message);
-        MessagesController mc = MessagesController.getInstance(account);
-        TLObject cached = mc.getUserOrChat(channelUsername);
-        TLRPC.Chat cachedChat = cached instanceof TLRPC.Chat && !((TLRPC.Chat) cached).min ? (TLRPC.Chat) cached : null;
-        if (cachedChat != null) {
-            boolean sent = sendBroadcastMessageToChat(account, cachedChat, combined, stickerDoc, scheduledAtMs);
-            AndroidUtilities.runOnUIThread(() -> callback.run(sent));
-            return;
-        }
-        TLRPC.TL_contacts_resolveUsername req = new TLRPC.TL_contacts_resolveUsername();
-        req.username = channelUsername;
-        ConnectionsManager.getInstance(account).sendRequest(req, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
-            if (error == null && response instanceof TLRPC.TL_contacts_resolvedPeer) {
-                TLRPC.TL_contacts_resolvedPeer res = (TLRPC.TL_contacts_resolvedPeer) response;
-                mc.putUsers(res.users, false);
-                mc.putChats(res.chats, false);
-                long peerId = MessageObject.getPeerId(res.peer);
-                TLRPC.Chat chat = peerId < 0 ? mc.getChat(-peerId) : null;
-                if (chat != null) {
-                    callback.run(sendBroadcastMessageToChat(account, chat, combined, stickerDoc, scheduledAtMs));
-                    return;
-                }
-            }
-            callback.run(false);
-        }));
-    }
-
-    private boolean sendBroadcastMessageToChat(
-            int account,
-            @NonNull TLRPC.Chat chat,
-            @NonNull String combinedText,
-            @Nullable TLRPC.Document stickerDoc,
-            long scheduledAtMs) {
-        if (!ChatObject.canPost(chat) && !ChatObject.canWriteToChat(chat)) {
-            return false;
-        }
-        long dialogId = -chat.id;
-        int scheduleDateSec = scheduledAtMs > System.currentTimeMillis() + 5_000L
-                ? (int) (scheduledAtMs / 1000L)
-                : 0;
-        SendMessagesHelper helper = SendMessagesHelper.getInstance(account);
-        boolean dispatched = false;
-        if (!TextUtils.isEmpty(combinedText)) {
-            CharSequence decoded = EveAnimatedEmojiHelper.decode(combinedText, null);
-            String plainText = decoded != null ? decoded.toString() : combinedText;
-            ArrayList<TLRPC.MessageEntity> entities = extractCustomEmojiEntities(decoded);
-            helper.sendMessage(SendMessagesHelper.SendMessageParams.of(
-                    plainText, dialogId, null, null, null, true, entities, null, null, true, scheduleDateSec, 0, null, false));
-            dispatched = true;
-        }
-        if (stickerDoc instanceof TLRPC.TL_document) {
-            helper.sendMessage(SendMessagesHelper.SendMessageParams.of(
-                    (TLRPC.TL_document) stickerDoc, null, null, dialogId, null, null, null, null, null, null, true, scheduleDateSec, 0, 0, null, null, false));
-            dispatched = true;
-        }
-        return dispatched;
+        EveBackendClient.AppConfigResult cfg = EveExamRepository.getInstance().getCachedAppConfig();
+        EveVirtualPeerRegistry.registerVirtualAnnouncementsChannel(
+                account,
+                cfg != null ? cfg.announcementChannelName : null,
+                null,
+                0);
+        Bundle args = EveVirtualPeerRegistry.buildAnnouncementsVirtualChatArgs(cfg);
+        host.presentFragment(new ChatActivity(args));
     }
 
     public boolean openTelegramLinkExternal(@Nullable BaseFragment host, @Nullable String rawUsername) {

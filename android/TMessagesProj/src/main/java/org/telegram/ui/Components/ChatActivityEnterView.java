@@ -6517,6 +6517,9 @@ public class ChatActivityEnterView extends FrameLayout implements
         if (messageEditText != null) {
             updateSendAsButton(parentFragment != null && parentFragment.getFragmentBeginToShow());
         }
+        if (emojiView != null) {
+            emojiView.allowEmojisForNonPremium(org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(dialog_id));
+        }
     }
 
     public void setChatInfo(TLRPC.ChatFull chatInfo) {
@@ -7229,6 +7232,9 @@ public class ChatActivityEnterView extends FrameLayout implements
 
     public static boolean checkPremiumAnimatedEmoji(int currentAccount, long dialogId, BaseFragment parentFragment, FrameLayout container, CharSequence message) {
         if (message == null || parentFragment == null) {
+            return false;
+        }
+        if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(dialogId)) {
             return false;
         }
         final boolean isPremium = UserConfig.getInstance(currentAccount).isPremium();
@@ -11505,6 +11511,7 @@ public class ChatActivityEnterView extends FrameLayout implements
             emojiView.updateColors();
         }
         emojiView.setAllow(allowStickers, allowGifs, true);
+        emojiView.allowEmojisForNonPremium(org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(dialog_id));
         emojiView.setVisibility(GONE);
         emojiView.setShowing(false);
         if (windowInsetsInAppController != null) {
@@ -11594,6 +11601,9 @@ public class ChatActivityEnterView extends FrameLayout implements
 
             @Override
             public void onAnimatedEmojiUnlockClick() {
+                if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(dialog_id)) {
+                    return;
+                }
                 BaseFragment fragment = parentFragment;
                 if (fragment == null) {
                     fragment = getLastFragment();
