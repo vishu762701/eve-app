@@ -1,7 +1,7 @@
 # EVE App Handoff (Authoritative Base = `android/` & `backend/`)
-- **Branch / Release**: `main`, **Mission R1 (Rulebook & Dead-File Cleanup)** complete on top of verified 5-Phase Virtual Announcements (`8360297b`, CI [run 47751891357](https://github.com/vishu762701/eve-app/actions/runs/47751891357), `Eve-debug-apk` `72,920,480` bytes).
-- **Mission R1 Changes (Docs & Dead Files Only — 0 Code/App Behavior Changes)**:
-  - Synced `AGENTS.md`, `BUILD_FAILURE_RULES.md`, and `backend/AGENTS.md` to the authoritative `android/` (Java 8, `org/telegram/ui/eve/`, `AGP 8.13.2`, `Gradle 8.13`, `minSdk 23`, `compileSdk 36`, `targetSdk 36`) + `backend/` (Cloudflare Worker + D1) stack; removed stale Kotlin/Firestore/Supabase/missing `ENGINEERING_STANDARD.md` & `SOURCE_OF_TRUTH.md` references.
-  - Deleted 13 unreferenced pre-`T0` / `app/` files: root `build.gradle.kts`, `settings.gradle.kts`, `gradle.properties`, `gradlew`, `.firebaserc`, `firebase.json`, `storage.rules`, `.github/workflows/unit-diagnostics.yml`, `.github/scripts/{prepare-qr-native.sh,verify-native-ui.sh,verify-port-smoke.sh,eve_visual_review.py,ci_instrumentation_report.py}` (plus empty `ui-renderings/` and retired `app/`/`functions/`/`firebase-tests/` entries in `.gitignore`).
-- **Verification**: Python `.github/scripts` suite (`35/35 OK`), `verify_admin_ui_purity('.')` (`ERRORS: []`), and CI green check after push.
-- **Next for Owner**: Run 1-click Worker deploy (`deploy-worker.yml`) to apply D1 `0050_eve_room_notification_mutes.sql` (`0047`–`0050`), then verify `Eve-debug-apk` on device.
+- **Branch**: `main` — **Mission R1** (Rulebook/Docs/Dead-File Cleanup) on `8360297b`.
+- **Last Green Build**: CI [run 47751891357](https://github.com/vishu762701/eve-app/actions/runs/47751891357) (`Eve-debug-apk` `72,920,480` B).
+- **Worker Deployed**: [run 47755432425](https://github.com/vishu762701/eve-app/actions/runs/47755432425) (D1 `0001`–`0050` applied).
+- **Mission R1**: Synced `AGENTS.md`, `BUILD_FAILURE_RULES.md`, `backend/AGENTS.md`, `GEMINI.md`,
+  `EVE_PROJECT_STATE.md` (`<12KB`), `.gitignore`; deleted 13 dead pre-`T0` files (0 code edits).
+- **Next for Owner**: Install `Eve-debug-apk` from CI and verify Announcements/Story-Hint on phone.
