@@ -1,7 +1,9 @@
-# EVE project state
+# EVE project state (Historical Archive — Pre-Mission R1)
 
-## A. Project identity
-Repository: https://github.com/vishu762701/eve-app ; branch: `main`. Telegram Android: https://github.com/DrKLO/Telegram at `21f7d109da6ab3506c9e9577f98c6a38771ab335`. Authoritative Android client base: `android/` (`android/TMessagesProj_App`, applicationId `com.eve.app`, variant `:TMessagesProj_App:assembleAfatDebug`, AGP `8.13.2`, Gradle `8.13`, compileSdk/targetSdk `36`, NDK `27.2.12479018`, CMake `3.22.1`). Legacy root `app/` is preserved intact as reference for migrating EVE features. Backend: Firebase Auth/FCM, Firestore, Firebase Functions, Cloudflare Worker and D1.
+> **Archive Notice:** Historical ledger prior to Mission R1. Live project state lives in [`EVE_PROJECT_STATE.md`](../../EVE_PROJECT_STATE.md). Legacy root `app/`, `functions/`, and Firestore were retired in `2ce9dc94`; the authoritative stack is `android/` + Firebase Auth/FCM + `backend/` (Cloudflare Worker + D1).
+
+## A. Project identity (Historical Snapshot)
+Repository: https://github.com/vishu762701/eve-app ; branch: `main`. Telegram Android: https://github.com/DrKLO/Telegram at `21f7d109da6ab3506c9e9577f98c6a38771ab335`. Authoritative Android client base: `android/` (`android/TMessagesProj_App`, applicationId `com.eve.app`, variant `:TMessagesProj_App:assembleAfatDebug`, AGP `8.13.2`, Gradle `8.13`, compileSdk/targetSdk `36`, NDK `27.2.12479018`, CMake `3.22.1`). Older entries below reference retired `app/`, `functions/`, and Firestore history preserved for provenance.
 
 ## B. Current verified baseline
 Authoritative verified build commit prior to Final Completion batch: `fec8e0f1dbf28c1b13108231633d808545f78dc8`. Green push CI: [run 45745958364](https://github.com/vishu762701/eve-app/actions/runs/45745958364) (`Eve-debug-apk` artifact `15084086589`, `com.eve.app`). Historical baseline `94c90cc1c1413117fe9f13d70187c2ff1ccd3e4c` (`run 45614744216`, `72,095,788` bytes) and `02f9f73` preserved below.
