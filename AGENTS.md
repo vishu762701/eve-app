@@ -3,11 +3,12 @@
 Eve: free mock test Android app (`android/` Java 8, `com.eve.app`, official Telegram UI at `21f7d109da6ab3506c9e9577f98c6a38771ab335`, Firebase Auth/FCM) + Cloudflare Worker/D1 (`backend/`). UI text: English only.
 
 ## Scope & Workflow
+0. Never start work until the prompt's last line is `END OF PROMPT`; if it is missing, reply asking for the rest and change nothing.
 1. Work only on the owner's latest mission. Cleanup of what that mission made obsolete is part of the mission.
 2. One mission = max 5-6 related changes; split larger work before starting.
 3. Before editing, list up to 5 doubts about unclear or unrealistic instructions.
 4. If a prompt contradicts the repo, repo truth wins; stop or proceed safely and report the deviation.
-5. Every mission ends by removing what it made obsolete (replaced code, unused imports/methods/fields/strings/resources/flags, stale comments), proven by 0-caller grep and listed in the commit message. Never mass-clean untouched Telegram upstream files.
+5. No unrequested refactors: cleanup is limited to code the current mission made obsolete (replaced code, unused imports/methods/fields/strings/resources/flags, stale comments), proven by 0-caller grep and listed in the commit message; other hygiene goes into `Observations`. Never mass-clean untouched Telegram upstream files.
 
 ## Telegram Source & UI Purity
 6. Inspect pinned DrKLO/Telegram (`21f7d109da6ab3506c9e9577f98c6a38771ab335`) before porting UI. Screens launch original Telegram Java classes (`org/telegram/ui/`). No XML layouts, Compose, Material, Kotlin UI, `android.widget.CheckBox`, `MENU_REFRESH`, or substitute UIs.
@@ -16,7 +17,7 @@ Eve: free mock test Android app (`android/` Java 8, `com.eve.app`, official Tele
 9. Verifier facts (`.github/scripts/verify_telegram_port.py`): today `PORT_MANIFEST.json` `files`/`blocks` are empty and `verify_repo_coverage()` still scans retired `app/` (no-op on `android/`). The active automated gate is `verify_admin_ui_purity()` (UI-debt ratchet across `org/telegram/ui/eve/{admin,exams,auth,polls,media,premium}`) plus pinned revision/schema checks.
 
 ## Evidence, Git & Docs
-10. Work on `main` only (no branches, PRs, force-push, or history rewrite). Verify pushed SHA and Actions run result.
+10. Work on `main` only (no branches, PRs, force-push, or history rewrite). Delivery: make one local commit per sub-step, then one push and one CI run per mission for low-risk independent sub-steps (use step-wise pushes only when the mission says it is risky or ordered). Verify pushed SHA and Actions run result.
 11. Never write "verified", "passed", or "fixed" without running the check and seeing output. Unrun items stay `UNVERIFIED`.
 12. Phone runtime checks stay `UNVERIFIED` until the owner provides screenshot/video and logcat; only the owner marks `OWNER ACCEPTED`.
 13. Crash fixes require causal frame + failing regression test before minimal fix + rerun.
