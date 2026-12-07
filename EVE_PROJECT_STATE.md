@@ -1,9 +1,9 @@
 # EVE Project State
 
 ## Current Work Position
-**MISSION C3 (SCHEMA PROBES, TEST HARDENING, OBSERVATIONS & AUDITS) READY FOR SINGLE CI.** Removed 14
-migration-guaranteed schema probes (`backend/src`), added `ioExecutor` `tearDown` drain, created
-`docs/OBSERVATIONS.md` + `AGENTS.md` rules, completed `C3d` dead-code/API & `C3e` CI/release audits.
+**MISSION C4 (EVE DEAD CODE CLEANUP & OBSERVATIONS SYNC) READY FOR SINGLE CI.** Removed 34 verified
+zero-caller items + 3 cascade methods/consts/imports under `org/telegram/ui/eve/*` (`a87e162d`),
+kept 3 live lambda/param types + 9 owner-decision items, updated `docs/OBSERVATIONS.md`.
 
 ## A. Project Identity
 - Repo: https://github.com/vishu762701/eve-app (`main`). Upstream Telegram: `21f7d109da6ab3506c9e9577f98c6a38771ab335`.
@@ -48,12 +48,15 @@ migration-guaranteed schema probes (`backend/src`), added `ioExecutor` `tearDown
   - C2c (`d8f4a97e`): cut unused `List`, `SparseArray` imports & 2-arg `mapStickerMedia` (`0` callers).
   - C2d audit: `EveVirtualPeerRegistry` before vs after `b8ec9b8b` has identical admin & student flags (`creator`, rights, bans).
   - C2e (`9bced62e`) + docs `1d7b2cbd`: added `END OF PROMPT`, no-unrequested-refactor & batch-push rules (`AGENTS.md`, `GEMINI.md`).
-- **`MISSION C3: PROBES, TEARDOWN, OBSERVATIONS & AUDITS` COMMITTED** (`1c4ee2a2`..`78346999`, single push):
+- **`MISSION C3` DONE** (`1c4ee2a2`..`24feb5d1`, CI [47809452565](https://github.com/vishu762701/eve-app/actions/runs/47809452565) `72,922,368` B):
   - C3a (`1c4ee2a2`): cut 14 migration-covered probes (`exams`, `generatedTests`, `broadcasts`, `reports`, `telegramMiniApp`, `generation`); kept 7 (`adminUsers`/`legacy` tests).
   - C3b (`2d01926e`): added `drainVirtualTransportIoExecutor()` in `EveVirtualRoomsPhaseATest` `@After tearDown()`.
-  - C3c (`78346999`): seeded `docs/OBSERVATIONS.md`; added 1–3 line upstream hook & observation rules in `AGENTS.md`.
-  - C3d audit: `46` zero-ref Java items in `ui/eve/*` (`0` dead `eve_*` res); `0` unmatched Android HTTP calls (`26+miniapp` BE no-caller).
-  - C3e audit: `setup-gradle@v4` post-cleanup triggers daemon heap note (`-Xmx8g` headroom tight); `assembleAfatRelease` lacks `release.keystore`.
+  - C3c (`78346999`) + `24feb5d1`: seeded `docs/OBSERVATIONS.md`; added 1–3 line upstream hook & observation rules in `AGENTS.md`.
+  - C3d/C3e audits: `46` `ui/eve/*` zero-ref items, `0` unmatched Android HTTP calls; `setup-gradle@v4` heap log & absent `release.keystore`.
+- **`MISSION C4: EVE DEAD CODE CLEANUP & OBSERVATIONS` COMMITTED** (`a87e162d` + docs sync, single push):
+  - C4a (`a87e162d`): cut 34 dead items + `ALL_SECTIONS`/`walkDir`/`deleteChildren` + 7 cascade imports (`384` lines); kept 3 live types (`StringConsumer`, `AssetFetcher`, `ProgressListener`).
+  - C4b confirm: kept all 9 owner-decision symbols untouched (`EveAuthManager`, `EveExamRepository`, `EveVirtualPeerRegistry`).
+  - C4c docs: closed `OBS-10`, added `OBS-12`..`OBS-20` (`open - owner decision`) & `OBS-21` in `docs/OBSERVATIONS.md`; synced state.
 
 ## C. Deployment & Archive Policy
 - Secrets required in Cloudflare/Actions: `OWNER_EMAILS`, AI keys, `TELEGRAM_BOT_TOKEN`,

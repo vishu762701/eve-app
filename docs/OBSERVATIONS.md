@@ -8,5 +8,15 @@ OBS-06 | THIRD_PARTY_NOTICES.md:99-191 | Citations to retired docs/ provenance f
 OBS-07 | .github/workflows/build.yml:29-252 | Node 20 deprecation notices on v4/v5 actions and Gradle max-heap-size daemon message | open | C2
 OBS-08 | backend/src/routes/admin/adminUsers.ts:53,263 | Probes users.photo_url/avatar_url not in any migration + legacy user mocks | open | C3
 OBS-09 | backend/src/routes/auth.ts:20,banners.ts:48,polls.ts:15,exams.ts:580,1031 | 5 schema probes retained only for legacy-schema backend tests | open | C3
-OBS-10 | android/TMessagesProj/src/main/java/org/telegram/ui/eve/* | 46 zero-ref Java methods/consts/fields/helper interfaces found by C3d(1) audit | open | C3
+OBS-10 | android/TMessagesProj/src/main/java/org/telegram/ui/eve/* | C3d dead-code items (34+3 cascade cut in C4a, 3 live kept, 9 -> OBS-12..20) | closed | C4
 OBS-11 | android/TMessagesProj_App/build.gradle:72-77 | release signingConfig points to absent android/TMessagesProj/config/release.keystore | open | C3
+OBS-12 | android/TMessagesProj/src/main/java/org/telegram/ui/eve/auth/EveAuthManager.java:327 | Unused signInWithEmail (legacy email auth) | open - owner decision | C4
+OBS-13 | android/TMessagesProj/src/main/java/org/telegram/ui/eve/auth/EveAuthManager.java:365 | Unused registerWithEmail (legacy email auth) | open - owner decision | C4
+OBS-14 | android/TMessagesProj/src/main/java/org/telegram/ui/eve/auth/EveAuthManager.java:418 | Unused sendPasswordReset (legacy email auth) | open - owner decision | C4
+OBS-15 | android/TMessagesProj/src/main/java/org/telegram/ui/eve/exams/EveExamRepository.java:1038 | Unused reactToBroadcast client wrapper | open - owner decision | C4
+OBS-16 | android/TMessagesProj/src/main/java/org/telegram/ui/eve/exams/EveExamRepository.java:1220 | Unused loadActivePolls client wrapper | open - owner decision | C4
+OBS-17 | android/TMessagesProj/src/main/java/org/telegram/ui/eve/exams/EveExamRepository.java:1418 | Unused fetchMyPollVote client wrapper | open - owner decision | C4
+OBS-18 | android/TMessagesProj/src/main/java/org/telegram/ui/eve/exams/EveExamRepository.java:1445 | Unused submitPollVote client wrapper | open - owner decision | C4
+OBS-19 | android/TMessagesProj/src/main/java/org/telegram/ui/eve/exams/EveExamRepository.java:54 | Unused ExamTestsCallback interface (referenced at L523) | open - owner decision | C4
+OBS-20 | android/TMessagesProj/src/main/java/org/telegram/ui/eve/rooms/EveVirtualPeerRegistry.java:49 | Unused VIRTUAL_USER_ID_MAX range constant | open - owner decision | C4
+OBS-21 | EveAdminConfig.java:185,198;EveAdminExamAnalytics:3;EmojiHelper:13;PackCache:7 | CacheStats class, 4 pre-existing unused imports, setSectionVisible unused | open | C4
