@@ -28,10 +28,12 @@ import org.json.JSONObject;
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.FileLog;
+import org.telegram.messenger.MediaDataController;
 import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.SendMessagesHelper;
+import org.telegram.messenger.UserConfig;
 import org.telegram.messenger.Utilities;
 import org.telegram.tgnet.TLRPC;
 import org.telegram.ui.ActionBar.BaseFragment;
@@ -62,6 +64,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * EVE Backend transport for virtual peers opened inside original {@link ChatActivity}.
@@ -80,7 +83,10 @@ public final class EveVirtualChatTransport {
         final int threadTopMsgId;
         final ConcurrentHashMap<Integer, MessageObject> messagesById = new ConcurrentHashMap<>();
         final ConcurrentHashMap<Integer, JSONObject> rawById = new ConcurrentHashMap<>();
+        final java.util.Set<Integer> locallySentIds = ConcurrentHashMap.newKeySet();
+        final java.util.Set<Integer> cancelledTempIds = ConcurrentHashMap.newKeySet();
         volatile long latestSeq = 0L;
+        volatile long latestCreatedAtMs = 0L;
         volatile int pinnedMsgId = 0;
         volatile int lastReadMsgId = 0;
         volatile boolean hasMore = false;
@@ -100,6 +106,10 @@ public final class EveVirtualChatTransport {
     private final ConcurrentHashMap<Long, RoomSessionState> roomStates = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Long, ScheduledFuture<?>> activePollers = new ConcurrentHashMap<>();
     private final HashSet<String> mediaDownloadsInFlight = new HashSet<>();
+    private final AtomicInteger tempIdSeq = new AtomicInteger(-2_000_000);
+    private final Object tokenLock = new Object();
+    private volatile String cachedToken;
+    private volatile long cachedTokenExpiresAtMs = 0L;
 
     private EveVirtualChatTransport() {
     }
@@ -135,24 +145,52 @@ public final class EveVirtualChatTransport {
         return prev != null ? prev : created;
     }
 
+    private void invalidateCachedToken() {
+        cachedToken = null;
+        cachedTokenExpiresAtMs = 0L;
+    }
+
     @Nullable
     private String fetchTokenSync() {
-        try {
-            EveAuthManager auth = EveAuthManager.getInstance();
-            auth.ensureInitialized();
-            FirebaseUser user = auth.getCurrentUser();
-            if (user == null) {
-                return null;
-            }
-            Task<GetTokenResult> task = user.getIdToken(false);
-            Tasks.await(task, 5, TimeUnit.SECONDS);
-            if (task.isSuccessful() && task.getResult() != null) {
-                return task.getResult().getToken();
-            }
-        } catch (Throwable t) {
-            EveErrorReporter.report("EveVirtualChatTransport", "fetchTokenSync", t);
+        long now = System.currentTimeMillis();
+        String existing = cachedToken;
+        if (!TextUtils.isEmpty(existing) && now < cachedTokenExpiresAtMs - 120_000L) {
+            return existing;
         }
-        return null;
+        synchronized (tokenLock) {
+            now = System.currentTimeMillis();
+            existing = cachedToken;
+            if (!TextUtils.isEmpty(existing) && now < cachedTokenExpiresAtMs - 120_000L) {
+                return existing;
+            }
+            try {
+                EveAuthManager auth = EveAuthManager.getInstance();
+                auth.ensureInitialized();
+                FirebaseUser user = auth.getCurrentUser();
+                if (user == null) {
+                    cachedToken = null;
+                    cachedTokenExpiresAtMs = 0L;
+                    return null;
+                }
+                Task<GetTokenResult> task = user.getIdToken(false);
+                Tasks.await(task, 5, TimeUnit.SECONDS);
+                if (task.isSuccessful() && task.getResult() != null) {
+                    GetTokenResult res = task.getResult();
+                    String tok = res.getToken();
+                    long rawExp = res.getExpirationTimestamp();
+                    long expMs = (rawExp > 0L && rawExp < 10_000_000_000L) ? (rawExp * 1000L) : rawExp;
+                    if (expMs <= now) {
+                        expMs = now + 50L * 60_000L;
+                    }
+                    cachedToken = tok;
+                    cachedTokenExpiresAtMs = expMs;
+                    return tok;
+                }
+            } catch (Throwable t) {
+                EveErrorReporter.report("EveVirtualChatTransport", "fetchTokenSync", t);
+            }
+            return null;
+        }
     }
 
     @NonNull
@@ -420,10 +458,14 @@ public final class EveVirtualChatTransport {
             return;
         }
 
-        final boolean isInitialLoad = maxId <= 0;
+        final boolean isInitialLoad = maxId <= 0 && loadType != 1;
         final String swrKey = SWR_PREFIX + state.roomId;
 
         boolean paintedFromSwrCache = false;
+        final HashSet<Integer> swrCachedIds = new HashSet<>();
+        int swrMaxId = 0;
+        int swrMaxDateSec = 0;
+        int swrMinId = Integer.MAX_VALUE;
         if (isInitialLoad) {
             try {
                 String cachedRaw = EveLocalDiskCache.getInstance().get(swrKey);
@@ -432,6 +474,14 @@ public final class EveVirtualChatTransport {
                     ArrayList<MessageObject> cachedObjects = parseAndStorePage(account, dialogId, state, cachedData, false);
                     if (!cachedObjects.isEmpty()) {
                         paintedFromSwrCache = true;
+                        for (MessageObject mo : cachedObjects) {
+                            swrCachedIds.add(mo.getId());
+                            if (mo.getId() > swrMaxId) swrMaxId = mo.getId();
+                            if (mo.getId() < swrMinId) swrMinId = mo.getId();
+                            if (mo.messageOwner != null && mo.messageOwner.date > swrMaxDateSec) {
+                                swrMaxDateSec = mo.messageOwner.date;
+                            }
+                        }
                         boolean hasMore = cachedData.optBoolean("hasMore", false);
                         int lastId = cachedObjects.get(0).getId();
                         int negativeLoadIndex = loadIndex > 0 ? -loadIndex : loadIndex;
@@ -462,6 +512,9 @@ public final class EveVirtualChatTransport {
             }
         }
         final boolean hadSwrPaint = paintedFromSwrCache;
+        final int finalSwrMaxId = swrMaxId;
+        final int finalSwrMaxDateSec = swrMaxDateSec;
+        final int finalSwrMinId = swrMinId;
 
         ioExecutor.execute(() -> {
             try {
@@ -475,7 +528,11 @@ public final class EveVirtualChatTransport {
                         .append("/messages?limit=")
                         .append(Math.max(10, Math.min(100, count > 0 ? count : 50)));
                 if (maxId > 0) {
-                    path.append("&beforeId=").append(maxId);
+                    if (loadType == 1) {
+                        path.append("&afterId=").append(maxId);
+                    } else {
+                        path.append("&beforeId=").append(maxId);
+                    }
                 }
                 JSONObject root = client.getJsonRoot(path.toString(), token);
                 JSONObject data = root.optJSONObject("data");
@@ -492,6 +549,85 @@ public final class EveVirtualChatTransport {
                 boolean hasMore = data.optBoolean("hasMore", false);
                 int lastId = !objects.isEmpty() ? objects.get(0).getId() : 0;
                 final JSONObject roomObj = data.optJSONObject("room");
+
+                if (hadSwrPaint) {
+                    final HashSet<Integer> networkIds = new HashSet<>();
+                    int minNetworkId = Integer.MAX_VALUE;
+                    final ArrayList<MessageObject> newlyArrived = new ArrayList<>();
+                    final ArrayList<MessageObject> updatedExisting = new ArrayList<>();
+                    final ArrayList<MessageObject> olderMissing = new ArrayList<>();
+                    for (MessageObject mo : objects) {
+                        int mid = mo.getId();
+                        networkIds.add(mid);
+                        if (mid < minNetworkId) minNetworkId = mid;
+                        if (swrCachedIds.contains(mid)) {
+                            updatedExisting.add(mo);
+                        } else {
+                            int d = mo.messageOwner != null ? mo.messageOwner.date : 0;
+                            if (d > finalSwrMaxDateSec || (d == finalSwrMaxDateSec && mid > finalSwrMaxId) || mid >= finalSwrMinId) {
+                                newlyArrived.add(mo);
+                            } else {
+                                olderMissing.add(mo);
+                            }
+                        }
+                    }
+                    final ArrayList<Integer> deletedIds = new ArrayList<>();
+                    for (Integer cachedId : swrCachedIds) {
+                        if (!networkIds.contains(cachedId) && (!hasMore || cachedId >= minNetworkId)) {
+                            deletedIds.add(cachedId);
+                            state.messagesById.remove(cachedId);
+                            state.rawById.remove(cachedId);
+                        }
+                    }
+                    // Sort newlyArrived ascending so processNewMessages places newest at index 0 (bottom)
+                    sortMessagesAscending(newlyArrived);
+                    AndroidUtilities.runOnUIThread(() -> {
+                        registerRoomOnUi(account, dialogId, roomObj);
+                        syncPinnedInfoToUi(account, dialogId, state, data);
+                        NotificationCenter.getInstance(account).postNotificationName(
+                                NotificationCenter.messagesDidLoad,
+                                dialogId,
+                                olderMissing.size(),
+                                olderMissing,
+                                false,
+                                0,
+                                lastId,
+                                0,
+                                0,
+                                loadType,
+                                !hasMore,
+                                classGuid,
+                                loadIndex,
+                                maxId,
+                                0,
+                                mode);
+                        if (!deletedIds.isEmpty()) {
+                            NotificationCenter.getInstance(account).postNotificationName(
+                                    NotificationCenter.messagesDeleted,
+                                    deletedIds,
+                                    -dialogId,
+                                    false,
+                                    false,
+                                    false,
+                                    0);
+                        }
+                        if (!updatedExisting.isEmpty()) {
+                            NotificationCenter.getInstance(account).postNotificationName(
+                                    NotificationCenter.replaceMessagesObjects,
+                                    dialogId,
+                                    updatedExisting);
+                        }
+                        if (!newlyArrived.isEmpty()) {
+                            NotificationCenter.getInstance(account).postNotificationName(
+                                    NotificationCenter.didReceiveNewMessages,
+                                    dialogId,
+                                    newlyArrived,
+                                    false,
+                                    ChatActivity.MODE_DEFAULT);
+                        }
+                    });
+                    return;
+                }
 
                 AndroidUtilities.runOnUIThread(() -> {
                     registerRoomOnUi(account, dialogId, roomObj);
@@ -513,12 +649,6 @@ public final class EveVirtualChatTransport {
                             maxId,
                             0,
                             mode);
-                    if (hadSwrPaint && !objects.isEmpty()) {
-                        NotificationCenter.getInstance(account).postNotificationName(
-                                NotificationCenter.replaceMessagesObjects,
-                                dialogId,
-                                objects);
-                    }
                 });
             } catch (Throwable t) {
                 EveErrorReporter.report("EveVirtualChatTransport", "loadMessages", t);
@@ -560,8 +690,117 @@ public final class EveVirtualChatTransport {
         if (roomObj == null || EveVirtualPeerRegistry.resolveThreadTargetForDialog(dialogId) != null) {
             return;
         }
+        EveVirtualPeerRegistry.RoomDescriptor prev = EveVirtualPeerRegistry.getCachedRoomDescriptor(
+                EveVirtualPeerRegistry.resolveRoomIdForDialog(dialogId));
         EveVirtualPeerRegistry.RoomDescriptor desc = EveVirtualPeerRegistry.RoomDescriptor.fromJson(roomObj);
+        boolean settingsChanged = prev == null
+                || prev.hideDateHeaders != desc.hideDateHeaders
+                || !TextUtils.equals(prev.chatTheme, desc.chatTheme)
+                || !TextUtils.equals(prev.wallpaperUrl, desc.wallpaperUrl);
         EveVirtualPeerRegistry.registerVirtualRoom(account, desc);
+        if (settingsChanged) {
+            long chatId = dialogId < 0 ? -dialogId : dialogId;
+            TLRPC.ChatFull full = MessagesController.getInstance(account).getChatFull(chatId);
+            if (full != null) {
+                NotificationCenter.getInstance(account).postNotificationName(
+                        NotificationCenter.chatInfoDidLoad,
+                        full,
+                        0,
+                        false,
+                        false);
+            }
+        }
+    }
+
+    private static void sortMessagesDescending(@NonNull ArrayList<MessageObject> objects) {
+        objects.sort((a, b) -> {
+            int dateA = a != null && a.messageOwner != null ? a.messageOwner.date : 0;
+            int dateB = b != null && b.messageOwner != null ? b.messageOwner.date : 0;
+            if (dateA != dateB) {
+                return Integer.compare(dateB, dateA);
+            }
+            int idA = a != null ? a.getId() : 0;
+            int idB = b != null ? b.getId() : 0;
+            return Integer.compare(idB, idA);
+        });
+    }
+
+    private static void sortMessagesAscending(@NonNull ArrayList<MessageObject> objects) {
+        objects.sort((a, b) -> {
+            int dateA = a != null && a.messageOwner != null ? a.messageOwner.date : 0;
+            int dateB = b != null && b.messageOwner != null ? b.messageOwner.date : 0;
+            if (dateA != dateB) {
+                return Integer.compare(dateA, dateB);
+            }
+            int idA = a != null ? a.getId() : 0;
+            int idB = b != null ? b.getId() : 0;
+            return Integer.compare(idA, idB);
+        });
+    }
+
+    private static void updateLatestTimestamp(@NonNull RoomSessionState state, @NonNull JSONObject mJson, @NonNull MessageObject obj) {
+        long createdAtMs = mJson.optLong("createdAt", 0L);
+        if (createdAtMs > state.latestCreatedAtMs) {
+            state.latestCreatedAtMs = createdAtMs;
+        }
+        if (obj.messageOwner != null) {
+            long msFromDate = (long) obj.messageOwner.date * 1000L;
+            if (msFromDate > state.latestCreatedAtMs) {
+                state.latestCreatedAtMs = msFromDate;
+            }
+        }
+    }
+
+    private void ensureStickerDocumentResolvedAsync(int account, long dialogId, @NonNull JSONObject msgJson, @NonNull MessageObject obj) {
+        if (!"sticker".equals(msgJson.optString("mediaType", "")) || ApplicationLoader.applicationContext == null) {
+            return;
+        }
+        try {
+            if (!UserConfig.getInstance(account).isClientActivated()) {
+                return;
+            }
+            TLRPC.Document currentDoc = obj.getDocument();
+            if (currentDoc != null && !currentDoc.thumbs.isEmpty() && !(currentDoc.thumbs.get(0) instanceof TLRPC.TL_photoSizeEmpty)) {
+                return;
+            }
+            JSONObject meta = msgJson.optJSONObject("mediaMeta");
+            if (meta == null) return;
+            String setIdStr = meta.optString("setId", meta.optString("stickerSetId", ""));
+            String setHashStr = meta.optString("setAccessHash", meta.optString("stickerSetAccessHash", "0"));
+            String docIdStr = meta.optString("docId", meta.optString("stickerDocId", "0"));
+            final long docId = Long.parseLong(docIdStr);
+            if (TextUtils.isEmpty(setIdStr) || docId == 0L) return;
+            TLRPC.TL_inputStickerSetID inputSet = new TLRPC.TL_inputStickerSetID();
+            inputSet.id = Long.parseLong(setIdStr);
+            inputSet.access_hash = TextUtils.isEmpty(setHashStr) ? 0L : Long.parseLong(setHashStr);
+            AndroidUtilities.runOnUIThread(() -> {
+                try {
+                    MediaDataController.getInstance(account).getStickerSet(inputSet, null, false, set -> {
+                        if (set == null || set.documents == null) return;
+                        TLRPC.Document matched = null;
+                        for (int i = 0; i < set.documents.size(); i++) {
+                            TLRPC.Document d = set.documents.get(i);
+                            if (d != null && d.id == docId) {
+                                matched = d;
+                                break;
+                            }
+                        }
+                        if (matched != null && obj.messageOwner != null && obj.messageOwner.media instanceof TLRPC.TL_messageMediaDocument) {
+                            obj.messageOwner.media.document = matched;
+                            obj.setType();
+                            ArrayList<MessageObject> arr = new ArrayList<>(1);
+                            arr.add(obj);
+                            NotificationCenter.getInstance(account).postNotificationName(
+                                    NotificationCenter.updateMessageMedia, obj.messageOwner);
+                            NotificationCenter.getInstance(account).postNotificationName(
+                                    NotificationCenter.replaceMessagesObjects, dialogId, arr);
+                        }
+                    });
+                } catch (Throwable ignored) {
+                }
+            });
+        } catch (Throwable ignored) {
+        }
     }
 
     @NonNull
@@ -581,6 +820,7 @@ public final class EveVirtualChatTransport {
                 objects.add(EveVirtualMessageMapper.mapJsonToMessageObject(account, dialogId, mJson, localPath));
             }
         }
+        sortMessagesDescending(objects);
         return objects;
     }
 
@@ -610,13 +850,18 @@ public final class EveVirtualChatTransport {
                 state.rawById.put(msgId, mJson);
                 String localPath = getCachedMediaPathIfExists(mJson);
                 MessageObject obj = EveVirtualMessageMapper.mapJsonToMessageObject(account, dialogId, mJson, localPath);
+                updateLatestTimestamp(state, mJson, obj);
                 state.messagesById.put(msgId, obj);
                 objects.add(obj);
-                if (triggerMediaDownloads && localPath == null) {
-                    ensureMediaCachedAsync(account, dialogId, mJson);
+                if (triggerMediaDownloads) {
+                    if (localPath == null) {
+                        ensureMediaCachedAsync(account, dialogId, mJson);
+                    }
+                    ensureStickerDocumentResolvedAsync(account, dialogId, mJson, obj);
                 }
             }
         }
+        sortMessagesDescending(objects);
         return objects;
     }
 
@@ -769,184 +1014,368 @@ public final class EveVirtualChatTransport {
     public void sendMessage(int account, @NonNull SendMessagesHelper.SendMessageParams params) {
         final long dialogId = params.peer;
         final RoomSessionState state = stateFor(dialogId);
+        final boolean isScheduled = params.scheduleDate > 0;
+        final JSONObject payload = new JSONObject();
+        final String localPath = !TextUtils.isEmpty(params.path) ? params.path : null;
+        String fileInferredType = null;
+        String fileMime = null;
+        String fileName = null;
+        long fileSizeBytes = 0L;
+
+        try {
+            String rawText = !TextUtils.isEmpty(params.message) ? params.message : params.caption;
+            String encodedText = EveVirtualMessageMapper.encodeCustomEmojiMarkup(rawText, params.entities);
+            payload.put("text", encodedText);
+            JSONArray extraEntities = EveVirtualMessageMapper.serializeNonCustomEntities(params.entities);
+            if (extraEntities.length() > 0) {
+                payload.put("entities", extraEntities);
+            }
+            if (params.replyToMsg != null && params.replyToMsg.getId() > 0) {
+                payload.put("replyToMsgId", params.replyToMsg.getId());
+            }
+            if (params.params != null && params.params.containsKey("groupId")) {
+                try {
+                    long gid = Long.parseLong(params.params.get("groupId"));
+                    if (gid > 0L) {
+                        payload.put("groupedId", gid);
+                    }
+                } catch (NumberFormatException ignored) {
+                }
+            }
+            payload.put("isSilent", !params.notify);
+            if (isScheduled) {
+                payload.put("scheduledAt", params.scheduleDate * 1000L);
+            }
+
+            final TLRPC.TL_messageMediaPoll mediaPoll = params.poll != null
+                    ? params.poll
+                    : (params.pollSendParams != null ? params.pollSendParams.poll : null);
+            if (mediaPoll != null && mediaPoll.poll != null) {
+                payload.put("mediaType", "poll");
+                JSONObject pollObj = new JSONObject();
+                pollObj.put("question", mediaPoll.poll.question != null ? mediaPoll.poll.question.text : "");
+                JSONArray optArr = new JSONArray();
+                if (mediaPoll.poll.answers != null) {
+                    for (TLRPC.PollAnswer a : mediaPoll.poll.answers) {
+                        if (a != null && a.text != null && !TextUtils.isEmpty(a.text.text)) {
+                            optArr.put(a.text.text);
+                        }
+                    }
+                }
+                pollObj.put("options", optArr);
+                pollObj.put("isQuiz", mediaPoll.poll.quiz);
+                pollObj.put("anonymous", !mediaPoll.poll.public_voters);
+                pollObj.put("multipleChoice", mediaPoll.poll.multiple_choice);
+                if (mediaPoll.poll.quiz) {
+                    int correctIdx = -1;
+                    if (params.pollSendParams != null
+                            && params.pollSendParams.inputMediaPoll != null
+                            && params.pollSendParams.inputMediaPoll.correct_answers != null
+                            && !params.pollSendParams.inputMediaPoll.correct_answers.isEmpty()) {
+                        Integer idx = params.pollSendParams.inputMediaPoll.correct_answers.get(0);
+                        if (idx != null && idx >= 0) {
+                            correctIdx = idx;
+                        }
+                    } else if (mediaPoll.results != null && mediaPoll.results.results != null) {
+                        for (int ri = 0; ri < mediaPoll.results.results.size(); ri++) {
+                            TLRPC.PollAnswerVoters pav = mediaPoll.results.results.get(ri);
+                            if (pav != null && pav.correct) {
+                                correctIdx = ri;
+                                break;
+                            }
+                        }
+                    }
+                    if (correctIdx >= 0) {
+                        pollObj.put("correctOptionIndex", correctIdx);
+                    }
+                }
+                String solution = (params.pollSendParams != null
+                        && params.pollSendParams.inputMediaPoll != null
+                        && !TextUtils.isEmpty(params.pollSendParams.inputMediaPoll.solution))
+                        ? params.pollSendParams.inputMediaPoll.solution
+                        : (mediaPoll.results != null ? mediaPoll.results.solution : null);
+                if (!TextUtils.isEmpty(solution)) {
+                    pollObj.put("explanation", solution);
+                }
+                payload.put("poll", pollObj);
+            } else if (params.document != null && isStickerDocument(params.document)) {
+                payload.put("mediaType", "sticker");
+                JSONObject meta = new JSONObject();
+                String docIdStr = String.valueOf(params.document.id);
+                String accessHashStr = String.valueOf(params.document.access_hash);
+                int dcId = Math.max(1, params.document.dc_id);
+                String mime = !TextUtils.isEmpty(params.document.mime_type) ? params.document.mime_type : "application/x-tgsticker";
+                long docSize = Math.max(4096L, params.document.size);
+                int w = 512;
+                int h = 512;
+                String emoji = "\u2728";
+                String setIdStr = "";
+                String setHashStr = "";
+                for (TLRPC.DocumentAttribute attr : params.document.attributes) {
+                    if (attr instanceof TLRPC.TL_documentAttributeSticker) {
+                        emoji = attr.alt != null ? attr.alt : "\u2728";
+                        if (attr.stickerset instanceof TLRPC.TL_inputStickerSetID) {
+                            setIdStr = String.valueOf(attr.stickerset.id);
+                            setHashStr = String.valueOf(attr.stickerset.access_hash);
+                        }
+                    } else if (attr instanceof TLRPC.TL_documentAttributeImageSize) {
+                        if (attr.w > 0) w = attr.w;
+                        if (attr.h > 0) h = attr.h;
+                    }
+                }
+                String fileRefB64 = params.document.file_reference != null && params.document.file_reference.length > 0
+                        ? android.util.Base64.encodeToString(params.document.file_reference, android.util.Base64.NO_WRAP)
+                        : "";
+                meta.put("docId", docIdStr);
+                meta.put("accessHash", accessHashStr);
+                meta.put("dcId", dcId);
+                meta.put("mimeType", mime);
+                meta.put("size", docSize);
+                meta.put("w", w);
+                meta.put("h", h);
+                meta.put("emoji", emoji);
+                if (!setIdStr.isEmpty()) {
+                    meta.put("setId", setIdStr);
+                    meta.put("setAccessHash", setHashStr);
+                }
+                if (!fileRefB64.isEmpty()) {
+                    meta.put("fileReferenceBase64", fileRefB64);
+                }
+                meta.put("stickerDocId", docIdStr);
+                meta.put("stickerAccessHash", accessHashStr);
+                meta.put("stickerDcId", dcId);
+                meta.put("stickerMimeType", mime);
+                meta.put("stickerEmoji", emoji);
+                if (!setIdStr.isEmpty()) {
+                    meta.put("stickerSetId", setIdStr);
+                    meta.put("stickerSetAccessHash", setHashStr);
+                }
+                payload.put("mediaMeta", meta);
+            } else if (!TextUtils.isEmpty(localPath)) {
+                File f = new File(localPath);
+                if (f.exists() && f.isFile()) {
+                    boolean isGif = (params.document != null && isGifDocument(params.document))
+                            || localPath.toLowerCase().endsWith(".gif");
+                    fileInferredType = params.photo != null ? "photo"
+                            : (isGif ? "gif"
+                            : (params.videoEditedInfo != null ? "video"
+                            : (params.document != null && org.telegram.messenger.MessageObject.isVoiceDocument(params.document) ? "voice" : "file")));
+                    fileMime = params.document != null && !TextUtils.isEmpty(params.document.mime_type)
+                            ? params.document.mime_type
+                            : ("photo".equals(fileInferredType) ? "image/jpeg" : "gif".equals(fileInferredType) ? "image/gif" : "video".equals(fileInferredType) ? "video/mp4" : "voice".equals(fileInferredType) ? "audio/ogg" : "application/octet-stream");
+                    fileName = f.getName();
+                    fileSizeBytes = f.length();
+                    payload.put("mediaType", fileInferredType);
+                    JSONObject previewMeta = new JSONObject();
+                    previewMeta.put("mimeType", fileMime);
+                    previewMeta.put("sizeBytes", fileSizeBytes);
+                    previewMeta.put("fileName", fileName);
+                    payload.put("mediaMeta", previewMeta);
+                }
+            } else if (params.mediaWebPage != null && params.mediaWebPage.webpage != null) {
+                payload.put("mediaType", "webpage");
+                payload.put("mediaUrl", params.mediaWebPage.webpage.url != null ? params.mediaWebPage.webpage.url : "");
+                JSONObject meta = new JSONObject();
+                meta.put("webpageUrl", params.mediaWebPage.webpage.url != null ? params.mediaWebPage.webpage.url : "");
+                meta.put("webpageTitle", params.mediaWebPage.webpage.title != null ? params.mediaWebPage.webpage.title : "");
+                meta.put("webpageDescription", params.mediaWebPage.webpage.description != null ? params.mediaWebPage.webpage.description : "");
+                payload.put("mediaMeta", meta);
+            }
+        } catch (Throwable ignored) {
+        }
+
+        final int tempId = isScheduled ? 0 : tempIdSeq.decrementAndGet();
+        if (tempId < 0) {
+            try {
+                JSONObject optJson = new JSONObject(payload.toString());
+                optJson.put("id", tempId);
+                optJson.put("roomId", state.roomId);
+                long optCreatedMs = Math.max(System.currentTimeMillis(), state.latestCreatedAtMs);
+                optJson.put("createdAt", optCreatedMs);
+                FirebaseUser fbUser = EveAuthManager.getInstance().getCurrentUser();
+                if (fbUser != null && !TextUtils.isEmpty(fbUser.getUid())) {
+                    optJson.put("senderUid", fbUser.getUid());
+                }
+                if (params.replyToMsg != null && params.replyToMsg.getId() > 0) {
+                    JSONObject rp = new JSONObject();
+                    rp.put("id", params.replyToMsg.getId());
+                    CharSequence rt = !TextUtils.isEmpty(params.replyToMsg.messageText) ? params.replyToMsg.messageText : params.replyToMsg.caption;
+                    rp.put("text", rt != null ? rt.toString() : "");
+                    optJson.put("replyPreview", rp);
+                }
+                MessageObject optObj = EveVirtualMessageMapper.mapJsonToMessageObject(account, dialogId, optJson, localPath);
+                if (optObj.messageOwner != null) {
+                    optObj.messageOwner.send_state = MessageObject.MESSAGE_SEND_STATE_SENDING;
+                }
+                state.messagesById.put(tempId, optObj);
+                ArrayList<MessageObject> arr = new ArrayList<>(1);
+                arr.add(optObj);
+                Runnable postOpt = () -> NotificationCenter.getInstance(account).postNotificationName(
+                        NotificationCenter.didReceiveNewMessages,
+                        dialogId,
+                        arr,
+                        false,
+                        ChatActivity.MODE_DEFAULT);
+                if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                    postOpt.run();
+                } else {
+                    AndroidUtilities.runOnUIThread(postOpt);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+
+        final String finalInferredType = fileInferredType;
+        final String finalMime = fileMime;
         ioExecutor.execute(() -> {
             try {
                 String token = fetchTokenSync();
                 if (TextUtils.isEmpty(token)) {
+                    rollbackOptimisticSend(account, dialogId, state, tempId, null);
                     return;
                 }
-                JSONObject payload = new JSONObject();
-                String rawText = !TextUtils.isEmpty(params.message) ? params.message : params.caption;
-                String encodedText = EveVirtualMessageMapper.encodeCustomEmojiMarkup(rawText, params.entities);
-                payload.put("text", encodedText);
-                JSONArray extraEntities = EveVirtualMessageMapper.serializeNonCustomEntities(params.entities);
-                if (extraEntities.length() > 0) {
-                    payload.put("entities", extraEntities);
-                }
-                if (params.replyToMsg != null && params.replyToMsg.getId() > 0) {
-                    payload.put("replyToMsgId", params.replyToMsg.getId());
-                }
-                if (params.params != null && params.params.containsKey("groupId")) {
-                    try {
-                        long gid = Long.parseLong(params.params.get("groupId"));
-                        if (gid > 0L) {
-                            payload.put("groupedId", gid);
-                        }
-                    } catch (NumberFormatException ignored) {
-                    }
-                }
-                payload.put("isSilent", !params.notify);
-                if (params.scheduleDate > 0) {
-                    payload.put("scheduledAt", params.scheduleDate * 1000L);
-                }
-
-                final TLRPC.TL_messageMediaPoll mediaPoll = params.poll != null
-                        ? params.poll
-                        : (params.pollSendParams != null ? params.pollSendParams.poll : null);
-                if (mediaPoll != null && mediaPoll.poll != null) {
-                    payload.put("mediaType", "poll");
-                    JSONObject pollObj = new JSONObject();
-                    pollObj.put("question", mediaPoll.poll.question != null ? mediaPoll.poll.question.text : "");
-                    JSONArray optArr = new JSONArray();
-                    if (mediaPoll.poll.answers != null) {
-                        for (TLRPC.PollAnswer a : mediaPoll.poll.answers) {
-                            if (a != null && a.text != null && !TextUtils.isEmpty(a.text.text)) {
-                                optArr.put(a.text.text);
-                            }
-                        }
-                    }
-                    pollObj.put("options", optArr);
-                    pollObj.put("isQuiz", mediaPoll.poll.quiz);
-                    pollObj.put("anonymous", !mediaPoll.poll.public_voters);
-                    pollObj.put("multipleChoice", mediaPoll.poll.multiple_choice);
-                    if (mediaPoll.poll.quiz) {
-                        int correctIdx = -1;
-                        if (params.pollSendParams != null
-                                && params.pollSendParams.inputMediaPoll != null
-                                && params.pollSendParams.inputMediaPoll.correct_answers != null
-                                && !params.pollSendParams.inputMediaPoll.correct_answers.isEmpty()) {
-                            Integer idx = params.pollSendParams.inputMediaPoll.correct_answers.get(0);
-                            if (idx != null && idx >= 0) {
-                                correctIdx = idx;
-                            }
-                        } else if (mediaPoll.results != null && mediaPoll.results.results != null) {
-                            for (int ri = 0; ri < mediaPoll.results.results.size(); ri++) {
-                                TLRPC.PollAnswerVoters pav = mediaPoll.results.results.get(ri);
-                                if (pav != null && pav.correct) {
-                                    correctIdx = ri;
-                                    break;
-                                }
-                            }
-                        }
-                        if (correctIdx >= 0) {
-                            pollObj.put("correctOptionIndex", correctIdx);
-                        }
-                    }
-                    String solution = (params.pollSendParams != null
-                            && params.pollSendParams.inputMediaPoll != null
-                            && !TextUtils.isEmpty(params.pollSendParams.inputMediaPoll.solution))
-                            ? params.pollSendParams.inputMediaPoll.solution
-                            : (mediaPoll.results != null ? mediaPoll.results.solution : null);
-                    if (!TextUtils.isEmpty(solution)) {
-                        pollObj.put("explanation", solution);
-                    }
-                    payload.put("poll", pollObj);
-                } else if (params.document != null && isStickerDocument(params.document)) {
-                    payload.put("mediaType", "sticker");
-                    JSONObject meta = new JSONObject();
-                    meta.put("stickerDocId", String.valueOf(params.document.id));
-                    meta.put("stickerAccessHash", String.valueOf(params.document.access_hash));
-                    meta.put("stickerDcId", Math.max(0, params.document.dc_id));
-                    meta.put("stickerMimeType", params.document.mime_type != null ? params.document.mime_type : "application/x-tgsticker");
-                    for (TLRPC.DocumentAttribute attr : params.document.attributes) {
-                        if (attr instanceof TLRPC.TL_documentAttributeSticker) {
-                            meta.put("stickerEmoji", attr.alt != null ? attr.alt : "\u2728");
-                            if (attr.stickerset instanceof TLRPC.TL_inputStickerSetID) {
-                                meta.put("stickerSetId", String.valueOf(attr.stickerset.id));
-                                meta.put("stickerSetAccessHash", String.valueOf(attr.stickerset.access_hash));
-                            }
-                        }
-                    }
-                    payload.put("mediaMeta", meta);
-                } else if (!TextUtils.isEmpty(params.path)) {
-                    File file = new File(params.path);
+                if (!TextUtils.isEmpty(localPath) && finalInferredType != null) {
+                    File file = new File(localPath);
                     if (file.exists() && file.isFile()) {
-                        boolean isGif = (params.document != null && isGifDocument(params.document))
-                                || params.path.toLowerCase().endsWith(".gif");
-                        String inferredType = params.photo != null ? "photo"
-                                : (isGif ? "gif"
-                                : (params.videoEditedInfo != null ? "video"
-                                : (params.document != null && org.telegram.messenger.MessageObject.isVoiceDocument(params.document) ? "voice" : "file")));
-                        String mime = params.document != null && !TextUtils.isEmpty(params.document.mime_type)
-                                ? params.document.mime_type
-                                : ("photo".equals(inferredType) ? "image/jpeg" : "gif".equals(inferredType) ? "image/gif" : "video".equals(inferredType) ? "video/mp4" : "voice".equals(inferredType) ? "audio/ogg" : "application/octet-stream");
                         byte[] bytes = readFileBytes(file);
                         if (bytes != null && bytes.length > 0) {
                             JSONObject uploadPayload = new JSONObject();
-                            uploadPayload.put("mediaType", inferredType);
-                            uploadPayload.put("mimeType", mime);
+                            uploadPayload.put("mediaType", finalInferredType);
+                            uploadPayload.put("mimeType", finalMime);
                             uploadPayload.put("fileName", file.getName());
                             uploadPayload.put("base64", android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP));
                             JSONObject upRes = client.postJsonRoot("/api/rooms/" + urlEncode(state.roomId) + "/media", token, uploadPayload);
                             JSONObject upData = upRes.optJSONObject("data");
                             if (upData != null) {
-                                payload.put("mediaType", inferredType);
+                                payload.put("mediaType", finalInferredType);
                                 payload.put("mediaUrl", upData.optString("url", ""));
                                 JSONObject meta = new JSONObject();
                                 meta.put("mediaKey", upData.optString("mediaKey", ""));
-                                meta.put("mimeType", upData.optString("mimeType", mime));
+                                meta.put("mimeType", upData.optString("mimeType", finalMime));
                                 meta.put("sizeBytes", upData.optLong("sizeBytes", bytes.length));
                                 meta.put("fileName", file.getName());
                                 payload.put("mediaMeta", meta);
                             }
                         }
                     }
-                } else if (params.mediaWebPage != null && params.mediaWebPage.webpage != null) {
-                    payload.put("mediaType", "webpage");
-                    payload.put("mediaUrl", params.mediaWebPage.webpage.url != null ? params.mediaWebPage.webpage.url : "");
-                    JSONObject meta = new JSONObject();
-                    meta.put("webpageUrl", params.mediaWebPage.webpage.url != null ? params.mediaWebPage.webpage.url : "");
-                    meta.put("webpageTitle", params.mediaWebPage.webpage.title != null ? params.mediaWebPage.webpage.title : "");
-                    meta.put("webpageDescription", params.mediaWebPage.webpage.description != null ? params.mediaWebPage.webpage.description : "");
-                    payload.put("mediaMeta", meta);
                 }
 
                 String postPath = state.threadTopMsgId > 0
                         ? ("/api/rooms/" + urlEncode(state.roomId) + "/messages/" + state.threadTopMsgId + "/comments")
                         : ("/api/rooms/" + urlEncode(state.roomId) + "/messages");
-                JSONObject res = client.postJsonRoot(postPath, token, payload);
+                JSONObject res;
+                try {
+                    res = client.postJsonRoot(postPath, token, payload);
+                } catch (EveBackendClient.BackendException authRetry) {
+                    if (authRetry.httpStatus == 401) {
+                        invalidateCachedToken();
+                        String fresh = fetchTokenSync();
+                        if (TextUtils.isEmpty(fresh)) throw authRetry;
+                        res = client.postJsonRoot(postPath, fresh, payload);
+                    } else {
+                        throw authRetry;
+                    }
+                }
                 JSONObject msgJson = res.optJSONObject("data");
                 if (msgJson != null) {
                     int msgId = msgJson.optInt("id", 0);
+                    if (tempId < 0) {
+                        state.messagesById.remove(tempId);
+                        if (state.cancelledTempIds.remove(tempId)) {
+                            if (msgId > 0) {
+                                try {
+                                    client.deleteJsonRoot("/api/rooms/" + urlEncode(state.roomId) + "/messages/" + msgId, token);
+                                } catch (Throwable ignored) {
+                                }
+                            }
+                            return;
+                        }
+                    }
+                    state.locallySentIds.add(msgId);
                     state.rawById.put(msgId, msgJson);
-                    String localPath = !TextUtils.isEmpty(params.path) ? params.path : getCachedMediaPathIfExists(msgJson);
                     MessageObject obj = EveVirtualMessageMapper.mapJsonToMessageObject(account, dialogId, msgJson, localPath);
+                    boolean scheduled = "scheduled".equals(msgJson.optString("status"));
+                    if (!scheduled && obj.messageOwner != null) {
+                        obj.messageOwner.send_state = MessageObject.MESSAGE_SEND_STATE_SENT;
+                        int latestSec = (int) (state.latestCreatedAtMs / 1000L);
+                        if (obj.messageOwner.date < latestSec) {
+                            obj.messageOwner.date = latestSec;
+                        }
+                        updateLatestTimestamp(state, msgJson, obj);
+                    }
                     state.messagesById.put(msgId, obj);
                     if (localPath == null) {
                         ensureMediaCachedAsync(account, dialogId, msgJson);
                     }
-                    boolean scheduled = "scheduled".equals(msgJson.optString("status"));
+                    ensureStickerDocumentResolvedAsync(account, dialogId, msgJson, obj);
                     if (!scheduled) {
-                        ArrayList<MessageObject> arr = new ArrayList<>(1);
-                        arr.add(obj);
-                        AndroidUtilities.runOnUIThread(() ->
-                                NotificationCenter.getInstance(account).postNotificationName(
-                                        NotificationCenter.didReceiveNewMessages,
-                                        dialogId,
-                                        arr,
-                                        false,
-                                        ChatActivity.MODE_DEFAULT));
+                        upsertSwrMessage(state.roomId, msgJson);
+                        if (tempId < 0 && obj.messageOwner != null) {
+                            AndroidUtilities.runOnUIThread(() ->
+                                    NotificationCenter.getInstance(account).postNotificationName(
+                                            NotificationCenter.messageReceivedByServer,
+                                            tempId,
+                                            msgId,
+                                            obj.messageOwner,
+                                            dialogId,
+                                            0L,
+                                            0,
+                                            false));
+                        } else {
+                            ArrayList<MessageObject> arr = new ArrayList<>(1);
+                            arr.add(obj);
+                            AndroidUtilities.runOnUIThread(() ->
+                                    NotificationCenter.getInstance(account).postNotificationName(
+                                            NotificationCenter.didReceiveNewMessages,
+                                            dialogId,
+                                            arr,
+                                            false,
+                                            ChatActivity.MODE_DEFAULT));
+                        }
                     }
+                } else {
+                    rollbackOptimisticSend(account, dialogId, state, tempId, null);
                 }
             } catch (EveBackendClient.BackendException be) {
                 EveErrorReporter.report("EveVirtualChatTransport", "sendMessage:" + be.httpStatus, be);
-                if (be.httpStatus == 429 || be.httpStatus == 403) {
-                    handleSendRejectedOnUi(account, dialogId, be);
-                }
+                rollbackOptimisticSend(account, dialogId, state, tempId, be);
             } catch (Throwable t) {
                 EveErrorReporter.report("EveVirtualChatTransport", "sendMessage", t);
+                rollbackOptimisticSend(account, dialogId, state, tempId, null);
             }
         });
+    }
+
+    private void rollbackOptimisticSend(
+            int account,
+            long dialogId,
+            @NonNull RoomSessionState state,
+            int tempId,
+            @Nullable EveBackendClient.BackendException be) {
+        if (tempId < 0) {
+            state.messagesById.remove(tempId);
+            ArrayList<Integer> del = new ArrayList<>(1);
+            del.add(tempId);
+            AndroidUtilities.runOnUIThread(() ->
+                    NotificationCenter.getInstance(account).postNotificationName(
+                            NotificationCenter.messagesDeleted,
+                            del,
+                            -dialogId,
+                            false,
+                            false,
+                            false,
+                            0));
+        }
+        if (be != null && (be.httpStatus == 429 || be.httpStatus == 403)) {
+            handleSendRejectedOnUi(account, dialogId, be);
+        } else if (be != null || tempId < 0) {
+            AndroidUtilities.runOnUIThread(() -> {
+                Context ctx = ApplicationLoader.applicationContext;
+                if (ctx != null) {
+                    Toast.makeText(ctx, be != null && !TextUtils.isEmpty(be.getMessage()) ? be.getMessage() : "Message could not be sent", Toast.LENGTH_SHORT).show();
+                }
+            });
+        }
     }
 
     private void handleSendRejectedOnUi(int account, long dialogId, @NonNull EveBackendClient.BackendException be) {
@@ -1087,40 +1516,320 @@ public final class EveVirtualChatTransport {
     public void deleteMessages(int account, long dialogId, @Nullable ArrayList<Integer> messageIds) {
         if (messageIds == null || messageIds.isEmpty()) return;
         final RoomSessionState state = stateFor(dialogId);
-        final ArrayList<Integer> idsCopy = new ArrayList<>(messageIds);
+        final ArrayList<Integer> optimisticDeleted = new ArrayList<>(messageIds.size());
+        final ArrayList<Integer> serverIds = new ArrayList<>(messageIds.size());
+        for (Integer id : messageIds) {
+            if (id == null || id == 0) continue;
+            optimisticDeleted.add(id);
+            state.messagesById.remove(id);
+            state.rawById.remove(id);
+            state.locallySentIds.remove(id);
+            if (id < 0) {
+                state.cancelledTempIds.add(id);
+            } else {
+                serverIds.add(id);
+            }
+        }
+        if (optimisticDeleted.isEmpty()) return;
+
+        final long channelId = -dialogId;
+        Runnable postUi = () -> NotificationCenter.getInstance(account).postNotificationName(
+                NotificationCenter.messagesDeleted,
+                optimisticDeleted,
+                channelId,
+                false,
+                false,
+                false,
+                0);
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            postUi.run();
+        } else {
+            AndroidUtilities.runOnUIThread(postUi);
+        }
+
+        if (serverIds.isEmpty()) {
+            return;
+        }
         ioExecutor.execute(() -> {
-            ArrayList<Integer> deleted = new ArrayList<>();
+            removeSwrMessages(state.roomId, serverIds);
             try {
                 String token = fetchTokenSync();
                 if (TextUtils.isEmpty(token)) return;
-                for (Integer id : idsCopy) {
+                for (Integer id : serverIds) {
                     if (id == null || id <= 0) continue;
                     try {
                         client.deleteJsonRoot(
                                 "/api/rooms/" + urlEncode(state.roomId) + "/messages/" + id,
                                 token);
-                        state.messagesById.remove(id);
-                        state.rawById.remove(id);
-                        deleted.add(id);
+                    } catch (EveBackendClient.BackendException authRetry) {
+                        if (authRetry.httpStatus == 401) {
+                            invalidateCachedToken();
+                            token = fetchTokenSync();
+                            if (!TextUtils.isEmpty(token)) {
+                                client.deleteJsonRoot("/api/rooms/" + urlEncode(state.roomId) + "/messages/" + id, token);
+                            }
+                        } else {
+                            EveErrorReporter.report("EveVirtualChatTransport", "deleteMessage:" + id, authRetry);
+                        }
                     } catch (Throwable t) {
                         EveErrorReporter.report("EveVirtualChatTransport", "deleteMessage:" + id, t);
                     }
                 }
-            } finally {
-                if (!deleted.isEmpty()) {
-                    long channelId = -dialogId;
-                    AndroidUtilities.runOnUIThread(() ->
-                            NotificationCenter.getInstance(account).postNotificationName(
-                                    NotificationCenter.messagesDeleted,
-                                    deleted,
-                                    channelId,
-                                    false,
-                                    false,
-                                    false,
-                                    0));
-                }
+            } catch (Throwable t) {
+                EveErrorReporter.report("EveVirtualChatTransport", "deleteMessages", t);
             }
         });
+    }
+
+    public void clearRoomMessages(int account, long dialogId) {
+        final RoomSessionState state = stateFor(dialogId);
+        state.messagesById.clear();
+        state.rawById.clear();
+        state.locallySentIds.clear();
+        state.pinnedMsgId = 0;
+        state.hasMore = false;
+
+        Runnable postUi = () -> NotificationCenter.getInstance(account).postNotificationName(
+                NotificationCenter.historyCleared,
+                dialogId,
+                Integer.MAX_VALUE);
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            postUi.run();
+        } else {
+            AndroidUtilities.runOnUIThread(postUi);
+        }
+
+        ioExecutor.execute(() -> {
+            clearSwrMessages(state.roomId);
+            try {
+                String token = fetchTokenSync();
+                if (TextUtils.isEmpty(token)) return;
+                try {
+                    client.deleteJsonRoot("/api/rooms/" + urlEncode(state.roomId) + "/messages", token);
+                } catch (EveBackendClient.BackendException authRetry) {
+                    if (authRetry.httpStatus == 401) {
+                        invalidateCachedToken();
+                        String fresh = fetchTokenSync();
+                        if (!TextUtils.isEmpty(fresh)) {
+                            client.deleteJsonRoot("/api/rooms/" + urlEncode(state.roomId) + "/messages", fresh);
+                        }
+                    } else {
+                        throw authRetry;
+                    }
+                }
+            } catch (Throwable t) {
+                EveErrorReporter.report("EveVirtualChatTransport", "clearRoomMessages", t);
+            }
+        });
+    }
+
+    public void updateRoomSettings(
+            int account,
+            long dialogId,
+            @Nullable Boolean hideDateHeaders,
+            @Nullable String chatTheme,
+            @Nullable String wallpaperUrl) {
+        final RoomSessionState state = stateFor(dialogId);
+        EveVirtualPeerRegistry.RoomDescriptor updated = EveVirtualPeerRegistry.updateCachedRoomSettings(
+                state.roomId, hideDateHeaders, chatTheme, wallpaperUrl);
+        ioExecutor.execute(() -> {
+            patchSwrRoomSettings(state.roomId, updated);
+            try {
+                String token = fetchTokenSync();
+                if (TextUtils.isEmpty(token)) return;
+                JSONObject settings = new JSONObject();
+                if (hideDateHeaders != null) {
+                    settings.put("hideDateHeaders", hideDateHeaders.booleanValue());
+                }
+                if (chatTheme != null) {
+                    settings.put("chatTheme", chatTheme.trim());
+                }
+                if (wallpaperUrl != null) {
+                    settings.put("wallpaperUrl", wallpaperUrl.trim());
+                }
+                JSONObject body = new JSONObject();
+                body.put("settings", settings);
+                client.putJsonRoot("/api/rooms/" + urlEncode(state.roomId), token, body);
+            } catch (Throwable t) {
+                EveErrorReporter.report("EveVirtualChatTransport", "updateRoomSettings", t);
+            }
+        });
+    }
+
+    public void uploadAndSetRoomWallpaper(int account, long dialogId, @NonNull File imageFile) {
+        final RoomSessionState state = stateFor(dialogId);
+        ioExecutor.execute(() -> {
+            try {
+                if (!imageFile.exists() || !imageFile.isFile()) return;
+                byte[] bytes = readFileBytes(imageFile);
+                if (bytes == null || bytes.length == 0) return;
+                String token = fetchTokenSync();
+                if (TextUtils.isEmpty(token)) return;
+                JSONObject uploadPayload = new JSONObject();
+                uploadPayload.put("mediaType", "photo");
+                uploadPayload.put("mimeType", "image/jpeg");
+                uploadPayload.put("fileName", imageFile.getName());
+                uploadPayload.put("base64", android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP));
+                JSONObject upRes = client.postJsonRoot("/api/rooms/" + urlEncode(state.roomId) + "/media", token, uploadPayload);
+                JSONObject upData = upRes.optJSONObject("data");
+                String rawUrl = upData != null ? upData.optString("url", "").trim() : "";
+                if (TextUtils.isEmpty(rawUrl)) return;
+
+                File cachedTarget = resolveWallpaperCacheFile(rawUrl);
+                if (cachedTarget != null) {
+                    if (cachedTarget.getParentFile() != null) {
+                        cachedTarget.getParentFile().mkdirs();
+                    }
+                    try (FileOutputStream fos = new FileOutputStream(cachedTarget)) {
+                        fos.write(bytes);
+                    } catch (Throwable ignored) {
+                    }
+                }
+
+                EveVirtualPeerRegistry.RoomDescriptor updated = EveVirtualPeerRegistry.updateCachedRoomSettings(
+                        state.roomId, null, "", rawUrl);
+                patchSwrRoomSettings(state.roomId, updated);
+                JSONObject settings = new JSONObject();
+                settings.put("chatTheme", "");
+                settings.put("wallpaperUrl", rawUrl);
+                JSONObject body = new JSONObject();
+                body.put("settings", settings);
+                client.putJsonRoot("/api/rooms/" + urlEncode(state.roomId), token, body);
+            } catch (Throwable t) {
+                EveErrorReporter.report("EveVirtualChatTransport", "uploadAndSetRoomWallpaper", t);
+            }
+        });
+    }
+
+    public void resolveOrFetchWallpaperFile(
+            int account,
+            long dialogId,
+            @NonNull String wallpaperUrl,
+            @NonNull Utilities.Callback<File> onReady) {
+        if (TextUtils.isEmpty(wallpaperUrl)) {
+            return;
+        }
+        File target = resolveWallpaperCacheFile(wallpaperUrl);
+        if (target != null && target.exists() && target.length() > 0L) {
+            onReady.run(target);
+            return;
+        }
+        ioExecutor.execute(() -> {
+            try {
+                if (target == null) return;
+                String resolvedUrl = EveBackendClient.resolveMediaUrl(wallpaperUrl);
+                if (TextUtils.isEmpty(resolvedUrl)) return;
+                String token = wallpaperUrl.startsWith("/api/rooms/") || resolvedUrl.contains("/api/rooms/") ? fetchTokenSync() : null;
+                byte[] bytes = EveBackendClient.executeBinaryGet(resolvedUrl, token);
+                if (bytes != null && bytes.length > 0) {
+                    if (target.getParentFile() != null) {
+                        target.getParentFile().mkdirs();
+                    }
+                    File tmp = new File(target.getParentFile(), target.getName() + ".tmp");
+                    try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                        fos.write(bytes);
+                    }
+                    if (tmp.renameTo(target) || target.exists()) {
+                        AndroidUtilities.runOnUIThread(() -> onReady.run(target));
+                    }
+                }
+            } catch (Throwable t) {
+                EveErrorReporter.report("EveVirtualChatTransport", "resolveOrFetchWallpaperFile", t);
+            }
+        });
+    }
+
+    @Nullable
+    private static File resolveWallpaperCacheFile(@NonNull String wallpaperUrl) {
+        File baseDir = ApplicationLoader.getFilesDirFixed();
+        if (baseDir == null) return null;
+        File dir = new File(baseDir, "eve_wallpapers");
+        String safeKey = "wp_" + Integer.toHexString(wallpaperUrl.hashCode()) + "_" + Math.abs(wallpaperUrl.length()) + ".jpg";
+        return new File(dir, safeKey);
+    }
+
+    private void upsertSwrMessage(@NonNull String roomId, @NonNull JSONObject msgJson) {
+        try {
+            String key = SWR_PREFIX + roomId;
+            String raw = EveLocalDiskCache.getInstance().get(key);
+            if (TextUtils.isEmpty(raw)) return;
+            JSONObject cached = new JSONObject(raw);
+            JSONArray msgs = cached.optJSONArray("messages");
+            JSONArray updated = new JSONArray();
+            updated.put(msgJson);
+            int addedId = msgJson.optInt("id", 0);
+            if (msgs != null) {
+                for (int i = 0; i < msgs.length(); i++) {
+                    JSONObject item = msgs.optJSONObject(i);
+                    if (item != null && item.optInt("id", 0) != addedId) {
+                        updated.put(item);
+                    }
+                }
+            }
+            cached.put("messages", updated);
+            EveLocalDiskCache.getInstance().put(key, cached.toString());
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void removeSwrMessages(@NonNull String roomId, @NonNull ArrayList<Integer> ids) {
+        if (ids.isEmpty()) return;
+        try {
+            String key = SWR_PREFIX + roomId;
+            String raw = EveLocalDiskCache.getInstance().get(key);
+            if (TextUtils.isEmpty(raw)) return;
+            HashSet<Integer> removeSet = new HashSet<>(ids);
+            JSONObject cached = new JSONObject(raw);
+            JSONArray msgs = cached.optJSONArray("messages");
+            if (msgs == null) return;
+            JSONArray updated = new JSONArray();
+            for (int i = 0; i < msgs.length(); i++) {
+                JSONObject item = msgs.optJSONObject(i);
+                if (item != null && !removeSet.contains(item.optInt("id", 0))) {
+                    updated.put(item);
+                }
+            }
+            cached.put("messages", updated);
+            EveLocalDiskCache.getInstance().put(key, cached.toString());
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void clearSwrMessages(@NonNull String roomId) {
+        try {
+            String key = SWR_PREFIX + roomId;
+            String raw = EveLocalDiskCache.getInstance().get(key);
+            if (TextUtils.isEmpty(raw)) return;
+            JSONObject cached = new JSONObject(raw);
+            cached.put("messages", new JSONArray());
+            JSONObject roomObj = cached.optJSONObject("room");
+            if (roomObj != null) {
+                roomObj.put("pinnedMsgId", 0);
+            }
+            EveLocalDiskCache.getInstance().put(key, cached.toString());
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void patchSwrRoomSettings(@NonNull String roomId, @NonNull EveVirtualPeerRegistry.RoomDescriptor desc) {
+        try {
+            String key = SWR_PREFIX + roomId;
+            String raw = EveLocalDiskCache.getInstance().get(key);
+            if (TextUtils.isEmpty(raw)) return;
+            JSONObject cached = new JSONObject(raw);
+            JSONObject roomObj = cached.optJSONObject("room");
+            if (roomObj == null) {
+                roomObj = new JSONObject();
+            }
+            JSONObject settingsObj = new JSONObject();
+            settingsObj.put("hideDateHeaders", desc.hideDateHeaders);
+            settingsObj.put("chatTheme", desc.chatTheme);
+            settingsObj.put("wallpaperUrl", desc.wallpaperUrl);
+            roomObj.put("settings", settingsObj);
+            cached.put("room", roomObj);
+            EveLocalDiskCache.getInstance().put(key, cached.toString());
+        } catch (Throwable ignored) {
+        }
     }
 
     public void pinMessage(int account, long dialogId, int msgId, boolean unpin) {
@@ -1264,10 +1973,14 @@ public final class EveVirtualChatTransport {
             int maxPositiveId,
             @Nullable ArrayList<Integer> viewedIds) {
         final RoomSessionState state = stateFor(dialogId);
-        if (maxPositiveId <= 0 && (viewedIds == null || viewedIds.isEmpty())) {
+        final boolean isAnnouncements = dialogId == EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID
+                || EveVirtualPeerRegistry.ANNOUNCEMENTS_ROOM_ID.equals(state.roomId);
+        if (maxPositiveId <= 0 && (isAnnouncements || viewedIds == null || viewedIds.isEmpty())) {
             return;
         }
-        final ArrayList<Integer> viewsCopy = viewedIds != null ? new ArrayList<>(viewedIds) : new ArrayList<>();
+        final ArrayList<Integer> viewsCopy = (!isAnnouncements && viewedIds != null)
+                ? new ArrayList<>(viewedIds)
+                : new ArrayList<>();
         ioExecutor.execute(() -> {
             try {
                 String token = fetchTokenSync();
@@ -1276,7 +1989,7 @@ public final class EveVirtualChatTransport {
                 if (maxPositiveId > 0) {
                     payload.put("lastReadMsgId", maxPositiveId);
                 }
-                if (!viewsCopy.isEmpty()) {
+                if (!isAnnouncements && !viewsCopy.isEmpty()) {
                     JSONArray arr = new JSONArray();
                     for (int i = 0; i < Math.min(100, viewsCopy.size()); i++) {
                         Integer id = viewsCopy.get(i);
@@ -1291,7 +2004,7 @@ public final class EveVirtualChatTransport {
                 JSONObject data = res.optJSONObject("data");
                 if (data != null) {
                     state.lastReadMsgId = data.optInt("lastReadMsgId", state.lastReadMsgId);
-                    JSONObject viewsCounts = data.optJSONObject("viewsCounts");
+                    JSONObject viewsCounts = !isAnnouncements ? data.optJSONObject("viewsCounts") : null;
                     if (viewsCounts != null && viewsCounts.length() > 0) {
                         ArrayList<MessageObject> updated = new ArrayList<>();
                         Iterator<String> keys = viewsCounts.keys();
@@ -1318,6 +2031,28 @@ public final class EveVirtualChatTransport {
                 }
             } catch (Throwable t) {
                 EveErrorReporter.report("EveVirtualChatTransport", "markReadAndViews", t);
+            }
+        });
+    }
+
+    public void setRoomNotificationMuted(int account, long dialogId, boolean muted, long mutedUntilMs) {
+        if (!EveVirtualPeerRegistry.isVirtualDialogId(dialogId)) {
+            return;
+        }
+        final RoomSessionState state = stateFor(dialogId);
+        ioExecutor.execute(() -> {
+            try {
+                String token = fetchTokenSync();
+                if (TextUtils.isEmpty(token)) return;
+                JSONObject payload = new JSONObject();
+                payload.put("muted", muted);
+                payload.put("mutedUntil", muted ? Math.max(0L, mutedUntilMs) : 0L);
+                client.postJsonRoot(
+                        "/api/rooms/" + urlEncode(state.roomId) + "/mute",
+                        token,
+                        payload);
+            } catch (Throwable t) {
+                EveErrorReporter.report("EveVirtualChatTransport", "setRoomNotificationMuted", t);
             }
         });
     }
@@ -1357,19 +2092,50 @@ public final class EveVirtualChatTransport {
             if (nextSeq > state.latestSeq) {
                 state.latestSeq = nextSeq;
             }
-            if ((events == null || events.length() == 0) && !pinChanged) {
+            JSONObject settingsJson = data.optJSONObject("settings");
+            boolean settingsChanged = false;
+            EveVirtualPeerRegistry.RoomDescriptor updatedDesc = null;
+            if (settingsJson != null) {
+                boolean nextHide = settingsJson.optBoolean("hideDateHeaders", false);
+                String nextTheme = settingsJson.optString("chatTheme", "").trim();
+                String nextWallpaper = settingsJson.optString("wallpaperUrl", "").trim();
+                EveVirtualPeerRegistry.RoomDescriptor curDesc = EveVirtualPeerRegistry.getCachedRoomDescriptor(state.roomId);
+                if (curDesc == null
+                        || curDesc.hideDateHeaders != nextHide
+                        || !TextUtils.equals(curDesc.chatTheme, nextTheme)
+                        || !TextUtils.equals(curDesc.wallpaperUrl, nextWallpaper)) {
+                    settingsChanged = true;
+                    updatedDesc = EveVirtualPeerRegistry.updateCachedRoomSettings(
+                            state.roomId, nextHide, nextTheme, nextWallpaper);
+                    patchSwrRoomSettings(state.roomId, updatedDesc);
+                }
+            }
+            if ((events == null || events.length() == 0) && !pinChanged && !settingsChanged) {
                 return;
             }
 
             ArrayList<MessageObject> created = new ArrayList<>();
             ArrayList<MessageObject> replaced = new ArrayList<>();
             ArrayList<Integer> deleted = new ArrayList<>();
+            boolean historyCleared = false;
 
             if (events != null) {
                 for (int i = 0; i < events.length(); i++) {
                     JSONObject ev = events.optJSONObject(i);
                     if (ev == null) continue;
                     String type = ev.optString("eventType", "");
+                    if ("clear_history".equals(type)) {
+                        historyCleared = true;
+                        state.messagesById.clear();
+                        state.rawById.clear();
+                        state.locallySentIds.clear();
+                        state.pinnedMsgId = 0;
+                        created.clear();
+                        replaced.clear();
+                        deleted.clear();
+                        clearSwrMessages(state.roomId);
+                        continue;
+                    }
                     int msgId = ev.optInt("msgId", 0);
                     if (msgId <= 0) continue;
 
@@ -1377,6 +2143,9 @@ public final class EveVirtualChatTransport {
                         state.messagesById.remove(msgId);
                         state.rawById.remove(msgId);
                         deleted.add(msgId);
+                        continue;
+                    }
+                    if ("message_created".equals(type) && state.locallySentIds.remove(msgId)) {
                         continue;
                     }
 
@@ -1390,15 +2159,34 @@ public final class EveVirtualChatTransport {
                     if (localPath == null) {
                         ensureMediaCachedAsync(account, dialogId, mJson);
                     }
+                    ensureStickerDocumentResolvedAsync(account, dialogId, mJson, obj);
                     if ("message_created".equals(type) && !existed) {
+                        int latestSec = (int) (state.latestCreatedAtMs / 1000L);
+                        if (obj.messageOwner != null && obj.messageOwner.date < latestSec) {
+                            obj.messageOwner.date = latestSec;
+                        }
+                        updateLatestTimestamp(state, mJson, obj);
                         created.add(obj);
                     } else {
+                        updateLatestTimestamp(state, mJson, obj);
                         replaced.add(obj);
                     }
                 }
             }
+            if (!deleted.isEmpty()) {
+                removeSwrMessages(state.roomId, deleted);
+            }
 
+            final boolean finalHistoryCleared = historyCleared;
+            final boolean finalSettingsChanged = settingsChanged;
+            sortMessagesAscending(created);
             AndroidUtilities.runOnUIThread(() -> {
+                if (finalHistoryCleared) {
+                    NotificationCenter.getInstance(account).postNotificationName(
+                            NotificationCenter.historyCleared,
+                            dialogId,
+                            Integer.MAX_VALUE);
+                }
                 if (!created.isEmpty()) {
                     NotificationCenter.getInstance(account).postNotificationName(
                             NotificationCenter.didReceiveNewMessages,
@@ -1423,7 +2211,7 @@ public final class EveVirtualChatTransport {
                             false,
                             0);
                 }
-                if (pinChanged) {
+                if (pinChanged && !finalHistoryCleared) {
                     JSONObject synth = new JSONObject();
                     try {
                         synth.put("pinnedMsgId", nextPinned);
@@ -1431,7 +2219,23 @@ public final class EveVirtualChatTransport {
                     }
                     syncPinnedInfoToUi(account, dialogId, state, synth);
                 }
+                if (finalSettingsChanged) {
+                    long chatId = dialogId < 0 ? -dialogId : dialogId;
+                    TLRPC.ChatFull full = MessagesController.getInstance(account).getChatFull(chatId);
+                    if (full != null) {
+                        NotificationCenter.getInstance(account).postNotificationName(
+                                NotificationCenter.chatInfoDidLoad,
+                                full,
+                                0,
+                                false,
+                                false);
+                    }
+                }
             });
+        } catch (EveBackendClient.BackendException be) {
+            if (be.httpStatus == 401) {
+                invalidateCachedToken();
+            }
         } catch (Throwable ignored) {
         }
     }

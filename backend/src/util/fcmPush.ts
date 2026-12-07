@@ -175,11 +175,30 @@ export async function dispatchRoomMessagePush(
 
   let tokens: string[] = [];
   try {
-    const { results } = await env.DB
-      .prepare(
-        "SELECT fcm_token FROM users WHERE fcm_token IS NOT NULL AND fcm_token != '' AND COALESCE(disabled, 0) = 0 LIMIT 500"
-      )
-      .all<{ fcm_token?: string }>();
+    let results: Array<{ fcm_token?: string }> | undefined;
+    try {
+      const now = Date.now();
+      const filtered = await env.DB
+        .prepare(
+          `SELECT u.fcm_token
+           FROM users u
+           LEFT JOIN eve_room_notification_mutes m
+             ON m.room_id = ? AND m.user_id = u.id
+           WHERE u.fcm_token IS NOT NULL AND u.fcm_token != '' AND COALESCE(u.disabled, 0) = 0
+             AND NOT (COALESCE(m.muted, 0) = 1 AND (COALESCE(m.muted_until, 0) = 0 OR m.muted_until > ?))
+           LIMIT 500`
+        )
+        .bind(payload.roomId, now)
+        .all<{ fcm_token?: string }>();
+      results = filtered.results;
+    } catch {
+      const fallback = await env.DB
+        .prepare(
+          "SELECT fcm_token FROM users WHERE fcm_token IS NOT NULL AND fcm_token != '' AND COALESCE(disabled, 0) = 0 LIMIT 500"
+        )
+        .all<{ fcm_token?: string }>();
+      results = fallback.results;
+    }
     tokens = Array.from(
       new Set(
         (results || [])

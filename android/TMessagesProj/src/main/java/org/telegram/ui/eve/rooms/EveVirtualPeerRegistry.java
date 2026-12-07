@@ -118,6 +118,9 @@ public final class EveVirtualPeerRegistry {
         public final long mutedUntil;
         @NonNull public final RoomPermissions permissions;
         public final int threadTopMsgId;
+        public final boolean hideDateHeaders;
+        @NonNull public final String chatTheme;
+        @NonNull public final String wallpaperUrl;
 
         public RoomDescriptor(
                 @NonNull String id,
@@ -136,6 +139,31 @@ public final class EveVirtualPeerRegistry {
                 long mutedUntil,
                 @NonNull RoomPermissions permissions,
                 int threadTopMsgId) {
+            this(id, roomType, title, description, avatarUrl, avatarEmoji, pinnedMsgId, slowModeSeconds,
+                    memberCount, commentsEnabled, linkedDiscussionRoomId, myRole, canSend, mutedUntil,
+                    permissions, threadTopMsgId, false, "", "");
+        }
+
+        public RoomDescriptor(
+                @NonNull String id,
+                @NonNull String roomType,
+                @NonNull String title,
+                @NonNull String description,
+                @NonNull String avatarUrl,
+                @NonNull String avatarEmoji,
+                int pinnedMsgId,
+                int slowModeSeconds,
+                int memberCount,
+                boolean commentsEnabled,
+                @NonNull String linkedDiscussionRoomId,
+                @NonNull String myRole,
+                boolean canSend,
+                long mutedUntil,
+                @NonNull RoomPermissions permissions,
+                int threadTopMsgId,
+                boolean hideDateHeaders,
+                @NonNull String chatTheme,
+                @NonNull String wallpaperUrl) {
             this.id = id;
             this.roomType = roomType;
             this.title = title;
@@ -152,6 +180,9 @@ public final class EveVirtualPeerRegistry {
             this.mutedUntil = Math.max(0L, mutedUntil);
             this.permissions = permissions;
             this.threadTopMsgId = Math.max(0, threadTopMsgId);
+            this.hideDateHeaders = hideDateHeaders;
+            this.chatTheme = chatTheme;
+            this.wallpaperUrl = wallpaperUrl;
         }
 
         public boolean isElevatedAdmin() {
@@ -174,6 +205,10 @@ public final class EveVirtualPeerRegistry {
                     !isChan);
             String title = json.optString("title", "Announcements").trim();
             if (title.isEmpty()) title = "Announcements";
+            JSONObject settingsObj = json.optJSONObject("settings");
+            boolean hideDateHeaders = settingsObj != null && settingsObj.optBoolean("hideDateHeaders", false);
+            String chatTheme = settingsObj != null ? settingsObj.optString("chatTheme", "").trim() : "";
+            String wallpaperUrl = settingsObj != null ? settingsObj.optString("wallpaperUrl", "").trim() : "";
             return new RoomDescriptor(
                     id,
                     roomType,
@@ -190,7 +225,10 @@ public final class EveVirtualPeerRegistry {
                     json.optBoolean("canSend", !isChan || isCurrentUserRoomAdmin()),
                     json.optLong("mutedUntil", 0L),
                     perms,
-                    0);
+                    0,
+                    hideDateHeaders,
+                    chatTheme,
+                    wallpaperUrl);
         }
     }
 
@@ -357,6 +395,64 @@ public final class EveVirtualPeerRegistry {
         return roomDescriptors.get(roomId.trim());
     }
 
+    @NonNull
+    public static RoomDescriptor updateCachedRoomSettings(
+            @NonNull String roomId,
+            @Nullable Boolean hideDateHeaders,
+            @Nullable String chatTheme,
+            @Nullable String wallpaperUrl) {
+        String key = roomId.trim().isEmpty() ? ANNOUNCEMENTS_ROOM_ID : roomId.trim();
+        RoomDescriptor prev = roomDescriptors.get(key);
+        if (prev == null) {
+            boolean isChan = ANNOUNCEMENTS_ROOM_ID.equals(key);
+            prev = new RoomDescriptor(
+                    key,
+                    isChan ? "channel" : "group",
+                    isChan ? "Announcements" : "Room",
+                    "",
+                    "",
+                    "",
+                    0,
+                    0,
+                    0,
+                    false,
+                    "",
+                    isCurrentUserRoomAdmin() ? "admin" : "member",
+                    !isChan || isCurrentUserRoomAdmin(),
+                    0L,
+                    RoomPermissions.fromJson(null, !isChan),
+                    0,
+                    false,
+                    "",
+                    "");
+        }
+        boolean nextHide = hideDateHeaders != null ? hideDateHeaders : prev.hideDateHeaders;
+        String nextTheme = chatTheme != null ? chatTheme.trim() : prev.chatTheme;
+        String nextWallpaper = wallpaperUrl != null ? wallpaperUrl.trim() : prev.wallpaperUrl;
+        RoomDescriptor updated = new RoomDescriptor(
+                prev.id,
+                prev.roomType,
+                prev.title,
+                prev.description,
+                prev.avatarUrl,
+                prev.avatarEmoji,
+                prev.pinnedMsgId,
+                prev.slowModeSeconds,
+                prev.memberCount,
+                prev.commentsEnabled,
+                prev.linkedDiscussionRoomId,
+                prev.myRole,
+                prev.canSend,
+                prev.mutedUntil,
+                prev.permissions,
+                prev.threadTopMsgId,
+                nextHide,
+                nextTheme,
+                nextWallpaper);
+        roomDescriptors.put(key, updated);
+        return updated;
+    }
+
     private static long hashToRange(@NonNull String input, long base, long span) {
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
@@ -414,7 +510,8 @@ public final class EveVirtualPeerRegistry {
         TLRPC.TL_channel channel = new TLRPC.TL_channel();
         channel.id = chatId;
         channel.access_hash = 0L;
-        channel.title = !TextUtils.isEmpty(desc.title) ? desc.title.trim() : "EVE Room";
+        String plainTitle = org.telegram.ui.eve.admin.EveAnimatedEmojiHelper.stripMarkupToPlainText(desc.title).trim();
+        channel.title = !TextUtils.isEmpty(plainTitle) ? plainTitle : "EVE Room";
         channel.broadcast = isChannel;
         channel.megagroup = !isChannel;
         channel.verified = isChannel && ANNOUNCEMENTS_ROOM_ID.equals(desc.id);
@@ -442,7 +539,9 @@ public final class EveVirtualPeerRegistry {
             rights.ban_users = true;
             rights.invite_users = true;
             rights.change_info = true;
-            rights.flags = 8 | 16 | 32 | 128 | 4 | 64 | 1;
+            rights.add_admins = true;
+            rights.other = true;
+            rights.flags = 1 | 4 | 8 | 16 | 32 | 64 | 128 | 512 | 2048;
             channel.admin_rights = rights;
         } else {
             channel.creator = false;

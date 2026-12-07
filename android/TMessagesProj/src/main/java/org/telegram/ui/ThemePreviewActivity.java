@@ -2720,6 +2720,45 @@ public class ThemePreviewActivity extends BaseFragment implements DownloadContro
             }
         }
         wallpaperInfo.forBoth = forBoth;
+        if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(dialogId)) {
+            if (done) {
+                TLRPC.TL_wallPaper virtualWp = new TLRPC.TL_wallPaper();
+                virtualWp.settings = new TLRPC.TL_wallPaperSettings();
+                virtualWp.settings.intensity = (int) (wallpaperInfo.intensity * 100);
+                virtualWp.settings.blur = wallpaperInfo.isBlurred;
+                virtualWp.settings.motion = wallpaperInfo.isMotion;
+                if (path != null && path.exists()) {
+                    virtualWp.uploadingImage = path.getAbsolutePath();
+                } else if (backgroundImage != null && backgroundImage.getMeasuredWidth() > 0 && backgroundImage.getMeasuredHeight() > 0) {
+                    try {
+                        int maxDim = 1080;
+                        float scale = Math.min(1f, maxDim / (float) Math.max(backgroundImage.getMeasuredWidth(), backgroundImage.getMeasuredHeight()));
+                        int w = Math.max(64, Math.round(backgroundImage.getMeasuredWidth() * scale));
+                        int h = Math.max(64, Math.round(backgroundImage.getMeasuredHeight() * scale));
+                        Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+                        Canvas c = new Canvas(bmp);
+                        c.scale(scale, scale);
+                        float currentDim = dimAmount;
+                        dimAmount = 0f;
+                        backgroundImage.draw(c);
+                        dimAmount = currentDim;
+                        File wpOut = new File(AndroidUtilities.getCacheDir(), "eve_wp_" + System.currentTimeMillis() + ".jpg");
+                        try (java.io.FileOutputStream out = new java.io.FileOutputStream(wpOut)) {
+                            bmp.compress(Bitmap.CompressFormat.JPEG, 88, out);
+                        }
+                        bmp.recycle();
+                        virtualWp.uploadingImage = wpOut.getAbsolutePath();
+                    } catch (Throwable ignored) {
+                    }
+                }
+                setupFinished = true;
+                if (delegate != null) {
+                    delegate.didSetNewBackground(virtualWp);
+                }
+                finishFragment();
+            }
+            return;
+        }
         MessagesController.getInstance(currentAccount).saveWallpaperToServer(path, wallpaperInfo, slug != null && dialogId == 0, 0);
 
         boolean needFinishFragment = true;

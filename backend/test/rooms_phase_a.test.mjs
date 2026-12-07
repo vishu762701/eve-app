@@ -578,3 +578,187 @@ test("EVE Rooms Phase A: POST /media & public GET /media support HTTP Range 206 
   );
   assert.equal(badKeyRes.status, 400);
 });
+
+test("EVE Rooms: per-student /api/rooms/announcements/mute isolates notifications and GET messages orders descending by (createdAt, id)", async () => {
+  const { d1 } = isolatedD1();
+  const now = Date.now();
+  await d1.prepare("INSERT INTO admins (email, created_at) VALUES (?, ?)").bind(OWNER_EMAIL, now).run();
+  await d1
+    .prepare("INSERT INTO users (id, email, display_name, fcm_token, created_at, last_active) VALUES (?, ?, ?, ?, ?, ?)")
+    .bind("student-1", "s1@eve.test", "Student 1", "fcm_tok_1", now, now)
+    .run();
+  await d1
+    .prepare("INSERT INTO users (id, email, display_name, fcm_token, created_at, last_active) VALUES (?, ?, ?, ?, ?, ?)")
+    .bind("student-2", "s2@eve.test", "Student 2", "fcm_tok_2", now, now)
+    .run();
+
+  const { activeUser, req } = createRoomsTestApp(d1);
+
+  // Student-1 mutes announcements notifications -> only student-1 is muted
+  activeUser.uid = "student-1";
+  activeUser.email = "s1@eve.test";
+  activeUser.isAdmin = false;
+  const muteRes = await req("/api/rooms/announcements/mute", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ muted: true }),
+  });
+  assert.equal(muteRes.status, 200);
+  const muteJson = (await muteRes.json()).data;
+  assert.equal(muteJson.roomId, "announcements");
+  assert.equal(muteJson.userId, "student-1");
+  assert.equal(muteJson.muted, true);
+
+  // Verify FCM dispatch sends ONLY to student-2
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const pkPem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+  const saJson = JSON.stringify({
+    project_id: "eve-test-proj",
+    client_email: "fcm@eve-test.iam.gserviceaccount.com",
+    private_key: pkPem,
+  });
+  const sentTokens = [];
+  resetFcmAccessTokenCacheForTests();
+  const pushResult = await dispatchRoomMessagePush(
+    { DB: d1, FCM_SERVICE_ACCOUNT_JSON: saJson },
+    { roomId: "announcements", roomTitle: "Announcements", msgId: 1, previewText: "Exam alert" },
+    async (url, init) => {
+      if (String(url).includes("oauth2.googleapis.com")) {
+        return new Response(JSON.stringify({ access_token: "ya29.test", expires_in: 3600 }), { status: 200 });
+      }
+      const parsed = JSON.parse(String(init?.body || "{}"));
+      sentTokens.push(parsed.message?.token);
+      return new Response(JSON.stringify({ name: "projects/eve-test-proj/messages/1" }), { status: 200 });
+    }
+  );
+  assert.equal(pushResult.sent, 1);
+  assert.deepEqual(sentTokens, ["fcm_tok_2"]);
+
+  // Verify older-id / newer-createdAt ordering & monotonic max_ts floor on POST
+  await d1
+    .prepare(
+      `INSERT INTO eve_room_messages (room_id, sender_uid, sender_name, text, status, created_at)
+       VALUES ('announcements', 'owner-1', 'Owner', 'Dec 6 notice', 'sent', ?)`
+    )
+    .bind(now + 100_000)
+    .run();
+  await d1
+    .prepare(
+      `INSERT INTO eve_room_messages (room_id, sender_uid, sender_name, text, status, created_at)
+       VALUES ('announcements', 'owner-1', 'Owner', 'Dec 3 notice', 'sent', ?)`
+    )
+    .bind(now - 200_000)
+    .run();
+
+  activeUser.uid = "owner-1";
+  activeUser.email = OWNER_EMAIL;
+  activeUser.isAdmin = true;
+  const newPost = await req("/api/rooms/announcements/messages", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text: "Latest notice" }),
+  });
+  assert.equal(newPost.status, 201);
+  const newMsg = (await newPost.json()).data;
+  assert.ok(newMsg.createdAt >= now + 100_000);
+
+  const hist = await (await req("/api/rooms/announcements/messages?limit=10")).json();
+  assert.deepEqual(
+    hist.data.messages.map((m) => m.text),
+    ["Latest notice", "Dec 6 notice", "Dec 3 notice"]
+  );
+});
+
+test("EVE Rooms: PUT settings (hideDateHeaders, chatTheme, wallpaperUrl) and DELETE clear chat work with RBAC", async () => {
+  const { d1 } = isolatedD1();
+  const now = Date.now();
+  await d1.prepare("INSERT INTO admins (email, created_at) VALUES (?, ?)").bind(OWNER_EMAIL, now).run();
+
+  const { activeUser, req } = createRoomsTestApp(d1);
+
+  // Admin updates settings (hideDateHeaders, chatTheme, wallpaperUrl)
+  activeUser.uid = "owner-1";
+  activeUser.email = OWNER_EMAIL;
+  activeUser.isAdmin = true;
+
+  const badWp = await req("/api/rooms/announcements", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ settings: { wallpaperUrl: "javascript:alert(1)" } }),
+  });
+  assert.equal(badWp.status, 400);
+
+  const setThemeRes = await req("/api/rooms/announcements", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      settings: {
+        hideDateHeaders: true,
+        chatTheme: "🦄",
+        wallpaperUrl: "/api/rooms/announcements/media?key=room-media%2Fannouncements%2Fwp.jpg",
+      },
+    }),
+  });
+  assert.equal(setThemeRes.status, 200);
+  const setThemeBody = await setThemeRes.json();
+  assert.equal(setThemeBody.data.settings.hideDateHeaders, true);
+  assert.equal(setThemeBody.data.settings.chatTheme, "🦄");
+  assert.match(setThemeBody.data.settings.wallpaperUrl, /^\/api\/rooms\/announcements\/media/);
+
+  // Partial update preserves existing settings keys
+  const clearWpRes = await req("/api/rooms/announcements", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ settings: { wallpaperUrl: "" } }),
+  });
+  assert.equal(clearWpRes.status, 200);
+  const clearWpBody = await clearWpRes.json();
+  assert.equal(clearWpBody.data.settings.hideDateHeaders, true);
+  assert.equal(clearWpBody.data.settings.chatTheme, "🦄");
+  assert.equal(clearWpBody.data.settings.wallpaperUrl, "");
+
+  // Post a message & pin it before testing Clear Chat
+  const postRes = await req("/api/rooms/announcements/messages", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text: "Notice to clear" }),
+  });
+  assert.equal(postRes.status, 201);
+  const msgId = (await postRes.json()).data.id;
+
+  const pinRes = await req(`/api/rooms/announcements/messages/${msgId}/pin`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ pinned: true }),
+  });
+  assert.equal(pinRes.status, 200);
+
+  // Student cannot Clear Chat (403)
+  activeUser.uid = "student-1";
+  activeUser.email = "student@eve.test";
+  activeUser.isAdmin = false;
+  const studentClear = await req("/api/rooms/announcements/messages", { method: "DELETE" });
+  assert.equal(studentClear.status, 403);
+
+  // Events endpoint reflects saved settings
+  const evBefore = await (await req("/api/rooms/announcements/events?after=0")).json();
+  assert.equal(evBefore.data.settings.hideDateHeaders, true);
+  assert.equal(evBefore.data.settings.chatTheme, "🦄");
+
+  // Admin clears all chat history -> soft-deletes messages, clears pin, emits clear_history event
+  activeUser.uid = "owner-1";
+  activeUser.email = OWNER_EMAIL;
+  activeUser.isAdmin = true;
+  const adminClear = await req("/api/rooms/announcements/messages", { method: "DELETE" });
+  assert.equal(adminClear.status, 200);
+  const adminClearBody = await adminClear.json();
+  assert.ok(adminClearBody.data.deletedCount >= 1);
+
+  const histAfter = await (await req("/api/rooms/announcements/messages?limit=10")).json();
+  assert.equal(histAfter.data.messages.length, 0);
+  assert.equal(histAfter.data.room.pinnedMsgId, 0);
+  assert.equal(histAfter.data.room.settings.hideDateHeaders, true);
+
+  const evAfter = await (await req("/api/rooms/announcements/events?after=0")).json();
+  assert.ok(evAfter.data.events.some((e) => e.eventType === "clear_history"));
+});

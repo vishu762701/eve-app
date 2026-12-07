@@ -11992,6 +11992,19 @@ public class MessageObject {
         if (media != null && message.rich_message == null && (isRoundVideoDocument(media.document) || isStickerDocument(media.document) || isAnimatedStickerDocument(media.document, true) || isLocationMessage(message))) {
             return false;
         }
+        if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(message.dialog_id)) {
+            if (!org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isCurrentUserRoomAdmin()) {
+                return false;
+            }
+            return media == null
+                    || message.rich_message != null
+                    || media instanceof TLRPC.TL_messageMediaEmpty
+                    || media instanceof TLRPC.TL_messageMediaPhoto
+                    || media instanceof TLRPC.TL_messageMediaDocument
+                    || media instanceof TLRPC.TL_messageMediaWebPage
+                    || media instanceof TLRPC.TL_messageMediaPaidMedia
+                    || media instanceof TLRPC.TL_messageMediaToDo;
+        }
         if (message.paid_suggested_post_stars || message.paid_suggested_post_ton) {
             return false;
         }
@@ -12068,6 +12081,17 @@ public class MessageObject {
         }
         if (message.id < 0) {
             return true;
+        }
+        if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(message.dialog_id)) {
+            if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isCurrentUserRoomAdmin()) {
+                return true;
+            }
+            if (chat == null && message.peer_id != null && message.peer_id.channel_id != 0) {
+                chat = MessagesController.getInstance(currentAccount).getChat(message.peer_id.channel_id);
+            }
+            return chat != null && (chat.creator
+                    || (chat.admin_rights != null && chat.admin_rights.delete_messages)
+                    || (chat.megagroup && message.out));
         }
         if (chat == null && message.peer_id != null && message.peer_id.channel_id != 0) {
             chat = MessagesController.getInstance(currentAccount).getChat(message.peer_id.channel_id);

@@ -10,14 +10,20 @@
 package org.telegram.ui.eve.rooms;
 
 import android.text.TextUtils;
+import android.util.Base64;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.telegram.messenger.ApplicationLoader;
+import org.telegram.messenger.Emoji;
+import org.telegram.messenger.MediaDataController;
 import org.telegram.messenger.MessageObject;
+import org.telegram.messenger.UserConfig;
 import org.telegram.tgnet.TLRPC;
+import org.telegram.ui.Components.AnimatedEmojiDrawable;
 import org.telegram.ui.eve.auth.EveAuthManager;
 import org.telegram.ui.eve.auth.EveBackendClient;
 
@@ -25,6 +31,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -237,6 +244,15 @@ public final class EveVirtualMessageMapper {
             long dialogId,
             @NonNull JSONObject json,
             @Nullable String localMediaAttachPath) {
+        return mapJsonToTLMessage(UserConfig.selectedAccount, dialogId, json, localMediaAttachPath);
+    }
+
+    @NonNull
+    public static TLRPC.TL_message mapJsonToTLMessage(
+            int account,
+            long dialogId,
+            @NonNull JSONObject json,
+            @Nullable String localMediaAttachPath) {
         TLRPC.TL_message msg = new TLRPC.TL_message();
         long chatId = dialogId < 0 ? -dialogId : dialogId;
         int msgId = json.optInt("id", 0);
@@ -250,9 +266,40 @@ public final class EveVirtualMessageMapper {
         EveVirtualPeerRegistry.RoomDescriptor roomDesc = EveVirtualPeerRegistry.getCachedRoomDescriptor(roomId);
         boolean isThread = EveVirtualPeerRegistry.resolveThreadTargetForDialog(dialogId) != null;
         boolean isChannel = !isThread && (roomDesc == null || "channel".equals(roomDesc.roomType));
+        boolean isAnnouncementsChannel = dialogId == EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID
+                || (isChannel && EveVirtualPeerRegistry.ANNOUNCEMENTS_ROOM_ID.equals(roomId));
         String senderUid = json.optString("senderUid", "").trim();
 
-        if (!isChannel && !senderUid.isEmpty()) {
+        DecodedTextResult decoded = decodeTextAndEntities(
+                json.optString("text", ""),
+                json.optJSONArray("entities"));
+        msg.message = decoded.text;
+        msg.entities = decoded.entities;
+        if (!msg.entities.isEmpty()) {
+            msg.flags |= TLRPC.MESSAGE_FLAG_HAS_ENTITIES;
+        }
+
+        String mediaType = json.optString("mediaType", "").trim();
+        String mediaUrl = EveBackendClient.resolveMediaUrl(json.optString("mediaUrl", ""));
+        JSONObject mediaMeta = json.optJSONObject("mediaMeta");
+        JSONObject pollObj = json.optJSONObject("poll");
+
+        boolean hasStructuredMedia = ("poll".equals(mediaType) && pollObj != null)
+                || ("sticker".equals(mediaType) && mediaMeta != null)
+                || ("photo".equals(mediaType) && !mediaUrl.isEmpty())
+                || (("video".equals(mediaType) || "gif".equals(mediaType) || "voice".equals(mediaType) || "file".equals(mediaType)) && !mediaUrl.isEmpty())
+                || ("webpage".equals(mediaType) && (!mediaUrl.isEmpty() || mediaMeta != null));
+        boolean isAnnouncementsRightAligned = isAnnouncementsChannel
+                && ("sticker".equals(mediaType) || (!hasStructuredMedia && isEmojiOnlyText(decoded.text, decoded.entities)));
+
+        if (isAnnouncementsRightAligned) {
+            TLRPC.TL_peerUser fromUser = new TLRPC.TL_peerUser();
+            fromUser.user_id = EveVirtualPeerRegistry.resolveVirtualUserId(
+                    !senderUid.isEmpty() ? senderUid : "announcements_self");
+            msg.from_id = fromUser;
+            msg.post = false;
+            msg.out = true;
+        } else if (!isChannel && !senderUid.isEmpty()) {
             TLRPC.TL_peerUser fromUser = new TLRPC.TL_peerUser();
             fromUser.user_id = EveVirtualPeerRegistry.resolveVirtualUserId(senderUid);
             msg.from_id = fromUser;
@@ -296,16 +343,13 @@ public final class EveVirtualMessageMapper {
             msg.flags |= TLRPC.MESSAGE_FLAG_EDITED;
         }
 
-        msg.views = Math.max(1, json.optInt("viewsCount", 0));
-        msg.flags |= TLRPC.MESSAGE_FLAG_HAS_VIEWS;
-
-        DecodedTextResult decoded = decodeTextAndEntities(
-                json.optString("text", ""),
-                json.optJSONArray("entities"));
-        msg.message = decoded.text;
-        msg.entities = decoded.entities;
-        if (!msg.entities.isEmpty()) {
-            msg.flags |= TLRPC.MESSAGE_FLAG_HAS_ENTITIES;
+        if (dialogId != EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID
+                && !EveVirtualPeerRegistry.ANNOUNCEMENTS_ROOM_ID.equals(roomId)) {
+            int viewsCount = json.optInt("viewsCount", 0);
+            if (viewsCount > 0) {
+                msg.views = viewsCount;
+                msg.flags |= TLRPC.MESSAGE_FLAG_HAS_VIEWS;
+            }
         }
 
         int replyToMsgId = json.optInt("replyToMsgId", 0);
@@ -325,16 +369,11 @@ public final class EveVirtualMessageMapper {
             }
         }
 
-        String mediaType = json.optString("mediaType", "").trim();
-        String mediaUrl = EveBackendClient.resolveMediaUrl(json.optString("mediaUrl", ""));
-        JSONObject mediaMeta = json.optJSONObject("mediaMeta");
-        JSONObject pollObj = json.optJSONObject("poll");
-
         if ("poll".equals(mediaType) && pollObj != null) {
             msg.media = mapPollMedia(msgId, pollObj);
             msg.flags |= TLRPC.MESSAGE_FLAG_HAS_MEDIA;
         } else if ("sticker".equals(mediaType) && mediaMeta != null) {
-            msg.media = mapStickerMedia(msgId, mediaMeta);
+            msg.media = mapStickerMedia(account, msgId, mediaMeta);
             msg.flags |= TLRPC.MESSAGE_FLAG_HAS_MEDIA;
         } else if ("photo".equals(mediaType) && !mediaUrl.isEmpty()) {
             msg.media = mapPhotoMedia(msgId, mediaMeta);
@@ -377,16 +416,49 @@ public final class EveVirtualMessageMapper {
             long dialogId,
             @NonNull JSONObject json,
             @Nullable String localMediaAttachPath) {
-        TLRPC.TL_message msg = mapJsonToTLMessage(dialogId, json, localMediaAttachPath);
+        TLRPC.TL_message msg = mapJsonToTLMessage(account, dialogId, json, localMediaAttachPath);
         HashMap<Long, TLRPC.User> usersMap = null;
         if (msg.from_id instanceof TLRPC.TL_peerUser) {
-            String senderUid = json.optString("senderUid", "");
+            String senderUid = json.optString("senderUid", "").trim();
+            if (senderUid.isEmpty()) {
+                senderUid = "announcements_self";
+            }
             String senderName = json.optString("senderName", "");
             TLRPC.TL_user senderUser = EveVirtualPeerRegistry.ensureVirtualUser(account, senderUid, senderName);
             usersMap = new HashMap<>(1);
             usersMap.put(senderUser.id, senderUser);
         }
         MessageObject obj = new MessageObject(account, msg, usersMap, null, false, true);
+        if (dialogId == EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID) {
+            boolean shouldAlignRight = obj.isSticker()
+                    || obj.isAnimatedSticker()
+                    || obj.type == MessageObject.TYPE_EMOJIS
+                    || obj.type == MessageObject.TYPE_STICKER
+                    || obj.type == MessageObject.TYPE_ANIMATED_STICKER;
+            if (shouldAlignRight && !obj.isOutOwner()) {
+                msg.out = true;
+                msg.post = false;
+                String senderUid = json.optString("senderUid", "").trim();
+                if (senderUid.isEmpty()) {
+                    senderUid = "announcements_self";
+                }
+                TLRPC.TL_peerUser fromUser = new TLRPC.TL_peerUser();
+                fromUser.user_id = EveVirtualPeerRegistry.resolveVirtualUserId(senderUid);
+                msg.from_id = fromUser;
+                TLRPC.TL_user senderUser = EveVirtualPeerRegistry.ensureVirtualUser(
+                        account, senderUid, json.optString("senderName", ""));
+                usersMap = new HashMap<>(1);
+                usersMap.put(senderUser.id, senderUser);
+                obj = new MessageObject(account, msg, usersMap, null, false, true);
+            } else if (!shouldAlignRight && obj.isOutOwner()) {
+                long chatId = dialogId < 0 ? -dialogId : dialogId;
+                msg.from_id = new TLRPC.TL_peerChannel();
+                msg.from_id.channel_id = chatId;
+                msg.post = true;
+                msg.out = false;
+                obj = new MessageObject(account, msg, null, null, false, true);
+            }
+        }
 
         JSONObject replyPreview = json.optJSONObject("replyPreview");
         if (replyPreview != null && msg.reply_to != null && msg.reply_to.reply_to_msg_id > 0) {
@@ -501,28 +573,127 @@ public final class EveVirtualMessageMapper {
         return mediaPoll;
     }
 
+    private static boolean isEmojiOnlyText(
+            @Nullable String text,
+            @Nullable ArrayList<TLRPC.MessageEntity> entities) {
+        if (TextUtils.isEmpty(text)) {
+            return false;
+        }
+        boolean[] coveredByCustom = new boolean[text.length()];
+        int customCount = 0;
+        if (entities != null) {
+            for (TLRPC.MessageEntity e : entities) {
+                if (e == null) continue;
+                if (!(e instanceof TLRPC.TL_messageEntityCustomEmoji)) {
+                    return false;
+                }
+                if (e.offset >= 0 && e.length > 0 && e.offset + e.length <= text.length()) {
+                    customCount++;
+                    for (int i = e.offset; i < e.offset + e.length; i++) {
+                        coveredByCustom[i] = true;
+                    }
+                }
+            }
+        }
+        StringBuilder remaining = new StringBuilder();
+        for (int i = 0; i < text.length(); i++) {
+            if (!coveredByCustom[i]) {
+                char c = text.charAt(i);
+                if (!Character.isWhitespace(c) && c != '\uFE0F' && c != '\u200D') {
+                    remaining.append(c);
+                }
+            }
+        }
+        if (remaining.length() == 0) {
+            return customCount >= 1 && customCount <= 3;
+        }
+        if (Emoji.isValidEmoji(remaining.toString())) {
+            return customCount + 1 <= 3;
+        }
+        ArrayList<Emoji.EmojiSpanRange> parsed = Emoji.parseEmojis(remaining);
+        if (parsed == null || parsed.isEmpty()) {
+            return false;
+        }
+        int coveredChars = 0;
+        for (Emoji.EmojiSpanRange r : parsed) {
+            coveredChars += Math.max(0, r.end - r.start);
+        }
+        return coveredChars >= remaining.length() && (customCount + parsed.size()) <= 3;
+    }
+
     @NonNull
     private static TLRPC.TL_messageMediaDocument mapStickerMedia(int msgId, @NonNull JSONObject meta) {
+        return mapStickerMedia(UserConfig.selectedAccount, msgId, meta);
+    }
+
+    @NonNull
+    private static TLRPC.TL_messageMediaDocument mapStickerMedia(int account, int msgId, @NonNull JSONObject meta) {
         TLRPC.TL_messageMediaDocument media = new TLRPC.TL_messageMediaDocument();
+        long docId = msgId;
+        String rawDocId = meta.optString("docId", meta.optString("stickerDocId", ""));
+        if (!TextUtils.isEmpty(rawDocId)) {
+            try {
+                docId = Long.parseLong(rawDocId);
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        long accessHash = 0L;
+        String rawAccessHash = meta.optString("accessHash", meta.optString("stickerAccessHash", "0"));
+        if (!TextUtils.isEmpty(rawAccessHash)) {
+            try {
+                accessHash = Long.parseLong(rawAccessHash);
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        String setId = meta.optString("setId", meta.optString("stickerSetId", ""));
+        String setHash = meta.optString("setAccessHash", meta.optString("stickerSetAccessHash", ""));
+
+        TLRPC.Document resolvedDoc = tryResolveRealStickerDocument(account, docId, setId, setHash);
+        if (resolvedDoc != null) {
+            media.document = resolvedDoc;
+            media.flags |= 1;
+            return media;
+        }
+
         TLRPC.TL_document doc = new TLRPC.TL_document();
-        try {
-            doc.id = Long.parseLong(meta.optString("stickerDocId", String.valueOf(msgId)));
-        } catch (NumberFormatException e) {
-            doc.id = msgId;
+        doc.id = docId;
+        doc.access_hash = accessHash;
+        doc.dc_id = meta.has("dcId")
+                ? Math.max(1, meta.optInt("dcId", 2))
+                : Math.max(1, meta.optInt("stickerDcId", 2));
+        String mimeType = meta.optString("mimeType", meta.optString("stickerMimeType", "application/x-tgsticker"));
+        if (!"application/x-tgsticker".equals(mimeType)
+                && !"video/webm".equals(mimeType)
+                && !"image/webp".equals(mimeType)) {
+            mimeType = "application/x-tgsticker";
         }
-        try {
-            doc.access_hash = Long.parseLong(meta.optString("stickerAccessHash", "0"));
-        } catch (NumberFormatException ignored) {
+        doc.mime_type = mimeType;
+
+        long docSize = meta.has("size")
+                ? meta.optLong("size", 0L)
+                : meta.optLong("sizeBytes", 0L);
+        doc.size = Math.max(4096L, docSize);
+
+        String fileRefB64 = meta.optString("fileReferenceBase64", "");
+        if (!TextUtils.isEmpty(fileRefB64)) {
+            try {
+                doc.file_reference = Base64.decode(fileRefB64, Base64.DEFAULT);
+            } catch (Throwable ignored) {
+                doc.file_reference = new byte[0];
+            }
+        } else {
+            doc.file_reference = new byte[0];
         }
-        doc.dc_id = meta.optInt("stickerDcId", 2);
-        doc.mime_type = meta.optString("stickerMimeType", "application/x-tgsticker");
-        if (TextUtils.isEmpty(doc.mime_type)) {
-            doc.mime_type = "application/x-tgsticker";
-        }
+
+        // Ensure thumbs is non-empty so MessageObject.isAnimatedStickerDocument(doc, true) returns true for .tgs
+        TLRPC.TL_photoSizeEmpty thumb = new TLRPC.TL_photoSizeEmpty();
+        thumb.type = "s";
+        thumb.w = 128;
+        thumb.h = 128;
+        doc.thumbs.add(thumb);
+
         TLRPC.TL_documentAttributeSticker stickerAttr = new TLRPC.TL_documentAttributeSticker();
-        stickerAttr.alt = meta.optString("stickerEmoji", "\u2728");
-        String setId = meta.optString("stickerSetId", "");
-        String setHash = meta.optString("stickerSetAccessHash", "");
+        stickerAttr.alt = meta.optString("emoji", meta.optString("stickerEmoji", "\u2728"));
         if (!TextUtils.isEmpty(setId)) {
             try {
                 TLRPC.TL_inputStickerSetID set = new TLRPC.TL_inputStickerSetID();
@@ -536,13 +707,81 @@ public final class EveVirtualMessageMapper {
             stickerAttr.stickerset = new TLRPC.TL_inputStickerSetEmpty();
         }
         TLRPC.TL_documentAttributeImageSize sizeAttr = new TLRPC.TL_documentAttributeImageSize();
-        sizeAttr.w = 512;
-        sizeAttr.h = 512;
+        sizeAttr.w = Math.max(64, meta.optInt("w", 512));
+        sizeAttr.h = Math.max(64, meta.optInt("h", 512));
         doc.attributes.add(stickerAttr);
         doc.attributes.add(sizeAttr);
         media.document = doc;
         media.flags |= 1;
         return media;
+    }
+
+    @Nullable
+    private static TLRPC.Document tryResolveRealStickerDocument(
+            int account,
+            long docId,
+            @Nullable String setIdStr,
+            @Nullable String setAccessHashStr) {
+        if (docId == 0L || ApplicationLoader.applicationContext == null) {
+            return null;
+        }
+        try {
+            TLRPC.Document fetched = AnimatedEmojiDrawable.findDocument(account, docId);
+            if (fetched != null && (MessageObject.isStickerDocument(fetched)
+                    || MessageObject.isAnimatedStickerDocument(fetched, true))) {
+                return fetched;
+            }
+            MediaDataController mdc = MediaDataController.getInstance(account);
+            if (mdc == null) {
+                return null;
+            }
+            int[] types = new int[] {
+                    MediaDataController.TYPE_IMAGE,
+                    MediaDataController.TYPE_EMOJI,
+                    MediaDataController.TYPE_MASK,
+                    MediaDataController.TYPE_EMOJIPACKS
+            };
+            for (int type : types) {
+                ArrayList<TLRPC.Document> recent = mdc.getRecentStickers(type);
+                if (recent != null) {
+                    for (int i = 0; i < recent.size(); i++) {
+                        TLRPC.Document d = recent.get(i);
+                        if (d != null && d.id == docId) {
+                            return d;
+                        }
+                    }
+                }
+                ArrayList<TLRPC.TL_messages_stickerSet> sets = mdc.getStickerSets(type);
+                if (sets != null) {
+                    for (int s = 0; s < sets.size(); s++) {
+                        TLRPC.TL_messages_stickerSet set = sets.get(s);
+                        if (set == null || set.documents == null) continue;
+                        for (int j = 0; j < set.documents.size(); j++) {
+                            TLRPC.Document d = set.documents.get(j);
+                            if (d != null && d.id == docId) {
+                                return d;
+                            }
+                        }
+                    }
+                }
+            }
+            if (!TextUtils.isEmpty(setIdStr)) {
+                TLRPC.TL_inputStickerSetID inputSet = new TLRPC.TL_inputStickerSetID();
+                inputSet.id = Long.parseLong(setIdStr);
+                inputSet.access_hash = TextUtils.isEmpty(setAccessHashStr) ? 0L : Long.parseLong(setAccessHashStr);
+                TLRPC.TL_messages_stickerSet cachedSet = mdc.getStickerSet(inputSet, true);
+                if (cachedSet != null && cachedSet.documents != null) {
+                    for (int j = 0; j < cachedSet.documents.size(); j++) {
+                        TLRPC.Document d = cachedSet.documents.get(j);
+                        if (d != null && d.id == docId) {
+                            return d;
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
     }
 
     @NonNull

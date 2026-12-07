@@ -673,6 +673,10 @@ public class ChatThemeController extends BaseController {
     }
 
     public void clearWallpaper(long dialogId, boolean notify, boolean onlyRevert) {
+        if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(dialogId)) {
+            saveChatWallpaper(dialogId, null);
+            return;
+        }
         TLRPC.TL_messages_setChatWallPaper req = new TLRPC.TL_messages_setChatWallPaper();
         if (dialogId >= 0) {
             TLRPC.User user = MessagesController.getInstance(currentAccount).getUser(dialogId);
@@ -711,6 +715,12 @@ public class ChatThemeController extends BaseController {
     }
 
     public int setWallpaperToPeer(long dialogId, String wallpaperLocalPath, Theme.OverrideWallpaperInfo wallpaperInfo, MessageObject serverWallpaper, Runnable callback) {
+        if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(dialogId)) {
+            if (callback != null) {
+                AndroidUtilities.runOnUIThread(callback);
+            }
+            return 0;
+        }
         TLRPC.TL_messages_setChatWallPaper req = new TLRPC.TL_messages_setChatWallPaper();
         if (dialogId >= 0) {
             TLRPC.User user = MessagesController.getInstance(currentAccount).getUser(dialogId);

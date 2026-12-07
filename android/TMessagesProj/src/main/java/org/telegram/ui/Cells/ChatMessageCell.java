@@ -16873,6 +16873,10 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
     }
 
     protected boolean isNeedAuthorName() {
+        if (currentMessageObject != null
+                && currentMessageObject.getDialogId() == org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID) {
+            return false;
+        }
         if (currentMessageObject.forceAvatar || currentMessageObject.getDialogId() == UserObject.VERIFY && currentMessageObject.messageOwner != null && currentMessageObject.messageOwner.fwd_from != null) {
             return true;
         }

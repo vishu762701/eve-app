@@ -137,12 +137,13 @@ public class EveVirtualRoomsPhaseATest {
     @Test
     public void virtualChannel_grantsAdminRightsOnlyToAdminAndReadOnlyToStudents() {
         TLRPC.TL_channel studentChannel = EveVirtualPeerRegistry.buildVirtualChannel(
-                EveVirtualPeerRegistry.ANNOUNCEMENTS_CHAT_ID, "EVE Updates", false);
+                EveVirtualPeerRegistry.ANNOUNCEMENTS_CHAT_ID, "EVE Updates [tg_emoji:5368324170671202286:🔥]", false);
         assertTrue(studentChannel.broadcast);
         assertFalse(studentChannel.megagroup);
         assertFalse(studentChannel.creator);
         assertNull(studentChannel.admin_rights);
-        assertEquals("EVE Updates", studentChannel.title);
+        assertEquals("EVE Updates 🔥", studentChannel.title);
+        assertFalse(studentChannel.title.contains("[tg_emoji:"));
 
         TLRPC.TL_channel adminChannel = EveVirtualPeerRegistry.buildVirtualChannel(
                 EveVirtualPeerRegistry.ANNOUNCEMENTS_CHAT_ID, "EVE Updates", true);
@@ -214,7 +215,8 @@ public class EveVirtualRoomsPhaseATest {
         assertTrue(tl.post);
         assertTrue(tl.silent);
         assertTrue(tl.from_scheduled);
-        assertEquals(345, tl.views);
+        assertEquals(0, tl.views);
+        assertEquals(0, tl.flags & TLRPC.MESSAGE_FLAG_HAS_VIEWS);
         assertTrue(tl.edit_date > 0);
         assertEquals("Hello 🔥!", tl.message);
         assertEquals(2, tl.entities.size());
@@ -396,6 +398,144 @@ public class EveVirtualRoomsPhaseATest {
             assertEquals(1, decoded.entities.size());
             assertTrue(decoded.entities.get(0) instanceof TLRPC.TL_messageEntityCustomEmoji);
             assertEquals(5368324170671202286L, ((TLRPC.TL_messageEntityCustomEmoji) decoded.entities.get(0)).document_id);
+        } finally {
+            ShadowEveAdminConfig.adminOverride = false;
+        }
+    }
+
+    @Test
+    public void virtualAnnouncements_stickerFallbackAndAlignmentRules() throws Exception {
+        // 1. Sticker with webp/tgs metadata resolves to valid sticker/animated sticker document (never 0 KB file)
+        JSONObject webpStickerJson = new JSONObject()
+                .put("id", 201)
+                .put("mediaType", "sticker")
+                .put("createdAt", 1700000100000L)
+                .put("mediaMeta", new JSONObject()
+                        .put("docId", "99887766")
+                        .put("accessHash", "123456")
+                        .put("dcId", 2)
+                        .put("mimeType", "image/webp")
+                        .put("size", 18432)
+                        .put("w", 512)
+                        .put("h", 512)
+                        .put("emoji", "🎯")
+                        .put("setId", "554433")
+                        .put("setAccessHash", "778899"));
+        MessageObject webpStickerObj = EveVirtualMessageMapper.mapJsonToMessageObject(
+                0, EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID, webpStickerJson, null);
+        assertTrue(MessageObject.isStickerDocument(webpStickerObj.getDocument()));
+        assertTrue(webpStickerObj.getDocument().size >= 18432);
+        assertTrue("Sticker on virtual announcements must align RIGHT", webpStickerObj.isOutOwner());
+        assertFalse(webpStickerObj.messageOwner.post);
+
+        JSONObject tgsStickerJson = new JSONObject()
+                .put("id", 202)
+                .put("mediaType", "sticker")
+                .put("createdAt", 1700000200000L)
+                .put("mediaMeta", new JSONObject()
+                        .put("docId", "99887767")
+                        .put("mimeType", "application/x-tgsticker")
+                        .put("emoji", "🔥"));
+        MessageObject tgsStickerObj = EveVirtualMessageMapper.mapJsonToMessageObject(
+                0, EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID, tgsStickerJson, null);
+        assertTrue(MessageObject.isAnimatedStickerDocument(tgsStickerObj.getDocument(), true));
+        assertTrue(tgsStickerObj.getDocument().size > 0);
+        assertTrue("Animated sticker on virtual announcements must align RIGHT", tgsStickerObj.isOutOwner());
+
+        // 2. Emoji-only / custom-emoji-only message aligns RIGHT; normal text & photo align LEFT
+        JSONObject emojiOnlyJson = new JSONObject()
+                .put("id", 203)
+                .put("text", "[tg_emoji:5368324170671202286:🔥]")
+                .put("createdAt", 1700000300000L);
+        MessageObject emojiOnlyObj = EveVirtualMessageMapper.mapJsonToMessageObject(
+                0, EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID, emojiOnlyJson, null);
+        assertTrue("Emoji-only message on virtual announcements must align RIGHT", emojiOnlyObj.isOutOwner());
+        assertFalse(emojiOnlyObj.messageOwner.post);
+
+        JSONObject normalTextJson = new JSONObject()
+                .put("id", 204)
+                .put("text", "Exam schedule updated for December 6")
+                .put("createdAt", 1700000400000L);
+        MessageObject normalTextObj = EveVirtualMessageMapper.mapJsonToMessageObject(
+                0, EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID, normalTextJson, null);
+        assertFalse("Normal text on virtual announcements must align LEFT", normalTextObj.isOutOwner());
+        assertTrue(normalTextObj.messageOwner.post);
+        assertEquals(0, normalTextObj.messageOwner.views);
+        assertEquals(0, normalTextObj.messageOwner.flags & TLRPC.MESSAGE_FLAG_HAS_VIEWS);
+    }
+
+    @Test
+    public void virtualAnnouncements_settingsDeleteId1AndClearRoomHistory() throws Exception {
+        try {
+            // 1. RoomDescriptor parses & updates settings cleanly
+            JSONObject roomJson = new JSONObject()
+                    .put("id", EveVirtualPeerRegistry.ANNOUNCEMENTS_ROOM_ID)
+                    .put("roomType", "channel")
+                    .put("title", "EVE [tg_emoji:5368324170671202286:🔥] Alerts")
+                    .put("settings", new JSONObject()
+                            .put("hideDateHeaders", true)
+                            .put("chatTheme", "💎")
+                            .put("wallpaperUrl", "/api/rooms/announcements/media?key=wp.jpg"));
+            EveVirtualPeerRegistry.RoomDescriptor parsed = EveVirtualPeerRegistry.RoomDescriptor.fromJson(roomJson);
+            assertTrue(parsed.hideDateHeaders);
+            assertEquals("💎", parsed.chatTheme);
+            assertEquals("/api/rooms/announcements/media?key=wp.jpg", parsed.wallpaperUrl);
+
+            ShadowEveAdminConfig.adminOverride = true;
+            EveVirtualPeerRegistry.registerVirtualRoom(0, parsed);
+            TLRPC.Chat channel = MessagesController.getInstance(0).getChat(EveVirtualPeerRegistry.ANNOUNCEMENTS_CHAT_ID);
+            assertNotNull(channel);
+            assertFalse("Virtual channel title must never expose raw tg_emoji markup", channel.title.contains("[tg_emoji:"));
+            assertTrue(channel.creator);
+            assertNotNull(channel.admin_rights);
+            assertTrue(channel.admin_rights.delete_messages);
+            assertTrue(channel.admin_rights.edit_messages);
+            assertTrue(channel.admin_rights.pin_messages);
+
+            EveVirtualPeerRegistry.RoomDescriptor updated = EveVirtualPeerRegistry.updateCachedRoomSettings(
+                    EveVirtualPeerRegistry.ANNOUNCEMENTS_ROOM_ID, false, "🌙", "");
+            assertFalse(updated.hideDateHeaders);
+            assertEquals("🌙", updated.chatTheme);
+            assertEquals("", updated.wallpaperUrl);
+
+            // 2. Message #1 on virtual Announcements MUST be deletable by Admin (no id != 1 lock)
+            JSONObject msgOneJson = new JSONObject()
+                    .put("id", 1)
+                    .put("text", "First post #1")
+                    .put("createdAt", 1700000000000L);
+            MessageObject msgOne = EveVirtualMessageMapper.mapJsonToMessageObject(
+                    0, EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID, msgOneJson, null);
+            assertTrue("Admin must be able to delete message id=1 on virtual Announcements",
+                    msgOne.canDeleteMessage(false, channel));
+            assertTrue("Admin must be able to edit virtual Announcements message",
+                    msgOne.canEditMessage(channel));
+
+            // Non-admin student cannot delete or edit virtual Announcements messages
+            ShadowEveAdminConfig.adminOverride = false;
+            TLRPC.TL_channel studentChannel = EveVirtualPeerRegistry.buildVirtualChannel(
+                    EveVirtualPeerRegistry.ANNOUNCEMENTS_CHAT_ID, updated, false);
+            assertFalse("Student must NOT delete virtual Announcements messages",
+                    msgOne.canDeleteMessage(false, studentChannel));
+            assertFalse("Student must NOT edit virtual Announcements messages",
+                    msgOne.canEditMessage(studentChannel));
+
+            // 3. Optimistic clearRoomMessages emits historyCleared synchronously with Integer.MAX_VALUE
+            AtomicBoolean clearedFired = new AtomicBoolean(false);
+            NotificationCenter.NotificationCenterDelegate clearObs = (id, account, args) -> {
+                if (id == NotificationCenter.historyCleared
+                        && ((Long) args[0]) == EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID
+                        && ((Integer) args[1]) == Integer.MAX_VALUE) {
+                    clearedFired.set(true);
+                }
+            };
+            NotificationCenter.getInstance(0).addObserver(clearObs, NotificationCenter.historyCleared);
+            try {
+                EveVirtualChatTransport.getInstance().clearRoomMessages(0, EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID);
+                Shadows.shadowOf(Looper.getMainLooper()).idle();
+                assertTrue("clearRoomMessages must immediately emit NotificationCenter.historyCleared", clearedFired.get());
+            } finally {
+                NotificationCenter.getInstance(0).removeObserver(clearObs, NotificationCenter.historyCleared);
+            }
         } finally {
             ShadowEveAdminConfig.adminOverride = false;
         }

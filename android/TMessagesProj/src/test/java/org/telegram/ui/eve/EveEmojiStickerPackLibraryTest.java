@@ -23,11 +23,9 @@ import org.robolectric.annotation.Config;
 import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.R;
 import org.telegram.messenger.UserConfig;
-import org.telegram.ui.eve.media.EveAdminPackManagerFragment;
 import org.telegram.ui.eve.media.EvePackAssetView;
 import org.telegram.ui.eve.media.EvePackCacheManager;
 import org.telegram.ui.eve.media.EvePackDetailBottomSheet;
-import org.telegram.ui.eve.media.EvePackLibraryFragment;
 import org.telegram.ui.eve.media.EvePackModels;
 
 import java.io.File;
@@ -80,10 +78,8 @@ public class EveEmojiStickerPackLibraryTest {
         assertEquals("Installed", context.getString(R.string.EveInstalledPacksTab));
         assertEquals("Unlock", context.getString(R.string.EveUnlockPack));
 
-        assertNotNull(EvePackLibraryFragment.class);
         assertNotNull(EvePackDetailBottomSheet.class);
         assertNotNull(EvePackAssetView.class);
-        assertNotNull(EveAdminPackManagerFragment.class);
     }
 
     @Test

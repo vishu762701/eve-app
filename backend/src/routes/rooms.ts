@@ -6,6 +6,7 @@
 
 import { Context, Hono } from "hono";
 import { getAdminPermissions } from "../auth";
+import { requirePermission } from "../middleware/authMiddleware";
 import { AssetStorage } from "../storage";
 import { MAX_TELEGRAM_MEDIA_BYTES } from "../telegramMediaVault";
 import {
@@ -817,7 +818,7 @@ roomRoutes.get("/", async (c) => {
           .first<{ cnt: number }>(),
         db
           .prepare(
-            "SELECT id, sender_name, text, media_type, is_silent, created_at FROM eve_room_messages WHERE room_id = ? AND status = 'sent' AND thread_top_msg_id = 0 ORDER BY id DESC LIMIT 1"
+            "SELECT id, sender_name, text, media_type, is_silent, created_at FROM eve_room_messages WHERE room_id = ? AND status = 'sent' AND thread_top_msg_id = 0 ORDER BY created_at DESC, id DESC LIMIT 1"
           )
           .bind(room.id)
           .first<{
@@ -1161,13 +1162,38 @@ roomRoutes.put("/:roomId", async (c) => {
       ? b.linkedDiscussionRoomId.trim().slice(0, 128)
       : room.linked_discussion_room_id;
 
+  const currentSettings = safeJsonParse<Record<string, any>>(room.settings_json, {});
+  const nextSettings: Record<string, any> = { ...currentSettings };
+  let settingsChanged = false;
+  if (b.settings && typeof b.settings === "object" && !Array.isArray(b.settings)) {
+    const incomingSettings = b.settings as Record<string, any>;
+    if (incomingSettings.hideDateHeaders !== undefined) {
+      nextSettings.hideDateHeaders = incomingSettings.hideDateHeaders === true;
+      settingsChanged = true;
+    }
+    if (typeof incomingSettings.chatTheme === "string") {
+      nextSettings.chatTheme = incomingSettings.chatTheme.trim().slice(0, 64);
+      settingsChanged = true;
+    }
+    if (typeof incomingSettings.wallpaperUrl === "string") {
+      const rawUrl = incomingSettings.wallpaperUrl.trim().slice(0, 1000);
+      if (rawUrl && !rawUrl.startsWith("/api/rooms/") && !rawUrl.startsWith("https://")) {
+        return c.json({ success: false, error: "wallpaperUrl must be an EVE room media URL or https:// URL" }, 400);
+      }
+      nextSettings.wallpaperUrl = rawUrl;
+      settingsChanged = true;
+    }
+  }
+
   const now = Date.now();
   const action =
     b.slowModeSeconds !== undefined && nextSlowMode !== Number(room.slow_mode_seconds || 0)
       ? "SLOW_MODE_UPDATED"
       : b.defaultPermissions !== undefined
         ? "PERMISSIONS_UPDATED"
-        : "ROOM_UPDATED";
+        : settingsChanged
+          ? "SETTINGS_UPDATED"
+          : "ROOM_UPDATED";
 
   await db.batch([
     db
@@ -1175,7 +1201,8 @@ roomRoutes.put("/:roomId", async (c) => {
         `UPDATE eve_rooms
          SET title = ?, description = ?, avatar_url = ?, avatar_emoji = ?,
              slow_mode_seconds = ?, default_permissions_json = ?,
-             comments_enabled = ?, linked_discussion_room_id = ?, updated_at = ?
+             comments_enabled = ?, linked_discussion_room_id = ?,
+             settings_json = ?, updated_at = ?
          WHERE id = ?`
       )
       .bind(
@@ -1187,6 +1214,7 @@ roomRoutes.put("/:roomId", async (c) => {
         JSON.stringify(nextDefaultPerms),
         nextCommentsEnabled,
         nextLinkedRoom,
+        JSON.stringify(nextSettings),
         now,
         room.id
       ),
@@ -1200,6 +1228,7 @@ roomRoutes.put("/:roomId", async (c) => {
           title: nextTitle,
           slowModeSeconds: nextSlowMode,
           commentsEnabled: Boolean(nextCommentsEnabled),
+          settings: nextSettings,
         }),
         now
       ),
@@ -1209,6 +1238,7 @@ roomRoutes.put("/:roomId", async (c) => {
         title: nextTitle,
         slowModeSeconds: nextSlowMode,
         commentsEnabled: Boolean(nextCommentsEnabled),
+        settings: nextSettings,
       },
       now,
     }),
@@ -1315,12 +1345,30 @@ roomRoutes.get("/:roomId/messages", async (c) => {
     whereParts.push("status = 'sent'");
   }
   if (beforeId !== null) {
-    whereParts.push("id < ?");
-    bindings.push(beforeId);
+    const beforeRow = await db
+      .prepare("SELECT id, created_at FROM eve_room_messages WHERE room_id = ? AND id = ? LIMIT 1")
+      .bind(room.id, beforeId)
+      .first<{ id: number; created_at: number }>();
+    if (beforeRow) {
+      whereParts.push("(created_at < ? OR (created_at = ? AND id < ?))");
+      bindings.push(Number(beforeRow.created_at), Number(beforeRow.created_at), Number(beforeRow.id));
+    } else {
+      whereParts.push("id < ?");
+      bindings.push(beforeId);
+    }
   }
   if (afterId !== null) {
-    whereParts.push("id > ?");
-    bindings.push(afterId);
+    const afterRow = await db
+      .prepare("SELECT id, created_at FROM eve_room_messages WHERE room_id = ? AND id = ? LIMIT 1")
+      .bind(room.id, afterId)
+      .first<{ id: number; created_at: number }>();
+    if (afterRow) {
+      whereParts.push("(created_at > ? OR (created_at = ? AND id > ?))");
+      bindings.push(Number(afterRow.created_at), Number(afterRow.created_at), Number(afterRow.id));
+    } else {
+      whereParts.push("id > ?");
+      bindings.push(afterId);
+    }
   }
   if (q) {
     const likePattern = `%${q.toLowerCase()}%`;
@@ -1328,7 +1376,7 @@ roomRoutes.get("/:roomId/messages", async (c) => {
     bindings.push(likePattern, likePattern, likePattern);
   }
 
-  const query = `SELECT * FROM eve_room_messages WHERE ${whereParts.join(" AND ")} ORDER BY id DESC LIMIT ?`;
+  const query = `SELECT * FROM eve_room_messages WHERE ${whereParts.join(" AND ")} ORDER BY created_at DESC, id DESC LIMIT ?`;
   const [rowsRes, appConfig, readStateRow, latestEventRow, memberCountRow] = await Promise.all([
     db.prepare(query).bind(...bindings, limit + 1).all<EveRoomMessageRow>(),
     readAppConfig(db).catch(() => null),
@@ -1484,6 +1532,7 @@ roomRoutes.get("/:roomId/events", async (c) => {
       messages: hydratedMessages,
       messagesById,
       pinnedMsgId,
+      settings: safeJsonParse<Record<string, any>>(room.settings_json, {}),
       latestSeq,
       nextAfterSeq,
       serverTime: Date.now(),
@@ -1862,7 +1911,17 @@ async function handleCreateRoomMessage(
   }
   const isScheduledFuture = threadTopMsgId === 0 && access.isElevated && scheduledAt > now + 5_000;
   const status = isScheduledFuture ? "scheduled" : "sent";
-  const effectiveCreatedAt = isScheduledFuture ? scheduledAt : now;
+  let effectiveCreatedAt = isScheduledFuture ? scheduledAt : now;
+  if (!isScheduledFuture) {
+    const latestRow = await db
+      .prepare("SELECT MAX(created_at) as max_ts FROM eve_room_messages WHERE room_id = ? AND status = 'sent'")
+      .bind(room.id)
+      .first<{ max_ts: number | null }>();
+    const maxTs = Number(latestRow?.max_ts || 0);
+    if (maxTs > effectiveCreatedAt) {
+      effectiveCreatedAt = maxTs;
+    }
+  }
   const isSilent = body.isSilent === true ? 1 : 0;
 
   // Enforce slow mode for non-admin senders when active on the room
@@ -2416,6 +2475,64 @@ roomRoutes.delete("/:roomId/messages/:msgId", async (c) => {
 });
 
 // ============================================================================
+// DELETE /api/rooms/:roomId/messages - Admin clear all messages in room
+// ============================================================================
+roomRoutes.delete("/:roomId/messages", requirePermission("send_broadcasts"), async (c) => {
+  const user = c.get("user");
+  if (!user?.uid) {
+    return c.json({ success: false, error: "Authentication required" }, 401);
+  }
+  const db = c.env.DB;
+  const room = await resolveRoom(db, c.req.param("roomId") || "");
+  if (!room) {
+    return c.json({ success: false, error: "Room not found" }, 404);
+  }
+
+  const now = Date.now();
+  const softDeleteAllStmt = db
+    .prepare(
+      "UPDATE eve_room_messages SET status = 'deleted', edited_at = ? WHERE room_id = ? AND status != 'deleted'"
+    )
+    .bind(now, room.id);
+  const clearPinStmt = db
+    .prepare("UPDATE eve_rooms SET pinned_msg_id = 0, updated_at = ? WHERE id = ?")
+    .bind(now, room.id);
+  const clearEventStmt = db
+    .prepare(
+      "INSERT INTO eve_room_events (room_id, event_type, msg_id, payload_json, created_at) VALUES (?, 'clear_history', 0, ?, ?)"
+    )
+    .bind(room.id, JSON.stringify({ clearedAt: now, actorUid: user.uid }), now);
+  const roomLogStmt = prepareRoomAdminLogStmt(db, room.id, user, {
+    action: "HISTORY_CLEARED",
+    details: { roomId: room.id },
+    now,
+  });
+  const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
+    actionType: "ROOM_HISTORY_CLEARED",
+    description: `Cleared chat history in ${room.id}`,
+    targetType: "eve_room",
+    targetId: room.id,
+    metadata: { roomId: room.id },
+    condition: {
+      sql: "EXISTS(SELECT 1 FROM eve_rooms WHERE id = ?)",
+      bindings: [room.id],
+    },
+  });
+
+  const results = await db.batch([softDeleteAllStmt, clearPinStmt, clearEventStmt, roomLogStmt, auditStmt]);
+  const deletedCount = Number(results[0]?.meta?.changes ?? 0);
+
+  return c.json({
+    success: true,
+    data: {
+      roomId: room.id,
+      clearedAt: now,
+      deletedCount,
+    },
+  });
+});
+
+// ============================================================================
 // POST /api/rooms/:roomId/messages/:msgId/pin - Pin or unpin message
 // ============================================================================
 roomRoutes.post("/:roomId/messages/:msgId/pin", async (c) => {
@@ -2825,6 +2942,89 @@ roomRoutes.post("/:roomId/read", async (c) => {
       lastReadMsgId: effectiveLastRead,
       unreadCount: Number(unreadRow?.cnt || 0),
       viewsCounts,
+    },
+  });
+});
+
+// ============================================================================
+// POST /api/rooms/:roomId/mute - Per-student notification mute/unmute (never affects other users)
+// ============================================================================
+roomRoutes.post("/:roomId/mute", async (c) => {
+  const user = c.get("user");
+  if (!user?.uid) {
+    return c.json({ success: false, error: "Authentication required" }, 401);
+  }
+  const db = c.env.DB;
+  const room = await resolveRoom(db, c.req.param("roomId"));
+  if (!room) {
+    return c.json({ success: false, error: "Room not found" }, 404);
+  }
+  const access = await resolveRoomAccess(db, user, c.env, room);
+  if (!access.canRead) {
+    return c.json({ success: false, error: "You do not have access to this room" }, 403);
+  }
+
+  const body = await c.req.json().catch(() => ({}));
+  const b = body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, any>) : {};
+  const now = Date.now();
+  let muted = typeof b.muted === "boolean" ? b.muted : true;
+  let mutedUntil = 0;
+
+  if (b.mutedUntil !== undefined) {
+    const val = Number(b.mutedUntil);
+    if (!Number.isSafeInteger(val) || val < 0) {
+      return c.json({ success: false, error: "mutedUntil must be a non-negative integer" }, 400);
+    }
+    mutedUntil = val;
+    if (b.muted === undefined) {
+      muted = mutedUntil === 0 || mutedUntil > now;
+    }
+  } else if (b.durationSeconds !== undefined) {
+    const sec = Number(b.durationSeconds);
+    if (!Number.isSafeInteger(sec) || sec < 0) {
+      return c.json({ success: false, error: "durationSeconds must be a non-negative integer" }, 400);
+    }
+    muted = sec > 0;
+    mutedUntil = sec > 0 ? now + sec * 1000 : 0;
+  }
+
+  if (!muted) {
+    mutedUntil = 0;
+  }
+
+  await db
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS eve_room_notification_mutes (
+         room_id TEXT NOT NULL,
+         user_id TEXT NOT NULL,
+         muted INTEGER NOT NULL DEFAULT 0,
+         muted_until INTEGER NOT NULL DEFAULT 0,
+         updated_at INTEGER NOT NULL,
+         PRIMARY KEY (room_id, user_id)
+       )`
+    )
+    .run();
+
+  await db
+    .prepare(
+      `INSERT INTO eve_room_notification_mutes (room_id, user_id, muted, muted_until, updated_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(room_id, user_id) DO UPDATE SET
+         muted = excluded.muted,
+         muted_until = excluded.muted_until,
+         updated_at = excluded.updated_at`
+    )
+    .bind(room.id, user.uid, muted ? 1 : 0, mutedUntil, now)
+    .run();
+
+  return c.json({
+    success: true,
+    data: {
+      roomId: room.id,
+      userId: user.uid,
+      muted,
+      mutedUntil,
+      updatedAt: now,
     },
   });
 });

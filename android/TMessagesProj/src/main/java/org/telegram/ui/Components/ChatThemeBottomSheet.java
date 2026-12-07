@@ -396,7 +396,7 @@ public class ChatThemeBottomSheet extends BottomSheet implements NotificationCen
     private ColoredImageSpan lockSpan;
     private void updateState(boolean animated) {
         TLRPC.Chat chat = chatActivity.getCurrentChat();
-        if (chat != null) {
+        if (chat != null && !org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(chatActivity.getDialogId())) {
             checkBoostsLevel();
         }
         if (!dataLoaded) {
@@ -1112,7 +1112,8 @@ public class ChatThemeBottomSheet extends BottomSheet implements NotificationCen
         if (checkingBoostsLevel) {
             return;
         }
-        if (boostsStatus != null && boostsStatus.level < chatActivity.getMessagesController().channelWallpaperLevelMin) {
+        final boolean isVirtualRoom = org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(chatActivity.getDialogId());
+        if (!isVirtualRoom && boostsStatus != null && boostsStatus.level < chatActivity.getMessagesController().channelWallpaperLevelMin) {
             chatActivity.getMessagesController().getBoostsController().userCanBoostChannel(chatActivity.getDialogId(), boostsStatus, canApplyBoost -> {
                 if (getContext() == null) {
                     return;
@@ -1143,7 +1144,21 @@ public class ChatThemeBottomSheet extends BottomSheet implements NotificationCen
                 return;
             }
             ChatThemeController.getInstance(currentAccount).clearWallpaper(chatActivity.getDialogId(), false);
-            ChatThemeController.getInstance(currentAccount).setDialogTheme(chatActivity.getDialogId(), tlChatTheme, true);
+            ChatThemeController.getInstance(currentAccount).setDialogTheme(chatActivity.getDialogId(), tlChatTheme, !isVirtualRoom);
+            if (isVirtualRoom) {
+                String selectedThemeKey = "";
+                if (!chatTheme.showAsDefaultStub) {
+                    ThemeKey tk = chatTheme.getThemeKey();
+                    if (tk != null && !TextUtils.isEmpty(tk.emoticon)) {
+                        selectedThemeKey = tk.emoticon;
+                    } else if (!TextUtils.isEmpty(chatTheme.getEmoticon())) {
+                        selectedThemeKey = chatTheme.getEmoticon();
+                    }
+                }
+                chatActivity.applyEveLocalThemeSelection(selectedThemeKey);
+                org.telegram.ui.eve.rooms.EveVirtualChatTransport.getInstance()
+                        .updateRoomSettings(currentAccount, chatActivity.getDialogId(), null, selectedThemeKey, "");
+            }
             TLRPC.WallPaper wallpaper = hasChanges() ? null : themeDelegate.getCurrentWallpaper();
             final ThemeRevealView reveal = forceDark != originalIsDark ? captureChatForReveal() : null;
             if (!chatTheme.showAsDefaultStub) {
@@ -1575,6 +1590,13 @@ public class ChatThemeBottomSheet extends BottomSheet implements NotificationCen
                             themePreviewActivity.setInitialModes(false, false, .20f);
                             themePreviewActivity.setDialogId(chatActivity.getDialogId());
                             themePreviewActivity.setDelegate(wallPaper -> {
+                                if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(chatActivity.getDialogId())
+                                        && wallPaper != null && !TextUtils.isEmpty(wallPaper.uploadingImage)) {
+                                    java.io.File wpFile = new java.io.File(wallPaper.uploadingImage);
+                                    chatActivity.applyEveLocalWallpaperImmediately(wpFile);
+                                    org.telegram.ui.eve.rooms.EveVirtualChatTransport.getInstance()
+                                            .uploadAndSetRoomWallpaper(currentAccount, chatActivity.getDialogId(), wpFile);
+                                }
                                 chatAttachAlert.dismissInternal();
                                 dismiss();
                             });
@@ -1597,6 +1619,13 @@ public class ChatThemeBottomSheet extends BottomSheet implements NotificationCen
                 wallpaperActivity.boostsStatus = boostsStatus;
                 wallpaperActivity.setDialogId(chatActivity.getDialogId());
                 wallpaperActivity.setDelegate(wallPaper -> {
+                    if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(chatActivity.getDialogId())
+                            && wallPaper != null && !TextUtils.isEmpty(wallPaper.uploadingImage)) {
+                        java.io.File wpFile = new java.io.File(wallPaper.uploadingImage);
+                        chatActivity.applyEveLocalWallpaperImmediately(wpFile);
+                        org.telegram.ui.eve.rooms.EveVirtualChatTransport.getInstance()
+                                .uploadAndSetRoomWallpaper(currentAccount, chatActivity.getDialogId(), wpFile);
+                    }
                     chatAttachAlert.dismissInternal();
                     dismiss();
                 });
