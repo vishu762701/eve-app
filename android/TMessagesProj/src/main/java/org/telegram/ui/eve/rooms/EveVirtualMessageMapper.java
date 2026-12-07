@@ -456,7 +456,7 @@ public final class EveVirtualMessageMapper {
                 msg.from_id.channel_id = chatId;
                 msg.post = true;
                 msg.out = false;
-                obj = new MessageObject(account, msg, null, null, false, true);
+                obj = new MessageObject(account, msg, false, true);
             }
         }
 

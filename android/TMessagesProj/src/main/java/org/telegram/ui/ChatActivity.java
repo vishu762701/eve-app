@@ -695,7 +695,7 @@ public class ChatActivity extends BaseFragment implements
     private String eveChannelName;
     private String eveChannelAvatarUrl;
     private String eveChannelAvatarEmoji;
-    private ActionBarMenuSubItem hideDateHeadersItem;
+    private ActionBarMenuItem.Item hideDateHeadersItem;
     private boolean eveLastHideDateHeaders;
     private String eveAppliedThemeKey = "";
     private String eveAppliedWallpaperUrl = "";
