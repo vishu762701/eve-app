@@ -45,9 +45,14 @@ import org.telegram.ui.eve.admin.EveAdminConfig;
 import org.telegram.ui.eve.admin.EveAdminLeaderboardThemeTest;
 import org.telegram.ui.eve.auth.EveBackendClient;
 
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -287,10 +292,43 @@ public class EveVirtualRoomsPhaseATest {
                 false, "", 1, "live", "EVE Announcements", "", "", "", "auto", "", "");
         EveVirtualPeerRegistry.registerVirtualAnnouncementsChannel(0, cfg.announcementChannelName, null, 0);
         Bundle args = EveVirtualPeerRegistry.buildAnnouncementsVirtualChatArgs(cfg);
-        ChatActivity chatActivity = new ChatActivity(args);
-        assertTrue("Virtual ChatActivity onFragmentCreate must return true", chatActivity.onFragmentCreate());
-        chatActivity.onFragmentDestroy();
+        Field ioExecutorField = EveVirtualChatTransport.class.getDeclaredField("ioExecutor");
+        ioExecutorField.setAccessible(true);
+        ExecutorService ioExecutor = (ExecutorService) ioExecutorField.get(EveVirtualChatTransport.getInstance());
+        if (ioExecutor instanceof ThreadPoolExecutor) {
+            ThreadPoolExecutor pool = (ThreadPoolExecutor) ioExecutor;
+            long drainDeadline = System.currentTimeMillis() + 5_000L;
+            while (pool.getActiveCount() > 0 && System.currentTimeMillis() < drainDeadline) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle();
+                Thread.sleep(10L);
+            }
+            assertEquals("Pre-existing ioExecutor tasks must drain before test", 0, pool.getActiveCount());
+        }
         Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+        CountDownLatch initialLoadLatch = new CountDownLatch(1);
+        NotificationCenter.NotificationCenterDelegate initialLoadObserver = (id, account, nArgs) -> {
+            if (id == NotificationCenter.messagesDidLoad
+                    && ((Long) nArgs[0]) == EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID
+                    && Integer.valueOf(ChatActivity.MODE_DEFAULT).equals(nArgs[14])) {
+                initialLoadLatch.countDown();
+            }
+        };
+        NotificationCenter.getInstance(0).addObserver(initialLoadObserver, NotificationCenter.messagesDidLoad);
+        try {
+            ChatActivity chatActivity = new ChatActivity(args);
+            assertTrue("Virtual ChatActivity onFragmentCreate must return true", chatActivity.onFragmentCreate());
+            chatActivity.onFragmentDestroy();
+            long loadDeadline = System.currentTimeMillis() + 5_000L;
+            while (initialLoadLatch.getCount() > 0 && System.currentTimeMillis() < loadDeadline) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle();
+                initialLoadLatch.await(10L, TimeUnit.MILLISECONDS);
+            }
+            assertEquals("Initial onFragmentCreate async messagesDidLoad must complete", 0L, initialLoadLatch.getCount());
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+        } finally {
+            NotificationCenter.getInstance(0).removeObserver(initialLoadObserver, NotificationCenter.messagesDidLoad);
+        }
 
         // Assert pinnedInfoDidLoad posts HashMap<Integer, MessageObject> at args[2], NEVER SparseArray
         AtomicBoolean received = new AtomicBoolean(false);
