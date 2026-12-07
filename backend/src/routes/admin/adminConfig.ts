@@ -687,7 +687,6 @@ adminConfigRoutes.post("/leaderboard-theme", requirePermission("manage_config_ma
 
     const stmts: any[] = [saveStmt];
     if (applyToAllExams) {
-      await db.prepare("ALTER TABLE exams ADD COLUMN leaderboard_theme TEXT NOT NULL DEFAULT ''").run().catch(() => {});
       stmts.push(db.prepare("UPDATE exams SET leaderboard_theme = ''"));
     }
 

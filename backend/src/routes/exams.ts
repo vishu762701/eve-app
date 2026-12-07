@@ -443,10 +443,6 @@ examRoutes.put("/reorder", requirePermission("manage_exams"), async (c) => {
   }
   const orderedIds = rawIds.map((id) => String(id).trim());
   const db = c.env.DB;
-  const examCols = await getTableColumns(db, "exams");
-  if (!examCols.has("display_order")) {
-    await db.prepare("ALTER TABLE exams ADD COLUMN display_order INTEGER NOT NULL DEFAULT 0").run().catch(() => {});
-  }
   const { results: existing } = await db.prepare("SELECT id FROM exams").all<{ id: string }>();
   const existingSet = new Set((existing || []).map((r) => r.id));
   if (orderedIds.some((id) => !existingSet.has(id))) {
@@ -622,16 +618,10 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
   add("negative_marking_value", negValue, body.negativeMarkingText != null);
   add("parent_exam_id", parentExamId, body.parentExamId !== undefined);
   add("publish_mode", publishMode, body.publishMode != null);
-  if (body.cutoffs !== undefined && !examCols.has("cutoffs_json")) {
-    await db.prepare("ALTER TABLE exams ADD COLUMN cutoffs_json TEXT NOT NULL DEFAULT '{}'").run().catch(() => {});
-  }
   add("cutoffs_json", cutoffsJson, body.cutoffs !== undefined);
   const hasThemeUpdate = body.leaderboardTheme !== undefined || body.leaderboard_theme !== undefined;
   let leaderboardThemeJson = existing.leaderboard_theme || "";
   if (hasThemeUpdate) {
-    if (!examCols.has("leaderboard_theme")) {
-      await db.prepare("ALTER TABLE exams ADD COLUMN leaderboard_theme TEXT NOT NULL DEFAULT ''").run().catch(() => {});
-    }
     const rawTheme = body.leaderboardTheme !== undefined ? body.leaderboardTheme : body.leaderboard_theme;
     leaderboardThemeJson = serializeLeaderboardTheme(normalizeLeaderboardTheme(rawTheme));
   }
@@ -681,10 +671,6 @@ examRoutes.put("/:id/leaderboard-theme", requirePermission("manage_exams"), asyn
   const existing = await db.prepare("SELECT id, exam_name FROM exams WHERE id = ?").bind(id).first<{ id: string; exam_name: string }>();
   if (!existing) {
     return c.json({ success: false, error: "Exam not found" }, 404);
-  }
-  const examCols = await getTableColumns(db, "exams");
-  if (!examCols.has("leaderboard_theme")) {
-    await db.prepare("ALTER TABLE exams ADD COLUMN leaderboard_theme TEXT NOT NULL DEFAULT ''").run().catch(() => {});
   }
 
   const resetToGlobal = body.resetToGlobal === true;

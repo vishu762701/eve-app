@@ -198,11 +198,6 @@ export async function getOrAssignUsername(
       if (String(e).includes("UNIQUE constraint failed") || String(e).includes("idx_users_username_lower")) {
         continue;
       }
-      if (String(e).includes("no such column: username")) {
-        await db.prepare("ALTER TABLE users ADD COLUMN username TEXT").run().catch(() => {});
-        await db.prepare("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lower ON users (lower(username))").run().catch(() => {});
-        continue;
-      }
       throw e;
     }
   }
@@ -224,20 +219,13 @@ export async function getOrAssignEveId(
   initialEmail?: string,
   initialDisplayName?: string
 ): Promise<string> {
-  try {
-    const existing = await db
-      .prepare("SELECT eve_id FROM users WHERE id = ?")
-      .bind(userId)
-      .first<{ eve_id: string | null }>();
+  const existing = await db
+    .prepare("SELECT eve_id FROM users WHERE id = ?")
+    .bind(userId)
+    .first<{ eve_id: string | null }>();
 
-    if (existing?.eve_id) {
-      return existing.eve_id;
-    }
-  } catch (e: any) {
-    if (String(e).includes("no such column: eve_id")) {
-      await db.prepare("ALTER TABLE users ADD COLUMN eve_id TEXT").run().catch(() => {});
-      await db.prepare("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_eve_id ON users (eve_id)").run().catch(() => {});
-    }
+  if (existing?.eve_id) {
+    return existing.eve_id;
   }
 
   for (let attempt = 0; attempt < 10; attempt++) {
@@ -284,11 +272,6 @@ export async function getOrAssignEveId(
       }
     } catch (e: any) {
       if (String(e).includes("UNIQUE constraint failed") || String(e).includes("idx_users_eve_id")) {
-        continue;
-      }
-      if (String(e).includes("no such column: eve_id")) {
-        await db.prepare("ALTER TABLE users ADD COLUMN eve_id TEXT").run().catch(() => {});
-        await db.prepare("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_eve_id ON users (eve_id)").run().catch(() => {});
         continue;
       }
       throw e;
@@ -557,27 +540,10 @@ authRoutes.get("/profile", async (c) => {
   const user = c.get("user");
   const db = c.env.DB;
 
-  let row: UserRow | null = null;
-  try {
-    row = await db
-      .prepare("SELECT id, eve_id, email, display_name, dob, category, username, phone, bio, created_at, last_active FROM users WHERE id = ?")
-      .bind(user.uid)
-      .first<UserRow>();
-  } catch (e: any) {
-    if (String(e).includes("no such column: eve_id") || String(e).includes("no such column: username") || String(e).includes("no such column: phone")) {
-      await db.prepare("ALTER TABLE users ADD COLUMN eve_id TEXT").run().catch(() => {});
-      await db.prepare("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_eve_id ON users (eve_id)").run().catch(() => {});
-      await db.prepare("ALTER TABLE users ADD COLUMN username TEXT").run().catch(() => {});
-      await db.prepare("ALTER TABLE users ADD COLUMN phone TEXT").run().catch(() => {});
-      await db.prepare("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lower ON users (lower(username))").run().catch(() => {});
-      row = await db
-        .prepare("SELECT id, eve_id, email, display_name, dob, category, username, phone, bio, created_at, last_active FROM users WHERE id = ?")
-        .bind(user.uid)
-        .first<UserRow>();
-    } else {
-      throw e;
-    }
-  }
+  const row = await db
+    .prepare("SELECT id, eve_id, email, display_name, dob, category, username, phone, bio, created_at, last_active FROM users WHERE id = ?")
+    .bind(user.uid)
+    .first<UserRow>();
 
   // Only the authenticated owner sees their online lease; last_active is not
   // evidence of a currently connected device.
