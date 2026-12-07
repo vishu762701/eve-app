@@ -1,9 +1,9 @@
 # EVE Project State
 
 ## Current Work Position
-**MISSION C1 (ANNOUNCEMENTS RUNTIME DDL & DEAD CODE CLEANUP) COMPLETE.** Removed `POST /mute` runtime
-`CREATE TABLE` (`rooms.ts` + mute/unmute test), dead `storyHint` code (`DialogsActivity`), and fixed
-2 broken `ChatActivity` hook indents; audited 16 remaining runtime `backend/src` DDLs (0 schema change).
+**MISSION C2 (RUNTIME DDL CLEANUP, TEST STABILITY & PROCESS RULES) READY FOR SINGLE CI.** Removed 16
+runtime DDLs (`auth.ts`, `exams.ts`, `adminConfig.ts`), stabilized `EveVirtualRoomsPhaseATest`,
+cleaned dead imports/helper, audited `EveVirtualPeerRegistry` (`b8ec9b8b`), updated `AGENTS.md`/`GEMINI.md`.
 
 ## A. Project Identity
 - Repo: https://github.com/vishu762701/eve-app (`main`). Upstream Telegram: `21f7d109da6ab3506c9e9577f98c6a38771ab335`.
@@ -36,12 +36,18 @@
   - R3b (`136af4fd`, CI [47773267247](https://github.com/vishu762701/eve-app/actions/runs/47773267247), `72,920,480` B, 18m46s):
     removed `HA_*`/`standalone` branches, `AndroidManifest_standalone.xml`, `proguard-rules.pro:15`.
   - R3c (`ace2f188`, CI [47776055914](https://github.com/vishu762701/eve-app/actions/runs/47776055914), `72,920,480` B, 20m01s): updated `android/README.md`, `THIRD_PARTY_NOTICES.md` & archive header.
-- **`MISSION C1: RUNTIME DDL & DEAD CODE CLEANUP` DONE** (`b8ec9b8b`..`df64e567`):
+- **`MISSION C1` DONE** (`b8ec9b8b`..`e0d7fe9a`, docs CI [47798585248](https://github.com/vishu762701/eve-app/actions/runs/47798585248)):
   - Pre-C1 (`b8ec9b8b`, CI [47785216790](https://github.com/vishu762701/eve-app/actions/runs/47785216790), `72,921,760` B): cleaned `EveTelegramSessionManager` & `EveVirtualPeerRegistry`.
   - C1a (`b0bf540a`, CI [47787495845](https://github.com/vishu762701/eve-app/actions/runs/47787495845), `72,921,760` B): cut `rooms.ts` mute `CREATE TABLE`; added no-DDL mute/unmute test.
   - C1b (`4b9a650f`, CI [47791263461](https://github.com/vishu762701/eve-app/actions/runs/47791263461), `72,921,095` B): removed dead `storyHint` fields/branches in `DialogsActivity`.
-  - C1c (`df64e567`, CI [47794315245](https://github.com/vishu762701/eve-app/actions/runs/47794315245) flake at `EveVirtualRoomsPhaseATest.java:328`, rerun green `72,921,095` B): fixed 2 indents.
+  - C1c (`df64e567`, CI [47794315245](https://github.com/vishu762701/eve-app/actions/runs/47794315245), `72,921,095` B): fixed 2 `ChatActivity` indents.
   - C1d audit: 16 runtime `ALTER TABLE`/`CREATE UNIQUE INDEX` left in `auth.ts`/`exams.ts`/`adminConfig.ts` (all covered by `0007`–`0046`).
+- **`MISSION C2: MIGRATION-ONLY BACKEND, TEST FIX & RULES` COMMITTED** (`dd1cc200`..`9bced62e`, single push):
+  - C2a (`dd1cc200`): removed all 16 redundant runtime DDLs in `auth.ts`, `exams.ts`, `adminConfig.ts` (`461/461` backend tests pass).
+  - C2b (`6da91977`): drained `ioExecutor` + `CountDownLatch` on `MODE_DEFAULT` in `EveVirtualRoomsPhaseATest` before `MODE_SCHEDULED`.
+  - C2c (`d8f4a97e`): cut unused `List`, `SparseArray` imports & 2-arg `mapStickerMedia` (`0` callers).
+  - C2d audit: `EveVirtualPeerRegistry` before vs after `b8ec9b8b` has identical admin & student flags (`creator`, rights, bans).
+  - C2e (`9bced62e`): added `END OF PROMPT`, no-unrequested-refactor & batch-push delivery rules to `AGENTS.md` & `GEMINI.md`.
 
 ## C. Deployment & Archive Policy
 - Secrets required in Cloudflare/Actions: `OWNER_EMAILS`, AI keys, `TELEGRAM_BOT_TOKEN`,
