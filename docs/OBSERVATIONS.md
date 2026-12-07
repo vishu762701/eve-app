@@ -8,3 +8,5 @@ OBS-06 | THIRD_PARTY_NOTICES.md:99-191 | Citations to retired docs/ provenance f
 OBS-07 | .github/workflows/build.yml:29-252 | Node 20 deprecation notices on v4/v5 actions and Gradle max-heap-size daemon message | open | C2
 OBS-08 | backend/src/routes/admin/adminUsers.ts:53,263 | Probes users.photo_url/avatar_url not in any migration + legacy user mocks | open | C3
 OBS-09 | backend/src/routes/auth.ts:20,banners.ts:48,polls.ts:15,exams.ts:580,1031 | 5 schema probes retained only for legacy-schema backend tests | open | C3
+OBS-10 | android/TMessagesProj/src/main/java/org/telegram/ui/eve/* | 46 zero-ref Java methods/consts/fields/helper interfaces found by C3d(1) audit | open | C3
+OBS-11 | android/TMessagesProj_App/build.gradle:72-77 | release signingConfig points to absent android/TMessagesProj/config/release.keystore | open | C3

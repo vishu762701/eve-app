@@ -1,16 +1,16 @@
 # EVE Project State
 
 ## Current Work Position
-**MISSION C2 (RUNTIME DDL CLEANUP, TEST STABILITY & PROCESS RULES) READY FOR SINGLE CI.** Removed 16
-runtime DDLs (`auth.ts`, `exams.ts`, `adminConfig.ts`), stabilized `EveVirtualRoomsPhaseATest`,
-cleaned dead imports/helper, audited `EveVirtualPeerRegistry` (`b8ec9b8b`), updated `AGENTS.md`/`GEMINI.md`.
+**MISSION C3 (SCHEMA PROBES, TEST HARDENING, OBSERVATIONS & AUDITS) READY FOR SINGLE CI.** Removed 14
+migration-guaranteed schema probes (`backend/src`), added `ioExecutor` `tearDown` drain, created
+`docs/OBSERVATIONS.md` + `AGENTS.md` rules, completed `C3d` dead-code/API & `C3e` CI/release audits.
 
 ## A. Project Identity
 - Repo: https://github.com/vishu762701/eve-app (`main`). Upstream Telegram: `21f7d109da6ab3506c9e9577f98c6a38771ab335`.
 - Android (`android/`): `com.eve.app`, `:TMessagesProj_App:assembleAfatDebug`, Java 8 (no `.kt`),
   AGP `8.13.2`, Gradle `8.13`, `compileSdk`/`targetSdk` `36`, `minSdk` `23`, NDK `27.2.12479018`.
 - Backend (`backend/`): Cloudflare Worker (`eve-backend`) + D1 (`eve-database`) + `AssetStorage`.
-- Live Worker: https://eve-backend.anyqueairdrop.workers.dev (D1 `0001`–`0050` deployed via `47755432425`).
+- Live Worker: https://eve-backend.anyqueairdrop.workers.dev (D1 `0001`–`0050`; deployed `47801340712` on `e0d7fe9a`).
 
 ## B. Recent Missions (max 6 lines each; older in docs/archive/EVE_PROJECT_STATE_ARCHIVE.md)
 - **`5-PHASE ANNOUNCEMENTS POLISH & 0ms ENGINE` DONE** (`e30ba2f6`..`8360297b`):
@@ -42,12 +42,18 @@ cleaned dead imports/helper, audited `EveVirtualPeerRegistry` (`b8ec9b8b`), upda
   - C1b (`4b9a650f`, CI [47791263461](https://github.com/vishu762701/eve-app/actions/runs/47791263461), `72,921,095` B): removed dead `storyHint` fields/branches in `DialogsActivity`.
   - C1c (`df64e567`, CI [47794315245](https://github.com/vishu762701/eve-app/actions/runs/47794315245), `72,921,095` B): fixed 2 `ChatActivity` indents.
   - C1d audit: 16 runtime `ALTER TABLE`/`CREATE UNIQUE INDEX` left in `auth.ts`/`exams.ts`/`adminConfig.ts` (all covered by `0007`–`0046`).
-- **`MISSION C2: MIGRATION-ONLY BACKEND, TEST FIX & RULES` COMMITTED** (`dd1cc200`..`9bced62e`, single push):
+- **`MISSION C2: MIGRATION-ONLY BACKEND, TEST FIX & RULES` DONE** (`dd1cc200`..`1d7b2cbd`, CI [47802930047](https://github.com/vishu762701/eve-app/actions/runs/47802930047) `72,922,368` B):
   - C2a (`dd1cc200`): removed all 16 redundant runtime DDLs in `auth.ts`, `exams.ts`, `adminConfig.ts` (`461/461` backend tests pass).
   - C2b (`6da91977`): drained `ioExecutor` + `CountDownLatch` on `MODE_DEFAULT` in `EveVirtualRoomsPhaseATest` before `MODE_SCHEDULED`.
   - C2c (`d8f4a97e`): cut unused `List`, `SparseArray` imports & 2-arg `mapStickerMedia` (`0` callers).
   - C2d audit: `EveVirtualPeerRegistry` before vs after `b8ec9b8b` has identical admin & student flags (`creator`, rights, bans).
-  - C2e (`9bced62e`): added `END OF PROMPT`, no-unrequested-refactor & batch-push delivery rules to `AGENTS.md` & `GEMINI.md`.
+  - C2e (`9bced62e`) + docs `1d7b2cbd`: added `END OF PROMPT`, no-unrequested-refactor & batch-push rules (`AGENTS.md`, `GEMINI.md`).
+- **`MISSION C3: PROBES, TEARDOWN, OBSERVATIONS & AUDITS` COMMITTED** (`1c4ee2a2`..`78346999`, single push):
+  - C3a (`1c4ee2a2`): cut 14 migration-covered probes (`exams`, `generatedTests`, `broadcasts`, `reports`, `telegramMiniApp`, `generation`); kept 7 (`adminUsers`/`legacy` tests).
+  - C3b (`2d01926e`): added `drainVirtualTransportIoExecutor()` in `EveVirtualRoomsPhaseATest` `@After tearDown()`.
+  - C3c (`78346999`): seeded `docs/OBSERVATIONS.md`; added 1–3 line upstream hook & observation rules in `AGENTS.md`.
+  - C3d audit: `46` zero-ref Java items in `ui/eve/*` (`0` dead `eve_*` res); `0` unmatched Android HTTP calls (`26+miniapp` BE no-caller).
+  - C3e audit: `setup-gradle@v4` post-cleanup triggers daemon heap note (`-Xmx8g` headroom tight); `assembleAfatRelease` lacks `release.keystore`.
 
 ## C. Deployment & Archive Policy
 - Secrets required in Cloudflare/Actions: `OWNER_EMAILS`, AI keys, `TELEGRAM_BOT_TOKEN`,
