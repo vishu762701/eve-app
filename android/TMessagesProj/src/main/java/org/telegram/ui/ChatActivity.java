@@ -24718,9 +24718,9 @@ public class ChatActivity extends BaseFragment implements
         } else if (id == NotificationCenter.didSetNewWallpapper) {
             if (fragmentView != null) {
                 updateBackground();
-        if (eveAnnouncementsOverride) {
-            applyEveRoomSettingsIfNeeded();
-        }
+                if (eveAnnouncementsOverride) {
+                    applyEveRoomSettingsIfNeeded();
+                }
                 progressView2.invalidate();
                 if (emptyView != null) {
                     emptyView.invalidate();
@@ -43759,9 +43759,9 @@ public class ChatActivity extends BaseFragment implements
             } else {
                 if (contentView != null) {
                     updateBackground();
-        if (eveAnnouncementsOverride) {
-            applyEveRoomSettingsIfNeeded();
-        }
+                    if (eveAnnouncementsOverride) {
+                        applyEveRoomSettingsIfNeeded();
+                    }
                 }
                 animationSettings.afterStartDescriptionsAddedRunnable.run();
             }
