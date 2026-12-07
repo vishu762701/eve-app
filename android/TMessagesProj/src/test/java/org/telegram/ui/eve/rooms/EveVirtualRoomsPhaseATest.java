@@ -23,7 +23,9 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.After;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.Timeout;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.Shadows;
@@ -69,6 +71,9 @@ import java.util.concurrent.atomic.AtomicReference;
         }
 )
 public class EveVirtualRoomsPhaseATest {
+
+    @Rule
+    public Timeout globalTimeout = Timeout.seconds(30);
 
     @Implements(EveAdminConfig.class)
     public static class ShadowEveAdminConfig {

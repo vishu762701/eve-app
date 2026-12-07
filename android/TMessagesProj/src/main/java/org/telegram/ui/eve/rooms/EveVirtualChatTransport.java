@@ -101,8 +101,16 @@ public final class EveVirtualChatTransport {
     }
 
     private final EveBackendClient client = new EveBackendClient();
-    private final ExecutorService ioExecutor = Executors.newCachedThreadPool();
-    private final ScheduledExecutorService pollerExecutor = Executors.newSingleThreadScheduledExecutor();
+    private final ExecutorService ioExecutor = Executors.newCachedThreadPool(r -> {
+        Thread t = new Thread(r, "eve-room-io");
+        t.setDaemon(true);
+        return t;
+    });
+    private final ScheduledExecutorService pollerExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "eve-room-poll");
+        t.setDaemon(true);
+        return t;
+    });
     private final ConcurrentHashMap<Long, RoomSessionState> roomStates = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Long, ScheduledFuture<?>> activePollers = new ConcurrentHashMap<>();
     private final HashSet<String> mediaDownloadsInFlight = new HashSet<>();

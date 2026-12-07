@@ -765,20 +765,6 @@ public final class EveVirtualMessageMapper {
                     }
                 }
             }
-            if (!TextUtils.isEmpty(setIdStr)) {
-                TLRPC.TL_inputStickerSetID inputSet = new TLRPC.TL_inputStickerSetID();
-                inputSet.id = Long.parseLong(setIdStr);
-                inputSet.access_hash = TextUtils.isEmpty(setAccessHashStr) ? 0L : Long.parseLong(setAccessHashStr);
-                TLRPC.TL_messages_stickerSet cachedSet = mdc.getStickerSet(inputSet, true);
-                if (cachedSet != null && cachedSet.documents != null) {
-                    for (int j = 0; j < cachedSet.documents.size(); j++) {
-                        TLRPC.Document d = cachedSet.documents.get(j);
-                        if (d != null && d.id == docId) {
-                            return d;
-                        }
-                    }
-                }
-            }
         } catch (Throwable ignored) {
         }
         return null;
