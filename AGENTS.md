@@ -13,7 +13,7 @@ Eve: free mock test Android app (`android/` Java 8, `com.eve.app`, official Tele
 ## Telegram Source & UI Purity
 6. Inspect pinned DrKLO/Telegram (`21f7d109da6ab3506c9e9577f98c6a38771ab335`) before porting UI. Screens launch original Telegram Java classes (`org/telegram/ui/`). No XML layouts, Compose, Material, Kotlin UI, `android.widget.CheckBox`, `MENU_REFRESH`, or substitute UIs.
 7. EVE code under `android/TMessagesProj/src/main/java/org/telegram/ui/eve/` is Java 8 only (no `.kt` files exist in `android/`). Where Telegram shows chats, Eve shows exams (`title` = exam, `subtitle` = next test, badge = pending tests).
-8. Keep GPLv2/upstream headers intact on Telegram files; mark EVE edits with `// EVE-CUT` or `// EVE-SHIM`. Never include Telegram name, logos, or branding in app UI.
+8. Keep GPLv2/upstream headers intact on Telegram files; mark EVE edits with `// EVE-CUT` or `// EVE-SHIM`. New Eve hooks inside Telegram upstream files must be 1 to 3 lines calling into `org/telegram/ui/eve/*`, with all logic living in the `eve` package. Never include Telegram name, logos, or branding in app UI.
 9. Verifier facts (`.github/scripts/verify_telegram_port.py`): today `PORT_MANIFEST.json` `files`/`blocks` are empty and `verify_repo_coverage()` still scans retired `app/` (no-op on `android/`). The active automated gate is `verify_admin_ui_purity()` (UI-debt ratchet across `org/telegram/ui/eve/{admin,exams,auth,polls,media,premium}`) plus pinned revision/schema checks.
 
 ## Evidence, Git & Docs
@@ -21,7 +21,7 @@ Eve: free mock test Android app (`android/` Java 8, `com.eve.app`, official Tele
 11. Never write "verified", "passed", or "fixed" without running the check and seeing output. Unrun items stay `UNVERIFIED`.
 12. Phone runtime checks stay `UNVERIFIED` until the owner provides screenshot/video and logcat; only the owner marks `OWNER ACCEPTED`.
 13. Crash fixes require causal frame + failing regression test before minimal fix + rerun.
-14. Report format: per-item `DONE`/`PARTIAL`/`NOT DONE` with proof, `UNVERIFIED` list, `Deviations`, and `Observations` (max 5 out-of-scope `file:line` issues, not fixed).
+14. Report format: per-item `DONE`/`PARTIAL`/`NOT DONE` with proof, `UNVERIFIED` list, `Deviations`, and `Observations` (max 5 out-of-scope `file:line` issues, not fixed). Add every mission report's Observations to `docs/OBSERVATIONS.md` and mark any item the mission fixed as `closed`.
 15. `EVE_PROJECT_STATE.md`: max 12 KB, every line max 200 chars, max 6 lines per mission, with `## Current Work Position` near top; archive older entries in `docs/archive/EVE_PROJECT_STATE_ARCHIVE.md` without losing SHAs or CI URLs.
 16. Keep `HANDOFF.md` <= 30 lines and synced after meaningful milestones.
 
