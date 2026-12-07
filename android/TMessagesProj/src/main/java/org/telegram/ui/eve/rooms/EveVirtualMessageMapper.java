@@ -428,7 +428,7 @@ public final class EveVirtualMessageMapper {
             usersMap = new HashMap<>(1);
             usersMap.put(senderUser.id, senderUser);
         }
-        MessageObject obj = new MessageObject(account, msg, usersMap, null, false, true);
+        MessageObject obj = new MessageObject(account, msg, usersMap, null, false, false);
         if (dialogId == EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID) {
             boolean shouldAlignRight = obj.isSticker()
                     || obj.isAnimatedSticker()
@@ -449,15 +449,18 @@ public final class EveVirtualMessageMapper {
                         account, senderUid, json.optString("senderName", ""));
                 usersMap = new HashMap<>(1);
                 usersMap.put(senderUser.id, senderUser);
-                obj = new MessageObject(account, msg, usersMap, null, false, true);
+                obj = new MessageObject(account, msg, usersMap, null, false, false);
             } else if (!shouldAlignRight && obj.isOutOwner()) {
                 long chatId = dialogId < 0 ? -dialogId : dialogId;
                 msg.from_id = new TLRPC.TL_peerChannel();
                 msg.from_id.channel_id = chatId;
                 msg.post = true;
                 msg.out = false;
-                obj = new MessageObject(account, msg, false, true);
+                obj = new MessageObject(account, msg, false, false);
             }
+        }
+        if (!TextUtils.isEmpty(localMediaAttachPath)) {
+            obj.mediaExists = new java.io.File(localMediaAttachPath).exists();
         }
 
         JSONObject replyPreview = json.optJSONObject("replyPreview");
