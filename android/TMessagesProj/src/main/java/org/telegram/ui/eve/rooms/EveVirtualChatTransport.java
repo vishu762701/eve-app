@@ -77,13 +77,15 @@ public final class EveVirtualChatTransport {
 
     private static volatile EveVirtualChatTransport instance;
 
-    private static final class RoomSessionState {
+    static final class RoomSessionState {
         final String roomId;
         final int threadTopMsgId;
         final ConcurrentHashMap<Integer, MessageObject> messagesById = new ConcurrentHashMap<>();
         final ConcurrentHashMap<Integer, JSONObject> rawById = new ConcurrentHashMap<>();
         final java.util.Set<Integer> locallySentIds = ConcurrentHashMap.newKeySet();
         final java.util.Set<Integer> cancelledTempIds = ConcurrentHashMap.newKeySet();
+        volatile boolean hasCachedSnapshot = false;
+        volatile boolean hasSeqCursor = false;
         volatile long latestSeq = 0L;
         volatile long latestCreatedAtMs = 0L;
         volatile int pinnedMsgId = 0;
@@ -469,67 +471,108 @@ public final class EveVirtualChatTransport {
         final String swrKey = SWR_PREFIX + state.roomId;
 
         boolean paintedFromSwrCache = false;
-        final HashSet<Integer> swrCachedIds = new HashSet<>();
-        int swrMaxId = 0;
-        int swrMaxDateSec = 0;
-        int swrMinId = Integer.MAX_VALUE;
+        boolean hasSeqCursor = false;
         if (isInitialLoad) {
-            try {
-                String cachedRaw = EveLocalDiskCache.getInstance().get(swrKey);
-                if (!TextUtils.isEmpty(cachedRaw)) {
-                    JSONObject cachedData = new JSONObject(cachedRaw);
-                    ArrayList<MessageObject> cachedObjects = parseAndStorePage(account, dialogId, state, cachedData, false);
-                    if (!cachedObjects.isEmpty()) {
-                        paintedFromSwrCache = true;
-                        for (MessageObject mo : cachedObjects) {
-                            swrCachedIds.add(mo.getId());
-                            if (mo.getId() > swrMaxId) swrMaxId = mo.getId();
-                            if (mo.getId() < swrMinId) swrMinId = mo.getId();
-                            if (mo.messageOwner != null && mo.messageOwner.date > swrMaxDateSec) {
-                                swrMaxDateSec = mo.messageOwner.date;
-                            }
+            if (state.hasCachedSnapshot) {
+                paintedFromSwrCache = true;
+                hasSeqCursor = state.hasSeqCursor;
+                final ArrayList<MessageObject> memObjects = new ArrayList<>(state.messagesById.values());
+                sortMessagesDescending(memObjects);
+                final boolean hasMore = state.hasMore;
+                final int lastId = !memObjects.isEmpty() ? memObjects.get(0).getId() : 0;
+                final int pinnedId = state.pinnedMsgId;
+                AndroidUtilities.runOnUIThread(() -> {
+                    if (pinnedId > 0) {
+                        JSONObject synth = new JSONObject();
+                        try {
+                            synth.put("pinnedMsgId", pinnedId);
+                        } catch (Exception ignored) {
                         }
-                        boolean hasMore = cachedData.optBoolean("hasMore", false);
-                        int lastId = cachedObjects.get(0).getId();
-                        int negativeLoadIndex = loadIndex > 0 ? -loadIndex : loadIndex;
-                        final JSONObject cachedRoomObj = cachedData.optJSONObject("room");
-                        AndroidUtilities.runOnUIThread(() -> {
-                            registerRoomOnUi(account, dialogId, cachedRoomObj);
-                            NotificationCenter.getInstance(account).postNotificationName(
-                                    NotificationCenter.messagesDidLoad,
-                                    dialogId,
-                                    cachedObjects.size(),
-                                    cachedObjects,
-                                    true,
-                                    0,
-                                    lastId,
-                                    0,
-                                    0,
-                                    loadType,
-                                    !hasMore,
-                                    classGuid,
-                                    negativeLoadIndex,
-                                    maxId,
-                                    0,
-                                    mode);
-                        });
+                        syncPinnedInfoToUi(account, dialogId, state, synth);
                     }
+                    NotificationCenter.getInstance(account).postNotificationName(
+                            NotificationCenter.messagesDidLoad,
+                            dialogId,
+                            memObjects.size(),
+                            memObjects,
+                            false,
+                            0,
+                            lastId,
+                            0,
+                            0,
+                            loadType,
+                            !hasMore,
+                            classGuid,
+                            loadIndex,
+                            maxId,
+                            0,
+                            mode);
+                });
+            } else {
+                try {
+                    String cachedRaw = EveLocalDiskCache.getInstance().get(swrKey);
+                    if (!TextUtils.isEmpty(cachedRaw)) {
+                        JSONObject cachedData = new JSONObject(cachedRaw);
+                        if (cachedData.optJSONArray("messages") != null) {
+                            paintedFromSwrCache = true;
+                            state.hasCachedSnapshot = true;
+                            hasSeqCursor = cachedData.has("latestSeq");
+                            state.hasSeqCursor = hasSeqCursor;
+                            ArrayList<MessageObject> cachedObjects = parseAndStorePage(account, dialogId, state, cachedData, false);
+                            boolean hasMore = cachedData.optBoolean("hasMore", false);
+                            int lastId = !cachedObjects.isEmpty() ? cachedObjects.get(0).getId() : 0;
+                            final JSONObject cachedRoomObj = cachedData.optJSONObject("room");
+                            final int cachedPinnedId = state.pinnedMsgId;
+                            AndroidUtilities.runOnUIThread(() -> {
+                                registerRoomOnUi(account, dialogId, cachedRoomObj);
+                                if (cachedPinnedId > 0) {
+                                    syncPinnedInfoToUi(account, dialogId, state, cachedData);
+                                }
+                                NotificationCenter.getInstance(account).postNotificationName(
+                                        NotificationCenter.messagesDidLoad,
+                                        dialogId,
+                                        cachedObjects.size(),
+                                        cachedObjects,
+                                        false,
+                                        0,
+                                        lastId,
+                                        0,
+                                        0,
+                                        loadType,
+                                        !hasMore,
+                                        classGuid,
+                                        loadIndex,
+                                        maxId,
+                                        0,
+                                        mode);
+                            });
+                        }
+                    }
+                } catch (Throwable ignored) {
                 }
-            } catch (Throwable ignored) {
             }
         }
         final boolean hadSwrPaint = paintedFromSwrCache;
-        final int finalSwrMaxId = swrMaxId;
-        final int finalSwrMaxDateSec = swrMaxDateSec;
-        final int finalSwrMinId = swrMinId;
+        final boolean hadSeqCursor = hasSeqCursor;
 
         ioExecutor.execute(() -> {
             try {
                 String token = fetchTokenSync();
                 if (TextUtils.isEmpty(token)) {
-                    postEmptyMessagesLoaded(account, dialogId, count, maxId, classGuid, loadType, loadIndex, mode);
+                    if (!hadSwrPaint) {
+                        postEmptyMessagesLoaded(account, dialogId, count, maxId, classGuid, loadType, loadIndex, mode);
+                    }
                     return;
                 }
+                if (hadSwrPaint) {
+                    if (hadSeqCursor) {
+                        fetchAndApplyDelta(account, dialogId, state, token, count, true);
+                    } else {
+                        fetchFullPageAndDiff(account, dialogId, state, token, count);
+                    }
+                    return;
+                }
+
                 StringBuilder path = new StringBuilder("/api/rooms/")
                         .append(urlEncode(state.roomId))
                         .append("/messages?limit=")
@@ -541,7 +584,7 @@ public final class EveVirtualChatTransport {
                         path.append("&beforeId=").append(maxId);
                     }
                 }
-                JSONObject root = client.getJsonRoot(path.toString(), token);
+                JSONObject root = getJsonWithAuthRetry(path.toString(), token);
                 JSONObject data = root.optJSONObject("data");
                 if (data == null) {
                     postEmptyMessagesLoaded(account, dialogId, count, maxId, classGuid, loadType, loadIndex, mode);
@@ -549,6 +592,8 @@ public final class EveVirtualChatTransport {
                 }
 
                 if (isInitialLoad) {
+                    state.hasCachedSnapshot = true;
+                    state.hasSeqCursor = data.has("latestSeq");
                     EveLocalDiskCache.getInstance().put(swrKey, data.toString());
                 }
 
@@ -557,88 +602,11 @@ public final class EveVirtualChatTransport {
                 int lastId = !objects.isEmpty() ? objects.get(0).getId() : 0;
                 final JSONObject roomObj = data.optJSONObject("room");
 
-                if (hadSwrPaint) {
-                    final HashSet<Integer> networkIds = new HashSet<>();
-                    int minNetworkId = Integer.MAX_VALUE;
-                    final ArrayList<MessageObject> newlyArrived = new ArrayList<>();
-                    final ArrayList<MessageObject> updatedExisting = new ArrayList<>();
-                    final ArrayList<MessageObject> olderMissing = new ArrayList<>();
-                    for (MessageObject mo : objects) {
-                        int mid = mo.getId();
-                        networkIds.add(mid);
-                        if (mid < minNetworkId) minNetworkId = mid;
-                        if (swrCachedIds.contains(mid)) {
-                            updatedExisting.add(mo);
-                        } else {
-                            int d = mo.messageOwner != null ? mo.messageOwner.date : 0;
-                            if (d > finalSwrMaxDateSec || (d == finalSwrMaxDateSec && mid > finalSwrMaxId) || mid >= finalSwrMinId) {
-                                newlyArrived.add(mo);
-                            } else {
-                                olderMissing.add(mo);
-                            }
-                        }
-                    }
-                    final ArrayList<Integer> deletedIds = new ArrayList<>();
-                    for (Integer cachedId : swrCachedIds) {
-                        if (!networkIds.contains(cachedId) && (!hasMore || cachedId >= minNetworkId)) {
-                            deletedIds.add(cachedId);
-                            state.messagesById.remove(cachedId);
-                            state.rawById.remove(cachedId);
-                        }
-                    }
-                    // Sort newlyArrived ascending so processNewMessages places newest at index 0 (bottom)
-                    sortMessagesAscending(newlyArrived);
-                    AndroidUtilities.runOnUIThread(() -> {
-                        registerRoomOnUi(account, dialogId, roomObj);
-                        syncPinnedInfoToUi(account, dialogId, state, data);
-                        NotificationCenter.getInstance(account).postNotificationName(
-                                NotificationCenter.messagesDidLoad,
-                                dialogId,
-                                olderMissing.size(),
-                                olderMissing,
-                                false,
-                                0,
-                                lastId,
-                                0,
-                                0,
-                                loadType,
-                                !hasMore,
-                                classGuid,
-                                loadIndex,
-                                maxId,
-                                0,
-                                mode);
-                        if (!deletedIds.isEmpty()) {
-                            NotificationCenter.getInstance(account).postNotificationName(
-                                    NotificationCenter.messagesDeleted,
-                                    deletedIds,
-                                    -dialogId,
-                                    false,
-                                    false,
-                                    false,
-                                    0);
-                        }
-                        if (!updatedExisting.isEmpty()) {
-                            NotificationCenter.getInstance(account).postNotificationName(
-                                    NotificationCenter.replaceMessagesObjects,
-                                    dialogId,
-                                    updatedExisting);
-                        }
-                        if (!newlyArrived.isEmpty()) {
-                            NotificationCenter.getInstance(account).postNotificationName(
-                                    NotificationCenter.didReceiveNewMessages,
-                                    dialogId,
-                                    newlyArrived,
-                                    false,
-                                    ChatActivity.MODE_DEFAULT);
-                        }
-                    });
-                    return;
-                }
-
                 AndroidUtilities.runOnUIThread(() -> {
                     registerRoomOnUi(account, dialogId, roomObj);
-                    syncPinnedInfoToUi(account, dialogId, state, data);
+                    if (isInitialLoad || state.pinnedMsgId > 0) {
+                        syncPinnedInfoToUi(account, dialogId, state, data);
+                    }
                     NotificationCenter.getInstance(account).postNotificationName(
                             NotificationCenter.messagesDidLoad,
                             dialogId,
@@ -659,7 +627,170 @@ public final class EveVirtualChatTransport {
                 });
             } catch (Throwable t) {
                 EveErrorReporter.report("EveVirtualChatTransport", "loadMessages", t);
-                postEmptyMessagesLoaded(account, dialogId, count, maxId, classGuid, loadType, loadIndex, mode);
+                if (!hadSwrPaint) {
+                    postEmptyMessagesLoaded(account, dialogId, count, maxId, classGuid, loadType, loadIndex, mode);
+                }
+            }
+        });
+    }
+
+    private JSONObject getJsonWithAuthRetry(@NonNull String path, @NonNull String token) throws Exception {
+        try {
+            return client.getJsonRoot(path, token);
+        } catch (EveBackendClient.BackendException authRetry) {
+            if (authRetry.httpStatus == 401) {
+                invalidateCachedToken();
+                String fresh = fetchTokenSync();
+                if (!TextUtils.isEmpty(fresh)) {
+                    return client.getJsonRoot(path, fresh);
+                }
+            }
+            throw authRetry;
+        }
+    }
+
+    private void fetchAndApplyDelta(
+            int account,
+            long dialogId,
+            @NonNull RoomSessionState state,
+            @NonNull String token,
+            int fallbackLimit,
+            boolean allowFullFallback) throws Exception {
+        String path = "/api/rooms/" + urlEncode(state.roomId) + "/events?after=" + state.latestSeq + "&limit=50";
+        JSONObject root = getJsonWithAuthRetry(path, token);
+        JSONObject data = root.optJSONObject("data");
+        if (data == null) {
+            return;
+        }
+        JSONArray events = data.optJSONArray("events");
+        long serverLatestSeq = data.optLong("latestSeq", state.latestSeq);
+        long nextAfterSeq = data.optLong("nextAfterSeq", serverLatestSeq);
+        if (allowFullFallback && ((events != null && events.length() >= 50) || nextAfterSeq < serverLatestSeq)) {
+            fetchFullPageAndDiff(account, dialogId, state, token, fallbackLimit);
+            return;
+        }
+        applyDeltaData(account, dialogId, state, data);
+    }
+
+    private void fetchFullPageAndDiff(
+            int account,
+            long dialogId,
+            @NonNull RoomSessionState state,
+            @NonNull String token,
+            int count) throws Exception {
+        String path = "/api/rooms/" + urlEncode(state.roomId)
+                + "/messages?limit=" + Math.max(10, Math.min(100, count > 0 ? count : 50));
+        JSONObject root = getJsonWithAuthRetry(path, token);
+        JSONObject data = root.optJSONObject("data");
+        if (data == null) {
+            return;
+        }
+        HashSet<Integer> prevIds = new HashSet<>(state.messagesById.keySet());
+        HashMap<Integer, String> prevRawStrs = new HashMap<>(state.rawById.size());
+        int maxPrevId = 0;
+        int minPrevId = Integer.MAX_VALUE;
+        int maxPrevDate = 0;
+        for (Integer pid : prevIds) {
+            if (pid == null || pid <= 0) continue;
+            if (pid > maxPrevId) maxPrevId = pid;
+            if (pid < minPrevId) minPrevId = pid;
+            MessageObject prevMo = state.messagesById.get(pid);
+            if (prevMo != null && prevMo.messageOwner != null && prevMo.messageOwner.date > maxPrevDate) {
+                maxPrevDate = prevMo.messageOwner.date;
+            }
+            JSONObject prevJson = state.rawById.get(pid);
+            if (prevJson != null) {
+                prevRawStrs.put(pid, prevJson.toString());
+            }
+        }
+        int prevPinnedId = state.pinnedMsgId;
+        state.hasCachedSnapshot = true;
+        state.hasSeqCursor = data.has("latestSeq");
+        EveLocalDiskCache.getInstance().put(SWR_PREFIX + state.roomId, data.toString());
+
+        ArrayList<MessageObject> objects = parseAndStorePage(account, dialogId, state, data, true);
+        boolean hasMore = data.optBoolean("hasMore", false);
+        int nextPinnedId = data.optInt("pinnedMsgId", 0);
+        final JSONObject roomObj = data.optJSONObject("room");
+
+        if (objects.isEmpty() && !prevIds.isEmpty()) {
+            state.messagesById.clear();
+            state.rawById.clear();
+            state.locallySentIds.clear();
+            state.pinnedMsgId = 0;
+            AndroidUtilities.runOnUIThread(() -> {
+                registerRoomOnUi(account, dialogId, roomObj);
+                NotificationCenter.getInstance(account).postNotificationName(
+                        NotificationCenter.historyCleared,
+                        dialogId,
+                        Integer.MAX_VALUE);
+            });
+            return;
+        }
+
+        final HashSet<Integer> networkIds = new HashSet<>();
+        int minNetworkId = Integer.MAX_VALUE;
+        final ArrayList<MessageObject> newlyArrived = new ArrayList<>();
+        final ArrayList<MessageObject> updatedExisting = new ArrayList<>();
+        for (MessageObject mo : objects) {
+            int mid = mo.getId();
+            networkIds.add(mid);
+            if (mid < minNetworkId) minNetworkId = mid;
+            if (prevIds.contains(mid)) {
+                JSONObject newJson = state.rawById.get(mid);
+                String newRawStr = newJson != null ? newJson.toString() : null;
+                if (!TextUtils.equals(prevRawStrs.get(mid), newRawStr)) {
+                    updatedExisting.add(mo);
+                }
+            } else {
+                int d = mo.messageOwner != null ? mo.messageOwner.date : 0;
+                if (prevIds.isEmpty() || d > maxPrevDate || (d == maxPrevDate && mid > maxPrevId) || mid >= minPrevId) {
+                    newlyArrived.add(mo);
+                }
+            }
+        }
+        final ArrayList<Integer> deletedIds = new ArrayList<>();
+        for (Integer prevId : prevIds) {
+            if (prevId != null && prevId > 0 && !networkIds.contains(prevId) && (!hasMore || prevId >= minNetworkId)) {
+                deletedIds.add(prevId);
+                state.messagesById.remove(prevId);
+                state.rawById.remove(prevId);
+            }
+        }
+        final boolean pinChanged = nextPinnedId != prevPinnedId;
+        sortMessagesAscending(newlyArrived);
+
+        if (newlyArrived.isEmpty() && updatedExisting.isEmpty() && deletedIds.isEmpty() && !pinChanged && roomObj == null) {
+            return;
+        }
+        AndroidUtilities.runOnUIThread(() -> {
+            registerRoomOnUi(account, dialogId, roomObj);
+            if (pinChanged) {
+                syncPinnedInfoToUi(account, dialogId, state, data);
+            }
+            if (!deletedIds.isEmpty()) {
+                NotificationCenter.getInstance(account).postNotificationName(
+                        NotificationCenter.messagesDeleted,
+                        deletedIds,
+                        -dialogId,
+                        false,
+                        false,
+                        false,
+                        0);
+            }
+            if (!updatedExisting.isEmpty()) {
+                NotificationCenter.getInstance(account).postNotificationName(
+                        NotificationCenter.replaceMessagesObjects,
+                        dialogId,
+                        updatedExisting);
+            }
+            if (!newlyArrived.isEmpty()) {
+                NotificationCenter.getInstance(account).postNotificationName(
+                        NotificationCenter.didReceiveNewMessages,
+                        dialogId,
+                        newlyArrived,
+                        false,
+                        ChatActivity.MODE_DEFAULT);
             }
         });
     }
@@ -913,6 +1044,25 @@ public final class EveVirtualChatTransport {
 
     public void loadPinnedMessages(int account, long dialogId) {
         RoomSessionState state = stateFor(dialogId);
+        if (state.hasCachedSnapshot) {
+            if (state.pinnedMsgId <= 0) {
+                return;
+            }
+            if (state.messagesById.containsKey(state.pinnedMsgId)) {
+                JSONObject synth = new JSONObject();
+                try {
+                    synth.put("pinnedMsgId", state.pinnedMsgId);
+                } catch (Exception ignored) {
+                }
+                Runnable post = () -> syncPinnedInfoToUi(account, dialogId, state, synth);
+                if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                    post.run();
+                } else {
+                    AndroidUtilities.runOnUIThread(post);
+                }
+                return;
+            }
+        }
         ioExecutor.execute(() -> {
             try {
                 String token = fetchTokenSync();
@@ -1508,6 +1658,7 @@ public final class EveVirtualChatTransport {
                     MessageObject updated = EveVirtualMessageMapper.mapJsonToMessageObject(
                             account, dialogId, msgJson, getCachedMediaPathIfExists(msgJson));
                     state.messagesById.put(msgId, updated);
+                    persistSwrState(state);
                     ArrayList<MessageObject> arr = new ArrayList<>(1);
                     arr.add(updated);
                     AndroidUtilities.runOnUIThread(() ->
@@ -1595,6 +1746,7 @@ public final class EveVirtualChatTransport {
         state.locallySentIds.clear();
         state.pinnedMsgId = 0;
         state.hasMore = false;
+        state.hasCachedSnapshot = true;
 
         Runnable postUi = () -> NotificationCenter.getInstance(account).postNotificationName(
                 NotificationCenter.historyCleared,
@@ -1802,13 +1954,53 @@ public final class EveVirtualChatTransport {
         }
     }
 
+    private void persistSwrState(@NonNull RoomSessionState state) {
+        try {
+            String key = SWR_PREFIX + state.roomId;
+            String raw = EveLocalDiskCache.getInstance().get(key);
+            JSONObject cached = !TextUtils.isEmpty(raw) ? new JSONObject(raw) : new JSONObject();
+            ArrayList<JSONObject> sorted = new ArrayList<>(state.rawById.values());
+            sorted.sort((a, b) -> {
+                long ca = a != null ? a.optLong("createdAt", 0L) : 0L;
+                long cb = b != null ? b.optLong("createdAt", 0L) : 0L;
+                if (ca != cb) {
+                    return Long.compare(cb, ca);
+                }
+                int ia = a != null ? a.optInt("id", 0) : 0;
+                int ib = b != null ? b.optInt("id", 0) : 0;
+                return Integer.compare(ib, ia);
+            });
+            JSONArray msgsArr = new JSONArray();
+            int limit = Math.min(50, sorted.size());
+            for (int i = 0; i < limit; i++) {
+                JSONObject item = sorted.get(i);
+                if (item != null) {
+                    msgsArr.put(item);
+                }
+            }
+            cached.put("messages", msgsArr);
+            cached.put("hasMore", state.hasMore);
+            cached.put("pinnedMsgId", state.pinnedMsgId);
+            if (state.hasSeqCursor || state.latestSeq > 0L) {
+                cached.put("latestSeq", state.latestSeq);
+            }
+            JSONObject roomObj = cached.optJSONObject("room");
+            if (roomObj != null) {
+                roomObj.put("pinnedMsgId", state.pinnedMsgId);
+            }
+            EveLocalDiskCache.getInstance().put(key, cached.toString());
+        } catch (Throwable ignored) {
+        }
+    }
+
     private void clearSwrMessages(@NonNull String roomId) {
         try {
             String key = SWR_PREFIX + roomId;
             String raw = EveLocalDiskCache.getInstance().get(key);
-            if (TextUtils.isEmpty(raw)) return;
-            JSONObject cached = new JSONObject(raw);
+            JSONObject cached = !TextUtils.isEmpty(raw) ? new JSONObject(raw) : new JSONObject();
             cached.put("messages", new JSONArray());
+            cached.put("hasMore", false);
+            cached.put("pinnedMsgId", 0);
             JSONObject roomObj = cached.optJSONObject("room");
             if (roomObj != null) {
                 roomObj.put("pinnedMsgId", 0);
@@ -1854,6 +2046,7 @@ public final class EveVirtualChatTransport {
                 JSONObject data = res.optJSONObject("data");
                 int nextPinned = data != null ? data.optInt("pinnedMsgId", unpin ? 0 : msgId) : (unpin ? 0 : msgId);
                 state.pinnedMsgId = nextPinned;
+                persistSwrState(state);
                 AndroidUtilities.runOnUIThread(() -> {
                     JSONObject synth = new JSONObject();
                     try {
@@ -1898,6 +2091,7 @@ public final class EveVirtualChatTransport {
                 JSONObject cached = state.rawById.get(msgId);
                 if (cached != null && reactionsObj != null) {
                     cached.put("reactions", reactionsObj);
+                    persistSwrState(state);
                 }
                 if (reactionsObj != null) {
                     messageObject.messageOwner.reactions = EveVirtualMessageMapper.mapReactions(reactionsObj);
@@ -1953,6 +2147,7 @@ public final class EveVirtualChatTransport {
                     JSONObject cached = state.rawById.get(msgId);
                     if (cached != null) {
                         cached.put("poll", pollObj);
+                        persistSwrState(state);
                     }
                     messageObject.messageOwner.media = EveVirtualMessageMapper.mapPollMedia(msgId, pollObj);
                     ArrayList<MessageObject> arr = new ArrayList<>(1);
@@ -2086,165 +2281,199 @@ public final class EveVirtualChatTransport {
         try {
             String token = fetchTokenSync();
             if (TextUtils.isEmpty(token)) return;
-            String path = "/api/rooms/" + urlEncode(state.roomId) + "/events?after=" + state.latestSeq;
-            JSONObject root = client.getJsonRoot(path, token);
-            JSONObject data = root.optJSONObject("data");
-            if (data == null) return;
-
-            long nextSeq = data.optLong("nextAfterSeq", state.latestSeq);
-            JSONArray events = data.optJSONArray("events");
-            JSONObject messagesById = data.optJSONObject("messagesById");
-            int nextPinned = data.optInt("pinnedMsgId", state.pinnedMsgId);
-            boolean pinChanged = nextPinned != state.pinnedMsgId;
-            if (nextSeq > state.latestSeq) {
-                state.latestSeq = nextSeq;
-            }
-            JSONObject settingsJson = data.optJSONObject("settings");
-            boolean settingsChanged = false;
-            EveVirtualPeerRegistry.RoomDescriptor updatedDesc = null;
-            if (settingsJson != null) {
-                boolean nextHide = settingsJson.optBoolean("hideDateHeaders", false);
-                String nextTheme = settingsJson.optString("chatTheme", "").trim();
-                String nextWallpaper = settingsJson.optString("wallpaperUrl", "").trim();
-                EveVirtualPeerRegistry.RoomDescriptor curDesc = EveVirtualPeerRegistry.getCachedRoomDescriptor(state.roomId);
-                if (curDesc == null
-                        || curDesc.hideDateHeaders != nextHide
-                        || !TextUtils.equals(curDesc.chatTheme, nextTheme)
-                        || !TextUtils.equals(curDesc.wallpaperUrl, nextWallpaper)) {
-                    settingsChanged = true;
-                    updatedDesc = EveVirtualPeerRegistry.updateCachedRoomSettings(
-                            state.roomId, nextHide, nextTheme, nextWallpaper);
-                    patchSwrRoomSettings(state.roomId, updatedDesc);
-                }
-            }
-            if ((events == null || events.length() == 0) && !pinChanged && !settingsChanged) {
-                return;
-            }
-
-            ArrayList<MessageObject> created = new ArrayList<>();
-            ArrayList<MessageObject> replaced = new ArrayList<>();
-            ArrayList<Integer> deleted = new ArrayList<>();
-            boolean historyCleared = false;
-
-            if (events != null) {
-                for (int i = 0; i < events.length(); i++) {
-                    JSONObject ev = events.optJSONObject(i);
-                    if (ev == null) continue;
-                    String type = ev.optString("eventType", "");
-                    if ("clear_history".equals(type)) {
-                        historyCleared = true;
-                        state.messagesById.clear();
-                        state.rawById.clear();
-                        state.locallySentIds.clear();
-                        state.pinnedMsgId = 0;
-                        created.clear();
-                        replaced.clear();
-                        deleted.clear();
-                        clearSwrMessages(state.roomId);
-                        continue;
-                    }
-                    int msgId = ev.optInt("msgId", 0);
-                    if (msgId <= 0) continue;
-
-                    if ("message_deleted".equals(type)) {
-                        state.messagesById.remove(msgId);
-                        state.rawById.remove(msgId);
-                        deleted.add(msgId);
-                        continue;
-                    }
-                    if ("message_created".equals(type) && state.locallySentIds.remove(msgId)) {
-                        continue;
-                    }
-
-                    JSONObject mJson = messagesById != null ? messagesById.optJSONObject(String.valueOf(msgId)) : null;
-                    if (mJson == null) continue;
-                    state.rawById.put(msgId, mJson);
-                    String localPath = getCachedMediaPathIfExists(mJson);
-                    MessageObject obj = EveVirtualMessageMapper.mapJsonToMessageObject(account, dialogId, mJson, localPath);
-                    boolean existed = state.messagesById.containsKey(msgId);
-                    state.messagesById.put(msgId, obj);
-                    if (localPath == null) {
-                        ensureMediaCachedAsync(account, dialogId, mJson);
-                    }
-                    ensureStickerDocumentResolvedAsync(account, dialogId, mJson, obj);
-                    if ("message_created".equals(type) && !existed) {
-                        int latestSec = (int) (state.latestCreatedAtMs / 1000L);
-                        if (obj.messageOwner != null && obj.messageOwner.date < latestSec) {
-                            obj.messageOwner.date = latestSec;
-                        }
-                        updateLatestTimestamp(state, mJson, obj);
-                        created.add(obj);
-                    } else {
-                        updateLatestTimestamp(state, mJson, obj);
-                        replaced.add(obj);
-                    }
-                }
-            }
-            if (!deleted.isEmpty()) {
-                removeSwrMessages(state.roomId, deleted);
-            }
-
-            final boolean finalHistoryCleared = historyCleared;
-            final boolean finalSettingsChanged = settingsChanged;
-            sortMessagesAscending(created);
-            AndroidUtilities.runOnUIThread(() -> {
-                if (finalHistoryCleared) {
-                    NotificationCenter.getInstance(account).postNotificationName(
-                            NotificationCenter.historyCleared,
-                            dialogId,
-                            Integer.MAX_VALUE);
-                }
-                if (!created.isEmpty()) {
-                    NotificationCenter.getInstance(account).postNotificationName(
-                            NotificationCenter.didReceiveNewMessages,
-                            dialogId,
-                            created,
-                            false,
-                            ChatActivity.MODE_DEFAULT);
-                }
-                if (!replaced.isEmpty()) {
-                    NotificationCenter.getInstance(account).postNotificationName(
-                            NotificationCenter.replaceMessagesObjects,
-                            dialogId,
-                            replaced);
-                }
-                if (!deleted.isEmpty()) {
-                    NotificationCenter.getInstance(account).postNotificationName(
-                            NotificationCenter.messagesDeleted,
-                            deleted,
-                            -dialogId,
-                            false,
-                            false,
-                            false,
-                            0);
-                }
-                if (pinChanged && !finalHistoryCleared) {
-                    JSONObject synth = new JSONObject();
-                    try {
-                        synth.put("pinnedMsgId", nextPinned);
-                    } catch (Exception ignored) {
-                    }
-                    syncPinnedInfoToUi(account, dialogId, state, synth);
-                }
-                if (finalSettingsChanged) {
-                    long chatId = dialogId < 0 ? -dialogId : dialogId;
-                    TLRPC.ChatFull full = MessagesController.getInstance(account).getChatFull(chatId);
-                    if (full != null) {
-                        NotificationCenter.getInstance(account).postNotificationName(
-                                NotificationCenter.chatInfoDidLoad,
-                                full,
-                                0,
-                                false,
-                                false);
-                    }
-                }
-            });
+            fetchAndApplyDelta(account, dialogId, state, token, 50, false);
         } catch (EveBackendClient.BackendException be) {
             if (be.httpStatus == 401) {
                 invalidateCachedToken();
             }
         } catch (Throwable ignored) {
         }
+    }
+
+    boolean applyDeltaData(
+            int account,
+            long dialogId,
+            @NonNull RoomSessionState state,
+            @NonNull JSONObject data) {
+        long prevSeq = state.latestSeq;
+        long nextSeq = data.optLong("nextAfterSeq", state.latestSeq);
+        JSONArray events = data.optJSONArray("events");
+        JSONObject messagesById = data.optJSONObject("messagesById");
+        int nextPinned = data.optInt("pinnedMsgId", state.pinnedMsgId);
+        boolean pinChanged = nextPinned != state.pinnedMsgId;
+        if (nextSeq > state.latestSeq) {
+            state.latestSeq = nextSeq;
+            state.hasSeqCursor = true;
+        }
+        JSONObject settingsJson = data.optJSONObject("settings");
+        boolean settingsChanged = false;
+        EveVirtualPeerRegistry.RoomDescriptor updatedDesc = null;
+        if (settingsJson != null) {
+            boolean nextHide = settingsJson.optBoolean("hideDateHeaders", false);
+            String nextTheme = settingsJson.optString("chatTheme", "").trim();
+            String nextWallpaper = settingsJson.optString("wallpaperUrl", "").trim();
+            EveVirtualPeerRegistry.RoomDescriptor curDesc = EveVirtualPeerRegistry.getCachedRoomDescriptor(state.roomId);
+            if (curDesc == null
+                    || curDesc.hideDateHeaders != nextHide
+                    || !TextUtils.equals(curDesc.chatTheme, nextTheme)
+                    || !TextUtils.equals(curDesc.wallpaperUrl, nextWallpaper)) {
+                settingsChanged = true;
+                updatedDesc = EveVirtualPeerRegistry.updateCachedRoomSettings(
+                        state.roomId, nextHide, nextTheme, nextWallpaper);
+                patchSwrRoomSettings(state.roomId, updatedDesc);
+            }
+        }
+        if ((events == null || events.length() == 0) && !pinChanged && !settingsChanged) {
+            if (state.latestSeq != prevSeq) {
+                persistSwrState(state);
+            }
+            return false;
+        }
+
+        ArrayList<MessageObject> created = new ArrayList<>();
+        ArrayList<MessageObject> replaced = new ArrayList<>();
+        ArrayList<Integer> deleted = new ArrayList<>();
+        boolean historyCleared = false;
+        boolean stateMutated = pinChanged || state.latestSeq != prevSeq;
+
+        if (events != null) {
+            for (int i = 0; i < events.length(); i++) {
+                JSONObject ev = events.optJSONObject(i);
+                if (ev == null) continue;
+                String type = ev.optString("eventType", "");
+                if ("clear_history".equals(type)) {
+                    boolean hadContent = !state.messagesById.isEmpty() || state.pinnedMsgId != 0;
+                    state.messagesById.clear();
+                    state.rawById.clear();
+                    state.locallySentIds.clear();
+                    state.pinnedMsgId = 0;
+                    state.hasMore = false;
+                    state.hasCachedSnapshot = true;
+                    created.clear();
+                    replaced.clear();
+                    deleted.clear();
+                    if (hadContent) {
+                        historyCleared = true;
+                    }
+                    stateMutated = true;
+                    continue;
+                }
+                int msgId = ev.optInt("msgId", 0);
+                if (msgId <= 0) continue;
+
+                if ("message_deleted".equals(type)) {
+                    boolean existed = state.messagesById.remove(msgId) != null;
+                    state.rawById.remove(msgId);
+                    if (existed) {
+                        deleted.add(msgId);
+                    }
+                    stateMutated = true;
+                    continue;
+                }
+
+                JSONObject mJson = messagesById != null ? messagesById.optJSONObject(String.valueOf(msgId)) : null;
+                if (mJson == null) continue;
+                JSONObject prevRaw = state.rawById.get(msgId);
+                boolean rawSame = prevRaw != null && TextUtils.equals(prevRaw.toString(), mJson.toString());
+                state.rawById.put(msgId, mJson);
+                if ("message_created".equals(type) && state.locallySentIds.remove(msgId)) {
+                    stateMutated = true;
+                    continue;
+                }
+                if (rawSame && state.messagesById.containsKey(msgId)) {
+                    continue;
+                }
+                String localPath = getCachedMediaPathIfExists(mJson);
+                MessageObject obj = EveVirtualMessageMapper.mapJsonToMessageObject(account, dialogId, mJson, localPath);
+                boolean existed = state.messagesById.containsKey(msgId);
+                state.messagesById.put(msgId, obj);
+                stateMutated = true;
+                if (localPath == null) {
+                    ensureMediaCachedAsync(account, dialogId, mJson);
+                }
+                ensureStickerDocumentResolvedAsync(account, dialogId, mJson, obj);
+                if ("message_created".equals(type) && !existed) {
+                    int latestSec = (int) (state.latestCreatedAtMs / 1000L);
+                    if (obj.messageOwner != null && obj.messageOwner.date < latestSec) {
+                        obj.messageOwner.date = latestSec;
+                    }
+                    updateLatestTimestamp(state, mJson, obj);
+                    created.add(obj);
+                } else {
+                    updateLatestTimestamp(state, mJson, obj);
+                    replaced.add(obj);
+                }
+            }
+        }
+        if (pinChanged) {
+            state.pinnedMsgId = nextPinned;
+        }
+        if (stateMutated) {
+            persistSwrState(state);
+        }
+
+        final boolean finalHistoryCleared = historyCleared;
+        final boolean finalSettingsChanged = settingsChanged;
+        final boolean finalPinChanged = pinChanged && !finalHistoryCleared;
+        if (!finalHistoryCleared && created.isEmpty() && replaced.isEmpty() && deleted.isEmpty()
+                && !finalPinChanged && !finalSettingsChanged) {
+            return false;
+        }
+
+        sortMessagesAscending(created);
+        AndroidUtilities.runOnUIThread(() -> {
+            if (finalHistoryCleared) {
+                NotificationCenter.getInstance(account).postNotificationName(
+                        NotificationCenter.historyCleared,
+                        dialogId,
+                        Integer.MAX_VALUE);
+            }
+            if (!created.isEmpty()) {
+                NotificationCenter.getInstance(account).postNotificationName(
+                        NotificationCenter.didReceiveNewMessages,
+                        dialogId,
+                        created,
+                        false,
+                        ChatActivity.MODE_DEFAULT);
+            }
+            if (!replaced.isEmpty()) {
+                NotificationCenter.getInstance(account).postNotificationName(
+                        NotificationCenter.replaceMessagesObjects,
+                        dialogId,
+                        replaced);
+            }
+            if (!deleted.isEmpty()) {
+                NotificationCenter.getInstance(account).postNotificationName(
+                        NotificationCenter.messagesDeleted,
+                        deleted,
+                        -dialogId,
+                        false,
+                        false,
+                        false,
+                        0);
+            }
+            if (finalPinChanged) {
+                JSONObject synth = new JSONObject();
+                try {
+                    synth.put("pinnedMsgId", nextPinned);
+                } catch (Exception ignored) {
+                }
+                syncPinnedInfoToUi(account, dialogId, state, synth);
+            }
+            if (finalSettingsChanged) {
+                long chatId = dialogId < 0 ? -dialogId : dialogId;
+                TLRPC.ChatFull full = MessagesController.getInstance(account).getChatFull(chatId);
+                if (full != null) {
+                    NotificationCenter.getInstance(account).postNotificationName(
+                            NotificationCenter.chatInfoDidLoad,
+                            full,
+                            0,
+                            false,
+                            false);
+                }
+            }
+        });
+        return true;
     }
 
     private static boolean isGifDocument(@NonNull TLRPC.Document doc) {
