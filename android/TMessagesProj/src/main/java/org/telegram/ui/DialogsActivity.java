@@ -741,10 +741,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     private ActionBarMenuItem doneItem;
     private ProxyDrawable proxyDrawable;
     private ActionBarMenuSubItem proxyMenuSubItem;
-    private HintView2 storyHint;
     private HintView2 storyPremiumHint;
-    private boolean canShowStoryHint;
-    private boolean storyHintShown;
     private FragmentFloatingButton floatingButton3;
     private FragmentFloatingButton floatingButtonStories;
     private ButtonWithCounterView addChatsToCommunityButton;
@@ -3476,9 +3473,6 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                 }
                 if (isEveExamsMode()) {
                     if (!onlySelect) {
-                        if (storyHint != null) {
-                            storyHint.hide();
-                        }
                         if (storyPremiumHint != null) {
                             storyPremiumHint.hide();
                         }
@@ -3502,9 +3496,6 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                         }
                     }
                     if (!onlySelect) {
-                        if (storyHint != null) {
-                            storyHint.hide();
-                        }
                         if (storyPremiumHint != null) {
                             storyPremiumHint.hide();
                         }
@@ -4955,9 +4946,6 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         });
 
         // EVE-CUT: disable story camera hint popup on Exams and Chats tabs
-        storyHint = null;
-        canShowStoryHint = false;
-        storyHintShown = true;
 
         updateStoriesPosting();
 
@@ -7141,9 +7129,6 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                 }
             }
         }
-        if (storyHint != null) {
-            storyHint.hide();
-        }
         if (storyPremiumHint != null) {
             storyPremiumHint.hide();
         }
@@ -7268,7 +7253,6 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         }
         super.onBecomeFullyHidden();
         checkUi_mainTabsVisible();
-        canShowStoryHint = true;
     }
 
     @Override
@@ -7286,11 +7270,6 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                 preferences.edit().putBoolean("archivehint", false).commit();
                 showArchiveHelp();
             }
-        }
-        if (canShowStoryHint && !storyHintShown && storyHint != null && storiesEnabled) {
-            storyHintShown = true;
-            canShowStoryHint = false;
-            storyHint.show();
         }
         AndroidUtilities.runOnUIThread(this::createSearchViewPager, 200);
     }
@@ -8801,9 +8780,6 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         }
         if (floatingButtonStories != null) {
             floatingButtonStories.setTranslationY(baseTranslationY - dp(52));
-            if (storyHint != null) {
-                storyHint.setTranslationY(baseTranslationY - dp(52));
-            }
         }
     }
 
@@ -8812,9 +8788,6 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         final boolean storiesEnabled = getMessagesController().storiesEnabled();
         if (this.storiesEnabled != storiesEnabled) {
             updateFloatingButtonOffset();
-            if (!this.storiesEnabled && storiesEnabled && storyHint != null) {
-                storyHint.show();
-            }
             this.storiesEnabled = storiesEnabled;
         }
 
@@ -11084,9 +11057,6 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         updateFloatingButtonVisibility(true);
 
         if (hide) {
-            if (storyHint != null) {
-                storyHint.hide();
-            }
             if (storyPremiumHint != null) {
                 storyPremiumHint.hide();
             }
@@ -13136,10 +13106,6 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             return;
         }
 
-        if (storyHint != null) {
-            storyHint.hide();
-        }
-
     }
 
     private void checkEmailConfig() {
@@ -14036,9 +14002,6 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             }
             if (writeButton != null) {
                 writeButton.setScrimViewBackgroundColor(getThemedColor(Theme.key_windowBackgroundWhite));
-            }
-            if (storyHint != null) {
-                storyHint.setBgColor(getThemedColor(Theme.key_undo_background));
             }
             if (storyPremiumHint != null) {
                 storyPremiumHint.setBgColor(getThemedColor(Theme.key_undo_background));
