@@ -195,12 +195,8 @@ examRoutes.get("/", async (c) => {
   const cached = await matchStudentEdgeCache(c);
   if (cached) return cached;
   const db = getReadDb(c.env.DB);
-  const examCols = await getTableColumns(db, "exams");
-  const orderSql = examCols.has("display_order")
-    ? "ORDER BY display_order ASC, exam_name ASC"
-    : "ORDER BY exam_name ASC";
   const { results } = await db
-    .prepare(`SELECT * FROM exams ${orderSql}`)
+    .prepare("SELECT * FROM exams ORDER BY display_order ASC, exam_name ASC")
     .all<ExamRow>();
 
   let examPlacements = new Map<string, EmojiPlacementPublic>();
@@ -332,7 +328,7 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
   }
 
   const id = crypto.randomUUID();
-  const examCols = await getTableColumns(db, "exams");
+  const maxOrder = await db.prepare("SELECT MAX(display_order) as m FROM exams").first<{ m: number | null }>();
   const insertCols = [
     "id",
     "exam_name",
@@ -349,6 +345,12 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
     "negative_marking_value",
     "parent_exam_id",
     "publish_mode",
+    "ai_prompt",
+    "ai_language",
+    "ai_difficulty",
+    "cutoffs_json",
+    "auto_gen_count",
+    "display_order",
   ];
   const insertVals: Array<string | number> = [
     id,
@@ -366,32 +368,13 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
     negValue,
     parentExamId,
     publishMode,
+    effectivePrompt,
+    aiLanguage,
+    aiDifficulty,
+    cutoffsJson,
+    autoGenCount,
+    (maxOrder?.m ?? -1) + 1,
   ];
-  if (examCols.has("ai_prompt")) {
-    insertCols.push("ai_prompt");
-    insertVals.push(effectivePrompt);
-  }
-  if (examCols.has("ai_language")) {
-    insertCols.push("ai_language");
-    insertVals.push(aiLanguage);
-  }
-  if (examCols.has("ai_difficulty")) {
-    insertCols.push("ai_difficulty");
-    insertVals.push(aiDifficulty);
-  }
-  if (examCols.has("cutoffs_json")) {
-    insertCols.push("cutoffs_json");
-    insertVals.push(cutoffsJson);
-  }
-  if (examCols.has("auto_gen_count")) {
-    insertCols.push("auto_gen_count");
-    insertVals.push(autoGenCount);
-  }
-  if (examCols.has("display_order")) {
-    const maxOrder = await db.prepare("SELECT MAX(display_order) as m FROM exams").first<{ m: number | null }>();
-    insertCols.push("display_order");
-    insertVals.push((maxOrder?.m ?? -1) + 1);
-  }
 
   const insertStmt = db
     .prepare(
@@ -607,7 +590,7 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
   add("question_count", questionCount, body.questionCount !== undefined);
   add("auto_generation_enabled", autoGenEnabled, body.autoGenEnabled !== undefined || body.autoGenerationEnabled !== undefined);
   add("auto_gen_time", autoGenTime, body.autoGenTime !== undefined);
-  add("auto_gen_count", autoGenCount, parsedAutoGenCount.provided && examCols.has("auto_gen_count"));
+  add("auto_gen_count", autoGenCount, parsedAutoGenCount.provided);
   add("syllabus_url", syllabusUrl, body.syllabusUrl !== undefined);
   add("syllabus_file_name", syllabusFileName, body.syllabusFileName !== undefined);
   add("generation_prompt", generationPrompt, hasPromptUpdate);
@@ -986,22 +969,9 @@ examRoutes.post("/:id/syllabus", requirePermission("manage_syllabus"), async (c)
   const refForUrl = storedLocation.startsWith("tg:") ? storedLocation : path;
   const downloadUrl = `/api/exams/${encodeURIComponent(id)}/syllabus?k=${encodeURIComponent(refForUrl)}&v=${uploadedAt}`;
 
-  const examCols = await getTableColumns(db, "exams");
-  const setClauses = ["syllabus_url = ?", "syllabus_file_name = ?"];
-  const setBinds: Array<string | number> = [downloadUrl, fileName];
-  if (examCols.has("syllabus_size_bytes")) {
-    setClauses.push("syllabus_size_bytes = ?");
-    setBinds.push(syllabusSizeBytes);
-  }
-  if (examCols.has("syllabus_uploaded_at")) {
-    setClauses.push("syllabus_uploaded_at = ?");
-    setBinds.push(uploadedAt);
-  }
-  setBinds.push(id);
-
   const updateStmt = db
-    .prepare(`UPDATE exams SET ${setClauses.join(", ")} WHERE id = ?`)
-    .bind(...setBinds);
+    .prepare("UPDATE exams SET syllabus_url = ?, syllabus_file_name = ?, syllabus_size_bytes = ?, syllabus_uploaded_at = ? WHERE id = ?")
+    .bind(downloadUrl, fileName, syllabusSizeBytes, uploadedAt, id);
 
   const user = c.get("user");
   const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
@@ -1037,11 +1007,9 @@ examRoutes.delete("/:id/syllabus", requirePermission("manage_syllabus"), async (
   const exam = await db.prepare("SELECT syllabus_url FROM exams WHERE id = ?").bind(id).first<ExamRow>();
   if (!exam) return c.json({ success: false, error: 'Exam not found' }, 404);
 
-  const examCols = await getTableColumns(db, "exams");
-  const clearClauses = ["syllabus_url = ''", "syllabus_file_name = ''"];
-  if (examCols.has("syllabus_size_bytes")) clearClauses.push("syllabus_size_bytes = 0");
-  if (examCols.has("syllabus_uploaded_at")) clearClauses.push("syllabus_uploaded_at = 0");
-  const updateStmt = db.prepare(`UPDATE exams SET ${clearClauses.join(", ")} WHERE id = ?`).bind(id);
+  const updateStmt = db
+    .prepare("UPDATE exams SET syllabus_url = '', syllabus_file_name = '', syllabus_size_bytes = 0, syllabus_uploaded_at = 0 WHERE id = ?")
+    .bind(id);
   const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
     actionType: "SYLLABUS_DELETED",
     description: `Removed syllabus for exam '${id}'`,
@@ -1328,14 +1296,6 @@ examRoutes.post("/:id/tests/avatar", requirePermission("manage_exams"), async (c
     return c.json({ success: false, error: "Exam not found" }, 404);
   }
 
-  const testCols = await getTableColumns(db, "generated_tests");
-  const hasAvatarUrl = testCols.has("avatar_url");
-  const hasAvatarEmoji = testCols.has("avatar_emoji");
-  const hasAvatarColor = testCols.has("avatar_color");
-  if (!hasAvatarUrl && !hasAvatarEmoji && !hasAvatarColor) {
-    return c.json({ success: false, error: "Mock test avatar columns require migration 0033 first" }, 503);
-  }
-
   const parsedPayload = await parseAvatarUploadPayload(c);
   if (parsedPayload.error) {
     return c.json({ success: false, error: parsedPayload.error }, 400);
@@ -1386,17 +1346,8 @@ examRoutes.post("/:id/tests/avatar", requirePermission("manage_exams"), async (c
     nextAvatarColor = null;
     mode = nextAvatarEmoji ? "animated_emoji" : "image";
 
-    if (hasAvatarUrl) {
-      sets.push("avatar_url = ?");
-      binds.push(nextAvatarUrl);
-    }
-    if (hasAvatarEmoji) {
-      sets.push("avatar_emoji = ?");
-      binds.push(nextAvatarEmoji);
-    }
-    if (hasAvatarColor) {
-      sets.push("avatar_color = NULL");
-    }
+    sets.push("avatar_url = ?", "avatar_emoji = ?", "avatar_color = NULL");
+    binds.push(nextAvatarUrl, nextAvatarEmoji);
   } else if (parsedBody?.copyFromExam === true) {
     nextAvatarUrl = String(existing.avatar_url || existing.image_url || "").trim();
     nextAvatarEmoji = String(existing.avatar_emoji || "").trim();
@@ -1411,18 +1362,8 @@ examRoutes.post("/:id/tests/avatar", requirePermission("manage_exams"), async (c
       return c.json({ success: false, error: "This exam does not have a custom DP set yet" }, 400);
     }
     mode = "copy_from_exam";
-    if (hasAvatarUrl) {
-      sets.push("avatar_url = ?");
-      binds.push(nextAvatarUrl);
-    }
-    if (hasAvatarEmoji) {
-      sets.push("avatar_emoji = ?");
-      binds.push(nextAvatarEmoji);
-    }
-    if (hasAvatarColor) {
-      sets.push("avatar_color = ?");
-      binds.push(nextAvatarColor);
-    }
+    sets.push("avatar_url = ?", "avatar_emoji = ?", "avatar_color = ?");
+    binds.push(nextAvatarUrl, nextAvatarEmoji, nextAvatarColor);
   } else {
     const emojiRaw = typeof parsedBody?.avatarEmoji === "string" ? parsedBody.avatarEmoji.trim() : "";
     if (emojiRaw.length > 128) {
@@ -1439,9 +1380,6 @@ examRoutes.post("/:id/tests/avatar", requirePermission("manage_exams"), async (c
     }
 
     if (!emojiRaw && !hasColorInput && requestedPlaybackMode) {
-      if (!hasAvatarEmoji) {
-        return c.json({ success: false, error: "Mock test avatar columns require migration 0033 first" }, 503);
-      }
       const { results: testRows } = await db
         .prepare("SELECT id, avatar_emoji FROM generated_tests WHERE exam_id = ?")
         .bind(id)
@@ -1501,14 +1439,12 @@ examRoutes.post("/:id/tests/avatar", requirePermission("manage_exams"), async (c
       const patched = applyAvatarPlaybackMode(nextAvatarEmoji, requestedPlaybackMode);
       if (patched) nextAvatarEmoji = patched;
     }
-    if (!preserveAvatarUrl && hasAvatarUrl) {
+    if (!preserveAvatarUrl) {
       sets.push("avatar_url = ''");
     }
-    if (hasAvatarEmoji) {
-      sets.push("avatar_emoji = ?");
-      binds.push(nextAvatarEmoji);
-    }
-    if (hasAvatarColor && (!preserveAvatarUrl || parsedBody?.avatarColor !== undefined)) {
+    sets.push("avatar_emoji = ?");
+    binds.push(nextAvatarEmoji);
+    if (!preserveAvatarUrl || parsedBody?.avatarColor !== undefined) {
       sets.push("avatar_color = ?");
       binds.push(nextAvatarColor);
     }

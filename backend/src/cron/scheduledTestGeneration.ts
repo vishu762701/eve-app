@@ -153,18 +153,14 @@ export async function handleScheduledTestGeneration(event: ScheduledEvent, env: 
     console.error("[Scheduler] Cleanup failed:", err.message);
   }
 
-  // Promote due scheduled broadcasts when notification scheduling columns exist
+  // Promote due scheduled broadcasts
   try {
-    const { results: cols } = await db.prepare("PRAGMA table_info(notifications)").bind().all<{ name?: string }>();
-    const names = new Set((cols || []).map((r) => String(r?.name || "")));
-    if (names.has("status") && names.has("scheduled_at") && names.has("updated_at")) {
-      await db
-        .prepare(
-          "UPDATE notifications SET status = 'sent', sent_at = CASE WHEN scheduled_at > 0 THEN scheduled_at ELSE ? END, updated_at = ? WHERE status = 'scheduled' AND scheduled_at > 0 AND scheduled_at <= ?"
-        )
-        .bind(now, now, now)
-        .run();
-    }
+    await db
+      .prepare(
+        "UPDATE notifications SET status = 'sent', sent_at = CASE WHEN scheduled_at > 0 THEN scheduled_at ELSE ? END, updated_at = ? WHERE status = 'scheduled' AND scheduled_at > 0 AND scheduled_at <= ?"
+      )
+      .bind(now, now, now)
+      .run();
   } catch (err: any) {
     console.error("[Scheduler] Broadcast promotion failed:", err?.message || err);
   }

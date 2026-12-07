@@ -573,19 +573,6 @@ function normalizeModerationStatus(rawStatus: string, isReadFeedback?: boolean):
   return "new";
 }
 
-async function getModerationColumnFlags(db: D1Database) {
-  const [qrCols, fmCols] = await Promise.all([
-    db.prepare("PRAGMA table_info(question_reports)").bind().all<{ name?: string }>().catch(() => ({ results: [] })),
-    db.prepare("PRAGMA table_info(feedback_messages)").bind().all<{ name?: string }>().catch(() => ({ results: [] })),
-  ]);
-  const qrSet = new Set((qrCols.results || []).map((r) => String(r?.name || "")));
-  const fmSet = new Set((fmCols.results || []).map((r) => String(r?.name || "")));
-  return {
-    qrHasReply: qrSet.has("admin_reply"),
-    fmHasStatus: fmSet.has("moderation_status"),
-  };
-}
-
 adminModerationRoutes.get("/inbox", async (c) => {
   const statusFilter = String(c.req.query("status") || "all").trim().toLowerCase();
   const kindFilter = String(c.req.query("kind") || "all").trim().toLowerCase();
@@ -596,7 +583,6 @@ adminModerationRoutes.get("/inbox", async (c) => {
     return c.json({ success: false, error: "kind must be all, report, or feedback" }, 400);
   }
   const db = c.env.DB;
-  const { qrHasReply } = await getModerationColumnFlags(db);
   const items: any[] = [];
 
   if (kindFilter === "all" || kindFilter === "report") {
@@ -620,7 +606,7 @@ adminModerationRoutes.get("/inbox", async (c) => {
         questionId: String(r.question_id || ""),
         examId: String(r.exam_id || ""),
         examName: String(r.exam_name || ""),
-        adminReply: qrHasReply ? String(r.admin_reply || "") : "",
+        adminReply: String(r.admin_reply || ""),
         timestamp: Number(r.timestamp || 0),
       });
     }
@@ -691,7 +677,6 @@ adminModerationRoutes.put("/:kind/:id", async (c) => {
   const db = c.env.DB;
   const user = c.get("user");
   const now = Date.now();
-  const { qrHasReply, fmHasStatus } = await getModerationColumnFlags(db);
 
   if (kind === "report") {
     const existing = await db.prepare("SELECT id FROM question_reports WHERE id = ?").bind(id).first();
@@ -703,12 +688,12 @@ adminModerationRoutes.put("/:kind/:id", async (c) => {
       sets.push("status = ?");
       binds.push(dbStatus);
     }
-    if (reply !== undefined && qrHasReply) {
+    if (reply !== undefined) {
       sets.push("admin_reply = ?", "updated_at = ?");
       binds.push(reply, now);
     }
     if (sets.length === 0) {
-      return c.json({ success: false, error: "No editable fields supported on current schema" }, 503);
+      return c.json({ success: false, error: "No editable fields provided" }, 400);
     }
     binds.push(id);
     const updateStmt = db.prepare(`UPDATE question_reports SET ${sets.join(", ")} WHERE id = ?`).bind(...binds);
@@ -738,7 +723,7 @@ adminModerationRoutes.put("/:kind/:id", async (c) => {
   }
   const effectiveStatus = nextStatus || (reply ? "resolved" : "");
   const readVal = effectiveStatus === "new" ? 0 : 1;
-  if (fmHasStatus && effectiveStatus) {
+  if (effectiveStatus) {
     stmts.push(
       db
         .prepare("UPDATE feedback_messages SET read = ?, moderation_status = ?, updated_at = ? WHERE id = ?")

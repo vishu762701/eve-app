@@ -31,7 +31,6 @@ import {
   buildAvatarProxyUrl,
   detectAvatarImage,
   extractStorageAvatarKey,
-  getTableColumns,
   parseAvatarUploadPayload,
 } from "../util/avatarMedia";
 import { batchReadRows, getReadDb, parseAppConfigRow } from "../util/d1Session";
@@ -412,43 +411,24 @@ telegramMiniAppApi.post("/exams", async (c) => {
   if (dup) return c.json({ success: false, error: "Exam with this name already exists here" }, 409);
 
   const id = crypto.randomUUID();
-  const cols = await getTableColumns(db, "exams");
-  const insertCols = [
-    "id",
-    "exam_name",
-    "time_limit_minutes",
-    "category",
-    "test_number",
-    "question_count",
-    "negative_marking_text",
-    "negative_marking_value",
-    "parent_exam_id",
-    "publish_mode",
-  ];
-  const insertVals: Array<string | number> = [
-    id,
-    examName,
-    minutes,
-    category,
-    "Test 1",
-    questionCount,
-    negParsed.text,
-    negParsed.value,
-    parentExamId,
-    publishMode,
-  ];
-  if (cols.has("ai_language")) {
-    insertCols.push("ai_language");
-    insertVals.push("english");
-  }
-  if (cols.has("ai_difficulty")) {
-    insertCols.push("ai_difficulty");
-    insertVals.push("mixed");
-  }
-
   const insStmt = db
-    .prepare(`INSERT INTO exams (${insertCols.join(", ")}) VALUES (${insertCols.map(() => "?").join(", ")})`)
-    .bind(...insertVals);
+    .prepare(
+      "INSERT INTO exams (id, exam_name, time_limit_minutes, category, test_number, question_count, negative_marking_text, negative_marking_value, parent_exam_id, publish_mode, ai_language, ai_difficulty) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    )
+    .bind(
+      id,
+      examName,
+      minutes,
+      category,
+      "Test 1",
+      questionCount,
+      negParsed.text,
+      negParsed.value,
+      parentExamId,
+      publishMode,
+      "english",
+      "mixed"
+    );
   const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
     actionType: "EXAM_CREATED",
     description: `Created ${parentExamId ? "sub-exam" : "exam"} '${examName}' via Mini App`,
@@ -552,18 +532,9 @@ telegramMiniAppApi.post("/exams/:id/avatar", async (c) => {
   const storedLoc = await storage.uploadFile(storagePath, parsedPayload.imageBytes, detected.mime);
   const avatarUrl = buildAvatarProxyUrl(`/api/exams/${encodeURIComponent(id)}/avatar`, storagePath, storedLoc);
 
-  const cols = await getTableColumns(db, "exams");
-  const sets = ["image_url = ?"];
-  const binds: any[] = [avatarUrl];
-  if (cols.has("avatar_url")) {
-    sets.push("avatar_url = ?");
-    binds.push(avatarUrl);
-  }
-  if (cols.has("avatar_emoji")) sets.push("avatar_emoji = ''");
-  if (cols.has("avatar_color")) sets.push("avatar_color = NULL");
-  binds.push(id);
-
-  const updateStmt = db.prepare(`UPDATE exams SET ${sets.join(", ")} WHERE id = ?`).bind(...binds);
+  const updateStmt = db
+    .prepare("UPDATE exams SET image_url = ?, avatar_url = ?, avatar_emoji = '', avatar_color = NULL WHERE id = ?")
+    .bind(avatarUrl, avatarUrl, id);
   const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
     actionType: "EXAM_AVATAR_UPDATED",
     description: `Uploaded avatar photo for '${existing.exam_name}' via Mini App`,

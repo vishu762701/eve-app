@@ -20,56 +20,6 @@ import { getActiveEmojiPlacements } from "./emoji";
 
 export const broadcastRoutes = new Hono<{ Bindings: Env; Variables: { user: AuthUser } }>();
 
-async function getNotificationColumnFlags(
-  db: D1Database
-): Promise<{
-  hasStickers: boolean;
-  hasStickerMeta: boolean;
-  hasSchedule: boolean;
-  hasMedia: boolean;
-  hasPinned: boolean;
-  hasReactionsTable: boolean;
-}> {
-  try {
-    const [{ results }, reactionsTable] = await Promise.all([
-      db.prepare("PRAGMA table_info(notifications)").bind().all<{ name?: string }>(),
-      db
-        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'broadcast_reactions' LIMIT 1")
-        .bind()
-        .first()
-        .catch(() => null),
-    ]);
-    const names = new Set((results || []).map((r) => String(r?.name || "")));
-    return {
-      hasStickers:
-        names.has("sticker_doc_id") &&
-        names.has("sticker_access_hash") &&
-        names.has("sticker_dc_id") &&
-        names.has("sticker_emoji"),
-      hasStickerMeta:
-        names.has("sticker_set_id") &&
-        names.has("sticker_set_access_hash") &&
-        names.has("sticker_mime_type"),
-      hasSchedule:
-        names.has("scheduled_at") &&
-        names.has("status") &&
-        names.has("updated_at"),
-      hasMedia: names.has("image_url") && names.has("media_key"),
-      hasPinned: names.has("is_pinned"),
-      hasReactionsTable: Boolean(reactionsTable),
-    };
-  } catch {
-    return {
-      hasStickers: false,
-      hasStickerMeta: false,
-      hasSchedule: false,
-      hasMedia: false,
-      hasPinned: false,
-      hasReactionsTable: false,
-    };
-  }
-}
-
 async function loadBroadcastReactionsMap(
   db: D1Database,
   broadcastIds: string[],
@@ -138,21 +88,16 @@ broadcastRoutes.get("/", async (c) => {
   const user = c.get("user");
   const canSendBroadcasts = user?.isAdmin === true &&
     (await getAdminPermissions(db, user.email, c.env))?.rights.includes("send_broadcasts") === true;
-  const { hasSchedule, hasPinned, hasReactionsTable } = await getNotificationColumnFlags(db);
   const query = canSendBroadcasts
-    ? "SELECT * FROM notifications ORDER BY CASE WHEN " +
-      (hasSchedule ? "status = 'scheduled'" : "0") +
-      " THEN 0 ELSE 1 END ASC, sent_at DESC LIMIT ?"
-    : hasSchedule
-      ? "SELECT * FROM notifications WHERE (target_category IS NULL OR target_category = '' OR target_category = 'All Users') AND (status IS NULL OR status = '' OR status = 'sent') ORDER BY sent_at DESC LIMIT ?"
-      : "SELECT * FROM notifications WHERE target_category IS NULL OR target_category = '' OR target_category = 'All Users' ORDER BY sent_at DESC LIMIT ?";
+    ? "SELECT * FROM notifications ORDER BY CASE WHEN status = 'scheduled' THEN 0 ELSE 1 END ASC, sent_at DESC LIMIT ?"
+    : "SELECT * FROM notifications WHERE (target_category IS NULL OR target_category = '' OR target_category = 'All Users') AND (status IS NULL OR status = '' OR status = 'sent') ORDER BY sent_at DESC LIMIT ?";
   const { results } = await db.prepare(query).bind(limit).all<NotificationRow>();
 
   // Defense in depth: never display an unexpected restricted or un-sent row to students.
   const eligible = canSendBroadcasts ? (results || []) : (results || []).filter(
     (r: any) =>
       (!r.target_category || r.target_category === "All Users") &&
-      (!hasSchedule || !r.status || r.status === "sent")
+      (!r.status || r.status === "sent")
   );
 
   let broadcastPlacements = new Map<string, EmojiPlacementPublic>();
@@ -161,7 +106,7 @@ broadcastRoutes.get("/", async (c) => {
     broadcastPlacements = placements.broadcastPlacements;
   } catch {}
 
-  const { countsById, myById } = hasReactionsTable && eligible.length > 0
+  const { countsById, myById } = eligible.length > 0
     ? await loadBroadcastReactionsMap(db, eligible.map((r: any) => String(r.id)), user?.uid)
     : { countsById: new Map<string, Record<string, number>>(), myById: new Map<string, string>() };
 
@@ -173,16 +118,12 @@ broadcastRoutes.get("/", async (c) => {
     ...(canSendBroadcasts ? { sentBy: r.sent_by } : {}),
     type: r.type,
     targetCategory: r.target_category || "All Users",
-    isPinned: hasPinned ? Boolean(r.is_pinned) : false,
+    isPinned: Boolean(r.is_pinned),
     reactions: countsById.get(String(r.id)) || {},
     myReaction: myById.get(String(r.id)) || "",
-    ...(hasSchedule
-      ? {
-          status: r.status || "sent",
-          scheduledAt: Number(r.scheduled_at || 0),
-          updatedAt: Number(r.updated_at || 0),
-        }
-      : { status: "sent", scheduledAt: 0, updatedAt: 0 }),
+    status: r.status || "sent",
+    scheduledAt: Number(r.scheduled_at || 0),
+    updatedAt: Number(r.updated_at || 0),
     ...(r.sticker_doc_id
       ? {
           stickerDocId: String(r.sticker_doc_id),
@@ -408,13 +349,6 @@ broadcastRoutes.post("/", requirePermission("send_broadcasts"), async (c) => {
     return c.json({ success: false, error: "Category-targeted delivery is unavailable. Only All Users is supported." }, 422);
   }
   const db = c.env.DB;
-  const {
-    hasStickers: hasStickerColumns,
-    hasStickerMeta: hasStickerMetaColumns,
-    hasSchedule: hasScheduleColumns,
-    hasMedia: hasMediaColumns,
-  } = await getNotificationColumnFlags(db);
-
   const id = crypto.randomUUID();
   const now = Date.now();
   const rawScheduledAt = body.scheduledAt;
@@ -427,9 +361,6 @@ broadcastRoutes.post("/", requirePermission("send_broadcasts"), async (c) => {
     scheduledAt = parsedSched;
   }
   const isScheduledFuture = scheduledAt > now + 5_000;
-  if (isScheduledFuture && !hasScheduleColumns) {
-    return c.json({ success: false, error: "Scheduled broadcasts require database migration 0039" }, 503);
-  }
   const status = isScheduledFuture ? "scheduled" : "sent";
   const effectiveSentAt = isScheduledFuture ? scheduledAt : now;
 
@@ -437,9 +368,6 @@ broadcastRoutes.post("/", requirePermission("send_broadcasts"), async (c) => {
   let uploadedMediaKey = "";
   const storage = imageBytes !== null ? new AssetStorage(c.env) : null;
   if (imageBytes !== null) {
-    if (!hasMediaColumns) {
-      return c.json({ success: false, error: "Broadcast media attachments require database migration 0042" }, 503);
-    }
     const detected = detectAvatarImage(imageBytes, declaredMime);
     if (!detected) {
       return c.json({ success: false, error: "Supported image formats: JPEG, PNG, WebP, GIF (max 5MB)" }, 400);
@@ -457,24 +385,48 @@ broadcastRoutes.post("/", requirePermission("send_broadcasts"), async (c) => {
   // The canonical migrations already define target_category. Never run DDL
   // or try a second INSERT after an arbitrary transactional failure.
   try {
-    let cols = ["id", "title", "message", "sent_at", "sent_by", "type", "target_category"];
-    let vals: any[] = [id, title, message, effectiveSentAt, user.email, type, targetCategory];
-    if (hasStickerColumns) {
-      cols = cols.concat(["sticker_doc_id", "sticker_access_hash", "sticker_dc_id", "sticker_emoji"]);
-      vals = vals.concat([stickerDocId, stickerAccessHash, stickerDcId, stickerEmoji]);
-    }
-    if (hasStickerMetaColumns) {
-      cols = cols.concat(["sticker_set_id", "sticker_set_access_hash", "sticker_mime_type"]);
-      vals = vals.concat([stickerSetId, stickerSetAccessHash, stickerMimeType]);
-    }
-    if (hasScheduleColumns) {
-      cols = cols.concat(["scheduled_at", "status", "updated_at"]);
-      vals = vals.concat([scheduledAt, status, now]);
-    }
-    if (hasMediaColumns) {
-      cols = cols.concat(["image_url", "media_key"]);
-      vals = vals.concat([uploadedImageUrl, uploadedMediaKey]);
-    }
+    const cols = [
+      "id",
+      "title",
+      "message",
+      "sent_at",
+      "sent_by",
+      "type",
+      "target_category",
+      "sticker_doc_id",
+      "sticker_access_hash",
+      "sticker_dc_id",
+      "sticker_emoji",
+      "sticker_set_id",
+      "sticker_set_access_hash",
+      "sticker_mime_type",
+      "scheduled_at",
+      "status",
+      "updated_at",
+      "image_url",
+      "media_key",
+    ];
+    const vals: any[] = [
+      id,
+      title,
+      message,
+      effectiveSentAt,
+      user.email,
+      type,
+      targetCategory,
+      stickerDocId,
+      stickerAccessHash,
+      stickerDcId,
+      stickerEmoji,
+      stickerSetId,
+      stickerSetAccessHash,
+      stickerMimeType,
+      scheduledAt,
+      status,
+      now,
+      uploadedImageUrl,
+      uploadedMediaKey,
+    ];
     const placeholders = cols.map(() => "?").join(", ");
     const insertStmt = db.prepare(`INSERT INTO notifications (${cols.join(", ")}) VALUES (${placeholders})`).bind(...vals);
     const auditLabel = title || (uploadedImageUrl ? "Photo Announcement" : stickerDocId ? "Animated Sticker" : "Announcement");
@@ -560,12 +512,11 @@ broadcastRoutes.put("/:id", requirePermission("send_broadcasts"), async (c) => {
     return c.json({ success: false, error: "Invalid broadcast update payload" }, 400);
   }
   const db = c.env.DB;
-  const { hasSchedule } = await getNotificationColumnFlags(db);
   const existing = await db.prepare("SELECT * FROM notifications WHERE id = ?").bind(id).first<any>();
   if (!existing) {
     return c.json({ success: false, error: "Broadcast not found" }, 404);
   }
-  const currentStatus = hasSchedule ? String(existing.status || "sent") : "sent";
+  const currentStatus = String(existing.status || "sent");
   if (currentStatus === "cancelled") {
     return c.json({ success: false, error: "Cancelled broadcasts cannot be edited" }, 409);
   }
@@ -581,9 +532,6 @@ broadcastRoutes.put("/:id", requirePermission("send_broadcasts"), async (c) => {
   const now = Date.now();
 
   if (currentStatus === "scheduled") {
-    if (!hasSchedule) {
-      return c.json({ success: false, error: "Scheduled broadcasts require migration 0039" }, 503);
-    }
     let nextScheduledAt = Number(existing.scheduled_at || existing.sent_at || 0);
     if ((body as any).scheduledAt !== undefined && (body as any).scheduledAt !== null) {
       const candidate = Number((body as any).scheduledAt);
@@ -620,13 +568,9 @@ broadcastRoutes.put("/:id", requirePermission("send_broadcasts"), async (c) => {
   if ((body as any).scheduledAt !== undefined && (body as any).scheduledAt !== null) {
     return c.json({ success: false, error: "Only pending scheduled broadcasts can change schedule time" }, 409);
   }
-  const updateStmt = hasSchedule
-    ? db
-        .prepare("UPDATE notifications SET title = ?, message = ?, updated_at = ? WHERE id = ?")
-        .bind(nextTitle, nextMessage, now, id)
-    : db
-        .prepare("UPDATE notifications SET title = ?, message = ? WHERE id = ?")
-        .bind(nextTitle, nextMessage, id);
+  const updateStmt = db
+    .prepare("UPDATE notifications SET title = ?, message = ?, updated_at = ? WHERE id = ?")
+    .bind(nextTitle, nextMessage, now, id);
   const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
     actionType: "BROADCAST_EDITED",
     description: `Edited broadcast '${nextTitle || nextMessage.slice(0, 40) || id}'`,
@@ -661,10 +605,6 @@ broadcastRoutes.post("/:id/pin", requirePermission("send_broadcasts"), async (c)
     return c.json({ success: false, error: "Invalid broadcast ID" }, 400);
   }
   const db = c.env.DB;
-  const { hasPinned } = await getNotificationColumnFlags(db);
-  if (!hasPinned) {
-    return c.json({ success: false, error: "Broadcast pinning requires migration 0045" }, 503);
-  }
   const existing = await db.prepare("SELECT id, title, message, is_pinned FROM notifications WHERE id = ?").bind(id).first<any>();
   if (!existing) {
     return c.json({ success: false, error: "Broadcast not found" }, 404);
@@ -706,12 +646,8 @@ broadcastRoutes.post("/:id/react", async (c) => {
     return c.json({ success: false, error: "Provide a valid reaction emoji" }, 400);
   }
   const db = c.env.DB;
-  const { hasSchedule, hasReactionsTable } = await getNotificationColumnFlags(db);
-  if (!hasReactionsTable) {
-    return c.json({ success: false, error: "Broadcast reactions require migration 0045" }, 503);
-  }
   const existing = await db.prepare("SELECT id, status FROM notifications WHERE id = ?").bind(id).first<any>();
-  if (!existing || (hasSchedule && existing.status && existing.status !== "sent")) {
+  if (!existing || (existing.status && existing.status !== "sent")) {
     return c.json({ success: false, error: "Broadcast not found" }, 404);
   }
 
@@ -753,10 +689,6 @@ broadcastRoutes.post("/:id/cancel", requirePermission("send_broadcasts"), async 
   if (!id || id.length > 128) {
     return c.json({ success: false, error: "Invalid broadcast ID" }, 400);
   }
-  const { hasSchedule } = await getNotificationColumnFlags(db);
-  if (!hasSchedule) {
-    return c.json({ success: false, error: "Scheduled broadcasts require migration 0039" }, 503);
-  }
   const now = Date.now();
   const cancelStmt = db
     .prepare("UPDATE notifications SET status = 'cancelled', updated_at = ? WHERE id = ? AND status = 'scheduled'")
@@ -784,10 +716,10 @@ broadcastRoutes.delete("/:id", requirePermission("send_broadcasts"), async (c) =
   if (!id || id.length > 128) {
     return c.json({ success: false, error: "Invalid broadcast ID" }, 400);
   }
-  const { hasMedia } = await getNotificationColumnFlags(db);
-  const existingMedia = hasMedia
-    ? await db.prepare("SELECT media_key FROM notifications WHERE id = ?").bind(id).first<{ media_key?: string | null }>()
-    : null;
+  const existingMedia = await db
+    .prepare("SELECT media_key FROM notifications WHERE id = ?")
+    .bind(id)
+    .first<{ media_key?: string | null }>();
   // Insert an audit entry only if the row exists, then delete it in the same
   // D1 transaction. Stale IDs produce neither a deletion nor a fake log.
   const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
@@ -821,20 +753,17 @@ broadcastRoutes.post("/bulk-delete", requirePermission("send_broadcasts"), async
   }
 
   const db = c.env.DB;
-  const { hasMedia } = await getNotificationColumnFlags(db);
   const placeholders = ids.map(() => "?").join(",");
   let mediaKeys: string[] = [];
-  if (hasMedia) {
-    try {
-      const { results: mediaRows } = await db
-        .prepare(`SELECT media_key FROM notifications WHERE id IN (${placeholders}) AND media_key != ''`)
-        .bind(...(ids as string[]))
-        .all<{ media_key?: string | null }>();
-      mediaKeys = (mediaRows || [])
-        .map((r) => String(r?.media_key || "").trim())
-        .filter(Boolean);
-    } catch {}
-  }
+  try {
+    const { results: mediaRows } = await db
+      .prepare(`SELECT media_key FROM notifications WHERE id IN (${placeholders}) AND media_key != ''`)
+      .bind(...(ids as string[]))
+      .all<{ media_key?: string | null }>();
+    mediaKeys = (mediaRows || [])
+      .map((r) => String(r?.media_key || "").trim())
+      .filter(Boolean);
+  } catch {}
   const statements = ids.map((id) => db.prepare("DELETE FROM notifications WHERE id = ?").bind(id));
 
   // A single D1 batch makes the entire request atomic: no partially deleted

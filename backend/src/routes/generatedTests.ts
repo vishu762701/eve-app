@@ -25,7 +25,6 @@ import {
   detectAvatarImage,
   extractAvatarEmojiFromRequest,
   extractStorageAvatarKey,
-  getTableColumns,
   parseAvatarUploadPayload,
   serveStoredAvatarResponse,
 } from "../util/avatarMedia";
@@ -313,12 +312,11 @@ generatedTestRoutes.get("/:id", async (c) => {
 generatedTestRoutes.get("/:id/avatar", async (c) => {
   const id = c.req.param("id") || "";
   const db = c.env.DB;
-  const cols = await getTableColumns(db, "generated_tests");
   const row = await db.prepare("SELECT * FROM generated_tests WHERE id = ?").bind(id).first<GeneratedTestRow>();
   if (!row) {
     return c.json({ success: false, error: "Test not found" }, 404);
   }
-  const storedUrl = cols.has("avatar_url") ? String(row.avatar_url || "").trim() : "";
+  const storedUrl = String(row.avatar_url || "").trim();
   return serveStoredAvatarResponse(c, storedUrl, "test-avatars/");
 });
 
@@ -332,14 +330,6 @@ generatedTestRoutes.post("/:id/avatar", requirePermission("manage_generated_test
     return c.json({ success: false, error: "Test not found" }, 404);
   }
 
-  const cols = await getTableColumns(db, "generated_tests");
-  const hasAvatarUrl = cols.has("avatar_url");
-  const hasAvatarEmoji = cols.has("avatar_emoji");
-  const hasAvatarColor = cols.has("avatar_color");
-  if (!hasAvatarUrl && !hasAvatarEmoji && !hasAvatarColor) {
-    return c.json({ success: false, error: "Generated test avatar columns require migration 0035 first" }, 503);
-  }
-
   const oldKey = extractStorageAvatarKey(String(existing.avatar_url || ""), "test-avatars/");
   const parsed = await parseAvatarUploadPayload(c);
   if (parsed.error) {
@@ -349,9 +339,6 @@ generatedTestRoutes.post("/:id/avatar", requirePermission("manage_generated_test
   const storage = new AssetStorage(c.env);
 
   if (imageBytes !== null) {
-    if (!hasAvatarUrl) {
-      return c.json({ success: false, error: "Generated test avatar_url column requires migration 0035 first" }, 503);
-    }
     const detected = detectAvatarImage(imageBytes, declaredMime);
     if (!detected) {
       return c.json({ success: false, error: "Supported avatar formats: JPEG, PNG, WebP, GIF (max 5MB)" }, 400);
@@ -367,16 +354,9 @@ generatedTestRoutes.post("/:id/avatar", requirePermission("manage_generated_test
 
     const headerEmoji = extractAvatarEmojiFromRequest(c, parsedBody);
 
-    const sets: string[] = ["avatar_url = ?"];
-    const binds: Array<string | number | null> = [avatarUrl];
-    if (hasAvatarEmoji) {
-      sets.push("avatar_emoji = ?");
-      binds.push(headerEmoji);
-    }
-    if (hasAvatarColor) sets.push("avatar_color = NULL");
-    binds.push(id);
-
-    const updateStmt = db.prepare(`UPDATE generated_tests SET ${sets.join(", ")} WHERE id = ?`).bind(...binds);
+    const updateStmt = db
+      .prepare("UPDATE generated_tests SET avatar_url = ?, avatar_emoji = ?, avatar_color = NULL WHERE id = ?")
+      .bind(avatarUrl, headerEmoji, id);
     const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
       actionType: "GENERATED_TEST_AVATAR_UPDATED",
       description: `Uploaded ${detected.ext.toUpperCase()} avatar for test '${existing.title}'`,
@@ -417,17 +397,12 @@ generatedTestRoutes.post("/:id/avatar", requirePermission("manage_generated_test
   const preserveAvatarUrl = parsedBody?.preserveAvatarUrl === true;
   const sets: string[] = [];
   const binds: Array<string | number | null> = [];
-  if (hasAvatarUrl && !preserveAvatarUrl) sets.push("avatar_url = ''");
-  if (hasAvatarEmoji) {
-    sets.push("avatar_emoji = ?");
-    binds.push(emojiRaw);
-  }
-  if (hasAvatarColor && (!preserveAvatarUrl || parsedBody?.avatarColor !== undefined)) {
+  if (!preserveAvatarUrl) sets.push("avatar_url = ''");
+  sets.push("avatar_emoji = ?");
+  binds.push(emojiRaw);
+  if (!preserveAvatarUrl || parsedBody?.avatarColor !== undefined) {
     sets.push("avatar_color = ?");
     binds.push(avatarColor);
-  }
-  if (sets.length === 0) {
-    return c.json({ success: false, error: "Nothing to update on test avatar" }, 400);
   }
   binds.push(id);
 
@@ -463,22 +438,17 @@ generatedTestRoutes.delete("/:id/avatar", requirePermission("manage_generated_te
   if (!existing) {
     return c.json({ success: false, error: "Test not found" }, 404);
   }
-  const cols = await getTableColumns(db, "generated_tests");
   const oldKey = extractStorageAvatarKey(String(existing.avatar_url || ""), "test-avatars/");
-  const sets: string[] = [];
-  if (cols.has("avatar_url")) sets.push("avatar_url = ''");
-  if (cols.has("avatar_emoji")) sets.push("avatar_emoji = ''");
-  if (cols.has("avatar_color")) sets.push("avatar_color = NULL");
-  if (sets.length > 0) {
-    const updateStmt = db.prepare(`UPDATE generated_tests SET ${sets.join(", ")} WHERE id = ?`).bind(id);
-    const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
-      actionType: "GENERATED_TEST_AVATAR_DELETED",
-      description: `Cleared avatar for test '${existing.title}'`,
-      targetType: "generated_test",
-      targetId: id,
-    });
-    await db.batch([updateStmt, auditStmt]);
-  }
+  const updateStmt = db
+    .prepare("UPDATE generated_tests SET avatar_url = '', avatar_emoji = '', avatar_color = NULL WHERE id = ?")
+    .bind(id);
+  const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
+    actionType: "GENERATED_TEST_AVATAR_DELETED",
+    description: `Cleared avatar for test '${existing.title}'`,
+    targetType: "generated_test",
+    targetId: id,
+  });
+  await db.batch([updateStmt, auditStmt]);
   await purgeEdgeCache(c, ["/api/generated-tests"]);
   if (oldKey) {
     try { await new AssetStorage(c.env).deleteFiles([oldKey]); } catch {}
