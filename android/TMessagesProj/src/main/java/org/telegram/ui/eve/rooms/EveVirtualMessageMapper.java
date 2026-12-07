@@ -434,7 +434,9 @@ public final class EveVirtualMessageMapper {
                     || obj.isAnimatedSticker()
                     || obj.type == MessageObject.TYPE_EMOJIS
                     || obj.type == MessageObject.TYPE_STICKER
-                    || obj.type == MessageObject.TYPE_ANIMATED_STICKER;
+                    || obj.type == MessageObject.TYPE_ANIMATED_STICKER
+                    || ((msg.media == null || msg.media instanceof TLRPC.TL_messageMediaEmpty)
+                            && isEmojiOnlyText(msg.message, msg.entities));
             if (shouldAlignRight && !obj.isOutOwner()) {
                 msg.out = true;
                 msg.post = false;
