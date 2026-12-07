@@ -24,12 +24,14 @@ import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.UserConfig;
 import org.telegram.tgnet.TLRPC;
 import org.telegram.ui.eve.admin.EveAdminConfig;
+import org.telegram.ui.eve.admin.EveAnimatedEmojiHelper;
 import org.telegram.ui.eve.auth.EveBackendClient;
 import org.telegram.ui.eve.exams.EveExamRepository;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -80,6 +82,12 @@ public final class EveVirtualPeerRegistry {
             this.canBanUsers = canBanUsers;
             this.canChangeInfo = canChangeInfo;
             this.canManageMembers = canManageMembers;
+        }
+
+        @NonNull
+        public static RoomPermissions all(boolean allowed) {
+            return new RoomPermissions(
+                    allowed, allowed, allowed, allowed, allowed, allowed, allowed, allowed, allowed);
         }
 
         @NonNull
@@ -189,11 +197,39 @@ public final class EveVirtualPeerRegistry {
             return "creator".equals(myRole) || "admin".equals(myRole) || isCurrentUserRoomAdmin();
         }
 
+        /** Returns a copy of this descriptor with optional room settings overrides applied. */
+        @NonNull
+        public RoomDescriptor withSettings(
+                @Nullable Boolean nextHideDateHeaders,
+                @Nullable String nextChatTheme,
+                @Nullable String nextWallpaperUrl) {
+            return new RoomDescriptor(
+                    id,
+                    roomType,
+                    title,
+                    description,
+                    avatarUrl,
+                    avatarEmoji,
+                    pinnedMsgId,
+                    slowModeSeconds,
+                    memberCount,
+                    commentsEnabled,
+                    linkedDiscussionRoomId,
+                    myRole,
+                    canSend,
+                    mutedUntil,
+                    permissions,
+                    threadTopMsgId,
+                    nextHideDateHeaders != null ? nextHideDateHeaders : hideDateHeaders,
+                    nextChatTheme != null ? nextChatTheme.trim() : chatTheme,
+                    nextWallpaperUrl != null ? nextWallpaperUrl.trim() : wallpaperUrl);
+        }
+
         @NonNull
         public static RoomDescriptor fromJson(@NonNull JSONObject json) {
             String id = json.optString("id", ANNOUNCEMENTS_ROOM_ID).trim();
             if (id.isEmpty()) id = ANNOUNCEMENTS_ROOM_ID;
-            String roomType = json.optString("roomType", "channel").trim().toLowerCase();
+            String roomType = json.optString("roomType", "channel").trim().toLowerCase(Locale.ROOT);
             if (!"channel".equals(roomType) && !"group".equals(roomType) && !"direct".equals(roomType)) {
                 roomType = "channel";
             }
@@ -266,10 +302,6 @@ public final class EveVirtualPeerRegistry {
 
     public static boolean isVirtualDialogId(long dialogId) {
         return dialogId < 0L && isVirtualChatId(-dialogId);
-    }
-
-    public static boolean isVirtualUserId(long userId) {
-        return userId >= VIRTUAL_USER_ID_BASE && userId <= VIRTUAL_USER_ID_MAX;
     }
 
     public static long resolveChatIdForRoom(@Nullable String roomId) {
@@ -378,12 +410,7 @@ public final class EveVirtualPeerRegistry {
         long uid = resolveVirtualUserId(senderUid);
         TLRPC.TL_user user = buildVirtualUser(uid, senderName);
         try {
-            MessagesController mc = MessagesController.getInstance(account);
-            if (Looper.myLooper() == Looper.getMainLooper()) {
-                mc.putUser(user, true);
-            } else {
-                mc.putUser(user, true);
-            }
+            MessagesController.getInstance(account).putUser(user, true);
         } catch (Throwable ignored) {
         }
         return user;
@@ -426,29 +453,7 @@ public final class EveVirtualPeerRegistry {
                     "",
                     "");
         }
-        boolean nextHide = hideDateHeaders != null ? hideDateHeaders : prev.hideDateHeaders;
-        String nextTheme = chatTheme != null ? chatTheme.trim() : prev.chatTheme;
-        String nextWallpaper = wallpaperUrl != null ? wallpaperUrl.trim() : prev.wallpaperUrl;
-        RoomDescriptor updated = new RoomDescriptor(
-                prev.id,
-                prev.roomType,
-                prev.title,
-                prev.description,
-                prev.avatarUrl,
-                prev.avatarEmoji,
-                prev.pinnedMsgId,
-                prev.slowModeSeconds,
-                prev.memberCount,
-                prev.commentsEnabled,
-                prev.linkedDiscussionRoomId,
-                prev.myRole,
-                prev.canSend,
-                prev.mutedUntil,
-                prev.permissions,
-                prev.threadTopMsgId,
-                nextHide,
-                nextTheme,
-                nextWallpaper);
+        RoomDescriptor updated = prev.withSettings(hideDateHeaders, chatTheme, wallpaperUrl);
         roomDescriptors.put(key, updated);
         return updated;
     }
@@ -478,7 +483,6 @@ public final class EveVirtualPeerRegistry {
             long chatId,
             @Nullable String title,
             boolean isAdmin) {
-        RoomPermissions perms = new RoomPermissions(isAdmin, isAdmin, isAdmin, isAdmin, isAdmin, isAdmin, isAdmin, isAdmin, isAdmin);
         RoomDescriptor desc = new RoomDescriptor(
                 ANNOUNCEMENTS_ROOM_ID,
                 "channel",
@@ -494,7 +498,7 @@ public final class EveVirtualPeerRegistry {
                 isAdmin ? "creator" : "member",
                 isAdmin,
                 0L,
-                perms,
+                RoomPermissions.all(isAdmin),
                 0);
         return buildVirtualChannel(chatId, desc, isAdmin);
     }
@@ -510,7 +514,7 @@ public final class EveVirtualPeerRegistry {
         TLRPC.TL_channel channel = new TLRPC.TL_channel();
         channel.id = chatId;
         channel.access_hash = 0L;
-        String plainTitle = org.telegram.ui.eve.admin.EveAnimatedEmojiHelper.stripMarkupToPlainText(desc.title).trim();
+        String plainTitle = EveAnimatedEmojiHelper.stripMarkupToPlainText(desc.title).trim();
         channel.title = !TextUtils.isEmpty(plainTitle) ? plainTitle : "EVE Room";
         channel.broadcast = isChannel;
         channel.megagroup = !isChannel;
@@ -528,6 +532,19 @@ public final class EveVirtualPeerRegistry {
             channel.flags |= TLRPC.Chat.FLAG_8; // megagroup
         }
 
+        applyChannelRights(channel, desc, isChannel, isElevated);
+        if (!isChannel) {
+            applyGroupBannedRights(channel, desc, isElevated);
+        }
+        channel.photo = new TLRPC.TL_chatPhotoEmpty();
+        return channel;
+    }
+
+    private static void applyChannelRights(
+            @NonNull TLRPC.TL_channel channel,
+            @NonNull RoomDescriptor desc,
+            boolean isChannel,
+            boolean isElevated) {
         if (isElevated) {
             channel.creator = true;
             channel.flags |= TLRPC.Chat.FLAG_0 | TLRPC.Chat.FLAG_14;
@@ -543,46 +560,47 @@ public final class EveVirtualPeerRegistry {
             rights.other = true;
             rights.flags = 1 | 4 | 8 | 16 | 32 | 64 | 128 | 512 | 2048;
             channel.admin_rights = rights;
-        } else {
-            channel.creator = false;
-            channel.admin_rights = null;
-            if (!isChannel && (desc.permissions.canPinMessages || desc.permissions.canDeleteOthers
-                    || desc.permissions.canBanUsers || desc.permissions.canChangeInfo)) {
-                channel.flags |= TLRPC.Chat.FLAG_14;
-                TLRPC.TL_chatAdminRights rights = new TLRPC.TL_chatAdminRights();
-                rights.delete_messages = desc.permissions.canDeleteOthers;
-                rights.pin_messages = desc.permissions.canPinMessages;
-                rights.ban_users = desc.permissions.canBanUsers;
-                rights.invite_users = desc.permissions.canInviteUsers;
-                rights.change_info = desc.permissions.canChangeInfo;
-                channel.admin_rights = rights;
-            }
+            return;
         }
-
-        if (!isChannel) {
-            long nowMs = System.currentTimeMillis();
-            boolean timeMuted = desc.mutedUntil > nowMs;
-            boolean blockedSend = !isElevated && (timeMuted || !desc.canSend || !desc.permissions.canSendMessages);
-            TLRPC.TL_chatBannedRights defRights = new TLRPC.TL_chatBannedRights();
-            defRights.send_messages = !isElevated && !desc.permissions.canSendMessages;
-            defRights.send_media = !isElevated && !desc.permissions.canSendMedia;
-            defRights.send_polls = !isElevated && !desc.permissions.canSendPolls;
-            defRights.pin_messages = !isElevated && !desc.permissions.canPinMessages;
-            defRights.invite_users = !isElevated && !desc.permissions.canInviteUsers;
-            channel.default_banned_rights = defRights;
-
-            if (blockedSend) {
-                TLRPC.TL_chatBannedRights personalBan = new TLRPC.TL_chatBannedRights();
-                personalBan.send_messages = true;
-                personalBan.send_media = true;
-                personalBan.send_polls = true;
-                personalBan.until_date = timeMuted ? (int) (desc.mutedUntil / 1000L) : Integer.MAX_VALUE;
-                channel.banned_rights = personalBan;
-                channel.flags |= TLRPC.Chat.FLAG_15;
-            }
+        channel.creator = false;
+        channel.admin_rights = null;
+        if (!isChannel && (desc.permissions.canPinMessages || desc.permissions.canDeleteOthers
+                || desc.permissions.canBanUsers || desc.permissions.canChangeInfo)) {
+            channel.flags |= TLRPC.Chat.FLAG_14;
+            TLRPC.TL_chatAdminRights rights = new TLRPC.TL_chatAdminRights();
+            rights.delete_messages = desc.permissions.canDeleteOthers;
+            rights.pin_messages = desc.permissions.canPinMessages;
+            rights.ban_users = desc.permissions.canBanUsers;
+            rights.invite_users = desc.permissions.canInviteUsers;
+            rights.change_info = desc.permissions.canChangeInfo;
+            channel.admin_rights = rights;
         }
-        channel.photo = new TLRPC.TL_chatPhotoEmpty();
-        return channel;
+    }
+
+    private static void applyGroupBannedRights(
+            @NonNull TLRPC.TL_channel channel,
+            @NonNull RoomDescriptor desc,
+            boolean isElevated) {
+        long nowMs = System.currentTimeMillis();
+        boolean timeMuted = desc.mutedUntil > nowMs;
+        boolean blockedSend = !isElevated && (timeMuted || !desc.canSend || !desc.permissions.canSendMessages);
+        TLRPC.TL_chatBannedRights defRights = new TLRPC.TL_chatBannedRights();
+        defRights.send_messages = !isElevated && !desc.permissions.canSendMessages;
+        defRights.send_media = !isElevated && !desc.permissions.canSendMedia;
+        defRights.send_polls = !isElevated && !desc.permissions.canSendPolls;
+        defRights.pin_messages = !isElevated && !desc.permissions.canPinMessages;
+        defRights.invite_users = !isElevated && !desc.permissions.canInviteUsers;
+        channel.default_banned_rights = defRights;
+
+        if (blockedSend) {
+            TLRPC.TL_chatBannedRights personalBan = new TLRPC.TL_chatBannedRights();
+            personalBan.send_messages = true;
+            personalBan.send_media = true;
+            personalBan.send_polls = true;
+            personalBan.until_date = timeMuted ? (int) (desc.mutedUntil / 1000L) : Integer.MAX_VALUE;
+            channel.banned_rights = personalBan;
+            channel.flags |= TLRPC.Chat.FLAG_15;
+        }
     }
 
     @NonNull
@@ -594,7 +612,7 @@ public final class EveVirtualPeerRegistry {
                 ANNOUNCEMENTS_ROOM_ID, "channel", "Announcements",
                 description != null ? description : "", "", "",
                 pinnedMsgId, 0, 0, false, "", "member", false, 0L,
-                new RoomPermissions(false, false, false, false, false, false, false, false, false), 0);
+                RoomPermissions.all(false), 0);
         return buildVirtualChannelFull(chatId, desc);
     }
 
@@ -712,7 +730,7 @@ public final class EveVirtualPeerRegistry {
                 isAdmin ? "creator" : "member",
                 isAdmin,
                 0L,
-                new RoomPermissions(isAdmin, isAdmin, isAdmin, isAdmin, isAdmin, isAdmin, isAdmin, isAdmin, isAdmin),
+                RoomPermissions.all(isAdmin),
                 0);
         registerVirtualRoom(account, desc);
     }
