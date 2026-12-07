@@ -36,7 +36,6 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
 
     private static final int MENU_SEARCH = 1;
     private static final int ID_RETRY = 101;
-    private static final int ID_RANGE_CHIPS = 150;
     private static final int ID_BAR_CHART = 160;
     private static final int ID_FILTER_TOPIC_EXAM = 170;
     private static final int ID_SUM_ATTEMPTS = 201;

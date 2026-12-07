@@ -55,11 +55,6 @@ public class EvePackAssetView extends FrameLayout {
         addView(imageView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
     }
 
-    public void setRenderSizeDp(int sizeDp) {
-        this.renderSizeDp = Math.max(20, sizeDp);
-        fallbackEmojiView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, Math.max(16, Math.round(this.renderSizeDp * 0.56f)));
-    }
-
     public void setItem(EvePackModels.PackItem item) {
         if (item == null) {
             currentItem = null;

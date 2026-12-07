@@ -268,11 +268,6 @@ public final class EveAuthManager {
         return isFirebaseSignedInGlobally() && isSessionMatchedForAccount(UserConfig.selectedAccount);
     }
 
-    public boolean hasEvePremiumOwnerAccess() {
-        return org.telegram.ui.eve.admin.EveAdminConfig.isAdminAvailable()
-                || org.telegram.ui.eve.admin.EveAdminConfig.isOwner(getCachedProfile());
-    }
-
     public void refreshSessionSilentlyIfSignedIn() {
         ensureInitialized();
         if (!isSignedInAccount()) {
@@ -288,29 +283,6 @@ public final class EveAuthManager {
             public void onError(@NonNull String message, boolean accountDisabled) {
             }
         });
-    }
-
-    public boolean isSyncInFlight() {
-        return syncInFlight.get();
-    }
-
-    @NonNull
-    public EveAuthCoordinator.SyncState getCurrentSyncState() {
-        return currentSyncState;
-    }
-
-    @NonNull
-    public String getLastSyncDiagnostic() {
-        return lastSyncDiagnostic;
-    }
-
-    public boolean hasPendingGoogleLink() {
-        return pendingLinkCredential != null;
-    }
-
-    @Nullable
-    public String getPendingLinkEmail() {
-        return pendingLinkEmail;
     }
 
     @Nullable

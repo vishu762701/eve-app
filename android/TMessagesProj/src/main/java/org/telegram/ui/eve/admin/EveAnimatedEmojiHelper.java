@@ -2,7 +2,6 @@ package org.telegram.ui.eve.admin;
 
 import android.content.Context;
 import android.graphics.Paint;
-import android.text.Editable;
 import android.text.InputType;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
@@ -217,14 +216,6 @@ public final class EveAnimatedEmojiHelper {
             EveErrorReporter.report("EveAnimatedEmojiHelper", "bindText emoji decode failed", t);
             textView.setText(stripMarkupToPlainText(rawMarkup));
         }
-    }
-
-    public static void setEditableText(@Nullable Editable editable, @Nullable String rawMarkup, @Nullable Paint.FontMetricsInt fontMetrics) {
-        if (editable == null) {
-            return;
-        }
-        SpannableStringBuilder decoded = decode(rawMarkup, fontMetrics);
-        editable.replace(0, editable.length(), decoded);
     }
 
     /**
@@ -675,10 +666,6 @@ public final class EveAnimatedEmojiHelper {
 
         public void setScrollContentTarget(@Nullable View target) {
             this.scrollContentTarget = target;
-        }
-
-        public boolean hasRegisteredFields() {
-            return !emojiFields.isEmpty();
         }
 
         public boolean isAnyPopupShowing() {

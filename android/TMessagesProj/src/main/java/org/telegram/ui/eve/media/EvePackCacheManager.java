@@ -14,11 +14,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.Comparator;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
@@ -269,14 +265,6 @@ public final class EvePackCacheManager {
                 deleteRecursively(dir);
             }
             return existed;
-        }
-    }
-
-    public List<EvePackModels.InstalledPackRecord> getInstalledPacks() {
-        synchronized (lock) {
-            List<EvePackModels.InstalledPackRecord> list = new ArrayList<>(readIndexLocked().values());
-            Collections.sort(list, Comparator.comparingLong((EvePackModels.InstalledPackRecord r) -> r.installedAt).reversed());
-            return list;
         }
     }
 

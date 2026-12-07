@@ -948,16 +948,6 @@ public final class EveAdminRepository {
         content.sendBroadcast(token, title, message, stickerDocId, stickerAccessHash, stickerDcId, stickerEmoji, stickerSetId, stickerSetAccessHash, stickerMimeType, scheduledAtMs, dispatchedToTelegram, null, null);
     }
 
-    public void sendBroadcastWithImage(
-            String token,
-            String title,
-            String message,
-            byte[] imageBytes,
-            String imageMime,
-            boolean dispatchedToTelegram) throws EveBackendClient.BackendException {
-        content.sendBroadcast(token, title, message, "", "", 0, "", 0L, dispatchedToTelegram, imageBytes, imageMime);
-    }
-
     public void updateScheduledBroadcast(
             String token,
             String id,

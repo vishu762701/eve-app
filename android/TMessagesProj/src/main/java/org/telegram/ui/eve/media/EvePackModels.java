@@ -252,10 +252,6 @@ public final class EvePackModels {
             return n == 1 ? "1 emoji" : n + " emojis";
         }
 
-        public List<PackItem> displayPreviewItems() {
-            return !previews.isEmpty() ? previews : items;
-        }
-
         public static PackSummary fromJson(JSONObject obj) {
             if (obj == null) {
                 return new PackSummary("", "", "", "emoji", "", "General", false, 0, 1, "free", false, "approved", "", "", "", "", Collections.emptyList(), Collections.emptyList(), 0L, 0L);
@@ -378,12 +374,6 @@ public final class EvePackModels {
                     clean(obj, "manifestSha256", ""),
                     list
             );
-        }
-
-        public PackSummary toSummary() {
-            List<PackItem> previewSlice = items.subList(0, Math.min(6, items.size()));
-            return new PackSummary(packId, name, title, packType, "", "General", false,
-                    itemCount, version, "free", false, "approved", "", "", "", "", previewSlice, items, 0L, 0L);
         }
     }
 

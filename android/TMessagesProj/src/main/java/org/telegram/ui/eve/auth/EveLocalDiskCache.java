@@ -156,11 +156,6 @@ public final class EveLocalDiskCache {
         return null;
     }
 
-    public long getUpdatedAtMs(@NonNull String key) {
-        CacheEntry entry = getEntry(key);
-        return entry != null ? entry.updatedAtMs : 0L;
-    }
-
     public void invalidate(@NonNull String key) {
         if (key == null || key.trim().isEmpty()) {
             return;

@@ -10,7 +10,6 @@ import org.json.JSONObject;
 public final class EveUserProfile {
 
     public static final String STATUS_ACTIVE = "active";
-    public static final String STATUS_DISABLED = "disabled";
     public static final String STATUS_UNVERIFIED = "unverified";
 
     public final String uid;

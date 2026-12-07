@@ -569,12 +569,6 @@ public final class EveAdminModels {
             this.aiModel = aiModel != null ? aiModel.trim() : "";
         }
 
-        public AdminGeneratedTestItem withStatus(String nextStatus) {
-            return new AdminGeneratedTestItem(id, examId, examName, testNumber, title, nextStatus, questionCount,
-                    generatedAtMs, validationError, avatarUrl, avatarEmoji, avatarColor,
-                    promptUsed, syllabusUsed, aiProvider, aiModel);
-        }
-
         public AdminGeneratedTestItem withAvatar(String nextUrl, String nextEmoji, int nextColor) {
             return new AdminGeneratedTestItem(id, examId, examName, testNumber, title, status, questionCount,
                     generatedAtMs, validationError, nextUrl, nextEmoji, nextColor,

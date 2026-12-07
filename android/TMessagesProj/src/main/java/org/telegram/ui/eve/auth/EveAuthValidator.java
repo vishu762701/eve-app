@@ -197,17 +197,6 @@ public final class EveAuthValidator {
         return "Authentication failed. Please try again.";
     }
 
-    public static String extractBearerToken(String authorizationHeader) {
-        if (authorizationHeader == null) {
-            return null;
-        }
-        if (!authorizationHeader.startsWith("Bearer ")) {
-            return null;
-        }
-        String token = authorizationHeader.substring(7).trim();
-        return token.isEmpty() ? null : token;
-    }
-
     public static String normalizeEmail(String email) {
         return email == null ? "" : email.trim().toLowerCase();
     }
