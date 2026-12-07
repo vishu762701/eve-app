@@ -2994,19 +2994,6 @@ roomRoutes.post("/:roomId/mute", async (c) => {
 
   await db
     .prepare(
-      `CREATE TABLE IF NOT EXISTS eve_room_notification_mutes (
-         room_id TEXT NOT NULL,
-         user_id TEXT NOT NULL,
-         muted INTEGER NOT NULL DEFAULT 0,
-         muted_until INTEGER NOT NULL DEFAULT 0,
-         updated_at INTEGER NOT NULL,
-         PRIMARY KEY (room_id, user_id)
-       )`
-    )
-    .run();
-
-  await db
-    .prepare(
       `INSERT INTO eve_room_notification_mutes (room_id, user_id, muted, muted_until, updated_at)
        VALUES (?, ?, ?, ?, ?)
        ON CONFLICT(room_id, user_id) DO UPDATE SET

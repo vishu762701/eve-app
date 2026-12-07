@@ -762,3 +762,77 @@ test("EVE Rooms: PUT settings (hideDateHeaders, chatTheme, wallpaperUrl) and DEL
   const evAfter = await (await req("/api/rooms/announcements/events?after=0")).json();
   assert.ok(evAfter.data.events.some((e) => e.eventType === "clear_history"));
 });
+
+test("EVE Rooms: mute and unmute work against migrated schema with zero runtime DDL", async () => {
+  const { sqlite, d1 } = isolatedD1();
+  const now = Date.now();
+  await d1.prepare("INSERT INTO admins (email, created_at) VALUES (?, ?)").bind(OWNER_EMAIL, now).run();
+  await d1
+    .prepare("INSERT INTO users (id, email, display_name, fcm_token, created_at, last_active) VALUES (?, ?, ?, ?, ?, ?)")
+    .bind("student-1", "s1@eve.test", "Student 1", "fcm_tok_1", now, now)
+    .run();
+  await d1
+    .prepare("INSERT INTO users (id, email, display_name, fcm_token, created_at, last_active) VALUES (?, ?, ?, ?, ?, ?)")
+    .bind("student-2", "s2@eve.test", "Student 2", "fcm_tok_2", now, now)
+    .run();
+
+  // Confirm migration 0050 already created eve_room_notification_mutes before any request
+  const tableExists = sqlite
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'eve_room_notification_mutes'")
+    .get();
+  assert.equal(tableExists?.name, "eve_room_notification_mutes");
+
+  // Reject any runtime DDL during mute/unmute
+  const ddlStatements = [];
+  const wrappedDb = {
+    prepare(sql) {
+      if (/\b(CREATE|ALTER|DROP)\b/i.test(sql)) {
+        ddlStatements.push(sql);
+      }
+      return d1.prepare(sql);
+    },
+    batch(statements) {
+      return d1.batch(statements);
+    },
+  };
+
+  const { activeUser, req } = createRoomsTestApp(wrappedDb);
+  activeUser.uid = "student-1";
+  activeUser.email = "s1@eve.test";
+  activeUser.isAdmin = false;
+
+  const muteRes = await req("/api/rooms/announcements/mute", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ muted: true, durationSeconds: 3600 }),
+  });
+  assert.equal(muteRes.status, 200);
+  const muteData = (await muteRes.json()).data;
+  assert.equal(muteData.muted, true);
+  assert.ok(muteData.mutedUntil > now);
+
+  const mutedRow = await d1
+    .prepare("SELECT muted, muted_until FROM eve_room_notification_mutes WHERE room_id = ? AND user_id = ?")
+    .bind("announcements", "student-1")
+    .first();
+  assert.equal(mutedRow?.muted, 1);
+  assert.equal(mutedRow?.muted_until, muteData.mutedUntil);
+
+  const unmuteRes = await req("/api/rooms/announcements/mute", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ muted: false }),
+  });
+  assert.equal(unmuteRes.status, 200);
+  const unmuteData = (await unmuteRes.json()).data;
+  assert.equal(unmuteData.muted, false);
+  assert.equal(unmuteData.mutedUntil, 0);
+
+  const unmutedRow = await d1
+    .prepare("SELECT muted, muted_until FROM eve_room_notification_mutes WHERE room_id = ? AND user_id = ?")
+    .bind("announcements", "student-1")
+    .first();
+  assert.equal(unmutedRow?.muted, 0);
+  assert.equal(unmutedRow?.muted_until, 0);
+  assert.deepEqual(ddlStatements, []);
+});
