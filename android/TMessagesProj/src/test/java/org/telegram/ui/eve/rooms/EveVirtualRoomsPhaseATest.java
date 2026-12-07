@@ -38,12 +38,14 @@ import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.UserConfig;
 import org.telegram.tgnet.TLRPC;
 import org.telegram.ui.ActionBar.BaseFragment;
+import org.telegram.ui.Cells.ChatMessageCell;
 import org.telegram.ui.ChatActivity;
 import org.telegram.ui.Components.AnimatedEmojiSpan;
 import org.telegram.ui.Components.ChatActivityEnterView;
 import org.telegram.ui.eve.admin.EveAdminConfig;
 import org.telegram.ui.eve.admin.EveAdminLeaderboardThemeTest;
 import org.telegram.ui.eve.auth.EveBackendClient;
+import org.telegram.ui.eve.auth.EveLocalDiskCache;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -89,6 +91,17 @@ public class EveVirtualRoomsPhaseATest {
     public void tearDown() throws Exception {
         ShadowEveAdminConfig.adminOverride = false;
         drainVirtualTransportIoExecutor();
+        resetVirtualTransportAndCache();
+    }
+
+    private static void resetVirtualTransportAndCache() throws Exception {
+        EveLocalDiskCache.getInstance().clearAll();
+        Field roomStatesField = EveVirtualChatTransport.class.getDeclaredField("roomStates");
+        roomStatesField.setAccessible(true);
+        java.util.Map<?, ?> roomStates = (java.util.Map<?, ?>) roomStatesField.get(EveVirtualChatTransport.getInstance());
+        if (roomStates != null) {
+            roomStates.clear();
+        }
     }
 
     private static void drainVirtualTransportIoExecutor() throws Exception {
@@ -579,6 +592,197 @@ public class EveVirtualRoomsPhaseATest {
             } finally {
                 NotificationCenter.getInstance(0).removeObserver(clearObs, NotificationCenter.historyCleared);
             }
+        } finally {
+            ShadowEveAdminConfig.adminOverride = false;
+        }
+    }
+
+    @Test
+    public void virtualAnnouncements_cachedEmptyAndSingleMessageSettleWithoutSkeletons() throws Exception {
+        EveBackendClient.AppConfigResult cfg = new EveBackendClient.AppConfigResult(
+                false, "", 1, "live", "EVE Announcements", "", "", "", "auto", "", "");
+        EveVirtualPeerRegistry.registerVirtualAnnouncementsChannel(0, cfg.announcementChannelName, null, 0);
+
+        Field endReachedField = ChatActivity.class.getDeclaredField("endReached");
+        endReachedField.setAccessible(true);
+        Field loadingField = ChatActivity.class.getDeclaredField("loading");
+        loadingField.setAccessible(true);
+        Field animateProgressField = ChatActivity.class.getDeclaredField("animateProgressViewTo");
+        animateProgressField.setAccessible(true);
+        Field messagesField = ChatActivity.class.getDeclaredField("messages");
+        messagesField.setAccessible(true);
+        Method isSkeletonVisible = ChatActivity.class.getDeclaredMethod("isSkeletonVisible");
+        isSkeletonVisible.setAccessible(true);
+
+        // 1. Cached empty room (0 messages) paints immediately with endReached[0] = true and loading = false
+        JSONObject emptySnapshot = new JSONObject()
+                .put("messages", new JSONArray())
+                .put("hasMore", false)
+                .put("latestSeq", 10);
+        EveLocalDiskCache.getInstance().put("eve_room_hist_v1_announcements", emptySnapshot.toString());
+
+        ChatActivity emptyChat = new ChatActivity(EveVirtualPeerRegistry.buildAnnouncementsVirtualChatArgs(cfg));
+        assertTrue(emptyChat.onFragmentCreate());
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertTrue("Cached empty room must mark endReached[0]=true", ((boolean[]) endReachedField.get(emptyChat))[0]);
+        assertFalse("Cached empty room must clear loading flag", loadingField.getBoolean(emptyChat));
+        assertFalse("Cached empty room must hide progress/skeleton indicator", animateProgressField.getBoolean(emptyChat));
+        assertFalse("Cached empty room must not show skeletons", (Boolean) isSkeletonVisible.invoke(emptyChat));
+        assertTrue(((ArrayList<?>) messagesField.get(emptyChat)).isEmpty());
+        emptyChat.onFragmentDestroy();
+        drainVirtualTransportIoExecutor();
+        resetVirtualTransportAndCache();
+
+        // 2. Cached 1-message room paints immediately with endReached[0] = true (never stuck skeletons above 1 msg)
+        JSONObject singleSnapshot = new JSONObject()
+                .put("messages", new JSONArray().put(new JSONObject()
+                        .put("id", 42)
+                        .put("text", "Single notice")
+                        .put("createdAt", 1700000000000L)))
+                .put("hasMore", false)
+                .put("latestSeq", 11);
+        EveLocalDiskCache.getInstance().put("eve_room_hist_v1_announcements", singleSnapshot.toString());
+
+        ChatActivity singleChat = new ChatActivity(EveVirtualPeerRegistry.buildAnnouncementsVirtualChatArgs(cfg));
+        assertTrue(singleChat.onFragmentCreate());
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertTrue("Cached 1-msg room must mark endReached[0]=true", ((boolean[]) endReachedField.get(singleChat))[0]);
+        assertFalse("Cached 1-msg room must clear loading flag", loadingField.getBoolean(singleChat));
+        assertFalse("Cached 1-msg room must hide progress/skeleton indicator", animateProgressField.getBoolean(singleChat));
+        assertFalse("Cached 1-msg room must not show skeletons", (Boolean) isSkeletonVisible.invoke(singleChat));
+        assertFalse(((ArrayList<?>) messagesField.get(singleChat)).isEmpty());
+        singleChat.onFragmentDestroy();
+    }
+
+    @Test
+    public void virtualAnnouncements_deltaSyncSilentWhenUnchangedAndUpdatesOnChange() throws Exception {
+        EveVirtualChatTransport transport = EveVirtualChatTransport.getInstance();
+        Method stateFor = EveVirtualChatTransport.class.getDeclaredMethod("stateFor", long.class);
+        stateFor.setAccessible(true);
+        Object state = stateFor.invoke(transport, EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID);
+        Class<?> stateCls = state.getClass();
+
+        Method parseAndStore = EveVirtualChatTransport.class.getDeclaredMethod(
+                "parseAndStorePage", int.class, long.class, stateCls, JSONObject.class, boolean.class);
+        parseAndStore.setAccessible(true);
+        JSONObject initialPage = new JSONObject()
+                .put("messages", new JSONArray().put(new JSONObject()
+                        .put("id", 10)
+                        .put("text", "Initial post")
+                        .put("createdAt", 1700000000000L)))
+                .put("hasMore", false)
+                .put("latestSeq", 5);
+        parseAndStore.invoke(transport, 0, EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID, state, initialPage, false);
+
+        AtomicBoolean anyNotification = new AtomicBoolean(false);
+        AtomicBoolean newMsgFired = new AtomicBoolean(false);
+        AtomicBoolean clearedFired = new AtomicBoolean(false);
+        NotificationCenter.NotificationCenterDelegate obs = (id, account, args) -> {
+            if (args != null && args.length > 0 && Long.valueOf(EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID).equals(args[0])) {
+                anyNotification.set(true);
+                if (id == NotificationCenter.didReceiveNewMessages) {
+                    newMsgFired.set(true);
+                } else if (id == NotificationCenter.historyCleared) {
+                    clearedFired.set(true);
+                }
+            }
+        };
+        int[] watched = {
+                NotificationCenter.messagesDidLoad,
+                NotificationCenter.didReceiveNewMessages,
+                NotificationCenter.replaceMessagesObjects,
+                NotificationCenter.historyCleared,
+                NotificationCenter.pinnedInfoDidLoad
+        };
+        for (int nId : watched) {
+            NotificationCenter.getInstance(0).addObserver(obs, nId);
+        }
+        try {
+            // 1. No-op delta emits ZERO UI notifications
+            JSONObject noopDelta = new JSONObject()
+                    .put("events", new JSONArray())
+                    .put("pinnedMsgId", 0)
+                    .put("latestSeq", 5)
+                    .put("nextAfterSeq", 5);
+            boolean changed = transport.applyDeltaData(
+                    0, EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID, (EveVirtualChatTransport.RoomSessionState) state, noopDelta);
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertFalse("Unchanged server state must not emit UI notifications", changed);
+            assertFalse(anyNotification.get());
+
+            // 2. message_created delta emits didReceiveNewMessages and updates SWR cache
+            JSONObject createdDelta = new JSONObject()
+                    .put("events", new JSONArray().put(new JSONObject()
+                            .put("seq", 6)
+                            .put("eventType", "message_created")
+                            .put("msgId", 11)))
+                    .put("messagesById", new JSONObject().put("11", new JSONObject()
+                            .put("id", 11)
+                            .put("text", "Delta post")
+                            .put("createdAt", 1700000100000L)))
+                    .put("pinnedMsgId", 0)
+                    .put("latestSeq", 6)
+                    .put("nextAfterSeq", 6);
+            assertTrue(transport.applyDeltaData(
+                    0, EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID, (EveVirtualChatTransport.RoomSessionState) state, createdDelta));
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertTrue(newMsgFired.get());
+            JSONObject swrAfterCreate = new JSONObject(EveLocalDiskCache.getInstance().get("eve_room_hist_v1_announcements"));
+            assertEquals(2, swrAfterCreate.getJSONArray("messages").length());
+            assertEquals(6L, swrAfterCreate.getLong("latestSeq"));
+
+            // 3. clear_history delta emits historyCleared and clears SWR cache messages
+            JSONObject clearDelta = new JSONObject()
+                    .put("events", new JSONArray().put(new JSONObject()
+                            .put("seq", 7)
+                            .put("eventType", "clear_history")
+                            .put("msgId", 0)))
+                    .put("pinnedMsgId", 0)
+                    .put("latestSeq", 7)
+                    .put("nextAfterSeq", 7);
+            assertTrue(transport.applyDeltaData(
+                    0, EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID, (EveVirtualChatTransport.RoomSessionState) state, clearDelta));
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertTrue(clearedFired.get());
+            JSONObject swrAfterClear = new JSONObject(EveLocalDiskCache.getInstance().get("eve_room_hist_v1_announcements"));
+            assertEquals(0, swrAfterClear.getJSONArray("messages").length());
+        } finally {
+            for (int nId : watched) {
+                NotificationCenter.getInstance(0).removeObserver(obs, nId);
+            }
+        }
+    }
+
+    @Test
+    public void virtualAnnouncements_studentHidesOutgoingReadTicksWhileKeepingRightAlignment() throws Exception {
+        try {
+            JSONObject emojiOnlyJson = new JSONObject()
+                    .put("id", 301)
+                    .put("text", "🎉")
+                    .put("createdAt", 1700000500000L);
+            MessageObject obj = EveVirtualMessageMapper.mapJsonToMessageObject(
+                    0, EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID, emojiOnlyJson, null);
+            assertTrue(obj.isOutOwner());
+
+            Field unsafeField = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
+            unsafeField.setAccessible(true);
+            sun.misc.Unsafe unsafe = (sun.misc.Unsafe) unsafeField.get(null);
+            ChatMessageCell cell = (ChatMessageCell) unsafe.allocateInstance(ChatMessageCell.class);
+            Field curMsgField = ChatMessageCell.class.getDeclaredField("currentMessageObject");
+            curMsgField.setAccessible(true);
+            curMsgField.set(cell, obj);
+            org.telegram.ui.Cells.ChatMessageTransitionParams tp =
+                    new org.telegram.ui.Cells.ChatMessageTransitionParams(cell);
+
+            // Student: right-aligned emoji/sticker hides ✓✓ checkmarks
+            ShadowEveAdminConfig.adminOverride = false;
+            assertTrue(EveVirtualMessageMapper.shouldHideOutgoingChecks(obj));
+            assertEquals("Student must NOT show outgoing check ticks", 0, tp.createStatusDrawableParams() & 3);
+
+            // Admin: checkmarks remain enabled
+            ShadowEveAdminConfig.adminOverride = true;
+            assertFalse(EveVirtualMessageMapper.shouldHideOutgoingChecks(obj));
+            assertEquals("Admin keeps outgoing check ticks", 3, tp.createStatusDrawableParams() & 3);
         } finally {
             ShadowEveAdminConfig.adminOverride = false;
         }

@@ -733,12 +733,18 @@ test("EVE Rooms: PUT settings (hideDateHeaders, chatTheme, wallpaperUrl) and DEL
   });
   assert.equal(pinRes.status, 200);
 
-  // Student cannot Clear Chat (403)
+  // Student cannot Clear Chat (403) or mutate room settings (403)
   activeUser.uid = "student-1";
   activeUser.email = "student@eve.test";
   activeUser.isAdmin = false;
   const studentClear = await req("/api/rooms/announcements/messages", { method: "DELETE" });
   assert.equal(studentClear.status, 403);
+  const studentSettings = await req("/api/rooms/announcements", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ settings: { hideDateHeaders: false, chatTheme: "💎" } }),
+  });
+  assert.equal(studentSettings.status, 403);
 
   // Events endpoint reflects saved settings
   const evBefore = await (await req("/api/rooms/announcements/events?after=0")).json();
