@@ -1043,6 +1043,9 @@ public class ChatMessageTransitionParams {
                 drawCheck1 = false;
                 drawCheck2 = false;
                 drawClock = false;
+            } else if (org.telegram.ui.eve.rooms.EveVirtualMessageMapper.shouldHideOutgoingChecks(cell.currentMessageObject)) {
+                drawCheck1 = false;
+                drawCheck2 = false;
             }
             return (drawCheck1 ? 1 : 0) | (drawCheck2 ? 2 : 0) | (drawClock ? 4 : 0) | (drawError ? 8 : 0);
         } else {

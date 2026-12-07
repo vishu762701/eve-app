@@ -12226,7 +12226,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
             // An outgoing widget's time over its corner sits as a photo's: the ticks over media keep to layoutWidth.
             if (mediaBackground || widgetTimeOver() && currentMessageObject.isOutOwner()) {
                 if (currentMessageObject.isOutOwner()) {
-                    timeX = layoutWidth - timeWidth - dp(42.0f);
+                    timeX = layoutWidth - timeWidth - dp(org.telegram.ui.eve.rooms.EveVirtualMessageMapper.shouldHideOutgoingChecks(currentMessageObject) ? 22.0f : 42.0f);
                 } else if (isCompactIn()) {
                     timeX = getCompactRight() - timeWidth;
                 } else {
@@ -21422,7 +21422,8 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
             }
             float y1 = timeY - dp(23);
             float timeHeight = Math.max(dp(17), Theme.chat_timePaint.getTextSize() + dp(5));
-            rect.set(x1 - offsetX, y1, offsetX + x1 + timeWidth + dp((bigRadius ? 12 : 8) + (currentMessageObject.isOutOwner() ? 20 + (currentMessageObject.type == MessageObject.TYPE_EMOJIS ? 4 : 0) : 0)), y1 + timeHeight);
+            boolean showOutCheckPad = currentMessageObject.isOutOwner() && !org.telegram.ui.eve.rooms.EveVirtualMessageMapper.shouldHideOutgoingChecks(currentMessageObject);
+            rect.set(x1 - offsetX, y1, offsetX + x1 + timeWidth + dp((bigRadius ? 12 : 8) + (showOutCheckPad ? 20 + (currentMessageObject.type == MessageObject.TYPE_EMOJIS ? 4 : 0) : 0)), y1 + timeHeight);
 
             if (groupMedia != null) {
                 groupMedia.drawBlurRect(canvas, rect, r, .5f * timeAlpha * alpha);

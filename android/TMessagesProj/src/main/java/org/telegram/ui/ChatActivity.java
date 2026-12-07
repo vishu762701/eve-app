@@ -3839,6 +3839,14 @@ public class ChatActivity extends BaseFragment implements
                         return;
                     }
 
+                    if (id == clear_history && org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(dialog_id)) {
+                        if (getParentActivity() == null || !org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isCurrentUserRoomAdmin()) {
+                            return;
+                        }
+                        AlertsCreator.createClearOrDeleteDialogAlert(ChatActivity.this, true, true, currentChat, null, false, false, false, true, (param) ->
+                                org.telegram.ui.eve.rooms.EveVirtualChatTransport.getInstance().clearRoomMessages(currentAccount, dialog_id), getResourceProvider());
+                        return;
+                    }
                     boolean canDeleteHistory = chatInfo != null && chatInfo.can_delete_channel;
                     if (id == auto_delete_timer || id == clear_history && currentEncryptedChat == null && ((currentUser != null && !UserObject.isUserSelf(currentUser) && !UserObject.isDeleted(currentUser)) || (chatInfo != null && chatInfo.can_delete_channel))) {
                         AlertsCreator.createClearDaysDialogAlert(ChatActivity.this, -1, currentUser, currentChat, canDeleteHistory, new MessagesStorage.BooleanCallback() {
@@ -3857,26 +3865,6 @@ public class ChatActivity extends BaseFragment implements
                                 }
                             }
                         }, getResourceProvider());
-                        return;
-                    }
-                    if (id == clear_history && org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(dialog_id)) {
-                        if (getParentActivity() == null || !org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isCurrentUserRoomAdmin()) {
-                            return;
-                        }
-                        AlertDialog.Builder clearBuilder = new AlertDialog.Builder(getParentActivity(), getResourceProvider());
-                        clearBuilder.setTitle("Clear Chat");
-                        clearBuilder.setMessage("Clear all messages in Announcements for everyone? This cannot be undone.");
-                        clearBuilder.setPositiveButton("Clear Chat", (d, w) -> {
-                            org.telegram.ui.eve.rooms.EveVirtualChatTransport.getInstance()
-                                    .clearRoomMessages(currentAccount, dialog_id);
-                        });
-                        clearBuilder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
-                        AlertDialog clearDialog = clearBuilder.create();
-                        showDialog(clearDialog);
-                        TextView posBtn = (TextView) clearDialog.getButton(AlertDialog.BUTTON_POSITIVE);
-                        if (posBtn != null) {
-                            posBtn.setTextColor(getThemedColor(Theme.key_text_RedBold));
-                        }
                         return;
                     }
                     AlertsCreator.createClearOrDeleteDialogAlert(ChatActivity.this, id == clear_history, currentChat, currentUser, currentEncryptedChat != null, true, false, canDeleteHistory, (param) -> {
@@ -3986,6 +3974,7 @@ public class ChatActivity extends BaseFragment implements
                             nextHide, null, null);
                     org.telegram.ui.eve.rooms.EveVirtualChatTransport.getInstance()
                             .updateRoomSettings(currentAccount, dialog_id, nextHide, null, null);
+                    BulletinFactory.of(ChatActivity.this).createSimpleBulletin(R.raw.chats_infotip, nextHide ? "Date stamps hidden" : "Date stamps shown").show();
                 } else if (id == topic_close) {
                     if (forumTopic == null)
                         return;
@@ -4391,19 +4380,18 @@ public class ChatActivity extends BaseFragment implements
                 }
                 if (themeDelegate.isThemeChangeAvailable(true)) {
                     headerItem.lazilyAddSubItem(change_colors, R.drawable.msg_background,
-                            eveAnnouncementsOverride ? "Change Wallpaper / Theme" : LocaleController.getString(R.string.SetWallpapers));
+                            eveAnnouncementsOverride ? "Theme" : LocaleController.getString(R.string.SetWallpapers));
                 }
                 if (eveAnnouncementsOverride && !studentAnnouncementsLock
                         && org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isCurrentUserRoomAdmin()) {
-                    hideDateHeadersItem = headerItem.lazilyAddSubItem(hide_date_headers, R.drawable.msg_calendar2,
-                            isEveHideDateHeadersActive() ? "Show Date Stamps" : "Hide Date Stamps");
+                    hideDateHeadersItem = headerItem.lazilyAddSubItem(hide_date_headers, R.drawable.msg_calendar2, "Stamps");
                 }
                 if (currentUser != null && currentUser.self && getDialogId() != UserObject.VERIFY) {
                     headerItem.lazilyAddSubItem(add_shortcut, R.drawable.msg_home, LocaleController.getString(R.string.AddShortcut));
                 }
                 if (!isTopic && !ChatObject.isMonoForum(currentChat) && (!studentAnnouncementsLock)) {
                     clearHistoryItem = headerItem.lazilyAddSubItem(clear_history, R.drawable.msg_clear,
-                        eveAnnouncementsOverride ? "Clear Chat" : LocaleController.getString(UserObject.isBotForum(currentUser) ? R.string.ClearAllHistory : R.string.ClearHistory));
+                        LocaleController.getString(UserObject.isBotForum(currentUser) ? R.string.ClearAllHistory : R.string.ClearHistory));
                     if (eveAnnouncementsOverride && clearHistoryItem != null) {
                         clearHistoryItem.setVisibility(org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isCurrentUserRoomAdmin() ? View.VISIBLE : View.GONE);
                     }
@@ -12485,7 +12473,7 @@ public class ChatActivity extends BaseFragment implements
 
         final float paddingBottom;
         if (isEveStudentAnnouncementsLock() && !(searchItem != null && searchItemVisible)) {
-            paddingBottom = windowInsetsStateHolder.getAnimatedMaxBottomInset() + dp(8);
+            paddingBottom = Math.max(windowInsetsStateHolder.getAnimatedMaxBottomInset(), AndroidUtilities.navigationBarHeight) + dp(18);
         } else if (isInsideContainer && parentChatActivity == null) {
             paddingBottom = AndroidUtilities.navigationBarHeight;
         } else {
@@ -18288,7 +18276,10 @@ public class ChatActivity extends BaseFragment implements
             float canvasOffsetX = chatListView.getLeft() + cell.getX();
             float canvasOffsetY = chatListView.getY() + cell.getY() + cell.getPaddingTop();
             float alpha = cell.shouldDrawAlphaLayer() ? cell.getAlpha() : 1f;
-            canvas.clipRect(chatListView.getLeft(), listTop, chatListView.getRight(), chatListView.getY() + chatListView.getMeasuredHeight() - blurredViewBottomOffset - windowInsetsStateHolder.getCurrentMaxBottomInset() - inputIslandHeightCurrent - dp(9));
+            float clipBottomY = isEveStudentAnnouncementsLock() && !(searchItem != null && searchItemVisible)
+                    ? chatListView.getY() + chatListView.getMeasuredHeight()
+                    : chatListView.getY() + chatListView.getMeasuredHeight() - blurredViewBottomOffset - windowInsetsStateHolder.getCurrentMaxBottomInset() - inputIslandHeightCurrent - dp(9);
+            canvas.clipRect(chatListView.getLeft(), listTop, chatListView.getRight(), clipBottomY);
             canvas.translate(canvasOffsetX, canvasOffsetY);
             cell.setInvalidatesParent(true);
             if (type == 0) {
@@ -19538,7 +19529,9 @@ public class ChatActivity extends BaseFragment implements
             }
         }
         if (clearHistoryItem != null && chatInfo != null) {
-            boolean visible = chatInfo.can_delete_channel || !ChatObject.isChannel(currentChat) || currentChat.megagroup && !ChatObject.isPublic(currentChat);
+            boolean visible = org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(dialog_id)
+                    ? org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isCurrentUserRoomAdmin()
+                    : (chatInfo.can_delete_channel || !ChatObject.isChannel(currentChat) || currentChat.megagroup && !ChatObject.isPublic(currentChat));
             clearHistoryItem.setVisibility(visible ? View.VISIBLE : View.GONE);
         }
         checkAndUpdateAvatar();
@@ -22118,7 +22111,11 @@ public class ChatActivity extends BaseFragment implements
             }
             loadingForward = false;
         } else {
-            if (messArr.size() < count && load_type != 3 && load_type != 4) {
+            // EVE-SHIM: virtual rooms pass authoritative !hasMore via isEnd so endReached & skeletons settle immediately
+            if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(dialog_id) && isEnd && load_type != 3 && load_type != 4) {
+                endReached[loadIndex] = cacheEndReached[loadIndex] = true;
+                checkDispatchHideSkeletons(false);
+            } else if (messArr.size() < count && load_type != 3 && load_type != 4) {
                 if (isCache) {
                     if (currentEncryptedChat != null || loadIndex == 1 && mergeDialogId != 0 && isEnd) {
                         endReached[loadIndex] = true;
@@ -22890,6 +22887,8 @@ public class ChatActivity extends BaseFragment implements
             if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(dialog_id) && max_id == Integer.MAX_VALUE) {
                 endReached[0] = endReached[1] = true;
                 forwardEndReached[0] = forwardEndReached[1] = true;
+                loading = false;
+                checkDispatchHideSkeletons(false);
                 pinnedMessageIds.clear();
                 pinnedMessageObjects.clear();
                 currentPinnedMessageId = 0;
@@ -44340,7 +44339,7 @@ public class ChatActivity extends BaseFragment implements
         }
         eveLastHideDateHeaders = hide;
         if (hideDateHeadersItem != null) {
-            hideDateHeadersItem.setText(hide ? "Show Date Stamps" : "Hide Date Stamps");
+            hideDateHeadersItem.setText("Stamps");
         }
         if (messages == null) {
             return;
@@ -44416,7 +44415,7 @@ public class ChatActivity extends BaseFragment implements
         if (room.hideDateHeaders != eveLastHideDateHeaders) {
             applyEveDateHeadersHidden(room.hideDateHeaders);
         } else if (hideDateHeadersItem != null) {
-            hideDateHeadersItem.setText(room.hideDateHeaders ? "Show Date Stamps" : "Hide Date Stamps");
+            hideDateHeadersItem.setText("Stamps");
         }
         final String nextWallpaper = room.wallpaperUrl != null ? room.wallpaperUrl : "";
         final String nextTheme = room.chatTheme != null ? room.chatTheme : "";

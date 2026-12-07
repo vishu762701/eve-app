@@ -399,6 +399,12 @@ public final class EveVirtualMessageMapper {
         return msg;
     }
 
+    public static boolean shouldHideOutgoingChecks(@Nullable MessageObject msg) {
+        return msg != null
+                && msg.getDialogId() == EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID
+                && !EveVirtualPeerRegistry.isCurrentUserRoomAdmin();
+    }
+
     private static boolean isCurrentEveUser(@NonNull String senderUid) {
         try {
             com.google.firebase.auth.FirebaseUser user = EveAuthManager.getInstance().getCurrentUser();
