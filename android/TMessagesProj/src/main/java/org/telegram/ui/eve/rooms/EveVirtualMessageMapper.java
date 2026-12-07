@@ -31,7 +31,6 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
-import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -624,11 +623,6 @@ public final class EveVirtualMessageMapper {
             coveredChars += Math.max(0, r.end - r.start);
         }
         return coveredChars >= remaining.length() && (customCount + parsed.size()) <= 3;
-    }
-
-    @NonNull
-    private static TLRPC.TL_messageMediaDocument mapStickerMedia(int msgId, @NonNull JSONObject meta) {
-        return mapStickerMedia(UserConfig.selectedAccount, msgId, meta);
     }
 
     @NonNull
