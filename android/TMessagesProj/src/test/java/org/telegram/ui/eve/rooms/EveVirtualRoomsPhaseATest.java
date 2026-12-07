@@ -86,8 +86,24 @@ public class EveVirtualRoomsPhaseATest {
     }
 
     @After
-    public void tearDown() {
+    public void tearDown() throws Exception {
         ShadowEveAdminConfig.adminOverride = false;
+        drainVirtualTransportIoExecutor();
+    }
+
+    private static void drainVirtualTransportIoExecutor() throws Exception {
+        Field ioExecutorField = EveVirtualChatTransport.class.getDeclaredField("ioExecutor");
+        ioExecutorField.setAccessible(true);
+        ExecutorService ioExecutor = (ExecutorService) ioExecutorField.get(EveVirtualChatTransport.getInstance());
+        if (ioExecutor instanceof ThreadPoolExecutor) {
+            ThreadPoolExecutor pool = (ThreadPoolExecutor) ioExecutor;
+            long drainDeadline = System.currentTimeMillis() + 5_000L;
+            while (pool.getActiveCount() > 0 && System.currentTimeMillis() < drainDeadline) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle();
+                Thread.sleep(10L);
+            }
+            assertEquals("Pending EveVirtualChatTransport ioExecutor tasks must drain", 0, pool.getActiveCount());
+        }
         Shadows.shadowOf(Looper.getMainLooper()).idle();
     }
 
@@ -292,19 +308,7 @@ public class EveVirtualRoomsPhaseATest {
                 false, "", 1, "live", "EVE Announcements", "", "", "", "auto", "", "");
         EveVirtualPeerRegistry.registerVirtualAnnouncementsChannel(0, cfg.announcementChannelName, null, 0);
         Bundle args = EveVirtualPeerRegistry.buildAnnouncementsVirtualChatArgs(cfg);
-        Field ioExecutorField = EveVirtualChatTransport.class.getDeclaredField("ioExecutor");
-        ioExecutorField.setAccessible(true);
-        ExecutorService ioExecutor = (ExecutorService) ioExecutorField.get(EveVirtualChatTransport.getInstance());
-        if (ioExecutor instanceof ThreadPoolExecutor) {
-            ThreadPoolExecutor pool = (ThreadPoolExecutor) ioExecutor;
-            long drainDeadline = System.currentTimeMillis() + 5_000L;
-            while (pool.getActiveCount() > 0 && System.currentTimeMillis() < drainDeadline) {
-                Shadows.shadowOf(Looper.getMainLooper()).idle();
-                Thread.sleep(10L);
-            }
-            assertEquals("Pre-existing ioExecutor tasks must drain before test", 0, pool.getActiveCount());
-        }
-        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        drainVirtualTransportIoExecutor();
 
         CountDownLatch initialLoadLatch = new CountDownLatch(1);
         NotificationCenter.NotificationCenterDelegate initialLoadObserver = (id, account, nArgs) -> {
