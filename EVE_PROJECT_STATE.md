@@ -1,9 +1,9 @@
 # EVE Project State
 
 ## Current Work Position
-**MISSION R3 (LEFTOVER & STALE DOCS CLEANUP) COMPLETE.** Cleaned `buildSrc` dead TL codegen,
-unused HockeyApp/standalone Gradle branches, `AndroidManifest_standalone.xml`, `proguard-rules.pro:15`,
-`android/README.md`, `THIRD_PARTY_NOTICES.md` dead refs, and archive header (0 app behavior change).
+**MISSION C1 (ANNOUNCEMENTS RUNTIME DDL & DEAD CODE CLEANUP) COMPLETE.** Removed `POST /mute` runtime
+`CREATE TABLE` (`rooms.ts` + mute/unmute test), dead `storyHint` code (`DialogsActivity`), and fixed
+2 broken `ChatActivity` hook indents; audited 16 remaining runtime `backend/src` DDLs (0 schema change).
 
 ## A. Project Identity
 - Repo: https://github.com/vishu762701/eve-app (`main`). Upstream Telegram: `21f7d109da6ab3506c9e9577f98c6a38771ab335`.
@@ -36,6 +36,12 @@ unused HockeyApp/standalone Gradle branches, `AndroidManifest_standalone.xml`, `
   - R3b (`136af4fd`, CI [47773267247](https://github.com/vishu762701/eve-app/actions/runs/47773267247), `72,920,480` B, 18m46s):
     removed `HA_*`/`standalone` branches, `AndroidManifest_standalone.xml`, `proguard-rules.pro:15`.
   - R3c (`ace2f188`, CI [47776055914](https://github.com/vishu762701/eve-app/actions/runs/47776055914), `72,920,480` B, 20m01s): updated `android/README.md`, `THIRD_PARTY_NOTICES.md` & archive header.
+- **`MISSION C1: RUNTIME DDL & DEAD CODE CLEANUP` DONE** (`b8ec9b8b`..`df64e567`):
+  - Pre-C1 (`b8ec9b8b`, CI [47785216790](https://github.com/vishu762701/eve-app/actions/runs/47785216790), `72,921,760` B): cleaned `EveTelegramSessionManager` & `EveVirtualPeerRegistry`.
+  - C1a (`b0bf540a`, CI [47787495845](https://github.com/vishu762701/eve-app/actions/runs/47787495845), `72,921,760` B): cut `rooms.ts` mute `CREATE TABLE`; added no-DDL mute/unmute test.
+  - C1b (`4b9a650f`, CI [47791263461](https://github.com/vishu762701/eve-app/actions/runs/47791263461), `72,921,095` B): removed dead `storyHint` fields/branches in `DialogsActivity`.
+  - C1c (`df64e567`, CI [47794315245](https://github.com/vishu762701/eve-app/actions/runs/47794315245) flake at `EveVirtualRoomsPhaseATest.java:328`, rerun green `72,921,095` B): fixed 2 indents.
+  - C1d audit: 16 runtime `ALTER TABLE`/`CREATE UNIQUE INDEX` left in `auth.ts`/`exams.ts`/`adminConfig.ts` (all covered by `0007`–`0046`).
 
 ## C. Deployment & Archive Policy
 - Secrets required in Cloudflare/Actions: `OWNER_EMAILS`, AI keys, `TELEGRAM_BOT_TOKEN`,
