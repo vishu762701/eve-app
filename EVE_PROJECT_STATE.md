@@ -1,9 +1,9 @@
 # EVE Project State
 
 ## Current Work Position
-**MISSION R2 (DEAD ANDROID MODULES & TOOLING CLEANUP) COMPLETE.** Removed `TMessagesProj_AppHuawei`,
-`TMessagesProj_AppHockeyApp`, `TMessagesProj_AppStandalone`, `Tools/`, `Dockerfile`, `apkdiff.py`,
-`apkfrombundle.py`, and `TMessagesProj_AppTests` (~62.89 MB saved) with 0 source edits.
+**MISSION R3 (LEFTOVER & STALE DOCS CLEANUP) COMPLETE.** Cleaned `buildSrc` dead TL codegen,
+unused HockeyApp/standalone Gradle branches, `AndroidManifest_standalone.xml`, `proguard-rules.pro:15`,
+`android/README.md`, `THIRD_PARTY_NOTICES.md` dead refs, and archive header (0 app behavior change).
 
 ## A. Project Identity
 - Repo: https://github.com/vishu762701/eve-app (`main`). Upstream Telegram: `21f7d109da6ab3506c9e9577f98c6a38771ab335`.
@@ -31,6 +31,10 @@
     deleted `android/Tools/`, `android/Dockerfile`, `android/apkdiff.py`, `android/apkfrombundle.py`.
   - R2c (`da3f093f`, CI [47764317210](https://github.com/vishu762701/eve-app/actions/runs/47764317210), `72,920,480` B):
     deleted `TMessagesProj_AppTests/` (`tlscheme/` + `TlGen_*`) & unhooked `android/settings.gradle` (~62.89 MB).
+- **`MISSION R3: LEFTOVER & STALE DOCS CLEANUP` DONE** (`bfd77527`..`ace2f188`):
+  - R3a (`bfd77527`, CI [47770766388](https://github.com/vishu762701/eve-app/actions/runs/47770766388), `72,920,480` B, 16m56s): removed dead `buildSrc` TL codegen & unused deps.
+  - R3b (`136af4fd`, CI [47773267247](https://github.com/vishu762701/eve-app/actions/runs/47773267247), `72,920,480` B, 18m46s): removed `HA_*`/`standalone`, `AndroidManifest_standalone.xml`, `proguard-rules.pro:15`.
+  - R3c (`ace2f188`, CI [47776055914](https://github.com/vishu762701/eve-app/actions/runs/47776055914), `72,920,480` B, 20m01s): updated `android/README.md`, `THIRD_PARTY_NOTICES.md` & archive header.
 
 ## C. Deployment & Archive Policy
 - Secrets required in Cloudflare/Actions: `OWNER_EMAILS`, AI keys, `TELEGRAM_BOT_TOKEN`,
