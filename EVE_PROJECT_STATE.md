@@ -1,10 +1,9 @@
 # EVE Project State
 
 ## Current Work Position
-**MISSION R1 (RULEBOOK & DEAD-FILE CLEANUP) COMPLETE.** Synced `AGENTS.md`, `BUILD_FAILURE_RULES.md`,
-`backend/AGENTS.md`, `GEMINI.md`, `HANDOFF.md`, and this state file to repo truth (`android/` Java 8 +
-`backend/` Worker/D1), compressed history to `docs/archive/EVE_PROJECT_STATE_ARCHIVE.md`, and deleted
-13 unreferenced pre-`T0` root/script/workflow files without touching `android/` or `backend/src/`.
+**MISSION R2 (DEAD ANDROID MODULES & TOOLING CLEANUP) COMPLETE.** Removed `TMessagesProj_AppHuawei`,
+`TMessagesProj_AppHockeyApp`, `TMessagesProj_AppStandalone`, `Tools/`, `Dockerfile`, `apkdiff.py`,
+`apkfrombundle.py`, and `TMessagesProj_AppTests` (~62.89 MB saved) with 0 source edits.
 
 ## A. Project Identity
 - Repo: https://github.com/vishu762701/eve-app (`main`). Upstream Telegram: `21f7d109da6ab3506c9e9577f98c6a38771ab335`.
@@ -21,11 +20,17 @@
   - Hid student bottom pill; added student `⋮` `Mute`/`Search` (`0050`, `/mute`, `fcmPush.ts`); cut Boost.
   - Fixed `(created_at, id)` order, sticker `TL_document`, L/R alignment, `Hide Date Stamps`, Theme/Wallpaper.
   - Added `Clear Chat` (`DELETE /messages`), `id==1` delete/edit fix, `0ms` optimistic send/delete & token cache.
-- **`MISSION R1: RULEBOOK & DEAD-FILE CLEANUP` CURRENT**:
-  - Rewrote `AGENTS.md` (`<=60` lines), `BUILD_FAILURE_RULES.md`, `backend/AGENTS.md` (1 line), `GEMINI.md`.
-  - Compressed `EVE_PROJECT_STATE.md` (`<=12KB`, lines `<=200` chars) & `HANDOFF.md` (`<=30` lines).
-  - Archived pre-R1 mission ledger with SHAs & CI URLs in `docs/archive/EVE_PROJECT_STATE_ARCHIVE.md`.
-  - Deleted 13 unreferenced pre-`T0` root/script/workflow files & cleaned `.gitignore` (0 code edits).
+- **`MISSION R1: RULEBOOK & DEAD-FILE CLEANUP` DONE** (`4f1e50eb`..`c012ce35`):
+  - CI [47756274344](https://github.com/vishu762701/eve-app/actions/runs/47756274344) (`72,920,480` B).
+  - Synced `AGENTS.md`, `BUILD_FAILURE_RULES.md`, `backend/AGENTS.md`, `GEMINI.md`, `EVE_PROJECT_STATE.md`.
+  - Archived pre-R1 ledger in `docs/archive/EVE_PROJECT_STATE_ARCHIVE.md`; deleted 13 dead pre-`T0` files.
+- **`MISSION R2: DEAD ANDROID MODULES & TOOLING CLEANUP` DONE** (`9fae80b9`..`da3f093f`):
+  - R2a (`9fae80b9`, CI [47759510798](https://github.com/vishu762701/eve-app/actions/runs/47759510798), `72,920,480` B):
+    deleted `TMessagesProj_AppHuawei`, `TMessagesProj_AppHockeyApp`, `TMessagesProj_AppStandalone`.
+  - R2b (`fec11454`, CI [47761668898](https://github.com/vishu762701/eve-app/actions/runs/47761668898), `72,920,480` B):
+    deleted `android/Tools/`, `android/Dockerfile`, `android/apkdiff.py`, `android/apkfrombundle.py`.
+  - R2c (`da3f093f`, CI [47764317210](https://github.com/vishu762701/eve-app/actions/runs/47764317210), `72,920,480` B):
+    deleted `TMessagesProj_AppTests/` (`tlscheme/` + `TlGen_*`) & unhooked `android/settings.gradle` (~62.89 MB).
 
 ## C. Deployment & Archive Policy
 - Secrets required in Cloudflare/Actions: `OWNER_EMAILS`, AI keys, `TELEGRAM_BOT_TOKEN`,
