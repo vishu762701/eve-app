@@ -1,9 +1,9 @@
 # EVE Project State
 
 ## Current Work Position
-**MISSION C4 (EVE DEAD CODE CLEANUP & OBSERVATIONS SYNC) READY FOR SINGLE CI.** Removed 34 verified
-zero-caller items + 3 cascade methods/consts/imports under `org/telegram/ui/eve/*` (`a87e162d`),
-kept 3 live lambda/param types + 9 owner-decision items, updated `docs/OBSERVATIONS.md`.
+**ANNOUNCEMENTS NATIVE POLISH COMMITTED (`38bf12e9`..`f82622f1`), READY FOR SINGLE CI.**
+Fixed SWR empty/cached paint + silent `/events` delta + `endReached` skeleton settle, compact
+`Theme`/`Stamps`/native `Clear history` menu, student bottom margin & hidden `✓✓` ticks.
 
 ## A. Project Identity
 - Repo: https://github.com/vishu762701/eve-app (`main`). Upstream Telegram: `21f7d109da6ab3506c9e9577f98c6a38771ab335`.
@@ -53,10 +53,14 @@ kept 3 live lambda/param types + 9 owner-decision items, updated `docs/OBSERVATI
   - C3b (`2d01926e`): added `drainVirtualTransportIoExecutor()` in `EveVirtualRoomsPhaseATest` `@After tearDown()`.
   - C3c (`78346999`) + `24feb5d1`: seeded `docs/OBSERVATIONS.md`; added 1–3 line upstream hook & observation rules in `AGENTS.md`.
   - C3d/C3e audits: `46` `ui/eve/*` zero-ref items, `0` unmatched Android HTTP calls; `setup-gradle@v4` heap log & absent `release.keystore`.
-- **`MISSION C4: EVE DEAD CODE CLEANUP & OBSERVATIONS` COMMITTED** (`a87e162d` + docs sync, single push):
+- **`MISSION C4: EVE DEAD CODE CLEANUP & OBSERVATIONS` COMMITTED** (`a87e162d`..`2b80027b`):
   - C4a (`a87e162d`): cut 34 dead items + `ALL_SECTIONS`/`walkDir`/`deleteChildren` + 7 cascade imports (`384` lines); kept 3 live types (`StringConsumer`, `AssetFetcher`, `ProgressListener`).
   - C4b confirm: kept all 9 owner-decision symbols untouched (`EveAuthManager`, `EveExamRepository`, `EveVirtualPeerRegistry`).
-  - C4c docs: closed `OBS-10`, added `OBS-12`..`OBS-20` (`open - owner decision`) & `OBS-21` in `docs/OBSERVATIONS.md`; synced state.
+  - C4c (`2b80027b`): closed `OBS-10`, added `OBS-12`..`OBS-20` (`open - owner decision`) & `OBS-21` in `docs/OBSERVATIONS.md`; synced state.
+- **`ANNOUNCEMENTS NATIVE POLISH` COMMITTED** (`38bf12e9`..`f82622f1`):
+  - `38bf12e9`: SWR fast-path now paints cached empty (`0`-msg) & in-memory snapshots immediately; reopens run silent `/events?after=` delta + `persistSwrState`.
+  - `955928de`: `ChatActivity` settles `endReached` on virtual `isEnd`, renames `Theme`/`Stamps`, shows native `Clear history` + `AlertsCreator`, adds student `dp(18)` bottom pad & hides `✓✓`.
+  - `f82622f1`: Added Robolectric tests for empty/1-msg SWR, silent delta, student ticks + backend `PUT /api/rooms/announcements` 403 RBAC (`461/461` backend, `35/35` Python pass).
 
 ## C. Deployment & Archive Policy
 - Secrets required in Cloudflare/Actions: `OWNER_EMAILS`, AI keys, `TELEGRAM_BOT_TOKEN`,

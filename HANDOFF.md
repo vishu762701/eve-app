@@ -1,6 +1,7 @@
 # EVE App Handoff (Authoritative Base = `android/` & `backend/`)
-- **Branch**: `main` — **Mission C4** (`a87e162d` + C4c docs commit, single push).
+- **Branch**: `main` — **Announcements Native Polish** (`38bf12e9`..`f82622f1` + docs commit, single batch push).
 - **Baseline Green Build**: C3 CI [run 47809452565](https://github.com/vishu762701/eve-app/actions/runs/47809452565) (`Eve-debug-apk` `72,922,368` B, backend `461` pass).
-- **Worker Deployed**: Check `deploy-worker.yml` (last observed: `47806523701` on `1d7b2cbd`; C4 made zero `backend/src` changes, while C3a `1c4ee2a2` needs Worker deploy if not run yet).
-- **Mission C4**: Cut 34 zero-caller items + cascade cleanup in `ui/eve/*` (`a87e162d`), kept 3 live types + 9 owner-decision items, updated `docs/OBSERVATIONS.md` (`OBS-10` closed, `OBS-12..21` added).
-- **Next for Owner**: Verify green Mission C4 CI, review `open - owner decision` items (`OBS-12..20`), plan `release.keystore` / CI updates.
+- **Announcements Loading & Cache (`38bf12e9`, `955928de`)**: SWR paints cached `0`-msg & N-msg snapshots immediately, `endReached` settles on virtual `isEnd` (no stuck shimmer), reopens run silent `/events?after=` delta.
+- **3-Dot Menu, Clear History, Student Polish (`955928de`)**: Compact `Theme`/`Stamps`, native `Clear history` (`R.drawable.msg_clear` + `AlertsCreator`) kept visible for Admins in `checkActionBarMenu`, student `dp(18)` bottom margin & hidden `✓✓` ticks.
+- **Local Verification (`f82622f1`)**: Backend `tsc --noEmit` + `461/461` tests pass (incl. student `PUT /api/rooms/announcements` 403 RBAC), Python verifier `35/35` OK, `PURITY_ERRORS: []`.
+- **Next for Owner**: Verify green CI APK run, deploy Worker if needed, and visual-check Announcements shimmer, 3-dot menu (`Theme`/`Stamps`/`Clear history`), and student bottom margin/ticks on device.

@@ -20,3 +20,5 @@ OBS-18 | android/TMessagesProj/src/main/java/org/telegram/ui/eve/exams/EveExamRe
 OBS-19 | android/TMessagesProj/src/main/java/org/telegram/ui/eve/exams/EveExamRepository.java:54 | Unused ExamTestsCallback interface (referenced at L523) | open - owner decision | C4
 OBS-20 | android/TMessagesProj/src/main/java/org/telegram/ui/eve/rooms/EveVirtualPeerRegistry.java:49 | Unused VIRTUAL_USER_ID_MAX range constant | open - owner decision | C4
 OBS-21 | EveAdminConfig.java:185,198;EveAdminExamAnalytics:3;EmojiHelper:13;PackCache:7 | CacheStats class, 4 pre-existing unused imports, setSectionVisible unused | open | C4
+OBS-22 | android/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java:1885-1887 | Date-header tap dialog still uses "Hide Date Stamps" text outside 3-dot menu | open | Announcements Polish
+OBS-23 | android/TMessagesProj/src/main/java/org/telegram/ui/eve/rooms/EveVirtualChatTransport.java:1910,1934 | upsertSwrMessage and removeSwrMessages duplicate SWR JSON rewrite logic alongside persistSwrState | open | Announcements Polish
