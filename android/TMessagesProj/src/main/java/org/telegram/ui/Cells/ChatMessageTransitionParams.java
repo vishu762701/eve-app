@@ -1015,22 +1015,26 @@ public class ChatMessageTransitionParams {
     }
 
     public int createStatusDrawableParams() {
-        if (cell.currentMessageObject.isOutOwner()) {
+        return createStatusDrawableParams(cell.currentMessageObject);
+    }
+
+    public static int createStatusDrawableParams(MessageObject messageObject) {
+        if (messageObject != null && messageObject.isOutOwner()) {
             boolean drawCheck1 = false;
             boolean drawCheck2 = false;
             boolean drawClock = false;
             boolean drawError = false;
 
-            if (cell.currentMessageObject.isSending() || cell.currentMessageObject.isEditing()) {
+            if (messageObject.isSending() || messageObject.isEditing()) {
                 drawCheck2 = false;
                 drawClock = true;
                 drawError = false;
-            } else if (cell.currentMessageObject.isSendError()) {
+            } else if (messageObject.isSendError()) {
                 drawCheck2 = false;
                 drawClock = false;
                 drawError = true;
-            } else if (cell.currentMessageObject.isSent()) {
-                if (!cell.currentMessageObject.scheduled && !cell.currentMessageObject.isUnread()) {
+            } else if (messageObject.isSent()) {
+                if (!messageObject.scheduled && !messageObject.isUnread()) {
                     drawCheck1 = true;
                 } else {
                     drawCheck1 = false;
@@ -1039,20 +1043,21 @@ public class ChatMessageTransitionParams {
                 drawClock = false;
                 drawError = false;
             }
-            if (cell.currentMessageObject.notime || cell.currentMessageObject.isQuickReply()) {
+            if (messageObject.notime || messageObject.isQuickReply()) {
                 drawCheck1 = false;
                 drawCheck2 = false;
                 drawClock = false;
-            } else if (org.telegram.ui.eve.rooms.EveVirtualMessageMapper.shouldHideOutgoingChecks(cell.currentMessageObject)) {
+            } else if (org.telegram.ui.eve.rooms.EveVirtualMessageMapper.shouldHideOutgoingChecks(messageObject)) {
                 drawCheck1 = false;
                 drawCheck2 = false;
             }
             return (drawCheck1 ? 1 : 0) | (drawCheck2 ? 2 : 0) | (drawClock ? 4 : 0) | (drawError ? 8 : 0);
-        } else {
-            boolean drawClock = cell.currentMessageObject.isSending() || cell.currentMessageObject.isEditing();
-            boolean drawError = cell.currentMessageObject.isSendError();
+        } else if (messageObject != null) {
+            boolean drawClock = messageObject.isSending() || messageObject.isEditing();
+            boolean drawError = messageObject.isSendError();
 
             return (drawClock ? 4 : 0) | (drawError ? 8 : 0);
         }
+        return 0;
     }
 }

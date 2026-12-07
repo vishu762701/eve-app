@@ -38,7 +38,6 @@ import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.UserConfig;
 import org.telegram.tgnet.TLRPC;
 import org.telegram.ui.ActionBar.BaseFragment;
-import org.telegram.ui.Cells.ChatMessageCell;
 import org.telegram.ui.ChatActivity;
 import org.telegram.ui.Components.AnimatedEmojiSpan;
 import org.telegram.ui.Components.ChatActivityEnterView;
@@ -764,25 +763,17 @@ public class EveVirtualRoomsPhaseATest {
                     0, EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID, emojiOnlyJson, null);
             assertTrue(obj.isOutOwner());
 
-            Field unsafeField = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
-            unsafeField.setAccessible(true);
-            sun.misc.Unsafe unsafe = (sun.misc.Unsafe) unsafeField.get(null);
-            ChatMessageCell cell = (ChatMessageCell) unsafe.allocateInstance(ChatMessageCell.class);
-            Field curMsgField = ChatMessageCell.class.getDeclaredField("currentMessageObject");
-            curMsgField.setAccessible(true);
-            curMsgField.set(cell, obj);
-            org.telegram.ui.Cells.ChatMessageTransitionParams tp =
-                    new org.telegram.ui.Cells.ChatMessageTransitionParams(cell);
-
             // Student: right-aligned emoji/sticker hides ✓✓ checkmarks
             ShadowEveAdminConfig.adminOverride = false;
             assertTrue(EveVirtualMessageMapper.shouldHideOutgoingChecks(obj));
-            assertEquals("Student must NOT show outgoing check ticks", 0, tp.createStatusDrawableParams() & 3);
+            assertEquals("Student must NOT show outgoing check ticks", 0,
+                    org.telegram.ui.Cells.ChatMessageTransitionParams.createStatusDrawableParams(obj) & 3);
 
             // Admin: checkmarks remain enabled
             ShadowEveAdminConfig.adminOverride = true;
             assertFalse(EveVirtualMessageMapper.shouldHideOutgoingChecks(obj));
-            assertEquals("Admin keeps outgoing check ticks", 3, tp.createStatusDrawableParams() & 3);
+            assertEquals("Admin keeps outgoing check ticks", 3,
+                    org.telegram.ui.Cells.ChatMessageTransitionParams.createStatusDrawableParams(obj) & 3);
         } finally {
             ShadowEveAdminConfig.adminOverride = false;
         }
