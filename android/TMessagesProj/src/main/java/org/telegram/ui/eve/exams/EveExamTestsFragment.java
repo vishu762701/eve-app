@@ -872,8 +872,66 @@ public class EveExamTestsFragment extends BaseFragment {
         metaView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
         metaView.setLineSpacing(dp(3), 1f);
         metaView.setTextColor(Theme.getColor(Theme.key_dialogTextGray3, rp));
-        metaView.setPadding(dp(20), 0, dp(20), dp(12));
+        metaView.setPadding(dp(20), 0, dp(20), dp(10));
         sheetContainer.addView(metaView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        final EveExamRepository repo = EveExamRepository.getInstance();
+        final String[] pickedLang = new String[] {
+                (exam != null && exam.isHindiOnly()) ? "hindi" : repo.getPreferredTestLanguage()
+        };
+        if (exam == null || !exam.isHindiOnly()) {
+            LinearLayout langRow = new LinearLayout(activity);
+            langRow.setOrientation(LinearLayout.HORIZONTAL);
+            langRow.setGravity(Gravity.CENTER_VERTICAL);
+            langRow.setPadding(dp(20), dp(4), dp(20), dp(12));
+
+            TextView langTitle = new TextView(activity);
+            langTitle.setText(exam != null && exam.isBilingual() ? "Language (Bilingual)" : "Test Language");
+            langTitle.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
+            langTitle.setTypeface(AndroidUtilities.bold());
+            langTitle.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, rp));
+            langRow.addView(langTitle, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
+
+            TextView enChip = new TextView(activity);
+            TextView hiChip = new TextView(activity);
+            enChip.setText("English");
+            hiChip.setText("Hindi");
+            enChip.setGravity(Gravity.CENTER);
+            hiChip.setGravity(Gravity.CENTER);
+            enChip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+            hiChip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+            enChip.setTypeface(AndroidUtilities.bold());
+            hiChip.setTypeface(AndroidUtilities.bold());
+            enChip.setPadding(dp(12), dp(6), dp(12), dp(6));
+            hiChip.setPadding(dp(12), dp(6), dp(12), dp(6));
+
+            Runnable syncLangChips = () -> {
+                boolean isHi = "hindi".equals(pickedLang[0]);
+                int activeBg = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
+                int activeFg = Theme.getColor(Theme.key_featuredStickers_buttonText, rp);
+                int idleBg = Theme.getColor(Theme.key_windowBackgroundGray, rp);
+                int idleFg = Theme.getColor(Theme.key_dialogTextBlack, rp);
+                enChip.setBackground(Theme.createRoundRectDrawable(dp(10), isHi ? idleBg : activeBg));
+                enChip.setTextColor(isHi ? idleFg : activeFg);
+                hiChip.setBackground(Theme.createRoundRectDrawable(dp(10), isHi ? activeBg : idleBg));
+                hiChip.setTextColor(isHi ? activeFg : idleFg);
+            };
+            syncLangChips.run();
+
+            enChip.setOnClickListener(v -> {
+                pickedLang[0] = "english";
+                repo.setPreferredTestLanguage("english");
+                syncLangChips.run();
+            });
+            hiChip.setOnClickListener(v -> {
+                pickedLang[0] = "hindi";
+                repo.setPreferredTestLanguage("hindi");
+                syncLangChips.run();
+            });
+            langRow.addView(enChip, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 6, 0));
+            langRow.addView(hiChip, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+            sheetContainer.addView(langRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        }
 
         View divider = new View(activity);
         divider.setBackgroundColor(Theme.getColor(Theme.key_divider, rp));
@@ -895,7 +953,7 @@ public class EveExamTestsFragment extends BaseFragment {
         startCell.setIconColor(accentBlue);
         startCell.setOnClickListener(v -> {
             sheet.dismiss();
-            presentFragment(new EveTestPlayerFragment(exam, selected));
+            presentFragment(new EveTestPlayerFragment(exam, selected, "hindi".equals(pickedLang[0])));
         });
         sheetContainer.addView(startCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48));
 

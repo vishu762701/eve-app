@@ -110,6 +110,23 @@ public final class EveAdminExamsRepository {
             String publishMode,
             String generationPrompt,
             String parentExamId) throws EveBackendClient.BackendException {
+        return createExamWithParent(
+                token, examName, category, timeLimitMinutes, questionCount, testNumber,
+                negativeMarkingText, publishMode, generationPrompt, parentExamId, "bilingual");
+    }
+
+    public String createExamWithParent(
+            String token,
+            String examName,
+            String category,
+            int timeLimitMinutes,
+            int questionCount,
+            String testNumber,
+            String negativeMarkingText,
+            String publishMode,
+            String generationPrompt,
+            String parentExamId,
+            @Nullable String aiLanguage) throws EveBackendClient.BackendException {
         JSONObject payload = new JSONObject();
         try {
             payload.put("examName", examName);
@@ -120,6 +137,10 @@ public final class EveAdminExamsRepository {
             payload.put("negativeMarkingText", negativeMarkingText);
             payload.put("publishMode", publishMode);
             payload.put("generationPrompt", generationPrompt != null ? generationPrompt : "");
+            String cleanLang = aiLanguage != null && !aiLanguage.trim().isEmpty()
+                    ? aiLanguage.trim().toLowerCase(Locale.US)
+                    : "bilingual";
+            payload.put("aiLanguage", cleanLang);
             if (parentExamId != null && !parentExamId.trim().isEmpty()) {
                 payload.put("parentExamId", parentExamId.trim());
             }
@@ -144,6 +165,24 @@ public final class EveAdminExamsRepository {
             Map<String, Double> cutoffs,
             Boolean autoGenEnabled,
             String autoGenTime) throws EveBackendClient.BackendException {
+        updateExamSettings(
+                token, examId, examName, category, timeLimitMinutes, questionCount,
+                negativeMarkingText, publishMode, cutoffs, autoGenEnabled, autoGenTime, null);
+    }
+
+    public void updateExamSettings(
+            String token,
+            String examId,
+            String examName,
+            String category,
+            int timeLimitMinutes,
+            int questionCount,
+            String negativeMarkingText,
+            String publishMode,
+            Map<String, Double> cutoffs,
+            Boolean autoGenEnabled,
+            String autoGenTime,
+            @Nullable String aiLanguage) throws EveBackendClient.BackendException {
         JSONObject payload = new JSONObject();
         try {
             payload.put("examName", examName);
@@ -152,6 +191,9 @@ public final class EveAdminExamsRepository {
             payload.put("questionCount", questionCount);
             payload.put("negativeMarkingText", negativeMarkingText);
             payload.put("publishMode", publishMode);
+            if (aiLanguage != null && !aiLanguage.trim().isEmpty()) {
+                payload.put("aiLanguage", aiLanguage.trim().toLowerCase(Locale.US));
+            }
             if (cutoffs != null) {
                 JSONObject cutoffsObj = new JSONObject();
                 for (Map.Entry<String, Double> e : cutoffs.entrySet()) {

@@ -622,4 +622,69 @@ public class EveStudentExamExecutionTest {
                         null);
         assertNotNull(examThemeEditor);
     }
+
+    @Test
+    public void dynamicCutoffsAndBilingualPreferences_endToEndContracts() throws Exception {
+        // 1. Parse live dynamicCutoffs + cutoffSource from /api/leaderboard/stats payload
+        JSONObject statsJson = new JSONObject("{"
+                + "\"participants\":42,\"topperScore\":141.5,\"averageScore\":98.4,"
+                + "\"myRank\":7,\"myScore\":120.0,\"myTimeSeconds\":1520,\"myPercentile\":85.4,"
+                + "\"cutoffSource\":\"auto\","
+                + "\"dynamicCutoffs\":{\"General\":112.5,\"OBC\":101.5,\"EWS\":104.5,\"SC\":90.0,\"ST\":83.5}"
+                + "}");
+        EveExamModels.LeaderboardStats stats = EveExamRepository.parseLeaderboardStats(statsJson);
+        assertNotNull(stats);
+        assertEquals("auto", stats.cutoffSource);
+        assertEquals(Double.valueOf(101.5), stats.getCutoffForCategory("OBC"));
+        assertEquals(Double.valueOf(112.5), stats.getCutoffForCategory("UnknownCategory"));
+
+        // 2. Manual override on ExamSummary takes precedence; missing manual cutoff falls back to live dynamic cutoff
+        EveExamModels.ExamSummary dynamicExam = new EveExamModels.ExamSummary(
+                "ex-dyn", "SSC CGL Tier 1", 60, "SSC", 100, "Mock 1", "0.25", "", "live",
+                0L, 1, "Mock 1", 0);
+        assertTrue(dynamicExam.isBilingual());
+        assertEquals("bilingual", dynamicExam.aiLanguage);
+        assertEquals(Double.valueOf(101.5),
+                EveTestResultFragment.resolveCutoffForStudent(dynamicExam, stats, "OBC"));
+        EveTestResultFragment.CutoffEvaluation autoEval = EveTestResultFragment.evaluateCutoffStatus(
+                105.0, "OBC", EveTestResultFragment.resolveCutoffForStudent(dynamicExam, stats, "OBC"), true, false);
+        assertTrue(autoEval.hasCutoff);
+        assertTrue(autoEval.cleared);
+        assertTrue(autoEval.isDynamic);
+        assertFalse(autoEval.calibrating);
+        assertTrue(autoEval.label.startsWith("Auto Cutoff (OBC)"));
+
+        EveTestResultFragment.CutoffEvaluation calEval = EveTestResultFragment.evaluateCutoffStatus(
+                105.0, "OBC", null, true, true);
+        assertTrue(calEval.hasCutoff);
+        assertTrue(calEval.calibrating);
+        assertTrue(calEval.label.contains("Calibrating"));
+
+        Map<String, Double> manualMap = new HashMap<>();
+        manualMap.put("OBC", 110.0);
+        EveExamModels.ExamSummary manualExam = new EveExamModels.ExamSummary(
+                "ex-man", "SSC CGL Tier 1", 60, "SSC", 100, "Mock 1", "0.25", "", "live",
+                0L, 1, "Mock 1", 0, false, "", "", -1, "", "", manualMap, 1, "english");
+        assertFalse(manualExam.isBilingual());
+        assertEquals(Double.valueOf(110.0),
+                EveTestResultFragment.resolveCutoffForStudent(manualExam, stats, "OBC"));
+        EveTestResultFragment.CutoffEvaluation manEval = EveTestResultFragment.evaluateCutoffStatus(
+                105.0, "OBC", 110.0, false, false);
+        assertTrue(manEval.label.startsWith("Target Cutoff (OBC)"));
+
+        // 3. Test Player bilingual constructor + Admin manual cutoff override toggle builder
+        EveExamModels.GeneratedTestSummary launchTest = new EveExamModels.GeneratedTestSummary(
+                "t-dyn", "ex-dyn", "Mock 1", "Mock 1", "live", 100, 0L, 0L);
+        EveTestPlayerFragment playerHi = new EveTestPlayerFragment(dynamicExam, launchTest, true);
+        assertNotNull(playerHi);
+
+        String[] cats = new String[] { "General", "OBC", "SC", "ST", "EWS" };
+        String[] rawVals = new String[] { "115", "105.5", "", "abc", "108" };
+        assertTrue(org.telegram.ui.eve.admin.EveAdminExamDialogs.buildCutoffOverrideMap(false, cats, rawVals).isEmpty());
+        Map<String, Double> builtManual = org.telegram.ui.eve.admin.EveAdminExamDialogs.buildCutoffOverrideMap(true, cats, rawVals);
+        assertEquals(Double.valueOf(115.0), builtManual.get("General"));
+        assertEquals(Double.valueOf(105.5), builtManual.get("OBC"));
+        assertEquals(Double.valueOf(108.0), builtManual.get("EWS"));
+        assertFalse(builtManual.containsKey("ST"));
+    }
 }

@@ -410,6 +410,8 @@ telegramMiniAppApi.post("/exams", async (c) => {
     .first();
   if (dup) return c.json({ success: false, error: "Exam with this name already exists here" }, 409);
 
+  const rawLang = String(body.aiLanguage || "bilingual").trim().toLowerCase();
+  const aiLanguage = rawLang === "english" || rawLang === "hindi" || rawLang === "bilingual" ? rawLang : "bilingual";
   const id = crypto.randomUUID();
   const insStmt = db
     .prepare(
@@ -426,7 +428,7 @@ telegramMiniAppApi.post("/exams", async (c) => {
       negParsed.value,
       parentExamId,
       publishMode,
-      "english",
+      aiLanguage,
       "mixed"
     );
   const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {

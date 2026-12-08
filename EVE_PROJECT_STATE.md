@@ -1,9 +1,9 @@
 # EVE Project State
 
 ## Current Work Position
-**ADMIN SUITE POLISH COMMITTED (Control Center, Exams, Exam Detail, Leaderboard), READY FOR CI.**
-Fixed Control Center Owner badge/icons/top-scrim, pinned Exams horizontal tabs, redesigned compact
-Exam Detail with 3-dot `ItemOptions`, fixed `tg_anim_st:` crash + HD rendering, and added 3 apply scopes.
+**DYNAMIC AUTO-CUTOFFS, BILINGUAL TESTS & BULK STICKER FIX READY FOR CI.**
+Added dynamic category auto-cutoffs from live student scores (with optional manual override),
+Bilingual (`EN + HI`) exam defaults + student launch/in-test/review switcher, and bulk animated DP fix.
 
 ## A. Project Identity
 - Repo: https://github.com/vishu762701/eve-app (`main`). Upstream Telegram: `21f7d109da6ab3506c9e9577f98c6a38771ab335`.
@@ -79,10 +79,14 @@ Exam Detail with 3-dot `ItemOptions`, fixed `tg_anim_st:` crash + HD rendering, 
     (`EveAdminControlCenterTest.java:796` missing `org.telegram.ui.eve.admin.` prefix); fixed in `04d42e4c`.
   - CI [47976951074](https://github.com/vishu762701/eve-app/actions/runs/47976951074) (`04d42e4c`) failed `JAVA_EVE`
     (`EveAdminMission5FragmentsSmokeTest.java:267` expected 14->13 rows; `EveAuthSuiteTest.java:503` `lottie_meta.bin` absent in Robolectric); fixed cleanly.
-- **`ADMIN SUITE POLISH (CONTROL CENTER, EXAMS, EXAM DETAIL, LEADERBOARD)`**:
+- **`ADMIN SUITE POLISH`** (`45dbdff9`, CI [48005536980](https://github.com/vishu762701/eve-app/actions/runs/48005536980)):
   - Control Center & Chrome: `/api/auth/me` `isOwner`, updated icons/subtitles, solid-top fade scrim (`EveAdminUiChrome`), `AvatarRowCell` inline `[tg_emoji:...]` rendering.
   - Exams & Exam Detail: `"Exams"` header, pinned `ViewPagerFixed.TabsView`, upgraded long-press `ItemOptions`, 5-icon `Publish Mode`; compact `Exam Detail` with top `Sub-Exams`, switch-only `Auto-Generation`, `Question Bank` count badge, top-right `⋮` overflow.
   - Leaderboard & Stickers: Fixed subtitle/preview overlap, HD `256_256`/`CACHE_TYPE_AVATAR_CONSTRUCTOR_PREVIEW2` icons, `tg_anim_st:` crash guards (`ChatAttachAlertPhotoLayout`, `VectorAvatarThumbDrawable`, `ImageUpdater`, `EveTelegramAvatarPicker`), 3 apply scopes + `CheckBoxCell` multi-select + backend `examIds`.
+- **`DYNAMIC AUTO-CUTOFF, BILINGUAL TESTS & BULK STICKER FIX`**:
+  - Dynamic Auto-Cutoff (`leaderboard.ts`, `EveAdminExamDialogs`, `EveTestResultFragment`, `EveLeaderboardFragment`): auto-computes `General/OBC/EWS/SC/ST` cutoffs from live `leaderboard` + `users.category`; replaces inline manual cutoff inputs with optional override toggle.
+  - Bilingual Exam Experience (`exams.ts`, `telegramMiniApp.ts`, `EveExamTestsFragment`, `EveTestPlayerFragment`, `EveTestResultFragment`): defaults new exams to `"bilingual"`, adds pre-test language selector + persisted pref & instant `EN ↔ HI` pills in Player & Solutions.
+  - Bulk Animated Sticker Fix (`EveAdminExamDetailFragment`, `EveAdminGeneratedTestsFragment`, `EveAdminDialogUi`): handles empty PNG fallback bytes via `bulkSetExamTestsAvatarEmoji` / `setGeneratedTestAvatarEmoji`.
 
 ## C. Deployment & Archive Policy
 - Secrets required in Cloudflare/Actions: `OWNER_EMAILS`, AI keys, `TELEGRAM_BOT_TOKEN`,

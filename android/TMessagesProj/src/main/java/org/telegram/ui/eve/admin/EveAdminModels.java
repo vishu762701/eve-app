@@ -480,11 +480,27 @@ public final class EveAdminModels {
                 Map<String, Double> nextCutoffs,
                 boolean nextAutoGenEnabled,
                 String nextAutoGenTime) {
+            return withExtendedSettings(
+                    nextName, nextCategory, nextTimeLimit, nextQuestionCount, nextNegMarking,
+                    nextPublishMode, nextCutoffs, nextAutoGenEnabled, nextAutoGenTime, aiLanguage);
+        }
+
+        public AdminExamItem withExtendedSettings(
+                String nextName,
+                String nextCategory,
+                int nextTimeLimit,
+                int nextQuestionCount,
+                String nextNegMarking,
+                String nextPublishMode,
+                Map<String, Double> nextCutoffs,
+                boolean nextAutoGenEnabled,
+                String nextAutoGenTime,
+                String nextAiLanguage) {
             return new AdminExamItem(
                     id, nextName, nextCategory, nextTimeLimit, nextQuestionCount, testNumber,
                     nextNegMarking, nextPublishMode, generationPrompt, parentExamId,
                     syllabusFileName, syllabusUrl, imageUrl, avatarUrl, avatarEmoji, avatarColor,
-                    aiPrompt, aiLanguage, aiDifficulty, nextCutoffs, nextAutoGenEnabled, nextAutoGenTime,
+                    aiPrompt, nextAiLanguage, aiDifficulty, nextCutoffs, nextAutoGenEnabled, nextAutoGenTime,
                     lastGeneratedDate, lastGenerationStatus, lastGenerationError, lastGenerationTimeMs,
                     syllabusSizeBytes, syllabusUploadedAtMs, displayOrder, autoGenCount, leaderboardTheme, bankQuestionCount);
         }

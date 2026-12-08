@@ -226,11 +226,27 @@ public final class EveAdminRepository {
                 testNumber, negativeMarkingText, publishMode, generationPrompt, parentExamId);
     }
 
+    public String createExamWithParent(
+            String token, String examName, String category, int timeLimitMinutes, int questionCount,
+            String testNumber, String negativeMarkingText, String publishMode, String generationPrompt,
+            String parentExamId, String aiLanguage) throws EveBackendClient.BackendException {
+        return exams.createExamWithParent(token, examName, category, timeLimitMinutes, questionCount,
+                testNumber, negativeMarkingText, publishMode, generationPrompt, parentExamId, aiLanguage);
+    }
+
     public String createExam(
             String token, String examName, String category, int timeLimitMinutes, int questionCount,
             String testNumber, String negativeMarkingText, String publishMode, String generationPrompt) throws EveBackendClient.BackendException {
         return exams.createExamWithParent(token, examName, category, timeLimitMinutes, questionCount,
                 testNumber, negativeMarkingText, publishMode, generationPrompt, null);
+    }
+
+    public String createExam(
+            String token, String examName, String category, int timeLimitMinutes, int questionCount,
+            String testNumber, String negativeMarkingText, String publishMode, String generationPrompt,
+            String aiLanguage) throws EveBackendClient.BackendException {
+        return exams.createExamWithParent(token, examName, category, timeLimitMinutes, questionCount,
+                testNumber, negativeMarkingText, publishMode, generationPrompt, null, aiLanguage);
     }
 
     public void updateExam(
@@ -246,6 +262,14 @@ public final class EveAdminRepository {
             Map<String, Double> cutoffs, Boolean autoGenEnabled, String autoGenTime) throws EveBackendClient.BackendException {
         exams.updateExamSettings(token, examId, examName, category, timeLimitMinutes, questionCount,
                 negativeMarkingText, publishMode, cutoffs, autoGenEnabled, autoGenTime);
+    }
+
+    public void updateExamSettings(
+            String token, String examId, String examName, String category, int timeLimitMinutes,
+            int questionCount, String negativeMarkingText, String publishMode,
+            Map<String, Double> cutoffs, Boolean autoGenEnabled, String autoGenTime, String aiLanguage) throws EveBackendClient.BackendException {
+        exams.updateExamSettings(token, examId, examName, category, timeLimitMinutes, questionCount,
+                negativeMarkingText, publishMode, cutoffs, autoGenEnabled, autoGenTime, aiLanguage);
     }
 
     public void updateExamAutoGenCount(String token, String examId, int autoGenCount) throws EveBackendClient.BackendException {

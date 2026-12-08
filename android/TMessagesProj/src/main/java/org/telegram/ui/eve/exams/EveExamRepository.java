@@ -127,6 +127,53 @@ public final class EveExamRepository {
     private volatile Set<String> pinnedExamIds = Collections.emptySet();
     private volatile long lastSuccessLoadMs;
 
+    private volatile String preferredTestLanguageCache;
+
+    public String getPreferredTestLanguage() {
+        String cached = preferredTestLanguageCache;
+        if ("hindi".equals(cached) || "english".equals(cached)) {
+            return cached;
+        }
+        try {
+            Context ctx = ApplicationLoader.applicationContext;
+            if (ctx != null) {
+                String saved = ctx.getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE)
+                        .getString("preferred_test_lang", "");
+                if ("hindi".equalsIgnoreCase(saved) || "english".equalsIgnoreCase(saved)) {
+                    preferredTestLanguageCache = saved.toLowerCase();
+                    return preferredTestLanguageCache;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        boolean defaultHindi = false;
+        try {
+            defaultHindi = org.telegram.messenger.LocaleController.isHindiSelected();
+        } catch (Throwable ignored) {
+        }
+        preferredTestLanguageCache = defaultHindi ? "hindi" : "english";
+        return preferredTestLanguageCache;
+    }
+
+    public void setPreferredTestLanguage(String lang) {
+        String normalized = "hindi".equalsIgnoreCase(lang) ? "hindi" : "english";
+        preferredTestLanguageCache = normalized;
+        try {
+            Context ctx = ApplicationLoader.applicationContext;
+            if (ctx != null) {
+                ctx.getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE)
+                        .edit()
+                        .putString("preferred_test_lang", normalized)
+                        .apply();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public boolean isHindiPreferred() {
+        return "hindi".equals(getPreferredTestLanguage());
+    }
+
     private EveExamRepository() {
         this.backendClient = new EveBackendClient();
         hydrateFromDiskCache();
@@ -1716,6 +1763,14 @@ public final class EveExamRepository {
         Double myScore = obj.isNull("myScore") ? null : obj.optDouble("myScore", 0.0);
         Integer myTime = obj.isNull("myTimeSeconds") ? null : obj.optInt("myTimeSeconds", 0);
         Double myPercentile = obj.isNull("myPercentile") ? null : obj.optDouble("myPercentile", 0.0);
+        JSONObject cutoffsObj = obj.optJSONObject("dynamicCutoffs");
+        if (cutoffsObj == null || cutoffsObj.length() == 0) {
+            cutoffsObj = obj.optJSONObject("cutoffs");
+        }
+        Map<String, Double> dynamicCutoffs = parseCutoffsMap(cutoffsObj);
+        String cutoffSource = firstNonEmpty(obj, "mode", "cutoffSource");
+        if (cutoffSource.isEmpty()) cutoffSource = "auto";
+        boolean calibrating = obj.optBoolean("calibrating", false);
         return new EveExamModels.LeaderboardStats(
                 obj.optInt("participants", 0),
                 obj.optDouble("topperScore", 0.0),
@@ -1723,7 +1778,10 @@ public final class EveExamRepository {
                 myRank,
                 myScore,
                 myTime,
-                myPercentile
+                myPercentile,
+                dynamicCutoffs,
+                cutoffSource,
+                calibrating
         );
     }
 
@@ -1900,7 +1958,8 @@ public final class EveExamRepository {
                     firstNonEmpty(obj, "syllabusUrl", "syllabus_url"),
                     firstNonEmpty(obj, "syllabusFileName", "syllabus_file_name"),
                     parseCutoffsMap(obj.optJSONObject("cutoffs")),
-                    Math.max(1, Math.min(10, obj.optInt("autoGenCount", obj.optInt("auto_gen_count", 1))))
+                    Math.max(1, Math.min(10, obj.optInt("autoGenCount", obj.optInt("auto_gen_count", 1)))),
+                    firstNonEmpty(obj, "aiLanguage", "ai_language")
             );
             if (!mainExamsOnly || summary.isMainExam()) {
                 list.add(summary);

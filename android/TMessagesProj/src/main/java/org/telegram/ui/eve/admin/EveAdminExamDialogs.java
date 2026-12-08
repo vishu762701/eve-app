@@ -3,6 +3,7 @@ package org.telegram.ui.eve.admin;
 import android.app.Activity;
 import android.text.InputType;
 import android.text.TextUtils;
+import android.view.View;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -149,15 +150,93 @@ public final class EveAdminExamDialogs {
         });
         container.addView(publishPicker, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 4, 0, 8));
 
-        EveAdminDialogUi.addFieldLabel(activity, container, "Category Cutoffs (optional)", rp);
+        final String[] langLabels = new String[] {
+                "Bilingual (EN + HI)",
+                "English Only",
+                "Hindi Only"
+        };
+        final String[] langValues = new String[] { "bilingual", "english", "hindi" };
+        final String initialLang = existing != null && !TextUtils.isEmpty(existing.aiLanguage)
+                ? existing.aiLanguage.trim().toLowerCase(Locale.US)
+                : "bilingual";
+        final String[] selectedLang = new String[] {
+                ("english".equals(initialLang) || "hindi".equals(initialLang) || "bilingual".equals(initialLang))
+                        ? initialLang
+                        : "bilingual"
+        };
+        EveAdminDialogUi.addFieldLabel(activity, container, "Default Paper Language", rp);
+        TextView langPicker = new TextView(activity);
+        langPicker.setTextSize(15);
+        langPicker.setPadding(AndroidUtilities.dp(12), AndroidUtilities.dp(10), AndroidUtilities.dp(12), AndroidUtilities.dp(10));
+        langPicker.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, rp));
+        langPicker.setBackground(Theme.createRoundRectDrawable(
+                AndroidUtilities.dp(8),
+                Theme.multAlpha(Theme.getColor(Theme.key_dialogTextGray3, rp), 0.10f)));
+        langPicker.setText(formatLanguagePickerLabel(selectedLang[0]) + "  ▾");
+        langPicker.setOnClickListener(v -> {
+            CharSequence[] displayLangs = new CharSequence[langLabels.length];
+            int[] langIcons = new int[] {
+                    R.drawable.msg_translate,
+                    R.drawable.msg_info,
+                    R.drawable.msg_edit
+            };
+            for (int i = 0; i < langValues.length; i++) {
+                displayLangs[i] = (langValues[i].equals(selectedLang[0]) ? "\u2713 " : "") + langLabels[i];
+            }
+            EveAdminDialogUi.showIconActionSheet(
+                    fragment,
+                    "Default Paper Language",
+                    displayLangs,
+                    langIcons,
+                    which -> {
+                        selectedLang[0] = langValues[which];
+                        langPicker.setText(formatLanguagePickerLabel(selectedLang[0]) + "  ▾");
+                    });
+        });
+        container.addView(langPicker, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 4, 0, 8));
+
+        EveAdminDialogUi.addFieldLabel(activity, container, "Cutoff Mode", rp);
+        final boolean[] isManualCutoff = new boolean[] { existing != null && !existing.cutoffs.isEmpty() };
+        TextView cutoffModePicker = new TextView(activity);
+        cutoffModePicker.setTextSize(15);
+        cutoffModePicker.setPadding(AndroidUtilities.dp(12), AndroidUtilities.dp(10), AndroidUtilities.dp(12), AndroidUtilities.dp(10));
+        cutoffModePicker.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, rp));
+        cutoffModePicker.setBackground(Theme.createRoundRectDrawable(
+                AndroidUtilities.dp(8),
+                Theme.multAlpha(Theme.getColor(Theme.key_dialogTextGray3, rp), 0.10f)));
+        cutoffModePicker.setText((isManualCutoff[0] ? "Manual Override" : "Auto (From Student Scores)") + "  ▾");
+
         final String[] cutoffCats = new String[] { "General", "OBC", "SC", "ST", "EWS" };
         final EditText[] cutoffInputs = new EditText[cutoffCats.length];
+        LinearLayout manualCutoffsBox = new LinearLayout(activity);
+        manualCutoffsBox.setOrientation(LinearLayout.VERTICAL);
+        manualCutoffsBox.setVisibility(isManualCutoff[0] ? View.VISIBLE : View.GONE);
         for (int i = 0; i < cutoffCats.length; i++) {
             Double existingVal = existing != null ? existing.getCutoffForCategory(cutoffCats[i]) : null;
             String valStr = existingVal != null ? String.valueOf(existingVal) : "";
-            cutoffInputs[i] = EveAdminDialogUi.addField(activity, container, cutoffCats[i] + " Cutoff", valStr,
+            cutoffInputs[i] = EveAdminDialogUi.addField(activity, manualCutoffsBox, cutoffCats[i] + " Override", valStr,
                     InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL, rp);
         }
+
+        cutoffModePicker.setOnClickListener(v -> {
+            CharSequence[] cutoffModeLabels = new CharSequence[] {
+                    (!isManualCutoff[0] ? "\u2713 " : "") + "Auto (From Student Scores)",
+                    (isManualCutoff[0] ? "\u2713 " : "") + "Manual Override"
+            };
+            int[] cutoffModeIcons = new int[] { R.drawable.msg_stats, R.drawable.msg_edit };
+            EveAdminDialogUi.showIconActionSheet(
+                    fragment,
+                    "Select Cutoff Mode",
+                    cutoffModeLabels,
+                    cutoffModeIcons,
+                    which -> {
+                        isManualCutoff[0] = which == 1;
+                        cutoffModePicker.setText((isManualCutoff[0] ? "Manual Override" : "Auto (From Student Scores)") + "  ▾");
+                        manualCutoffsBox.setVisibility(isManualCutoff[0] ? View.VISIBLE : View.GONE);
+                    });
+        });
+        container.addView(cutoffModePicker, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 4, 0, 6));
+        container.addView(manualCutoffsBox, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
         TextCheckCell autoGenCheck = new TextCheckCell(activity);
         boolean initialAutoGen = existing != null && existing.autoGenerationEnabled;
@@ -219,20 +298,13 @@ public final class EveAdminExamDialogs {
                     : selectedNeg[0];
             String mode = selectedMode[0];
             String prompt = promptInput != null ? EveAdminDialogUi.text(promptInput) : "";
-            java.util.Map<String, Double> cutoffsMap = new java.util.LinkedHashMap<>();
+            String[] rawCutoffStrings = new String[cutoffCats.length];
             for (int i = 0; i < cutoffCats.length; i++) {
-                String rawCut = EveAdminDialogUi.text(cutoffInputs[i]);
-                if (!rawCut.isEmpty()) {
-                    try {
-                        double val = Double.parseDouble(rawCut);
-                        if (!Double.isNaN(val) && !Double.isInfinite(val) && val >= 0.0) {
-                            cutoffsMap.put(cutoffCats[i], val);
-                        }
-                    } catch (NumberFormatException ignored) {
-                        // Non-numeric optional cutoff input is ignored cleanly.
-                    }
-                }
+                rawCutoffStrings[i] = EveAdminDialogUi.text(cutoffInputs[i]);
             }
+            java.util.Map<String, Double> cutoffsMap = buildCutoffOverrideMap(
+                    isManualCutoff[0], cutoffCats, rawCutoffStrings);
+            String langVal = selectedLang[0];
             boolean autoGenOn = autoGenCheck.isChecked();
             String autoGenTimeVal = selectedTime[0];
             if (name.isEmpty()) {
@@ -246,14 +318,14 @@ public final class EveAdminExamDialogs {
             });
             repo.runWithAdminToken(cb, token -> {
                 if (existing == null) {
-                    String id = repo.createExam(token, name, category, minutes, qCount, "Mock 1", neg, mode, prompt);
+                    String id = repo.createExam(token, name, category, minutes, qCount, "Mock 1", neg, mode, prompt, langVal);
                     if (!cutoffsMap.isEmpty() || !autoGenOn || !"00:00".equals(autoGenTimeVal)) {
-                        repo.updateExamSettings(token, id, name, category, minutes, qCount, neg, mode, cutoffsMap, autoGenOn, autoGenTimeVal);
+                        repo.updateExamSettings(token, id, name, category, minutes, qCount, neg, mode, cutoffsMap, autoGenOn, autoGenTimeVal, langVal);
                     }
                     repo.postSuccess(cb, "Exam created (" + id + ").");
                 } else {
-                    repo.updateExamSettings(token, existing.id, name, category, minutes, qCount, neg, mode, cutoffsMap, autoGenOn, autoGenTimeVal);
-                    repo.postSuccess(cb, "Exam settings & cutoffs saved.");
+                    repo.updateExamSettings(token, existing.id, name, category, minutes, qCount, neg, mode, cutoffsMap, autoGenOn, autoGenTimeVal, langVal);
+                    repo.postSuccess(cb, "Exam settings saved.");
                 }
             });
         });
@@ -529,9 +601,10 @@ public final class EveAdminExamDialogs {
                 }
             });
             repo.runWithAdminToken(cb, token -> {
+                String subLang = !TextUtils.isEmpty(parentExam.aiLanguage) ? parentExam.aiLanguage : "bilingual";
                 String newId = repo.createExamWithParent(
                         token, name, parentExam.category, minutes, qCount, "Test 1",
-                        neg, mode, prompt, parentExam.id);
+                        neg, mode, prompt, parentExam.id, subLang);
                 EveAdminModels.AdminExamItem item = !newId.isEmpty()
                         ? new EveAdminModels.AdminExamItem(
                                 newId, name, parentExam.category, minutes, qCount, "Test 1",
@@ -546,5 +619,42 @@ public final class EveAdminExamDialogs {
             nameInput.onDestroy();
         });
         fragment.showDialog(host.sheet);
+    }
+
+    static String formatLanguagePickerLabel(String aiLanguage) {
+        String clean = aiLanguage != null ? aiLanguage.trim().toLowerCase(Locale.US) : "";
+        if ("hindi".equals(clean)) {
+            return "Hindi Only";
+        }
+        if ("english".equals(clean)) {
+            return "English Only";
+        }
+        return "Bilingual (EN + HI)";
+    }
+
+    public static java.util.Map<String, Double> buildCutoffOverrideMap(
+            boolean manualOverrideEnabled,
+            String[] categories,
+            String[] rawValues) {
+        java.util.Map<String, Double> map = new java.util.LinkedHashMap<>();
+        if (!manualOverrideEnabled || categories == null || rawValues == null) {
+            return map;
+        }
+        int len = Math.min(categories.length, rawValues.length);
+        for (int i = 0; i < len; i++) {
+            String rawCut = rawValues[i] != null ? rawValues[i].trim() : "";
+            if (rawCut.isEmpty()) {
+                continue;
+            }
+            try {
+                double val = Double.parseDouble(rawCut);
+                if (!Double.isNaN(val) && !Double.isInfinite(val) && val >= 0.0) {
+                    map.put(categories[i], val);
+                }
+            } catch (NumberFormatException ignored) {
+                // Non-numeric optional cutoff input is ignored cleanly.
+            }
+        }
+        return map;
     }
 }

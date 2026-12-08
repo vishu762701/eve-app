@@ -271,7 +271,7 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
   if (effectivePrompt.length > 4000) {
     return c.json({ success: false, error: "AI prompt cannot exceed 4000 characters" }, 400);
   }
-  let aiLanguage = "english";
+  let aiLanguage = "bilingual";
   if (body.aiLanguage !== undefined && body.aiLanguage !== null && String(body.aiLanguage).trim() !== "") {
     const lang = String(body.aiLanguage).trim().toLowerCase();
     if (!VALID_AI_LANGUAGES.has(lang)) {
@@ -419,6 +419,7 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
       data: {
         id,
         publishMode,
+        aiLanguage,
         cutoffs: JSON.parse(cutoffsJson),
         autoGenerationEnabled: autoGenEnabled === 1,
         autoGenTime,

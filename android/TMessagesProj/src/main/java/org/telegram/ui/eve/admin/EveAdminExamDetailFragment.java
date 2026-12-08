@@ -1195,7 +1195,9 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     }
 
     private void applyCustomDpToAllTests(byte[] bytes, String mimeType, @Nullable String avatarEmojiDescriptor) {
-        if (destroyed || exam == null || bytes == null || bytes.length == 0) return;
+        boolean hasBytes = bytes != null && bytes.length > 0;
+        boolean hasDescriptor = !TextUtils.isEmpty(avatarEmojiDescriptor);
+        if (destroyed || exam == null || (!hasBytes && !hasDescriptor)) return;
         int directCount = computeExamTestSummary(exam.id, Collections.emptyList(), allTests).directTests;
         EveAdminDialogUi.confirmAndUploadBulkMockTestDp(
                 this,

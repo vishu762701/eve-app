@@ -49,6 +49,7 @@ public final class EveExamModels {
         public final String syllabusFileName;
         public final Map<String, Double> cutoffs;
         public final int autoGenCount;
+        public final String aiLanguage;
 
         public ExamSummary(
                 String id,
@@ -162,6 +163,36 @@ public final class EveExamModels {
                 String syllabusFileName,
                 Map<String, Double> cutoffs,
                 int autoGenCount) {
+            this(id, examName, timeLimitMinutes, category, questionCount, testNumber,
+                    negativeMarkingText, parentExamId, publishMode, lastGenerationTimeMs,
+                    liveTestCount, nextTestLabel, latestTestTimestampSec, isPinned,
+                    avatarUrl, avatarEmoji, avatarColor, syllabusUrl, syllabusFileName,
+                    cutoffs, autoGenCount, "bilingual");
+        }
+
+        public ExamSummary(
+                String id,
+                String examName,
+                int timeLimitMinutes,
+                String category,
+                int questionCount,
+                String testNumber,
+                String negativeMarkingText,
+                String parentExamId,
+                String publishMode,
+                long lastGenerationTimeMs,
+                int liveTestCount,
+                String nextTestLabel,
+                int latestTestTimestampSec,
+                boolean isPinned,
+                String avatarUrl,
+                String avatarEmoji,
+                int avatarColor,
+                String syllabusUrl,
+                String syllabusFileName,
+                Map<String, Double> cutoffs,
+                int autoGenCount,
+                String aiLanguage) {
             this.id = id != null ? id : "";
             this.examName = examName != null ? examName : "";
             this.timeLimitMinutes = timeLimitMinutes;
@@ -185,6 +216,8 @@ public final class EveExamModels {
                     ? Collections.unmodifiableMap(new LinkedHashMap<>(cutoffs))
                     : Collections.emptyMap();
             this.autoGenCount = Math.max(1, Math.min(10, autoGenCount));
+            String lang = aiLanguage != null ? aiLanguage.trim().toLowerCase() : "";
+            this.aiLanguage = ("english".equals(lang) || "hindi".equals(lang) || "bilingual".equals(lang)) ? lang : "bilingual";
         }
 
         public ExamSummary withPinned(boolean nextPinned) {
@@ -192,7 +225,15 @@ public final class EveExamModels {
                     id, examName, timeLimitMinutes, category, questionCount, testNumber,
                     negativeMarkingText, parentExamId, publishMode, lastGenerationTimeMs,
                     liveTestCount, nextTestLabel, latestTestTimestampSec, nextPinned,
-                    avatarUrl, avatarEmoji, avatarColor, syllabusUrl, syllabusFileName, cutoffs, autoGenCount);
+                    avatarUrl, avatarEmoji, avatarColor, syllabusUrl, syllabusFileName, cutoffs, autoGenCount, aiLanguage);
+        }
+
+        public boolean isBilingual() {
+            return "bilingual".equalsIgnoreCase(aiLanguage);
+        }
+
+        public boolean isHindiOnly() {
+            return "hindi".equalsIgnoreCase(aiLanguage);
         }
 
         public boolean hasSyllabus() {
@@ -588,6 +629,9 @@ public final class EveExamModels {
         public final Double myScore;
         public final Integer myTimeSeconds;
         public final Double myPercentile;
+        public final Map<String, Double> dynamicCutoffs;
+        public final String cutoffSource;
+        public final boolean calibrating;
 
         public LeaderboardStats(
                 int participants,
@@ -597,6 +641,35 @@ public final class EveExamModels {
                 Double myScore,
                 Integer myTimeSeconds,
                 Double myPercentile) {
+            this(participants, topperScore, averageScore, myRank, myScore, myTimeSeconds, myPercentile,
+                    Collections.emptyMap(), "auto", false);
+        }
+
+        public LeaderboardStats(
+                int participants,
+                double topperScore,
+                double averageScore,
+                Integer myRank,
+                Double myScore,
+                Integer myTimeSeconds,
+                Double myPercentile,
+                Map<String, Double> dynamicCutoffs,
+                String cutoffSource) {
+            this(participants, topperScore, averageScore, myRank, myScore, myTimeSeconds, myPercentile,
+                    dynamicCutoffs, cutoffSource, false);
+        }
+
+        public LeaderboardStats(
+                int participants,
+                double topperScore,
+                double averageScore,
+                Integer myRank,
+                Double myScore,
+                Integer myTimeSeconds,
+                Double myPercentile,
+                Map<String, Double> dynamicCutoffs,
+                String cutoffSource,
+                boolean calibrating) {
             this.participants = Math.max(0, participants);
             this.topperScore = topperScore;
             this.averageScore = averageScore;
@@ -604,6 +677,25 @@ public final class EveExamModels {
             this.myScore = myScore;
             this.myTimeSeconds = myTimeSeconds;
             this.myPercentile = myPercentile;
+            this.dynamicCutoffs = dynamicCutoffs != null && !dynamicCutoffs.isEmpty()
+                    ? Collections.unmodifiableMap(new LinkedHashMap<>(dynamicCutoffs))
+                    : Collections.emptyMap();
+            this.cutoffSource = cutoffSource != null && !cutoffSource.trim().isEmpty() ? cutoffSource.trim() : "auto";
+            this.calibrating = calibrating;
+        }
+
+        public Double getCutoffForCategory(String studentCategory) {
+            if (dynamicCutoffs.isEmpty()) {
+                return null;
+            }
+            String normalized = studentCategory != null ? studentCategory.trim() : "";
+            for (Map.Entry<String, Double> entry : dynamicCutoffs.entrySet()) {
+                if (entry.getKey().equalsIgnoreCase(normalized)) {
+                    return entry.getValue();
+                }
+            }
+            Double general = dynamicCutoffs.get("General");
+            return general != null ? general : dynamicCutoffs.get("overall");
         }
     }
 

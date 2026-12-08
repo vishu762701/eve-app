@@ -726,7 +726,9 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
     }
 
     private void uploadTestAvatar(EveAdminModels.AdminGeneratedTestItem test, byte[] bytes, String mimeType, @Nullable String avatarEmojiDescriptor) {
-        if (destroyed || test == null || bytes == null || bytes.length == 0) return;
+        boolean hasBytes = bytes != null && bytes.length > 0;
+        boolean hasDescriptor = !TextUtils.isEmpty(avatarEmojiDescriptor);
+        if (destroyed || test == null || (!hasBytes && !hasDescriptor)) return;
         EveAdminRepository.ResultCallback<JSONObject> cb = new EveAdminRepository.ResultCallback<JSONObject>() {
             @Override
             public void onSuccess(JSONObject data) {
@@ -749,7 +751,9 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
             }
         };
         repo.runWithAdminToken(cb, token -> repo.postSuccess(cb,
-                repo.uploadGeneratedTestAvatarImage(token, test.id, bytes, mimeType, avatarEmojiDescriptor)));
+                hasBytes
+                        ? repo.uploadGeneratedTestAvatarImage(token, test.id, bytes, mimeType, avatarEmojiDescriptor)
+                        : repo.setGeneratedTestAvatarEmoji(token, test.id, avatarEmojiDescriptor, null, true)));
     }
 
     private void showApplyDpToAllScopedTestsDialog() {
@@ -793,7 +797,9 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
     }
 
     private void applyCustomDpToAllScopedTests(byte[] bytes, String mimeType, @Nullable String avatarEmojiDescriptor) {
-        if (destroyed || scopedExam == null || bytes == null || bytes.length == 0) return;
+        boolean hasBytes = bytes != null && bytes.length > 0;
+        boolean hasDescriptor = !TextUtils.isEmpty(avatarEmojiDescriptor);
+        if (destroyed || scopedExam == null || (!hasBytes && !hasDescriptor)) return;
         int directCount = 0;
         for (EveAdminModels.AdminGeneratedTestItem t : allTests) {
             if (t != null && scopedExam.id.equals(t.examId)) {

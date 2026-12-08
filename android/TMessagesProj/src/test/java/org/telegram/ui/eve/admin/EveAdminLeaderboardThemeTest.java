@@ -411,4 +411,22 @@ public class EveAdminLeaderboardThemeTest {
         assertTrue("Tests per Run must show when autoGen is ON", onTestsPerRun);
         onFragment.onFragmentDestroy();
     }
+
+    @Test
+    public void bulkApplyAnimatedStickerWithEmptyBytes_dispatchesWithoutEarlyReturn() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        EveAdminModels.AdminExamItem exam = new EveAdminModels.AdminExamItem(
+                "ex-bulk-st", "REET", "Teaching", 60, 100, "Test 1", "0", "live", "");
+        EveAdminExamDetailFragment detail = new EveAdminExamDetailFragment(exam, Collections.emptyList(), null);
+        detail.createSimpleActionBar(context);
+        assertNotNull(detail.createView(context));
+
+        // Invoking applyCustomDpToAllTests with empty bytes and animated sticker descriptor must not crash
+        Method applyAll = EveAdminExamDetailFragment.class.getDeclaredMethod(
+                "applyCustomDpToAllTests", byte[].class, String.class, String.class);
+        applyAll.setAccessible(true);
+        applyAll.invoke(detail, new byte[0], "image/png", "tg_anim_st:123:456:789:ff5a8fbb");
+        applyAll.invoke(detail, null, "image/png", "tg_anim:5368324170671202286:ff5a8fbb");
+        detail.onFragmentDestroy();
+    }
 }

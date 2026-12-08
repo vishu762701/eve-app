@@ -444,7 +444,10 @@ public final class EveAdminDialogUi {
             String mimeType,
             String avatarEmojiDescriptor,
             Runnable onUpdated) {
-        if (fragment == null || repo == null || examId == null || examId.trim().isEmpty()) {
+        boolean hasBytes = imageBytes != null && imageBytes.length > 0;
+        boolean hasDescriptor = avatarEmojiDescriptor != null && !avatarEmojiDescriptor.trim().isEmpty();
+        if (fragment == null || repo == null || examId == null || examId.trim().isEmpty()
+                || (!hasBytes && !hasDescriptor)) {
             return;
         }
         String countLabel = testCount > 0
@@ -454,7 +457,9 @@ public final class EveAdminDialogUi {
                 fragment,
                 "Apply selected DP to " + countLabel + "?",
                 cb -> repo.runWithAdminToken(cb, token -> repo.postSuccess(cb,
-                        repo.bulkUploadExamTestsAvatarImage(token, examId, imageBytes, mimeType, avatarEmojiDescriptor))),
+                        hasBytes
+                                ? repo.bulkUploadExamTestsAvatarImage(token, examId, imageBytes, mimeType, avatarEmojiDescriptor)
+                                : repo.bulkSetExamTestsAvatarEmoji(token, examId, avatarEmojiDescriptor, null, true))),
                 repo,
                 onUpdated);
     }

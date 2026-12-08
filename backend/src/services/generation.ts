@@ -165,7 +165,7 @@ export async function runGeneration(
       effectivePrompt,
       fetch,
       {
-        language: exam.ai_language || "english",
+        language: exam.ai_language || "bilingual",
         difficulty: exam.ai_difficulty || "mixed",
         aiProvider: options.aiProvider,
         aiModel: options.aiModel,

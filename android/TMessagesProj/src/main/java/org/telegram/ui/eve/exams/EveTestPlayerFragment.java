@@ -154,7 +154,7 @@ public class EveTestPlayerFragment extends BaseFragment {
 
     private static boolean safeIsHindiSelected() {
         try {
-            return LocaleController.isHindiSelected();
+            return EveExamRepository.getInstance().isHindiPreferred();
         } catch (Throwable ignored) {
             return false;
         }
@@ -198,6 +198,7 @@ public class EveTestPlayerFragment extends BaseFragment {
     private ImageView bookmarkBtn;
     private ImageView reportBtn;
     private TextView nextBtn;
+    private TextView langPillBtn;
     private SimpleActionBarMenuItem langMenuItem;
 
     private final Runnable timerRunnable = new Runnable() {
@@ -233,8 +234,16 @@ public class EveTestPlayerFragment extends BaseFragment {
     }
 
     public EveTestPlayerFragment(@Nullable EveExamModels.ExamSummary exam, @Nullable EveExamModels.GeneratedTestSummary test) {
+        this(exam, test, safeIsHindiSelected());
+    }
+
+    public EveTestPlayerFragment(
+            @Nullable EveExamModels.ExamSummary exam,
+            @Nullable EveExamModels.GeneratedTestSummary test,
+            boolean initialPreferHindi) {
         this.exam = exam;
         this.test = test;
+        this.preferHindi = (exam != null && exam.isHindiOnly()) ? true : initialPreferHindi;
         this.attemptKey = EveExamModels.buildAttemptKey(
                 exam != null ? exam.id : (test != null ? test.examId : ""),
                 test != null ? test.id : ""
@@ -431,6 +440,14 @@ public class EveTestPlayerFragment extends BaseFragment {
         statusStripText.setEllipsize(TextUtils.TruncateAt.END);
         topStatusRow.addView(statusStripText, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, 0, 0, 8, 0));
 
+        langPillBtn = new TextView(context);
+        langPillBtn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
+        langPillBtn.setTypeface(AndroidUtilities.bold());
+        langPillBtn.setPadding(dp(10), dp(5), dp(10), dp(5));
+        langPillBtn.setVisibility(View.GONE);
+        langPillBtn.setOnClickListener(v -> toggleQuestionLanguage());
+        topStatusRow.addView(langPillBtn, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 8, 0));
+
         circularTimerView = new CircularTimerView(context, rp);
         circularTimerView.setOnClickListener(v -> showQuestionPaletteSheet());
         topStatusRow.addView(circularTimerView, LayoutHelper.createLinear(52, 52));
@@ -570,11 +587,7 @@ public class EveTestPlayerFragment extends BaseFragment {
                     if (id == -1) {
                         onBackPressed(true);
                     } else if (id == ID_TOGGLE_LANG) {
-                        preferHindi = !preferHindi;
-                        renderCurrentQuestion();
-                        BulletinFactory.of(EveTestPlayerFragment.this)
-                                .createSimpleBulletin(R.raw.info, preferHindi ? "Switched to हिन्दी" : "Switched to English")
-                                .show();
+                        toggleQuestionLanguage();
                     } else if (id == ID_PALETTE_MENU) {
                         showQuestionPaletteSheet();
                     } else if (id == ID_SUBMIT_MENU) {
@@ -620,6 +633,12 @@ public class EveTestPlayerFragment extends BaseFragment {
         if (actionBarDivider != null) actionBarDivider.setBackgroundColor(divider);
         if (statusHeaderStrip != null) statusHeaderStrip.setBackgroundColor(white);
         if (statusStripText != null) statusStripText.setTextColor(grayText);
+        if (langPillBtn != null) {
+            int blue = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText4, rp);
+            langPillBtn.setTextColor(blue);
+            langPillBtn.setBackground(Theme.createRoundRectDrawable(dp(10), Theme.multAlpha(blue, 0.12f)));
+            langPillBtn.setText(preferHindi ? "HI ↔ EN" : "EN ↔ HI");
+        }
         if (statusDivider != null) statusDivider.setBackgroundColor(divider);
         if (footerDivider != null) footerDivider.setBackgroundColor(divider);
         if (footerBar != null) footerBar.setBackgroundColor(white);
@@ -819,8 +838,13 @@ public class EveTestPlayerFragment extends BaseFragment {
                         break;
                     }
                 }
+                boolean showBilingualToggle = anyHindi || (exam != null && exam.isBilingual());
                 if (langMenuItem != null) {
-                    langMenuItem.setVisibility(anyHindi ? View.VISIBLE : View.GONE);
+                    langMenuItem.setVisibility(showBilingualToggle ? View.VISIBLE : View.GONE);
+                }
+                if (langPillBtn != null) {
+                    langPillBtn.setVisibility(showBilingualToggle ? View.VISIBLE : View.GONE);
+                    langPillBtn.setText(preferHindi ? "HI ↔ EN" : "EN ↔ HI");
                 }
 
                 loadingBar.setVisibility(View.GONE);
@@ -954,6 +978,10 @@ public class EveTestPlayerFragment extends BaseFragment {
     }
 
     private void renderCurrentQuestion() {
+        renderCurrentQuestion(true);
+    }
+
+    private void renderCurrentQuestion(boolean resetScroll) {
         try {
             EveExamModels.TestQuestion q = currentQuestion();
             if (q == null || getParentActivity() == null) {
@@ -1051,13 +1079,28 @@ public class EveTestPlayerFragment extends BaseFragment {
                 }
             }
 
-            if (questionScrollView != null) {
+            if (resetScroll && questionScrollView != null) {
                 questionScrollView.smoothScrollTo(0, 0);
             }
         } catch (Throwable err) {
             FileLog.e("EveTestPlayerFragment renderCurrentQuestion crash guarded", err);
             showErrorCard("Could Not Render Question", "Unexpected formatting error in question payload.", false);
         }
+    }
+
+    private void toggleQuestionLanguage() {
+        preferHindi = !preferHindi;
+        try {
+            EveExamRepository.getInstance().setPreferredTestLanguage(preferHindi ? "hindi" : "english");
+        } catch (Throwable ignored) {
+        }
+        if (langPillBtn != null) {
+            langPillBtn.setText(preferHindi ? "HI ↔ EN" : "EN ↔ HI");
+        }
+        renderCurrentQuestion(false);
+        BulletinFactory.of(EveTestPlayerFragment.this)
+                .createSimpleBulletin(R.raw.info, preferHindi ? "Switched to Hindi" : "Switched to English")
+                .show();
     }
 
     private void selectOption(String letter) {

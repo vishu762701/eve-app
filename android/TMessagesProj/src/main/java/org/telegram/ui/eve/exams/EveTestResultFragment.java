@@ -72,17 +72,32 @@ public class EveTestResultFragment extends BaseFragment {
     private static final int ID_ACTION_RETAKE = 202;
     private static final int ID_ACTION_BACK = 203;
     private static final int ID_FILTER_BAR = 300;
+    private static final int ID_TOGGLE_LANG_ROW = 301;
     private static final int BASE_ANSWER_ID = 1000;
 
     public static final class CutoffEvaluation {
         public final boolean hasCutoff;
         public final boolean cleared;
+        public final boolean calibrating;
+        public final boolean isDynamic;
         public final String category;
         public final String label;
 
         public CutoffEvaluation(boolean hasCutoff, boolean cleared, String category, String label) {
+            this(hasCutoff, cleared, false, false, category, label);
+        }
+
+        public CutoffEvaluation(
+                boolean hasCutoff,
+                boolean cleared,
+                boolean isDynamic,
+                boolean calibrating,
+                String category,
+                String label) {
             this.hasCutoff = hasCutoff;
             this.cleared = cleared;
+            this.isDynamic = isDynamic;
+            this.calibrating = calibrating;
             this.category = category != null && !category.trim().isEmpty() ? category.trim() : "General";
             this.label = label != null ? label : "";
         }
@@ -99,7 +114,30 @@ public class EveTestResultFragment extends BaseFragment {
         String label = cleared
                 ? ("Cleared " + cat + " Cutoff (+" + diffStr + ")")
                 : ("Below " + cat + " Cutoff (-" + diffStr + ")");
-        return new CutoffEvaluation(true, cleared, cat, label);
+        return new CutoffEvaluation(true, cleared, false, false, cat, label);
+    }
+
+    public static CutoffEvaluation evaluateCutoffStatus(
+            double score,
+            String studentCategory,
+            Double cutoff,
+            boolean isDynamic,
+            boolean calibrating) {
+        String cat = studentCategory != null && !studentCategory.trim().isEmpty() ? studentCategory.trim() : "General";
+        if (cutoff == null || Double.isNaN(cutoff) || Double.isInfinite(cutoff) || cutoff < 0) {
+            if (isDynamic && calibrating) {
+                return new CutoffEvaluation(true, false, true, true, cat, "Auto Cutoff (" + cat + "): Calibrating");
+            }
+            return new CutoffEvaluation(false, false, isDynamic, false, cat, "");
+        }
+        double diff = score - cutoff;
+        boolean cleared = diff >= -1e-6;
+        String diffStr = formatScore(Math.abs(diff));
+        String prefix = isDynamic ? "Auto Cutoff" : "Target Cutoff";
+        String label = cleared
+                ? (prefix + " (" + cat + ") • Qualified (+" + diffStr + ")")
+                : (prefix + " (" + cat + ") • Below (-" + diffStr + ")");
+        return new CutoffEvaluation(true, cleared, isDynamic, false, cat, label);
     }
 
     private final EveExamModels.ExamSummary exam;
@@ -112,7 +150,7 @@ public class EveTestResultFragment extends BaseFragment {
 
     private static boolean safeIsHindiSelected() {
         try {
-            return LocaleController.isHindiSelected();
+            return EveExamRepository.getInstance().isHindiPreferred();
         } catch (Throwable ignored) {
             return false;
         }
@@ -192,11 +230,7 @@ public class EveTestResultFragment extends BaseFragment {
                         if (id == -1) {
                             finishFragment();
                         } else if (id == MENU_TOGGLE_LANG) {
-                            preferHindi = !preferHindi;
-                            updateList();
-                            BulletinFactory.of(EveTestResultFragment.this)
-                                    .createSimpleBulletin(R.raw.info, preferHindi ? "Switched to हिन्दी" : "Switched to English")
-                                    .show();
+                            toggleResultLanguage();
                         } else if (id == MENU_LEADERBOARD) {
                             openLeaderboard();
                         } else if (id == SUB_DOWNLOAD_PDF) {
@@ -211,15 +245,7 @@ public class EveTestResultFragment extends BaseFragment {
         if (simpleActionBar != null) {
             SimpleActionBarMenu menu = simpleActionBar.createMenu();
             SimpleActionBarMenuItem langItem = menu.addItem(MENU_TOGGLE_LANG, R.drawable.msg_translate, getResourceProvider());
-            boolean hasHindi = false;
-            if (result != null) {
-                for (EveExamModels.AttemptAnswerReview ans : result.answers) {
-                    if (ans.hasHindiVariant()) {
-                        hasHindi = true;
-                        break;
-                    }
-                }
-            }
+            boolean hasHindi = hasAnyHindiAnswer() || (exam != null && exam.isBilingual());
             langItem.setVisibility(hasHindi ? View.VISIBLE : View.GONE);
             menu.addItem(MENU_LEADERBOARD, R.drawable.msg_stats, getResourceProvider());
             SimpleActionBarMenuItem moreItem = menu.addItem(MENU_MORE, R.drawable.ic_ab_other, getResourceProvider());
@@ -287,6 +313,43 @@ public class EveTestResultFragment extends BaseFragment {
         }
     }
 
+    private boolean hasAnyHindiAnswer() {
+        if (result == null || result.answers == null) {
+            return false;
+        }
+        for (EveExamModels.AttemptAnswerReview ans : result.answers) {
+            if (ans != null && ans.hasHindiVariant()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void toggleResultLanguage() {
+        preferHindi = !preferHindi;
+        try {
+            EveExamRepository.getInstance().setPreferredTestLanguage(preferHindi ? "hindi" : "english");
+        } catch (Throwable ignored) {
+        }
+        updateList();
+        BulletinFactory.of(EveTestResultFragment.this)
+                .createSimpleBulletin(R.raw.info, preferHindi ? "Switched to Hindi" : "Switched to English")
+                .show();
+    }
+
+    @Nullable
+    public static Double resolveCutoffForStudent(
+            @Nullable EveExamModels.ExamSummary resolvedExam,
+            @Nullable EveExamModels.LeaderboardStats stats,
+            @Nullable String studentCategory) {
+        String cat = studentCategory != null && !studentCategory.trim().isEmpty() ? studentCategory.trim() : "General";
+        Double manual = resolvedExam != null ? resolvedExam.getCutoffForCategory(cat) : null;
+        if (manual != null) {
+            return manual;
+        }
+        return stats != null ? stats.getCutoffForCategory(cat) : null;
+    }
+
     private CutoffEvaluation resolveCutoffEvaluation() {
         if (result == null) {
             return new CutoffEvaluation(false, false, "General", "");
@@ -297,8 +360,13 @@ public class EveTestResultFragment extends BaseFragment {
         if (resolvedExam == null && !TextUtils.isEmpty(result.examId)) {
             resolvedExam = EveExamRepository.getInstance().findExamSummary(result.examId);
         }
-        Double cutoff = resolvedExam != null ? resolvedExam.getCutoffForCategory(studentCat) : null;
-        return evaluateCutoffStatus(result.score, studentCat, cutoff);
+        Double manual = resolvedExam != null ? resolvedExam.getCutoffForCategory(studentCat) : null;
+        if (manual != null) {
+            return evaluateCutoffStatus(result.score, studentCat, manual, false, false);
+        }
+        Double dynamic = leaderboardStats != null ? leaderboardStats.getCutoffForCategory(studentCat) : null;
+        boolean calibrating = leaderboardStats == null || leaderboardStats.calibrating || leaderboardStats.participants < 3;
+        return evaluateCutoffStatus(result.score, studentCat, dynamic, true, calibrating);
     }
 
     private void exportResultPdf() {
@@ -370,6 +438,12 @@ public class EveTestResultFragment extends BaseFragment {
         items.add(UItem.asShadow(null));
 
         items.add(UItem.asHeader("Answer Review"));
+        if (hasAnyHindiAnswer() || (exam != null && exam.isBilingual())) {
+            items.add(UItem.asButton(
+                    ID_TOGGLE_LANG_ROW,
+                    R.drawable.msg_translate,
+                    preferHindi ? "Solution Language: Hindi (Tap for EN)" : "Solution Language: English (Tap for HI)"));
+        }
         items.add(FilterRowView.Factory.of(ID_FILTER_BAR, result, currentFilter, f -> {
             currentFilter = f;
             updateList();
@@ -410,6 +484,8 @@ public class EveTestResultFragment extends BaseFragment {
     private void onClick(UItem item, View view, int position, float x, float y) {
         if (item.id == ID_ACTION_LEADERBOARD || item.id == ID_RANK_PREDICTION) {
             openLeaderboard();
+        } else if (item.id == ID_TOGGLE_LANG_ROW) {
+            toggleResultLanguage();
         } else if (item.id == ID_ACTION_RETAKE) {
             promptReattempt();
         } else if (item.id == ID_ACTION_BACK) {
@@ -651,7 +727,12 @@ public class EveTestResultFragment extends BaseFragment {
             if (cutoffEval != null && cutoffEval.hasCutoff && !TextUtils.isEmpty(cutoffEval.label)) {
                 cutoffBadge.setVisibility(VISIBLE);
                 cutoffBadge.setText(cutoffEval.label);
-                int cColor = cutoffEval.cleared ? 0xFF2E9E5B : 0xFFE68A00;
+                int cColor;
+                if (cutoffEval.calibrating) {
+                    cColor = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText4, resourcesProvider);
+                } else {
+                    cColor = cutoffEval.cleared ? 0xFF2E9E5B : 0xFFE68A00;
+                }
                 cutoffBadge.setTextColor(cColor);
                 cutoffBadge.setBackground(Theme.createRoundRectDrawable(dp(10), Theme.multAlpha(cColor, 0.14f)));
             } else {

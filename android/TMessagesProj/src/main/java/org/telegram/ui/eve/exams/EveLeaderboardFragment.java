@@ -717,6 +717,7 @@ public class EveLeaderboardFragment extends BaseFragment {
                 if (stats.averageScore > 0) {
                     det.append(" • Avg: ").append(formatScore(stats.averageScore));
                 }
+                appendDynamicCutoffsSummary(det, stats);
                 rankDetail.setText(det.toString());
                 rightMetric.setVisibility(VISIBLE);
                 rightMetric.setText("Tap row to inspect");
@@ -732,6 +733,7 @@ public class EveLeaderboardFragment extends BaseFragment {
                 if (stats.averageScore > 0) {
                     det.append(" • Avg: ").append(formatScore(stats.averageScore));
                 }
+                appendDynamicCutoffsSummary(det, stats);
                 rankDetail.setText(det.toString());
                 if (stats.myPercentile != null) {
                     rightMetric.setVisibility(VISIBLE);
@@ -741,6 +743,33 @@ public class EveLeaderboardFragment extends BaseFragment {
                 }
             }
             updateColors();
+        }
+
+        private static void appendDynamicCutoffsSummary(StringBuilder sb, EveExamModels.LeaderboardStats stats) {
+            if (stats == null) {
+                return;
+            }
+            if (stats.dynamicCutoffs == null || stats.dynamicCutoffs.isEmpty()) {
+                if (stats.calibrating) {
+                    sb.append("\nAuto Cutoff: Calibrating (needs 3+ attempts)");
+                }
+                return;
+            }
+            String[] cats = new String[] { "General", "OBC", "EWS", "SC", "ST" };
+            String[] shortNames = new String[] { "Gen", "OBC", "EWS", "SC", "ST" };
+            StringBuilder line = new StringBuilder();
+            for (int i = 0; i < cats.length; i++) {
+                Double val = stats.dynamicCutoffs.get(cats[i]);
+                if (val == null) continue;
+                if (line.length() > 0) line.append(" • ");
+                line.append(shortNames[i]).append(" ").append(formatScore(val));
+            }
+            if (line.length() > 0) {
+                String label = "manual".equalsIgnoreCase(stats.cutoffSource) ? "Target Cutoff" : "Auto Cutoff";
+                sb.append("\n").append(label).append(": ").append(line);
+            } else if (stats.dynamicCutoffs.containsKey("overall")) {
+                sb.append("\nAuto Cutoff: Overall ").append(formatScore(stats.dynamicCutoffs.get("overall")));
+            }
         }
 
         @Override
