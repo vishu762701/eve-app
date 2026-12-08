@@ -12472,9 +12472,7 @@ public class ChatActivity extends BaseFragment implements
         }
 
         final float paddingBottom;
-        if (isEveStudentAnnouncementsLock() && !(searchItem != null && searchItemVisible)) {
-            paddingBottom = Math.max(windowInsetsStateHolder.getAnimatedMaxBottomInset(), AndroidUtilities.navigationBarHeight) + dp(18);
-        } else if (isInsideContainer && parentChatActivity == null) {
+        if (isInsideContainer && parentChatActivity == null) {
             paddingBottom = AndroidUtilities.navigationBarHeight;
         } else {
             paddingBottom = blurredViewBottomOffset + dp(9 + 7)
@@ -18276,9 +18274,7 @@ public class ChatActivity extends BaseFragment implements
             float canvasOffsetX = chatListView.getLeft() + cell.getX();
             float canvasOffsetY = chatListView.getY() + cell.getY() + cell.getPaddingTop();
             float alpha = cell.shouldDrawAlphaLayer() ? cell.getAlpha() : 1f;
-            float clipBottomY = isEveStudentAnnouncementsLock() && !(searchItem != null && searchItemVisible)
-                    ? chatListView.getY() + chatListView.getMeasuredHeight()
-                    : chatListView.getY() + chatListView.getMeasuredHeight() - blurredViewBottomOffset - windowInsetsStateHolder.getCurrentMaxBottomInset() - inputIslandHeightCurrent - dp(9);
+            float clipBottomY = chatListView.getY() + chatListView.getMeasuredHeight() - blurredViewBottomOffset - windowInsetsStateHolder.getCurrentMaxBottomInset() - inputIslandHeightCurrent - dp(9);
             canvas.clipRect(chatListView.getLeft(), listTop, chatListView.getRight(), clipBottomY);
             canvas.translate(canvasOffsetX, canvasOffsetY);
             cell.setInvalidatesParent(true);
@@ -28377,7 +28373,7 @@ public class ChatActivity extends BaseFragment implements
 
         boolean accentTextButton = false;
         boolean forceVisible = false;
-        boolean forceNoBottom = isEveStudentAnnouncementsLock();
+        boolean forceNoBottom = false;
         boolean showGiftButton = false;
         boolean showSuggestButton = false;
         boolean showSearchButton = chatMode == MODE_DEFAULT && ChatObject.isChannelOrGiga(currentChat);
@@ -28596,6 +28592,11 @@ public class ChatActivity extends BaseFragment implements
             showGiftButton = false;
             showSuggestButton = false;
         }
+        if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(dialog_id)) {
+            showGiftButton = false;
+            showSuggestButton = false;
+            showGigaGroupButton = false;
+        }
         if (inPreviewMode) {
             bottomViewsVisibilityController.setViewVisible(MESSAGE_SEARCH_CONTAINER, false, false);
             bottomChannelButtonsLayout.setVisibility(View.INVISIBLE);
@@ -28611,29 +28612,11 @@ public class ChatActivity extends BaseFragment implements
             if (suggestEmojiPanel != null) {
                 suggestEmojiPanel.forceClose();
             }
-            if (isEveStudentAnnouncementsLock()) {
-                if (chatInputViewsContainer != null) {
-                    chatInputViewsContainer.drawInputBackground = false;
-                    chatInputViewsContainer.setInputBubbleHeight(0);
-                    chatInputViewsContainer.setBlurredBottomHeight(0);
-                    chatInputViewsContainer.setVisibility(View.GONE);
-                }
-                if (chatActivityFadeView != null) {
-                    chatActivityFadeView.setFadeZoneBottom(0);
-                }
-                if (headerItem != null) {
-                    headerItem.setVisibility(actionBar != null && actionBar.isSearchFieldVisible() ? View.GONE : View.VISIBLE);
-                }
-                if (otherIcon != null) {
-                    otherIcon.setIconVisible(false);
-                }
-            } else {
-                if (headerItem != null) {
-                    headerItem.setVisibility(View.GONE);
-                }
-                if (otherIcon != null) {
-                    otherIcon.setIconVisible(false);
-                }
+            if (headerItem != null) {
+                headerItem.setVisibility(View.GONE);
+            }
+            if (otherIcon != null) {
+                otherIcon.setIconVisible(false);
             }
         } else if (bottomOverlayLinks || forceVisible) {
             bottomChannelButtonsLayout.setVisibility(View.VISIBLE);
@@ -28698,6 +28681,10 @@ public class ChatActivity extends BaseFragment implements
             invalidateChatListViewTopPadding();
         } else {
             bottomViewsVisibilityController.setViewVisible(MESSAGE_SEARCH_CONTAINER, false, true);
+            if (isEveStudentAnnouncementsLock() && chatInputViewsContainer != null) {
+                chatInputViewsContainer.drawInputBackground = true;
+                chatInputViewsContainer.setVisibility(View.VISIBLE);
+            }
             chatActivityEnterView.setVisibility(View.VISIBLE);
 
             if (searchExpandAnimator != null) {
@@ -46522,9 +46509,6 @@ public class ChatActivity extends BaseFragment implements
     /* */
 
     private float calculateInputIslandHeight(boolean target) {
-        if (isEveStudentAnnouncementsLock() && !(searchItem != null && searchItemVisible)) {
-            return 0f;
-        }
         final float enterViewIslandHeight = Math.max(
             chatActivityEnterView != null ? chatActivityEnterView.getIslandTotalHeight(target): 0, dp(44));
 
@@ -46576,15 +46560,6 @@ public class ChatActivity extends BaseFragment implements
 
     private static final Rect clipBoundsRect = new Rect();
     private void checkUi_BlurHeight() {
-        if (isEveStudentAnnouncementsLock() && !(searchItem != null && searchItemVisible)) {
-            chatActivityFadeView.setFadeZoneBottom(0);
-            clipBoundsRect.set(0,
-                blurredViewTopOffset,
-                chatListView.getMeasuredWidth(),
-                chatListView.getMeasuredHeight() - blurredViewBottomOffset
-            );
-            return;
-        }
         final float inputHeight = windowInsetsStateHolder.getAnimatedMaxBottomInset()
             + dp(9) + chatInputViewsContainer.getInputBubbleHeight() + dp(7)
             + getTopicTabsSideSize(TopicsTabsView.Position.BOTTOM);

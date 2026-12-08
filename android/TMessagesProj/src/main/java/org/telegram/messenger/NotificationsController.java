@@ -6083,7 +6083,7 @@ public class NotificationsController extends BaseController implements Notificat
         if (post) {
             getNotificationCenter().postNotificationName(NotificationCenter.notificationsSettingsUpdated);
         }
-        if (DialogObject.isEncryptedDialog(dialogId)) {
+        if (DialogObject.isEncryptedDialog(dialogId) || org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(dialogId)) {
             return;
         }
         SharedPreferences preferences = getAccountInstance().getNotificationsSettings();
