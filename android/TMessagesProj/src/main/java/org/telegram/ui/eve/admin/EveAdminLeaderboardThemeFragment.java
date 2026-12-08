@@ -389,7 +389,7 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
                     public void onError(String message, int httpStatus) {
                     }
                 };
-        repo.runWithAdminToken(catCb, token -> repo.postSuccess(catCb, repo.fetchExamsCatalog(token)));
+        repo.loadExamsCatalogAsync(catCb);
     }
 
     private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {

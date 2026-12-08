@@ -258,7 +258,7 @@ public final class EveTelegramAvatarPicker {
                 }
             }
 
-            final byte[] safeBytes = finalBytes != null ? finalBytes : new byte[0];
+            final byte[] safeBytes = bytes != null ? bytes : new byte[0];
             final String finalMime = mime;
             final Bitmap finalPreview = preview;
             AndroidUtilities.runOnUIThread(() -> {
