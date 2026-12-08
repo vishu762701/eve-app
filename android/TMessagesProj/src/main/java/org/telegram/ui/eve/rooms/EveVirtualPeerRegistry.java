@@ -685,7 +685,7 @@ public final class EveVirtualPeerRegistry {
         TLRPC.TL_channelFull full = buildVirtualChannelFull(chatId, desc);
         try {
             MessagesController mc = MessagesController.getInstance(account);
-            mc.putChat(channel, true);
+            mc.putChat(channel, false);
             mc.putChatFull(full);
             ensureDefaultReactionsLoaded(account);
         } catch (Throwable ignored) {

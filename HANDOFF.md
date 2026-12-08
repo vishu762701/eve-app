@@ -1,5 +1,5 @@
 # EVE App Handoff (Authoritative Base = `android/` & `backend/`)
-- **Branch**: `main` — **Announcements Channel Native Parity** (`f4411394`..`f810a78c` + docs/test sync, single batch push).
+- **Branch**: `main` — **Announcements Channel Native Parity** (`f4411394`..`66815440` + `EveVirtualPeerRegistry.java:688` `putChat(channel, false)` fix).
 - **Student Bottom Bar (`f4411394`)**: Enabled native `bottomChannelButtonsLayout` (`Search` + `Mute / Unmute`, Gift/Direct hidden) with full channel bottom inset padding so latest messages never clip behind the gesture bar.
 - **No Side Share Arrow / Forward Crash (`9c37d63f`)**: Hidden side share arrow (`needDrawShareButton=false`) and disabled/guarded MTProto share & forward paths on virtual dialogs (`ChatMessageCell`, `ChatActivity`, `ShareAlert`).
 - **Send Delivery & Clear History Vanish (`ea5d0a3d`)**: Optimistic send sets `wasJustSent` + `SendAnimationData` for smooth composer-to-list transition; `Clear History` plays `ThanosEffect.animateGroup` (with fade fallback) via `EveVirtualUiHelper`.
