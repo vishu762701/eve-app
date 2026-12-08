@@ -127,15 +127,6 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
         if (cachedGlobal != null && cachedGlobal.leaderboardTheme != null) {
             this.globalFallbackTheme = cachedGlobal.leaderboardTheme;
         }
-        EveAdminRepository.ExamsCatalogData cachedCatalog = repo.getCachedExamsCatalog();
-        if (cachedCatalog != null && !cachedCatalog.exams.isEmpty()) {
-            this.catalogExams = cachedCatalog.exams;
-        } else {
-            EveAdminModels.DashboardSnapshot cachedSnap = repo.getCachedSnapshot();
-            if (cachedSnap != null && !cachedSnap.exams.isEmpty()) {
-                this.catalogExams = cachedSnap.exams;
-            }
-        }
         if (exam != null && !TextUtils.isEmpty(exam.id)) {
             this.selectedExamIds.add(exam.id);
         }
@@ -254,6 +245,16 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
         if (simpleActionBar != null) {
             SimpleActionBarMenu menu = simpleActionBar.createMenu();
             menu.addItem(MENU_SAVE, R.drawable.ic_ab_done, rp);
+        }
+
+        EveAdminRepository.ExamsCatalogData cachedCatalog = repo.getCachedExamsCatalog();
+        if (cachedCatalog != null && !cachedCatalog.exams.isEmpty()) {
+            this.catalogExams = cachedCatalog.exams;
+        } else {
+            EveAdminModels.DashboardSnapshot cachedSnap = repo.getCachedSnapshot();
+            if (cachedSnap != null && !cachedSnap.exams.isEmpty()) {
+                this.catalogExams = cachedSnap.exams;
+            }
         }
 
         syncPreviewAndRows();
