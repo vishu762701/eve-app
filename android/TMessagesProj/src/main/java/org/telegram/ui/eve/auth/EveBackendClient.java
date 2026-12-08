@@ -95,6 +95,8 @@ public final class EveBackendClient {
         public final boolean maintenanceAdminBypass;
         public final String maintenanceAvatarUrl;
         public final String maintenanceAvatarEmoji;
+        public final long serverTime;
+        public final long fetchedElapsedMs;
         public final int minSupportedVersionCode;
         public final int latestVersionCode;
         public final String updateUrl;
@@ -247,6 +249,37 @@ public final class EveBackendClient {
                 org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme leaderboardTheme,
                 String maintenanceAvatarUrl,
                 String maintenanceAvatarEmoji) {
+            this(maintenanceMode, maintenanceMessage, maintenanceEta, maintenanceStartAt, maintenanceEndAt,
+                    maintenanceBannerType, maintenanceAdminBypass, minSupportedVersionCode, latestVersionCode,
+                    updateUrl, updateMessage, defaultPublishMode, announcementChannelName, announcementChannelAvatarUrl,
+                    announcementChannelAvatarEmoji, officialTelegramChannelUsername, officialTelegramSupportUsername,
+                    aiProvider, aiModel, leaderboardTheme, maintenanceAvatarUrl, maintenanceAvatarEmoji, 0L);
+        }
+
+        public AppConfigResult(
+                boolean maintenanceMode,
+                String maintenanceMessage,
+                String maintenanceEta,
+                long maintenanceStartAt,
+                long maintenanceEndAt,
+                String maintenanceBannerType,
+                boolean maintenanceAdminBypass,
+                int minSupportedVersionCode,
+                int latestVersionCode,
+                String updateUrl,
+                String updateMessage,
+                String defaultPublishMode,
+                String announcementChannelName,
+                String announcementChannelAvatarUrl,
+                String announcementChannelAvatarEmoji,
+                String officialTelegramChannelUsername,
+                String officialTelegramSupportUsername,
+                String aiProvider,
+                String aiModel,
+                org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme leaderboardTheme,
+                String maintenanceAvatarUrl,
+                String maintenanceAvatarEmoji,
+                long serverTime) {
             this.maintenanceMode = maintenanceMode;
             this.maintenanceMessage = maintenanceMessage != null ? maintenanceMessage : "";
             this.maintenanceEta = maintenanceEta != null ? maintenanceEta.trim() : "";
@@ -256,6 +289,8 @@ public final class EveBackendClient {
             this.maintenanceAdminBypass = maintenanceAdminBypass;
             this.maintenanceAvatarUrl = maintenanceAvatarUrl != null ? maintenanceAvatarUrl.trim() : "";
             this.maintenanceAvatarEmoji = maintenanceAvatarEmoji != null ? maintenanceAvatarEmoji.trim() : "";
+            this.serverTime = serverTime > 0L ? serverTime : System.currentTimeMillis();
+            this.fetchedElapsedMs = android.os.SystemClock.elapsedRealtime();
             this.minSupportedVersionCode = minSupportedVersionCode;
             this.latestVersionCode = Math.max(Math.max(1, minSupportedVersionCode), latestVersionCode);
             this.updateUrl = updateUrl != null ? updateUrl.trim() : "";
@@ -287,6 +322,7 @@ public final class EveBackendClient {
                 obj.put("maintenanceAdminBypass", maintenanceAdminBypass);
                 obj.put("maintenanceAvatarUrl", maintenanceAvatarUrl);
                 obj.put("maintenanceAvatarEmoji", maintenanceAvatarEmoji);
+                obj.put("serverTime", serverTime);
                 obj.put("minSupportedVersionCode", minSupportedVersionCode);
                 obj.put("latestVersionCode", latestVersionCode);
                 obj.put("updateUrl", updateUrl);
@@ -361,9 +397,12 @@ public final class EveBackendClient {
                     optCleanString(data, "maintenance_avatar_url", ""));
             String maintAvatarEmoji = optCleanString(data, "maintenanceAvatarEmoji",
                     optCleanString(data, "maintenance_avatar_emoji", ""));
+            long serverTime = data.has("serverTime")
+                    ? data.optLong("serverTime", 0L)
+                    : data.optLong("server_time", 0L);
             return new AppConfigResult(maint, msg, eta, startAt, endAt, bannerType, adminBypass,
                     minVer, latestVer, updUrl, updMsg, pub, chName, chAvatar, chAvatarEmoji,
-                    tgChannel, tgSupport, aiProvider, aiModel, lbTheme, maintAvatarUrl, maintAvatarEmoji);
+                    tgChannel, tgSupport, aiProvider, aiModel, lbTheme, maintAvatarUrl, maintAvatarEmoji, serverTime);
         }
     }
 

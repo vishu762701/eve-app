@@ -236,16 +236,19 @@ public class EveAdminMaintenanceConfigFragment extends BaseFragment {
         }
 
         items.add(UItem.asHeader("App Control & Releases"));
+        long nowMs = System.currentTimeMillis();
+        boolean maintActive = config.maintenanceMode && (config.maintenanceEndAt == 0L || config.maintenanceEndAt > nowMs);
+        String maintSub = config.maintenanceEndAt > nowMs
+                ? ("Ends " + EveAdminUiChrome.formatDateTime(config.maintenanceEndAt))
+                : (maintActive ? "Student access blocked" : "Students have full access");
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_HUB_MAINTENANCE,
-                config.maintenanceMode ? IconBackgroundColors.RED.top : IconBackgroundColors.GREEN.top,
-                config.maintenanceMode ? IconBackgroundColors.RED.bottom : IconBackgroundColors.GREEN.bottom,
+                maintActive ? IconBackgroundColors.RED.top : IconBackgroundColors.GREEN.top,
+                maintActive ? IconBackgroundColors.RED.bottom : IconBackgroundColors.GREEN.bottom,
                 R.drawable.msg_settings,
                 "Maintenance",
-                !TextUtils.isEmpty(config.maintenanceEta)
-                        ? ("ETA: " + config.maintenanceEta)
-                        : (config.maintenanceMode ? "Student sign-in & attempts blocked" : "Students have full access"),
-                config.maintenanceMode ? "Under maintenance" : "Online"));
+                maintSub,
+                maintActive ? "Active" : "Online"));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_HUB_UPDATES,
                 IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
@@ -274,17 +277,15 @@ public class EveAdminMaintenanceConfigFragment extends BaseFragment {
                 "AI Test Factory",
                 providerLabel(config.aiProvider) + " • " + (config.aiTimeoutMs / 1000) + "s • " + enabledCount + " enabled",
                 providerLabel(config.aiProvider)));
-        String cleanCh = EveAdminConfigSubScreens.normalizeTelegramUsername(config.officialTelegramChannelUsername);
         String cleanSup = EveAdminConfigSubScreens.normalizeTelegramUsername(config.officialTelegramSupportUsername);
-        String chSummary = !TextUtils.isEmpty(cleanCh) ? ("@" + cleanCh) : "No channel";
-        String supSummary = !TextUtils.isEmpty(cleanSup) ? ("@" + cleanSup) : "No support";
+        String supSummary = !TextUtils.isEmpty(cleanSup) ? ("Support @" + cleanSup) : "Official support username";
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_HUB_TELEGRAM_LINKS,
                 IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
                 R.drawable.msg_channel,
                 "Telegram Links",
-                chSummary + " • " + supSummary,
-                "Configure"));
+                supSummary,
+                !TextUtils.isEmpty(cleanSup) ? ("@" + cleanSup) : "Set"));
         items.add(UItem.asShadow(null));
 
         items.add(UItem.asHeader("Pages & Audit"));
@@ -292,19 +293,17 @@ public class EveAdminMaintenanceConfigFragment extends BaseFragment {
                 ID_HUB_LEGAL_COPY,
                 IconBackgroundColors.BLUE_DEEP.top, IconBackgroundColors.BLUE_DEEP.bottom,
                 R.drawable.msg_info,
-                "Legal & App Copy",
-                "About EVE, Privacy Policy, Terms & Community Link",
+                "About",
+                "About EVE, Privacy Policy & Terms of Service",
                 "Open"));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_HUB_CHANGE_HISTORY,
                 IconBackgroundColors.GRAY.top, IconBackgroundColors.GRAY.bottom,
                 R.drawable.msg_log,
                 "Change History",
-                "Audit log of configuration and legal copy edits",
+                "Audit log of configuration edits",
                 "View"));
-        items.add(UItem.asShadow(EveAdminConfigSubScreens.formatUpdatedFooter(
-                config,
-                "Tap any category above to edit settings with individual save & validation.")));
+        items.add(UItem.asShadow(null));
     }
 
     private void onClick(UItem item, View view, int pos, float x, float y) {

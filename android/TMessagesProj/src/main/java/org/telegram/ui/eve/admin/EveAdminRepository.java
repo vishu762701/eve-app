@@ -551,14 +551,6 @@ public final class EveAdminRepository {
         content.deleteBanner(token, bannerId);
     }
 
-    public JSONObject fetchFloatingLink(String token) throws EveBackendClient.BackendException {
-        return content.fetchFloatingLink(token);
-    }
-
-    public void updateFloatingLink(String token, String url) throws EveBackendClient.BackendException {
-        content.updateFloatingLink(token, url);
-    }
-
     public List<EveAdminModels.PollItem> getCachedPolls() {
         return content.getCachedPolls();
     }

@@ -104,7 +104,10 @@ async function handleUpdateAppConfig(c: Context<AdminAppEnv>) {
     body.minimum_supported_version_code !== undefined
       ? body.minimum_supported_version_code
       : body.minSupportedVersionCode;
-  let minVersion = prevConfig.minimum_supported_version_code !== undefined ? Number(prevConfig.minimum_supported_version_code) : 1;
+  let minVersion =
+    prevConfig.minimum_supported_version_code !== undefined || prevConfig.minSupportedVersionCode !== undefined
+      ? Number(prevConfig.minimum_supported_version_code ?? prevConfig.minSupportedVersionCode)
+      : 1;
   if (rawVerProvided !== undefined && rawVerProvided !== null) {
     const v = Number(rawVerProvided);
     if (typeof rawVerProvided === "boolean" || !Number.isInteger(v) || isNaN(v) || v < 0) {
@@ -482,11 +485,13 @@ async function handleUpdateAppConfig(c: Context<AdminAppEnv>) {
   if (rawChAvatarProvided !== undefined || prevConfig.announcement_channel_avatar_url !== undefined) {
     configObj.announcement_channel_avatar_url = announcementChannelAvatarUrl;
   }
-  if (rawTgChannelProvided !== undefined || prevConfig.official_telegram_channel_username !== undefined) {
+  if (rawTgChannelProvided !== undefined || prevConfig.official_telegram_channel_username !== undefined || prevConfig.officialTelegramChannelUsername !== undefined) {
     configObj.official_telegram_channel_username = officialTelegramChannelUsername;
+    configObj.officialTelegramChannelUsername = officialTelegramChannelUsername;
   }
-  if (rawTgSupportProvided !== undefined || prevConfig.official_telegram_support_username !== undefined) {
+  if (rawTgSupportProvided !== undefined || prevConfig.official_telegram_support_username !== undefined || prevConfig.officialTelegramSupportUsername !== undefined) {
     configObj.official_telegram_support_username = officialTelegramSupportUsername;
+    configObj.officialTelegramSupportUsername = officialTelegramSupportUsername;
   }
   if (rawLbThemeProvided !== undefined || prevConfig.leaderboard_theme !== undefined || prevConfig.leaderboardTheme !== undefined) {
     configObj.leaderboard_theme = leaderboardTheme;
@@ -554,9 +559,11 @@ async function handleUpdateAppConfig(c: Context<AdminAppEnv>) {
   }
   if (rawTgChannelProvided !== undefined && rawTgChannelProvided !== null) {
     patch.official_telegram_channel_username = officialTelegramChannelUsername;
+    patch.officialTelegramChannelUsername = officialTelegramChannelUsername;
   }
   if (rawTgSupportProvided !== undefined && rawTgSupportProvided !== null) {
     patch.official_telegram_support_username = officialTelegramSupportUsername;
+    patch.officialTelegramSupportUsername = officialTelegramSupportUsername;
   }
   if (rawAiProviderProvided !== undefined && rawAiProviderProvided !== null) {
     patch.ai_provider = aiProvider;

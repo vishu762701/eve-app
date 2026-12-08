@@ -329,7 +329,7 @@ export function isMaintenanceWindowActive(
 ): boolean {
   if (!cfg.maintenanceMode) return false;
   if (cfg.maintenanceStartAt > 0 && now < cfg.maintenanceStartAt) return false;
-  if (cfg.maintenanceEndAt > 0 && now > cfg.maintenanceEndAt) return false;
+  if (cfg.maintenanceEndAt > 0 && now >= cfg.maintenanceEndAt) return false;
   return true;
 }
 
@@ -496,8 +496,11 @@ export function normalizeAppConfigObject(
  * Strictly excludes AI provider settings, failover lists, timeouts, and admin audit metadata.
  */
 export function toPublicAppConfig(cfg: NormalizedAppConfig) {
-  const effectiveMaint = isMaintenanceWindowActive(cfg);
+  const now = Date.now();
+  const effectiveMaint = isMaintenanceWindowActive(cfg, now);
   return {
+    server_time: now,
+    serverTime: now,
     minimum_supported_version_code: cfg.minSupportedVersionCode,
     minSupportedVersionCode: cfg.minSupportedVersionCode,
     latest_version_code: cfg.latestVersionCode,

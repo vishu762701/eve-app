@@ -148,20 +148,6 @@ public final class EveAdminContentRepository {
         core.invalidateContentCaches();
     }
 
-    public JSONObject fetchFloatingLink(String token) throws EveBackendClient.BackendException {
-        return core.client.getJsonRoot("/api/admin/floating-link", token);
-    }
-
-    public void updateFloatingLink(String token, String url) throws EveBackendClient.BackendException {
-        JSONObject payload = new JSONObject();
-        try {
-            payload.put("url", url != null ? url.trim() : "");
-        } catch (JSONException ignored) {
-            // Literal JSON keys with String values cannot throw JSONException.
-        }
-        core.client.putJsonRoot("/api/admin/floating-link", token, payload);
-    }
-
     public List<EveAdminModels.PollItem> getCachedPolls() {
         String raw = core.getSwrJson("polls");
         if (raw.isEmpty()) return Collections.emptyList();

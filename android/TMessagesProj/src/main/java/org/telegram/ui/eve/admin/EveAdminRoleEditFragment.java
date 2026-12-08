@@ -658,7 +658,7 @@ public class EveAdminRoleEditFragment extends BaseFragment {
             case EveAdminModels.RIGHT_SEND_BROADCASTS: return "Deliver student broadcasts and push announcements";
             case EveAdminModels.RIGHT_MODERATE_FEEDBACK: return "Manage student polls, flagged questions and feedback";
             case EveAdminModels.RIGHT_MANAGE_CONFIG: return "Toggle maintenance mode, app updates and AI config";
-            case EveAdminModels.RIGHT_MANAGE_CONTENT: return "Edit home banners, floating link and legal pages";
+            case EveAdminModels.RIGHT_MANAGE_CONTENT: return "Edit home banners and About / legal pages";
             case EveAdminModels.RIGHT_VIEW_ANALYTICS_LOGS: return "Inspect exam analytics, crashes, health and audit logs";
             case EveAdminModels.RIGHT_EXPORT_DATA: return "Export exam and question JSON backups";
             default: return "";

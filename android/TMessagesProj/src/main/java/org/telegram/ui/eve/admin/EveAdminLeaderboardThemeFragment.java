@@ -348,9 +348,7 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
         if (previewHeader != null) {
             items.add(UItem.asCustom(ID_PREVIEW_HEADER, previewHeader));
         }
-        items.add(UItem.asShadow(globalMode
-                ? "Changes appear globally on Overall Leaderboard and any exam without a custom override."
-                : "Leave slots empty to inherit Global Default, or customize any icon specifically for this exam."));
+        items.add(UItem.asShadow(null));
 
         EveExamModels.LeaderboardTheme cur = safeTheme(draftTheme);
         EveExamModels.LeaderboardTheme fallback = safeTheme(globalFallbackTheme);
@@ -359,12 +357,12 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
         items.add(buildSlotRowItem(ID_SLOT_RANK1, "lb_prev_r1", "1st Rank Icon", "Center elevated winner badge", cur.rank1Icon, fallback.rank1Icon, "\uD83E\uDD47"));
         items.add(buildSlotRowItem(ID_SLOT_RANK2, "lb_prev_r2", "2nd Rank Icon", "Left silver podium badge", cur.rank2Icon, fallback.rank2Icon, "\uD83E\uDD48"));
         items.add(buildSlotRowItem(ID_SLOT_RANK3, "lb_prev_r3", "3rd Rank Icon", "Right bronze podium badge", cur.rank3Icon, fallback.rank3Icon, "\uD83E\uDD49"));
-        items.add(UItem.asShadow("Tap any slot to choose a Telegram Animated Emoji/Sticker Constructor avatar or custom emoji."));
+        items.add(UItem.asShadow(null));
 
         if (globalMode) {
             items.add(UItem.asHeader("Rollout"));
             items.add(UItem.asCheck(ID_APPLY_ALL, "Apply to All Exams").setChecked(applyToAllExams));
-            items.add(UItem.asShadow("When enabled, saving clears per-exam overrides so every exam inherits this theme."));
+            items.add(UItem.asShadow(null));
             if (safeTheme(draftTheme).hasCustomIcons()) {
                 items.add(UItem.asButton(ID_RESET_ALL, R.drawable.msg_reset, "Reset All Icons to Default").red());
                 items.add(UItem.asShadow(null));
@@ -372,7 +370,7 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
         } else {
             items.add(UItem.asHeader("Override Controls"));
             items.add(UItem.asButton(ID_RESET_GLOBAL, R.drawable.msg_reset, "Reset to Global Default").red());
-            items.add(UItem.asShadow("Removes custom icons for this exam and restores the global default leaderboard theme."));
+            items.add(UItem.asShadow(null));
         }
     }
 

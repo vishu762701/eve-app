@@ -119,10 +119,9 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                 "Leaderboard Appearance",
                 "Students",
                 "Admin Roles",
-                "Premium & Payments",
-                "Moderation Inbox",
+                "Premium",
+                "Reported Questions",
                 "Analytics & Health",
-                "App & AI Settings",
                 "Audit Log"
         );
     }
@@ -473,12 +472,19 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                         EveAdminUiChrome.AvatarRowCell.BADGE_BLUE)));
         items.add(UItem.asShadow(null));
 
-        // Read-only Status Row (Maintenance & Version visibility; tapping opens single editor)
+        // Status & Config Hub Entry Row (Maintenance & Version visibility; tapping opens App Config & Maintenance Hub)
         EveAdminModels.AppConfigModel effectiveCfg = appConfig != null ? appConfig : repo.getCachedAppConfig();
-        boolean maintenanceActive = effectiveCfg != null && effectiveCfg.maintenanceMode;
+        long nowMs = System.currentTimeMillis();
+        boolean maintenanceActive = effectiveCfg != null && effectiveCfg.maintenanceMode
+                && (effectiveCfg.maintenanceEndAt == 0L || effectiveCfg.maintenanceEndAt > nowMs);
         int minVer = effectiveCfg != null ? Math.max(1, effectiveCfg.minSupportedVersionCode) : 1;
         boolean canOpenConfig = !hasSnapshot || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_CONFIG);
-        StringBuilder statusSub = new StringBuilder("Min v").append(minVer);
+        StringBuilder statusSub = new StringBuilder();
+        if (maintenanceActive && effectiveCfg.maintenanceEndAt > nowMs) {
+            statusSub.append("Ends ").append(EveAdminUiChrome.formatDateTime(effectiveCfg.maintenanceEndAt));
+        } else {
+            statusSub.append(maintenanceActive ? "Active" : "Online").append(" \u2022 Min v").append(minVer);
+        }
         if (hasSnapshot && snapshot.pendingReports > 0) {
             statusSub.append(" \u2022 ").append(snapshot.pendingReports).append(" Flags");
         }
@@ -490,9 +496,9 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                 ID_STATUS_CHIP_ROW,
                 statusBg.top, statusBg.bottom,
                 maintenanceActive ? R.drawable.msg_warning : R.drawable.msg_online,
-                maintenanceActive ? "Maintenance Mode ON" : "System Online",
+                "Maintenance",
                 statusSub.toString(),
-                canOpenConfig ? "Edit" : (maintenanceActive ? "Maint" : "Live")));
+                canOpenConfig ? (maintenanceActive ? "Active" : "Online") : (maintenanceActive ? "Maint" : "Live")));
         items.add(UItem.asShadow(null));
 
         boolean canAdmins = !hasSnapshot || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_ADMINS_RIGHTS);
@@ -614,7 +620,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                         ID_MOD_PREMIUM_HUB,
                         IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
                         R.drawable.settings_premium,
-                        "Premium & Payments",
+                        "Premium",
                         hasSnapshot
                                 ? ("\u20B9" + snapshot.totalRevenueInr + " earned \u2022 " + snapshot.activePremiumUsers + " active \u2022 " + snapshot.pendingTransactions + " pending")
                                 : "Plans & UPI QR, Subscribers & Payment Orders",
@@ -623,16 +629,16 @@ public class EveAdminControlCenterActivity extends BaseFragment {
             items.add(UItem.asShadow(null));
         }
 
-        // Card 3: Quality & System (4 clean rows)
-        if (canModeration || canAnalytics || canConfig) {
+        // Card 3: Quality & System (3 clean rows)
+        if (canModeration || canAnalytics) {
             items.add(UItem.asHeader("Quality & System"));
             if (canModeration) {
                 items.add(SettingsActivity.SettingCell.Factory.of(
                         ID_MOD_MODERATION_INBOX,
                         IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
                         R.drawable.msg_discuss,
-                        "Moderation Inbox",
-                        "Unified Flagged Questions & Student Feedback",
+                        "Reported Questions",
+                        "Flagged questions & student feedback",
                         hasSnapshot && snapshot.pendingReports > 0 ? String.valueOf(snapshot.pendingReports) : null));
             }
             if (canAnalytics) {
@@ -646,15 +652,6 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                                 : "Weak Topics, Funnel, Quality, Gaps, Incidents & Crashes",
                         hasSnapshot ? String.valueOf(snapshot.completedAttempts) : null));
             }
-            if (canConfig) {
-                items.add(SettingsActivity.SettingCell.Factory.of(
-                        ID_MOD_APP_CONFIG,
-                        IconBackgroundColors.BLUE_ALT.top, IconBackgroundColors.BLUE_ALT.bottom,
-                        R.drawable.msg_settings,
-                        "App & AI Settings",
-                        "7-row Config Hub: Maintenance, min version, AI & legal",
-                        maintenanceActive ? "Maint ON" : "Online"));
-            }
             if (canAnalytics) {
                 items.add(SettingsActivity.SettingCell.Factory.of(
                         ID_MOD_AUDIT,
@@ -664,7 +661,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                         "Categorized admin action history",
                         null));
             }
-            items.add(UItem.asShadow("Telegram Mini App (/admin-miniapp) stays scoped to quick Owner checks inside Telegram; full admin workflows run natively here."));
+            items.add(UItem.asShadow(null));
         }
     }
 
@@ -813,15 +810,15 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                 { ID_MOD_LEADERBOARD_APPEARANCE, "Leaderboard Appearance", "Content & Exams" },
                 { ID_MOD_STUDENTS, "Students", "People & Revenue" },
                 { ID_MOD_ADMINS, "Admin Roles", "People & Revenue" },
-                { ID_MOD_PREMIUM_HUB, "Premium & Payments", "People & Revenue" },
-                { ID_MOD_MODERATION_INBOX, "Moderation Inbox", "Quality & System" },
+                { ID_MOD_PREMIUM_HUB, "Premium", "People & Revenue" },
+                { ID_MOD_MODERATION_INBOX, "Reported Questions", "Quality & System" },
                 { ID_MOD_REPORTS, "Flagged Questions & Reports", "Quality & System" },
                 { ID_MOD_FEEDBACK, "Student Feedback", "Quality & System" },
                 { ID_MOD_INSIGHTS_SYSTEM, "Analytics & Health", "Quality & System" },
                 { ID_MOD_INCIDENTS_BOARD, "Health & Incidents Board", "Quality & System" },
                 { ID_MOD_CRASHES, "Crash Reports", "Quality & System" },
                 { ID_MOD_API_USAGE, "API Usage", "Quality & System" },
-                { ID_MOD_APP_CONFIG, "App & AI Settings", "Quality & System" },
+                { ID_STATUS_CHIP_ROW, "Maintenance & Config", "Quality & System" },
                 { ID_MOD_AUDIT, "Audit Log", "Quality & System" },
         };
         for (Object[] mod : quickModules) {
@@ -953,6 +950,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                         || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MODERATE_FEEDBACK);
             case ID_MOD_LEADERBOARD_APPEARANCE:
             case ID_MOD_APP_CONFIG:
+            case ID_STATUS_CHIP_ROW:
                 return EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_CONFIG);
             case ID_MOD_STUDENTS:
                 return EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_USERS);

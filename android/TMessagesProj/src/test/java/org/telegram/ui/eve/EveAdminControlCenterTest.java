@@ -738,8 +738,8 @@ public class EveAdminControlCenterTest {
         assertEquals(Arrays.asList("Content & Exams", "People & Revenue", "Quality & System"), categoryTitles);
 
         java.util.List<String> moduleTitles = EveAdminControlCenterActivity.getOrderedModuleTitles();
-        assertEquals(14, moduleTitles.size());
-        assertEquals(14, new java.util.HashSet<>(moduleTitles).size());
+        assertEquals(13, moduleTitles.size());
+        assertEquals(13, new java.util.HashSet<>(moduleTitles).size());
         assertEquals("Exams & Syllabus", moduleTitles.get(0));
         assertTrue(moduleTitles.contains("Mock Tests"));
         assertTrue(moduleTitles.contains("Question Bank"));
@@ -749,10 +749,12 @@ public class EveAdminControlCenterTest {
         assertTrue(moduleTitles.contains("Leaderboard Appearance"));
         assertTrue(moduleTitles.contains("Students"));
         assertTrue(moduleTitles.contains("Admin Roles"));
-        assertTrue(moduleTitles.contains("Premium & Payments"));
-        assertTrue(moduleTitles.contains("Moderation Inbox"));
+        assertTrue(moduleTitles.contains("Premium"));
+        assertTrue(moduleTitles.contains("Reported Questions"));
         assertTrue(moduleTitles.contains("Analytics & Health"));
-        assertTrue(moduleTitles.contains("App & AI Settings"));
+        assertFalse(moduleTitles.contains("App & AI Settings"));
+        assertFalse(moduleTitles.contains("Premium & Payments"));
+        assertFalse(moduleTitles.contains("Moderation Inbox"));
         assertFalse(moduleTitles.contains("Moderation & Reports"));
         assertFalse(moduleTitles.contains("Feedback"));
         assertFalse(moduleTitles.contains("Crash Reports"));
@@ -789,5 +791,20 @@ public class EveAdminControlCenterTest {
         }) {
             assertNotNull(Class.forName(splitCls, false, cl));
         }
+
+        // Telegram Links normalization & Floating Community Link removal
+        assertEquals("Any9ue", EveAdminConfigSubScreens.normalizeTelegramUsername("@Any9ue"));
+        assertEquals("eve_support", EveAdminConfigSubScreens.normalizeTelegramUsername("https://t.me/eve_support/"));
+        assertEquals("eve_support", EveAdminConfigSubScreens.normalizeTelegramUsername("t.me/eve_support?start=1"));
+        assertTrue(EveAdminConfigSubScreens.isValidTelegramUsernameOrEmpty("Any9ue"));
+        assertTrue(EveAdminConfigSubScreens.isValidTelegramUsernameOrEmpty(""));
+        assertFalse(EveAdminConfigSubScreens.isValidTelegramUsernameOrEmpty("1bad"));
+        boolean hasFloatingConst = false;
+        for (java.lang.reflect.Field f : EveAdminContentEditorFragment.class.getDeclaredFields()) {
+            if ("MODE_FLOATING_LINK".equals(f.getName())) {
+                hasFloatingConst = true;
+            }
+        }
+        assertFalse("MODE_FLOATING_LINK must be removed", hasFloatingConst);
     }
 }

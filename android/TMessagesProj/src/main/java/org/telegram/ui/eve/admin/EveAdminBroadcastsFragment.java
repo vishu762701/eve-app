@@ -451,7 +451,7 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                 "Manage Student Quizzes",
                 "Create Telegram-style quizzes with answer key & explanation",
                 null));
-        items.add(UItem.asShadow("Shown as a pinned verified channel at the top of the student Home screen."));
+        items.add(UItem.asShadow(null));
 
         if (!errorText.isEmpty()) {
             items.add(SettingsActivity.SettingCell.Factory.of(

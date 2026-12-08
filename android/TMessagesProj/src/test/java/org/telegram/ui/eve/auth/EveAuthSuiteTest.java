@@ -476,5 +476,38 @@ public class EveAuthSuiteTest {
         assertEquals("Switch Account", switchBtn.getText().toString());
 
         fragment.onFragmentDestroy();
+
+        // Live ETA countdown formatting + AnimatedTextView binding
+        assertEquals("01:01:01", EveMaintenanceFragment.formatCountdown(3_661_000L));
+        assertEquals("01:00:00", EveMaintenanceFragment.formatCountdown(3_600_000L));
+        assertEquals("59:59", EveMaintenanceFragment.formatCountdown(3_599_000L));
+        assertEquals("01:05", EveMaintenanceFragment.formatCountdown(65_000L));
+        assertEquals("00:00", EveMaintenanceFragment.formatCountdown(0L));
+
+        long now = 1_700_000_000_000L;
+        org.json.JSONObject cfgJson = new org.json.JSONObject()
+                .put("maintenanceMode", true)
+                .put("maintenanceMessage", "Upgrading")
+                .put("maintenanceEndAt", now + 45_000L)
+                .put("serverTime", now)
+                .put("officialTelegramSupportUsername", "@Any9ue");
+        EveBackendClient.AppConfigResult parsedCfg = EveBackendClient.AppConfigResult.fromJson(cfgJson);
+        assertEquals(now, parsedCfg.serverTime);
+        assertEquals(now + 45_000L, parsedCfg.maintenanceEndAt);
+        assertEquals("@Any9ue", parsedCfg.officialTelegramSupportUsername);
+
+        EveMaintenanceFragment timedFragment = new EveMaintenanceFragment(
+                parsedCfg.maintenanceMessage, "", "info", "", "",
+                parsedCfg.maintenanceEndAt, parsedCfg.serverTime, null);
+        assertTrue(timedFragment.onFragmentCreate());
+        View timedRoot = timedFragment.createView(context);
+        assertNotNull(timedRoot);
+        java.lang.reflect.Field countdownField = EveMaintenanceFragment.class.getDeclaredField("etaCountdownView");
+        countdownField.setAccessible(true);
+        org.telegram.ui.Components.AnimatedTextView countdownView =
+                (org.telegram.ui.Components.AnimatedTextView) countdownField.get(timedFragment);
+        assertNotNull(countdownView);
+        assertEquals("00:45", countdownView.getText().toString());
+        timedFragment.onFragmentDestroy();
     }
 }

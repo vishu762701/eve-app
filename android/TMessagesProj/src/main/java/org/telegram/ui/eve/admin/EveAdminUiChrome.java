@@ -270,8 +270,11 @@ public final class EveAdminUiChrome {
 
         final View actionBarFadeView = new View(context);
         actionBarFadeView.setClickable(false);
-        final android.graphics.drawable.Drawable headerBackdropDrawable = createOpaqueHeaderBackdropDrawable(bgColorKey, resourcesProvider);
-        actionBarFadeView.setBackground(headerBackdropDrawable);
+        if (simpleGlass != null) {
+            actionBarFadeView.setBackground(simpleGlass.createActionBarFadeDrawable(actionBarFadeView));
+        } else {
+            actionBarFadeView.setBackground(createSoftTopFadeFallbackDrawable(bgColorKey, resourcesProvider));
+        }
 
         final EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout contentView = new EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout(context) {
             @Override
@@ -357,36 +360,48 @@ public final class EveAdminUiChrome {
         return chrome;
     }
 
-    private static android.graphics.drawable.Drawable createOpaqueHeaderBackdropDrawable(
+    private static android.graphics.drawable.Drawable createSoftTopFadeFallbackDrawable(
             int bgColorKey,
             @Nullable Theme.ResourcesProvider resourcesProvider) {
         return new android.graphics.drawable.Drawable() {
-            private final Paint bgPaint = new Paint();
+            private final Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            private int cachedColor = 0;
+            private int cachedHeight = -1;
 
             @Override
             public void draw(@NonNull Canvas canvas) {
                 android.graphics.Rect b = getBounds();
                 if (b.isEmpty()) return;
-                bgPaint.setColor(Theme.getColor(bgColorKey, resourcesProvider));
+                int baseColor = Theme.getColor(bgColorKey, resourcesProvider);
+                int h = b.height();
+                if (bgPaint.getShader() == null || cachedColor != baseColor || cachedHeight != h) {
+                    cachedColor = baseColor;
+                    cachedHeight = h;
+                    int solidTop = Theme.multAlpha(baseColor, 0.92f);
+                    int mid = Theme.multAlpha(baseColor, 0.72f);
+                    int transparent = Theme.multAlpha(baseColor, 0f);
+                    bgPaint.setShader(new android.graphics.LinearGradient(
+                            0f, b.top, 0f, b.bottom,
+                            new int[]{solidTop, mid, transparent},
+                            new float[]{0f, 0.65f, 1f},
+                            android.graphics.Shader.TileMode.CLAMP));
+                }
                 canvas.drawRect(b, bgPaint);
-                Paint dividerPaint = resourcesProvider != null ? resourcesProvider.getPaint(Theme.key_paint_divider) : Theme.dividerPaint;
-                if (dividerPaint == null) {
-                    dividerPaint = Theme.dividerPaint;
-                }
-                if (dividerPaint != null) {
-                    canvas.drawLine(b.left, b.bottom - 1, b.right, b.bottom - 1, dividerPaint);
-                }
             }
 
             @Override
-            public void setAlpha(int alpha) {}
+            public void setAlpha(int alpha) {
+                bgPaint.setAlpha(alpha);
+            }
 
             @Override
-            public void setColorFilter(@Nullable android.graphics.ColorFilter colorFilter) {}
+            public void setColorFilter(@Nullable android.graphics.ColorFilter colorFilter) {
+                bgPaint.setColorFilter(colorFilter);
+            }
 
             @Override
             public int getOpacity() {
-                return android.graphics.PixelFormat.OPAQUE;
+                return android.graphics.PixelFormat.TRANSLUCENT;
             }
         };
     }

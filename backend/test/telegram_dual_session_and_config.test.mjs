@@ -7,7 +7,7 @@ import { authRoutes } from "../src/routes/auth.ts";
 import { adminRoutes } from "../src/routes/admin.ts";
 import { appContentRoutes } from "../src/routes/appContent.ts";
 import { premiumRoutes } from "../src/routes/premium.ts";
-import { readAppConfig } from "../src/util/appConfig.ts";
+import { isMaintenanceWindowActive, readAppConfig, toPublicAppConfig } from "../src/util/appConfig.ts";
 
 function buildApp(d1, user) {
   const app = new Hono();
@@ -194,6 +194,72 @@ test("PUT /api/admin/config and GET /api/app-config store and sanitize official 
     body: JSON.stringify({ officialTelegramChannelUsername: "bad username!" }),
   });
   assert.equal(invalidRes.status, 400);
+
+  // Stale camelCase officialTelegramSupportUsername in D1 must be overwritten cleanly in both cases + response
+  sqlite.prepare(
+    "INSERT OR REPLACE INTO app_content (id, title, body, updated_at, updated_by) VALUES ('app_config', 'App Configuration', ?, ?, ?)"
+  ).run(
+    JSON.stringify({
+      minimum_supported_version_code: 1,
+      maintenance_mode: false,
+      officialTelegramSupportUsername: "@legacy_support",
+      official_telegram_support_username: "@legacy_support",
+    }),
+    2000,
+    "legacy@eve.app"
+  );
+  const patchSupportRes = await app.request("http://localhost/api/admin/config", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ officialTelegramSupportUsername: "@Any9ue" }),
+  });
+  assert.equal(patchSupportRes.status, 200);
+  const patchSupportJson = await patchSupportRes.json();
+  assert.equal(patchSupportJson.data.officialTelegramSupportUsername, "@Any9ue");
+  assert.equal(patchSupportJson.data.official_telegram_support_username, "@Any9ue");
+});
+
+test("Maintenance window auto-expires at Date.now() >= maintenanceEndAt and exposes serverTime in public config", async () => {
+  const { sqlite, d1 } = isolatedD1();
+  sqlite.prepare("INSERT OR IGNORE INTO admins (email, created_at) VALUES (?, ?)").run("pronlike9@gmail.com", 1000);
+  const app = buildApp(d1, {
+    uid: "owner-maint-1",
+    email: "pronlike9@gmail.com",
+    displayName: "Owner",
+    isAdmin: true,
+    emailVerified: true,
+  });
+
+  const endFuture = Date.now() + 120_000;
+  const activeCfg = { maintenanceMode: true, maintenanceStartAt: 0, maintenanceEndAt: endFuture };
+  assert.equal(isMaintenanceWindowActive(activeCfg, endFuture - 1), true);
+  assert.equal(isMaintenanceWindowActive(activeCfg, endFuture), false);
+  assert.equal(isMaintenanceWindowActive(activeCfg, endFuture + 1000), false);
+
+  const putActive = await app.request("http://localhost/api/admin/config", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      maintenance_mode: true,
+      maintenance_message: "Upgrading D1 shards",
+      maintenance_end_at: endFuture,
+    }),
+  });
+  assert.equal(putActive.status, 200);
+  const publicActive = toPublicAppConfig(await readAppConfig(d1));
+  assert.equal(publicActive.maintenanceMode, true);
+  assert.equal(publicActive.maintenanceEndAt, endFuture);
+  assert.ok(typeof publicActive.serverTime === "number" && publicActive.serverTime > 0);
+
+  // Backdate maintenanceEndAt to past/now -> public config automatically treats maintenance as ended
+  const pastEnd = Date.now() - 1000;
+  await app.request("http://localhost/api/admin/config", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ maintenance_end_at: pastEnd }),
+  });
+  const publicExpired = toPublicAppConfig(await readAppConfig(d1));
+  assert.equal(publicExpired.maintenanceMode, false);
 });
 
 test("GET /api/premium/status auto-unlocks EVE Premium for Owner and D1 Admins without fake payment orders", async () => {

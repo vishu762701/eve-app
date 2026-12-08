@@ -338,7 +338,7 @@ public class EveAdminBannerEditorFragment extends BaseFragment {
 
         items.add(UItem.asHeader("Student Home Screen Preview (120dp)"));
         items.add(UItem.asCustom(previewCard));
-        items.add(UItem.asShadow("Recommended size: 1200 x 400 px (3:1 wide). Photos max 5 MB, MP4/WebM video max 20 MB."));
+        items.add(UItem.asShadow(null));
 
         items.add(UItem.asHeader("Media File"));
         items.add(SettingsActivity.SettingCell.Factory.of(
@@ -373,7 +373,7 @@ public class EveAdminBannerEditorFragment extends BaseFragment {
                     lastUploadError,
                     "Retry"));
         }
-        items.add(UItem.asShadow("Turn off Active to upload as Hidden draft. Tap top checkmark to upload & save."));
+        items.add(UItem.asShadow(null));
     }
 
     private void onClick(UItem item, View view, int position, float x, float y) {
