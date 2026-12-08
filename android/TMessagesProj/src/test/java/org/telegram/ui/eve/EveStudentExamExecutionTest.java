@@ -781,4 +781,27 @@ public class EveStudentExamExecutionTest {
         assertNotNull(resultFrag);
         assertNotNull(detailFrag);
     }
+
+    @Test
+    public void leaderboardInteractivityAndFormatting_enforcesStudentVsAdminRules() {
+        assertFalse(EveLeaderboardFragment.areVisualCardsClickable());
+        assertFalse(EveLeaderboardFragment.isInspectionInteractive(false, false));
+        assertFalse(EveLeaderboardFragment.isInspectionInteractive(false, true));
+        assertFalse(EveLeaderboardFragment.isInspectionInteractive(true, false));
+        assertTrue(EveLeaderboardFragment.isInspectionInteractive(true, true));
+
+        assertEquals("1st", EveLeaderboardFragment.formatRankBadge(1));
+        assertEquals("2nd", EveLeaderboardFragment.formatRankBadge(2));
+        assertEquals("3rd", EveLeaderboardFragment.formatRankBadge(3));
+        assertEquals("#4", EveLeaderboardFragment.formatRankBadge(4));
+        assertEquals("#12", EveLeaderboardFragment.formatRankBadge(12));
+
+        assertEquals("85", EveLeaderboardFragment.formatScore(85.0));
+        assertEquals("85.5", EveLeaderboardFragment.formatScore(85.5));
+        assertEquals("0", EveLeaderboardFragment.formatScore(0.0));
+
+        EveLeaderboardFragment studentMode = new EveLeaderboardFragment("ex-1", "SSC Mock", false);
+        assertFalse(studentMode.isAdminInspectionMode());
+        assertTrue(studentMode.isSupportEdgeToEdge());
+    }
 }
