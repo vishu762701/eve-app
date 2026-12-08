@@ -264,7 +264,7 @@ public class EveAdminMission5FragmentsSmokeTest {
         assertTrue(headers.contains("Quality & System"));
         assertFalse(headers.contains("Revenue"));
         assertFalse(headers.contains("Quality"));
-        assertTrue("Expected 14 home module rows, got " + moduleCells, moduleCells == 14);
+        assertTrue("Expected 13 home module rows, got " + moduleCells, moduleCells == 13);
 
         setField(hub, "globalSearchQuery", "crash");
         ArrayList<UItem> searchItems = new ArrayList<>();

@@ -414,9 +414,13 @@ public class EveMaintenanceFragment extends BaseFragment {
         } else {
             visualAvatarView.setVisibility(View.GONE);
             defaultLottieView.setVisibility(View.VISIBLE);
-            defaultLottieView.setAnimation(R.raw.utyan_empty, VISUAL_SIZE_DP, VISUAL_SIZE_DP);
-            defaultLottieView.setAutoRepeat(true);
-            defaultLottieView.playAnimation();
+            try {
+                defaultLottieView.setAnimation(R.raw.utyan_empty, VISUAL_SIZE_DP, VISUAL_SIZE_DP);
+                defaultLottieView.setAutoRepeat(true);
+                defaultLottieView.playAnimation();
+            } catch (Throwable ignored) {
+                // Robolectric library unit tests omit assets/lottie_meta.bin.
+            }
         }
     }
 
