@@ -674,7 +674,7 @@ public class EveStudentExamExecutionTest {
 
         // 3. Test Player bilingual constructor + Admin manual cutoff override toggle builder
         EveExamModels.GeneratedTestSummary launchTest = new EveExamModels.GeneratedTestSummary(
-                "t-dyn", "ex-dyn", "Mock 1", "Mock 1", "live", 100, 0L, 0L);
+                "t-dyn", "ex-dyn", "Mock 1", "Mock 1", "live", 0L, "", 100, 0L);
         EveTestPlayerFragment playerHi = new EveTestPlayerFragment(dynamicExam, launchTest, true);
         assertNotNull(playerHi);
 
