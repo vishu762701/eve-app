@@ -114,6 +114,11 @@ public final class EveVirtualChatTransport {
     });
     private final ConcurrentHashMap<Long, RoomSessionState> roomStates = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Long, ScheduledFuture<?>> activePollers = new ConcurrentHashMap<>();
+    private final ExecutorService reactionExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "eve-room-react");
+        t.setDaemon(true);
+        return t;
+    });
     private final HashSet<String> mediaDownloadsInFlight = new HashSet<>();
     private final AtomicInteger tempIdSeq = new AtomicInteger(-2_000_000);
     private final Object tokenLock = new Object();
@@ -643,6 +648,24 @@ public final class EveVirtualChatTransport {
                 String fresh = fetchTokenSync();
                 if (!TextUtils.isEmpty(fresh)) {
                     return client.getJsonRoot(path, fresh);
+                }
+            }
+            throw authRetry;
+        }
+    }
+
+    private JSONObject postJsonWithAuthRetry(
+            @NonNull String path,
+            @NonNull String token,
+            @NonNull JSONObject payload) throws Exception {
+        try {
+            return client.postJsonRoot(path, token, payload);
+        } catch (EveBackendClient.BackendException authRetry) {
+            if (authRetry.httpStatus == 401) {
+                invalidateCachedToken();
+                String fresh = fetchTokenSync();
+                if (!TextUtils.isEmpty(fresh)) {
+                    return client.postJsonRoot(path, fresh, payload);
                 }
             }
             throw authRetry;
@@ -2068,41 +2091,124 @@ public final class EveVirtualChatTransport {
             @NonNull MessageObject messageObject,
             @Nullable ReactionsLayoutInBubble.VisibleReaction addedReaction,
             @Nullable Runnable callback) {
+        sendReaction(account, messageObject, null, addedReaction, callback);
+    }
+
+    public void sendReaction(
+            int account,
+            @NonNull MessageObject messageObject,
+            @Nullable ArrayList<ReactionsLayoutInBubble.VisibleReaction> visibleReactions,
+            @Nullable ReactionsLayoutInBubble.VisibleReaction addedReaction,
+            @Nullable Runnable callback) {
         final long dialogId = messageObject.getDialogId();
         final RoomSessionState state = stateFor(dialogId);
         final int msgId = messageObject.getId();
-        final String emoji = addedReaction != null && !TextUtils.isEmpty(addedReaction.emojicon)
+        final String addedEmoji = addedReaction != null && !TextUtils.isEmpty(addedReaction.emojicon)
                 ? addedReaction.emojicon
                 : "";
-        if (msgId <= 0 || emoji.isEmpty()) {
+        final java.util.LinkedHashSet<String> targetMySet = new java.util.LinkedHashSet<>();
+        if (visibleReactions != null) {
+            for (int i = 0; i < visibleReactions.size(); i++) {
+                ReactionsLayoutInBubble.VisibleReaction vr = visibleReactions.get(i);
+                if (vr != null && !TextUtils.isEmpty(vr.emojicon)) {
+                    targetMySet.add(vr.emojicon);
+                }
+            }
+        }
+        if (!addedEmoji.isEmpty()) {
+            targetMySet.add(addedEmoji);
+        }
+
+        final JSONObject cachedRaw = state.rawById.get(msgId);
+        final JSONObject prevReactionsJson = cachedRaw != null ? cachedRaw.optJSONObject("reactions") : null;
+        final java.util.LinkedHashSet<String> prevMySet = new java.util.LinkedHashSet<>();
+        if (prevReactionsJson != null) {
+            JSONArray prevMyArr = prevReactionsJson.optJSONArray("myReactions");
+            if (prevMyArr != null) {
+                for (int i = 0; i < prevMyArr.length(); i++) {
+                    String em = prevMyArr.optString(i, "").trim();
+                    if (!em.isEmpty()) {
+                        prevMySet.add(em);
+                    }
+                }
+            }
+        }
+
+        final ArrayList<String> toRemove = new ArrayList<>();
+        if (visibleReactions != null) {
+            for (String prevEm : prevMySet) {
+                if (!targetMySet.contains(prevEm)) {
+                    toRemove.add(prevEm);
+                }
+            }
+        }
+        final ArrayList<String> toAdd = new ArrayList<>();
+        for (String nextEm : targetMySet) {
+            if (!prevMySet.contains(nextEm) || nextEm.equals(addedEmoji)) {
+                toAdd.add(nextEm);
+            }
+        }
+
+        if (msgId <= 0 || (toRemove.isEmpty() && toAdd.isEmpty())) {
             if (callback != null) AndroidUtilities.runOnUIThread(callback);
             return;
         }
-        ioExecutor.execute(() -> {
+        if (cachedRaw != null) {
+            try {
+                JSONObject updatedReactions = prevReactionsJson != null ? new JSONObject(prevReactionsJson.toString()) : new JSONObject();
+                JSONArray nextMyArr = new JSONArray();
+                for (String em : targetMySet) {
+                    nextMyArr.put(em);
+                }
+                updatedReactions.put("myReactions", nextMyArr);
+                cachedRaw.put("reactions", updatedReactions);
+            } catch (Throwable ignored) {
+            }
+        }
+        reactionExecutor.execute(() -> {
             try {
                 String token = fetchTokenSync();
-                if (TextUtils.isEmpty(token)) return;
-                JSONObject payload = new JSONObject();
-                payload.put("emoji", emoji);
-                JSONObject res = client.postJsonRoot(
-                        "/api/rooms/" + urlEncode(state.roomId) + "/messages/" + msgId + "/react",
-                        token,
-                        payload);
-                JSONObject data = res.optJSONObject("data");
-                JSONObject reactionsObj = data != null ? data.optJSONObject("reactions") : null;
-                JSONObject cached = state.rawById.get(msgId);
-                if (cached != null && reactionsObj != null) {
-                    cached.put("reactions", reactionsObj);
+                if (TextUtils.isEmpty(token)) {
+                    rollbackReactionOnUi(account, dialogId, messageObject, prevReactionsJson, callback);
+                    return;
+                }
+                final String reactPath = "/api/rooms/" + urlEncode(state.roomId) + "/messages/" + msgId + "/react";
+                JSONObject latestReactionsObj = null;
+                for (String em : toRemove) {
+                    JSONObject payload = new JSONObject();
+                    payload.put("emoji", em);
+                    payload.put("action", "remove");
+                    JSONObject res = postJsonWithAuthRetry(reactPath, token, payload);
+                    JSONObject data = res.optJSONObject("data");
+                    if (data != null && data.optJSONObject("reactions") != null) {
+                        latestReactionsObj = data.optJSONObject("reactions");
+                    }
+                }
+                for (String em : toAdd) {
+                    JSONObject payload = new JSONObject();
+                    payload.put("emoji", em);
+                    payload.put("action", "add");
+                    JSONObject res = postJsonWithAuthRetry(reactPath, token, payload);
+                    JSONObject data = res.optJSONObject("data");
+                    if (data != null && data.optJSONObject("reactions") != null) {
+                        latestReactionsObj = data.optJSONObject("reactions");
+                    }
+                }
+                if (cachedRaw != null && latestReactionsObj != null) {
+                    cachedRaw.put("reactions", latestReactionsObj);
                     persistSwrState(state);
                 }
-                if (reactionsObj != null) {
-                    messageObject.messageOwner.reactions = EveVirtualMessageMapper.mapReactions(reactionsObj);
+                if (latestReactionsObj != null && messageObject.messageOwner != null) {
+                    messageObject.messageOwner.reactions = EveVirtualMessageMapper.mapReactions(latestReactionsObj);
                     if (messageObject.messageOwner.reactions != null) {
                         messageObject.messageOwner.flags |= 1048576;
                     } else {
                         messageObject.messageOwner.flags &= ~1048576;
                     }
+                    messageObject.reactionsChanged = true;
+                    messageObject.forceUpdate = true;
                 }
+                state.messagesById.put(msgId, messageObject);
                 ArrayList<MessageObject> arr = new ArrayList<>(1);
                 arr.add(messageObject);
                 AndroidUtilities.runOnUIThread(() -> {
@@ -2112,8 +2218,35 @@ public final class EveVirtualChatTransport {
                 });
             } catch (Throwable t) {
                 EveErrorReporter.report("EveVirtualChatTransport", "sendReaction", t);
-                if (callback != null) AndroidUtilities.runOnUIThread(callback);
+                rollbackReactionOnUi(account, dialogId, messageObject, prevReactionsJson, callback);
             }
+        });
+    }
+
+    private void rollbackReactionOnUi(
+            int account,
+            long dialogId,
+            @NonNull MessageObject messageObject,
+            @Nullable JSONObject prevReactionsJson,
+            @Nullable Runnable callback) {
+        if (messageObject.messageOwner != null) {
+            messageObject.messageOwner.reactions = prevReactionsJson != null
+                    ? EveVirtualMessageMapper.mapReactions(prevReactionsJson)
+                    : null;
+            if (messageObject.messageOwner.reactions != null) {
+                messageObject.messageOwner.flags |= 1048576;
+            } else {
+                messageObject.messageOwner.flags &= ~1048576;
+            }
+            messageObject.reactionsChanged = true;
+            messageObject.forceUpdate = true;
+        }
+        ArrayList<MessageObject> arr = new ArrayList<>(1);
+        arr.add(messageObject);
+        AndroidUtilities.runOnUIThread(() -> {
+            NotificationCenter.getInstance(account).postNotificationName(
+                    NotificationCenter.replaceMessagesObjects, dialogId, arr);
+            if (callback != null) callback.run();
         });
     }
 

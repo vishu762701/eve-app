@@ -4003,7 +4003,7 @@ TL_update.TL_updateQuickReplyMessage updateQuickReplyMessage = (TL_update.TL_upd
         }
         if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(messageObject.getDialogId())) {
             org.telegram.ui.eve.rooms.EveVirtualChatTransport.getInstance().sendReaction(
-                    currentAccount, messageObject, addedReaction, callback);
+                    currentAccount, messageObject, visibleReactions, addedReaction, callback);
             return;
         }
         TLRPC.TL_messages_sendReaction req = new TLRPC.TL_messages_sendReaction();

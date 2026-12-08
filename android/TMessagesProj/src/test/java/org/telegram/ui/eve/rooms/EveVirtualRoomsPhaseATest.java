@@ -778,4 +778,120 @@ public class EveVirtualRoomsPhaseATest {
             ShadowEveAdminConfig.adminOverride = false;
         }
     }
+
+    @Test
+    public void virtualAnnouncements_studentBottomBarFlagsAndShareArrowDisabled() throws Exception {
+        try {
+            ShadowEveAdminConfig.adminOverride = false;
+            EveBackendClient.AppConfigResult cfg = new EveBackendClient.AppConfigResult(
+                    false, "", 1, "live", "EVE Announcements", "", "", "", "auto", "", "");
+            EveVirtualPeerRegistry.registerVirtualAnnouncementsChannel(0, cfg.announcementChannelName, null, 0);
+
+            JSONObject snapshot = new JSONObject()
+                    .put("messages", new JSONArray().put(new JSONObject()
+                            .put("id", 401)
+                            .put("text", "Exam notice")
+                            .put("createdAt", 1700000600000L)))
+                    .put("hasMore", false)
+                    .put("latestSeq", 20);
+            EveLocalDiskCache.getInstance().put("eve_room_hist_v1_announcements", snapshot.toString());
+
+            ChatActivity chat = new ChatActivity(EveVirtualPeerRegistry.buildAnnouncementsVirtualChatArgs(cfg));
+            assertTrue(chat.onFragmentCreate());
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+            // Student virtual channel flags trigger Telegram's native [Search] + [Mute/Unmute] channel bottom bar
+            TLRPC.Chat currentChat = chat.getCurrentChat();
+            assertNotNull(currentChat);
+            assertTrue(org.telegram.messenger.ChatObject.isChannel(currentChat));
+            assertFalse(currentChat.megagroup);
+            assertFalse(org.telegram.messenger.ChatObject.isNotInChat(currentChat));
+            assertFalse(org.telegram.messenger.ChatObject.canWriteToChat(currentChat));
+
+            // Virtual Announcements hides side share arrow & disables MTProto forward while real Telegram channels keep them
+            MessageObject virtualMsg = EveVirtualMessageMapper.mapJsonToMessageObject(
+                    0,
+                    EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID,
+                    new JSONObject().put("id", 402).put("text", "Hello boys 7:00 AM").put("createdAt", 1700000700000L),
+                    null);
+            assertFalse("Virtual Announcements must hide side share arrow", virtualMsg.needDrawShareButton());
+            assertFalse("Virtual Announcements must disable MTProto forward", virtualMsg.canForwardMessage());
+
+            TLRPC.TL_message realChannelTl = new TLRPC.TL_message();
+            realChannelTl.id = 403;
+            realChannelTl.dialog_id = -1001234567890L;
+            realChannelTl.peer_id = new TLRPC.TL_peerChannel();
+            realChannelTl.peer_id.channel_id = 1001234567890L;
+            realChannelTl.from_id = new TLRPC.TL_peerChannel();
+            realChannelTl.from_id.channel_id = 1001234567890L;
+            realChannelTl.post = true;
+            realChannelTl.message = "Real Telegram channel post";
+            realChannelTl.media = new TLRPC.TL_messageMediaEmpty();
+            MessageObject realMsg = new MessageObject(0, realChannelTl, false, false);
+            assertTrue("Real Telegram channel post keeps native share arrow", realMsg.needDrawShareButton());
+            assertTrue("Real Telegram channel post keeps forward", realMsg.canForwardMessage());
+
+            // EveVirtualUiHelper.animateClearHistory runs finalizeClear synchronously when no RecyclerListView is attached
+            AtomicBoolean clearFinalized = new AtomicBoolean(false);
+            EveVirtualUiHelper.animateClearHistory(null, false, null, () -> clearFinalized.set(true));
+            assertTrue(clearFinalized.get());
+
+            chat.onFragmentDestroy();
+        } finally {
+            ShadowEveAdminConfig.adminOverride = false;
+        }
+    }
+
+    @Test
+    public void virtualAnnouncements_sendAnimationDataAndMultiUserReactionsDiff() throws Exception {
+        // 1. Optimistic sendMessage preserves wasJustSent + SendAnimationData so TextMessageEnterTransition triggers
+        org.telegram.messenger.SendMessagesHelper.SendMessageParams params =
+                org.telegram.messenger.SendMessagesHelper.SendMessageParams.of(
+                        "Animated announcement",
+                        EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID,
+                        null, null, null, false, null, null, null, true, 0, 0,
+                        new MessageObject.SendAnimationData(), false);
+        ArrayList<MessageObject> sentBatch = new ArrayList<>();
+        NotificationCenter.NotificationCenterDelegate obs = (id, account, args) -> {
+            if (id == NotificationCenter.didReceiveNewMessages
+                    && Long.valueOf(EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID).equals(args[0])) {
+                @SuppressWarnings("unchecked")
+                ArrayList<MessageObject> arr = (ArrayList<MessageObject>) args[1];
+                sentBatch.addAll(arr);
+            }
+        };
+        NotificationCenter.getInstance(0).addObserver(obs, NotificationCenter.didReceiveNewMessages);
+        try {
+            EveVirtualChatTransport.getInstance().sendMessage(0, params);
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertEquals(1, sentBatch.size());
+            assertTrue(sentBatch.get(0).wasJustSent);
+            assertNotNull(sentBatch.get(0).sendAnimationData);
+            assertTrue("Optimistic virtual message must satisfy shouldAnimateSending()",
+                    sentBatch.get(0).shouldAnimateSending());
+        } finally {
+            NotificationCenter.getInstance(0).removeObserver(obs, NotificationCenter.didReceiveNewMessages);
+        }
+
+        // 2. Multi-user reaction diff detects User A's reaction (count 1, chosen=false) -> User B adds (count 2, chosen=true) -> User B removes (count 1, chosen=false)
+        JSONObject baseMsg = new JSONObject().put("id", 501).put("text", "React test").put("createdAt", 1700000800000L);
+        JSONObject userAReacted = new JSONObject(baseMsg.toString()).put("reactions", new JSONObject()
+                .put("counts", new JSONObject().put("❤️", 1))
+                .put("myReactions", new JSONArray()));
+        JSONObject userBAdded = new JSONObject(baseMsg.toString()).put("reactions", new JSONObject()
+                .put("counts", new JSONObject().put("❤️", 2))
+                .put("myReactions", new JSONArray().put("❤️")));
+
+        MessageObject m0 = EveVirtualMessageMapper.mapJsonToMessageObject(0, EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID, baseMsg, null);
+        MessageObject m1 = EveVirtualMessageMapper.mapJsonToMessageObject(0, EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID, userAReacted, null);
+        MessageObject m2 = EveVirtualMessageMapper.mapJsonToMessageObject(0, EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID, userBAdded, null);
+
+        assertTrue("Incoming reaction from User A must mark reactionsChanged", EveVirtualMessageMapper.haveReactionsChanged(m0, m1));
+        assertTrue("User B adding to User A's reaction must mark reactionsChanged", EveVirtualMessageMapper.haveReactionsChanged(m1, m2));
+        assertFalse("Identical reactions must not mark reactionsChanged", EveVirtualMessageMapper.haveReactionsChanged(m2, m2));
+        assertFalse(m1.messageOwner.reactions.results.get(0).chosen);
+        assertEquals(1, m1.messageOwner.reactions.results.get(0).count);
+        assertTrue(m2.messageOwner.reactions.results.get(0).chosen);
+        assertEquals(2, m2.messageOwner.reactions.results.get(0).count);
+    }
 }

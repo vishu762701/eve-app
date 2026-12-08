@@ -27524,7 +27524,9 @@ public class ChatActivity extends BaseFragment implements
                     messageObject.isSaved = true;
                 }
                 if (messageObject.type >= 0) {
-                    messageObject.reactionsChanged |= old.isBotPendingDraft && !messageObject.isBotPendingDraft;
+                    boolean eveReactionsChanged = org.telegram.ui.eve.rooms.EveVirtualMessageMapper.haveReactionsChanged(old, messageObject);
+                    messageObject.reactionsChanged |= (old.isBotPendingDraft && !messageObject.isBotPendingDraft) || eveReactionsChanged;
+                    messageObject.forceUpdate |= eveReactionsChanged;
                     messageObject.copyStableParams(old);
                     messages.set(index, messageObject);
                     if (chatAdapter != null && !chatAdapter.isFiltered) {

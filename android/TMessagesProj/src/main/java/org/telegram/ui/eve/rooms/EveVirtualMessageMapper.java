@@ -525,6 +525,53 @@ public final class EveVirtualMessageMapper {
         return reactions.results.isEmpty() ? null : reactions;
     }
 
+    /**
+     * Compares reaction counts and current-user {@code chosen} flags between two messages.
+     */
+    public static boolean haveReactionsChanged(@Nullable MessageObject oldMsg, @Nullable MessageObject newMsg) {
+        TLRPC.TL_messageReactions rOld = oldMsg != null && oldMsg.messageOwner != null ? oldMsg.messageOwner.reactions : null;
+        TLRPC.TL_messageReactions rNew = newMsg != null && newMsg.messageOwner != null ? newMsg.messageOwner.reactions : null;
+        ArrayList<TLRPC.ReactionCount> oldList = rOld != null ? rOld.results : null;
+        ArrayList<TLRPC.ReactionCount> newList = rNew != null ? rNew.results : null;
+        int oldSize = oldList != null ? oldList.size() : 0;
+        int newSize = newList != null ? newList.size() : 0;
+        if (oldSize == 0 && newSize == 0) {
+            return false;
+        }
+        if (oldSize != newSize) {
+            return true;
+        }
+        HashMap<String, String> oldMap = new HashMap<>(oldSize);
+        for (int i = 0; i < oldSize; i++) {
+            TLRPC.ReactionCount rc = oldList.get(i);
+            if (rc == null) continue;
+            oldMap.put(reactionKey(rc.reaction), rc.count + ":" + (rc.chosen ? 1 : 0));
+        }
+        for (int i = 0; i < newSize; i++) {
+            TLRPC.ReactionCount rc = newList.get(i);
+            if (rc == null) continue;
+            String expected = rc.count + ":" + (rc.chosen ? 1 : 0);
+            if (!expected.equals(oldMap.get(reactionKey(rc.reaction)))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    @NonNull
+    private static String reactionKey(@Nullable TLRPC.Reaction r) {
+        if (r instanceof TLRPC.TL_reactionEmoji && ((TLRPC.TL_reactionEmoji) r).emoticon != null) {
+            return "e:" + ((TLRPC.TL_reactionEmoji) r).emoticon;
+        }
+        if (r instanceof TLRPC.TL_reactionCustomEmoji) {
+            return "c:" + ((TLRPC.TL_reactionCustomEmoji) r).document_id;
+        }
+        if (r instanceof TLRPC.TL_reactionPaid) {
+            return "paid";
+        }
+        return "";
+    }
+
     @NonNull
     public static TLRPC.TL_messageMediaPoll mapPollMedia(int msgId, @NonNull JSONObject pollObj) {
         TLRPC.TL_messageMediaPoll mediaPoll = new TLRPC.TL_messageMediaPoll();
