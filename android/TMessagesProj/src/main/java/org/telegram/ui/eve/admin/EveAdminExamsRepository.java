@@ -267,6 +267,15 @@ public final class EveAdminExamsRepository {
             String examId,
             org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme theme,
             boolean resetToGlobal) throws EveBackendClient.BackendException {
+        return saveExamLeaderboardTheme(token, examId, theme, resetToGlobal, null);
+    }
+
+    public org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme saveExamLeaderboardTheme(
+            String token,
+            String examId,
+            org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme theme,
+            boolean resetToGlobal,
+            @androidx.annotation.Nullable List<String> selectedExamIds) throws EveBackendClient.BackendException {
         org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme safeTheme =
                 theme != null ? theme : org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme.EMPTY;
         JSONObject payload = new JSONObject();
@@ -274,6 +283,17 @@ public final class EveAdminExamsRepository {
             payload.put("resetToGlobal", resetToGlobal);
             if (!resetToGlobal) {
                 payload.put("leaderboardTheme", safeTheme.toJson());
+                if (selectedExamIds != null && !selectedExamIds.isEmpty()) {
+                    JSONArray idsArr = new JSONArray();
+                    for (String id : selectedExamIds) {
+                        if (id != null && !id.trim().isEmpty()) {
+                            idsArr.put(id.trim());
+                        }
+                    }
+                    if (idsArr.length() > 0) {
+                        payload.put("examIds", idsArr);
+                    }
+                }
             }
         } catch (JSONException ignored) {
         }
@@ -288,8 +308,17 @@ public final class EveAdminExamsRepository {
                         : (data != null && data.optJSONObject("leaderboardTheme") != null
                                 ? org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme.fromJson(data.optJSONObject("leaderboardTheme"))
                                 : safeTheme);
-        core.invalidateExamAndTestCaches(examId);
-        org.telegram.ui.eve.exams.EveExamRepository.getInstance().onLeaderboardThemeUpdated(examId, saved, false);
+        boolean bulkTarget = selectedExamIds != null && !selectedExamIds.isEmpty();
+        core.invalidateExamAndTestCaches(bulkTarget ? null : examId);
+        org.telegram.ui.eve.exams.EveExamRepository examRepo = org.telegram.ui.eve.exams.EveExamRepository.getInstance();
+        examRepo.onLeaderboardThemeUpdated(examId, saved, false);
+        if (bulkTarget) {
+            for (String targetId : selectedExamIds) {
+                if (targetId != null && !targetId.trim().isEmpty() && !targetId.trim().equals(examId)) {
+                    examRepo.onLeaderboardThemeUpdated(targetId.trim(), saved, false);
+                }
+            }
+        }
         return saved;
     }
 

@@ -167,6 +167,10 @@ public final class EveAdminAvatarChrome {
         }
         animView.setVisibility(View.GONE);
         emojiView.setVisibility(View.VISIBLE);
+        if (emojiView instanceof org.telegram.ui.Components.AnimatedEmojiSpan.TextViewEmojis) {
+            ((org.telegram.ui.Components.AnimatedEmojiSpan.TextViewEmojis) emojiView).setCacheType(
+                    org.telegram.ui.Components.AnimatedEmojiDrawable.CACHE_TYPE_AVATAR_CONSTRUCTOR_PREVIEW2);
+        }
         emojiView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, Math.max(14, emojiTextSizeDp));
         String displayMarkup = (!raw.isEmpty() && animSpec == null) ? raw : fallbackEmoji;
         EveAnimatedEmojiHelper.bindText(emojiView, displayMarkup);

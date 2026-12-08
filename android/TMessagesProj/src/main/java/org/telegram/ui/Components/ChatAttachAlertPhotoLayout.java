@@ -1600,13 +1600,15 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
             ImageReceiver imageReceiver = previewView.getImageReceiver();
             if (imageReceiver.getAnimation() != null) {
                 Bitmap firstFrame = imageReceiver.getAnimation().getFirstFrame(null);
-                ImageReceiver firstFrameReceiver = new ImageReceiver();
-                firstFrameReceiver.setImageBitmap(firstFrame);
-                firstFrameReceiver.setImageCoords(imageX, imageY, imageSize, imageSize);
-                firstFrameReceiver.setRoundRadius((int) (imageSize * AvatarConstructorFragment.STICKER_DEFAULT_ROUND_RADIUS));
-                firstFrameReceiver.draw(canvas);
-                firstFrameReceiver.clearImage();
-                firstFrame.recycle();
+                if (firstFrame != null) {
+                    ImageReceiver firstFrameReceiver = new ImageReceiver();
+                    firstFrameReceiver.setImageBitmap(firstFrame);
+                    firstFrameReceiver.setImageCoords(imageX, imageY, imageSize, imageSize);
+                    firstFrameReceiver.setRoundRadius((int) (imageSize * AvatarConstructorFragment.STICKER_DEFAULT_ROUND_RADIUS));
+                    firstFrameReceiver.draw(canvas);
+                    firstFrameReceiver.clearImage();
+                    firstFrame.recycle();
+                }
             } else {
                 if (imageReceiver.getLottieAnimation() != null) {
                     imageReceiver.getLottieAnimation().setCurrentFrame(0, false, true);
@@ -1637,33 +1639,38 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
                 photoEntry = new MediaController.PhotoEntry(0, 0, 0, file.getPath(), 0, false, 0, 0, 0);
                 photoEntry.thumbPath = thumb.getPath();
 
+                AvatarConstructorFragment.BackgroundGradient bgGrad = previewView.backgroundGradient;
                 if (previewView.documentId != 0) {
                     TLRPC.TL_videoSizeEmojiMarkup emojiMarkup = new TLRPC.TL_videoSizeEmojiMarkup();
                     emojiMarkup.emoji_id = previewView.documentId;
-                    emojiMarkup.background_colors.add(previewView.backgroundGradient.color1);
-                    if (previewView.backgroundGradient.color2 != 0) {
-                        emojiMarkup.background_colors.add(previewView.backgroundGradient.color2);
-                    }
-                    if (previewView.backgroundGradient.color3 != 0) {
-                        emojiMarkup.background_colors.add(previewView.backgroundGradient.color3);
-                    }
-                    if (previewView.backgroundGradient.color4 != 0) {
-                        emojiMarkup.background_colors.add(previewView.backgroundGradient.color4);
+                    if (bgGrad != null) {
+                        emojiMarkup.background_colors.add(bgGrad.color1);
+                        if (bgGrad.color2 != 0) {
+                            emojiMarkup.background_colors.add(bgGrad.color2);
+                        }
+                        if (bgGrad.color3 != 0) {
+                            emojiMarkup.background_colors.add(bgGrad.color3);
+                        }
+                        if (bgGrad.color4 != 0) {
+                            emojiMarkup.background_colors.add(bgGrad.color4);
+                        }
                     }
                     photoEntry.emojiMarkup = emojiMarkup;
                 } else if (previewView.document != null) {
                     TLRPC.TL_videoSizeStickerMarkup emojiMarkup = new TLRPC.TL_videoSizeStickerMarkup();
                     emojiMarkup.sticker_id = previewView.document.id;
                     emojiMarkup.stickerset = MessageObject.getInputStickerSet(previewView.document);
-                    emojiMarkup.background_colors.add(previewView.backgroundGradient.color1);
-                    if (previewView.backgroundGradient.color2 != 0) {
-                        emojiMarkup.background_colors.add(previewView.backgroundGradient.color2);
-                    }
-                    if (previewView.backgroundGradient.color3 != 0) {
-                        emojiMarkup.background_colors.add(previewView.backgroundGradient.color3);
-                    }
-                    if (previewView.backgroundGradient.color4 != 0) {
-                        emojiMarkup.background_colors.add(previewView.backgroundGradient.color4);
+                    if (bgGrad != null) {
+                        emojiMarkup.background_colors.add(bgGrad.color1);
+                        if (bgGrad.color2 != 0) {
+                            emojiMarkup.background_colors.add(bgGrad.color2);
+                        }
+                        if (bgGrad.color3 != 0) {
+                            emojiMarkup.background_colors.add(bgGrad.color3);
+                        }
+                        if (bgGrad.color4 != 0) {
+                            emojiMarkup.background_colors.add(bgGrad.color4);
+                        }
                     }
                     photoEntry.emojiMarkup = emojiMarkup;
                 }
@@ -1706,7 +1713,8 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
                     mediaEntity.y = (1f - scale) / 2f;
                     mediaEntity.document = document;
                     mediaEntity.parentObject = null;
-                    mediaEntity.text = FileLoader.getInstance(UserConfig.selectedAccount).getPathToAttach(document, true).getAbsolutePath();
+                    java.io.File docPathFile = FileLoader.getInstance(UserConfig.selectedAccount).getPathToAttach(document, true);
+                    mediaEntity.text = docPathFile != null ? docPathFile.getAbsolutePath() : "";
                     mediaEntity.roundRadius = AvatarConstructorFragment.STICKER_DEFAULT_ROUND_RADIUS;
                     if (MessageObject.isAnimatedStickerDocument(document, true) || MessageObject.isVideoStickerDocument(document)) {
                         boolean isAnimatedSticker = MessageObject.isAnimatedStickerDocument(document, true);

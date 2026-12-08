@@ -260,6 +260,15 @@ public final class EveAdminRepository {
         return exams.saveExamLeaderboardTheme(token, examId, theme, resetToGlobal);
     }
 
+    public org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme saveExamLeaderboardTheme(
+            String token,
+            String examId,
+            org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme theme,
+            boolean resetToGlobal,
+            @androidx.annotation.Nullable List<String> selectedExamIds) throws EveBackendClient.BackendException {
+        return exams.saveExamLeaderboardTheme(token, examId, theme, resetToGlobal, selectedExamIds);
+    }
+
     public JSONObject generateTestNow(
             String token, String examId, int questionCount, String testNumber, String customPromptNotes) throws EveBackendClient.BackendException {
         return exams.generateTestNow(token, examId, questionCount, testNumber, customPromptNotes, null, null);
@@ -741,6 +750,15 @@ public final class EveAdminRepository {
             org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme theme,
             boolean applyToAllExams) throws EveBackendClient.BackendException {
         return system.saveGlobalLeaderboardTheme(token, theme, applyToAllExams);
+    }
+
+    public org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme saveGlobalLeaderboardTheme(
+            String token,
+            org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme theme,
+            boolean applyToAllExams,
+            @androidx.annotation.Nullable List<String> selectedExamIds,
+            boolean updateGlobal) throws EveBackendClient.BackendException {
+        return system.saveGlobalLeaderboardTheme(token, theme, applyToAllExams, selectedExamIds, updateGlobal);
     }
 
     public JSONObject checkAiHealth(String token, String provider, String model) throws EveBackendClient.BackendException {

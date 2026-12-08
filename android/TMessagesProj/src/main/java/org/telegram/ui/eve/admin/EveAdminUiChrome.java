@@ -93,6 +93,7 @@ public final class EveAdminUiChrome {
         private final Theme.ResourcesProvider resourcesProvider;
         private StickerEmptyView emptyView;
         private int topInset;
+        private int extraTopInsetPx;
         private int navigationBarHeight;
 
         private Chrome(
@@ -106,11 +107,18 @@ public final class EveAdminUiChrome {
             this.resourcesProvider = resourcesProvider;
         }
 
+        public void setExtraTopInsetPx(int extraTopInsetPx) {
+            this.extraTopInsetPx = Math.max(0, extraTopInsetPx);
+            if (emptyView != null) {
+                emptyView.setPadding(0, topInset + ActionBar.getCurrentActionBarHeight() + this.extraTopInsetPx, 0, navigationBarHeight);
+            }
+        }
+
         private StickerEmptyView ensureEmptyView(int stickerType) {
             if (emptyView == null) {
                 emptyView = new StickerEmptyView(rootView.getContext(), null, stickerType, resourcesProvider);
                 emptyView.setVisibility(View.GONE);
-                emptyView.setPadding(0, topInset + ActionBar.getCurrentActionBarHeight(), 0, navigationBarHeight);
+                emptyView.setPadding(0, topInset + ActionBar.getCurrentActionBarHeight() + extraTopInsetPx, 0, navigationBarHeight);
                 int insertIdx = rootView.indexOfChild(listView) + 1;
                 if (insertIdx < 0 || insertIdx > rootView.getChildCount()) {
                     insertIdx = rootView.getChildCount();
@@ -171,7 +179,7 @@ public final class EveAdminUiChrome {
             this.topInset = top;
             this.navigationBarHeight = bottom;
             if (emptyView != null) {
-                emptyView.setPadding(0, top + ActionBar.getCurrentActionBarHeight(), 0, bottom);
+                emptyView.setPadding(0, top + ActionBar.getCurrentActionBarHeight() + extraTopInsetPx, 0, bottom);
             }
         }
     }
@@ -270,11 +278,7 @@ public final class EveAdminUiChrome {
 
         final View actionBarFadeView = new View(context);
         actionBarFadeView.setClickable(false);
-        if (simpleGlass != null) {
-            actionBarFadeView.setBackground(simpleGlass.createActionBarFadeDrawable(actionBarFadeView));
-        } else {
-            actionBarFadeView.setBackground(createSoftTopFadeFallbackDrawable(bgColorKey, resourcesProvider));
-        }
+        actionBarFadeView.setBackground(createSoftTopFadeFallbackDrawable(bgColorKey, resourcesProvider));
 
         final EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout contentView = new EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout(context) {
             @Override
@@ -377,13 +381,13 @@ public final class EveAdminUiChrome {
                 if (bgPaint.getShader() == null || cachedColor != baseColor || cachedHeight != h) {
                     cachedColor = baseColor;
                     cachedHeight = h;
-                    int solidTop = Theme.multAlpha(baseColor, 0.92f);
-                    int mid = Theme.multAlpha(baseColor, 0.72f);
+                    int solidTop = Theme.multAlpha(baseColor, 1.0f);
+                    int softEdge = Theme.multAlpha(baseColor, 0.78f);
                     int transparent = Theme.multAlpha(baseColor, 0f);
                     bgPaint.setShader(new android.graphics.LinearGradient(
                             0f, b.top, 0f, b.bottom,
-                            new int[]{solidTop, mid, transparent},
-                            new float[]{0f, 0.65f, 1f},
+                            new int[]{solidTop, solidTop, softEdge, transparent},
+                            new float[]{0f, 0.78f, 0.89f, 1f},
                             android.graphics.Shader.TileMode.CLAMP));
                 }
                 canvas.drawRect(b, bgPaint);
@@ -660,7 +664,7 @@ public final class EveAdminUiChrome {
         if (actionBarFadeView == null) {
             return;
         }
-        final int height = Math.max(Math.max(insetTop, AndroidUtilities.statusBarHeight) + ActionBar.getCurrentActionBarHeight() + dp(6), measuredActionBarHeight);
+        final int height = Math.max(Math.max(insetTop, AndroidUtilities.statusBarHeight) + ActionBar.getCurrentActionBarHeight() + dp(12), measuredActionBarHeight + dp(10));
         ViewGroup.LayoutParams params = actionBarFadeView.getLayoutParams();
         if (params != null && params.height != height) {
             params.height = height;
@@ -1125,6 +1129,7 @@ public final class EveAdminUiChrome {
         private final Theme.ResourcesProvider resourcesProvider;
         private final AvatarDrawable avatarDrawable;
         private final BackupImageView avatarView;
+        private final AnimatedEmojiSpan.TextViewEmojis avatarEmojiView;
         private final AnimatedEmojiSpan.TextViewEmojis titleView;
         private final AnimatedEmojiSpan.TextViewEmojis subtitleView;
         private final TextView badgeView;
@@ -1138,6 +1143,15 @@ public final class EveAdminUiChrome {
             avatarDrawable = new AvatarDrawable();
             avatarView = new BackupImageView(context);
             avatarView.setRoundRadius(dp(22));
+
+            FrameLayout avatarFrame = new FrameLayout(context);
+            avatarFrame.addView(avatarView, LayoutHelper.createFrame(44, 44, Gravity.CENTER));
+            avatarEmojiView = EveAnimatedEmojiHelper.createEmojiTextView(context);
+            avatarEmojiView.setCacheType(org.telegram.ui.Components.AnimatedEmojiDrawable.CACHE_TYPE_AVATAR_CONSTRUCTOR_PREVIEW2);
+            avatarEmojiView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 24);
+            avatarEmojiView.setGravity(Gravity.CENTER);
+            avatarEmojiView.setVisibility(View.GONE);
+            avatarFrame.addView(avatarEmojiView, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER));
 
             LinearLayout textColumn = new LinearLayout(context);
             textColumn.setOrientation(LinearLayout.VERTICAL);
@@ -1169,9 +1183,9 @@ public final class EveAdminUiChrome {
             if (LocaleController.isRTL) {
                 row.addView(badgeView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL, 14, 0, 8, 0));
                 row.addView(textColumn, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, Gravity.CENTER_VERTICAL, 12, 0, 12, 0));
-                row.addView(avatarView, LayoutHelper.createLinear(44, 44, Gravity.CENTER_VERTICAL, 0, 0, 16, 0));
+                row.addView(avatarFrame, LayoutHelper.createLinear(44, 44, Gravity.CENTER_VERTICAL, 0, 0, 16, 0));
             } else {
-                row.addView(avatarView, LayoutHelper.createLinear(44, 44, Gravity.CENTER_VERTICAL, 16, 0, 12, 0));
+                row.addView(avatarFrame, LayoutHelper.createLinear(44, 44, Gravity.CENTER_VERTICAL, 16, 0, 12, 0));
                 row.addView(textColumn, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, Gravity.CENTER_VERTICAL, 0, 0, 8, 0));
                 row.addView(badgeView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL, 0, 0, 16, 0));
             }
@@ -1186,10 +1200,30 @@ public final class EveAdminUiChrome {
 
         public void bind(String seed, CharSequence title, CharSequence subtitle, String photoUrl, String emoji, int avatarColor, CharSequence badge, int style) {
             this.badgeStyle = style;
-            if (!TextUtils.isEmpty(emoji) || avatarColor >= 0) {
-                bindExamAvatar(avatarView, avatarDrawable, seed, title != null ? title.toString() : "", photoUrl, emoji, avatarColor, 44, resourcesProvider);
+            String cleanEmoji = emoji != null ? emoji.trim() : "";
+            boolean isAnimDesc = EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(cleanEmoji) != null;
+            boolean isInlineEmojiIcon = TextUtils.isEmpty(photoUrl) && !isAnimDesc && !cleanEmoji.isEmpty()
+                    && (EveAnimatedEmojiHelper.TAG_PATTERN.matcher(cleanEmoji).find()
+                            || EveAnimatedEmojiHelper.countStandaloneEmojis(cleanEmoji) > 0);
+            if (isInlineEmojiIcon) {
+                avatarView.setTag(null);
+                avatarView.getImageReceiver().setDelegate(null);
+                avatarDrawable.setAlpha(255);
+                avatarDrawable.setInfo(seed != null ? seed.hashCode() : 0L, "", "");
+                int circleBg = Theme.multAlpha(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, resourcesProvider), 0.12f);
+                avatarDrawable.setColor(circleBg, circleBg);
+                avatarView.setRoundRadius(dp(22));
+                avatarView.setImageDrawable(avatarDrawable);
+                avatarEmojiView.setVisibility(View.VISIBLE);
+                EveAnimatedEmojiHelper.bindText(avatarEmojiView, cleanEmoji);
             } else {
-                bindAvatar(avatarView, avatarDrawable, seed, title != null ? title.toString() : "", photoUrl, 44);
+                avatarEmojiView.setVisibility(View.GONE);
+                avatarEmojiView.setText("");
+                if (!cleanEmoji.isEmpty() || avatarColor >= 0) {
+                    bindExamAvatar(avatarView, avatarDrawable, seed, title != null ? title.toString() : "", photoUrl, cleanEmoji, avatarColor, 44, resourcesProvider);
+                } else {
+                    bindAvatar(avatarView, avatarDrawable, seed, title != null ? title.toString() : "", photoUrl, 44);
+                }
             }
             EveAnimatedEmojiHelper.bindText(titleView, title != null ? title.toString() : "");
             subtitleView.setVisibility(TextUtils.isEmpty(subtitle) ? View.GONE : View.VISIBLE);

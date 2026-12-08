@@ -127,7 +127,13 @@ public final class EveAdminExamDialogs {
         publishPicker.setText(EveAdminDialogUi.formatPublishModeLabel(selectedMode[0]) + "  ▾");
         publishPicker.setOnClickListener(v -> {
             CharSequence[] displayLabels = new CharSequence[modeLabels.length];
-            int[] icons = new int[] { R.drawable.msg_select, R.drawable.msg_archive, R.drawable.msg_folders };
+            int[] icons = new int[] {
+                    R.drawable.msg_folders,
+                    R.drawable.msg_select,
+                    R.drawable.msg_block,
+                    R.drawable.msg_edit,
+                    R.drawable.msg_archive
+            };
             for (int i = 0; i < modeValues.length; i++) {
                 displayLabels[i] = (modeValues[i].equals(selectedMode[0]) ? "\u2713 " : "") + modeLabels[i];
             }

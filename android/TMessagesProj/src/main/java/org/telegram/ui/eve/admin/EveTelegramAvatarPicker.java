@@ -92,50 +92,74 @@ public final class EveTelegramAvatarPicker {
     }
 
     public void open(boolean hasExistingAvatar) {
+        open(hasExistingAvatar, null, 0, null);
+    }
+
+    public void open(
+            boolean hasExistingAvatar,
+            @Nullable String extraActionLabel,
+            int extraActionIconRes,
+            @Nullable Runnable onExtraAction) {
         if (destroyed || parentFragment.getParentActivity() == null || parentFragment.getParentLayout() == null) {
             return;
         }
-        if (!hasExistingAvatar) {
+        boolean hasExtra = extraActionLabel != null && !extraActionLabel.trim().isEmpty() && onExtraAction != null;
+        if (!hasExistingAvatar && !hasExtra) {
             openImageUpdaterMenu();
             return;
         }
-        // When an avatar already exists, give a 1-tap Telegram sheet between updating via ImageUpdater
-        // (Gallery / Camera / Crop / Avatar Constructor) or removing the current avatar.
+        // Give a compact Telegram bottom sheet with Change Photo, optional secondary action
+        // (e.g. "Apply DP to All Mock Tests"), and Remove Photo when an avatar already exists.
         BottomSheet.Builder builder = new BottomSheet.Builder(parentFragment.getParentActivity(), false, parentFragment.getResourceProvider());
         builder.setTitle(LocaleController.getString(R.string.ChoosePhoto), true);
-        CharSequence[] items = new CharSequence[] {
-                LocaleController.getString(R.string.ChooseFromGallery) + " / Camera",
-                LocaleController.getString(R.string.DeletePhoto)
-        };
-        int[] icons = new int[] {
-                R.drawable.msg_photos,
-                R.drawable.msg_delete
-        };
+        java.util.ArrayList<CharSequence> labelList = new java.util.ArrayList<>();
+        java.util.ArrayList<Integer> iconList = new java.util.ArrayList<>();
+        java.util.ArrayList<Runnable> actionList = new java.util.ArrayList<>();
+        labelList.add(LocaleController.getString(R.string.ChooseFromGallery) + " / Camera");
+        iconList.add(R.drawable.msg_photos);
+        actionList.add(this::openImageUpdaterMenu);
+        if (hasExtra) {
+            labelList.add(extraActionLabel);
+            iconList.add(extraActionIconRes != 0 ? extraActionIconRes : R.drawable.msg_photos);
+            actionList.add(onExtraAction);
+        }
+        int deleteIndex = -1;
+        if (hasExistingAvatar) {
+            deleteIndex = labelList.size();
+            labelList.add(LocaleController.getString(R.string.DeletePhoto));
+            iconList.add(R.drawable.msg_delete);
+            actionList.add(delegate::onAvatarRemoved);
+        }
+        CharSequence[] items = labelList.toArray(new CharSequence[0]);
+        int[] icons = new int[iconList.size()];
+        for (int i = 0; i < iconList.size(); i++) {
+            icons[i] = iconList.get(i);
+        }
         builder.setItems(items, icons, (dialog, which) -> {
-            if (which == 0) {
-                openImageUpdaterMenu();
-            } else if (which == 1) {
-                delegate.onAvatarRemoved();
+            if (which >= 0 && which < actionList.size()) {
+                actionList.get(which).run();
             }
         });
         BottomSheet sheet = builder.create();
         if (parentFragment.showDialog(sheet) == null) {
             return;
         }
-        try {
-            sheet.setItemColor(1, Theme.getColor(Theme.key_text_RedBold, parentFragment.getResourceProvider()),
-                    Theme.getColor(Theme.key_text_RedRegular, parentFragment.getResourceProvider()));
-            if (sheet.getItemViews().size() > 1) {
-                BottomSheet.BottomSheetCell deleteCell = sheet.getItemViews().get(1);
-                if (deleteCell != null && deleteCell.getTextView() != null && deleteCell.getImageView() != null) {
-                    deleteCell.getTextView().setTextColor(Theme.getColor(Theme.key_text_RedBold, parentFragment.getResourceProvider()));
-                    deleteCell.getImageView().setColorFilter(new android.graphics.PorterDuffColorFilter(
-                            Theme.getColor(Theme.key_text_RedRegular, parentFragment.getResourceProvider()),
-                            android.graphics.PorterDuff.Mode.MULTIPLY));
+        if (deleteIndex >= 0) {
+            try {
+                sheet.setItemColor(deleteIndex, Theme.getColor(Theme.key_text_RedBold, parentFragment.getResourceProvider()),
+                        Theme.getColor(Theme.key_text_RedRegular, parentFragment.getResourceProvider()));
+                if (sheet.getItemViews().size() > deleteIndex) {
+                    BottomSheet.BottomSheetCell deleteCell = sheet.getItemViews().get(deleteIndex);
+                    if (deleteCell != null && deleteCell.getTextView() != null && deleteCell.getImageView() != null) {
+                        deleteCell.getTextView().setTextColor(Theme.getColor(Theme.key_text_RedBold, parentFragment.getResourceProvider()));
+                        deleteCell.getImageView().setColorFilter(new android.graphics.PorterDuffColorFilter(
+                                Theme.getColor(Theme.key_text_RedRegular, parentFragment.getResourceProvider()),
+                                android.graphics.PorterDuff.Mode.MULTIPLY));
+                    }
                 }
+            } catch (Throwable t) {
+                FileLog.e("EveTelegramAvatarPicker: failed styling delete item", t);
             }
-        } catch (Throwable t) {
-            FileLog.e("EveTelegramAvatarPicker: failed styling delete item", t);
         }
     }
 
@@ -234,21 +258,19 @@ public final class EveTelegramAvatarPicker {
                 }
             }
 
-            final byte[] finalBytes = bytes;
+            final byte[] safeBytes = finalBytes != null ? finalBytes : new byte[0];
             final String finalMime = mime;
             final Bitmap finalPreview = preview;
             AndroidUtilities.runOnUIThread(() -> {
                 if (destroyed) return;
-                if (finalBytes != null && finalBytes.length > 0) {
-                    if (isSticker && stickerId != 0L) {
-                        delegate.onAnimatedStickerAvatarCaptured(
-                                stickersetId, stickersetAccessHash, stickerId,
-                                animColors, finalBytes, finalMime, finalPreview);
-                    } else if (animDocId != 0L) {
-                        delegate.onAnimatedEmojiAvatarCaptured(animDocId, animColors, finalBytes, finalMime, finalPreview);
-                    } else {
-                        delegate.onAvatarCaptured(finalBytes, finalMime, finalPreview);
-                    }
+                if (isSticker && stickerId != 0L) {
+                    delegate.onAnimatedStickerAvatarCaptured(
+                            stickersetId, stickersetAccessHash, stickerId,
+                            animColors, safeBytes, finalMime, finalPreview);
+                } else if (animDocId != 0L) {
+                    delegate.onAnimatedEmojiAvatarCaptured(animDocId, animColors, safeBytes, finalMime, finalPreview);
+                } else if (safeBytes.length > 0) {
+                    delegate.onAvatarCaptured(safeBytes, finalMime, finalPreview);
                 }
             });
         });

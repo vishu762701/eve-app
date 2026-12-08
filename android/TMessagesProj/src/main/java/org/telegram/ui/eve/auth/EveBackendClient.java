@@ -538,13 +538,19 @@ public final class EveBackendClient {
         public final String displayName;
         public final boolean emailVerified;
         public final boolean isAdmin;
+        public final boolean isOwner;
 
         public AuthMeResponse(String uid, String email, String displayName, boolean emailVerified, boolean isAdmin) {
+            this(uid, email, displayName, emailVerified, isAdmin, false);
+        }
+
+        public AuthMeResponse(String uid, String email, String displayName, boolean emailVerified, boolean isAdmin, boolean isOwner) {
             this.uid = uid;
             this.email = email;
             this.displayName = displayName;
             this.emailVerified = emailVerified;
             this.isAdmin = isAdmin;
+            this.isOwner = isOwner;
         }
     }
 
@@ -656,7 +662,8 @@ public final class EveBackendClient {
                 optCleanString(data, "email", ""),
                 optCleanString(data, "displayName", "Student"),
                 data.optBoolean("emailVerified", false),
-                data.optBoolean("isAdmin", false)
+                data.optBoolean("isAdmin", false),
+                data.optBoolean("isOwner", false)
         );
     }
 

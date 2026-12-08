@@ -528,7 +528,8 @@ public class ImageUpdater implements NotificationCenter.NotificationCenterDelega
                                 info.masks = photoEntry.stickers;
                                 info.ttl = photoEntry.ttl;
                                 info.emojiMarkup = photoEntry.emojiMarkup;
-                                fromAvatarConstructor = info.emojiMarkup instanceof TLRPC.TL_videoSizeEmojiMarkup;
+                                fromAvatarConstructor = info.emojiMarkup instanceof TLRPC.TL_videoSizeEmojiMarkup
+                                        || info.emojiMarkup instanceof TLRPC.TL_videoSizeStickerMarkup;
                             } else if (object instanceof MediaController.SearchImage) {
                                 MediaController.SearchImage searchImage = (MediaController.SearchImage) object;
                                 if (searchImage.imagePath != null) {

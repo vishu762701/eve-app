@@ -149,7 +149,7 @@ function resolveSyllabusUploadedAt(row: ExamRow): number {
   return 0;
 }
 
-function mapExamRow(row: ExamRow, emojiPlacement?: EmojiPlacementPublic) {
+function mapExamRow(row: ExamRow, emojiPlacement?: EmojiPlacementPublic, bankQuestionCount?: number) {
   return {
     id: row.id,
     examName: row.exam_name,
@@ -157,6 +157,7 @@ function mapExamRow(row: ExamRow, emojiPlacement?: EmojiPlacementPublic) {
     category: row.category,
     syllabus: row.syllabus || "",
     questionCount: row.question_count,
+    ...(typeof bankQuestionCount === "number" ? { bankQuestionCount } : {}),
     cutoffs: storedCutoffs(row.cutoffs_json),
     customPromptNotes: row.custom_prompt_notes || "",
     autoGenerationEnabled: Boolean(row.auto_generation_enabled),
@@ -207,7 +208,19 @@ examRoutes.get("/", async (c) => {
     categoryPlacements = placements.categoryPlacements;
   } catch {}
 
-  const list = (results || []).map((r) => mapExamRow(r, examPlacements.get(r.id)));
+  const bankCountMap = new Map<string, number>();
+  try {
+    const { results: qCounts } = await db
+      .prepare("SELECT exam_id, COUNT(*) AS cnt FROM questions GROUP BY exam_id")
+      .all<{ exam_id: string; cnt: number }>();
+    for (const qRow of qCounts || []) {
+      if (qRow?.exam_id) {
+        bankCountMap.set(qRow.exam_id, Number(qRow.cnt || 0));
+      }
+    }
+  } catch {}
+
+  const list = (results || []).map((r) => mapExamRow(r, examPlacements.get(r.id), bankCountMap.get(r.id) ?? 0));
   return storeStudentEdgeCache(c, c.json({ success: true, data: list, categoryEmoji: categoryPlacements }));
 });
 
@@ -227,7 +240,13 @@ examRoutes.get("/:id", async (c) => {
     emojiPlacement = examPlacements.get(id);
   } catch {}
 
-  return c.json({ success: true, data: mapExamRow(row, emojiPlacement) });
+  let bankQuestionCount = 0;
+  try {
+    const cntRow = await db.prepare("SELECT COUNT(*) AS cnt FROM questions WHERE exam_id = ?").bind(id).first<{ cnt: number }>();
+    bankQuestionCount = Number(cntRow?.cnt || 0);
+  } catch {}
+
+  return c.json({ success: true, data: mapExamRow(row, emojiPlacement, bankQuestionCount) });
 });
 
 // POST /api/exams - Create exam (Admin)
@@ -643,7 +662,7 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
   return c.json({ success: true });
 });
 
-// PUT /api/exams/:id/leaderboard-theme - Update or reset per-exam leaderboard theme override (Admin)
+// PUT /api/exams/:id/leaderboard-theme - Update or reset per-exam (or multi-selected exams) leaderboard theme override (Admin)
 examRoutes.put("/:id/leaderboard-theme", requirePermission("manage_exams"), async (c) => {
   const id = c.req.param("id") || "";
   const body = await c.req.json().catch(() => null);
@@ -656,22 +675,43 @@ examRoutes.put("/:id/leaderboard-theme", requirePermission("manage_exams"), asyn
     return c.json({ success: false, error: "Exam not found" }, 404);
   }
 
+  let targetIds: string[] = [id];
+  if (body.examIds !== undefined) {
+    if (!Array.isArray(body.examIds)) {
+      return c.json({ success: false, error: "examIds must be an array of exam IDs" }, 400);
+    }
+    const dedup = new Set<string>();
+    dedup.add(id);
+    for (const rawId of body.examIds) {
+      if (typeof rawId === "string" && rawId.trim().length > 0 && rawId.trim().length <= 128) {
+        dedup.add(rawId.trim());
+        if (dedup.size >= 200) break;
+      }
+    }
+    targetIds = Array.from(dedup);
+  }
+
   const resetToGlobal = body.resetToGlobal === true;
   const savedTheme = resetToGlobal
     ? normalizeLeaderboardTheme({})
     : normalizeLeaderboardTheme(body.leaderboardTheme ?? body.leaderboard_theme ?? body);
   const serialized = resetToGlobal ? "" : serializeLeaderboardTheme(savedTheme);
 
-  const updateStmt = db.prepare("UPDATE exams SET leaderboard_theme = ? WHERE id = ?").bind(serialized, id);
+  const placeholders = targetIds.map(() => "?").join(", ");
+  const updateStmt = db
+    .prepare(`UPDATE exams SET leaderboard_theme = ? WHERE id IN (${placeholders})`)
+    .bind(serialized, ...targetIds);
   const user = c.get("user");
   const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
     actionType: "EXAM_LEADERBOARD_THEME_UPDATED",
     description: resetToGlobal
       ? `Reset leaderboard theme to global default for '${existing.exam_name}'`
-      : `Updated leaderboard theme override for '${existing.exam_name}'`,
+      : targetIds.length > 1
+        ? `Updated leaderboard theme override for ${targetIds.length} selected exams`
+        : `Updated leaderboard theme override for '${existing.exam_name}'`,
     targetType: "exam",
     targetId: id,
-    metadata: { resetToGlobal, leaderboardTheme: savedTheme },
+    metadata: { resetToGlobal, leaderboardTheme: savedTheme, examIds: targetIds },
   });
   await runBatch(db, [updateStmt, auditStmt]);
   await purgeEdgeCache(c, ["/api/exams", "/api/leaderboard"]);
@@ -679,6 +719,8 @@ examRoutes.put("/:id/leaderboard-theme", requirePermission("manage_exams"), asyn
     success: true,
     data: {
       examId: id,
+      examIds: targetIds,
+      appliedCount: targetIds.length,
       leaderboardTheme: savedTheme,
       isOverride: hasCustomLeaderboardTheme(savedTheme),
     },

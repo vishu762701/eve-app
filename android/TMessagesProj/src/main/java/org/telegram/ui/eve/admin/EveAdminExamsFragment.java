@@ -3,12 +3,16 @@ package org.telegram.ui.eve.admin;
 import static org.telegram.messenger.AndroidUtilities.dp;
 
 import android.content.Context;
+import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.ActionBar;
@@ -17,16 +21,21 @@ import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
 import org.telegram.ui.ActionBar.SimpleActionBarMenuItem;
+import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.IconBackgroundColors;
 import org.telegram.ui.Components.ItemOptions;
+import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.StickerEmptyView;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalRecyclerView;
+import org.telegram.ui.Components.ViewPagerFixed;
 import org.telegram.ui.SettingsActivity;
+import org.telegram.ui.eve.exams.EveExamModels;
+import org.telegram.ui.eve.exams.EveExamTestsFragment;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -53,9 +62,14 @@ public class EveAdminExamsFragment extends BaseFragment {
     private static final int ID_RETRY = 101;
     private static final int BASE_EXAM_ID = 1000;
 
+    private static final int TABS_BAR_HEIGHT_DP = 44;
+
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
     private UniversalRecyclerView listView;
     private EveAdminUiChrome.Chrome chrome;
+    @Nullable private FrameLayout tabsContainer;
+    @Nullable private ViewPagerFixed.TabsView statusTabsView;
+    @Nullable private View tabsDividerView;
     @Nullable private ActionBarMenuItem searchItem;
     @Nullable private SimpleActionBarMenuItem reorderMenuItem;
 
@@ -142,7 +156,7 @@ public class EveAdminExamsFragment extends BaseFragment {
                 getBaseSimpleGlass(),
                 glassEngine,
                 getResourceProvider(),
-                "Exams & Syllabus",
+                "Exams",
                 exams.isEmpty() ? null : exams.size() + " exams",
                 false,
                 false,
@@ -163,11 +177,12 @@ public class EveAdminExamsFragment extends BaseFragment {
                         }
                     }
                 },
-                null
+                this::updateTabsColors
         );
         listView = chrome.listView;
         listView.setReorderLongPressEnabled(true);
         listView.listenReorder(this::handleExamsReorder);
+        setupPinnedStatusTabs(context);
 
         if (simpleActionBar != null) {
             SimpleActionBarMenu menu = simpleActionBar.createMenu();
@@ -308,6 +323,12 @@ public class EveAdminExamsFragment extends BaseFragment {
             boolean canReorder = q.isEmpty() && statusFilter == FILTER_ALL && filteredExams.size() > 1;
             reorderMenuItem.setVisibility(canReorder || reorderMode ? View.VISIBLE : View.GONE);
         }
+        if (tabsContainer != null) {
+            tabsContainer.setVisibility(exams.isEmpty() ? View.GONE : View.VISIBLE);
+        }
+        if (chrome != null) {
+            chrome.setExtraTopInsetPx(exams.isEmpty() ? 0 : dp(TABS_BAR_HEIGHT_DP));
+        }
         if (simpleActionBar != null) {
             if (reorderMode) {
                 simpleActionBar.setSubtitle("Hold & drag exams to reorder Home order");
@@ -397,18 +418,7 @@ public class EveAdminExamsFragment extends BaseFragment {
         }
 
         if (!exams.isEmpty()) {
-            items.add(UItem.asHeader("Status Filter"));
-            items.add(UItem.asSlideView(
-                    new String[]{"All", "Live", "Paused", "Draft", "Archived"},
-                    statusFilter,
-                    idx -> {
-                        if (idx != null && idx >= 0 && idx <= 4 && statusFilter != idx) {
-                            if (reorderMode) toggleReorderMode(false);
-                            statusFilter = idx;
-                            applyFilter();
-                        }
-                    }));
-            items.add(UItem.asShadow(null));
+            items.add(UItem.asSpace(dp(TABS_BAR_HEIGHT_DP)));
         }
 
         if (filteredExams.isEmpty()) {
@@ -526,6 +536,80 @@ public class EveAdminExamsFragment extends BaseFragment {
         }
     }
 
+    private void setupPinnedStatusTabs(Context context) {
+        if (chrome == null || chrome.rootView == null) {
+            return;
+        }
+        Theme.ResourcesProvider rp = getResourceProvider();
+        tabsContainer = new FrameLayout(context);
+        statusTabsView = new ViewPagerFixed.TabsView(context, true, ViewPagerFixed.SELECTOR_TYPE_BUBBLE_STYLE, rp);
+        statusTabsView.setColors(
+                Theme.key_windowBackgroundWhiteBlueText,
+                Theme.key_windowBackgroundWhiteBlueText,
+                Theme.key_windowBackgroundWhiteGrayText,
+                Theme.key_listSelector,
+                Theme.key_windowBackgroundWhite
+        );
+        String[] labels = new String[]{"All", "Live", "Paused", "Draft", "Archived"};
+        for (int i = 0; i < labels.length; i++) {
+            statusTabsView.addTab(i, labels[i]);
+        }
+        statusTabsView.finishAddingTabs();
+        statusTabsView.setDelegate(new ViewPagerFixed.TabsView.TabsViewDelegate() {
+            @Override
+            public void onPageSelected(int page, boolean forward) {
+                if (page >= FILTER_ALL && page <= FILTER_ARCHIVED && statusFilter != page) {
+                    if (reorderMode) toggleReorderMode(false);
+                    statusFilter = page;
+                    applyFilter();
+                }
+            }
+        });
+        tabsContainer.addView(statusTabsView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+
+        tabsDividerView = new View(context);
+        tabsContainer.addView(tabsDividerView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 1, Gravity.BOTTOM));
+
+        int initialTop = AndroidUtilities.statusBarHeight + ActionBar.getCurrentActionBarHeight();
+        FrameLayout.LayoutParams lp = LayoutHelper.createFrame(
+                LayoutHelper.MATCH_PARENT, TABS_BAR_HEIGHT_DP, Gravity.TOP, 0, 0, 0, 0);
+        lp.topMargin = initialTop;
+        int insertIdx = simpleActionBar != null ? chrome.rootView.indexOfChild(simpleActionBar) : chrome.rootView.getChildCount();
+        if (insertIdx < 0) {
+            insertIdx = chrome.rootView.getChildCount();
+        }
+        chrome.rootView.addView(tabsContainer, insertIdx, lp);
+        if (simpleActionBar != null) {
+            simpleActionBar.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+                if (tabsContainer == null) return;
+                int topY = Math.max(AndroidUtilities.statusBarHeight + ActionBar.getCurrentActionBarHeight(), b);
+                ViewGroup.MarginLayoutParams mlp = (ViewGroup.MarginLayoutParams) tabsContainer.getLayoutParams();
+                if (mlp != null && mlp.topMargin != topY) {
+                    mlp.topMargin = topY;
+                    tabsContainer.post(() -> {
+                        if (tabsContainer != null) {
+                            tabsContainer.requestLayout();
+                        }
+                    });
+                }
+            });
+        }
+        updateTabsColors();
+    }
+
+    private void updateTabsColors() {
+        Theme.ResourcesProvider rp = getResourceProvider();
+        if (tabsContainer != null) {
+            tabsContainer.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite, rp));
+        }
+        if (tabsDividerView != null) {
+            tabsDividerView.setBackgroundColor(Theme.getColor(Theme.key_divider, rp));
+        }
+        if (statusTabsView != null) {
+            statusTabsView.updateColors();
+        }
+    }
+
     private boolean onLongClick(UItem item, View view, int position, float x, float y) {
         if (reorderMode || item == null || item.id < BASE_EXAM_ID || view == null) {
             return false;
@@ -535,18 +619,52 @@ public class EveAdminExamsFragment extends BaseFragment {
             return false;
         }
         EveAdminModels.AdminExamItem exam = filteredExams.get(idx);
+        boolean canPublish = exam.isPaused() || exam.isArchived() || exam.isDraft();
         ItemOptions options = ItemOptions.makeOptions(this, view);
-        options.add(R.drawable.msg_openin, "Open Details", () ->
-                EveAdminUiChrome.safePresentFragment(this, new EveAdminExamDetailFragment(exam, generatedTests, this::reload)));
+        options.add(R.drawable.msg_list, "Mock Tests", () ->
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminGeneratedTestsFragment(exam)));
         options.add(R.drawable.msg_edit, "Edit Settings", () ->
                 EveAdminDialogs.showCreateOrEditExamDialog(this, repo, exam, this::reload));
-        options.add(R.drawable.msg_copy, "Duplicate Exam", () ->
-                EveAdminDialogs.showDuplicateExamDialog(this, repo, exam, this::reload));
-        options.add(R.drawable.msg_list, "Question Bank", () ->
-                EveAdminUiChrome.safePresentFragment(this, new EveAdminQuestionsFragment(exam)));
+        options.add(canPublish ? R.drawable.msg_select : R.drawable.msg_block,
+                canPublish ? "Publish Live" : "Pause Exam",
+                () -> quickToggleExamPublish(exam, canPublish ? "live" : "paused"));
+        options.add(R.drawable.msg_openin, "Preview as Student", () -> previewExamAsStudent(exam));
         options.add(R.drawable.msg_delete, "Delete Exam", true, () -> confirmDeleteExamWithUndo(exam));
         options.show();
         return true;
+    }
+
+    private void quickToggleExamPublish(@NonNull EveAdminModels.AdminExamItem exam, @NonNull String targetMode) {
+        EveAdminRepository.ResultCallback<String> cb = new EveAdminRepository.ResultCallback<String>() {
+            @Override
+            public void onSuccess(String msg) {
+                if (destroyed) return;
+                BulletinFactory.of(EveAdminExamsFragment.this).createSimpleBulletin(R.raw.contact_check, msg).show();
+                reload();
+            }
+
+            @Override
+            public void onError(String message, int httpStatus) {
+                if (destroyed) return;
+                BulletinFactory.of(EveAdminExamsFragment.this)
+                        .createErrorBulletin(message != null ? message : "Failed to update exam status.").show();
+            }
+        };
+        repo.runWithAdminToken(cb, token -> {
+            repo.updateExam(token, exam.id, exam.examName, exam.category, exam.timeLimitMinutes,
+                    exam.questionCount, exam.negativeMarkingText, targetMode);
+            repo.postSuccess(cb, "live".equals(targetMode) ? "Exam published LIVE" : "Exam paused");
+        });
+    }
+
+    private void previewExamAsStudent(@NonNull EveAdminModels.AdminExamItem exam) {
+        EveExamModels.ExamSummary summary = new EveExamModels.ExamSummary(
+                exam.id, exam.examName, exam.timeLimitMinutes, exam.category,
+                exam.questionCount, exam.testNumber, exam.negativeMarkingText,
+                exam.parentExamId, exam.publishMode, exam.lastGenerationTimeMs, 0, exam.testNumber, 0,
+                false, exam.avatarUrl, exam.avatarEmoji, exam.avatarColor,
+                exam.syllabusUrl, exam.syllabusFileName, exam.cutoffs, exam.autoGenCount);
+        EveAdminUiChrome.safePresentFragment(this, new EveExamTestsFragment(summary));
     }
 
     private void confirmDeleteExamWithUndo(EveAdminModels.AdminExamItem exam) {

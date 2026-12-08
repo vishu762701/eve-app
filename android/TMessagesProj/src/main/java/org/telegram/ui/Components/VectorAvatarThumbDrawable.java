@@ -54,17 +54,17 @@ public class VectorAvatarThumbDrawable extends Drawable implements AnimatedEmoji
     public VectorAvatarThumbDrawable(TLRPC.VideoSize vectorImageMarkup, boolean isPremiumUser, int type) {
         this.type = type;
         this.isPremium = isPremiumUser;
-        int color1 = ColorUtils.setAlphaComponent(vectorImageMarkup.background_colors.get(0), 255);
+        int color1 = !vectorImageMarkup.background_colors.isEmpty() ? ColorUtils.setAlphaComponent(vectorImageMarkup.background_colors.get(0), 255) : 0;
         int color2 = vectorImageMarkup.background_colors.size() > 1 ? ColorUtils.setAlphaComponent(vectorImageMarkup.background_colors.get(1), 255) : 0;
         int color3 = vectorImageMarkup.background_colors.size() > 2 ? ColorUtils.setAlphaComponent(vectorImageMarkup.background_colors.get(2), 255) : 0;
         int color4 = vectorImageMarkup.background_colors.size() > 3 ? ColorUtils.setAlphaComponent(vectorImageMarkup.background_colors.get(3), 255) : 0;
         gradientTools.setColors(color1, color2, color3, color4);
         if (vectorImageMarkup instanceof TLRPC.TL_videoSizeEmojiMarkup) {
             TLRPC.TL_videoSizeEmojiMarkup emojiMarkup = (TLRPC.TL_videoSizeEmojiMarkup) vectorImageMarkup;
-            int cacheType = AnimatedEmojiDrawable.STANDARD_LOTTIE_FRAME;
+            int cacheType = AnimatedEmojiDrawable.CACHE_TYPE_AVATAR_CONSTRUCTOR_PREVIEW2;
             if (type == TYPE_SMALL && isPremiumUser) {
                 cacheType = AnimatedEmojiDrawable.CACHE_TYPE_EMOJI_STATUS;
-            } else if (type == TYPE_PROFILE) {
+            } else if (type == TYPE_PROFILE || type == TYPE_STATIC) {
                 cacheType = AnimatedEmojiDrawable.CACHE_TYPE_AVATAR_CONSTRUCTOR_PREVIEW2;
             }
 
@@ -104,15 +104,15 @@ public class VectorAvatarThumbDrawable extends Drawable implements AnimatedEmoji
                     TLRPC.Document thumb = null;
                     boolean isWebmSticker = "video/webm".equals(document.mime_type);
                     boolean isAnimatedTgs = "application/x-tgsticker".equals(document.mime_type);
-                    String filter = "50_50_firstframe";
+                    String filter = "256_256_firstframe";
                     String thumbFilter = null;
                     if (isPremium && type == TYPE_SMALL) {
-                        filter = isWebmSticker ? "50_50_" + org.telegram.messenger.ImageLoader.AUTOPLAY_FILTER : "50_50";
-                        thumbFilter = "50_50_firstframe";
+                        filter = isWebmSticker ? "100_100_" + org.telegram.messenger.ImageLoader.AUTOPLAY_FILTER : "100_100";
+                        thumbFilter = "100_100_firstframe";
                         thumb = document;
                     } else if (type == TYPE_PROFILE) {
-                        filter = isWebmSticker ? "100_100_" + org.telegram.messenger.ImageLoader.AUTOPLAY_FILTER : "100_100";
-                        thumbFilter = "50_50_firstframe";
+                        filter = isWebmSticker ? "256_256_" + org.telegram.messenger.ImageLoader.AUTOPLAY_FILTER : "256_256";
+                        thumbFilter = "100_100_firstframe";
                         thumb = document;
                     }
                     String ext = isWebmSticker ? "webm" : (isAnimatedTgs ? "tgs" : null);
@@ -120,7 +120,7 @@ public class VectorAvatarThumbDrawable extends Drawable implements AnimatedEmoji
                     imageReceiver.setAllowLoadingOnAttachedOnly(false);
                     imageReceiver.setImage(ImageLocation.getForDocument(document), filter, ImageLocation.getForDocument(thumb), thumbFilter, null, null, svgThumb, 0, ext, document, 0);
                     if (type == TYPE_STATIC) {
-                        stickerPreloadImageReceiver.setImage(ImageLocation.getForDocument(document), isWebmSticker ? "100_100_" + org.telegram.messenger.ImageLoader.AUTOPLAY_FILTER : "100_100", null, null, null, 0, ext, document, 0);
+                        stickerPreloadImageReceiver.setImage(ImageLocation.getForDocument(document), isWebmSticker ? "256_256_" + org.telegram.messenger.ImageLoader.AUTOPLAY_FILTER : "256_256", null, null, null, 0, ext, document, 0);
                     }
                     invalidate();
                     break;
@@ -336,7 +336,9 @@ public class VectorAvatarThumbDrawable extends Drawable implements AnimatedEmoji
                 return animatedEmojiDrawable.getDocumentId() == that.animatedEmojiDrawable.getDocumentId();
             }
             if (sizeStickerMarkup != null && that.sizeStickerMarkup != null) {
-                return sizeStickerMarkup.stickerset.id == that.sizeStickerMarkup.stickerset.id && sizeStickerMarkup.sticker_id == that.sizeStickerMarkup.sticker_id;
+                long leftSetId = sizeStickerMarkup.stickerset != null ? sizeStickerMarkup.stickerset.id : 0L;
+                long rightSetId = that.sizeStickerMarkup.stickerset != null ? that.sizeStickerMarkup.stickerset.id : 0L;
+                return leftSetId == rightSetId && sizeStickerMarkup.sticker_id == that.sizeStickerMarkup.sticker_id;
             }
         }
         return false;

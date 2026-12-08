@@ -23,8 +23,10 @@ import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.ActionBar;
+import org.telegram.ui.ActionBar.ActionBarMenuItem;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
+import org.telegram.ui.ActionBar.SimpleActionBarMenu;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.AnimatedEmojiSpan;
 import org.telegram.ui.Components.AvatarDrawable;
@@ -32,6 +34,7 @@ import org.telegram.ui.Components.BackupImageView;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.EditTextBoldCursor;
 import org.telegram.ui.Components.IconBackgroundColors;
+import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.UItem;
@@ -48,21 +51,21 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Hub management screen for a single Exam or Sub-Exam.
- * Sections: Exam Avatar Header, Exam Content, Exam Settings, Auto-Generation,
- * Visibility & Status (Pause/Archive/Duplicate), Sub-Exams, and Strict Typed-Name Delete.
+ * Compact hub management screen for a single Exam or Sub-Exam.
+ * Sections: Exam Avatar Header, Sub-Exams, Exam Content & Settings, Auto-Generation,
+ * and top-right ItemOptions overflow menu (Preview, Pause/Publish, Archive, Safe Delete).
  */
 public class EveAdminExamDetailFragment extends BaseFragment {
 
     private static final int REQ_PICK_SYLLABUS_PDF = 6402;
     private static final int MAX_SYLLABUS_BYTES = 18 * 1024 * 1024;
+    private static final int MENU_MORE = 10;
 
     private static final int ID_EXAM_HEADER = 96;
     private static final int ID_ANIMATE_DP = 97;
     private static final int ID_PLAYBACK_MODE = 98;
 
     private static final int ID_MOCK_TESTS = 101;
-    private static final int ID_APPLY_DP_ALL_TESTS = 109;
     private static final int ID_QUESTION_BANK = 102;
     private static final int ID_SYLLABUS = 103;
     private static final int ID_EDIT_SETTINGS = 201;
@@ -73,17 +76,11 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     private static final int ID_AUTO_GEN_COUNT = 212;
     private static final int ID_LAST_RUN_STATUS = 210;
     private static final int ID_GENERATE_TEST = 202;
-    private static final int ID_OPEN_REVIEW_QUEUE = 211;
-    private static final int ID_ASSEMBLE_FROM_BANK = 207;
 
-    private static final int ID_PREVIEW_STUDENT = 203;
-    private static final int ID_TOGGLE_PUBLISH = 204;
-    private static final int ID_TOGGLE_ARCHIVE = 205;
-    private static final int ID_DUPLICATE = 206;
-
-    private static final int ID_DELETE_EXAM = 301;
     private static final int ID_ADD_SUB_EXAM = 350;
     private static final int BASE_SUB_EXAM_ID = 1200;
+
+    private ActionBarMenuItem moreMenuItem;
 
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
     private final Runnable onExamMutated;
@@ -294,12 +291,19 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                     public void onItemClick(int id) {
                         if (id == -1) {
                             finishFragment();
+                        } else if (id == MENU_MORE) {
+                            showOverflowMenu(moreMenuItem);
                         }
                     }
                 },
                 null
         );
         listView = chrome.listView;
+        if (simpleActionBar != null) {
+            SimpleActionBarMenu menu = simpleActionBar.createMenu();
+            moreMenuItem = menu.addItem(MENU_MORE, R.drawable.ic_ab_other, getResourceProvider());
+            moreMenuItem.setContentDescription("Exam Actions");
+        }
 
         fragmentView = chrome.rootView;
         reloadCatalog();
@@ -483,145 +487,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
         }
         items.add(UItem.asShadow(null));
 
-        // Card 1: Exam Content & Settings
-        items.add(UItem.asHeader("Exam Content"));
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_MOCK_TESTS,
-                IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                R.drawable.msg_list,
-                "Mock Tests",
-                testSummary.subtitleLabel(),
-                testSummary.badgeLabel()));
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_APPLY_DP_ALL_TESTS,
-                IconBackgroundColors.BLUE_LIGHT.top, IconBackgroundColors.BLUE_LIGHT.bottom,
-                R.drawable.msg_photos,
-                "Apply DP to All Mock Tests",
-                testSummary.directTests > 0
-                        ? ("Update avatar on all " + testSummary.directTests + " mock test" + (testSummary.directTests == 1 ? "" : "s"))
-                        : "Set a shared avatar for mock tests in this exam",
-                testSummary.directTests > 0 ? String.valueOf(testSummary.directTests) : null));
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_QUESTION_BANK,
-                IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
-                R.drawable.msg_edit,
-                "Question Bank",
-                "Add, edit, AI-format & bulk import",
-                null));
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_SYLLABUS,
-                IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
-                R.drawable.msg_folders,
-                "Syllabus PDF",
-                buildSyllabusSummary(),
-                null));
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_EDIT_SETTINGS,
-                IconBackgroundColors.BLUE_DEEP.top, IconBackgroundColors.BLUE_DEEP.bottom,
-                R.drawable.msg_settings,
-                "Exam settings",
-                buildExamSettingsSummary(exam),
-                "Edit"));
-        boolean hasLbOverride = exam.leaderboardTheme != null && exam.leaderboardTheme.hasCustomIcons();
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_LEADERBOARD_APPEARANCE,
-                IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                R.drawable.msg_palette,
-                "Leaderboard Appearance",
-                hasLbOverride ? "Custom podium icons active for this exam" : "Inheriting global leaderboard appearance",
-                hasLbOverride ? "Custom" : "Global"));
-        items.add(UItem.asShadow(null));
-
-        // Card 2: Auto-Generation & AI Studio
-        items.add(UItem.asHeader("Auto-Generation"));
-        items.add(UItem.asCheck(ID_AUTO_GEN_SWITCH, "Daily Auto-Generation").setChecked(exam.autoGenerationEnabled));
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_PICK_DAILY_TIME,
-                IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
-                R.drawable.msg_calendar2,
-                "Next Daily Run Time",
-                exam.autoGenerationEnabled
-                        ? ("Scheduled daily at " + exam.autoGenTime + " IST")
-                        : "Daily auto-generation is currently off",
-                exam.autoGenTime + " IST"));
-        items.add(UItem.asButton(
-                ID_AUTO_GEN_COUNT,
-                "Tests per Run",
-                formatAutoGenCountLabel(exam.autoGenCount)));
-        String lastRunLabel = !TextUtils.isEmpty(exam.lastGenerationStatus) ? exam.lastGenerationStatus : "idle";
-        String lastRunTime = exam.lastGenerationTimeMs > 0L
-                ? EveAdminUiChrome.formatDateTime(exam.lastGenerationTimeMs)
-                : exam.lastGeneratedDate;
-        String lastRunSub = !TextUtils.isEmpty(exam.lastGenerationError)
-                ? (exam.lastGenerationError + (!TextUtils.isEmpty(lastRunTime) ? (" \u2022 " + lastRunTime) : ""))
-                : (!TextUtils.isEmpty(lastRunTime) ? ("Recorded " + lastRunTime) : "No run recorded yet");
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_LAST_RUN_STATUS,
-                "failed".equalsIgnoreCase(lastRunLabel) ? IconBackgroundColors.RED.top : IconBackgroundColors.GREEN.top,
-                "failed".equalsIgnoreCase(lastRunLabel) ? IconBackgroundColors.RED.bottom : IconBackgroundColors.GREEN.bottom,
-                "failed".equalsIgnoreCase(lastRunLabel) ? R.drawable.msg_warning : R.drawable.msg_stats,
-                "Last Run Result",
-                lastRunSub,
-                lastRunLabel.toUpperCase(Locale.US)));
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_GENERATE_TEST,
-                IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                R.drawable.msg_bot,
-                "AI Prompt Studio",
-                "Edit master prompt, language, difficulty & generate now",
-                null));
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_OPEN_REVIEW_QUEUE,
-                IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
-                R.drawable.msg_view_file,
-                "Test Review Queue",
-                "Approve pending AI drafts or inspect generation errors",
-                null));
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_ASSEMBLE_FROM_BANK,
-                IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
-                R.drawable.msg_add,
-                "Assemble Test from Question Bank",
-                "Builds a new test from verified questions, no AI cost",
-                null));
-        items.add(UItem.asShadow(null));
-
-        // Card 3: Visibility and status
-        items.add(UItem.asHeader("Visibility and status"));
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_PREVIEW_STUDENT,
-                IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
-                R.drawable.msg_openin,
-                "Preview Student View",
-                "Inspect how students see this exam's live tests",
-                null));
-        boolean canPublish = exam.isPaused() || exam.isArchived() || exam.isDraft();
-        IconBackgroundColors pubBg = canPublish ? IconBackgroundColors.GREEN : IconBackgroundColors.ORANGE;
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_TOGGLE_PUBLISH,
-                pubBg.top, pubBg.bottom,
-                canPublish ? R.drawable.msg_select : R.drawable.msg_block,
-                canPublish ? "Publish Live" : "Pause Exam",
-                canPublish ? "Make exam visible to students" : "Pause hides from student catalog without deleting history",
-                null));
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_TOGGLE_ARCHIVE,
-                IconBackgroundColors.GRAY.top, IconBackgroundColors.GRAY.bottom,
-                R.drawable.msg_archive,
-                exam.isArchived() ? "Restore from Archive" : "Archive Exam",
-                exam.isArchived() ? "Restore exam to Paused state" : "Archive keeps records read-only while hidden from students",
-                null));
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_DUPLICATE,
-                IconBackgroundColors.BLUE_ALT.top, IconBackgroundColors.BLUE_ALT.bottom,
-                R.drawable.msg_copy,
-                "Duplicate Exam",
-                "Create a paused draft copy of this exam",
-                null));
-        items.add(UItem.asShadow(
-                "Pause hides from students reversibly; Archive retires it read-only; Delete permanently removes all linked content."));
-
-        // Sub-Exams Hierarchy (only for top-level exams)
+        // Sub-Exams Hierarchy right below Avatar Identity (only for top-level exams)
         if (exam.parentExamId.trim().isEmpty()) {
             items.add(UItem.asHeader("Sub-Exams" + (childSubExams.isEmpty() ? "" : " (" + childSubExams.size() + ")")));
             for (int i = 0; i < childSubExams.size(); i++) {
@@ -647,20 +513,98 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                     ID_ADD_SUB_EXAM,
                     IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
                     R.drawable.msg_add,
-                    "+ Add Sub-Exam",
-                    "Create a sub-exam under " + EveAnimatedEmojiHelper.stripMarkupToPlainText(exam.examName),
+                    "Add Sub-Exam",
+                    "Create a sub-exam under this exam",
                     null));
             items.add(UItem.asShadow(null));
         }
 
-        // Card 4: Danger Zone
-        items.add(UItem.asHeader("Danger Zone"));
+        // Card 1: Exam Content & Settings
+        items.add(UItem.asHeader("Exam Content"));
         items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_DELETE_EXAM,
-                IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
-                R.drawable.msg_delete,
-                "Delete Exam",
-                "Requires typing exact exam name; permanently deletes tests, questions, attempts & syllabus",
+                ID_MOCK_TESTS,
+                IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
+                R.drawable.msg_list,
+                "Mock Tests",
+                testSummary.subtitleLabel(),
+                testSummary.badgeLabel()));
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_QUESTION_BANK,
+                IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
+                R.drawable.msg_view_file,
+                "Question Bank",
+                "Add, edit & bulk import questions",
+                exam.bankQuestionCount >= 0 ? String.valueOf(exam.bankQuestionCount) : null));
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_SYLLABUS,
+                IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
+                R.drawable.msg_folders,
+                "Syllabus PDF",
+                buildSyllabusSummary(),
+                null));
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_EDIT_SETTINGS,
+                IconBackgroundColors.BLUE_DEEP.top, IconBackgroundColors.BLUE_DEEP.bottom,
+                R.drawable.msg_settings,
+                "Exam Settings",
+                buildExamSettingsSummary(exam),
+                "Edit"));
+        boolean hasLbOverride = exam.leaderboardTheme != null && exam.leaderboardTheme.hasCustomIcons();
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_LEADERBOARD_APPEARANCE,
+                IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
+                R.drawable.msg_palette,
+                "Leaderboard Appearance",
+                hasLbOverride ? "Custom podium icons active for this exam" : "Inheriting global leaderboard appearance",
+                hasLbOverride ? "Custom" : "Global"));
+        items.add(UItem.asShadow(null));
+
+        // Card 2: Auto-Generation & AI Studio
+        items.add(UItem.asHeader("Auto-Generation"));
+        items.add(UItem.asButtonCheck(
+                ID_AUTO_GEN_SWITCH,
+                "Daily Auto-Generation",
+                exam.autoGenerationEnabled
+                        ? ("Runs daily at " + exam.autoGenTime + " IST (" + formatAutoGenCountLabel(exam.autoGenCount) + ")")
+                        : "Off • Tap switch to enable")
+                .setChecked(exam.autoGenerationEnabled));
+        if (exam.autoGenerationEnabled) {
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_PICK_DAILY_TIME,
+                    IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
+                    R.drawable.msg_calendar2,
+                    "Next Daily Run Time",
+                    "Scheduled daily at " + exam.autoGenTime + " IST",
+                    exam.autoGenTime + " IST"));
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_AUTO_GEN_COUNT,
+                    IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
+                    R.drawable.msg_list,
+                    "Tests per Run",
+                    "Mock tests generated each scheduled day",
+                    formatAutoGenCountLabel(exam.autoGenCount)));
+        }
+        String lastRunLabel = !TextUtils.isEmpty(exam.lastGenerationStatus) ? exam.lastGenerationStatus : "idle";
+        String lastRunTime = exam.lastGenerationTimeMs > 0L
+                ? EveAdminUiChrome.formatDateTime(exam.lastGenerationTimeMs)
+                : exam.lastGeneratedDate;
+        String lastRunSub = !TextUtils.isEmpty(exam.lastGenerationError)
+                ? (exam.lastGenerationError + (!TextUtils.isEmpty(lastRunTime) ? (" \u2022 " + lastRunTime) : ""))
+                : (!TextUtils.isEmpty(lastRunTime) ? ("Recorded " + lastRunTime) : "No run recorded yet");
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_LAST_RUN_STATUS,
+                "failed".equalsIgnoreCase(lastRunLabel) ? IconBackgroundColors.RED.top : IconBackgroundColors.GREEN.top,
+                "failed".equalsIgnoreCase(lastRunLabel) ? IconBackgroundColors.RED.bottom : IconBackgroundColors.GREEN.bottom,
+                "failed".equalsIgnoreCase(lastRunLabel) ? R.drawable.msg_warning : R.drawable.msg_stats,
+                "Last Run Result",
+                lastRunSub,
+                lastRunLabel.toUpperCase(Locale.US)));
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_GENERATE_TEST,
+                IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
+                R.drawable.msg_bot,
+                "AI Prompt Studio",
+                "Edit master prompt, language, difficulty & generate now",
                 null));
         items.add(UItem.asShadow(null));
     }
@@ -684,9 +628,6 @@ public class EveAdminExamDetailFragment extends BaseFragment {
             case ID_MOCK_TESTS:
                 EveAdminUiChrome.safePresentFragment(this, new EveAdminGeneratedTestsFragment(exam));
                 break;
-            case ID_APPLY_DP_ALL_TESTS:
-                showApplyDpToAllTestsDialog();
-                break;
             case ID_QUESTION_BANK:
                 EveAdminUiChrome.safePresentFragment(this, new EveAdminQuestionsFragment(exam));
                 break;
@@ -697,7 +638,13 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 EveAdminDialogs.showCreateOrEditExamDialog(this, repo, exam, this::notifyParentAndReload);
                 break;
             case ID_AUTO_GEN_SWITCH:
-                saveAutoGenSchedule(!exam.autoGenerationEnabled, exam.autoGenTime);
+                if (EveAdminDialogUi.isNotificationsSwitchTap(view, x)) {
+                    saveAutoGenSchedule(!exam.autoGenerationEnabled, exam.autoGenTime);
+                } else if (exam.autoGenerationEnabled) {
+                    openDailyTimePicker();
+                } else {
+                    EveAdminDialogUi.showInfo(this, "Tap the switch on the right to enable Daily Auto-Generation.");
+                }
                 break;
             case ID_PICK_DAILY_TIME:
                 openDailyTimePicker();
@@ -718,38 +665,11 @@ public class EveAdminExamDetailFragment extends BaseFragment {
             case ID_GENERATE_TEST:
                 EveAdminUiChrome.safePresentFragment(this, new EveAdminExamPromptFragment(exam, allExams, this::notifyParentAndReload));
                 break;
-            case ID_OPEN_REVIEW_QUEUE:
-                EveAdminUiChrome.safePresentFragment(this, new EveAdminGeneratedTestsReviewFragment());
-                break;
-            case ID_ASSEMBLE_FROM_BANK:
-                assembleTestFromBank();
-                break;
-            case ID_PREVIEW_STUDENT:
-                EveExamModels.ExamSummary summary = new EveExamModels.ExamSummary(
-                        exam.id, exam.examName, exam.timeLimitMinutes, exam.category,
-                        exam.questionCount, exam.testNumber, exam.negativeMarkingText,
-                        exam.parentExamId, exam.publishMode, exam.lastGenerationTimeMs, 0, exam.testNumber, 0,
-                        false, exam.avatarUrl, exam.avatarEmoji, exam.avatarColor,
-                        exam.syllabusUrl, exam.syllabusFileName, exam.cutoffs);
-                EveAdminUiChrome.safePresentFragment(this, new EveExamTestsFragment(summary));
-                break;
             case ID_LEADERBOARD_APPEARANCE:
                 EveAdminUiChrome.safePresentFragment(this, new EveAdminLeaderboardThemeFragment(exam, this::notifyParentAndReload));
                 break;
-            case ID_TOGGLE_PUBLISH:
-                updatePublishMode((exam.isPaused() || exam.isArchived() || exam.isDraft()) ? "live" : "paused");
-                break;
-            case ID_TOGGLE_ARCHIVE:
-                updatePublishMode(exam.isArchived() ? "paused" : "archived");
-                break;
-            case ID_DUPLICATE:
-                EveAdminDialogs.showDuplicateExamDialog(this, repo, exam, this::notifyParentAndReload);
-                break;
             case ID_ADD_SUB_EXAM:
                 EveAdminDialogs.showCreateSubExamDialog(this, repo, exam, this::notifyParentAndReload);
-                break;
-            case ID_DELETE_EXAM:
-                confirmSafeDeleteExam();
                 break;
             default:
                 if (item.id >= BASE_SUB_EXAM_ID) {
@@ -763,30 +683,35 @@ public class EveAdminExamDetailFragment extends BaseFragment {
         }
     }
 
-    private void assembleTestFromBank() {
-        if (destroyed || exam == null) return;
-        BulletinFactory.of(this).createSimpleBulletin(R.raw.info, "Assembling test from Question Bank...").show();
-        EveAdminRepository.ResultCallback<JSONObject> cb = new EveAdminRepository.ResultCallback<JSONObject>() {
-            @Override
-            public void onSuccess(JSONObject root) {
-                if (destroyed) return;
-                JSONObject data = root != null ? root.optJSONObject("data") : null;
-                int count = data != null ? data.optInt("questionCount", exam.questionCount) : exam.questionCount;
-                String tNum = data != null ? data.optString("testNumber", exam.testNumber) : exam.testNumber;
-                BulletinFactory.of(EveAdminExamDetailFragment.this)
-                        .createSimpleBulletin(R.raw.contact_check, "Assembled " + tNum + " (" + count + " Qs)").show();
-                notifyParentAndReload();
-            }
+    private void showOverflowMenu(@Nullable View anchor) {
+        if (destroyed || exam == null || anchor == null) {
+            return;
+        }
+        boolean canPublish = exam.isPaused() || exam.isArchived() || exam.isDraft();
+        ItemOptions.makeOptions(this, anchor)
+                .add(R.drawable.msg_openin, "Preview Student View", this::openStudentPreview)
+                .add(canPublish ? R.drawable.msg_select : R.drawable.msg_block,
+                        canPublish ? "Publish Live" : "Pause Exam",
+                        () -> updatePublishMode(canPublish ? "live" : "paused"))
+                .add(R.drawable.msg_archive,
+                        exam.isArchived() ? "Restore from Archive" : "Archive Exam",
+                        () -> updatePublishMode(exam.isArchived() ? "paused" : "archived"))
+                .addGap()
+                .add(R.drawable.msg_delete, "Delete Exam", true, this::confirmSafeDeleteExam)
+                .show();
+    }
 
-            @Override
-            public void onError(String message, int httpStatus) {
-                if (destroyed) return;
-                BulletinFactory.of(EveAdminExamDetailFragment.this)
-                        .createErrorBulletin(message != null ? message : "Could not assemble test from Question Bank.").show();
-            }
-        };
-        repo.runWithAdminToken(cb, token -> repo.postSuccess(cb,
-                repo.assembleTestFromBank(token, exam.id, exam.questionCount, exam.testNumber)));
+    private void openStudentPreview() {
+        if (destroyed || exam == null) {
+            return;
+        }
+        EveExamModels.ExamSummary summary = new EveExamModels.ExamSummary(
+                exam.id, exam.examName, exam.timeLimitMinutes, exam.category,
+                exam.questionCount, exam.testNumber, exam.negativeMarkingText,
+                exam.parentExamId, exam.publishMode, exam.lastGenerationTimeMs, 0, exam.testNumber, 0,
+                false, exam.avatarUrl, exam.avatarEmoji, exam.avatarColor,
+                exam.syllabusUrl, exam.syllabusFileName, exam.cutoffs);
+        EveAdminUiChrome.safePresentFragment(this, new EveExamTestsFragment(summary));
     }
 
     private void updatePublishMode(String mode) {
@@ -1245,7 +1170,11 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     private void showAvatarPickerDialog() {
         if (avatarPicker == null || exam == null) return;
         avatarPickTargetsAllTests = false;
-        avatarPicker.open(exam.hasCustomAvatar());
+        avatarPicker.open(
+                exam.hasCustomAvatar(),
+                "Apply DP to All Mock Tests",
+                R.drawable.msg_photos,
+                this::showApplyDpToAllTestsDialog);
     }
 
     private void showApplyDpToAllTestsDialog() {
@@ -1314,7 +1243,10 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     }
 
     private void uploadAvatarBytes(byte[] bytes, String mimeType, @Nullable String avatarEmojiDescriptor) {
-        if (destroyed || exam == null || bytes == null || bytes.length == 0) return;
+        if (destroyed || exam == null) return;
+        boolean hasBytes = bytes != null && bytes.length > 0;
+        boolean hasDescriptor = !TextUtils.isEmpty(avatarEmojiDescriptor);
+        if (!hasBytes && !hasDescriptor) return;
         EveAdminRepository.ResultCallback<JSONObject> cb = new EveAdminRepository.ResultCallback<JSONObject>() {
             @Override
             public void onSuccess(JSONObject data) {
@@ -1337,7 +1269,9 @@ public class EveAdminExamDetailFragment extends BaseFragment {
             }
         };
         repo.runWithAdminToken(cb, token -> {
-            JSONObject res = repo.uploadExamAvatarImage(token, exam.id, bytes, mimeType, avatarEmojiDescriptor);
+            JSONObject res = hasBytes
+                    ? repo.uploadExamAvatarImage(token, exam.id, bytes, mimeType, avatarEmojiDescriptor)
+                    : repo.setExamAvatarEmoji(token, exam.id, avatarEmojiDescriptor, null, true);
             repo.postSuccess(cb, res);
         });
     }

@@ -661,7 +661,7 @@ async function handleUpdateAppConfig(c: Context<AdminAppEnv>) {
 adminConfigRoutes.put("/config", requirePermission("manage_config_maintenance"), handleUpdateAppConfig);
 adminConfigRoutes.put("/app-config", requirePermission("manage_config_maintenance"), handleUpdateAppConfig);
 
-// POST /api/admin/leaderboard-theme - Update global leaderboard theme and optionally clear per-exam overrides
+// POST /api/admin/leaderboard-theme - Update global leaderboard theme and/or apply to all or selected exams
 adminConfigRoutes.post("/leaderboard-theme", requirePermission("manage_config_maintenance"), async (c) => {
   const user = c.get("user");
   const db = c.env.DB;
@@ -673,41 +673,76 @@ adminConfigRoutes.post("/leaderboard-theme", requirePermission("manage_config_ma
   const rawTheme = body.leaderboardTheme ?? body.leaderboard_theme ?? body;
   const leaderboardTheme = normalizeLeaderboardTheme(rawTheme);
   const applyToAllExams = body.applyToAllExams === true;
+  const hasExamIds = body.examIds !== undefined;
+  let selectedExamIds: string[] = [];
+  if (hasExamIds) {
+    if (!Array.isArray(body.examIds)) {
+      return adminError(c, 400, "INVALID_EXAM_IDS", "examIds must be an array of exam IDs");
+    }
+    const dedup = new Set<string>();
+    for (const rawId of body.examIds) {
+      if (typeof rawId === "string" && rawId.trim().length > 0 && rawId.trim().length <= 128) {
+        dedup.add(rawId.trim());
+        if (dedup.size >= 200) break;
+      }
+    }
+    selectedExamIds = Array.from(dedup);
+    if (!applyToAllExams && selectedExamIds.length === 0) {
+      return adminError(c, 400, "INVALID_EXAM_IDS", "Select at least one exam");
+    }
+  }
+  const updateGlobal = body.updateGlobal !== undefined ? body.updateGlobal === true : (!hasExamIds || applyToAllExams);
 
   try {
-    const prev = await readAppConfig(db).catch(() => normalizeAppConfigObject({}));
-    const updated = normalizeAppConfigObject({
-      ...prev,
-      leaderboard_theme: leaderboardTheme,
-      leaderboardTheme,
-    });
-    const patch = {
-      leaderboard_theme: leaderboardTheme,
-      leaderboardTheme,
-    };
-    const now = Date.now();
-    const saveStmt = db
-      .prepare(
-        "INSERT INTO app_content (id, title, body, updated_at, updated_by) VALUES ('app_config', 'App Configuration', ?, ?, ?) ON CONFLICT(id) DO UPDATE SET body = json_patch(app_content.body, ?), updated_at = excluded.updated_at, updated_by = excluded.updated_by"
-      )
-      .bind(JSON.stringify(updated), now, user?.email || "admin", JSON.stringify(patch));
-
-    const stmts: any[] = [saveStmt];
-    if (applyToAllExams) {
-      stmts.push(db.prepare("UPDATE exams SET leaderboard_theme = ''"));
+    const stmts: any[] = [];
+    if (updateGlobal) {
+      const prev = await readAppConfig(db).catch(() => normalizeAppConfigObject({}));
+      const updated = normalizeAppConfigObject({
+        ...prev,
+        leaderboard_theme: leaderboardTheme,
+        leaderboardTheme,
+      });
+      const patch = {
+        leaderboard_theme: leaderboardTheme,
+        leaderboardTheme,
+      };
+      const now = Date.now();
+      const saveStmt = db
+        .prepare(
+          "INSERT INTO app_content (id, title, body, updated_at, updated_by) VALUES ('app_config', 'App Configuration', ?, ?, ?) ON CONFLICT(id) DO UPDATE SET body = json_patch(app_content.body, ?), updated_at = excluded.updated_at, updated_by = excluded.updated_by"
+        )
+        .bind(JSON.stringify(updated), now, user?.email || "admin", JSON.stringify(patch));
+      stmts.push(saveStmt);
     }
 
+    if (applyToAllExams) {
+      stmts.push(db.prepare("UPDATE exams SET leaderboard_theme = ''"));
+    } else if (selectedExamIds.length > 0) {
+      const serialized = hasCustomLeaderboardTheme(leaderboardTheme) ? JSON.stringify(leaderboardTheme) : "";
+      const placeholders = selectedExamIds.map(() => "?").join(", ");
+      stmts.push(
+        db
+          .prepare(`UPDATE exams SET leaderboard_theme = ? WHERE id IN (${placeholders})`)
+          .bind(serialized, ...selectedExamIds)
+      );
+    }
+
+    const description = applyToAllExams
+      ? "Updated global leaderboard theme and applied to all exams"
+      : selectedExamIds.length > 0
+        ? `Applied leaderboard theme to ${selectedExamIds.length} selected exam(s)`
+        : "Updated global leaderboard theme";
     const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
       actionType: "LEADERBOARD_THEME_UPDATED",
-      description: applyToAllExams
-        ? "Updated global leaderboard theme and applied to all exams"
-        : "Updated global leaderboard theme",
-      targetType: "app_content",
-      targetId: "app_config",
+      description,
+      targetType: selectedExamIds.length > 0 && !updateGlobal ? "exam" : "app_content",
+      targetId: selectedExamIds.length > 0 && !updateGlobal ? selectedExamIds[0] : "app_config",
       metadata: {
         leaderboardTheme,
         hasCustom: hasCustomLeaderboardTheme(leaderboardTheme),
         applyToAllExams,
+        updateGlobal,
+        examIds: selectedExamIds,
       },
     });
     stmts.push(auditStmt);
@@ -719,6 +754,8 @@ adminConfigRoutes.post("/leaderboard-theme", requirePermission("manage_config_ma
       data: {
         leaderboardTheme,
         applyToAllExams,
+        updateGlobal,
+        examIds: selectedExamIds,
       },
     });
   } catch (err: any) {

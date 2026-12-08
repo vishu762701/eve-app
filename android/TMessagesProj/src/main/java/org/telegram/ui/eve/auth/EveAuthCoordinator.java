@@ -161,6 +161,7 @@ public final class EveAuthCoordinator {
             String resolvedDob = baseProfile.dob;
             String resolvedPhone = !syncResp.phone.isEmpty() ? syncResp.phone : baseProfile.phone;
             boolean resolvedIsAdmin = baseProfile.isAdmin;
+            boolean resolvedIsOwner = baseProfile.isOwner;
 
             try {
                 EveBackendClient.ProfileResponse profileResp = backendClient.fetchUserProfile(firebaseIdToken);
@@ -200,6 +201,7 @@ public final class EveAuthCoordinator {
             try {
                 EveBackendClient.AuthMeResponse meResp = backendClient.fetchAuthMe(firebaseIdToken);
                 resolvedIsAdmin = meResp.isAdmin;
+                resolvedIsOwner = meResp.isOwner;
             } catch (EveBackendClient.BackendException enrichmentErr) {
                 if (enrichmentErr.accountDisabled) {
                     throw enrichmentErr;
@@ -215,6 +217,7 @@ public final class EveAuthCoordinator {
                     resolvedDob,
                     resolvedPhone,
                     resolvedIsAdmin,
+                    resolvedIsOwner,
                     System.currentTimeMillis()
             );
             return new SyncOutcome(

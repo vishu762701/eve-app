@@ -7,6 +7,7 @@ import { getAdminPermissions } from "../../auth";
 import { requirePermission } from "../../middleware/authMiddleware";
 import { ExamRow, QuestionRow } from "../../types";
 import { recordAdminAction } from "../../util/auditLog";
+import { normalizeLeaderboardTheme } from "../../util/appConfig";
 import { getReadDb } from "../../util/d1Session";
 import { AdminAppEnv, adminError } from "./common";
 
@@ -86,7 +87,7 @@ adminDashboardRoutes.get("/dashboard", async (c) => {
   const ONLINE_WINDOW_MS = 5 * 60 * 1000;
   const cutoff = startedAt - ONLINE_WINDOW_MS;
 
-  const [examsAgg, examsResult, testsAgg, usersAgg, attemptsAgg, auditRows, ordersAgg, premiumAgg, reportsAgg] = await Promise.all([
+  const [examsAgg, examsResult, testsAgg, usersAgg, attemptsAgg, auditRows, ordersAgg, premiumAgg, reportsAgg, questionCounts] = await Promise.all([
     runSafely("EXAMS_STATS_QUERY_FAILED", { total: 0, draft_count: 0 }, async () => {
       const row = await db
         .prepare(
@@ -189,6 +190,16 @@ adminDashboardRoutes.get("/dashboard", async (c) => {
           return row || { pending_count: 0 };
         })
       : Promise.resolve({ pending_count: 0 }),
+    runSafely("QUESTION_COUNTS_QUERY_FAILED", new Map<string, number>(), async () => {
+      const { results } = await db
+        .prepare("SELECT exam_id, COUNT(*) AS cnt FROM questions GROUP BY exam_id")
+        .all<{ exam_id: string; cnt: number }>();
+      const map = new Map<string, number>();
+      for (const row of results || []) {
+        if (row?.exam_id) map.set(row.exam_id, Number(row.cnt || 0));
+      }
+      return map;
+    }),
   ]);
 
   const exams = examsResult.map((r) => {
@@ -206,6 +217,7 @@ adminDashboardRoutes.get("/dashboard", async (c) => {
       category: r.category || "General",
       timeLimitMinutes: r.time_limit_minutes ?? 30,
       questionCount: r.question_count ?? 20,
+      bankQuestionCount: questionCounts.get(r.id) ?? 0,
       testNumber: r.test_number || "Test 1",
       negativeMarkingText: r.negative_marking_text || "0",
       publishMode: mode,
@@ -228,6 +240,7 @@ adminDashboardRoutes.get("/dashboard", async (c) => {
       lastGenerationStatus: String(r.last_generation_status || ""),
       lastGenerationError: String(r.last_generation_error || ""),
       lastGenerationTime: Number(r.last_generation_time || 0),
+      leaderboardTheme: normalizeLeaderboardTheme(r.leaderboard_theme),
     };
   });
 

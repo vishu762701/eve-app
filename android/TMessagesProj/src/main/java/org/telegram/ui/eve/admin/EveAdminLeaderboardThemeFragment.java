@@ -6,15 +6,18 @@ import android.app.Dialog;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
+import android.text.Editable;
 import android.text.InputFilter;
 import android.text.InputType;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
@@ -26,11 +29,15 @@ import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
+import org.telegram.ui.ActionBar.BottomSheet;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
 import org.telegram.ui.ActionBar.Theme;
+import org.telegram.ui.Cells.CheckBoxCell;
+import org.telegram.ui.Components.AnimatedEmojiDrawable;
 import org.telegram.ui.Components.AnimatedEmojiSpan;
 import org.telegram.ui.Components.BackupImageView;
 import org.telegram.ui.Components.BulletinFactory;
+import org.telegram.ui.Components.EditTextBoldCursor;
 import org.telegram.ui.Components.EditTextEmoji;
 import org.telegram.ui.Components.IconBackgroundColors;
 import org.telegram.ui.Components.LayoutHelper;
@@ -41,12 +48,16 @@ import org.telegram.ui.SettingsActivity;
 import org.telegram.ui.eve.exams.EveExamModels;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
 
 /**
- * Telegram-native Leaderboard Appearance editor supporting both Global Default (All Exams)
- * and Per-Exam Override (with Reset to Global Default). Provides a live Hero + Top-3 Podium
- * preview and 4 animated icon slots wired to Telegram's Avatar Constructor & Emoji Keyboard.
+ * Telegram-native Leaderboard Appearance editor supporting 3 apply scopes:
+ * Global Default / Single Exam, All Exams (Global), and Selected Exams (multi-select).
+ * Provides a live Hero + Top-3 Podium preview and 4 animated icon slots wired to
+ * Telegram's Avatar Constructor & Emoji Keyboard.
  */
 public class EveAdminLeaderboardThemeFragment extends BaseFragment {
 
@@ -57,15 +68,22 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
     private static final int SLOT_RANK2 = 2;
     private static final int SLOT_RANK3 = 3;
 
+    private static final int SCOPE_SINGLE_OR_GLOBAL = 0;
+    private static final int SCOPE_ALL_EXAMS = 1;
+    private static final int SCOPE_SELECTED_EXAMS = 2;
+
     private static final int ID_PREVIEW_HEADER = 210;
     private static final int ID_SLOT_HERO = 211;
     private static final int ID_SLOT_RANK1 = 212;
     private static final int ID_SLOT_RANK2 = 213;
     private static final int ID_SLOT_RANK3 = 214;
 
-    private static final int ID_APPLY_ALL = 201;
+    private static final int ID_SCOPE_SINGLE = 200;
+    private static final int ID_SCOPE_ALL = 201;
     private static final int ID_RESET_ALL = 202;
     private static final int ID_RESET_GLOBAL = 203;
+    private static final int ID_SCOPE_SELECTED = 204;
+    private static final int ID_PICK_EXAMS = 205;
 
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
     private final boolean globalMode;
@@ -77,7 +95,9 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
     private EveExamModels.LeaderboardTheme baselineTheme;
     private EveExamModels.LeaderboardTheme draftTheme;
     private EveExamModels.LeaderboardTheme globalFallbackTheme = EveExamModels.LeaderboardTheme.EMPTY;
-    private boolean applyToAllExams = false;
+    private int applyScope = SCOPE_SINGLE_OR_GLOBAL;
+    private final LinkedHashSet<String> selectedExamIds = new LinkedHashSet<>();
+    private List<EveAdminModels.AdminExamItem> catalogExams = Collections.emptyList();
     private boolean saving = false;
     private boolean destroyed = false;
     private int activePickSlot = SLOT_HERO;
@@ -106,6 +126,18 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
         EveAdminModels.AppConfigModel cachedGlobal = repo.getCachedAppConfig();
         if (cachedGlobal != null && cachedGlobal.leaderboardTheme != null) {
             this.globalFallbackTheme = cachedGlobal.leaderboardTheme;
+        }
+        EveAdminRepository.ExamsCatalogData cachedCatalog = repo.getCachedExamsCatalog();
+        if (cachedCatalog != null && !cachedCatalog.exams.isEmpty()) {
+            this.catalogExams = cachedCatalog.exams;
+        } else {
+            EveAdminModels.DashboardSnapshot cachedSnap = repo.getCachedSnapshot();
+            if (cachedSnap != null && !cachedSnap.exams.isEmpty()) {
+                this.catalogExams = cachedSnap.exams;
+            }
+        }
+        if (exam != null && !TextUtils.isEmpty(exam.id)) {
+            this.selectedExamIds.add(exam.id);
         }
     }
 
@@ -277,7 +309,7 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
         if (globalMode) {
             return "Global Default (All Exams)";
         }
-        String name = exam != null ? EveAnimatedEmojiHelper.stripMarkupToPlainText(exam.examName) : "Exam";
+        String name = exam != null && !TextUtils.isEmpty(exam.examName) ? exam.examName : "Exam";
         return safeTheme(draftTheme).hasCustomIcons()
                 ? (name + " • Custom Override")
                 : (name + " • Using Global Default");
@@ -285,12 +317,12 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
 
     private void updateSubtitle() {
         if (simpleActionBar != null) {
-            simpleActionBar.setSubtitle(buildSubtitle());
+            EveAdminUiChrome.setHeaderTitleAndSubtitle(simpleActionBar, "Leaderboard Appearance", buildSubtitle());
         }
     }
 
     private boolean isDirty() {
-        return !safeTheme(draftTheme).equals(safeTheme(baselineTheme)) || (globalMode && applyToAllExams);
+        return !safeTheme(draftTheme).equals(safeTheme(baselineTheme)) || applyScope != SCOPE_SINGLE_OR_GLOBAL;
     }
 
     private void showSafeErrorBulletin(@NonNull String message) {
@@ -341,10 +373,27 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
                     }
                 };
         repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.fetchAppConfig(token)));
+
+        EveAdminRepository.ResultCallback<EveAdminRepository.ExamsCatalogData> catCb =
+                new EveAdminRepository.ResultCallback<EveAdminRepository.ExamsCatalogData>() {
+                    @Override
+                    public void onSuccess(EveAdminRepository.ExamsCatalogData data) {
+                        if (destroyed || data == null || data.exams.isEmpty()) return;
+                        catalogExams = data.exams;
+                        if (listView != null && listView.adapter != null) {
+                            listView.adapter.update(true);
+                        }
+                    }
+
+                    @Override
+                    public void onError(String message, int httpStatus) {
+                    }
+                };
+        repo.runWithAdminToken(catCb, token -> repo.postSuccess(catCb, repo.fetchExamsCatalog(token)));
     }
 
     private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
-        EveAdminUiChrome.addTopSpace(items);
+        items.add(UItem.asSpace(ActionBar.getCurrentActionBarHeight() + dp(16)));
         if (previewHeader != null) {
             items.add(UItem.asCustom(ID_PREVIEW_HEADER, previewHeader));
         }
@@ -359,10 +408,33 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
         items.add(buildSlotRowItem(ID_SLOT_RANK3, "lb_prev_r3", "3rd Rank Icon", "Right bronze podium badge", cur.rank3Icon, fallback.rank3Icon, "\uD83E\uDD49"));
         items.add(UItem.asShadow(null));
 
+        items.add(UItem.asHeader("Apply Scope"));
+        items.add(UItem.asRadio(
+                ID_SCOPE_SINGLE,
+                globalMode ? "Global Default Only" : "This Exam Only")
+                .setChecked(applyScope == SCOPE_SINGLE_OR_GLOBAL));
+        items.add(UItem.asRadio(
+                ID_SCOPE_ALL,
+                "All Exams (Global)")
+                .setChecked(applyScope == SCOPE_ALL_EXAMS));
+        items.add(UItem.asRadio(
+                ID_SCOPE_SELECTED,
+                "Selected Exams" + (selectedExamIds.isEmpty() ? "..." : (" (" + selectedExamIds.size() + ")")))
+                .setChecked(applyScope == SCOPE_SELECTED_EXAMS));
+        if (applyScope == SCOPE_SELECTED_EXAMS) {
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_PICK_EXAMS,
+                    IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
+                    R.drawable.msg_list,
+                    "Choose Exams",
+                    selectedExamIds.isEmpty()
+                            ? "Tap to pick specific exams"
+                            : (selectedExamIds.size() + " exam" + (selectedExamIds.size() == 1 ? "" : "s") + " selected"),
+                    selectedExamIds.isEmpty() ? "Pick" : String.valueOf(selectedExamIds.size())));
+        }
+        items.add(UItem.asShadow(null));
+
         if (globalMode) {
-            items.add(UItem.asHeader("Rollout"));
-            items.add(UItem.asCheck(ID_APPLY_ALL, "Apply to All Exams").setChecked(applyToAllExams));
-            items.add(UItem.asShadow(null));
             if (safeTheme(draftTheme).hasCustomIcons()) {
                 items.add(UItem.asButton(ID_RESET_ALL, R.drawable.msg_reset, "Reset All Icons to Default").red());
                 items.add(UItem.asShadow(null));
@@ -423,11 +495,26 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
             openSlotPicker(SLOT_RANK2);
         } else if (item.id == ID_SLOT_RANK3) {
             openSlotPicker(SLOT_RANK3);
-        } else if (item.id == ID_APPLY_ALL) {
-            applyToAllExams = !applyToAllExams;
+        } else if (item.id == ID_SCOPE_SINGLE) {
+            applyScope = SCOPE_SINGLE_OR_GLOBAL;
             if (listView != null && listView.adapter != null) {
                 listView.adapter.update(true);
             }
+        } else if (item.id == ID_SCOPE_ALL) {
+            applyScope = SCOPE_ALL_EXAMS;
+            if (listView != null && listView.adapter != null) {
+                listView.adapter.update(true);
+            }
+        } else if (item.id == ID_SCOPE_SELECTED) {
+            applyScope = SCOPE_SELECTED_EXAMS;
+            if (listView != null && listView.adapter != null) {
+                listView.adapter.update(true);
+            }
+            if (selectedExamIds.isEmpty() || catalogExams.size() > 1) {
+                showMultiSelectExamsSheet();
+            }
+        } else if (item.id == ID_PICK_EXAMS) {
+            showMultiSelectExamsSheet();
         } else if (item.id == ID_RESET_ALL) {
             draftTheme = EveExamModels.LeaderboardTheme.EMPTY;
             syncPreviewAndRows();
@@ -659,8 +746,167 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
         });
     }
 
+    private void showMultiSelectExamsSheet() {
+        android.app.Activity act = getParentActivity();
+        if (destroyed || act == null) {
+            return;
+        }
+        Theme.ResourcesProvider rp = getResourceProvider();
+        if (catalogExams.isEmpty()) {
+            showSafeErrorBulletin("Exams catalog is still loading. Try again in a moment.");
+            return;
+        }
+
+        final LinkedHashSet<String> pending = new LinkedHashSet<>(selectedExamIds);
+        if (exam != null && !TextUtils.isEmpty(exam.id) && pending.isEmpty()) {
+            pending.add(exam.id);
+        }
+
+        BottomSheet sheet = new BottomSheet(act, true, rp);
+        sheet.setApplyBottomPadding(false);
+
+        LinearLayout root = new LinearLayout(act);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(Theme.getColor(Theme.key_dialogBackground, rp));
+
+        LinearLayout headerRow = new LinearLayout(act);
+        headerRow.setOrientation(LinearLayout.HORIZONTAL);
+        headerRow.setGravity(Gravity.CENTER_VERTICAL);
+        headerRow.setPadding(dp(20), dp(14), dp(16), dp(8));
+
+        TextView titleTv = new TextView(act);
+        titleTv.setText("Select Exams");
+        titleTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18);
+        titleTv.setTypeface(AndroidUtilities.bold());
+        titleTv.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, rp));
+        headerRow.addView(titleTv, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
+
+        TextView toggleAllBtn = new TextView(act);
+        toggleAllBtn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
+        toggleAllBtn.setTypeface(AndroidUtilities.bold());
+        toggleAllBtn.setTextColor(Theme.getColor(Theme.key_dialogTextBlue, rp));
+        toggleAllBtn.setPadding(dp(10), dp(6), dp(10), dp(6));
+        headerRow.addView(toggleAllBtn, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+        root.addView(headerRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        EditTextBoldCursor searchInput = new EditTextBoldCursor(act);
+        searchInput.setHint("Search exams...");
+        searchInput.setSingleLine(true);
+        searchInput.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
+        searchInput.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, rp));
+        searchInput.setHintTextColor(Theme.getColor(Theme.key_dialogTextHint, rp));
+        searchInput.setCursorColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText4, rp));
+        searchInput.setLineColors(
+                Theme.getColor(Theme.key_windowBackgroundWhiteInputField, rp),
+                Theme.getColor(Theme.key_windowBackgroundWhiteInputFieldActivated, rp),
+                Theme.getColor(Theme.key_text_RedRegular, rp));
+        root.addView(searchInput, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 20, 0, 20, 8));
+
+        ScrollView scrollView = new ScrollView(act);
+        LinearLayout listContainer = new LinearLayout(act);
+        listContainer.setOrientation(LinearLayout.VERTICAL);
+        scrollView.addView(listContainer, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        root.addView(scrollView, new LinearLayout.LayoutParams(LayoutHelper.MATCH_PARENT, dp(320)));
+
+        TextView applyBtn = new TextView(act);
+        applyBtn.setGravity(Gravity.CENTER);
+        applyBtn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
+        applyBtn.setTypeface(AndroidUtilities.bold());
+        applyBtn.setTextColor(Theme.getColor(Theme.key_featuredStickers_buttonText, rp));
+        applyBtn.setBackground(Theme.createSimpleSelectorRoundRectDrawable(
+                dp(10),
+                Theme.getColor(Theme.key_featuredStickers_addButton, rp),
+                Theme.getColor(Theme.key_featuredStickers_addButtonPressed, rp)));
+        root.addView(applyBtn, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 46, 16, 10, 16, 16));
+
+        Runnable refreshControls = () -> {
+            boolean allSelected = pending.size() >= catalogExams.size();
+            toggleAllBtn.setText(allSelected ? "Clear All" : "Select All");
+            applyBtn.setText("Done (" + pending.size() + " Selected)");
+            applyBtn.setAlpha(pending.isEmpty() ? 0.5f : 1f);
+        };
+
+        Runnable rebuildRows = () -> {
+            listContainer.removeAllViews();
+            String q = searchInput.getText() != null ? searchInput.getText().toString().trim().toLowerCase(Locale.US) : "";
+            for (int i = 0; i < catalogExams.size(); i++) {
+                EveAdminModels.AdminExamItem item = catalogExams.get(i);
+                String plain = EveAnimatedEmojiHelper.stripMarkupToPlainText(item.examName);
+                if (!q.isEmpty()
+                        && !plain.toLowerCase(Locale.US).contains(q)
+                        && !item.category.toLowerCase(Locale.US).contains(q)) {
+                    continue;
+                }
+                CheckBoxCell cell = new CheckBoxCell(act, CheckBoxCell.TYPE_CHECK_BOX_DEFAULT, rp);
+                cell.setBackground(Theme.getSelectorDrawable(false));
+                String statusBadge = item.isArchived() ? "Archived" : (item.isPaused() ? "Paused" : item.category);
+                boolean checked = pending.contains(item.id);
+                cell.setText(
+                        EveAnimatedEmojiHelper.decode(item.examName, cell.getTextView().getPaint().getFontMetricsInt()),
+                        statusBadge,
+                        checked,
+                        true,
+                        false);
+                cell.setOnClickListener(v -> {
+                    boolean next = !cell.isChecked();
+                    cell.setChecked(next, true);
+                    if (next) {
+                        pending.add(item.id);
+                    } else {
+                        pending.remove(item.id);
+                    }
+                    refreshControls.run();
+                });
+                listContainer.addView(cell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 50));
+            }
+            refreshControls.run();
+        };
+
+        toggleAllBtn.setOnClickListener(v -> {
+            if (pending.size() >= catalogExams.size()) {
+                pending.clear();
+            } else {
+                for (EveAdminModels.AdminExamItem ex : catalogExams) {
+                    pending.add(ex.id);
+                }
+            }
+            rebuildRows.run();
+        });
+
+        searchInput.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) {
+                rebuildRows.run();
+            }
+        });
+
+        applyBtn.setOnClickListener(v -> {
+            if (pending.isEmpty()) {
+                BulletinFactory.of(this).createErrorBulletin("Select at least one exam.").show();
+                return;
+            }
+            selectedExamIds.clear();
+            selectedExamIds.addAll(pending);
+            applyScope = SCOPE_SELECTED_EXAMS;
+            sheet.dismiss();
+            if (listView != null && listView.adapter != null) {
+                listView.adapter.update(true);
+            }
+        });
+
+        rebuildRows.run();
+        sheet.setCustomView(root);
+        sheet.setOnDismissListener(d -> AndroidUtilities.hideKeyboard(searchInput));
+        showDialog(sheet);
+    }
+
     private void saveTheme() {
         if (destroyed || saving) {
+            return;
+        }
+        if (applyScope == SCOPE_SELECTED_EXAMS && selectedExamIds.isEmpty()) {
+            showMultiSelectExamsSheet();
             return;
         }
         saving = true;
@@ -672,7 +918,7 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
                         if (destroyed) return;
                         baselineTheme = saved != null ? saved : draftTheme;
                         draftTheme = baselineTheme;
-                        applyToAllExams = false;
+                        applyScope = SCOPE_SINGLE_OR_GLOBAL;
                         if (globalMode) {
                             globalFallbackTheme = baselineTheme;
                         }
@@ -695,16 +941,27 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
                     }
                 };
         final EveExamModels.LeaderboardTheme toSave = draftTheme;
-        final boolean applyAll = applyToAllExams;
-        if (globalMode) {
+        final int scopeSnapshot = applyScope;
+        final List<String> selectedSnapshot = scopeSnapshot == SCOPE_SELECTED_EXAMS
+                ? new ArrayList<>(selectedExamIds)
+                : null;
+        if (scopeSnapshot == SCOPE_ALL_EXAMS) {
             repo.runWithAdminToken(cb, token -> {
-                EveExamModels.LeaderboardTheme saved = repo.saveGlobalLeaderboardTheme(token, toSave, applyAll);
+                EveExamModels.LeaderboardTheme saved = repo.saveGlobalLeaderboardTheme(token, toSave, true, null, true);
+                repo.postSuccess(cb, saved);
+            });
+        } else if (globalMode) {
+            boolean updateGlobalOnly = scopeSnapshot == SCOPE_SINGLE_OR_GLOBAL;
+            repo.runWithAdminToken(cb, token -> {
+                EveExamModels.LeaderboardTheme saved = repo.saveGlobalLeaderboardTheme(
+                        token, toSave, false, selectedSnapshot, updateGlobalOnly);
                 repo.postSuccess(cb, saved);
             });
         } else {
             final String targetExamId = exam != null ? exam.id : "";
             repo.runWithAdminToken(cb, token -> {
-                EveExamModels.LeaderboardTheme saved = repo.saveExamLeaderboardTheme(token, targetExamId, toSave, false);
+                EveExamModels.LeaderboardTheme saved = repo.saveExamLeaderboardTheme(
+                        token, targetExamId, toSave, false, selectedSnapshot);
                 repo.postSuccess(cb, saved);
             });
         }
@@ -743,7 +1000,7 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
 
     private static final class LivePodiumPreviewView extends LinearLayout {
         private final Theme.ResourcesProvider rp;
-        private final TextView scopeBadge;
+        private final AnimatedEmojiSpan.TextViewEmojis scopeBadge;
         private final BackupImageView heroAnimView;
         private final AnimatedEmojiSpan.TextViewEmojis heroEmojiView;
         private final BackupImageView rank1AnimView;
@@ -761,9 +1018,10 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
             setOrientation(VERTICAL);
             setGravity(Gravity.CENTER_HORIZONTAL);
             setLayoutParams(new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            setPadding(dp(16), dp(16), dp(16), dp(18));
+            setPadding(dp(16), dp(14), dp(16), dp(18));
 
-            scopeBadge = new TextView(context);
+            scopeBadge = EveAnimatedEmojiHelper.createEmojiTextView(context);
+            scopeBadge.setCacheType(AnimatedEmojiDrawable.CACHE_TYPE_AVATAR_CONSTRUCTOR_PREVIEW2);
             scopeBadge.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
             scopeBadge.setTypeface(AndroidUtilities.bold());
             scopeBadge.setPadding(dp(12), dp(4), dp(12), dp(4));
@@ -845,9 +1103,10 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
             if (isGlobal) {
                 scopeBadge.setText("Live Preview • Global Default");
             } else {
-                String clean = EveAnimatedEmojiHelper.stripMarkupToPlainText(examName);
-                scopeBadge.setText((hasOverride ? "Live Preview • Custom Override" : "Live Preview • Inheriting Global")
-                        + (clean.isEmpty() ? "" : (" (" + clean + ")")));
+                String cleanRaw = examName != null ? examName.trim() : "";
+                String badgeText = (hasOverride ? "Live Preview • Custom Override" : "Live Preview • Inheriting Global")
+                        + (cleanRaw.isEmpty() ? "" : (" (" + cleanRaw + ")"));
+                EveAnimatedEmojiHelper.bindText(scopeBadge, badgeText);
             }
             EveAdminAvatarChrome.bindLeaderboardSlotIcon(heroAnimView, heroEmojiView, "lb_adm_hero", theme.heroIcon, "\uD83C\uDFC6", 68, 48);
             EveAdminAvatarChrome.bindLeaderboardSlotIcon(rank1AnimView, rank1EmojiView, "lb_adm_r1", theme.rank1Icon, "\uD83E\uDD47", 44, 30);

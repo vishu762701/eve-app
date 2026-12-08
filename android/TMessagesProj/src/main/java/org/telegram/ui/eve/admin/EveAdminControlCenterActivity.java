@@ -228,9 +228,17 @@ public class EveAdminControlCenterActivity extends BaseFragment {
 
         snapshot = repo.getCachedSnapshot();
         appConfig = repo.getCachedAppConfig();
-        String initialSubtitle = (snapshot != null && snapshot.adminProfile != null)
-                ? snapshot.adminProfile.customTitle + " • " + snapshot.adminProfile.email
-                : "Admin Dashboard";
+        EveUserProfile cachedInit = EveAuthManager.getInstance().getCachedProfile();
+        String initialSubtitle;
+        if (snapshot != null && snapshot.adminProfile != null) {
+            boolean owner = isOwnerProfile(snapshot.adminProfile, cachedInit);
+            String titleLabel = owner ? "Owner" : snapshot.adminProfile.customTitle;
+            initialSubtitle = titleLabel + " \u2022 " + snapshot.adminProfile.email;
+        } else if (cachedInit != null && !TextUtils.isEmpty(cachedInit.email)) {
+            initialSubtitle = (cachedInit.isOwner ? "Owner" : "Admin") + " \u2022 " + cachedInit.email;
+        } else {
+            initialSubtitle = "Admin Dashboard";
+        }
 
         chrome = EveAdminUiChrome.setup(
                 this,
@@ -328,9 +336,21 @@ public class EveAdminControlCenterActivity extends BaseFragment {
         super.onFragmentDestroy();
     }
 
+    private static boolean isOwnerProfile(
+            @Nullable EveAdminModels.AdminProfile profile,
+            @Nullable EveUserProfile cached) {
+        if (profile != null) {
+            return profile.isOwner || "Owner".equalsIgnoreCase(profile.customTitle);
+        }
+        return cached != null && cached.isOwner;
+    }
+
     private void updateHeaderSubtitle() {
         if (simpleActionBar != null && snapshot != null && snapshot.adminProfile != null) {
-            simpleActionBar.setSubtitle(snapshot.adminProfile.customTitle + " • " + snapshot.adminProfile.email);
+            EveUserProfile cached = EveAuthManager.getInstance().getCachedProfile();
+            boolean owner = isOwnerProfile(snapshot.adminProfile, cached);
+            String titleLabel = owner ? "Owner" : snapshot.adminProfile.customTitle;
+            simpleActionBar.setSubtitle(titleLabel + " \u2022 " + snapshot.adminProfile.email);
         }
     }
 
@@ -451,12 +471,16 @@ public class EveAdminControlCenterActivity extends BaseFragment {
         }
 
         // Card 1: Top Compact Status Card (Owner Avatar + Name/Email + Role badge + summary)
+        boolean isOwner = isOwnerProfile(profile, cached);
         String ownerDisplayName = cached != null && !TextUtils.isEmpty(cached.displayName)
                 ? cached.displayName
                 : (profile != null && !TextUtils.isEmpty(profile.customTitle) ? profile.customTitle : "EVE Administrator");
         String ownerEmail = (profile != null && !TextUtils.isEmpty(profile.email)) ? profile.email : accountLabel;
         String ownerPhoto = cached != null ? cached.photoUrl : "";
-        String roleBadge = (profile != null && profile.isOwner) ? "Owner" : "Admin";
+        String roleBadge = isOwner ? "Owner" : "Admin";
+        int roleBadgeStyle = isOwner
+                ? EveAdminUiChrome.AvatarRowCell.BADGE_PURPLE
+                : EveAdminUiChrome.AvatarRowCell.BADGE_BLUE;
         String compactSummary = hasSnapshot
                 ? (ownerEmail + " \u2022 " + snapshot.totalExams + " Exams \u2022 " + snapshot.totalStudents + " Students")
                 : ownerEmail;
@@ -469,7 +493,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                         compactSummary,
                         ownerPhoto,
                         roleBadge,
-                        EveAdminUiChrome.AvatarRowCell.BADGE_BLUE)));
+                        roleBadgeStyle)));
         items.add(UItem.asShadow(null));
 
         // Status & Config Hub Entry Row (Maintenance & Version visibility; tapping opens App Config & Maintenance Hub)
@@ -495,7 +519,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_STATUS_CHIP_ROW,
                 statusBg.top, statusBg.bottom,
-                maintenanceActive ? R.drawable.msg_warning : R.drawable.msg_online,
+                R.drawable.msg_settings,
                 "Maintenance",
                 statusSub.toString(),
                 canOpenConfig ? (maintenanceActive ? "Active" : "Online") : (maintenanceActive ? "Maint" : "Live")));
@@ -529,8 +553,8 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                         R.drawable.msg_folders,
                         "Exams & Syllabus",
                         hasSnapshot
-                                ? (snapshot.publishedExams + " live \u2022 " + snapshot.draftExams + " paused \u2022 Sub-Exams & Bank")
-                                : "Sub-Exams, Cutoffs, Schedule & Syllabus PDF",
+                                ? (snapshot.publishedExams + " live \u2022 " + snapshot.draftExams + " paused")
+                                : "Exams, sub-exams & syllabus",
                         hasSnapshot ? String.valueOf(snapshot.totalExams) : null));
             }
             if (canGeneratedTests) {
@@ -540,17 +564,17 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                         R.drawable.msg_list,
                         "Mock Tests",
                         hasSnapshot
-                                ? (snapshot.liveTests + " live \u2022 " + snapshot.draftTests + " in Review Queue")
-                                : "Exam-first Mock Tests & Review Queue inside",
+                                ? (snapshot.liveTests + " live \u2022 " + snapshot.draftTests + " pending")
+                                : "Exam mock tests & review queue",
                         hasSnapshot ? String.valueOf(snapshot.totalTests) : null));
             }
             if (canQuestions) {
                 items.add(SettingsActivity.SettingCell.Factory.of(
                         ID_MOD_QUESTIONS,
                         IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
-                        R.drawable.msg_info,
+                        R.drawable.msg_view_file,
                         "Question Bank",
-                        "Searchable Exam Picker & Bulk CSV/JSON Import",
+                        "Exam question banks & bulk import",
                         null));
             }
             if (canExams) {
@@ -559,7 +583,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                         IconBackgroundColors.BLUE_ALT.top, IconBackgroundColors.BLUE_ALT.bottom,
                         R.drawable.msg_edit,
                         "AI Prompt Studio",
-                        "Searchable exam picker & AI mock test prompt templates",
+                        "AI mock test prompts per exam",
                         null));
             }
             if (canBanners) {
@@ -568,16 +592,16 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                         IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
                         R.drawable.msg_photos,
                         "Home Banners",
-                        "Video & image carousel links, ordering & media",
+                        "Home carousel media & links",
                         null));
             }
             if (canAnnouncements) {
                 items.add(SettingsActivity.SettingCell.Factory.of(
                         ID_MOD_ANNOUNCEMENTS_QUIZZES,
                         IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
-                        R.drawable.msg_send,
+                        R.drawable.msg_channel,
                         "Announcements & Quizzes",
-                        "Linked Telegram Channel, Broadcasts & Quizzes",
+                        "Channel DP, name & scheduled posts",
                         null));
             }
             if (canConfig) {
@@ -586,7 +610,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                         IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
                         R.drawable.msg_palette,
                         "Leaderboard Appearance",
-                        "Global animated hero icon & top-3 podium badges",
+                        "Global hero & podium icons",
                         null));
             }
             items.add(UItem.asShadow(null));
@@ -602,8 +626,8 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                         R.drawable.settings_account,
                         "Students",
                         hasSnapshot
-                                ? (snapshot.activeStudents + " active now \u2022 Directory & performance")
-                                : "Overview stats, quick filters, search & performance",
+                                ? (snapshot.activeStudents + " online \u2022 Student directory")
+                                : "Directory, filters & performance",
                         hasSnapshot ? String.valueOf(snapshot.totalStudents) : null));
             }
             if (canAdmins) {
@@ -612,7 +636,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                         IconBackgroundColors.BLUE_DEEP.top, IconBackgroundColors.BLUE_DEEP.bottom,
                         R.drawable.settings_privacy,
                         "Admin Roles",
-                        "Delegate granular team rights & permissions",
+                        "Team rights & permissions",
                         null));
             }
             if (canPremium) {
@@ -622,8 +646,8 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                         R.drawable.settings_premium,
                         "Premium",
                         hasSnapshot
-                                ? ("\u20B9" + snapshot.totalRevenueInr + " earned \u2022 " + snapshot.activePremiumUsers + " active \u2022 " + snapshot.pendingTransactions + " pending")
-                                : "Plans & UPI QR, Subscribers & Payment Orders",
+                                ? ("\u20B9" + snapshot.totalRevenueInr + " \u2022 " + snapshot.activePremiumUsers + " active \u2022 " + snapshot.pendingTransactions + " pending")
+                                : "Plans, UPI QR & orders",
                         hasSnapshot && snapshot.pendingTransactions > 0 ? String.valueOf(snapshot.pendingTransactions) : null));
             }
             items.add(UItem.asShadow(null));
@@ -648,8 +672,8 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                         R.drawable.msg_stats,
                         "Analytics & Health",
                         hasSnapshot
-                                ? (snapshot.completedAttempts + " attempts \u2022 Avg " + String.format(Locale.US, "%.1f", snapshot.averageScorePct) + " \u2022 Weak Topics, Crashes & API")
-                                : "Weak Topics, Funnel, Quality, Gaps, Incidents & Crashes",
+                                ? (snapshot.completedAttempts + " attempts \u2022 Avg " + String.format(Locale.US, "%.1f", snapshot.averageScorePct))
+                                : "Weak topics, crashes & API health",
                         hasSnapshot ? String.valueOf(snapshot.completedAttempts) : null));
             }
             if (canAnalytics) {

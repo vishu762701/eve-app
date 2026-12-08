@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { Hono } from "hono";
 import { adminRoutes } from "../src/routes/admin.ts";
+import { authRoutes } from "../src/routes/auth.ts";
 import { examRoutes } from "../src/routes/exams.ts";
 import { leaderboardRoutes } from "../src/routes/leaderboard.ts";
 import { readAppConfig, toPublicAppConfig } from "../src/util/appConfig.ts";
@@ -198,6 +199,80 @@ test("leaderboard theme supports global default, per-exam override, applyToAllEx
 
       const lbAfterReset = await req("/api/leaderboard?examId=exam-1");
       assert.deepEqual((await lbAfterReset.json()).theme, updatedGlobal);
+
+      // 5. Multi-select examIds rollout + bankQuestionCount + /api/auth/me isOwner
+      await db
+        .prepare(
+          "INSERT INTO exams (id, exam_name, time_limit_minutes, category, question_count, leaderboard_theme) VALUES (?, ?, ?, ?, ?, ?)"
+        )
+        .bind("exam-2", "SSC CGL", 60, "SSC", 25, "")
+        .run();
+      await db
+        .prepare(
+          "INSERT INTO exams (id, exam_name, time_limit_minutes, category, question_count, leaderboard_theme) VALUES (?, ?, ?, ?, ?, ?)"
+        )
+        .bind("exam-3", "RRB NTPC", 60, "Railways", 25, "")
+        .run();
+      await db
+        .prepare(
+          "INSERT INTO questions (id, exam_id, question_text, option_a, option_b, option_c, option_d, correct_answer) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+        )
+        .bind("q-1", "exam-1", "2+2?", "3", "4", "5", "6", "B")
+        .run();
+      await db
+        .prepare(
+          "INSERT INTO questions (id, exam_id, question_text, option_a, option_b, option_c, option_d, correct_answer) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+        )
+        .bind("q-2", "exam-1", "3+3?", "5", "6", "7", "8", "B")
+        .run();
+
+      activeUser.uid = "owner-1";
+      activeUser.email = OWNER_EMAIL;
+      activeUser.isAdmin = true;
+
+      app.route("/api/auth", authRoutes);
+      const authMeRes = await req("/api/auth/me");
+      assert.equal(authMeRes.status, 200);
+      assert.equal((await authMeRes.json()).data.isOwner, true);
+
+      const selectedTheme = {
+        heroIcon: "tg_anim_st:101:202:303:112233,445566",
+        rank1Icon: "[tg_emoji:4001:🥇]",
+        rank2Icon: "",
+        rank3Icon: "",
+      };
+      const applySelectedRes = await req("/api/admin/leaderboard-theme", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          leaderboardTheme: selectedTheme,
+          examIds: ["exam-1", "exam-2"],
+          updateGlobal: false,
+        }),
+      });
+      assert.equal(applySelectedRes.status, 200);
+      assert.deepEqual((await applySelectedRes.json()).data.examIds, ["exam-1", "exam-2"]);
+
+      const examsAfterSelected = (await (await req("/api/exams")).json()).data;
+      const e1 = examsAfterSelected.find((e) => e.id === "exam-1");
+      const e2 = examsAfterSelected.find((e) => e.id === "exam-2");
+      const e3 = examsAfterSelected.find((e) => e.id === "exam-3");
+      assert.equal(e1.bankQuestionCount, 2);
+      assert.equal(e2.bankQuestionCount, 0);
+      assert.deepEqual(e1.leaderboardTheme, selectedTheme);
+      assert.deepEqual(e2.leaderboardTheme, selectedTheme);
+      assert.deepEqual(e3.leaderboardTheme, { heroIcon: "", rank1Icon: "", rank2Icon: "", rank3Icon: "" });
+
+      // Put exam theme targeting multiple selected exams via /api/exams/:id/leaderboard-theme
+      const putMulti = await req("/api/exams/exam-2/leaderboard-theme", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ leaderboardTheme: examOverride, examIds: ["exam-2", "exam-3"] }),
+      });
+      assert.equal(putMulti.status, 200);
+      assert.equal((await putMulti.json()).data.appliedCount, 2);
+      const lbE3 = await req("/api/leaderboard?examId=exam-3");
+      assert.deepEqual((await lbE3.json()).theme, examOverride);
     });
   } finally {
     mockCache.restore();

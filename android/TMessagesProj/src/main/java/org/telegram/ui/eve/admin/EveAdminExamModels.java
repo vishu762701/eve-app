@@ -75,7 +75,10 @@ public final class EveAdminExamModels {
                     org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme.fromJson(
                             o.optJSONObject("leaderboardTheme") != null
                                     ? o.optJSONObject("leaderboardTheme")
-                                    : o.optJSONObject("leaderboard_theme"))
+                                    : o.optJSONObject("leaderboard_theme")),
+                    o.has("bankQuestionCount")
+                            ? Math.max(0, o.optInt("bankQuestionCount", 0))
+                            : (o.has("bank_question_count") ? Math.max(0, o.optInt("bank_question_count", 0)) : -1)
             ));
         }
         return out;

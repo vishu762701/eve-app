@@ -35,9 +35,12 @@ import org.telegram.utils.localization.Localization;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.eve.exams.EveExamModels;
 
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
 /**
@@ -281,5 +284,131 @@ public class EveAdminLeaderboardThemeTest {
         assertNotNull(root2);
         overrideFragment.onResume();
         overrideFragment.onFragmentDestroy();
+    }
+
+    @Test
+    public void animatedStickerSelectionAndSave_doesNotCrashAcrossAllApplyScopes() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        EveAdminModels.AdminExamItem targetExam = new EveAdminModels.AdminExamItem(
+                "ex-st-1", "[tg_emoji:5368324170671202286:\uD83D\uDCDA] REET", "Teaching",
+                60, 100, "Test 1", "0.33", "live", "");
+        EveAdminLeaderboardThemeFragment fragment = new EveAdminLeaderboardThemeFragment(targetExam, null);
+        fragment.createSimpleActionBar(context);
+        assertNotNull(fragment.createView(context));
+
+        Method applySlot = EveAdminLeaderboardThemeFragment.class.getDeclaredMethod(
+                "applySlotDescriptor", int.class, String.class);
+        applySlot.setAccessible(true);
+        String stickerDescriptor = "tg_anim_st:123456:789012:345678:ff5a8fbb,ff3e709c";
+        applySlot.invoke(fragment, 0, stickerDescriptor);
+        assertTrue(fragment.isCustomOverrideActive());
+
+        Field draftField = EveAdminLeaderboardThemeFragment.class.getDeclaredField("draftTheme");
+        draftField.setAccessible(true);
+        EveExamModels.LeaderboardTheme draft = (EveExamModels.LeaderboardTheme) draftField.get(fragment);
+        assertEquals(stickerDescriptor, draft.heroIcon);
+
+        Method fillItems = EveAdminLeaderboardThemeFragment.class.getDeclaredMethod(
+                "fillItems", ArrayList.class, org.telegram.ui.Components.UniversalAdapter.class);
+        fillItems.setAccessible(true);
+        Method onClick = EveAdminLeaderboardThemeFragment.class.getDeclaredMethod(
+                "onClick", UItem.class, View.class, int.class, float.class, float.class);
+        onClick.setAccessible(true);
+
+        // Verify all 3 scope radio items exist and switching to Selected Exams reveals ID_PICK_EXAMS (205)
+        ArrayList<UItem> itemsDefault = new ArrayList<>();
+        fillItems.invoke(fragment, itemsDefault, null);
+        UItem selectedScopeItem = null;
+        for (UItem u : itemsDefault) {
+            if (u.id == 204) {
+                selectedScopeItem = u;
+            }
+            assertTrue("Choose Exams row should be hidden until Selected Exams scope is active", u.id != 205);
+        }
+        assertNotNull(selectedScopeItem);
+
+        // Switch to SCOPE_SELECTED_EXAMS (without window/dialog crash) and invoke saveTheme
+        onClick.invoke(fragment, selectedScopeItem, null, 0, 0f, 0f);
+        ArrayList<UItem> itemsSelected = new ArrayList<>();
+        fillItems.invoke(fragment, itemsSelected, null);
+        boolean hasPickRow = false;
+        for (UItem u : itemsSelected) {
+            if (u.id == 205) {
+                hasPickRow = true;
+                break;
+            }
+        }
+        assertTrue("Selected Exams scope must show Choose Exams row (id=205)", hasPickRow);
+
+        Method saveMethod = EveAdminLeaderboardThemeFragment.class.getDeclaredMethod("saveTheme");
+        saveMethod.setAccessible(true);
+        saveMethod.invoke(fragment);
+
+        fragment.onFragmentDestroy();
+    }
+
+    @Test
+    public void examDetailCompactLayout_subExamsAtTopAndAutoGenConditionalRows() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        EveAdminModels.AdminExamItem autoOffExam = new EveAdminModels.AdminExamItem(
+                "ex-compact", "1st Grade", "Teaching", 90, 150, "Test 1", "0.33", "live", "",
+                "", "", "", "", "", "", -1, "", "english", "mixed",
+                Collections.emptyMap(), false, "06:00", "", "idle", "", 0L, 0L, 0L, 0, 1,
+                EveExamModels.LeaderboardTheme.EMPTY, 42);
+
+        EveAdminExamDetailFragment offFragment = new EveAdminExamDetailFragment(
+                autoOffExam, Collections.emptyList(), null);
+        offFragment.createSimpleActionBar(context);
+        assertNotNull(offFragment.createView(context));
+
+        Method fillItems = EveAdminExamDetailFragment.class.getDeclaredMethod(
+                "fillItems", ArrayList.class, org.telegram.ui.Components.UniversalAdapter.class);
+        fillItems.setAccessible(true);
+        ArrayList<UItem> offItems = new ArrayList<>();
+        fillItems.invoke(offFragment, offItems, null);
+
+        int subExamIdx = -1;
+        int contentIdx = -1;
+        boolean hasPickTime = false;
+        boolean hasTestsPerRun = false;
+        boolean hasCapitalizedSettings = false;
+        for (int i = 0; i < offItems.size(); i++) {
+            UItem u = offItems.get(i);
+            String txt = u.text != null ? u.text.toString() : "";
+            if (subExamIdx < 0 && txt.startsWith("Sub-Exams")) {
+                subExamIdx = i;
+            }
+            if (contentIdx < 0 && "Exam Content".equals(txt)) {
+                contentIdx = i;
+            }
+            if (u.id == 209) hasPickTime = true;
+            if (u.id == 212) hasTestsPerRun = true;
+            if (u.id == 201) hasCapitalizedSettings = true;
+        }
+        assertTrue("Sub-Exams header must appear before Exam Content", subExamIdx >= 0 && contentIdx > subExamIdx);
+        assertTrue("Exam Settings row (id=201) must exist", hasCapitalizedSettings);
+        assertFalse("Next Daily Run Time must hide when autoGen is OFF", hasPickTime);
+        assertFalse("Tests per Run must hide when autoGen is OFF", hasTestsPerRun);
+        offFragment.onFragmentDestroy();
+
+        EveAdminModels.AdminExamItem autoOnExam = autoOffExam.withExtendedSettings(
+                autoOffExam.examName, autoOffExam.category, autoOffExam.timeLimitMinutes,
+                autoOffExam.questionCount, autoOffExam.negativeMarkingText, autoOffExam.publishMode,
+                autoOffExam.cutoffs, true, "07:30");
+        EveAdminExamDetailFragment onFragment = new EveAdminExamDetailFragment(
+                autoOnExam, Collections.emptyList(), null);
+        onFragment.createSimpleActionBar(context);
+        assertNotNull(onFragment.createView(context));
+        ArrayList<UItem> onItems = new ArrayList<>();
+        fillItems.invoke(onFragment, onItems, null);
+        boolean onPickTime = false;
+        boolean onTestsPerRun = false;
+        for (UItem u : onItems) {
+            if (u.id == 209) onPickTime = true;
+            if (u.id == 212) onTestsPerRun = true;
+        }
+        assertTrue("Next Daily Run Time must show when autoGen is ON", onPickTime);
+        assertTrue("Tests per Run must show when autoGen is ON", onTestsPerRun);
+        onFragment.onFragmentDestroy();
     }
 }

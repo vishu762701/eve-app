@@ -3,6 +3,7 @@
 // ============================================================================
 
 import { Hono } from "hono";
+import { isOwnerEmail } from "../auth";
 import { AuthUser, Env, UserRow } from "../types";
 
 export const authRoutes = new Hono<{ Bindings: Env; Variables: { user: AuthUser } }>();
@@ -137,7 +138,13 @@ function parseOptionalTelegramUsername(
 // GET /api/auth/me - Current user auth info
 authRoutes.get("/me", async (c) => {
   const user = c.get("user");
-  return c.json({ success: true, data: user });
+  return c.json({
+    success: true,
+    data: {
+      ...user,
+      isOwner: isOwnerEmail(user?.email, c.env),
+    },
+  });
 });
 
 export function validateUsername(name: string): { valid: boolean; error?: string } {
