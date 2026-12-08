@@ -26,11 +26,14 @@ import org.telegram.ui.eve.exams.EveExamRepository;
 import org.telegram.ui.eve.exams.EveExamTestsFragment;
 import org.telegram.ui.eve.exams.EveHomeBannerCarouselView;
 import org.telegram.ui.eve.exams.EveLeaderboardFragment;
+import org.telegram.ui.eve.exams.EveResultDetailFragment;
 import org.telegram.ui.eve.exams.EveResultHistoryFragment;
 import org.telegram.ui.eve.exams.EveTestPlayerFragment;
 import org.telegram.ui.eve.exams.EveTestResultFragment;
 import org.telegram.ui.eve.notifications.EveNotificationHelper;
 
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -709,5 +712,73 @@ public class EveStudentExamExecutionTest {
         assertEquals(Double.valueOf(105.5), builtManual.get("OBC"));
         assertEquals(Double.valueOf(108.0), builtManual.get("EWS"));
         assertFalse(builtManual.containsKey("ST"));
+    }
+
+    @Test
+    public void resultDetailAnalyticsAndBreakdown_computeCorrectMetricsAndDegradeGracefully() {
+        List<EveExamModels.AttemptAnswerReview> answers = Arrays.asList(
+                new EveExamModels.AttemptAnswerReview(
+                        "q1", 1, "Q1", "", "A", "OptA", "", "A", "OptA", "", "Exp1", "", "Polity", false, 15),
+                new EveExamModels.AttemptAnswerReview(
+                        "q2", 2, "Q2", "", "B", "OptB", "", "C", "OptC", "", "Exp2", "", "Polity", false, 45),
+                new EveExamModels.AttemptAnswerReview(
+                        "q3", 3, "Q3", "", "C", "OptC", "", "D", "OptD", "", "Exp3", "", "History", true, 65),
+                new EveExamModels.AttemptAnswerReview(
+                        "q4", 4, "Q4", "", "", "", "", "A", "OptA", "", "Exp4", "", "Geography", false, 0)
+        );
+        EveExamModels.AttemptResult result = new EveExamModels.AttemptResult(
+                "att-1", "ex-1__t-1", "SSC CGL Mock 1", "SSC", "Student",
+                0.5, 4, 1, 2, 1, 1733200000000L, 125, 1, answers);
+        EveExamModels.ExamSummary exam = new EveExamModels.ExamSummary(
+                "ex-1", "SSC CGL", 60, "SSC", 4, "Mock 1", "0.25", "", "live", 0L, 1, "Mock 1", 0);
+
+        EveResultDetailFragment.MarkingBreakdown breakdown =
+                EveResultDetailFragment.computeMarkingBreakdown(result, exam);
+        assertEquals(1, breakdown.correctCount);
+        assertEquals(2, breakdown.wrongCount);
+        assertEquals(1, breakdown.unattemptedCount);
+        assertEquals(1.0, breakdown.positiveMarks, 0.001);
+        assertEquals(0.5, breakdown.negativeDeduction, 0.001);
+        assertEquals(0.5, breakdown.netScore, 0.001);
+        assertTrue(breakdown.negativeRuleLabel.contains("-0.25"));
+
+        List<EveResultDetailFragment.TopicBreakdown> topics =
+                EveResultDetailFragment.buildTopicBreakdowns(answers);
+        assertEquals(3, topics.size());
+        // Weakest first: History (0%, 1 wrong), Geography (0%, 0 wrong), Polity (50%)
+        assertEquals("History", topics.get(0).topic);
+        assertEquals(0, topics.get(0).accuracyPercent);
+        assertEquals("Geography", topics.get(1).topic);
+        assertEquals("Polity", topics.get(2).topic);
+        assertEquals(50, topics.get(2).accuracyPercent);
+
+        List<EveResultDetailFragment.TopicBreakdown> noTopics =
+                EveResultDetailFragment.buildTopicBreakdowns(Collections.singletonList(
+                        new EveExamModels.AttemptAnswerReview(
+                                "q0", 1, "Q", "", "A", "A", "", "A", "A", "", "", "", "", false, 10)));
+        assertTrue(noTopics.isEmpty());
+
+        List<EveExamModels.AttemptAnswerReview> slowest =
+                EveResultDetailFragment.buildSlowestQuestions(answers, 2);
+        assertEquals(2, slowest.size());
+        assertEquals(3, slowest.get(0).number);
+        assertEquals(65, slowest.get(0).timeTakenSeconds);
+        assertEquals(2, slowest.get(1).number);
+
+        EveExamModels.AttemptResult older = new EveExamModels.AttemptResult(
+                "att-0", "ex-1__t-1", "SSC CGL Mock 1", "SSC", "Student",
+                2.5, 4, 3, 1, 0, 1733100000000L, 110, 1, Collections.emptyList());
+        EveResultDetailFragment.HistoricalSummary hist =
+                EveResultDetailFragment.computeHistoricalSummary(Arrays.asList(older, result), result, "ex-1__t-1");
+        assertEquals(2, hist.attemptsCount);
+        assertEquals(2.5, hist.bestScore, 0.001);
+        assertEquals(1.5, hist.averageScore, 0.001);
+        assertTrue(hist.hasMultipleAttempts);
+
+        EveTestResultFragment resultFrag = new EveTestResultFragment(exam, null, "ex-1__t-1", result);
+        EveResultDetailFragment detailFrag = new EveResultDetailFragment(
+                EveResultDetailFragment.MODE_STATISTICS, exam, null, "ex-1__t-1", result, null);
+        assertNotNull(resultFrag);
+        assertNotNull(detailFrag);
     }
 }

@@ -1,15 +1,26 @@
+/*
+ * This is the source code of Telegram for Android v. 5.x.x.
+ * It is licensed under GNU GPL v. 2 or later.
+ * You should have received a copy of the license in this archive (see LICENSE).
+ *
+ * Copyright Nikolai Kudashov, 2013-2018.
+ */
+
 package org.telegram.ui.eve.exams;
 
 import static org.telegram.messenger.AndroidUtilities.dp;
 
 import android.app.Activity;
 import android.content.Context;
-import android.graphics.drawable.GradientDrawable;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffColorFilter;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
@@ -18,6 +29,8 @@ import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.recyclerview.widget.LinearLayoutManager;
+import androidx.recyclerview.widget.RecyclerView;
 
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.LocaleController;
@@ -29,19 +42,20 @@ import org.telegram.ui.ActionBar.SimpleActionBarMenu;
 import org.telegram.ui.ActionBar.SimpleActionBarMenuItem;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.BulletinFactory;
-import org.telegram.ui.Components.IconBackgroundColors;
+import org.telegram.ui.Components.EditTextBoldCursor;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalRecyclerView;
-import org.telegram.ui.SettingsActivity;
-import org.telegram.ui.eve.admin.EveAnimatedEmojiHelper;
+import org.telegram.ui.Components.ViewPagerFixed;
 import org.telegram.ui.eve.admin.EveAdminUiChrome;
+import org.telegram.ui.eve.admin.EveAnimatedEmojiHelper;
 import org.telegram.ui.eve.auth.EveAuthManager;
 import org.telegram.ui.eve.auth.EveUserProfile;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -49,11 +63,16 @@ import java.util.Objects;
 import java.util.Set;
 
 /**
- * Telegram-native Card Mode Performance & Answer Review screen.
- * Preserves server-graded metrics, bilingual explanations, bookmarking,
- * question reporting, leaderboard navigation, and reattempt confirmation.
+ * Telegram-native 3-tab Result & Analysis experience (Overview | Review | Leaderboard)
+ * with Overview drill-downs, Dynamic Auto-Cutoff category inspector, horizontal question
+ * palette, 4-option expandable solution cards, bilingual EN/HI toggle, and PDF export.
  */
 public class EveTestResultFragment extends BaseFragment {
+
+    private static final int TAB_OVERVIEW = 0;
+    private static final int TAB_REVIEW = 1;
+    private static final int TAB_LEADERBOARD = 2;
+    private static final int TABS_BAR_HEIGHT_DP = 44;
 
     private static final int FILTER_ALL = 0;
     private static final int FILTER_CORRECT = 1;
@@ -61,19 +80,27 @@ public class EveTestResultFragment extends BaseFragment {
     private static final int FILTER_SKIPPED = 3;
 
     private static final int MENU_TOGGLE_LANG = 1;
-    private static final int MENU_LEADERBOARD = 2;
-    private static final int MENU_MORE = 3;
+    private static final int MENU_MORE = 2;
     private static final int SUB_DOWNLOAD_PDF = 101;
+    private static final int SUB_RETAKE_TEST = 102;
 
     private static final int ID_HERO_CARD = 100;
-    private static final int ID_RANK_PREDICTION = 120;
-    private static final int ID_TIME_CHART = 150;
-    private static final int ID_ACTION_LEADERBOARD = 201;
-    private static final int ID_ACTION_RETAKE = 202;
-    private static final int ID_ACTION_BACK = 203;
-    private static final int ID_FILTER_BAR = 300;
-    private static final int ID_TOGGLE_LANG_ROW = 301;
+    private static final int ID_STATISTICS_SECTION = 110;
+    private static final int ID_STANDING_SECTION = 120;
+    private static final int ID_CUTOFF_VERDICT = 130;
+    private static final int ID_ANALYTICS_SECTION = 140;
+
+    private static final int ID_REVIEW_PALETTE = 200;
+    private static final int ID_REVIEW_FILTERS = 210;
+    private static final int ID_TOGGLE_LANG_ROW = 220;
+
+    private static final int ID_LB_HERO = 300;
+    private static final int ID_LB_ACTIONS = 310;
+
     private static final int BASE_ANSWER_ID = 1000;
+
+    private static final String[] CUTOFF_CATEGORIES = new String[] { "General", "OBC", "EWS", "SC", "ST" };
+    private static final String[] OPTION_LETTERS = new String[] { "A", "B", "C", "D" };
 
     public static final class CutoffEvaluation {
         public final boolean hasCutoff;
@@ -135,8 +162,8 @@ public class EveTestResultFragment extends BaseFragment {
         String diffStr = formatScore(Math.abs(diff));
         String prefix = isDynamic ? "Auto Cutoff" : "Target Cutoff";
         String label = cleared
-                ? (prefix + " (" + cat + ") • Qualified (+" + diffStr + ")")
-                : (prefix + " (" + cat + ") • Below (-" + diffStr + ")");
+                ? (prefix + " (" + cat + ") \u2022 Qualified (+" + diffStr + ")")
+                : (prefix + " (" + cat + ") \u2022 Below (-" + diffStr + ")");
         return new CutoffEvaluation(true, cleared, isDynamic, false, cat, label);
     }
 
@@ -145,8 +172,23 @@ public class EveTestResultFragment extends BaseFragment {
     private final String attemptKey;
     private final EveExamModels.AttemptResult result;
 
+    private EveAdminUiChrome.Chrome chrome;
     private UniversalRecyclerView listView;
+    @Nullable private FrameLayout tabsContainer;
+    @Nullable private ViewPagerFixed.TabsView resultTabsView;
+    @Nullable private View tabsDividerView;
+    @Nullable private SimpleActionBarMenuItem langMenuItem;
+
     private boolean preferHindi = safeIsHindiSelected();
+    private int currentTab = TAB_OVERVIEW;
+    private int currentFilter = FILTER_ALL;
+    private int focusedReviewIndex = 0;
+    private String selectedCutoffCategory = resolveInitialCategory();
+    private String rankText = "";
+    private EveExamModels.LeaderboardStats leaderboardStats;
+    private List<EveExamModels.AttemptResult> historyList = Collections.emptyList();
+    private boolean destroyed = false;
+    private final Set<String> expandedExplanations = new HashSet<>();
 
     private static boolean safeIsHindiSelected() {
         try {
@@ -155,11 +197,17 @@ public class EveTestResultFragment extends BaseFragment {
             return false;
         }
     }
-    private int currentFilter = FILTER_ALL;
-    private String rankText = "";
-    private EveExamModels.LeaderboardStats leaderboardStats;
-    private boolean destroyed = false;
-    private final Set<String> expandedExplanations = new HashSet<>();
+
+    private static String resolveInitialCategory() {
+        try {
+            EveUserProfile profile = EveAuthManager.getInstance().getCachedProfile();
+            if (profile != null && !TextUtils.isEmpty(profile.category)) {
+                return profile.category.trim();
+            }
+        } catch (Throwable ignored) {
+        }
+        return "General";
+    }
 
     public EveTestResultFragment(
             EveExamModels.ExamSummary exam,
@@ -206,13 +254,13 @@ public class EveTestResultFragment extends BaseFragment {
         setHasOwnBackground(true);
 
         String rawTitle = result != null && !result.examName.isEmpty() ? result.examName : "Test Result";
-        CharSequence title = org.telegram.ui.eve.admin.EveAnimatedEmojiHelper.decode(
+        CharSequence title = EveAnimatedEmojiHelper.decode(
                 rawTitle, simpleActionBar != null ? simpleActionBar.getTitleFontMetricsInt() : null);
         String sub = result != null
                 ? (LocaleController.getString(R.string.EveScore) + ": " + formatScore(result.score) + " / " + result.total)
                 : null;
 
-        EveAdminUiChrome.Chrome chrome = EveAdminUiChrome.setup(
+        chrome = EveAdminUiChrome.setup(
                 this,
                 context,
                 simpleActionBar,
@@ -231,30 +279,127 @@ public class EveTestResultFragment extends BaseFragment {
                             finishFragment();
                         } else if (id == MENU_TOGGLE_LANG) {
                             toggleResultLanguage();
-                        } else if (id == MENU_LEADERBOARD) {
-                            openLeaderboard();
                         } else if (id == SUB_DOWNLOAD_PDF) {
                             exportResultPdf();
+                        } else if (id == SUB_RETAKE_TEST) {
+                            promptReattempt();
                         }
                     }
                 },
-                null
+                this::onThemeColorsUpdated
         );
         listView = chrome.listView;
+        setupPinnedResultTabs(context);
 
         if (simpleActionBar != null) {
             SimpleActionBarMenu menu = simpleActionBar.createMenu();
-            SimpleActionBarMenuItem langItem = menu.addItem(MENU_TOGGLE_LANG, R.drawable.msg_translate, getResourceProvider());
-            boolean hasHindi = hasAnyHindiAnswer() || (exam != null && exam.isBilingual());
-            langItem.setVisibility(hasHindi ? View.VISIBLE : View.GONE);
-            menu.addItem(MENU_LEADERBOARD, R.drawable.msg_stats, getResourceProvider());
+            langMenuItem = menu.addItem(MENU_TOGGLE_LANG, R.drawable.msg_translate, getResourceProvider());
+            EveExamModels.ExamSummary resolved = resolveExamSummary();
+            boolean hasHindi = hasAnyHindiAnswer() || (resolved != null && resolved.isBilingual());
+            langMenuItem.setVisibility(hasHindi ? View.VISIBLE : View.GONE);
+
             SimpleActionBarMenuItem moreItem = menu.addItem(MENU_MORE, R.drawable.ic_ab_other, getResourceProvider());
             moreItem.addSubItem(SUB_DOWNLOAD_PDF, R.drawable.msg_view_file, "Download Result & Solutions PDF");
+            if (exam != null || !TextUtils.isEmpty(attemptKey)) {
+                moreItem.addSubItem(SUB_RETAKE_TEST, R.drawable.msg_retry, "Retake Test");
+            }
+        }
+
+        try {
+            historyList = EveExamRepository.getInstance().getCachedAttemptHistory();
+        } catch (Throwable ignored) {
         }
 
         fragmentView = chrome.rootView;
         loadRankBanner();
         return chrome.rootView;
+    }
+
+    private void setupPinnedResultTabs(Context context) {
+        if (chrome == null || chrome.rootView == null) {
+            return;
+        }
+        Theme.ResourcesProvider rp = getResourceProvider();
+        tabsContainer = new FrameLayout(context);
+        tabsContainer.setClickable(true);
+
+        resultTabsView = new ViewPagerFixed.TabsView(context, true, ViewPagerFixed.SELECTOR_TYPE_BUBBLE_STYLE, rp);
+        resultTabsView.setColors(
+                Theme.key_windowBackgroundWhiteBlueText,
+                Theme.key_windowBackgroundWhiteBlueText,
+                Theme.key_windowBackgroundWhiteGrayText,
+                Theme.key_listSelector,
+                Theme.key_windowBackgroundWhite
+        );
+        String[] labels = new String[] { "Overview", "Review", "Leaderboard" };
+        for (int i = 0; i < labels.length; i++) {
+            resultTabsView.addTab(i, labels[i]);
+        }
+        resultTabsView.finishAddingTabs();
+        resultTabsView.setDelegate(new ViewPagerFixed.TabsView.TabsViewDelegate() {
+            @Override
+            public void onPageSelected(int page, boolean forward) {
+                if (page >= TAB_OVERVIEW && page <= TAB_LEADERBOARD && currentTab != page) {
+                    currentTab = page;
+                    updateList();
+                    if (listView != null) {
+                        listView.scrollToPosition(0);
+                    }
+                }
+            }
+        });
+        tabsContainer.addView(resultTabsView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+
+        tabsDividerView = new View(context);
+        tabsContainer.addView(tabsDividerView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 1, Gravity.BOTTOM));
+
+        int initialTop = AndroidUtilities.statusBarHeight + ActionBar.getCurrentActionBarHeight();
+        FrameLayout.LayoutParams lp = LayoutHelper.createFrame(
+                LayoutHelper.MATCH_PARENT, TABS_BAR_HEIGHT_DP, Gravity.TOP, 0, 0, 0, 0);
+        lp.topMargin = initialTop;
+        int insertIdx = simpleActionBar != null ? chrome.rootView.indexOfChild(simpleActionBar) : chrome.rootView.getChildCount();
+        if (insertIdx < 0) {
+            insertIdx = chrome.rootView.getChildCount();
+        }
+        chrome.rootView.addView(tabsContainer, insertIdx, lp);
+        chrome.setExtraTopInsetPx(dp(TABS_BAR_HEIGHT_DP));
+
+        if (simpleActionBar != null) {
+            simpleActionBar.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+                if (tabsContainer == null) return;
+                int topY = Math.max(AndroidUtilities.statusBarHeight + ActionBar.getCurrentActionBarHeight(), b);
+                ViewGroup.MarginLayoutParams mlp = (ViewGroup.MarginLayoutParams) tabsContainer.getLayoutParams();
+                if (mlp != null && mlp.topMargin != topY) {
+                    mlp.topMargin = topY;
+                    tabsContainer.post(() -> {
+                        if (tabsContainer != null) {
+                            tabsContainer.requestLayout();
+                        }
+                    });
+                }
+            });
+        }
+        updateTabsColors();
+    }
+
+    private void updateTabsColors() {
+        Theme.ResourcesProvider rp = getResourceProvider();
+        if (tabsContainer != null) {
+            tabsContainer.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite, rp));
+        }
+        if (tabsDividerView != null) {
+            tabsDividerView.setBackgroundColor(Theme.getColor(Theme.key_divider, rp));
+        }
+        if (resultTabsView != null) {
+            resultTabsView.updateColors();
+        }
+    }
+
+    private void onThemeColorsUpdated() {
+        updateTabsColors();
+        if (listView != null && listView.adapter != null) {
+            listView.adapter.notifyDataSetChanged();
+        }
     }
 
     @Override
@@ -276,7 +421,7 @@ public class EveTestResultFragment extends BaseFragment {
                 rankText = "";
             } else {
                 String pct = leaderboardStats.myPercentile != null
-                        ? String.format(Locale.US, " • %.1f%%ile", leaderboardStats.myPercentile)
+                        ? String.format(Locale.US, " \u2022 %.1f%%ile", leaderboardStats.myPercentile)
                         : "";
                 rankText = LocaleController.getString(R.string.EveYourRank)
                         + ": #" + leaderboardStats.myRank + " / " + leaderboardStats.participants
@@ -285,6 +430,15 @@ public class EveTestResultFragment extends BaseFragment {
             }
             updateList();
         });
+        if (historyList.isEmpty()) {
+            EveExamRepository.getInstance().loadAttemptHistory((list, err) -> {
+                if (destroyed) return;
+                if (list != null && !list.isEmpty()) {
+                    historyList = list;
+                    updateList();
+                }
+            });
+        }
     }
 
     @Nullable
@@ -293,7 +447,7 @@ public class EveTestResultFragment extends BaseFragment {
             return null;
         }
         String pct = stats.myPercentile != null
-                ? String.format(Locale.US, " • %.1f%%ile", stats.myPercentile)
+                ? String.format(Locale.US, " \u2022 %.1f%%ile", stats.myPercentile)
                 : "";
         return "Predicted Rank #" + stats.myRank + " / " + stats.participants + pct;
     }
@@ -304,12 +458,38 @@ public class EveTestResultFragment extends BaseFragment {
         String gapLabel = gap <= 1e-6
                 ? "Topper Score!"
                 : (formatScore(gap) + " behind Topper (" + formatScore(stats.topperScore) + ")");
-        return gapLabel + " • Avg: " + formatScore(stats.averageScore);
+        return gapLabel + " \u2022 Avg: " + formatScore(stats.averageScore);
     }
 
     private void updateList() {
         if (listView != null && listView.adapter != null) {
             listView.adapter.update(true);
+        }
+    }
+
+    private void updateListPreservingScroll() {
+        if (listView == null || listView.adapter == null) {
+            return;
+        }
+        RecyclerView.LayoutManager lm = listView.getLayoutManager();
+        int firstPos = RecyclerView.NO_POSITION;
+        int offset = 0;
+        if (lm instanceof LinearLayoutManager) {
+            LinearLayoutManager llm = (LinearLayoutManager) lm;
+            firstPos = llm.findFirstVisibleItemPosition();
+            View firstChild = firstPos >= 0 ? llm.findViewByPosition(firstPos) : null;
+            offset = firstChild != null ? firstChild.getTop() : 0;
+        }
+        listView.adapter.update(true);
+        if (firstPos != RecyclerView.NO_POSITION && lm instanceof LinearLayoutManager) {
+            final int restorePos = firstPos;
+            final int restoreOffset = offset;
+            final LinearLayoutManager llm = (LinearLayoutManager) lm;
+            listView.post(() -> {
+                if (!destroyed) {
+                    llm.scrollToPositionWithOffset(restorePos, restoreOffset);
+                }
+            });
         }
     }
 
@@ -325,16 +505,32 @@ public class EveTestResultFragment extends BaseFragment {
         return false;
     }
 
-    private void toggleResultLanguage() {
+    public void toggleResultLanguage() {
         preferHindi = !preferHindi;
         try {
             EveExamRepository.getInstance().setPreferredTestLanguage(preferHindi ? "hindi" : "english");
         } catch (Throwable ignored) {
         }
-        updateList();
+        updateListPreservingScroll();
         BulletinFactory.of(EveTestResultFragment.this)
                 .createSimpleBulletin(R.raw.info, preferHindi ? "Switched to Hindi" : "Switched to English")
                 .show();
+    }
+
+    @Nullable
+    private EveExamModels.ExamSummary resolveExamSummary() {
+        if (exam != null) {
+            return exam;
+        }
+        try {
+            EveExamModels.ExamSummary resolvedExam = EveExamRepository.getInstance().findExamSummary(attemptKey);
+            if (resolvedExam == null && result != null && !TextUtils.isEmpty(result.examId)) {
+                resolvedExam = EveExamRepository.getInstance().findExamSummary(result.examId);
+            }
+            return resolvedExam;
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     @Nullable
@@ -350,151 +546,343 @@ public class EveTestResultFragment extends BaseFragment {
         return stats != null ? stats.getCutoffForCategory(cat) : null;
     }
 
-    private CutoffEvaluation resolveCutoffEvaluation() {
+    private CutoffEvaluation resolveCutoffEvaluationForCategory(@Nullable String category) {
         if (result == null) {
             return new CutoffEvaluation(false, false, "General", "");
         }
-        EveUserProfile profile = EveAuthManager.getInstance().getCachedProfile();
-        String studentCat = profile != null && !TextUtils.isEmpty(profile.category) ? profile.category : "General";
-        EveExamModels.ExamSummary resolvedExam = exam != null ? exam : EveExamRepository.getInstance().findExamSummary(attemptKey);
-        if (resolvedExam == null && !TextUtils.isEmpty(result.examId)) {
-            resolvedExam = EveExamRepository.getInstance().findExamSummary(result.examId);
-        }
-        Double manual = resolvedExam != null ? resolvedExam.getCutoffForCategory(studentCat) : null;
+        String cat = category != null && !category.trim().isEmpty() ? category.trim() : "General";
+        EveExamModels.ExamSummary resolvedExam = resolveExamSummary();
+        Double manual = resolvedExam != null ? resolvedExam.getCutoffForCategory(cat) : null;
         if (manual != null) {
-            return evaluateCutoffStatus(result.score, studentCat, manual, false, false);
+            return evaluateCutoffStatus(result.score, cat, manual, false, false);
         }
-        Double dynamic = leaderboardStats != null ? leaderboardStats.getCutoffForCategory(studentCat) : null;
+        Double dynamic = leaderboardStats != null ? leaderboardStats.getCutoffForCategory(cat) : null;
         boolean calibrating = leaderboardStats == null || leaderboardStats.calibrating || leaderboardStats.participants < 3;
-        return evaluateCutoffStatus(result.score, studentCat, dynamic, true, calibrating);
+        return evaluateCutoffStatus(result.score, cat, dynamic, true, calibrating);
     }
 
-    private void exportResultPdf() {
+    @Nullable
+    private Double resolveRequiredCutoffValue(@Nullable String category) {
+        return resolveCutoffForStudent(resolveExamSummary(), leaderboardStats, category);
+    }
+
+    public void exportResultPdf() {
         if (result == null) return;
         EveUserProfile profile = EveAuthManager.getInstance().getCachedProfile();
         String studentName = profile != null && !TextUtils.isEmpty(profile.displayName)
                 ? profile.displayName
                 : (!TextUtils.isEmpty(result.displayName) ? result.displayName : "Student");
-        CutoffEvaluation eval = resolveCutoffEvaluation();
+        CutoffEvaluation eval = resolveCutoffEvaluationForCategory(selectedCutoffCategory);
         EvePdfHelper.generateAndExportResultPdf(this, result, studentName, eval.category, eval.label, preferHindi);
+    }
+
+    private void showCategoryCutoffPicker() {
+        Activity activity = getParentActivity();
+        if (activity == null) return;
+        AlertDialog.Builder builder = new AlertDialog.Builder(activity, getResourceProvider());
+        builder.setTitle("Inspect Category Cutoff");
+        builder.setItems(CUTOFF_CATEGORIES, (d, which) -> {
+            if (which >= 0 && which < CUTOFF_CATEGORIES.length) {
+                selectedCutoffCategory = CUTOFF_CATEGORIES[which];
+                updateList();
+            }
+        });
+        builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
+        showDialog(builder.create());
+    }
+
+    private void openDetailMode(int mode) {
+        if (result == null) return;
+        EveAdminUiChrome.safePresentFragment(
+                this,
+                new EveResultDetailFragment(mode, resolveExamSummary(), test, attemptKey, result, leaderboardStats));
     }
 
     private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
         EveAdminUiChrome.addTopSpace(items);
+        items.add(UItem.asSpace(dp(TABS_BAR_HEIGHT_DP)));
 
         if (result == null) {
             items.add(UItem.asShadow("Result unavailable."));
             return;
         }
 
-        CutoffEvaluation cutoffEval = resolveCutoffEvaluation();
-        items.add(HeroSummaryView.Factory.of(ID_HERO_CARD, result, rankText, cutoffEval));
-        String rankTitle = buildRankPredictionTitle(leaderboardStats);
-        if (rankTitle != null && leaderboardStats != null) {
-            String rankSub = buildRankPredictionSubtitle(leaderboardStats, result.score);
-            String badge = leaderboardStats.myPercentile != null
-                    ? String.format(Locale.US, "%.1f%%", leaderboardStats.myPercentile)
-                    : null;
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_RANK_PREDICTION,
-                    IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                    R.drawable.msg_stats,
-                    rankTitle,
-                    rankSub,
-                    badge));
+        if (currentTab == TAB_OVERVIEW) {
+            fillOverviewTab(items);
+        } else if (currentTab == TAB_REVIEW) {
+            fillReviewTab(items);
+        } else {
+            fillLeaderboardTab(items);
         }
         items.add(UItem.asShadow(null));
+    }
 
-        if (result.answers != null && !result.answers.isEmpty()) {
-            items.add(UItem.asHeader("Time Analysis"));
-            items.add(EveQuestionTimeChartView.Factory.of(ID_TIME_CHART, result.answers));
+    private void fillOverviewTab(ArrayList<UItem> items) {
+        // 1. Total Score Hero Card
+        items.add(ResultCardFactory.of(ID_HERO_CARD, new CardBinder() {
+            @Override
+            public void bind(LinearLayout root, Theme.ResourcesProvider rp) {
+                bindOverviewHeroCard(root, rp, result);
+            }
+
+            @Override
+            public String key() {
+                return "ov_hero_" + result.score + "_" + result.total + "_" + result.timeTakenSeconds;
+            }
+        }));
+        items.add(UItem.asShadow(null));
+
+        // 2. Statistics Section (4-tile grid + View Details ›)
+        items.add(ResultCardFactory.of(ID_STATISTICS_SECTION, new CardBinder() {
+            @Override
+            public void bind(LinearLayout root, Theme.ResourcesProvider rp) {
+                bindStatisticsSectionCard(root, rp, result, v -> openDetailMode(EveResultDetailFragment.MODE_STATISTICS));
+            }
+
+            @Override
+            public String key() {
+                return "ov_stats_" + result.correct + "_" + result.wrong + "_" + result.unattempted;
+            }
+        }));
+        items.add(UItem.asShadow(null));
+
+        // 3. Performance Standing Section (2x2 tiles + View Details ›)
+        final EveExamModels.LeaderboardStats statsSnapshot = leaderboardStats;
+        final EveResultDetailFragment.HistoricalSummary histSnapshot =
+                EveResultDetailFragment.computeHistoricalSummary(historyList, result, attemptKey);
+        items.add(ResultCardFactory.of(ID_STANDING_SECTION, new CardBinder() {
+            @Override
+            public void bind(LinearLayout root, Theme.ResourcesProvider rp) {
+                bindStandingSectionCard(root, rp, result, statsSnapshot, histSnapshot, rankText,
+                        v -> openDetailMode(EveResultDetailFragment.MODE_PERFORMANCE));
+            }
+
+            @Override
+            public String key() {
+                String r = statsSnapshot != null && statsSnapshot.myRank != null ? String.valueOf(statsSnapshot.myRank) : rankText;
+                return "ov_stand_" + r + "_" + histSnapshot.attemptsCount + "_" + histSnapshot.bestScore;
+            }
+        }));
+        items.add(UItem.asShadow(null));
+
+        // 4. Cutoff Verdict Card (Interactive Category Picker)
+        final CutoffEvaluation cutoffEval = resolveCutoffEvaluationForCategory(selectedCutoffCategory);
+        final Double requiredCutoff = resolveRequiredCutoffValue(selectedCutoffCategory);
+        items.add(ResultCardFactory.of(ID_CUTOFF_VERDICT, new CardBinder() {
+            @Override
+            public void bind(LinearLayout root, Theme.ResourcesProvider rp) {
+                bindCutoffVerdictCard(root, rp, result, selectedCutoffCategory, requiredCutoff, cutoffEval,
+                        v -> showCategoryCutoffPicker());
+            }
+
+            @Override
+            public String key() {
+                return "ov_cutoff_" + selectedCutoffCategory + "_" + cutoffEval.label + "_" + requiredCutoff;
+            }
+        }));
+        items.add(UItem.asShadow(null));
+
+        // 5. Analytics & Insights Section (+ View Details ›)
+        items.add(ResultCardFactory.of(ID_ANALYTICS_SECTION, new CardBinder() {
+            @Override
+            public void bind(LinearLayout root, Theme.ResourcesProvider rp) {
+                bindAnalyticsSummaryCard(root, rp, result, v -> openDetailMode(EveResultDetailFragment.MODE_ANALYTICS));
+            }
+
+            @Override
+            public String key() {
+                return "ov_ana_" + result.correct + "_" + result.wrong + "_" + result.total + "_" + result.timeTakenSeconds;
+            }
+        }));
+    }
+
+    private void fillReviewTab(ArrayList<UItem> items) {
+        final List<EveExamModels.AttemptAnswerReview> answers = result.answers != null ? result.answers : Collections.emptyList();
+        if (!answers.isEmpty()) {
+            items.add(ResultCardFactory.of(ID_REVIEW_PALETTE, new CardBinder() {
+                @Override
+                public void bind(LinearLayout root, Theme.ResourcesProvider rp) {
+                    bindQuestionPaletteCard(root, rp, answers, focusedReviewIndex, qIdx -> jumpToReviewQuestion(qIdx));
+                }
+
+                @Override
+                public String key() {
+                    return "rev_palette_" + answers.size() + "_" + focusedReviewIndex;
+                }
+            }));
             items.add(UItem.asShadow(null));
         }
 
-        items.add(UItem.asHeader("Actions"));
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_ACTION_LEADERBOARD,
-                IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
-                R.drawable.msg_stats,
-                LocaleController.getString(R.string.EveLeaderboard),
-                "Compare score, rank & percentile",
-                null));
-        if (exam != null || !TextUtils.isEmpty(attemptKey)) {
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_ACTION_RETAKE,
-                    IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
-                    R.drawable.msg_retry,
-                    "Retake Test",
-                    "Reset attempt and practice again",
-                    null));
-        }
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_ACTION_BACK,
-                IconBackgroundColors.GRAY.top, IconBackgroundColors.GRAY.bottom,
-                R.drawable.ic_ab_back,
-                "Back to Exams",
-                "Return to test list",
-                null));
-        items.add(UItem.asShadow(null));
-
-        items.add(UItem.asHeader("Answer Review"));
-        if (hasAnyHindiAnswer() || (exam != null && exam.isBilingual())) {
+        EveExamModels.ExamSummary resolvedExam = resolveExamSummary();
+        if (hasAnyHindiAnswer() || (resolvedExam != null && resolvedExam.isBilingual())) {
             items.add(UItem.asButton(
                     ID_TOGGLE_LANG_ROW,
                     R.drawable.msg_translate,
                     preferHindi ? "Solution Language: Hindi (Tap for EN)" : "Solution Language: English (Tap for HI)"));
         }
-        items.add(FilterRowView.Factory.of(ID_FILTER_BAR, result, currentFilter, f -> {
-            currentFilter = f;
-            updateList();
+
+        items.add(ResultCardFactory.of(ID_REVIEW_FILTERS, new CardBinder() {
+            @Override
+            public void bind(LinearLayout root, Theme.ResourcesProvider rp) {
+                bindFilterRowCard(root, rp, result, currentFilter, filterId -> {
+                    currentFilter = filterId;
+                    updateList();
+                });
+            }
+
+            @Override
+            public String key() {
+                return "rev_filter_" + currentFilter + "_" + result.correct + "_" + result.wrong + "_" + result.unattempted;
+            }
         }));
 
-        List<EveExamModels.AttemptAnswerReview> answers = result.answers;
+        final int avgSecondsPerQ = (!answers.isEmpty() && result.timeTakenSeconds > 0)
+                ? Math.max(1, Math.round(result.timeTakenSeconds / (float) answers.size()))
+                : computeAverageQuestionTime(answers);
+
         int addedCount = 0;
         for (int i = 0; i < answers.size(); i++) {
-            EveExamModels.AttemptAnswerReview ans = answers.get(i);
+            final int qIndex = i;
+            final EveExamModels.AttemptAnswerReview ans = answers.get(i);
+            if (ans == null) continue;
             if (currentFilter == FILTER_CORRECT && !ans.isCorrect()) continue;
             if (currentFilter == FILTER_WRONG && (ans.isUnattempted() || ans.isCorrect())) continue;
             if (currentFilter == FILTER_SKIPPED && !ans.isUnattempted()) continue;
             addedCount++;
-            String expKey = !TextUtils.isEmpty(ans.questionId) ? ans.questionId : ("q_" + i);
-            boolean expExpanded = expandedExplanations.contains(expKey);
-            items.add(AnswerReviewView.Factory.of(
-                    BASE_ANSWER_ID + i,
-                    ans,
-                    preferHindi,
-                    expExpanded,
-                    v -> {
-                        if (expandedExplanations.contains(expKey)) {
-                            expandedExplanations.remove(expKey);
-                        } else {
-                            expandedExplanations.add(expKey);
-                        }
-                        updateList();
-                    },
-                    this::toggleBookmark,
-                    this::showReportDialog));
+            final String expKey = !TextUtils.isEmpty(ans.questionId) ? ans.questionId : ("q_" + i);
+            final boolean expExpanded = expandedExplanations.contains(expKey);
+            final boolean hi = preferHindi;
+
+            items.add(ResultCardFactory.of(BASE_ANSWER_ID + i, new CardBinder() {
+                @Override
+                public void bind(LinearLayout root, Theme.ResourcesProvider rp) {
+                    bindAnswerReviewCard(
+                            root,
+                            rp,
+                            ans,
+                            hi,
+                            expExpanded,
+                            avgSecondsPerQ,
+                            v -> {
+                                focusedReviewIndex = qIndex;
+                                if (expandedExplanations.contains(expKey)) {
+                                    expandedExplanations.remove(expKey);
+                                } else {
+                                    expandedExplanations.add(expKey);
+                                }
+                                updateListPreservingScroll();
+                            },
+                            a -> toggleBookmark(a),
+                            a -> showReportDialog(a)
+                    );
+                }
+
+                @Override
+                public String key() {
+                    return "ans_" + expKey + "_" + hi + "_" + expExpanded + "_" + ans.isBookmarked;
+                }
+            }));
         }
         if (addedCount == 0) {
             items.add(UItem.asShadow("No questions match this filter."));
         }
-        items.add(UItem.asShadow(null));
     }
 
-    private void onClick(UItem item, View view, int position, float x, float y) {
-        if (item.id == ID_ACTION_LEADERBOARD || item.id == ID_RANK_PREDICTION) {
-            openLeaderboard();
-        } else if (item.id == ID_TOGGLE_LANG_ROW) {
-            toggleResultLanguage();
-        } else if (item.id == ID_ACTION_RETAKE) {
-            promptReattempt();
-        } else if (item.id == ID_ACTION_BACK) {
-            finishFragment();
+    private void fillLeaderboardTab(ArrayList<UItem> items) {
+        final EveExamModels.LeaderboardStats statsSnapshot = leaderboardStats;
+        items.add(ResultCardFactory.of(ID_LB_HERO, new CardBinder() {
+            @Override
+            public void bind(LinearLayout root, Theme.ResourcesProvider rp) {
+                bindLeaderboardSummaryHero(root, rp, result, statsSnapshot, rankText);
+            }
+
+            @Override
+            public String key() {
+                String r = statsSnapshot != null && statsSnapshot.myRank != null ? String.valueOf(statsSnapshot.myRank) : rankText;
+                return "lb_hero_" + r + "_" + result.score;
+            }
+        }));
+        items.add(UItem.asShadow(null));
+
+        items.add(ResultCardFactory.of(ID_LB_ACTIONS, new CardBinder() {
+            @Override
+            public void bind(LinearLayout root, Theme.ResourcesProvider rp) {
+                bindLeaderboardActionsCard(
+                        root,
+                        rp,
+                        exam != null || !TextUtils.isEmpty(attemptKey),
+                        v -> openLeaderboard(),
+                        v -> promptReattempt()
+                );
+            }
+
+            @Override
+            public String key() {
+                return "lb_actions_" + (exam != null || !TextUtils.isEmpty(attemptKey));
+            }
+        }));
+    }
+
+    private void jumpToReviewQuestion(int qIdx) {
+        if (result == null || result.answers == null || qIdx < 0 || qIdx >= result.answers.size()) {
+            return;
+        }
+        focusedReviewIndex = qIdx;
+        EveExamModels.AttemptAnswerReview targetAns = result.answers.get(qIdx);
+        boolean hiddenByFilter = targetAns != null && (
+                (currentFilter == FILTER_CORRECT && !targetAns.isCorrect())
+                        || (currentFilter == FILTER_WRONG && (targetAns.isUnattempted() || targetAns.isCorrect()))
+                        || (currentFilter == FILTER_SKIPPED && !targetAns.isUnattempted())
+        );
+        if (hiddenByFilter) {
+            currentFilter = FILTER_ALL;
+        }
+        updateList();
+        if (listView != null) {
+            final int targetItemId = BASE_ANSWER_ID + qIdx;
+            listView.post(() -> {
+                if (destroyed || listView == null || listView.adapter == null) {
+                    return;
+                }
+                int count = listView.adapter.getItemCount();
+                int targetPos = -1;
+                for (int p = 0; p < count; p++) {
+                    UItem u = listView.adapter.getItem(p);
+                    if (u != null && u.id == targetItemId) {
+                        targetPos = p;
+                        break;
+                    }
+                }
+                if (targetPos >= 0 && listView.getLayoutManager() instanceof LinearLayoutManager) {
+                    int topOffset = AndroidUtilities.statusBarHeight + ActionBar.getCurrentActionBarHeight() + dp(TABS_BAR_HEIGHT_DP + 8);
+                    ((LinearLayoutManager) listView.getLayoutManager()).scrollToPositionWithOffset(targetPos, topOffset);
+                }
+            });
         }
     }
 
-    private void toggleBookmark(EveExamModels.AttemptAnswerReview ans) {
-        if (ans.questionId.isEmpty()) return;
+    private static int computeAverageQuestionTime(List<EveExamModels.AttemptAnswerReview> answers) {
+        if (answers == null || answers.isEmpty()) return 0;
+        int sum = 0;
+        int count = 0;
+        for (EveExamModels.AttemptAnswerReview ans : answers) {
+            if (ans != null && ans.timeTakenSeconds > 0) {
+                sum += ans.timeTakenSeconds;
+                count++;
+            }
+        }
+        return count > 0 ? Math.round(sum / (float) count) : 0;
+    }
+
+    private void onClick(UItem item, View view, int position, float x, float y) {
+        if (item == null) return;
+        if (item.id == ID_TOGGLE_LANG_ROW) {
+            toggleResultLanguage();
+        }
+    }
+
+    public void toggleBookmark(EveExamModels.AttemptAnswerReview ans) {
+        if (ans == null || ans.questionId.isEmpty() || result == null) return;
         EveExamRepository.getInstance().toggleBookmark(attemptKey, result.examName, ans, (bookmarked, err) -> {
             if (destroyed || getParentActivity() == null) return;
             if (!err.isEmpty() || bookmarked == null) {
@@ -504,7 +892,7 @@ public class EveTestResultFragment extends BaseFragment {
             ans.isBookmarked = bookmarked;
             BulletinFactory.of(this).createSimpleBulletin(
                     R.raw.info, bookmarked ? "Question bookmarked" : "Bookmark removed").show();
-            updateList();
+            updateListPreservingScroll();
         });
     }
 
@@ -540,9 +928,9 @@ public class EveTestResultFragment extends BaseFragment {
         return reasonGroup;
     }
 
-    private void showReportDialog(EveExamModels.AttemptAnswerReview ans) {
+    public void showReportDialog(EveExamModels.AttemptAnswerReview ans) {
         Activity activity = getParentActivity();
-        if (activity == null || ans.questionId.isEmpty()) return;
+        if (activity == null || ans == null || ans.questionId.isEmpty() || result == null) return;
         Theme.ResourcesProvider rp = getResourceProvider();
         final String[] reasons = REPORT_REASONS;
         final int[] pickedIdx = { 0 };
@@ -559,7 +947,7 @@ public class EveTestResultFragment extends BaseFragment {
         );
         box.addView(reasonGroup);
 
-        org.telegram.ui.Components.EditTextBoldCursor commentInput = new org.telegram.ui.Components.EditTextBoldCursor(activity);
+        EditTextBoldCursor commentInput = new EditTextBoldCursor(activity);
         commentInput.setHint("Optional details (up to 500 chars)");
         commentInput.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
         commentInput.setHintTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteHintText, rp));
@@ -598,7 +986,7 @@ public class EveTestResultFragment extends BaseFragment {
         showDialog(reportDialog);
     }
 
-    private void promptReattempt() {
+    public void promptReattempt() {
         Activity activity = getParentActivity();
         if (activity == null || attemptKey.isEmpty()) return;
         AlertDialog.Builder builder = new AlertDialog.Builder(activity, getResourceProvider());
@@ -624,534 +1012,967 @@ public class EveTestResultFragment extends BaseFragment {
     }
 
     private static String formatScore(double score) {
-        if (Math.abs(score - Math.rint(score)) < 0.001) {
-            return String.valueOf((long) Math.rint(score));
-        }
-        return String.format(Locale.US, "%.2f", score);
+        return EveResultDetailFragment.formatScore(score);
     }
 
     private static String formatDuration(int seconds) {
-        int mins = seconds / 60;
-        int secs = seconds % 60;
-        return String.format(Locale.US, "%dm %02ds", mins, secs);
+        return EveResultDetailFragment.formatDuration(seconds);
     }
 
-    private static final class HeroSummaryView extends LinearLayout implements Theme.Colorable {
-        private final Theme.ResourcesProvider resourcesProvider;
-        private final TextView scoreText;
-        private final TextView accuracyBadge;
-        private final TextView cutoffBadge;
-        private final TextView correctVal;
-        private final TextView wrongVal;
-        private final TextView skippedVal;
-        private final TextView metaLine;
-        private final TextView rankLine;
+    // ---- Card Builders (Telegram-native Java 8 Views, zero custom View subclasses) ----
 
-        HeroSummaryView(Context context, Theme.ResourcesProvider rp) {
-            super(context);
-            this.resourcesProvider = rp;
-            setOrientation(VERTICAL);
-            setPadding(dp(18), dp(18), dp(18), dp(16));
+    private static void bindOverviewHeroCard(LinearLayout root, Theme.ResourcesProvider rp, EveExamModels.AttemptResult r) {
+        Context ctx = root.getContext();
+        root.setPadding(dp(18), dp(18), dp(18), dp(16));
+        int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
+        int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
+        int accent = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
 
-            LinearLayout topRow = new LinearLayout(context);
-            topRow.setOrientation(HORIZONTAL);
-            topRow.setGravity(Gravity.CENTER_VERTICAL);
-            addView(topRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 10));
+        TextView eyebrow = new TextView(ctx);
+        eyebrow.setText("TOTAL SCORE");
+        eyebrow.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
+        eyebrow.setTypeface(AndroidUtilities.bold());
+        eyebrow.setTextColor(gray);
+        root.addView(eyebrow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 4));
 
-            scoreText = new TextView(context);
-            scoreText.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 26);
-            scoreText.setTypeface(AndroidUtilities.bold());
-            topRow.addView(scoreText, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
+        LinearLayout row = new LinearLayout(ctx);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        root.addView(row, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
 
-            accuracyBadge = new TextView(context);
-            accuracyBadge.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
-            accuracyBadge.setTypeface(AndroidUtilities.bold());
-            accuracyBadge.setPadding(dp(10), dp(5), dp(10), dp(5));
-            topRow.addView(accuracyBadge, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+        TextView scoreTv = new TextView(ctx);
+        scoreTv.setText(formatScore(r.score) + " / " + r.total);
+        scoreTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 28);
+        scoreTv.setTypeface(AndroidUtilities.bold());
+        scoreTv.setTextColor(black);
+        row.addView(scoreTv, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
 
-            cutoffBadge = new TextView(context);
-            cutoffBadge.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
-            cutoffBadge.setTypeface(AndroidUtilities.bold());
-            cutoffBadge.setPadding(dp(10), dp(5), dp(10), dp(5));
-            cutoffBadge.setVisibility(GONE);
-            addView(cutoffBadge, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 12));
+        TextView pctBadge = new TextView(ctx);
+        pctBadge.setText(EveResultDetailFragment.computeScorePercent(r) + "% Score");
+        pctBadge.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+        pctBadge.setTypeface(AndroidUtilities.bold());
+        pctBadge.setTextColor(accent);
+        pctBadge.setPadding(dp(12), dp(6), dp(12), dp(6));
+        pctBadge.setBackground(Theme.createRoundRectDrawable(dp(12), Theme.multAlpha(accent, 0.14f)));
+        row.addView(pctBadge);
 
-            LinearLayout metricsRow = new LinearLayout(context);
-            metricsRow.setOrientation(HORIZONTAL);
-            addView(metricsRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 12));
+        TextView meta = new TextView(ctx);
+        meta.setText(LocaleController.getString(R.string.EveTimeTaken) + ": " + formatDuration(r.timeTakenSeconds)
+                + (r.counted == 0 ? "  \u2022  Extra Attempt" : ""));
+        meta.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+        meta.setTextColor(gray);
+        root.addView(meta);
+    }
 
-            correctVal = addMetricColumn(context, metricsRow, LocaleController.getString(R.string.EveCorrect), 0xFF2E9E5B);
-            wrongVal = addMetricColumn(context, metricsRow, LocaleController.getString(R.string.EveWrong), 0xFFD93025);
-            skippedVal = addMetricColumn(context, metricsRow, "Skipped", 0xFF788896);
+    private static void bindStatisticsSectionCard(
+            LinearLayout root,
+            Theme.ResourcesProvider rp,
+            EveExamModels.AttemptResult r,
+            View.OnClickListener onDetails) {
+        Context ctx = root.getContext();
+        root.setPadding(dp(16), dp(14), dp(16), dp(16));
+        addSectionHeaderRow(root, rp, "Statistics", onDetails);
 
-            metaLine = new TextView(context);
-            metaLine.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
-            addView(metaLine, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 4));
+        LinearLayout row = new LinearLayout(ctx);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        root.addView(row, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 10, 0, 0));
 
-            rankLine = new TextView(context);
-            rankLine.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
-            rankLine.setTypeface(AndroidUtilities.bold());
-            addView(rankLine, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        int green = Theme.getColor(Theme.key_color_green, rp);
+        int red = Theme.getColor(Theme.key_text_RedRegular, rp);
+        int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
+        int accent = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
 
-            updateColors();
+        addMetricTile(row, String.valueOf(r.correct), "Right", green, 3);
+        addMetricTile(row, String.valueOf(r.wrong), "Wrong", red, 3);
+        addMetricTile(row, String.valueOf(r.unattempted), "Unattempted", gray, 3);
+        addMetricTile(row, r.getAccuracyPercent() + "%", "Accuracy", accent, 3);
+    }
+
+    private static void bindStandingSectionCard(
+            LinearLayout root,
+            Theme.ResourcesProvider rp,
+            EveExamModels.AttemptResult r,
+            @Nullable EveExamModels.LeaderboardStats stats,
+            EveResultDetailFragment.HistoricalSummary hist,
+            String fallbackRankText,
+            View.OnClickListener onDetails) {
+        Context ctx = root.getContext();
+        root.setPadding(dp(16), dp(14), dp(16), dp(16));
+        addSectionHeaderRow(root, rp, "Performance Standing", onDetails);
+
+        int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
+        int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
+        int accent = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
+        int green = Theme.getColor(Theme.key_color_green, rp);
+        int purple = Theme.getColor(Theme.key_color_purple, rp);
+        int grayBg = Theme.getColor(Theme.key_windowBackgroundGray, rp);
+
+        String rankVal;
+        if (stats != null && stats.myRank != null && stats.participants > 0) {
+            rankVal = "#" + stats.myRank + " / " + stats.participants;
+        } else if (!TextUtils.isEmpty(fallbackRankText) && fallbackRankText.contains("Loading")) {
+            rankVal = "Loading...";
+        } else if (stats != null) {
+            rankVal = "Unranked";
+        } else {
+            rankVal = "Unavailable";
         }
 
-        private TextView addMetricColumn(Context ctx, LinearLayout row, String label, int color) {
-            LinearLayout col = new LinearLayout(ctx);
-            col.setOrientation(VERTICAL);
-            col.setGravity(Gravity.CENTER_HORIZONTAL);
-            col.setPadding(dp(6), dp(8), dp(6), dp(8));
-            col.setBackground(Theme.createRoundRectDrawable(dp(10), Theme.multAlpha(color, 0.10f)));
+        String pctVal = (stats != null && stats.myPercentile != null)
+                ? String.format(Locale.US, "%.1f%%ile", stats.myPercentile)
+                : "\u2014";
 
-            TextView val = new TextView(ctx);
-            val.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18);
-            val.setTypeface(AndroidUtilities.bold());
-            val.setTextColor(color);
-            val.setGravity(Gravity.CENTER);
-            col.addView(val);
+        String batchVal = (stats != null && stats.participants > 0)
+                ? ("Top: " + formatScore(stats.topperScore) + " \u2022 Avg: " + formatScore(stats.averageScore))
+                : "Syncing batch...";
 
-            TextView lbl = new TextView(ctx);
-            lbl.setText(label);
-            lbl.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
-            lbl.setTextColor(color);
-            lbl.setGravity(Gravity.CENTER);
-            col.addView(lbl);
+        String histVal = hist.hasMultipleAttempts
+                ? ("Best: " + formatScore(hist.bestScore) + " \u2022 Avg: " + formatScore(hist.averageScore))
+                : ("Best: " + formatScore(hist.bestScore) + " (1st attempt)");
 
-            row.addView(col, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, 3, 0, 3, 0));
-            return val;
+        LinearLayout row1 = new LinearLayout(ctx);
+        row1.setOrientation(LinearLayout.HORIZONTAL);
+        row1.setBaselineAligned(false);
+        root.addView(row1, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 10, 0, 8));
+        addStandingTile(row1, "Overall Rank", rankVal, accent, black, gray, grayBg);
+        addStandingTile(row1, "Percentile Score", pctVal, purple, black, gray, grayBg);
+
+        LinearLayout row2 = new LinearLayout(ctx);
+        row2.setOrientation(LinearLayout.HORIZONTAL);
+        row2.setBaselineAligned(false);
+        root.addView(row2, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        addStandingTile(row2, "Batch Performance", batchVal, green, black, gray, grayBg);
+        addStandingTile(row2, "Historical Best & Avg", histVal, accent, black, gray, grayBg);
+    }
+
+    private static void bindCutoffVerdictCard(
+            LinearLayout root,
+            Theme.ResourcesProvider rp,
+            EveExamModels.AttemptResult r,
+            String selectedCategory,
+            @Nullable Double requiredCutoff,
+            CutoffEvaluation eval,
+            View.OnClickListener onPickCategory) {
+        Context ctx = root.getContext();
+        root.setPadding(dp(16), dp(14), dp(16), dp(16));
+
+        int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
+        int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
+        int blueText = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText4, rp);
+        int green = Theme.getColor(Theme.key_color_green, rp);
+        int orange = Theme.getColor(Theme.key_color_orange, rp);
+        int red = Theme.getColor(Theme.key_text_RedRegular, rp);
+        int selector = Theme.getColor(Theme.key_listSelector, rp);
+        int divider = Theme.getColor(Theme.key_divider, rp);
+
+        LinearLayout topRow = new LinearLayout(ctx);
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
+        root.addView(topRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 10));
+
+        TextView titleTv = new TextView(ctx);
+        titleTv.setText("Cutoff Verdict");
+        titleTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15.5f);
+        titleTv.setTypeface(AndroidUtilities.bold());
+        titleTv.setTextColor(black);
+        topRow.addView(titleTv, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
+
+        TextView catBtn = new TextView(ctx);
+        catBtn.setText(selectedCategory + " \u25BE");
+        catBtn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+        catBtn.setTypeface(AndroidUtilities.bold());
+        catBtn.setTextColor(blueText);
+        catBtn.setPadding(dp(10), dp(5), dp(10), dp(5));
+        catBtn.setBackground(EveResultDetailFragment.createRoundedBorderSelectorDrawable(
+                dp(8), Theme.multAlpha(blueText, 0.10f), Theme.multAlpha(blueText, 0.35f), Math.max(1, dp(1f)), selector));
+        catBtn.setOnClickListener(onPickCategory);
+        topRow.addView(catBtn);
+
+        String badgeLabel;
+        int badgeColor;
+        if (eval.calibrating || !eval.hasCutoff) {
+            badgeLabel = "Calibrating";
+            badgeColor = blueText;
+        } else if (eval.cleared) {
+            badgeLabel = "Qualified";
+            badgeColor = green;
+        } else {
+            badgeLabel = "Not Qualified";
+            badgeColor = red;
         }
 
-        void bind(EveExamModels.AttemptResult r, String rank, CutoffEvaluation cutoffEval) {
-            scoreText.setText(formatScore(r.score) + " / " + r.total);
-            accuracyBadge.setText(r.getAccuracyPercent() + "% Accuracy");
-            if (cutoffEval != null && cutoffEval.hasCutoff && !TextUtils.isEmpty(cutoffEval.label)) {
-                cutoffBadge.setVisibility(VISIBLE);
-                cutoffBadge.setText(cutoffEval.label);
-                int cColor;
-                if (cutoffEval.calibrating) {
-                    cColor = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText4, resourcesProvider);
-                } else {
-                    cColor = cutoffEval.cleared ? 0xFF2E9E5B : 0xFFE68A00;
-                }
-                cutoffBadge.setTextColor(cColor);
-                cutoffBadge.setBackground(Theme.createRoundRectDrawable(dp(10), Theme.multAlpha(cColor, 0.14f)));
-            } else {
-                cutoffBadge.setVisibility(GONE);
-            }
-            correctVal.setText(String.valueOf(r.correct));
-            wrongVal.setText(String.valueOf(r.wrong));
-            skippedVal.setText(String.valueOf(r.unattempted));
-            metaLine.setText(LocaleController.getString(R.string.EveTimeTaken) + ": " + formatDuration(r.timeTakenSeconds)
-                    + (r.counted == 0 ? "  •  Extra Attempt" : ""));
-            if (TextUtils.isEmpty(rank)) {
-                rankLine.setVisibility(GONE);
-            } else {
-                rankLine.setVisibility(VISIBLE);
-                rankLine.setText(rank);
-            }
-            updateColors();
+        LinearLayout midRow = new LinearLayout(ctx);
+        midRow.setOrientation(LinearLayout.HORIZONTAL);
+        midRow.setGravity(Gravity.CENTER_VERTICAL);
+        root.addView(midRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
+
+        TextView statusBadge = new TextView(ctx);
+        statusBadge.setText(badgeLabel);
+        statusBadge.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+        statusBadge.setTypeface(AndroidUtilities.bold());
+        statusBadge.setTextColor(badgeColor);
+        statusBadge.setPadding(dp(10), dp(5), dp(10), dp(5));
+        statusBadge.setBackground(Theme.createRoundRectDrawable(dp(8), Theme.multAlpha(badgeColor, 0.14f)));
+        midRow.addView(statusBadge, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 10, 0));
+
+        TextView explainTv = new TextView(ctx);
+        explainTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+        explainTv.setTextColor(black);
+        if (!TextUtils.isEmpty(eval.label)) {
+            explainTv.setText(eval.label);
+        } else {
+            explainTv.setText("Auto cutoff for " + selectedCategory + " calibrates once 3+ students complete this test.");
+            explainTv.setTextColor(gray);
         }
+        midRow.addView(explainTv, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
 
-        @Override
-        public void updateColors() {
-            int accent = Theme.getColor(Theme.key_featuredStickers_addButton, resourcesProvider);
-            scoreText.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, resourcesProvider));
-            accuracyBadge.setTextColor(accent);
-            accuracyBadge.setBackground(Theme.createRoundRectDrawable(dp(12), Theme.multAlpha(accent, 0.14f)));
-            metaLine.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, resourcesProvider));
-            rankLine.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, resourcesProvider));
-        }
+        View sep = new View(ctx);
+        sep.setBackgroundColor(divider);
+        root.addView(sep, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 1, 0, 4, 0, 8));
 
-        @Override
-        public void addColorKeys(HashSet<Integer> colors) {
-            colors.add(Theme.key_windowBackgroundWhiteBlackText);
-            colors.add(Theme.key_windowBackgroundWhiteGrayText);
-            colors.add(Theme.key_windowBackgroundWhiteBlueText);
-            colors.add(Theme.key_featuredStickers_addButton);
-        }
+        LinearLayout compareRow = new LinearLayout(ctx);
+        compareRow.setOrientation(LinearLayout.HORIZONTAL);
+        root.addView(compareRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
-        static final class Payload {
-            final EveExamModels.AttemptResult result;
-            final String rankText;
-            final CutoffEvaluation cutoffEval;
+        TextView reqTv = new TextView(ctx);
+        reqTv.setText("Required (" + selectedCategory + "): " + (requiredCutoff != null ? formatScore(requiredCutoff) : "Calibrating"));
+        reqTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+        reqTv.setTextColor(requiredCutoff != null ? orange : gray);
+        reqTv.setTypeface(AndroidUtilities.bold());
+        compareRow.addView(reqTv, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
 
-            Payload(EveExamModels.AttemptResult result, String rankText, CutoffEvaluation cutoffEval) {
-                this.result = result;
-                this.rankText = rankText != null ? rankText : "";
-                this.cutoffEval = cutoffEval;
-            }
-        }
+        TextView yoursTv = new TextView(ctx);
+        yoursTv.setText("Your Score: " + formatScore(r.score));
+        yoursTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+        yoursTv.setTypeface(AndroidUtilities.bold());
+        yoursTv.setTextColor(black);
+        compareRow.addView(yoursTv);
+    }
 
-        static final class Factory extends UItem.UItemFactory<HeroSummaryView> {
-            static { setup(new Factory()); }
+    private static void bindAnalyticsSummaryCard(
+            LinearLayout root,
+            Theme.ResourcesProvider rp,
+            EveExamModels.AttemptResult r,
+            View.OnClickListener onDetails) {
+        Context ctx = root.getContext();
+        root.setPadding(dp(16), dp(14), dp(16), dp(16));
+        addSectionHeaderRow(root, rp, "Analytics & Insights", onDetails);
 
-            @Override
-            public HeroSummaryView createView(Context context, RecyclerListView listView, int currentAccount, int classGuid, Theme.ResourcesProvider rp) {
-                return new HeroSummaryView(context, rp);
-            }
+        int totalQs = Math.max(1, r.total > 0 ? r.total : (r.correct + r.wrong + r.unattempted));
+        int attemptedPct = Math.min(100, Math.round(((r.correct + r.wrong) * 100f) / totalQs));
+        int accuracyPct = r.getAccuracyPercent();
+        int avgPerQ = r.timeTakenSeconds > 0 ? Math.round(r.timeTakenSeconds / (float) totalQs) : 0;
 
-            @Override
-            public void bindView(View view, UItem item, boolean divider, UniversalAdapter adapter, UniversalRecyclerView listView) {
-                if (item.object instanceof Payload) {
-                    Payload p = (Payload) item.object;
-                    ((HeroSummaryView) view).bind(p.result, p.rankText, p.cutoffEval);
-                }
-            }
+        int accent = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
+        int green = Theme.getColor(Theme.key_color_green, rp);
+        int orange = Theme.getColor(Theme.key_color_orange, rp);
+        int red = Theme.getColor(Theme.key_text_RedRegular, rp);
+        int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
 
-            @Override
-            public boolean equals(UItem a, UItem b) {
-                return a.id == b.id;
-            }
+        int accColor = accuracyPct >= 75 ? green : (accuracyPct >= 45 ? orange : red);
+        String accTier = accuracyPct >= 75 ? "Strong Accuracy" : (accuracyPct >= 45 ? "Moderate Accuracy" : "Needs Focus");
 
-            @Override
-            public boolean contentsEquals(UItem a, UItem b) {
-                if (!(a.object instanceof Payload) || !(b.object instanceof Payload)) {
-                    return Objects.equals(a.object, b.object);
-                }
-                Payload pa = (Payload) a.object;
-                Payload pb = (Payload) b.object;
-                String la = pa.cutoffEval != null ? pa.cutoffEval.label : "";
-                String lb = pb.cutoffEval != null ? pb.cutoffEval.label : "";
-                return pa.result == pb.result && TextUtils.equals(pa.rankText, pb.rankText) && TextUtils.equals(la, lb);
-            }
+        LinearLayout row = new LinearLayout(ctx);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        root.addView(row, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 10, 0, 8));
 
-            static UItem of(int id, EveExamModels.AttemptResult result, String rankText, CutoffEvaluation cutoffEval) {
-                UItem item = UItem.ofFactory(Factory.class);
-                item.id = id;
-                item.object = new Payload(result, rankText, cutoffEval);
-                return item;
-            }
+        addMetricTile(row, attemptedPct + "%", "Attempted", accent, 3);
+        addMetricTile(row, accuracyPct + "%", "Accuracy", accColor, 3);
+        addMetricTile(row, avgPerQ > 0 ? (avgPerQ + "s") : "\u2014", "Avg / Q", gray, 3);
+
+        TextView tierTv = new TextView(ctx);
+        tierTv.setText("\u2022  " + accTier + "  \u2022  Tap View Details for topic breakdown & slowest questions");
+        tierTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+        tierTv.setTextColor(gray);
+        root.addView(tierTv);
+    }
+
+    private static void bindQuestionPaletteCard(
+            LinearLayout root,
+            Theme.ResourcesProvider rp,
+            List<EveExamModels.AttemptAnswerReview> answers,
+            int focusedIdx,
+            IntConsumer onSelectQuestion) {
+        Context ctx = root.getContext();
+        root.setPadding(dp(14), dp(12), dp(14), dp(12));
+        int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
+        int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
+        int green = Theme.getColor(Theme.key_color_green, rp);
+        int red = Theme.getColor(Theme.key_text_RedRegular, rp);
+
+        LinearLayout topRow = new LinearLayout(ctx);
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
+        root.addView(topRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
+
+        TextView title = new TextView(ctx);
+        title.setText("Question Palette");
+        title.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
+        title.setTypeface(AndroidUtilities.bold());
+        title.setTextColor(black);
+        topRow.addView(title, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
+
+        addLegendDot(topRow, "Right", green, gray);
+        addLegendDot(topRow, "Wrong", red, gray);
+        addLegendDot(topRow, "Skipped", Theme.multAlpha(gray, 0.55f), gray);
+
+        RecyclerListView paletteList = new RecyclerListView(ctx);
+        paletteList.setLayoutManager(new LinearLayoutManager(ctx, LinearLayoutManager.HORIZONTAL, false));
+        paletteList.setClipToPadding(false);
+        paletteList.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        paletteList.setAdapter(new PaletteAdapter(answers, focusedIdx, rp, onSelectQuestion));
+        root.addView(paletteList, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 46));
+        if (focusedIdx >= 0 && focusedIdx < answers.size()) {
+            paletteList.scrollToPosition(focusedIdx);
         }
     }
+
+    private static void addLegendDot(LinearLayout row, String label, int dotColor, int textColor) {
+        Context ctx = row.getContext();
+        View dot = new View(ctx);
+        dot.setBackground(Theme.createRoundRectDrawable(dp(4), dotColor));
+        row.addView(dot, LayoutHelper.createLinear(8, 8, Gravity.CENTER_VERTICAL, 8, 0, 4, 0));
+
+        TextView tv = new TextView(ctx);
+        tv.setText(label);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
+        tv.setTextColor(textColor);
+        row.addView(tv, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL));
+    }
+
+    private static void bindFilterRowCard(
+            LinearLayout root,
+            Theme.ResourcesProvider rp,
+            EveExamModels.AttemptResult r,
+            int activeFilter,
+            IntConsumer onSelect) {
+        Context ctx = root.getContext();
+        root.setOrientation(LinearLayout.HORIZONTAL);
+        root.setPadding(dp(12), dp(8), dp(12), dp(8));
+
+        int accent = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
+        int btnText = Theme.getColor(Theme.key_featuredStickers_buttonText, rp);
+        int normalBg = Theme.getColor(Theme.key_windowBackgroundGray, rp);
+        int normalText = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
+        int totalCount = r.answers != null ? r.answers.size() : r.total;
+
+        String[] labels = new String[] {
+                "All (" + totalCount + ")",
+                "Right (" + r.correct + ")",
+                "Wrong (" + r.wrong + ")",
+                "Skipped (" + r.unattempted + ")"
+        };
+        for (int i = 0; i < 4; i++) {
+            final int filterId = i;
+            boolean active = activeFilter == i;
+            TextView chip = new TextView(ctx);
+            chip.setGravity(Gravity.CENTER);
+            chip.setText(labels[i]);
+            chip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
+            chip.setTypeface(AndroidUtilities.bold());
+            chip.setPadding(dp(6), dp(8), dp(6), dp(8));
+            chip.setBackground(Theme.createRoundRectDrawable(dp(8), active ? accent : normalBg));
+            chip.setTextColor(active ? btnText : normalText);
+            chip.setOnClickListener(v -> onSelect.accept(filterId));
+            root.addView(chip, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, 3, 0, 3, 0));
+        }
+    }
+
+    private static void bindAnswerReviewCard(
+            LinearLayout root,
+            Theme.ResourcesProvider rp,
+            EveExamModels.AttemptAnswerReview ans,
+            boolean hi,
+            boolean expanded,
+            int avgSecondsPerQ,
+            View.OnClickListener onToggleExp,
+            ReviewCallback onBookmark,
+            ReviewCallback onReport) {
+        Context ctx = root.getContext();
+        root.setPadding(dp(16), dp(14), dp(16), dp(14));
+
+        int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
+        int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
+        int grayBg = Theme.getColor(Theme.key_windowBackgroundGray, rp);
+        int accent = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
+        int btnText = Theme.getColor(Theme.key_featuredStickers_buttonText, rp);
+        int blueText = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText4, rp);
+        int green = Theme.getColor(Theme.key_color_green, rp);
+        int red = Theme.getColor(Theme.key_text_RedRegular, rp);
+        int divider = Theme.getColor(Theme.key_divider, rp);
+        int selector = Theme.getColor(Theme.key_listSelector, rp);
+
+        String statusIcon;
+        String statusLabel;
+        int statusColor;
+        if (ans.isUnattempted()) {
+            statusIcon = "\u2013";
+            statusLabel = LocaleController.getString(R.string.EveUnattempted);
+            statusColor = gray;
+        } else if (ans.isCorrect()) {
+            statusIcon = "\u2713";
+            statusLabel = "Right";
+            statusColor = green;
+        } else {
+            statusIcon = "\u2717";
+            statusLabel = "Wrong";
+            statusColor = red;
+        }
+
+        // Top Header: Status Icon + Question N + Status Pill + Bookmark + Report icons
+        LinearLayout headerRow = new LinearLayout(ctx);
+        headerRow.setOrientation(LinearLayout.HORIZONTAL);
+        headerRow.setGravity(Gravity.CENTER_VERTICAL);
+        root.addView(headerRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
+
+        TextView iconTv = new TextView(ctx);
+        iconTv.setText(statusIcon);
+        iconTv.setGravity(Gravity.CENTER);
+        iconTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+        iconTv.setTypeface(AndroidUtilities.bold());
+        iconTv.setTextColor(statusColor);
+        iconTv.setBackground(Theme.createRoundRectDrawable(dp(12), Theme.multAlpha(statusColor, 0.14f)));
+        headerRow.addView(iconTv, LayoutHelper.createLinear(24, 24, Gravity.CENTER_VERTICAL, 0, 0, 8, 0));
+
+        TextView qHeader = new TextView(ctx);
+        String timeMeta = ans.timeTakenSeconds > 0 ? (" \u2022 " + ans.timeTakenSeconds + "s") : "";
+        String topicMeta = !ans.topic.trim().isEmpty() ? (" \u2022 " + ans.topic.trim()) : "";
+        qHeader.setText("Question " + ans.number + topicMeta + timeMeta);
+        qHeader.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+        qHeader.setTypeface(AndroidUtilities.bold());
+        qHeader.setTextColor(gray);
+        headerRow.addView(qHeader, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, 0, 0, 6, 0));
+
+        TextView statusPill = new TextView(ctx);
+        statusPill.setText(statusLabel);
+        statusPill.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
+        statusPill.setTypeface(AndroidUtilities.bold());
+        statusPill.setTextColor(statusColor);
+        statusPill.setPadding(dp(8), dp(3), dp(8), dp(3));
+        statusPill.setBackground(Theme.createRoundRectDrawable(dp(8), Theme.multAlpha(statusColor, 0.14f)));
+        headerRow.addView(statusPill, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 4, 0));
+
+        ImageView bookmarkIcon = new ImageView(ctx);
+        bookmarkIcon.setScaleType(ImageView.ScaleType.CENTER);
+        bookmarkIcon.setImageResource(ans.isBookmarked ? R.drawable.msg_saved : R.drawable.outline_saved_24);
+        bookmarkIcon.setColorFilter(new PorterDuffColorFilter(ans.isBookmarked ? accent : gray, PorterDuff.Mode.MULTIPLY));
+        bookmarkIcon.setBackground(Theme.createSelectorDrawable(selector, Theme.RIPPLE_MASK_CIRCLE_20DP));
+        bookmarkIcon.setContentDescription(LocaleController.getString(ans.isBookmarked ? R.string.EveBookmarked : R.string.EveBookmark));
+        bookmarkIcon.setOnClickListener(v -> onBookmark.accept(ans));
+        headerRow.addView(bookmarkIcon, LayoutHelper.createLinear(36, 36, Gravity.CENTER_VERTICAL));
+
+        ImageView reportIcon = new ImageView(ctx);
+        reportIcon.setScaleType(ImageView.ScaleType.CENTER);
+        reportIcon.setImageResource(R.drawable.msg_report);
+        reportIcon.setColorFilter(new PorterDuffColorFilter(gray, PorterDuff.Mode.MULTIPLY));
+        reportIcon.setBackground(Theme.createSelectorDrawable(selector, Theme.RIPPLE_MASK_CIRCLE_20DP));
+        reportIcon.setContentDescription(LocaleController.getString(R.string.EveReportQuestion));
+        reportIcon.setOnClickListener(v -> onReport.accept(ans));
+        headerRow.addView(reportIcon, LayoutHelper.createLinear(36, 36, Gravity.CENTER_VERTICAL));
+
+        // Question Text
+        TextView qText = EveAnimatedEmojiHelper.createEmojiTextView(ctx);
+        qText.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
+        qText.setLineSpacing(dp(3), 1f);
+        qText.setTextColor(black);
+        EveAnimatedEmojiHelper.bindText(qText, ans.getLocalizedQuestion(hi));
+        root.addView(qText, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 10));
+
+        // 4-Option (A / B / C / D) Rows
+        for (int i = 0; i < OPTION_LETTERS.length; i++) {
+            String letter = OPTION_LETTERS[i];
+            boolean isCorrectOpt = letter.equalsIgnoreCase(ans.correct);
+            boolean isWrongSelected = !ans.isUnattempted() && !ans.isCorrect() && letter.equalsIgnoreCase(ans.selected);
+
+            String optionBody = "";
+            if (isCorrectOpt) {
+                optionBody = ans.getLocalizedCorrectText(hi);
+            } else if (isWrongSelected) {
+                optionBody = ans.getLocalizedSelectedText(hi);
+            }
+
+            int fill;
+            int stroke;
+            int textCol;
+            String tagText;
+            if (isCorrectOpt) {
+                fill = Theme.multAlpha(green, 0.12f);
+                stroke = Theme.multAlpha(green, 0.45f);
+                textCol = green;
+                tagText = ans.isCorrect() ? "\u2713 Your Pick \u2022 Correct" : "\u2713 Correct";
+            } else if (isWrongSelected) {
+                fill = Theme.multAlpha(red, 0.12f);
+                stroke = Theme.multAlpha(red, 0.45f);
+                textCol = red;
+                tagText = "\u2717 Your Pick";
+            } else {
+                fill = grayBg;
+                stroke = Theme.multAlpha(divider, 0.65f);
+                textCol = gray;
+                tagText = "";
+            }
+
+            LinearLayout optRow = new LinearLayout(ctx);
+            optRow.setOrientation(LinearLayout.HORIZONTAL);
+            optRow.setGravity(Gravity.CENTER_VERTICAL);
+            optRow.setPadding(dp(10), dp(8), dp(10), dp(8));
+            optRow.setBackground(EveResultDetailFragment.createRoundedBorderDrawable(
+                    dp(10), fill, stroke, Math.max(1, dp(1f))));
+
+            TextView badge = new TextView(ctx);
+            badge.setText(letter);
+            badge.setGravity(Gravity.CENTER);
+            badge.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
+            badge.setTypeface(AndroidUtilities.bold());
+            badge.setTextColor((isCorrectOpt || isWrongSelected) ? btnText : black);
+            badge.setBackground(Theme.createRoundRectDrawable(dp(11),
+                    isCorrectOpt ? green : (isWrongSelected ? red : Theme.multAlpha(gray, 0.25f))));
+            optRow.addView(badge, LayoutHelper.createLinear(22, 22, Gravity.CENTER_VERTICAL, 0, 0, 8, 0));
+
+            TextView optTv = EveAnimatedEmojiHelper.createEmojiTextView(ctx);
+            optTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
+            optTv.setTextColor((isCorrectOpt || isWrongSelected) ? textCol : gray);
+            String displayText = !TextUtils.isEmpty(optionBody) ? optionBody : ("Option " + letter);
+            EveAnimatedEmojiHelper.bindText(optTv, displayText);
+            optRow.addView(optTv, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, 0, 0, 6, 0));
+
+            if (!tagText.isEmpty()) {
+                TextView tagTv = new TextView(ctx);
+                tagTv.setText(tagText);
+                tagTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11);
+                tagTv.setTypeface(AndroidUtilities.bold());
+                tagTv.setTextColor(textCol);
+                optRow.addView(tagTv);
+            }
+            root.addView(optRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 6));
+        }
+
+        // Expandable View Solution Toggle
+        TextView expToggleBtn = new TextView(ctx);
+        expToggleBtn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+        expToggleBtn.setTypeface(AndroidUtilities.bold());
+        expToggleBtn.setTextColor(blueText);
+        expToggleBtn.setPadding(0, dp(6), 0, dp(4));
+        expToggleBtn.setText(expanded ? "Hide Solution \u25B2" : "View Solution \u25BC");
+        expToggleBtn.setOnClickListener(onToggleExp);
+        root.addView(expToggleBtn, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+
+        if (expanded) {
+            LinearLayout solBox = new LinearLayout(ctx);
+            solBox.setOrientation(LinearLayout.VERTICAL);
+            solBox.setPadding(dp(12), dp(10), dp(12), dp(10));
+            solBox.setBackground(Theme.createRoundRectDrawable(dp(10), Theme.multAlpha(accent, 0.08f)));
+
+            String yourLabel = ans.isUnattempted()
+                    ? "Skipped"
+                    : (ans.selected + (!ans.getLocalizedSelectedText(hi).isEmpty() ? (" \u2014 " + ans.getLocalizedSelectedText(hi)) : ""));
+            String corrLabel = ans.correct + (!ans.getLocalizedCorrectText(hi).isEmpty() ? (" \u2014 " + ans.getLocalizedCorrectText(hi)) : "");
+
+            TextView ansSummary = EveAnimatedEmojiHelper.createEmojiTextView(ctx);
+            ansSummary.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+            ansSummary.setTextColor(black);
+            EveAnimatedEmojiHelper.bindText(ansSummary,
+                    LocaleController.getString(R.string.EveYourAnswer) + ": " + yourLabel
+                            + "\n" + LocaleController.getString(R.string.EveCorrectAnswer) + ": " + corrLabel);
+            solBox.addView(ansSummary, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
+
+            if (ans.timeTakenSeconds > 0 || avgSecondsPerQ > 0) {
+                TextView timeHeader = new TextView(ctx);
+                timeHeader.setText("TIME ANALYSIS");
+                timeHeader.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11);
+                timeHeader.setTypeface(AndroidUtilities.bold());
+                timeHeader.setTextColor(accent);
+                solBox.addView(timeHeader);
+
+                TextView timeBody = new TextView(ctx);
+                String timeText = "Your time: " + (ans.timeTakenSeconds > 0 ? (ans.timeTakenSeconds + "s") : "0s")
+                        + (avgSecondsPerQ > 0 ? ("  \u2022  Test avg: " + avgSecondsPerQ + "s / Q") : "");
+                timeBody.setText(timeText);
+                timeBody.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+                timeBody.setTextColor(gray);
+                solBox.addView(timeBody, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 8));
+            }
+
+            TextView keyPointsHeader = new TextView(ctx);
+            keyPointsHeader.setText("KEY POINTS");
+            keyPointsHeader.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11);
+            keyPointsHeader.setTypeface(AndroidUtilities.bold());
+            keyPointsHeader.setTextColor(accent);
+            solBox.addView(keyPointsHeader);
+
+            String explanation = ans.getLocalizedExplanation(hi);
+            TextView expBody = EveAnimatedEmojiHelper.createEmojiTextView(ctx);
+            expBody.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+            expBody.setLineSpacing(dp(3), 1f);
+            expBody.setTextColor(black);
+            EveAnimatedEmojiHelper.bindText(expBody, !explanation.trim().isEmpty()
+                    ? explanation
+                    : "Detailed explanation is not available for this question.");
+            solBox.addView(expBody, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 8));
+
+            TextView reportInside = new TextView(ctx);
+            reportInside.setText("Report an issue with this question");
+            reportInside.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
+            reportInside.setTypeface(AndroidUtilities.bold());
+            reportInside.setTextColor(red);
+            reportInside.setOnClickListener(v -> onReport.accept(ans));
+            solBox.addView(reportInside, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+
+            root.addView(solBox, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 4, 0, 0));
+        }
+    }
+
+    private static void bindLeaderboardSummaryHero(
+            LinearLayout root,
+            Theme.ResourcesProvider rp,
+            EveExamModels.AttemptResult r,
+            @Nullable EveExamModels.LeaderboardStats stats,
+            String fallbackRankText) {
+        Context ctx = root.getContext();
+        root.setPadding(dp(18), dp(18), dp(18), dp(18));
+        int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
+        int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
+        int accent = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
+        int green = Theme.getColor(Theme.key_color_green, rp);
+        int purple = Theme.getColor(Theme.key_color_purple, rp);
+
+        TextView eyebrow = new TextView(ctx);
+        eyebrow.setText("LEADERBOARD STANDING");
+        eyebrow.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
+        eyebrow.setTypeface(AndroidUtilities.bold());
+        eyebrow.setTextColor(gray);
+        root.addView(eyebrow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 4));
+
+        String rankMain;
+        if (stats != null && stats.myRank != null && stats.participants > 0) {
+            rankMain = "#" + stats.myRank + " / " + stats.participants;
+        } else if (!TextUtils.isEmpty(fallbackRankText) && fallbackRankText.contains("Loading")) {
+            rankMain = "Loading rank...";
+        } else {
+            rankMain = "Unranked";
+        }
+
+        TextView rankTv = new TextView(ctx);
+        rankTv.setText(rankMain);
+        rankTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 26);
+        rankTv.setTypeface(AndroidUtilities.bold());
+        rankTv.setTextColor(black);
+        root.addView(rankTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 10));
+
+        LinearLayout chips = new LinearLayout(ctx);
+        chips.setOrientation(LinearLayout.HORIZONTAL);
+        root.addView(chips, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 10));
+
+        TextView scoreChip = new TextView(ctx);
+        scoreChip.setText("Score: " + formatScore(r.score) + " / " + r.total);
+        scoreChip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+        scoreChip.setTypeface(AndroidUtilities.bold());
+        scoreChip.setTextColor(accent);
+        scoreChip.setPadding(dp(10), dp(6), dp(10), dp(6));
+        scoreChip.setBackground(Theme.createRoundRectDrawable(dp(10), Theme.multAlpha(accent, 0.14f)));
+        chips.addView(scoreChip, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 8, 0));
+
+        String pctLabel = (stats != null && stats.myPercentile != null)
+                ? String.format(Locale.US, "%.1f%%ile", stats.myPercentile)
+                : (r.getAccuracyPercent() + "% Acc");
+        TextView pctChip = new TextView(ctx);
+        pctChip.setText(pctLabel);
+        pctChip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+        pctChip.setTypeface(AndroidUtilities.bold());
+        pctChip.setTextColor(purple);
+        pctChip.setPadding(dp(10), dp(6), dp(10), dp(6));
+        pctChip.setBackground(Theme.createRoundRectDrawable(dp(10), Theme.multAlpha(purple, 0.14f)));
+        chips.addView(pctChip);
+
+        TextView batchLine = new TextView(ctx);
+        if (stats != null && stats.participants > 0) {
+            batchLine.setText("Topper: " + formatScore(stats.topperScore) + "  \u2022  Batch Avg: " + formatScore(stats.averageScore));
+            batchLine.setTextColor(green);
+        } else {
+            batchLine.setText("Open the full leaderboard to see live participant rankings.");
+            batchLine.setTextColor(gray);
+        }
+        batchLine.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+        root.addView(batchLine);
+    }
+
+    private static void bindLeaderboardActionsCard(
+            LinearLayout root,
+            Theme.ResourcesProvider rp,
+            boolean canRetake,
+            View.OnClickListener onLeaderboard,
+            View.OnClickListener onRetake) {
+        Context ctx = root.getContext();
+        root.setPadding(dp(16), dp(14), dp(16), dp(16));
+        int accent = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
+        int btnText = Theme.getColor(Theme.key_featuredStickers_buttonText, rp);
+        int grayBg = Theme.getColor(Theme.key_windowBackgroundGray, rp);
+        int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
+        int selector = Theme.getColor(Theme.key_listSelector, rp);
+
+        TextView primaryBtn = new TextView(ctx);
+        primaryBtn.setText("View Full Leaderboard");
+        primaryBtn.setGravity(Gravity.CENTER);
+        primaryBtn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14.5f);
+        primaryBtn.setTypeface(AndroidUtilities.bold());
+        primaryBtn.setTextColor(btnText);
+        primaryBtn.setBackground(Theme.createSimpleSelectorRoundRectDrawable(dp(10), accent, Theme.multAlpha(btnText, 0.18f)));
+        primaryBtn.setOnClickListener(onLeaderboard);
+        root.addView(primaryBtn, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 46, 0, 0, 0, canRetake ? 10 : 0));
+
+        if (canRetake) {
+            TextView secondaryBtn = new TextView(ctx);
+            secondaryBtn.setText("Retake Test");
+            secondaryBtn.setGravity(Gravity.CENTER);
+            secondaryBtn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
+            secondaryBtn.setTypeface(AndroidUtilities.bold());
+            secondaryBtn.setTextColor(black);
+            secondaryBtn.setBackground(Theme.createSimpleSelectorRoundRectDrawable(dp(10), grayBg, selector));
+            secondaryBtn.setOnClickListener(onRetake);
+            root.addView(secondaryBtn, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 44));
+        }
+    }
+
+    private static void addSectionHeaderRow(
+            LinearLayout root,
+            Theme.ResourcesProvider rp,
+            String title,
+            View.OnClickListener onDetails) {
+        Context ctx = root.getContext();
+        int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
+        int blue = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText4, rp);
+        int selector = Theme.getColor(Theme.key_listSelector, rp);
+
+        LinearLayout header = new LinearLayout(ctx);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        root.addView(header, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        TextView titleTv = new TextView(ctx);
+        titleTv.setText(title);
+        titleTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15.5f);
+        titleTv.setTypeface(AndroidUtilities.bold());
+        titleTv.setTextColor(black);
+        header.addView(titleTv, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
+
+        TextView detailsBtn = new TextView(ctx);
+        detailsBtn.setText("View Details \u203A");
+        detailsBtn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+        detailsBtn.setTypeface(AndroidUtilities.bold());
+        detailsBtn.setTextColor(blue);
+        detailsBtn.setPadding(dp(8), dp(4), dp(8), dp(4));
+        detailsBtn.setBackground(Theme.createSimpleSelectorRoundRectDrawable(dp(8), Theme.multAlpha(blue, 0.08f), selector));
+        detailsBtn.setOnClickListener(onDetails);
+        header.addView(detailsBtn);
+    }
+
+    private static void addMetricTile(LinearLayout row, String valText, String lblText, int color, int marginH) {
+        Context ctx = row.getContext();
+        LinearLayout col = new LinearLayout(ctx);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setGravity(Gravity.CENTER_HORIZONTAL);
+        col.setPadding(dp(4), dp(10), dp(4), dp(10));
+        col.setBackground(Theme.createRoundRectDrawable(dp(10), Theme.multAlpha(color, 0.10f)));
+
+        TextView val = new TextView(ctx);
+        val.setText(valText);
+        val.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 17);
+        val.setTypeface(AndroidUtilities.bold());
+        val.setTextColor(color);
+        val.setGravity(Gravity.CENTER);
+        val.setSingleLine(true);
+        col.addView(val);
+
+        TextView lbl = new TextView(ctx);
+        lbl.setText(lblText);
+        lbl.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11);
+        lbl.setTextColor(color);
+        lbl.setGravity(Gravity.CENTER);
+        lbl.setSingleLine(true);
+        col.addView(lbl);
+
+        row.addView(col, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, marginH, 0, marginH, 0));
+    }
+
+    private static void addStandingTile(
+            LinearLayout row,
+            String label,
+            String value,
+            int valueColor,
+            int black,
+            int gray,
+            int bgColor) {
+        Context ctx = row.getContext();
+        LinearLayout tile = new LinearLayout(ctx);
+        tile.setOrientation(LinearLayout.VERTICAL);
+        tile.setPadding(dp(12), dp(10), dp(12), dp(10));
+        tile.setBackground(Theme.createRoundRectDrawable(dp(10), bgColor));
+
+        TextView lblTv = new TextView(ctx);
+        lblTv.setText(label);
+        lblTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
+        lblTv.setTextColor(gray);
+        lblTv.setSingleLine(true);
+        lblTv.setEllipsize(TextUtils.TruncateAt.END);
+        tile.addView(lblTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 4));
+
+        TextView valTv = new TextView(ctx);
+        valTv.setText(value);
+        valTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
+        valTv.setTypeface(AndroidUtilities.bold());
+        valTv.setTextColor(valueColor != 0 ? valueColor : black);
+        valTv.setMaxLines(2);
+        tile.addView(valTv);
+
+        row.addView(tile, LayoutHelper.createLinear(0, LayoutHelper.MATCH_PARENT, 1f, 4, 0, 4, 0));
+    }
+
+    // ---- Adapters & Factories (zero View/LinearLayout/FrameLayout subclasses) ----
 
     private interface IntConsumer {
         void accept(int value);
-    }
-
-    private static final class FilterRowView extends LinearLayout implements Theme.Colorable {
-        private final Theme.ResourcesProvider resourcesProvider;
-        private final TextView[] chips = new TextView[4];
-        private int activeFilter = FILTER_ALL;
-
-        FilterRowView(Context context, Theme.ResourcesProvider rp) {
-            super(context);
-            this.resourcesProvider = rp;
-            setOrientation(HORIZONTAL);
-            setPadding(dp(12), dp(8), dp(12), dp(8));
-            for (int i = 0; i < 4; i++) {
-                TextView tv = new TextView(context);
-                tv.setGravity(Gravity.CENTER);
-                tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
-                tv.setTypeface(AndroidUtilities.bold());
-                tv.setPadding(dp(8), dp(7), dp(8), dp(7));
-                chips[i] = tv;
-                addView(tv, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, 3, 0, 3, 0));
-            }
-        }
-
-        void bind(EveExamModels.AttemptResult r, int selectedFilter, IntConsumer onSelect) {
-            this.activeFilter = selectedFilter;
-            String[] labels = new String[] {
-                    "All (" + r.answers.size() + ")",
-                    LocaleController.getString(R.string.EveCorrect) + " (" + r.correct + ")",
-                    LocaleController.getString(R.string.EveWrong) + " (" + r.wrong + ")",
-                    "Skipped (" + r.unattempted + ")"
-            };
-            for (int i = 0; i < 4; i++) {
-                final int filterId = i;
-                chips[i].setText(labels[i]);
-                chips[i].setOnClickListener(v -> onSelect.accept(filterId));
-            }
-            updateColors();
-        }
-
-        @Override
-        public void updateColors() {
-            int accent = Theme.getColor(Theme.key_featuredStickers_addButton, resourcesProvider);
-            int btnText = Theme.getColor(Theme.key_featuredStickers_buttonText, resourcesProvider);
-            int normalBg = Theme.getColor(Theme.key_windowBackgroundGray, resourcesProvider);
-            int normalText = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, resourcesProvider);
-
-            for (int i = 0; i < 4; i++) {
-                boolean active = activeFilter == i;
-                chips[i].setBackground(Theme.createRoundRectDrawable(dp(8), active ? accent : normalBg));
-                chips[i].setTextColor(active ? btnText : normalText);
-            }
-        }
-
-        @Override
-        public void addColorKeys(HashSet<Integer> colors) {
-            colors.add(Theme.key_featuredStickers_addButton);
-            colors.add(Theme.key_featuredStickers_buttonText);
-            colors.add(Theme.key_windowBackgroundGray);
-            colors.add(Theme.key_windowBackgroundWhiteBlackText);
-        }
-
-        static final class Payload {
-            final EveExamModels.AttemptResult result;
-            final int filter;
-            final IntConsumer onSelect;
-
-            Payload(EveExamModels.AttemptResult result, int filter, IntConsumer onSelect) {
-                this.result = result;
-                this.filter = filter;
-                this.onSelect = onSelect;
-            }
-        }
-
-        static final class Factory extends UItem.UItemFactory<FilterRowView> {
-            static { setup(new Factory()); }
-
-            @Override
-            public FilterRowView createView(Context context, RecyclerListView listView, int currentAccount, int classGuid, Theme.ResourcesProvider rp) {
-                return new FilterRowView(context, rp);
-            }
-
-            @Override
-            public void bindView(View view, UItem item, boolean divider, UniversalAdapter adapter, UniversalRecyclerView listView) {
-                if (item.object instanceof Payload) {
-                    Payload p = (Payload) item.object;
-                    ((FilterRowView) view).bind(p.result, p.filter, p.onSelect);
-                }
-            }
-
-            @Override
-            public boolean equals(UItem a, UItem b) {
-                return a.id == b.id;
-            }
-
-            static UItem of(int id, EveExamModels.AttemptResult r, int filter, IntConsumer onSelect) {
-                UItem item = UItem.ofFactory(Factory.class);
-                item.id = id;
-                item.object = new Payload(r, filter, onSelect);
-                return item;
-            }
-        }
     }
 
     private interface ReviewCallback {
         void accept(EveExamModels.AttemptAnswerReview ans);
     }
 
-    private static final class AnswerReviewView extends LinearLayout implements Theme.Colorable {
-        private final Theme.ResourcesProvider resourcesProvider;
-        private final TextView qHeader;
-        private final TextView statusPill;
-        private final TextView qText;
-        private final TextView yourAns;
-        private final TextView correctAns;
-        private final TextView expToggleBtn;
-        private final TextView expView;
-        private final TextView bookmarkBtn;
-        private final TextView reportBtn;
-        private int statusColor;
-        private boolean bookmarked;
+    private interface CardBinder {
+        void bind(LinearLayout root, Theme.ResourcesProvider rp);
+        String key();
+    }
 
-        AnswerReviewView(Context context, Theme.ResourcesProvider rp) {
-            super(context);
-            this.resourcesProvider = rp;
-            setOrientation(VERTICAL);
-            setPadding(dp(16), dp(14), dp(16), dp(14));
+    private static final class PaletteHolder extends RecyclerView.ViewHolder {
+        PaletteHolder(@NonNull View itemView) {
+            super(itemView);
+        }
+    }
 
-            LinearLayout headerRow = new LinearLayout(context);
-            headerRow.setOrientation(HORIZONTAL);
-            headerRow.setGravity(Gravity.CENTER_VERTICAL);
-            addView(headerRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 6));
+    private static final class PaletteAdapter extends RecyclerView.Adapter<PaletteHolder> {
+        private final List<EveExamModels.AttemptAnswerReview> answers;
+        private final int focusedIdx;
+        private final Theme.ResourcesProvider rp;
+        private final IntConsumer onPick;
 
-            qHeader = new TextView(context);
-            qHeader.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
-            qHeader.setTypeface(AndroidUtilities.bold());
-            headerRow.addView(qHeader, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
-
-            statusPill = new TextView(context);
-            statusPill.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
-            statusPill.setTypeface(AndroidUtilities.bold());
-            statusPill.setPadding(dp(8), dp(3), dp(8), dp(3));
-            headerRow.addView(statusPill, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
-
-            qText = EveAnimatedEmojiHelper.createEmojiTextView(context);
-            qText.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
-            qText.setLineSpacing(dp(3), 1f);
-            addView(qText, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 10));
-
-            yourAns = EveAnimatedEmojiHelper.createEmojiTextView(context);
-            yourAns.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
-            yourAns.setPadding(dp(10), dp(8), dp(10), dp(8));
-            addView(yourAns, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 6));
-
-            correctAns = EveAnimatedEmojiHelper.createEmojiTextView(context);
-            correctAns.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
-            correctAns.setPadding(dp(10), dp(8), dp(10), dp(8));
-            correctAns.setTextColor(0xFF2E9E5B);
-            addView(correctAns, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
-
-            expToggleBtn = new TextView(context);
-            expToggleBtn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
-            expToggleBtn.setTypeface(AndroidUtilities.bold());
-            expToggleBtn.setPadding(0, dp(2), 0, dp(6));
-            addView(expToggleBtn, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
-
-            expView = EveAnimatedEmojiHelper.createEmojiTextView(context);
-            expView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
-            expView.setPadding(dp(12), dp(10), dp(12), dp(10));
-            expView.setLineSpacing(dp(3), 1f);
-            addView(expView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 10));
-
-            LinearLayout qActions = new LinearLayout(context);
-            qActions.setOrientation(HORIZONTAL);
-            addView(qActions, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-
-            bookmarkBtn = new TextView(context);
-            bookmarkBtn.setGravity(Gravity.CENTER);
-            bookmarkBtn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
-            bookmarkBtn.setTypeface(AndroidUtilities.bold());
-            qActions.addView(bookmarkBtn, LayoutHelper.createLinear(0, 36, 1f, 0, 0, 8, 0));
-
-            reportBtn = new TextView(context);
-            reportBtn.setGravity(Gravity.CENTER);
-            reportBtn.setText(LocaleController.getString(R.string.EveReportQuestion));
-            reportBtn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
-            reportBtn.setTypeface(AndroidUtilities.bold());
-            qActions.addView(reportBtn, LayoutHelper.createLinear(0, 36, 1f));
+        PaletteAdapter(
+                List<EveExamModels.AttemptAnswerReview> answers,
+                int focusedIdx,
+                Theme.ResourcesProvider rp,
+                IntConsumer onPick) {
+            this.answers = answers;
+            this.focusedIdx = focusedIdx;
+            this.rp = rp;
+            this.onPick = onPick;
         }
 
-        void bind(EveExamModels.AttemptAnswerReview ans, boolean hi, boolean expanded, View.OnClickListener onToggleExp, ReviewCallback onBookmark, ReviewCallback onReport) {
-            this.bookmarked = ans.isBookmarked;
-            String statusText;
-            if (ans.isUnattempted()) {
-                statusText = LocaleController.getString(R.string.EveUnattempted);
-                statusColor = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, resourcesProvider);
+        @NonNull
+        @Override
+        public PaletteHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
+            TextView tv = new TextView(parent.getContext());
+            tv.setGravity(Gravity.CENTER);
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+            tv.setTypeface(AndroidUtilities.bold());
+            int size = dp(36);
+            int margin = dp(4);
+            RecyclerView.LayoutParams lp = new RecyclerView.LayoutParams(size, size);
+            lp.setMargins(margin, margin, margin, margin);
+            tv.setLayoutParams(lp);
+            return new PaletteHolder(tv);
+        }
+
+        @Override
+        public void onBindViewHolder(@NonNull PaletteHolder holder, int position) {
+            if (position < 0 || position >= answers.size()) return;
+            EveExamModels.AttemptAnswerReview ans = answers.get(position);
+            TextView tv = (TextView) holder.itemView;
+            int qNum = ans != null && ans.number > 0 ? ans.number : (position + 1);
+            tv.setText(String.valueOf(qNum));
+
+            int green = Theme.getColor(Theme.key_color_green, rp);
+            int red = Theme.getColor(Theme.key_text_RedRegular, rp);
+            int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
+            int grayBg = Theme.getColor(Theme.key_windowBackgroundGray, rp);
+            int btnText = Theme.getColor(Theme.key_featuredStickers_buttonText, rp);
+            int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
+            int selector = Theme.getColor(Theme.key_listSelector, rp);
+
+            int fill;
+            int textCol;
+            if (ans == null || ans.isUnattempted()) {
+                fill = grayBg;
+                textCol = gray;
             } else if (ans.isCorrect()) {
-                statusText = "\u2713 " + LocaleController.getString(R.string.EveCorrect);
-                statusColor = 0xFF2E9E5B;
+                fill = green;
+                textCol = btnText;
             } else {
-                statusText = "\u2717 " + LocaleController.getString(R.string.EveWrong);
-                statusColor = 0xFFD93025;
+                fill = red;
+                textCol = btnText;
             }
-            String timeMeta = ans.timeTakenSeconds > 0 ? (" • " + ans.timeTakenSeconds + "s") : "";
-            qHeader.setText("Question " + ans.number + (ans.topic.isEmpty() ? "" : " • " + ans.topic) + timeMeta);
-            statusPill.setText(statusText);
-            EveAnimatedEmojiHelper.bindText(qText, ans.getLocalizedQuestion(hi));
+            boolean isFocused = position == focusedIdx;
+            int stroke = isFocused ? black : Theme.multAlpha(gray, 0.35f);
+            int strokeW = isFocused ? Math.max(2, dp(2f)) : Math.max(1, dp(1f));
+            tv.setTextColor(textCol);
+            tv.setBackground(EveResultDetailFragment.createRoundedBorderSelectorDrawable(
+                    dp(18), fill, stroke, strokeW, selector));
 
-            String yourPrefix = ans.isUnattempted() ? "" : (ans.isCorrect() ? "\u2713 " : "\u2717 ");
-            String yourText = ans.isUnattempted()
-                    ? "-"
-                    : (ans.selected + (!ans.getLocalizedSelectedText(hi).isEmpty() ? " — " + ans.getLocalizedSelectedText(hi) : ""));
-            EveAnimatedEmojiHelper.bindText(yourAns, yourPrefix + LocaleController.getString(R.string.EveYourAnswer) + ": " + yourText);
-            yourAns.setTextColor(statusColor);
-            yourAns.setBackground(Theme.createRoundRectDrawable(dp(10), Theme.multAlpha(statusColor, 0.11f)));
-
-            EveAnimatedEmojiHelper.bindText(correctAns, "\u2713 " + LocaleController.getString(R.string.EveCorrectAnswer) + ": "
-                    + ans.correct
-                    + (!ans.getLocalizedCorrectText(hi).isEmpty() ? " — " + ans.getLocalizedCorrectText(hi) : ""));
-            correctAns.setBackground(Theme.createRoundRectDrawable(dp(10), Theme.multAlpha(0xFF2E9E5B, 0.11f)));
-
-            String explanation = ans.getLocalizedExplanation(hi);
-            if (!explanation.trim().isEmpty()) {
-                expToggleBtn.setVisibility(VISIBLE);
-                expToggleBtn.setText(expanded ? "\uD83D\uDCA1 Hide Explanation \u25B2" : "\uD83D\uDCA1 View Explanation \u25BC");
-                expToggleBtn.setOnClickListener(onToggleExp);
-                expView.setVisibility(expanded ? VISIBLE : GONE);
-                EveAnimatedEmojiHelper.bindText(expView, "\uD83D\uDCA1 " + LocaleController.getString(R.string.EveExplanation) + "\n" + explanation);
-            } else {
-                expToggleBtn.setVisibility(GONE);
-                expView.setVisibility(GONE);
-            }
-
-            bookmarkBtn.setText(LocaleController.getString(ans.isBookmarked ? R.string.EveBookmarked : R.string.EveBookmark));
-            bookmarkBtn.setOnClickListener(v -> onBookmark.accept(ans));
-            reportBtn.setOnClickListener(v -> onReport.accept(ans));
-            updateColors();
+            final int idx = position;
+            tv.setOnClickListener(v -> onPick.accept(idx));
         }
 
         @Override
-        public void updateColors() {
-            int accent = Theme.getColor(Theme.key_featuredStickers_addButton, resourcesProvider);
-            int grayBg = Theme.getColor(Theme.key_windowBackgroundGray, resourcesProvider);
-            int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, resourcesProvider);
-            int grayText = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, resourcesProvider);
+        public int getItemCount() {
+            return answers.size();
+        }
+    }
 
-            qHeader.setTextColor(grayText);
-            statusPill.setTextColor(statusColor);
-            statusPill.setBackground(Theme.createRoundRectDrawable(dp(8), Theme.multAlpha(statusColor, 0.14f)));
-            qText.setTextColor(black);
-            expToggleBtn.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText4, resourcesProvider));
-            expView.setTextColor(black);
-            expView.setBackground(Theme.createRoundRectDrawable(dp(10), Theme.multAlpha(accent, 0.08f)));
-
-            bookmarkBtn.setBackground(Theme.createRoundRectDrawable(dp(8), bookmarked ? accent : grayBg));
-            bookmarkBtn.setTextColor(bookmarked ? Theme.getColor(Theme.key_featuredStickers_buttonText, resourcesProvider) : black);
-            reportBtn.setBackground(Theme.createRoundRectDrawable(dp(8), grayBg));
-            reportBtn.setTextColor(black);
+    private static final class ResultCardFactory extends UItem.UItemFactory<LinearLayout> {
+        static {
+            setup(new ResultCardFactory());
         }
 
         @Override
-        public void addColorKeys(HashSet<Integer> colors) {
-            colors.add(Theme.key_featuredStickers_addButton);
-            colors.add(Theme.key_featuredStickers_buttonText);
-            colors.add(Theme.key_windowBackgroundGray);
-            colors.add(Theme.key_windowBackgroundWhiteBlackText);
-            colors.add(Theme.key_windowBackgroundWhiteGrayText);
+        public LinearLayout createView(Context context, RecyclerListView listView, int currentAccount, int classGuid, Theme.ResourcesProvider rp) {
+            LinearLayout layout = new LinearLayout(context);
+            layout.setOrientation(LinearLayout.VERTICAL);
+            layout.setTag(rp);
+            return layout;
         }
 
-        static final class Payload {
-            final EveExamModels.AttemptAnswerReview ans;
-            final boolean hi;
-            final boolean expanded;
-            final View.OnClickListener onToggleExp;
-            final ReviewCallback onBookmark;
-            final ReviewCallback onReport;
-
-            Payload(EveExamModels.AttemptAnswerReview ans, boolean hi, boolean expanded, View.OnClickListener onToggleExp, ReviewCallback onBookmark, ReviewCallback onReport) {
-                this.ans = ans;
-                this.hi = hi;
-                this.expanded = expanded;
-                this.onToggleExp = onToggleExp;
-                this.onBookmark = onBookmark;
-                this.onReport = onReport;
+        @Override
+        public void bindView(View view, UItem item, boolean divider, UniversalAdapter adapter, UniversalRecyclerView listView) {
+            if (view instanceof LinearLayout && item.object instanceof CardBinder) {
+                LinearLayout root = (LinearLayout) view;
+                root.removeAllViews();
+                Theme.ResourcesProvider rp = root.getTag() instanceof Theme.ResourcesProvider
+                        ? (Theme.ResourcesProvider) root.getTag()
+                        : null;
+                ((CardBinder) item.object).bind(root, rp);
             }
         }
 
-        static final class Factory extends UItem.UItemFactory<AnswerReviewView> {
-            static { setup(new Factory()); }
+        @Override
+        public boolean isClickable() {
+            return false;
+        }
 
-            @Override
-            public AnswerReviewView createView(Context context, RecyclerListView listView, int currentAccount, int classGuid, Theme.ResourcesProvider rp) {
-                return new AnswerReviewView(context, rp);
-            }
+        @Override
+        public boolean equals(UItem a, UItem b) {
+            return a.id == b.id;
+        }
 
-            @Override
-            public void bindView(View view, UItem item, boolean divider, UniversalAdapter adapter, UniversalRecyclerView listView) {
-                if (item.object instanceof Payload) {
-                    Payload p = (Payload) item.object;
-                    ((AnswerReviewView) view).bind(p.ans, p.hi, p.expanded, p.onToggleExp, p.onBookmark, p.onReport);
-                }
+        @Override
+        public boolean contentsEquals(UItem a, UItem b) {
+            if (!(a.object instanceof CardBinder) || !(b.object instanceof CardBinder)) {
+                return Objects.equals(a.object, b.object);
             }
+            return TextUtils.equals(((CardBinder) a.object).key(), ((CardBinder) b.object).key());
+        }
 
-            @Override
-            public boolean equals(UItem a, UItem b) {
-                return a.id == b.id;
-            }
-
-            @Override
-            public boolean contentsEquals(UItem a, UItem b) {
-                if (!(a.object instanceof Payload) || !(b.object instanceof Payload)) {
-                    return Objects.equals(a.object, b.object);
-                }
-                Payload pa = (Payload) a.object;
-                Payload pb = (Payload) b.object;
-                return pa.hi == pb.hi
-                        && pa.expanded == pb.expanded
-                        && pa.ans.isBookmarked == pb.ans.isBookmarked
-                        && TextUtils.equals(pa.ans.questionId, pb.ans.questionId);
-            }
-
-            static UItem of(int id, EveExamModels.AttemptAnswerReview ans, boolean hi, boolean expanded, View.OnClickListener onToggleExp, ReviewCallback onBookmark, ReviewCallback onReport) {
-                UItem item = UItem.ofFactory(Factory.class);
-                item.id = id;
-                item.object = new Payload(ans, hi, expanded, onToggleExp, onBookmark, onReport);
-                return item;
-            }
+        static UItem of(int id, CardBinder binder) {
+            UItem item = UItem.ofFactory(ResultCardFactory.class);
+            item.id = id;
+            item.object = binder;
+            return item;
         }
     }
 }
