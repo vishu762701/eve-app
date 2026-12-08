@@ -42,7 +42,6 @@ import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalRecyclerView;
 import org.telegram.ui.eve.admin.EveAdminUiChrome;
-import org.telegram.ui.eve.admin.EveAnimatedEmojiHelper;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -419,9 +418,7 @@ public class EveResultDetailFragment extends BaseFragment {
             titleStr = "Analytics & Insights";
         }
         String rawSub = result != null && !TextUtils.isEmpty(result.examName) ? result.examName : (test != null ? test.getDisplayTitle() : null);
-        CharSequence sub = !TextUtils.isEmpty(rawSub)
-                ? EveAnimatedEmojiHelper.decode(rawSub, simpleActionBar != null ? simpleActionBar.getSubtitleFontMetricsInt() : null)
-                : null;
+        String sub = !TextUtils.isEmpty(rawSub) ? rawSub : null;
 
         EveAdminUiChrome.Chrome chrome = EveAdminUiChrome.setup(
                 this,
