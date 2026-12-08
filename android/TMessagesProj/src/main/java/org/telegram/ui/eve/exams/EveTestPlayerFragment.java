@@ -5,41 +5,44 @@ import static org.telegram.messenger.AndroidUtilities.dp;
 import android.app.Activity;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.res.ColorStateList;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
 import android.graphics.RectF;
-import android.graphics.drawable.ClipDrawable;
-import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.LayerDrawable;
+import android.graphics.drawable.ShapeDrawable;
+import android.graphics.drawable.shapes.RoundRectShape;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
-import android.text.TextPaint;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.ProgressBar;
 import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.core.graphics.ColorUtils;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.recyclerview.widget.GridLayoutManager;
 import androidx.recyclerview.widget.LinearLayoutManager;
+import androidx.recyclerview.widget.PagerSnapHelper;
 import androidx.recyclerview.widget.RecyclerView;
 
 import org.json.JSONArray;
@@ -50,17 +53,21 @@ import org.telegram.messenger.FileLog;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.ActionBar;
+import org.telegram.ui.ActionBar.ActionBarMenu;
+import org.telegram.ui.ActionBar.ActionBarMenuItem;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.BottomSheet;
-import org.telegram.ui.ActionBar.SimpleActionBarMenu;
-import org.telegram.ui.ActionBar.SimpleActionBarMenuItem;
 import org.telegram.ui.ActionBar.Theme;
+import org.telegram.ui.Cells.BaseCell;
 import org.telegram.ui.Components.BulletinFactory;
+import org.telegram.ui.Components.ButtonBounce;
 import org.telegram.ui.Components.LayoutHelper;
+import org.telegram.ui.Components.RadialProgressView;
+import org.telegram.ui.Components.RadioButton;
+import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.SizeNotifierFrameLayout;
 import org.telegram.ui.eve.admin.EveAnimatedEmojiHelper;
-import org.telegram.ui.eve.admin.EveAdminUiChrome;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -73,18 +80,30 @@ import java.util.Set;
 
 /**
  * Interactive server-backed MCQ player inside Telegram's BaseFragment architecture.
- * Supports Question Palette bottom sheet, section filtering, mark for review, answer persistence,
- * English/Hindi toggle, monotonic countdown timer pill, question reporting, and server grading.
+ * Provides a focused Telegram ActionBar with compact circular countdown timer,
+ * 52dp horizontal question palette strip, full-width swipeable question pages with
+ * per-question timer/bookmark/report controls, 4 spacious radio option tiles,
+ * a 2x2 bottom action bar, and mid-test bilingual (EN <-> HI) switching.
  */
 public class EveTestPlayerFragment extends BaseFragment {
 
     private static final String PREFS_DRAFTS = "eve_test_drafts";
+    private static final String PAYLOAD_REFRESH = "refresh";
     private static final int ID_TOGGLE_LANG = 1;
     private static final int ID_PALETTE_MENU = 2;
     private static final int ID_SUBMIT_MENU = 3;
+    private static final String[] OPTION_LETTERS = new String[] { "A", "B", "C", "D" };
 
     public enum PaletteState {
         UNVISITED,
+        ANSWERED,
+        MARKED,
+        ANSWERED_AND_MARKED
+    }
+
+    public enum DetailedPaletteState {
+        UNATTEMPTED,
+        VISITED,
         ANSWERED,
         MARKED,
         ANSWERED_AND_MARKED
@@ -103,8 +122,41 @@ public class EveTestPlayerFragment extends BaseFragment {
         return PaletteState.UNVISITED;
     }
 
+    public static DetailedPaletteState resolveDetailedPaletteState(boolean answered, boolean marked, boolean visited) {
+        if (answered && marked) {
+            return DetailedPaletteState.ANSWERED_AND_MARKED;
+        }
+        if (marked) {
+            return DetailedPaletteState.MARKED;
+        }
+        if (answered) {
+            return DetailedPaletteState.ANSWERED;
+        }
+        return visited ? DetailedPaletteState.VISITED : DetailedPaletteState.UNATTEMPTED;
+    }
+
     public static boolean isLowTimeWarning(int secondsLeft, int timeLimitSeconds) {
         return timeLimitSeconds > 0 && secondsLeft <= 120;
+    }
+
+    @NonNull
+    public static String formatCountdownTime(int secondsLeft) {
+        int safe = Math.max(0, secondsLeft);
+        int hrs = safe / 3600;
+        int mins = (safe % 3600) / 60;
+        int secs = safe % 60;
+        if (hrs > 0) {
+            return String.format(Locale.US, "%d:%02d:%02d", hrs, mins, secs);
+        }
+        return String.format(Locale.US, "%02d:%02d", mins, secs);
+    }
+
+    @NonNull
+    public static String formatPerQuestionTime(int totalSeconds) {
+        int safe = Math.max(0, totalSeconds);
+        int mins = safe / 60;
+        int secs = safe % 60;
+        return String.format(Locale.US, "%d:%02d", mins, secs);
     }
 
     public static String validateStartupSession(String attemptKey, EveExamModels.StartAttemptResult res, String error) {
@@ -137,6 +189,7 @@ public class EveTestPlayerFragment extends BaseFragment {
     private final Map<String, String> selectedAnswers = new HashMap<>();
     private final Set<String> markedForReview = new HashSet<>();
     private final Set<String> bookmarkedIds = new HashSet<>();
+    private final Set<String> visitedIds = new HashSet<>();
     private final Map<String, Integer> perQuestionSeconds = new HashMap<>();
 
     private List<EveExamModels.TestQuestion> allQuestions = new ArrayList<>();
@@ -159,14 +212,17 @@ public class EveTestPlayerFragment extends BaseFragment {
             return false;
         }
     }
+
     private boolean submitting = false;
     private boolean finishedAttempt = false;
     private volatile boolean destroyed = false;
     private int navBarHeight = 0;
+    private int programmaticTargetFilteredPos = -1;
 
+    private SizeNotifierFrameLayout rootFrame;
     private LinearLayout mainColumn;
     private View actionBarDivider;
-    private ProgressBar loadingBar;
+    private RadialProgressView loadingBar;
     private TextView statusMessageView;
     private LinearLayout errorCard;
     private TextView errorTitleView;
@@ -174,32 +230,31 @@ public class EveTestPlayerFragment extends BaseFragment {
     private TextView errorRetryBtn;
     private TextView errorBackBtn;
     private LinearLayout contentContainer;
-    private LinearLayout statusHeaderStrip;
-    private TextView statusStripText;
-    private CircularTimerView circularTimerView;
-    private ProgressBar questionProgressBar;
-    private RecyclerView inlinePaletteView;
+    private TextView offlineBanner;
+    private FrameLayout paletteStripContainer;
+    private RecyclerListView inlinePaletteView;
     private PaletteAdapter inlinePaletteAdapter;
     private View statusDivider;
     private HorizontalScrollView sectionStripScroll;
     private LinearLayout sectionStripLayout;
-    private ScrollView questionScrollView;
-    private LinearLayout questionCard;
-    private TextView questionMetaView;
-    private TextView questionTextView;
-    private final LinearLayout[] optionCards = new LinearLayout[4];
-    private final TextView[] optionBadges = new TextView[4];
-    private final TextView[] optionTexts = new TextView[4];
+    private View sectionDivider;
+    private RecyclerListView questionPager;
+    private LinearLayoutManager questionPagerLayoutManager;
+    private PagerSnapHelper questionSnapHelper;
+    private QuestionPagerAdapter questionPagerAdapter;
     private View footerDivider;
     private LinearLayout footerBar;
-    private TextView prevBtn;
     private TextView reviewBtn;
     private TextView clearBtn;
-    private ImageView bookmarkBtn;
-    private ImageView reportBtn;
+    private TextView prevBtn;
     private TextView nextBtn;
-    private TextView langPillBtn;
-    private SimpleActionBarMenuItem langMenuItem;
+
+    private LinearLayout timerContainer;
+    private CircularTimerView circularTimerView;
+    private TextView timerReadoutView;
+    private ActionBarMenuItem langMenuItem;
+    private ActionBarMenuItem paletteMenuItem;
+    private ActionBarMenuItem submitMenuItem;
 
     private final Runnable timerRunnable = new Runnable() {
         @Override
@@ -207,14 +262,16 @@ public class EveTestPlayerFragment extends BaseFragment {
             if (destroyed) {
                 return;
             }
-            if (!finishedAttempt && !submitting && timeLimitSeconds > 0 && timerAnchorElapsedMs > 0L) {
-                long elapsedSec = (SystemClock.elapsedRealtime() - timerAnchorElapsedMs) / 1000L;
-                int left = Math.max(0, remainingSeconds - (int) elapsedSec);
-                updateTimerPill(left);
-                if (left <= 0) {
-                    performSubmit(true);
-                    return;
+            if (!finishedAttempt && !submitting) {
+                if (timeLimitSeconds > 0 && timerAnchorElapsedMs > 0L) {
+                    int left = computeSecondsLeft();
+                    updateTimerPill(left);
+                    if (left <= 0) {
+                        performSubmit(true);
+                        return;
+                    }
                 }
+                updateVisiblePageTimer();
             }
             timerHandler.postDelayed(this, 1000L);
         }
@@ -252,11 +309,6 @@ public class EveTestPlayerFragment extends BaseFragment {
 
     @Override
     protected boolean useSimpleActionBar() {
-        return true;
-    }
-
-    @Override
-    protected boolean useFadeDrawableForActionBar() {
         return false;
     }
 
@@ -268,6 +320,17 @@ public class EveTestPlayerFragment extends BaseFragment {
     @Override
     public boolean drawEdgeNavigationBar() {
         return false;
+    }
+
+    @Override
+    public boolean isLightStatusBar() {
+        int bg = Theme.getColor(Theme.key_windowBackgroundWhite, getResourceProvider());
+        return ColorUtils.calculateLuminance(bg) > 0.7f;
+    }
+
+    @Override
+    public boolean isSwipeBackEnabled(MotionEvent event) {
+        return finishedAttempt || allQuestions.isEmpty();
     }
 
     @NonNull
@@ -304,7 +367,7 @@ public class EveTestPlayerFragment extends BaseFragment {
         fallback.setOrientation(LinearLayout.VERTICAL);
         fallback.setGravity(Gravity.CENTER);
         fallback.setPadding(dp(24), dp(24), dp(24), dp(24));
-        fallback.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundGray, rp));
+        fallback.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite, rp));
 
         TextView title = new TextView(context);
         title.setText("Unable to open mock test");
@@ -322,24 +385,26 @@ public class EveTestPlayerFragment extends BaseFragment {
         msg.setGravity(Gravity.CENTER);
         fallback.addView(msg, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 18));
 
-        TextView retryBtn = createActionButton(context, "Retry", true);
+        TextView retryBtn = createActionButton(context, "Retry");
+        styleActionButton(retryBtn, true, false);
         retryBtn.setOnClickListener(v -> {
             if (getParentActivity() != null) {
                 try {
                     View rebuilt = createPlayerViewInternal(getParentActivity());
                     if (rebuilt != null && getParentLayout() != null) {
-                        presentFragment(new EveTestPlayerFragment(exam, test), true);
+                        presentFragment(new EveTestPlayerFragment(exam, test, preferHindi), true);
                     }
                 } catch (Throwable t) {
                     FileLog.e("EveTestPlayerFragment fallback retry failed", t);
                 }
             }
         });
-        fallback.addView(retryBtn, LayoutHelper.createLinear(180, 42, 0, 0, 0, 10));
+        fallback.addView(retryBtn, LayoutHelper.createLinear(180, 44, 0, 0, 0, 10));
 
-        TextView backBtn = createActionButton(context, "Go Back", false);
+        TextView backBtn = createActionButton(context, "Go Back");
+        styleActionButton(backBtn, false, false);
         backBtn.setOnClickListener(v -> finishFragment());
-        fallback.addView(backBtn, LayoutHelper.createLinear(180, 42));
+        fallback.addView(backBtn, LayoutHelper.createLinear(180, 44));
         fragmentView = fallback;
         return fallback;
     }
@@ -348,7 +413,7 @@ public class EveTestPlayerFragment extends BaseFragment {
         String title = resolveSafeTitle(exam, test);
         Theme.ResourcesProvider rp = getResourceProvider();
 
-        SizeNotifierFrameLayout rootFrame = new SizeNotifierFrameLayout(context) {
+        rootFrame = new SizeNotifierFrameLayout(context) {
             @Override
             protected void dispatchDraw(Canvas canvas) {
                 super.dispatchDraw(canvas);
@@ -361,28 +426,25 @@ public class EveTestPlayerFragment extends BaseFragment {
             @Override
             public void updateColors() {
                 super.updateColors();
-                setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundGray, rp));
-                if (simpleActionBar != null) {
-                    simpleActionBar.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite, rp));
-                    simpleActionBar.updateColors();
-                }
                 applyThemeColors();
             }
         };
-        rootFrame.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundGray, rp));
 
         mainColumn = new LinearLayout(context);
         mainColumn.setOrientation(LinearLayout.VERTICAL);
         rootFrame.addView(mainColumn, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
 
-        loadingBar = new ProgressBar(context);
-        mainColumn.addView(loadingBar, LayoutHelper.createLinear(48, 48, Gravity.CENTER, 0, 48, 0, 12));
+        actionBarDivider = new View(context);
+        mainColumn.addView(actionBarDivider, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 1));
+
+        loadingBar = new RadialProgressView(context, rp);
+        loadingBar.setSize(dp(36));
+        mainColumn.addView(loadingBar, LayoutHelper.createLinear(44, 44, Gravity.CENTER_HORIZONTAL, 0, 56, 0, 12));
 
         statusMessageView = new TextView(context);
-        statusMessageView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp));
         statusMessageView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
         statusMessageView.setGravity(Gravity.CENTER);
-        statusMessageView.setPadding(dp(24), dp(12), dp(24), dp(12));
+        statusMessageView.setPadding(dp(24), dp(8), dp(24), dp(12));
         mainColumn.addView(statusMessageView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
         errorCard = new LinearLayout(context);
@@ -409,59 +471,39 @@ public class EveTestPlayerFragment extends BaseFragment {
         errorActions.setGravity(Gravity.CENTER);
         errorCard.addView(errorActions, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
-        errorRetryBtn = createActionButton(context, "Retry", true);
+        errorRetryBtn = createActionButton(context, "Retry");
         errorRetryBtn.setOnClickListener(v -> startTestSession());
-        errorActions.addView(errorRetryBtn, LayoutHelper.createLinear(0, 42, 1f, 0, 0, 8, 0));
+        errorActions.addView(errorRetryBtn, LayoutHelper.createLinear(0, 44, 1f, 0, 0, 8, 0));
 
-        errorBackBtn = createActionButton(context, "Go Back", false);
+        errorBackBtn = createActionButton(context, "Go Back");
         errorBackBtn.setOnClickListener(v -> finishFragment());
-        errorActions.addView(errorBackBtn, LayoutHelper.createLinear(0, 42, 1f, 8, 0, 0, 0));
+        errorActions.addView(errorBackBtn, LayoutHelper.createLinear(0, 44, 1f, 8, 0, 0, 0));
 
         contentContainer = new LinearLayout(context);
         contentContainer.setOrientation(LinearLayout.VERTICAL);
         contentContainer.setVisibility(View.GONE);
         mainColumn.addView(contentContainer, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 0, 1f));
 
-        // Status strip + Circular Timer + thin smooth ProgressBar + inline interactive Palette
-        statusHeaderStrip = new LinearLayout(context);
-        statusHeaderStrip.setOrientation(LinearLayout.VERTICAL);
-        statusHeaderStrip.setPadding(dp(14), dp(10), dp(14), dp(8));
-        contentContainer.addView(statusHeaderStrip, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        offlineBanner = new TextView(context);
+        offlineBanner.setText("Offline mode \u2022 Answers saved locally");
+        offlineBanner.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+        offlineBanner.setTypeface(AndroidUtilities.bold());
+        offlineBanner.setGravity(Gravity.CENTER);
+        offlineBanner.setPadding(dp(16), dp(6), dp(16), dp(6));
+        offlineBanner.setVisibility(View.GONE);
+        contentContainer.addView(offlineBanner, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
-        LinearLayout topStatusRow = new LinearLayout(context);
-        topStatusRow.setOrientation(LinearLayout.HORIZONTAL);
-        topStatusRow.setGravity(Gravity.CENTER_VERTICAL);
-        statusHeaderStrip.addView(topStatusRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
+        paletteStripContainer = new FrameLayout(context);
+        contentContainer.addView(paletteStripContainer, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 52));
 
-        statusStripText = new TextView(context);
-        statusStripText.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
-        statusStripText.setTypeface(AndroidUtilities.bold());
-        statusStripText.setSingleLine(true);
-        statusStripText.setEllipsize(TextUtils.TruncateAt.END);
-        topStatusRow.addView(statusStripText, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, 0, 0, 8, 0));
-
-        langPillBtn = new TextView(context);
-        langPillBtn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
-        langPillBtn.setTypeface(AndroidUtilities.bold());
-        langPillBtn.setPadding(dp(10), dp(5), dp(10), dp(5));
-        langPillBtn.setVisibility(View.GONE);
-        langPillBtn.setOnClickListener(v -> toggleQuestionLanguage());
-        topStatusRow.addView(langPillBtn, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 8, 0));
-
-        circularTimerView = new CircularTimerView(context, rp);
-        circularTimerView.setOnClickListener(v -> showQuestionPaletteSheet());
-        topStatusRow.addView(circularTimerView, LayoutHelper.createLinear(52, 52));
-
-        questionProgressBar = new ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal);
-        questionProgressBar.setMax(1000);
-        statusHeaderStrip.addView(questionProgressBar, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 4, 0, 0, 0, 8));
-
-        inlinePaletteView = new RecyclerView(context);
+        inlinePaletteView = new RecyclerListView(context, rp);
         inlinePaletteView.setLayoutManager(new LinearLayoutManager(context, LinearLayoutManager.HORIZONTAL, false));
         inlinePaletteView.setClipToPadding(false);
+        inlinePaletteView.setPadding(dp(12), dp(6), dp(12), dp(6));
+        inlinePaletteView.setOverScrollMode(View.OVER_SCROLL_NEVER);
         inlinePaletteAdapter = new PaletteAdapter(true, null);
         inlinePaletteView.setAdapter(inlinePaletteAdapter);
-        statusHeaderStrip.addView(inlinePaletteView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 44));
+        paletteStripContainer.addView(inlinePaletteView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.CENTER_VERTICAL));
 
         statusDivider = new View(context);
         contentContainer.addView(statusDivider, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 1));
@@ -471,94 +513,73 @@ public class EveTestPlayerFragment extends BaseFragment {
         sectionStripScroll.setVisibility(View.GONE);
         sectionStripLayout = new LinearLayout(context);
         sectionStripLayout.setOrientation(LinearLayout.HORIZONTAL);
-        sectionStripLayout.setPadding(dp(12), dp(8), dp(12), dp(4));
+        sectionStripLayout.setPadding(dp(14), dp(8), dp(14), dp(8));
         sectionStripScroll.addView(sectionStripLayout);
         contentContainer.addView(sectionStripScroll, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
-        questionScrollView = new ScrollView(context);
-        questionScrollView.setClipToPadding(false);
-        questionScrollView.setPadding(dp(12), dp(12), dp(12), dp(16));
-        contentContainer.addView(questionScrollView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 0, 1f));
+        sectionDivider = new View(context);
+        sectionDivider.setVisibility(View.GONE);
+        contentContainer.addView(sectionDivider, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 1));
 
-        questionCard = new LinearLayout(context);
-        questionCard.setOrientation(LinearLayout.VERTICAL);
-        questionCard.setPadding(dp(16), dp(16), dp(16), dp(18));
-        questionScrollView.addView(questionCard, LayoutHelper.createScroll(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP));
+        questionPager = new RecyclerListView(context, rp) {
+            @Override
+            protected boolean allowSelectChildAtPosition(float x, float y) {
+                return false;
+            }
 
-        questionMetaView = new TextView(context);
-        questionMetaView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
-        questionMetaView.setTypeface(AndroidUtilities.bold());
-        questionCard.addView(questionMetaView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
-
-        questionTextView = EveAnimatedEmojiHelper.createEmojiTextView(context);
-        questionTextView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
-        questionTextView.setLineSpacing(dp(4), 1f);
-        questionCard.addView(questionTextView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 16));
-
-        String[] letters = new String[] { "A", "B", "C", "D" };
-        for (int i = 0; i < 4; i++) {
-            final int optionIdx = i;
-            final String letter = letters[i];
-            LinearLayout card = new LinearLayout(context);
-            card.setOrientation(LinearLayout.HORIZONTAL);
-            card.setGravity(Gravity.CENTER_VERTICAL);
-            card.setPadding(dp(12), dp(12), dp(12), dp(12));
-            card.setOnClickListener(v -> selectOption(letter));
-
-            TextView badge = new TextView(context);
-            badge.setText(letter);
-            badge.setGravity(Gravity.CENTER);
-            badge.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
-            badge.setTypeface(AndroidUtilities.bold());
-            card.addView(badge, LayoutHelper.createLinear(30, 30, 0, 0, 12, 0));
-
-            TextView text = EveAnimatedEmojiHelper.createEmojiTextView(context);
-            text.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
-            text.setLineSpacing(dp(2), 1f);
-            card.addView(text, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
-
-            optionCards[optionIdx] = card;
-            optionBadges[optionIdx] = badge;
-            optionTexts[optionIdx] = text;
-            questionCard.addView(card, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 10));
-        }
+            @Override
+            protected boolean allowSelectChildAtPosition(View child) {
+                return false;
+            }
+        };
+        questionPager.setDisableHighlightState(true);
+        questionPager.setItemAnimator(null);
+        questionPager.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        questionPagerLayoutManager = new LinearLayoutManager(context, LinearLayoutManager.HORIZONTAL, false);
+        questionPager.setLayoutManager(questionPagerLayoutManager);
+        questionSnapHelper = new PagerSnapHelper();
+        questionSnapHelper.attachToRecyclerView(questionPager);
+        questionPagerAdapter = new QuestionPagerAdapter();
+        questionPager.setAdapter(questionPagerAdapter);
+        questionPager.addOnScrollListener(new RecyclerView.OnScrollListener() {
+            @Override
+            public void onScrollStateChanged(@NonNull RecyclerView recyclerView, int newState) {
+                if (newState == RecyclerView.SCROLL_STATE_IDLE) {
+                    onQuestionPagerSettled();
+                }
+            }
+        });
+        contentContainer.addView(questionPager, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 0, 1f));
 
         footerDivider = new View(context);
         contentContainer.addView(footerDivider, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 1));
 
         footerBar = new LinearLayout(context);
-        footerBar.setOrientation(LinearLayout.HORIZONTAL);
-        footerBar.setGravity(Gravity.CENTER_VERTICAL);
-        footerBar.setPadding(dp(8), dp(8), dp(8), dp(8));
+        footerBar.setOrientation(LinearLayout.VERTICAL);
+        footerBar.setPadding(dp(12), dp(10), dp(12), dp(10));
         contentContainer.addView(footerBar, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
-        prevBtn = createActionButton(context, LocaleController.getString(R.string.EvePrevious), false);
-        prevBtn.setOnClickListener(v -> navigateRelative(-1));
-        footerBar.addView(prevBtn, LayoutHelper.createLinear(0, 40, 0.9f, 3, 0, 3, 0));
+        LinearLayout row1 = new LinearLayout(context);
+        row1.setOrientation(LinearLayout.HORIZONTAL);
+        footerBar.addView(row1, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
 
-        reviewBtn = createActionButton(context, "Mark", false);
+        reviewBtn = createActionButton(context, "Mark Review");
         reviewBtn.setOnClickListener(v -> toggleReviewForCurrent());
-        footerBar.addView(reviewBtn, LayoutHelper.createLinear(0, 40, 0.9f, 3, 0, 3, 0));
+        row1.addView(reviewBtn, LayoutHelper.createLinear(0, 44, 1f, 0, 0, 6, 0));
 
-        clearBtn = createActionButton(context, "Clear", false);
+        clearBtn = createActionButton(context, LocaleController.getString(R.string.EveClearResponse));
         clearBtn.setOnClickListener(v -> clearCurrentAnswer());
-        footerBar.addView(clearBtn, LayoutHelper.createLinear(0, 40, 0.8f, 3, 0, 3, 0));
+        row1.addView(clearBtn, LayoutHelper.createLinear(0, 44, 1f, 6, 0, 0, 0));
 
-        reportBtn = new ImageView(context);
-        reportBtn.setScaleType(ImageView.ScaleType.CENTER);
-        reportBtn.setImageResource(R.drawable.msg_report);
-        reportBtn.setContentDescription(LocaleController.getString(R.string.EveReportQuestion));
-        reportBtn.setOnClickListener(v -> showReportCurrentQuestionDialog());
-        footerBar.addView(reportBtn, LayoutHelper.createLinear(38, 40, 2, 0, 2, 0));
+        LinearLayout row2 = new LinearLayout(context);
+        row2.setOrientation(LinearLayout.HORIZONTAL);
+        footerBar.addView(row2, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
-        bookmarkBtn = new ImageView(context);
-        bookmarkBtn.setScaleType(ImageView.ScaleType.CENTER);
-        bookmarkBtn.setImageResource(R.drawable.outline_saved_24);
-        bookmarkBtn.setContentDescription(LocaleController.getString(R.string.EveBookmark));
-        bookmarkBtn.setOnClickListener(v -> toggleBookmarkForCurrent());
-        footerBar.addView(bookmarkBtn, LayoutHelper.createLinear(38, 40, 2, 0, 2, 0));
+        prevBtn = createActionButton(context, LocaleController.getString(R.string.EvePrevious));
+        prevBtn.setOnClickListener(v -> navigateRelative(-1));
+        row2.addView(prevBtn, LayoutHelper.createLinear(0, 44, 1f, 0, 0, 6, 0));
 
-        nextBtn = createActionButton(context, LocaleController.getString(R.string.EveSaveAndNext), true);
+        nextBtn = createActionButton(context, LocaleController.getString(R.string.EveNext));
         nextBtn.setOnClickListener(v -> {
             if (isLastFilteredQuestion()) {
                 promptSubmitConfirmation();
@@ -566,45 +587,9 @@ public class EveTestPlayerFragment extends BaseFragment {
                 navigateRelative(1);
             }
         });
-        footerBar.addView(nextBtn, LayoutHelper.createLinear(0, 40, 1.15f, 3, 0, 3, 0));
+        row2.addView(nextBtn, LayoutHelper.createLinear(0, 44, 1f, 6, 0, 0, 0));
 
-        actionBarDivider = new View(context);
-        mainColumn.addView(actionBarDivider, 0, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 1));
-
-        if (simpleActionBar != null) {
-            simpleActionBar.setBackButtonImage(R.drawable.ic_ab_back);
-            CharSequence decodedTitle;
-            try {
-                decodedTitle = EveAnimatedEmojiHelper.decode(title, simpleActionBar.getTitleFontMetricsInt());
-            } catch (Throwable ignored) {
-                decodedTitle = EveAnimatedEmojiHelper.stripMarkupToPlainText(title);
-            }
-            simpleActionBar.setTitle(decodedTitle);
-            simpleActionBar.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite, rp));
-            simpleActionBar.setActionBarMenuOnItemClick(new ActionBar.ActionBarMenuOnItemClick() {
-                @Override
-                public void onItemClick(int id) {
-                    if (id == -1) {
-                        onBackPressed(true);
-                    } else if (id == ID_TOGGLE_LANG) {
-                        toggleQuestionLanguage();
-                    } else if (id == ID_PALETTE_MENU) {
-                        showQuestionPaletteSheet();
-                    } else if (id == ID_SUBMIT_MENU) {
-                        promptSubmitConfirmation();
-                    }
-                }
-            });
-            SimpleActionBarMenu menu = simpleActionBar.createMenu();
-            langMenuItem = menu.addItem(ID_TOGGLE_LANG, R.drawable.msg_translate, rp);
-            langMenuItem.setVisibility(View.GONE);
-            menu.addItem(ID_PALETTE_MENU, R.drawable.msg_palette, rp);
-            SimpleActionBarMenuItem submitItem = menu.addItem(ID_SUBMIT_MENU, R.drawable.ic_ab_done, rp);
-            submitItem.setContentDescription(LocaleController.getString(R.string.EveSubmitTest));
-
-            AndroidUtilities.removeFromParent(simpleActionBar);
-            rootFrame.addView(simpleActionBar, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.FILL_HORIZONTAL | Gravity.TOP));
-        }
+        setupActionBar(context, title, rp);
 
         mainColumn.setPadding(0, AndroidUtilities.statusBarHeight + ActionBar.getCurrentActionBarHeight(), 0, 0);
         ViewCompat.setOnApplyWindowInsetsListener(rootFrame, (v, insets) -> {
@@ -615,104 +600,149 @@ public class EveTestPlayerFragment extends BaseFragment {
         });
 
         applyThemeColors();
+        updateOfflineBannerVisibility();
         fragmentView = rootFrame;
         startTestSession();
         return rootFrame;
     }
 
+    private void setupActionBar(Context context, String title, Theme.ResourcesProvider rp) {
+        if (actionBar == null) {
+            actionBar = createActionBar(context);
+        }
+        actionBar.setAddToContainer(false);
+        actionBar.setCastShadows(false);
+        actionBar.setOccupyStatusBar(true);
+        actionBar.setBackButtonImage(R.drawable.ic_ab_back);
+
+        CharSequence decodedTitle;
+        try {
+            decodedTitle = EveAnimatedEmojiHelper.decode(title, actionBar.getTitleFontMetricsInt());
+        } catch (Throwable ignored) {
+            decodedTitle = EveAnimatedEmojiHelper.stripMarkupToPlainText(title);
+        }
+        actionBar.setTitle(decodedTitle);
+        actionBar.setActionBarMenuOnItemClick(new ActionBar.ActionBarMenuOnItemClick() {
+            @Override
+            public void onItemClick(int id) {
+                if (id == -1) {
+                    onBackPressed(true);
+                } else if (id == ID_TOGGLE_LANG) {
+                    toggleQuestionLanguage();
+                } else if (id == ID_PALETTE_MENU) {
+                    showQuestionPaletteSheet();
+                } else if (id == ID_SUBMIT_MENU) {
+                    promptSubmitConfirmation();
+                }
+            }
+        });
+
+        ActionBarMenu menu = actionBar.createMenu();
+        menu.removeAllViews();
+
+        timerContainer = new LinearLayout(context);
+        timerContainer.setOrientation(LinearLayout.HORIZONTAL);
+        timerContainer.setGravity(Gravity.CENTER_VERTICAL);
+        timerContainer.setPadding(dp(8), dp(4), dp(10), dp(4));
+        timerContainer.setVisibility(View.GONE);
+        timerContainer.setOnClickListener(v -> showQuestionPaletteSheet());
+
+        circularTimerView = new CircularTimerView(context, rp);
+        circularTimerView.setShowCenterText(false);
+        timerContainer.addView(circularTimerView, LayoutHelper.createLinear(20, 20, Gravity.CENTER_VERTICAL, 0, 0, 6, 0));
+
+        timerReadoutView = new TextView(context);
+        timerReadoutView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+        timerReadoutView.setTypeface(AndroidUtilities.bold());
+        timerReadoutView.setSingleLine(true);
+        timerReadoutView.setText("00:00");
+        timerContainer.addView(timerReadoutView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL));
+
+        menu.addView(timerContainer, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, 32, Gravity.CENTER_VERTICAL, 0, 0, 2, 0));
+
+        langMenuItem = menu.addItem(ID_TOGGLE_LANG, preferHindi ? "HI" : "EN");
+        if (langMenuItem.getTextView() != null) {
+            langMenuItem.getTextView().setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+            langMenuItem.getTextView().setPadding(dp(8), 0, dp(8), 0);
+        }
+        langMenuItem.setContentDescription("Switch Language");
+        langMenuItem.setVisibility(View.GONE);
+
+        paletteMenuItem = menu.addItemWithWidth(ID_PALETTE_MENU, R.drawable.msg_palette, dp(40), "Question Palette");
+        submitMenuItem = menu.addItemWithWidth(ID_SUBMIT_MENU, R.drawable.ic_ab_done, dp(40), LocaleController.getString(R.string.EveSubmitTest));
+
+        AndroidUtilities.removeFromParent(actionBar);
+        rootFrame.addView(actionBar, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.FILL_HORIZONTAL | Gravity.TOP));
+    }
+
     private void applyThemeColors() {
         Theme.ResourcesProvider rp = getResourceProvider();
         int white = Theme.getColor(Theme.key_windowBackgroundWhite, rp);
-        int gray = Theme.getColor(Theme.key_windowBackgroundGray, rp);
         int divider = Theme.getColor(Theme.key_divider, rp);
         int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
         int grayText = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
         int accent = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
+        int orange = Theme.getColor(Theme.key_color_orange, rp);
+        int selector = Theme.getColor(Theme.key_listSelector, rp);
 
-        if (simpleActionBar != null) simpleActionBar.setBackgroundColor(white);
-        if (actionBarDivider != null) actionBarDivider.setBackgroundColor(divider);
-        if (statusHeaderStrip != null) statusHeaderStrip.setBackgroundColor(white);
-        if (statusStripText != null) statusStripText.setTextColor(grayText);
-        if (langPillBtn != null) {
-            int blue = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText4, rp);
-            langPillBtn.setTextColor(blue);
-            langPillBtn.setBackground(Theme.createRoundRectDrawable(dp(10), Theme.multAlpha(blue, 0.12f)));
-            langPillBtn.setText(preferHindi ? "HI ↔ EN" : "EN ↔ HI");
+        if (rootFrame != null) rootFrame.setBackgroundColor(white);
+        if (mainColumn != null) mainColumn.setBackgroundColor(white);
+        if (contentContainer != null) contentContainer.setBackgroundColor(white);
+        if (actionBar != null) {
+            actionBar.setBackgroundColor(white);
+            actionBar.setTitleColor(black);
+            actionBar.setSubtitleColor(grayText);
+            actionBar.setItemsColor(black, false);
+            actionBar.setItemsBackgroundColor(selector, false);
         }
+        if (langMenuItem != null && langMenuItem.getTextView() != null) {
+            langMenuItem.getTextView().setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText4, rp));
+        }
+        if (actionBarDivider != null) actionBarDivider.setBackgroundColor(divider);
+        if (loadingBar != null) loadingBar.setProgressColor(accent);
+        if (statusMessageView != null) statusMessageView.setTextColor(grayText);
+
+        if (offlineBanner != null) {
+            offlineBanner.setBackgroundColor(Theme.multAlpha(orange, 0.14f));
+            offlineBanner.setTextColor(orange);
+        }
+        if (paletteStripContainer != null) paletteStripContainer.setBackgroundColor(white);
         if (statusDivider != null) statusDivider.setBackgroundColor(divider);
+        if (sectionStripScroll != null) sectionStripScroll.setBackgroundColor(white);
+        if (sectionDivider != null) sectionDivider.setBackgroundColor(divider);
+        if (questionPager != null) questionPager.setBackgroundColor(white);
         if (footerDivider != null) footerDivider.setBackgroundColor(divider);
         if (footerBar != null) footerBar.setBackgroundColor(white);
 
-        if (questionCard != null) {
-            GradientDrawable cardBg = new GradientDrawable();
-            cardBg.setCornerRadius(dp(16));
-            cardBg.setColor(white);
-            cardBg.setStroke(Math.max(1, dp(0.6f)), Theme.multAlpha(divider, 0.7f));
-            questionCard.setBackground(cardBg);
-            questionCard.setElevation(dp(2));
-        }
-
-        if (questionMetaView != null) questionMetaView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp));
-        if (questionTextView != null) questionTextView.setTextColor(black);
-        for (TextView tv : optionTexts) {
-            if (tv != null) tv.setTextColor(black);
-        }
-
-        if (questionProgressBar != null) {
-            try {
-                GradientDrawable track = new GradientDrawable();
-                track.setCornerRadius(dp(2));
-                track.setColor(Theme.multAlpha(divider, 0.55f));
-                GradientDrawable fill = new GradientDrawable();
-                fill.setCornerRadius(dp(2));
-                fill.setColor(accent);
-                ClipDrawable clip = new ClipDrawable(fill, Gravity.LEFT, ClipDrawable.HORIZONTAL);
-                LayerDrawable layers = new LayerDrawable(new android.graphics.drawable.Drawable[] { track, clip });
-                layers.setId(0, android.R.id.background);
-                layers.setId(1, android.R.id.progress);
-                questionProgressBar.setProgressDrawable(layers);
-            } catch (Throwable ignored) {
-            }
-        }
-
-        if (reportBtn != null) {
-            GradientDrawable reportBg = new GradientDrawable();
-            reportBg.setCornerRadius(dp(8));
-            reportBg.setColor(gray);
-            reportBtn.setBackground(reportBg);
-            reportBtn.setColorFilter(new PorterDuffColorFilter(grayText, PorterDuff.Mode.MULTIPLY));
-        }
-
-        if (bookmarkBtn != null) {
-            GradientDrawable bookmarkBg = new GradientDrawable();
-            bookmarkBg.setCornerRadius(dp(8));
-            bookmarkBg.setColor(gray);
-            bookmarkBtn.setBackground(bookmarkBg);
-        }
-
         if (errorCard != null) {
-            GradientDrawable errBg = new GradientDrawable();
-            errBg.setCornerRadius(dp(16));
-            errBg.setColor(white);
-            errBg.setStroke(Math.max(1, dp(0.6f)), Theme.multAlpha(divider, 0.8f));
-            errorCard.setBackground(errBg);
+            errorCard.setBackground(createRoundedBorderDrawable(dp(16), white, Theme.multAlpha(divider, 0.8f), Math.max(1, dp(0.8f))));
             if (errorTitleView != null) errorTitleView.setTextColor(black);
             if (errorBodyView != null) errorBodyView.setTextColor(grayText);
             if (errorRetryBtn != null) styleActionButton(errorRetryBtn, true, false);
             if (errorBackBtn != null) styleActionButton(errorBackBtn, false, false);
         }
 
-        if (circularTimerView != null) {
-            circularTimerView.updateColors();
+        if (sections.size() > 1) {
+            rebuildSectionPills();
         }
         if (inlinePaletteAdapter != null) {
             inlinePaletteAdapter.notifyDataSetChanged();
         }
-
-        if (!allQuestions.isEmpty()) {
-            renderCurrentQuestion();
+        if (questionPagerAdapter != null && !filteredIndices.isEmpty()) {
+            questionPagerAdapter.notifyItemRangeChanged(0, filteredIndices.size(), PAYLOAD_REFRESH);
         }
+        updateFooterButtons();
         updateTimerPill(computeSecondsLeft());
+    }
+
+    private void updateOfflineBannerVisibility() {
+        if (offlineBanner == null) return;
+        boolean online = true;
+        try {
+            online = ApplicationLoader.isNetworkOnline();
+        } catch (Throwable ignored) {
+        }
+        offlineBanner.setVisibility(online ? View.GONE : View.VISIBLE);
     }
 
     private int computeSecondsLeft() {
@@ -723,33 +753,77 @@ public class EveTestPlayerFragment extends BaseFragment {
         return Math.max(0, remainingSeconds - (int) elapsedSec);
     }
 
-    private TextView createActionButton(Context context, String label, boolean primary) {
+    private int getLiveSecondsForQuestion(@Nullable String questionId) {
+        if (TextUtils.isEmpty(questionId)) {
+            return 0;
+        }
+        Integer saved = perQuestionSeconds.get(questionId);
+        int base = saved != null ? saved : 0;
+        EveExamModels.TestQuestion active = currentQuestion();
+        if (active != null && questionId.equals(active.id) && !finishedAttempt && !submitting && questionShownElapsedMs > 0L) {
+            int liveDelta = (int) Math.max(0L, (SystemClock.elapsedRealtime() - questionShownElapsedMs) / 1000L);
+            return base + liveDelta;
+        }
+        return base;
+    }
+
+    private TextView createActionButton(Context context, String label) {
         TextView tv = new TextView(context);
         tv.setText(label);
         tv.setGravity(Gravity.CENTER);
         tv.setMaxLines(1);
         tv.setEllipsize(TextUtils.TruncateAt.END);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
         tv.setTypeface(AndroidUtilities.bold());
-        styleActionButton(tv, primary, false);
+        tv.setPadding(dp(8), 0, dp(8), 0);
+        styleActionButton(tv, false, false);
         return tv;
     }
 
     private void styleActionButton(TextView tv, boolean primary, boolean activeWarning) {
         Theme.ResourcesProvider rp = getResourceProvider();
-        GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(dp(8));
+        int bgColor;
+        int fgColor;
+        int pressedColor;
         if (activeWarning) {
-            bg.setColor(0xFFE68A00);
-            tv.setTextColor(Color.WHITE);
+            bgColor = Theme.getColor(Theme.key_color_orange, rp);
+            fgColor = Theme.getColor(Theme.key_featuredStickers_buttonText, rp);
+            pressedColor = Theme.multAlpha(fgColor, 0.18f);
         } else if (primary) {
-            bg.setColor(Theme.getColor(Theme.key_featuredStickers_addButton, rp));
-            tv.setTextColor(Theme.getColor(Theme.key_featuredStickers_buttonText, rp));
+            bgColor = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
+            fgColor = Theme.getColor(Theme.key_featuredStickers_buttonText, rp);
+            pressedColor = Theme.multAlpha(fgColor, 0.18f);
         } else {
-            bg.setColor(Theme.getColor(Theme.key_windowBackgroundGray, rp));
-            tv.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
+            bgColor = Theme.getColor(Theme.key_windowBackgroundGray, rp);
+            fgColor = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
+            pressedColor = Theme.getColor(Theme.key_listSelector, rp);
         }
-        tv.setBackground(bg);
+        tv.setTextColor(fgColor);
+        tv.setBackground(Theme.createSimpleSelectorRoundRectDrawable(dp(10), bgColor, pressedColor));
+    }
+
+    private static Drawable createRoundedBorderDrawable(int radiusPx, int fillColor, int strokeColor, int strokeWidthPx) {
+        float[] outer = new float[] { radiusPx, radiusPx, radiusPx, radiusPx, radiusPx, radiusPx, radiusPx, radiusPx };
+        ShapeDrawable fill = new ShapeDrawable(new RoundRectShape(outer, null, null));
+        fill.getPaint().setColor(fillColor);
+        if (strokeWidthPx <= 0 || Color.alpha(strokeColor) == 0) {
+            return fill;
+        }
+        float innerR = Math.max(0f, radiusPx - strokeWidthPx);
+        float[] inner = new float[] { innerR, innerR, innerR, innerR, innerR, innerR, innerR, innerR };
+        RectF inset = new RectF(strokeWidthPx, strokeWidthPx, strokeWidthPx, strokeWidthPx);
+        ShapeDrawable ring = new ShapeDrawable(new RoundRectShape(outer, inset, inner));
+        ring.getPaint().setColor(strokeColor);
+        return new LayerDrawable(new Drawable[] { fill, ring });
+    }
+
+    private static Drawable createRoundedBorderSelectorDrawable(
+            int radiusPx, int fillColor, int strokeColor, int strokeWidthPx, int rippleColor) {
+        Drawable content = createRoundedBorderDrawable(radiusPx, fillColor, strokeColor, strokeWidthPx);
+        float[] radii = new float[] { radiusPx, radiusPx, radiusPx, radiusPx, radiusPx, radiusPx, radiusPx, radiusPx };
+        ShapeDrawable mask = new ShapeDrawable(new RoundRectShape(radii, null, null));
+        mask.getPaint().setColor(Color.WHITE);
+        return new BaseCell.RippleDrawableSafe(ColorStateList.valueOf(rippleColor), content, mask);
     }
 
     private void showErrorCard(String title, String message, boolean showRetry) {
@@ -795,6 +869,7 @@ public class EveTestPlayerFragment extends BaseFragment {
                 return;
             }
             try {
+                updateOfflineBannerVisibility();
                 String guard = validateStartupSession(attemptKey, res, err);
                 if ("ALREADY_SUBMITTED".equals(guard)) {
                     clearSavedDraft();
@@ -841,18 +916,20 @@ public class EveTestPlayerFragment extends BaseFragment {
                 boolean showBilingualToggle = anyHindi || (exam != null && exam.isBilingual());
                 if (langMenuItem != null) {
                     langMenuItem.setVisibility(showBilingualToggle ? View.VISIBLE : View.GONE);
-                }
-                if (langPillBtn != null) {
-                    langPillBtn.setVisibility(showBilingualToggle ? View.VISIBLE : View.GONE);
-                    langPillBtn.setText(preferHindi ? "HI ↔ EN" : "EN ↔ HI");
+                    langMenuItem.setText(preferHindi ? "HI" : "EN");
                 }
 
                 loadingBar.setVisibility(View.GONE);
                 statusMessageView.setVisibility(View.GONE);
                 if (errorCard != null) errorCard.setVisibility(View.GONE);
                 contentContainer.setVisibility(View.VISIBLE);
+
+                EveExamModels.TestQuestion initialQ = currentQuestion();
+                if (initialQ != null) {
+                    visitedIds.add(initialQ.id);
+                }
                 questionShownElapsedMs = SystemClock.elapsedRealtime();
-                renderCurrentQuestion();
+                syncPagerAndUiAfterJump(true);
                 updateTimerPill(remainingSeconds);
                 timerHandler.removeCallbacks(timerRunnable);
                 timerHandler.postDelayed(timerRunnable, 1000L);
@@ -900,15 +977,17 @@ public class EveTestPlayerFragment extends BaseFragment {
         sections = new ArrayList<>(unique);
         if (sections.size() > 1 && getParentActivity() != null) {
             sectionStripScroll.setVisibility(View.VISIBLE);
+            if (sectionDivider != null) sectionDivider.setVisibility(View.VISIBLE);
             rebuildSectionPills();
         } else {
             sectionStripScroll.setVisibility(View.GONE);
+            if (sectionDivider != null) sectionDivider.setVisibility(View.GONE);
         }
     }
 
     private void rebuildSectionPills() {
         Activity activity = getParentActivity();
-        if (activity == null) return;
+        if (activity == null || sectionStripLayout == null) return;
         sectionStripLayout.removeAllViews();
         addSectionPill(activity, "", LocaleController.getString(R.string.EveAllSections));
         for (String sec : sections) {
@@ -919,21 +998,27 @@ public class EveTestPlayerFragment extends BaseFragment {
     private void addSectionPill(Context context, String sectionKey, String label) {
         Theme.ResourcesProvider rp = getResourceProvider();
         TextView chip = new TextView(context);
-        chip.setText(label);
-        chip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
+        chip.setText(EveAnimatedEmojiHelper.stripMarkupToPlainText(label));
+        chip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
         chip.setTypeface(AndroidUtilities.bold());
         chip.setPadding(dp(12), dp(6), dp(12), dp(6));
         boolean active = sectionKey.equals(selectedSection);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(dp(14));
-        bg.setColor(active ? Theme.getColor(Theme.key_featuredStickers_addButton, rp) : Theme.getColor(Theme.key_windowBackgroundWhite, rp));
-        chip.setBackground(bg);
+        int bgColor = active ? Theme.getColor(Theme.key_featuredStickers_addButton, rp) : Theme.getColor(Theme.key_windowBackgroundGray, rp);
+        int pressedColor = active
+                ? Theme.multAlpha(Theme.getColor(Theme.key_featuredStickers_buttonText, rp), 0.18f)
+                : Theme.getColor(Theme.key_listSelector, rp);
+        chip.setBackground(Theme.createSimpleSelectorRoundRectDrawable(dp(14), bgColor, pressedColor));
         chip.setTextColor(active ? Theme.getColor(Theme.key_featuredStickers_buttonText, rp) : Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
         chip.setOnClickListener(v -> {
             recordCurrentQuestionTime();
             applySectionFilter(sectionKey);
+            EveExamModels.TestQuestion activeQ = currentQuestion();
+            if (activeQ != null) {
+                visitedIds.add(activeQ.id);
+            }
+            questionShownElapsedMs = SystemClock.elapsedRealtime();
             rebuildSectionPills();
-            renderCurrentQuestion();
+            syncPagerAndUiAfterJump(true);
         });
         sectionStripLayout.addView(chip, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 8, 0));
     }
@@ -977,114 +1062,137 @@ public class EveTestPlayerFragment extends BaseFragment {
         questionShownElapsedMs = SystemClock.elapsedRealtime();
     }
 
-    private void renderCurrentQuestion() {
-        renderCurrentQuestion(true);
+    private void syncPagerAndUiAfterJump(boolean immediateJump) {
+        int fPos = filteredPosOf(currentQuestionIdx);
+        if (questionPagerAdapter != null) {
+            if (immediateJump) {
+                questionPagerAdapter.notifyDataSetChanged();
+            }
+            if (fPos >= 0 && fPos < filteredIndices.size() && questionPager != null) {
+                if (immediateJump || Math.abs(findCurrentPagerPosition() - fPos) > 2) {
+                    programmaticTargetFilteredPos = -1;
+                    questionPager.scrollToPosition(fPos);
+                } else {
+                    programmaticTargetFilteredPos = fPos;
+                    questionPager.smoothScrollToPosition(fPos);
+                }
+            }
+        }
+        syncChromeForCurrentQuestion();
     }
 
-    private void renderCurrentQuestion(boolean resetScroll) {
-        try {
-            EveExamModels.TestQuestion q = currentQuestion();
-            if (q == null || getParentActivity() == null) {
+    private int findCurrentPagerPosition() {
+        if (questionSnapHelper != null && questionPagerLayoutManager != null) {
+            View snapped = questionSnapHelper.findSnapView(questionPagerLayoutManager);
+            if (snapped != null) {
+                return questionPagerLayoutManager.getPosition(snapped);
+            }
+        }
+        return questionPagerLayoutManager != null ? questionPagerLayoutManager.findFirstVisibleItemPosition() : 0;
+    }
+
+    private void onQuestionPagerSettled() {
+        if (destroyed || filteredIndices.isEmpty() || questionPagerLayoutManager == null) {
+            return;
+        }
+        View snapped = questionSnapHelper != null ? questionSnapHelper.findSnapView(questionPagerLayoutManager) : null;
+        int pos = snapped != null ? questionPagerLayoutManager.getPosition(snapped) : questionPagerLayoutManager.findFirstCompletelyVisibleItemPosition();
+        if (pos < 0 || pos >= filteredIndices.size()) {
+            return;
+        }
+        if (programmaticTargetFilteredPos >= 0) {
+            int expected = programmaticTargetFilteredPos;
+            programmaticTargetFilteredPos = -1;
+            if (pos == expected && filteredIndices.get(pos) == currentQuestionIdx) {
+                updateVisiblePageTimer();
                 return;
             }
-            Theme.ResourcesProvider rp = getResourceProvider();
-
-            int fPos = filteredPosOf(currentQuestionIdx);
-            int totalFiltered = Math.max(1, filteredIndices.size());
-            if (statusStripText != null) {
-                statusStripText.setText(String.format(
-                        Locale.US,
-                        "Q %d / %d • Answered %d • Marked %d",
-                        Math.max(1, fPos + 1),
-                        totalFiltered,
-                        selectedAnswers.size(),
-                        markedForReview.size()
-                ));
+        }
+        int newGlobalIdx = filteredIndices.get(pos);
+        if (newGlobalIdx != currentQuestionIdx) {
+            recordCurrentQuestionTime();
+            currentQuestionIdx = newGlobalIdx;
+            EveExamModels.TestQuestion newQ = currentQuestion();
+            if (newQ != null) {
+                visitedIds.add(newQ.id);
             }
-            if (questionProgressBar != null) {
-                questionProgressBar.setProgress(Math.round(((fPos + 1) * 1000f) / totalFiltered));
-            }
+            questionShownElapsedMs = SystemClock.elapsedRealtime();
+            saveDraftAnswers();
+            syncChromeForCurrentQuestion();
+        }
+        updateVisiblePageTimer();
+    }
 
-            String meta = "MCQ • Q" + q.number + " / " + allQuestions.size();
-            if (!TextUtils.isEmpty(q.topic)) {
-                meta += "  •  " + EveAnimatedEmojiHelper.stripMarkupToPlainText(q.topic);
-            }
-            if (questionMetaView != null) questionMetaView.setText(meta);
-            EveAnimatedEmojiHelper.bindText(questionTextView, q.getQuestionText(preferHindi));
-
-            String picked = selectedAnswers.get(q.id);
-            String[] letters = new String[] { "A", "B", "C", "D" };
-            int accent = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
-            int divider = Theme.getColor(Theme.key_divider, rp);
-            int surface = Theme.getColor(Theme.key_windowBackgroundWhite, rp);
-            int grayBg = Theme.getColor(Theme.key_windowBackgroundGray, rp);
-
-            for (int i = 0; i < 4; i++) {
-                String letter = letters[i];
-                boolean isPicked = letter.equalsIgnoreCase(picked);
-                if (optionTexts[i] != null) {
-                    EveAnimatedEmojiHelper.bindText(optionTexts[i], q.getOptionText(letter, preferHindi));
-                }
-
-                if (optionCards[i] != null) {
-                    GradientDrawable cardBg = new GradientDrawable();
-                    cardBg.setCornerRadius(dp(12));
-                    cardBg.setStroke(dp(isPicked ? 1.8f : 1f), isPicked ? accent : Theme.multAlpha(divider, 0.7f));
-                    cardBg.setColor(isPicked ? Theme.multAlpha(accent, 0.11f) : Theme.multAlpha(grayBg, 0.45f));
-                    optionCards[i].setBackground(cardBg);
-                }
-
-                if (optionBadges[i] != null) {
-                    GradientDrawable badgeBg = new GradientDrawable();
-                    badgeBg.setCornerRadius(dp(15));
-                    badgeBg.setColor(isPicked ? accent : surface);
-                    if (!isPicked) {
-                        badgeBg.setStroke(Math.max(1, dp(1f)), Theme.multAlpha(divider, 0.9f));
-                    }
-                    optionBadges[i].setBackground(badgeBg);
-                    optionBadges[i].setText(isPicked ? "\u2713" : letter);
-                    optionBadges[i].setTextColor(isPicked ? Theme.getColor(Theme.key_featuredStickers_buttonText, rp) : Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
+    private void syncChromeForCurrentQuestion() {
+        updateFooterButtons();
+        int fPos = filteredPosOf(currentQuestionIdx);
+        if (inlinePaletteAdapter != null) {
+            inlinePaletteAdapter.notifyDataSetChanged();
+            if (fPos >= 0 && fPos < inlinePaletteAdapter.getItemCount() && inlinePaletteView != null) {
+                try {
+                    inlinePaletteView.scrollToPosition(fPos);
+                } catch (Throwable ignored) {
                 }
             }
+        }
+        updateVisiblePageTimer();
+    }
 
-            boolean marked = markedForReview.contains(q.id);
-            if (reviewBtn != null) {
-                reviewBtn.setText(marked ? "Unmark" : "Mark");
-                styleActionButton(reviewBtn, false, marked);
-            }
-            if (prevBtn != null) {
-                styleActionButton(prevBtn, false, false);
-                prevBtn.setEnabled(fPos > 0);
-                prevBtn.setAlpha(prevBtn.isEnabled() ? 1f : 0.45f);
-            }
-            if (clearBtn != null) styleActionButton(clearBtn, false, false);
-            if (nextBtn != null) {
-                nextBtn.setText(LocaleController.getString(isLastFilteredQuestion() ? R.string.EveSubmitTest : R.string.EveSaveAndNext));
-                styleActionButton(nextBtn, true, false);
-            }
-
-            if (bookmarkBtn != null) {
-                boolean bookmarked = bookmarkedIds.contains(q.id);
-                int tint = bookmarked ? accent : Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
-                bookmarkBtn.setColorFilter(new PorterDuffColorFilter(tint, PorterDuff.Mode.MULTIPLY));
-            }
-
-            if (inlinePaletteAdapter != null) {
-                inlinePaletteAdapter.notifyDataSetChanged();
-                if (fPos >= 0 && fPos < inlinePaletteAdapter.getItemCount() && inlinePaletteView != null) {
-                    try {
-                        inlinePaletteView.scrollToPosition(fPos);
-                    } catch (Throwable ignored) {
-                    }
+    private void updateVisiblePageTimer() {
+        if (questionPager == null || allQuestions.isEmpty()) return;
+        EveExamModels.TestQuestion active = currentQuestion();
+        if (active == null) return;
+        String formatted = formatPerQuestionTime(getLiveSecondsForQuestion(active.id));
+        for (int i = 0; i < questionPager.getChildCount(); i++) {
+            View child = questionPager.getChildAt(i);
+            RecyclerView.ViewHolder vh = questionPager.getChildViewHolder(child);
+            if (vh instanceof QuestionPagerAdapter.PageHolder) {
+                QuestionPagerAdapter.PageHolder holder = (QuestionPagerAdapter.PageHolder) vh;
+                if (active.id.equals(holder.boundQuestionId)) {
+                    holder.perQuestionTimerView.setText(formatted);
                 }
             }
+        }
+    }
 
-            if (resetScroll && questionScrollView != null) {
-                questionScrollView.smoothScrollTo(0, 0);
+    private void refreshVisiblePageInPlace(String questionId, boolean animateRadio) {
+        if (questionPager == null || TextUtils.isEmpty(questionId)) return;
+        for (int i = 0; i < questionPager.getChildCount(); i++) {
+            View child = questionPager.getChildAt(i);
+            RecyclerView.ViewHolder vh = questionPager.getChildViewHolder(child);
+            if (vh instanceof QuestionPagerAdapter.PageHolder) {
+                QuestionPagerAdapter.PageHolder holder = (QuestionPagerAdapter.PageHolder) vh;
+                if (questionId.equals(holder.boundQuestionId)) {
+                    holder.updateSelectionAndActions(animateRadio);
+                }
             }
-        } catch (Throwable err) {
-            FileLog.e("EveTestPlayerFragment renderCurrentQuestion crash guarded", err);
-            showErrorCard("Could Not Render Question", "Unexpected formatting error in question payload.", false);
+        }
+    }
+
+    private void updateFooterButtons() {
+        EveExamModels.TestQuestion q = currentQuestion();
+        int fPos = filteredPosOf(currentQuestionIdx);
+        boolean marked = q != null && markedForReview.contains(q.id);
+        boolean hasAnswer = q != null && !TextUtils.isEmpty(selectedAnswers.get(q.id));
+
+        if (reviewBtn != null) {
+            reviewBtn.setText(marked ? "Marked" : "Mark Review");
+            styleActionButton(reviewBtn, false, marked);
+        }
+        if (clearBtn != null) {
+            styleActionButton(clearBtn, false, false);
+            clearBtn.setEnabled(hasAnswer);
+            clearBtn.setAlpha(hasAnswer ? 1f : 0.45f);
+        }
+        if (prevBtn != null) {
+            styleActionButton(prevBtn, false, false);
+            boolean canPrev = fPos > 0;
+            prevBtn.setEnabled(canPrev);
+            prevBtn.setAlpha(canPrev ? 1f : 0.45f);
+        }
+        if (nextBtn != null) {
+            nextBtn.setText(LocaleController.getString(isLastFilteredQuestion() ? R.string.EveSubmitTest : R.string.EveNext));
+            styleActionButton(nextBtn, true, false);
         }
     }
 
@@ -1094,21 +1202,24 @@ public class EveTestPlayerFragment extends BaseFragment {
             EveExamRepository.getInstance().setPreferredTestLanguage(preferHindi ? "hindi" : "english");
         } catch (Throwable ignored) {
         }
-        if (langPillBtn != null) {
-            langPillBtn.setText(preferHindi ? "HI ↔ EN" : "EN ↔ HI");
+        if (langMenuItem != null) {
+            langMenuItem.setText(preferHindi ? "HI" : "EN");
         }
-        renderCurrentQuestion(false);
+        if (questionPagerAdapter != null && !filteredIndices.isEmpty()) {
+            questionPagerAdapter.notifyItemRangeChanged(0, filteredIndices.size(), PAYLOAD_REFRESH);
+        }
         BulletinFactory.of(EveTestPlayerFragment.this)
                 .createSimpleBulletin(R.raw.info, preferHindi ? "Switched to Hindi" : "Switched to English")
                 .show();
     }
 
-    private void selectOption(String letter) {
-        EveExamModels.TestQuestion q = currentQuestion();
-        if (q == null) return;
-        selectedAnswers.put(q.id, letter);
+    private void selectOptionForQuestion(String questionId, String letter) {
+        if (TextUtils.isEmpty(questionId) || TextUtils.isEmpty(letter)) return;
+        selectedAnswers.put(questionId, letter);
+        visitedIds.add(questionId);
         saveDraftAnswers();
-        renderCurrentQuestion();
+        refreshVisiblePageInPlace(questionId, true);
+        syncChromeForCurrentQuestion();
     }
 
     private void toggleReviewForCurrent() {
@@ -1120,22 +1231,21 @@ public class EveTestPlayerFragment extends BaseFragment {
             markedForReview.add(q.id);
         }
         saveDraftAnswers();
-        renderCurrentQuestion();
+        syncChromeForCurrentQuestion();
     }
 
-    private void toggleBookmarkForCurrent() {
-        EveExamModels.TestQuestion q = currentQuestion();
-        if (q == null) return;
+    private void toggleBookmarkForQuestion(String questionId) {
+        if (TextUtils.isEmpty(questionId)) return;
         boolean next;
-        if (bookmarkedIds.contains(q.id)) {
-            bookmarkedIds.remove(q.id);
+        if (bookmarkedIds.contains(questionId)) {
+            bookmarkedIds.remove(questionId);
             next = false;
         } else {
-            bookmarkedIds.add(q.id);
+            bookmarkedIds.add(questionId);
             next = true;
         }
         saveDraftAnswers();
-        renderCurrentQuestion();
+        refreshVisiblePageInPlace(questionId, false);
         if (getParentActivity() != null) {
             BulletinFactory.of(this).createSimpleBulletin(
                     R.raw.info, next ? "Question bookmarked" : "Bookmark removed").show();
@@ -1147,7 +1257,8 @@ public class EveTestPlayerFragment extends BaseFragment {
         if (q == null) return;
         selectedAnswers.remove(q.id);
         saveDraftAnswers();
-        renderCurrentQuestion();
+        refreshVisiblePageInPlace(q.id, true);
+        syncChromeForCurrentQuestion();
     }
 
     private int filteredPosOf(int globalIdx) {
@@ -1166,19 +1277,47 @@ public class EveTestPlayerFragment extends BaseFragment {
         if (nextPos >= 0 && nextPos < filteredIndices.size()) {
             recordCurrentQuestionTime();
             currentQuestionIdx = filteredIndices.get(nextPos);
+            EveExamModels.TestQuestion q = currentQuestion();
+            if (q != null) {
+                visitedIds.add(q.id);
+            }
+            questionShownElapsedMs = SystemClock.elapsedRealtime();
             saveDraftAnswers();
-            renderCurrentQuestion();
+            syncPagerAndUiAfterJump(false);
         }
     }
 
+    private void jumpToFilteredQuestion(int globalIdx, boolean immediate) {
+        if (globalIdx < 0 || globalIdx >= allQuestions.size()) return;
+        if (globalIdx != currentQuestionIdx) {
+            recordCurrentQuestionTime();
+            currentQuestionIdx = globalIdx;
+            EveExamModels.TestQuestion q = currentQuestion();
+            if (q != null) {
+                visitedIds.add(q.id);
+            }
+            questionShownElapsedMs = SystemClock.elapsedRealtime();
+            saveDraftAnswers();
+        }
+        syncPagerAndUiAfterJump(immediate);
+    }
+
     private void updateTimerPill(int secondsLeft) {
-        if (circularTimerView == null) return;
+        if (timerContainer == null || circularTimerView == null || timerReadoutView == null) return;
         if (timeLimitSeconds <= 0) {
-            circularTimerView.setVisibility(View.GONE);
+            timerContainer.setVisibility(View.GONE);
             return;
         }
-        circularTimerView.setVisibility(View.VISIBLE);
+        Theme.ResourcesProvider rp = getResourceProvider();
+        timerContainer.setVisibility(View.VISIBLE);
         circularTimerView.setTime(secondsLeft, timeLimitSeconds);
+        timerReadoutView.setText(formatCountdownTime(secondsLeft));
+        boolean low = isLowTimeWarning(secondsLeft, timeLimitSeconds);
+        int color = low
+                ? Theme.getColor(Theme.key_text_RedRegular, rp)
+                : Theme.getColor(Theme.key_featuredStickers_addButton, rp);
+        timerReadoutView.setTextColor(low ? color : Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
+        timerContainer.setBackground(Theme.createRoundRectDrawable(dp(14), Theme.multAlpha(color, 0.12f)));
     }
 
     private void showQuestionPaletteSheet() {
@@ -1202,10 +1341,11 @@ public class EveTestPlayerFragment extends BaseFragment {
         LinearLayout legendRow = new LinearLayout(activity);
         legendRow.setOrientation(LinearLayout.HORIZONTAL);
         legendRow.setGravity(Gravity.CENTER_VERTICAL);
-        addLegendPill(activity, legendRow, "Answered", 0xFF2E9E5B);
-        addLegendPill(activity, legendRow, "Marked", 0xFFF59E0B);
-        addLegendPill(activity, legendRow, "Ans + Marked", 0xFF6C4CEB);
-        addLegendPill(activity, legendRow, "Unvisited", Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp));
+        addLegendPill(activity, legendRow, "Answered", Theme.getColor(Theme.key_color_green, rp));
+        addLegendPill(activity, legendRow, "Marked", Theme.getColor(Theme.key_color_orange, rp));
+        addLegendPill(activity, legendRow, "Ans + Marked", Theme.getColor(Theme.key_color_purple, rp));
+        addLegendPill(activity, legendRow, "Visited", Theme.getColor(Theme.key_featuredStickers_addButton, rp));
+        addLegendPill(activity, legendRow, "Unattempted", Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp));
         legendScroll.addView(legendRow);
         container.addView(legendScroll, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 12));
 
@@ -1236,9 +1376,8 @@ public class EveTestPlayerFragment extends BaseFragment {
         row.addView(tv, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 6, 0));
     }
 
-    private void showReportCurrentQuestionDialog() {
+    private void showReportQuestionDialog(@Nullable EveExamModels.TestQuestion q) {
         Activity activity = getParentActivity();
-        EveExamModels.TestQuestion q = currentQuestion();
         if (activity == null || q == null) return;
         Theme.ResourcesProvider rp = getResourceProvider();
 
@@ -1318,8 +1457,8 @@ public class EveTestPlayerFragment extends BaseFragment {
         recordCurrentQuestionTime();
         timerHandler.removeCallbacks(timerRunnable);
 
-        if (simpleActionBar != null) {
-            simpleActionBar.setSubtitle(autoSubmitted ? "Time up — submitting..." : "Submitting answers...");
+        if (actionBar != null) {
+            actionBar.setSubtitle(autoSubmitted ? "Time up \u2014 submitting..." : "Submitting answers...");
         }
 
         JSONArray answersArr = new JSONArray();
@@ -1347,9 +1486,10 @@ public class EveTestPlayerFragment extends BaseFragment {
             if (destroyed || getParentActivity() == null) return;
             if (result == null || !TextUtils.isEmpty(err)) {
                 BulletinFactory.of(this).createErrorBulletin(!TextUtils.isEmpty(err) ? err : "Submission failed. Please retry.").show();
-                if (simpleActionBar != null) {
-                    simpleActionBar.setSubtitle(null);
+                if (actionBar != null) {
+                    actionBar.setSubtitle(null);
                 }
+                questionShownElapsedMs = SystemClock.elapsedRealtime();
                 timerHandler.postDelayed(timerRunnable, 1000L);
                 return;
             }
@@ -1402,10 +1542,12 @@ public class EveTestPlayerFragment extends BaseFragment {
     @Override
     public void onResume() {
         super.onResume();
+        updateOfflineBannerVisibility();
         if (!destroyed && !finishedAttempt && !submitting && !allQuestions.isEmpty()) {
             if (timerAnchorElapsedMs <= 0L) {
                 timerAnchorElapsedMs = SystemClock.elapsedRealtime();
             }
+            questionShownElapsedMs = SystemClock.elapsedRealtime();
             timerHandler.removeCallbacks(timerRunnable);
             timerHandler.post(timerRunnable);
         }
@@ -1418,6 +1560,7 @@ public class EveTestPlayerFragment extends BaseFragment {
             remainingSeconds = computeSecondsLeft();
             timerAnchorElapsedMs = SystemClock.elapsedRealtime();
             recordCurrentQuestionTime();
+            questionShownElapsedMs = 0L;
             saveDraftAnswers();
         }
         super.onPause();
@@ -1429,6 +1572,7 @@ public class EveTestPlayerFragment extends BaseFragment {
         timerHandler.removeCallbacks(timerRunnable);
         if (!finishedAttempt && !allQuestions.isEmpty()) {
             recordCurrentQuestionTime();
+            questionShownElapsedMs = 0L;
             saveDraftAnswers();
             EveExamRepository.getInstance().pauseAttempt(attemptKey);
         }
@@ -1473,6 +1617,11 @@ public class EveTestPlayerFragment extends BaseFragment {
                 bookmarkArr.put(qId);
             }
             root.put("bookmarks", bookmarkArr);
+            JSONArray visitedArr = new JSONArray();
+            for (String qId : visitedIds) {
+                visitedArr.put(qId);
+            }
+            root.put("visited", visitedArr);
             JSONObject times = new JSONObject();
             for (Map.Entry<String, Integer> entry : perQuestionSeconds.entrySet()) {
                 times.put(entry.getKey(), entry.getValue());
@@ -1527,6 +1676,15 @@ public class EveTestPlayerFragment extends BaseFragment {
                     }
                 }
             }
+            JSONArray visitedArr = root.optJSONArray("visited");
+            if (visitedArr != null) {
+                for (int i = 0; i < visitedArr.length(); i++) {
+                    String vid = visitedArr.optString(i, "");
+                    if (!TextUtils.isEmpty(vid) && !"null".equalsIgnoreCase(vid)) {
+                        visitedIds.add(vid);
+                    }
+                }
+            }
             JSONObject times = root.optJSONObject("times");
             if (times != null && times.names() != null) {
                 JSONArray names = times.names();
@@ -1554,6 +1712,304 @@ public class EveTestPlayerFragment extends BaseFragment {
         }
     }
 
+    private final class QuestionPagerAdapter extends RecyclerView.Adapter<QuestionPagerAdapter.PageHolder> {
+
+        @NonNull
+        @Override
+        public PageHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
+            Context context = parent.getContext();
+            ScrollView scrollView = new ScrollView(context);
+            scrollView.setFillViewport(true);
+            scrollView.setClipToPadding(false);
+            scrollView.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+            scrollView.setLayoutParams(new RecyclerView.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
+
+            LinearLayout pageContent = new LinearLayout(context);
+            pageContent.setOrientation(LinearLayout.VERTICAL);
+            pageContent.setPadding(dp(16), dp(12), dp(16), dp(24));
+            scrollView.addView(pageContent, LayoutHelper.createScroll(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP));
+
+            LinearLayout metaRow = new LinearLayout(context);
+            metaRow.setOrientation(LinearLayout.HORIZONTAL);
+            metaRow.setGravity(Gravity.CENTER_VERTICAL);
+            pageContent.addView(metaRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 10));
+
+            ImageView timerIcon = new ImageView(context);
+            timerIcon.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+            timerIcon.setImageResource(R.drawable.msg_mini_autodelete_timer);
+            metaRow.addView(timerIcon, LayoutHelper.createLinear(16, 16, Gravity.CENTER_VERTICAL, 0, 0, 5, 0));
+
+            TextView perQuestionTimerView = new TextView(context);
+            perQuestionTimerView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+            perQuestionTimerView.setTypeface(AndroidUtilities.bold());
+            perQuestionTimerView.setSingleLine(true);
+            perQuestionTimerView.setText("0:00");
+            metaRow.addView(perQuestionTimerView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL));
+
+            TextView topicView = new TextView(context);
+            topicView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+            topicView.setSingleLine(true);
+            topicView.setEllipsize(TextUtils.TruncateAt.END);
+            metaRow.addView(topicView, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, Gravity.CENTER_VERTICAL, 6, 0, 6, 0));
+
+            ImageView bookmarkBtn = new ImageView(context);
+            bookmarkBtn.setScaleType(ImageView.ScaleType.CENTER);
+            bookmarkBtn.setImageResource(R.drawable.outline_saved_24);
+            bookmarkBtn.setContentDescription(LocaleController.getString(R.string.EveBookmark));
+            metaRow.addView(bookmarkBtn, LayoutHelper.createLinear(48, 48, Gravity.CENTER_VERTICAL));
+
+            ImageView reportBtn = new ImageView(context);
+            reportBtn.setScaleType(ImageView.ScaleType.CENTER);
+            reportBtn.setImageResource(R.drawable.msg_report);
+            reportBtn.setContentDescription(LocaleController.getString(R.string.EveReportQuestion));
+            metaRow.addView(reportBtn, LayoutHelper.createLinear(48, 48, Gravity.CENTER_VERTICAL));
+
+            TextView questionHeadingView = EveAnimatedEmojiHelper.createEmojiTextView(context);
+            questionHeadingView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 17.5f);
+            questionHeadingView.setTypeface(AndroidUtilities.bold());
+            questionHeadingView.setLineSpacing(dp(5), 1f);
+            pageContent.addView(questionHeadingView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 18));
+
+            LinearLayout[] optionTiles = new LinearLayout[4];
+            RadioButton[] optionRadios = new RadioButton[4];
+            TextView[] optionTexts = new TextView[4];
+            ButtonBounce[] optionBounces = new ButtonBounce[4];
+
+            for (int i = 0; i < 4; i++) {
+                LinearLayout tile = new LinearLayout(context);
+                tile.setOrientation(LinearLayout.HORIZONTAL);
+                tile.setGravity(Gravity.CENTER_VERTICAL);
+                tile.setMinimumHeight(dp(56));
+                tile.setPadding(dp(14), dp(14), dp(14), dp(14));
+                tile.setClickable(true);
+                tile.setFocusable(true);
+
+                RadioButton radio = new RadioButton(context);
+                radio.setSize(dp(20));
+                tile.addView(radio, LayoutHelper.createLinear(24, 24, Gravity.CENTER_VERTICAL, 0, 0, 12, 0));
+
+                TextView optText = EveAnimatedEmojiHelper.createEmojiTextView(context);
+                optText.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15.5f);
+                optText.setLineSpacing(dp(3), 1f);
+                tile.addView(optText, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, Gravity.CENTER_VERTICAL));
+
+                ButtonBounce bounce = new ButtonBounce(tile);
+                bounce.setAdditionalInvalidate(() -> {
+                    float s = bounce.getScale(0.015f);
+                    tile.setScaleX(s);
+                    tile.setScaleY(s);
+                });
+                tile.setOnTouchListener((v, event) -> {
+                    int act = event.getActionMasked();
+                    if (act == MotionEvent.ACTION_DOWN) {
+                        bounce.setPressed(true);
+                    } else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+                        bounce.setPressed(false);
+                    }
+                    return false;
+                });
+
+                optionTiles[i] = tile;
+                optionRadios[i] = radio;
+                optionTexts[i] = optText;
+                optionBounces[i] = bounce;
+                pageContent.addView(tile, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 12));
+            }
+
+            PageHolder holder = new PageHolder(
+                    scrollView, timerIcon, perQuestionTimerView, topicView,
+                    bookmarkBtn, reportBtn, questionHeadingView,
+                    optionTiles, optionRadios, optionTexts);
+
+            bookmarkBtn.setOnClickListener(v -> {
+                EveExamModels.TestQuestion bound = holder.resolveActiveBoundQuestion();
+                if (bound != null) {
+                    toggleBookmarkForQuestion(bound.id);
+                }
+            });
+            reportBtn.setOnClickListener(v -> {
+                EveExamModels.TestQuestion bound = holder.resolveActiveBoundQuestion();
+                if (bound != null) {
+                    showReportQuestionDialog(bound);
+                }
+            });
+            for (int i = 0; i < 4; i++) {
+                final String letter = OPTION_LETTERS[i];
+                optionTiles[i].setOnClickListener(v -> {
+                    EveExamModels.TestQuestion bound = holder.resolveActiveBoundQuestion();
+                    if (bound != null) {
+                        selectOptionForQuestion(bound.id, letter);
+                    }
+                });
+            }
+            return holder;
+        }
+
+        @Override
+        public void onBindViewHolder(@NonNull PageHolder holder, int position) {
+            holder.bind(position, true);
+        }
+
+        @Override
+        public void onBindViewHolder(@NonNull PageHolder holder, int position, @NonNull List<Object> payloads) {
+            if (!payloads.isEmpty()) {
+                holder.bind(position, false);
+            } else {
+                holder.bind(position, true);
+            }
+        }
+
+        @Override
+        public int getItemCount() {
+            return filteredIndices.size();
+        }
+
+        final class PageHolder extends RecyclerView.ViewHolder {
+            final ScrollView scrollView;
+            final ImageView timerIcon;
+            final TextView perQuestionTimerView;
+            final TextView topicView;
+            final ImageView bookmarkBtn;
+            final ImageView reportBtn;
+            final TextView questionHeadingView;
+            final LinearLayout[] optionTiles;
+            final RadioButton[] optionRadios;
+            final TextView[] optionTexts;
+
+            String boundQuestionId = "";
+            int boundGlobalIdx = -1;
+
+            PageHolder(
+                    ScrollView scrollView,
+                    ImageView timerIcon,
+                    TextView perQuestionTimerView,
+                    TextView topicView,
+                    ImageView bookmarkBtn,
+                    ImageView reportBtn,
+                    TextView questionHeadingView,
+                    LinearLayout[] optionTiles,
+                    RadioButton[] optionRadios,
+                    TextView[] optionTexts) {
+                super(scrollView);
+                this.scrollView = scrollView;
+                this.timerIcon = timerIcon;
+                this.perQuestionTimerView = perQuestionTimerView;
+                this.topicView = topicView;
+                this.bookmarkBtn = bookmarkBtn;
+                this.reportBtn = reportBtn;
+                this.questionHeadingView = questionHeadingView;
+                this.optionTiles = optionTiles;
+                this.optionRadios = optionRadios;
+                this.optionTexts = optionTexts;
+            }
+
+            @Nullable
+            EveExamModels.TestQuestion resolveActiveBoundQuestion() {
+                int adapterPos = getAdapterPosition();
+                if (adapterPos == RecyclerView.NO_POSITION || adapterPos < 0 || adapterPos >= filteredIndices.size()) {
+                    return null;
+                }
+                int gIdx = filteredIndices.get(adapterPos);
+                if (gIdx < 0 || gIdx >= allQuestions.size()) {
+                    return null;
+                }
+                EveExamModels.TestQuestion q = allQuestions.get(gIdx);
+                if (q == null || !q.id.equals(boundQuestionId)) {
+                    return null;
+                }
+                return q;
+            }
+
+            void bind(int position, boolean resetScroll) {
+                if (position < 0 || position >= filteredIndices.size()) {
+                    return;
+                }
+                int globalIdx = filteredIndices.get(position);
+                if (globalIdx < 0 || globalIdx >= allQuestions.size()) {
+                    return;
+                }
+                EveExamModels.TestQuestion q = allQuestions.get(globalIdx);
+                if (q == null) {
+                    return;
+                }
+                boolean sameQuestion = q.id.equals(boundQuestionId);
+                this.boundQuestionId = q.id;
+                this.boundGlobalIdx = globalIdx;
+
+                Theme.ResourcesProvider rp = getResourceProvider();
+                int white = Theme.getColor(Theme.key_windowBackgroundWhite, rp);
+                int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
+                int grayText = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
+                int selector = Theme.getColor(Theme.key_listSelector, rp);
+
+                scrollView.setBackgroundColor(white);
+                timerIcon.setColorFilter(new PorterDuffColorFilter(grayText, PorterDuff.Mode.MULTIPLY));
+                perQuestionTimerView.setTextColor(grayText);
+                perQuestionTimerView.setText(formatPerQuestionTime(getLiveSecondsForQuestion(q.id)));
+
+                String cleanTopic = !TextUtils.isEmpty(q.topic) ? EveAnimatedEmojiHelper.stripMarkupToPlainText(q.topic) : "";
+                topicView.setTextColor(grayText);
+                topicView.setText(cleanTopic.isEmpty() ? "" : ("\u2022  " + cleanTopic));
+
+                bookmarkBtn.setBackground(Theme.createSelectorDrawable(selector, Theme.RIPPLE_MASK_CIRCLE_20DP));
+                reportBtn.setBackground(Theme.createSelectorDrawable(selector, Theme.RIPPLE_MASK_CIRCLE_20DP));
+                reportBtn.setColorFilter(new PorterDuffColorFilter(grayText, PorterDuff.Mode.MULTIPLY));
+
+                questionHeadingView.setTextColor(black);
+                EveAnimatedEmojiHelper.bindText(questionHeadingView, "Q" + q.number + ". " + q.getQuestionText(preferHindi));
+
+                for (int i = 0; i < 4; i++) {
+                    String letter = OPTION_LETTERS[i];
+                    optionTexts[i].setTextColor(black);
+                    EveAnimatedEmojiHelper.bindText(optionTexts[i], letter + ". " + q.getOptionText(letter, preferHindi));
+                }
+
+                updateSelectionAndActions(false);
+                if (resetScroll && !sameQuestion) {
+                    scrollView.scrollTo(0, 0);
+                }
+            }
+
+            void updateSelectionAndActions(boolean animateRadio) {
+                EveExamModels.TestQuestion q = (boundGlobalIdx >= 0 && boundGlobalIdx < allQuestions.size())
+                        ? allQuestions.get(boundGlobalIdx)
+                        : null;
+                if (q == null || !q.id.equals(boundQuestionId)) {
+                    return;
+                }
+                Theme.ResourcesProvider rp = getResourceProvider();
+                int white = Theme.getColor(Theme.key_windowBackgroundWhite, rp);
+                int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
+                int grayText = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
+                int accent = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
+                int divider = Theme.getColor(Theme.key_divider, rp);
+                int selector = Theme.getColor(Theme.key_listSelector, rp);
+
+                boolean bookmarked = bookmarkedIds.contains(q.id);
+                bookmarkBtn.setImageResource(bookmarked ? R.drawable.msg_saved : R.drawable.outline_saved_24);
+                bookmarkBtn.setColorFilter(new PorterDuffColorFilter(bookmarked ? accent : grayText, PorterDuff.Mode.MULTIPLY));
+                bookmarkBtn.setContentDescription(LocaleController.getString(bookmarked ? R.string.EveBookmarked : R.string.EveBookmark));
+
+                String picked = selectedAnswers.get(q.id);
+                for (int i = 0; i < 4; i++) {
+                    String letter = OPTION_LETTERS[i];
+                    boolean isPicked = letter.equalsIgnoreCase(picked);
+                    int fillColor = isPicked ? Theme.multAlpha(accent, 0.10f) : white;
+                    int strokeColor = isPicked ? accent : Theme.multAlpha(divider, 0.9f);
+                    int strokeWidth = isPicked ? Math.max(2, dp(1.8f)) : Math.max(1, dp(1f));
+                    optionTiles[i].setBackground(createRoundedBorderSelectorDrawable(
+                            dp(12), fillColor, strokeColor, strokeWidth, selector));
+
+                    optionRadios[i].setColor(grayText, accent);
+                    optionRadios[i].setChecked(isPicked, animateRadio);
+                    optionTexts[i].setTextColor(black);
+                }
+            }
+        }
+    }
+
     private final class PaletteAdapter extends RecyclerView.Adapter<PaletteAdapter.Holder> {
         private final boolean inlineStrip;
         private final Runnable onPick;
@@ -1570,7 +2026,7 @@ public class EveTestPlayerFragment extends BaseFragment {
             tv.setGravity(Gravity.CENTER);
             tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, inlineStrip ? 12.5f : 14);
             tv.setTypeface(AndroidUtilities.bold());
-            int size = dp(inlineStrip ? 34 : 44);
+            int size = dp(inlineStrip ? 36 : 44);
             int margin = dp(inlineStrip ? 4 : 5);
             RecyclerView.LayoutParams lp = new RecyclerView.LayoutParams(size, size);
             lp.setMargins(margin, margin, margin, margin);
@@ -1595,33 +2051,52 @@ public class EveTestPlayerFragment extends BaseFragment {
             boolean current = globalIdx == currentQuestionIdx;
             boolean answered = !TextUtils.isEmpty(selectedAnswers.get(q.id));
             boolean review = markedForReview.contains(q.id);
-            PaletteState state = resolvePaletteState(answered, review);
+            boolean visited = visitedIds.contains(q.id);
+            DetailedPaletteState state = resolveDetailedPaletteState(answered, review, visited);
 
-            GradientDrawable bg = new GradientDrawable();
-            bg.setCornerRadius(dp(inlineStrip ? 17 : 22));
-            if (state == PaletteState.ANSWERED_AND_MARKED) {
-                bg.setColor(0xFF6C4CEB);
-                tv.setTextColor(Color.WHITE);
-            } else if (state == PaletteState.MARKED) {
-                bg.setColor(0xFFF59E0B);
-                tv.setTextColor(Color.WHITE);
-            } else if (state == PaletteState.ANSWERED) {
-                bg.setColor(0xFF2E9E5B);
-                tv.setTextColor(Color.WHITE);
+            int accent = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
+            int buttonText = Theme.getColor(Theme.key_featuredStickers_buttonText, rp);
+            int divider = Theme.getColor(Theme.key_divider, rp);
+            int fillColor;
+            int textColor;
+            int strokeColor = 0;
+            int strokeWidth = 0;
+
+            if (state == DetailedPaletteState.ANSWERED_AND_MARKED) {
+                fillColor = Theme.getColor(Theme.key_color_purple, rp);
+                textColor = buttonText;
+            } else if (state == DetailedPaletteState.MARKED) {
+                fillColor = Theme.getColor(Theme.key_color_orange, rp);
+                textColor = buttonText;
+            } else if (state == DetailedPaletteState.ANSWERED) {
+                fillColor = Theme.getColor(Theme.key_color_green, rp);
+                textColor = buttonText;
+            } else if (state == DetailedPaletteState.VISITED) {
+                fillColor = Theme.multAlpha(accent, 0.14f);
+                textColor = accent;
+                strokeColor = Theme.multAlpha(accent, 0.45f);
+                strokeWidth = Math.max(1, dp(1f));
             } else {
-                bg.setColor(Theme.getColor(Theme.key_windowBackgroundGray, rp));
-                tv.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
+                fillColor = Theme.getColor(Theme.key_windowBackgroundGray, rp);
+                textColor = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
+                strokeColor = Theme.multAlpha(divider, 0.7f);
+                strokeWidth = Math.max(1, dp(1f));
             }
+
             if (current) {
-                bg.setStroke(dp(2.5f), Theme.getColor(Theme.key_featuredStickers_addButton, rp));
+                strokeColor = (state == DetailedPaletteState.VISITED || state == DetailedPaletteState.UNATTEMPTED)
+                        ? accent
+                        : Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
+                strokeWidth = Math.max(2, dp(2.2f));
             }
-            tv.setBackground(bg);
+
+            int radius = dp(inlineStrip ? 18 : 22);
+            tv.setTextColor(textColor);
+            tv.setBackground(createRoundedBorderSelectorDrawable(
+                    radius, fillColor, strokeColor, strokeWidth, Theme.getColor(Theme.key_listSelector, rp)));
 
             tv.setOnClickListener(v -> {
-                recordCurrentQuestionTime();
-                currentQuestionIdx = globalIdx;
-                saveDraftAnswers();
-                renderCurrentQuestion();
+                jumpToFilteredQuestion(globalIdx, !inlineStrip);
                 if (onPick != null) {
                     onPick.run();
                 }
@@ -1644,24 +2119,30 @@ public class EveTestPlayerFragment extends BaseFragment {
         private final Theme.ResourcesProvider resourcesProvider;
         private final Paint trackPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint progressPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final TextPaint textPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF arcRect = new RectF();
         private int secondsLeft = 0;
         private int totalSeconds = 1;
         private String formattedTime = "00:00";
+        private boolean showCenterText = true;
 
         CircularTimerView(Context context, Theme.ResourcesProvider rp) {
             super(context);
             this.resourcesProvider = rp;
             trackPaint.setStyle(Paint.Style.STROKE);
-            trackPaint.setStrokeWidth(dp(3.5f));
+            trackPaint.setStrokeWidth(dp(2.5f));
             progressPaint.setStyle(Paint.Style.STROKE);
             progressPaint.setStrokeCap(Paint.Cap.ROUND);
-            progressPaint.setStrokeWidth(dp(3.5f));
+            progressPaint.setStrokeWidth(dp(2.5f));
             textPaint.setTypeface(AndroidUtilities.bold());
             textPaint.setTextSize(dp(10.5f));
             textPaint.setTextAlign(Paint.Align.CENTER);
             updateColors();
+        }
+
+        void setShowCenterText(boolean show) {
+            this.showCenterText = show;
+            invalidate();
         }
 
         void updateColors() {
@@ -1670,7 +2151,7 @@ public class EveTestPlayerFragment extends BaseFragment {
                     ? Theme.getColor(Theme.key_text_RedRegular, resourcesProvider)
                     : Theme.getColor(Theme.key_featuredStickers_addButton, resourcesProvider);
             progressPaint.setColor(color);
-            trackPaint.setColor(Theme.multAlpha(color, 0.18f));
+            trackPaint.setColor(Theme.multAlpha(color, 0.22f));
             textPaint.setColor(low ? color : Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, resourcesProvider));
             invalidate();
         }
@@ -1678,12 +2159,7 @@ public class EveTestPlayerFragment extends BaseFragment {
         void setTime(int leftSec, int totalSec) {
             this.secondsLeft = Math.max(0, leftSec);
             this.totalSeconds = Math.max(1, totalSec);
-            int hrs = secondsLeft / 3600;
-            int mins = (secondsLeft % 3600) / 60;
-            int secs = secondsLeft % 60;
-            this.formattedTime = hrs > 0
-                    ? String.format(Locale.US, "%d:%02d", hrs, mins)
-                    : String.format(Locale.US, "%02d:%02d", mins, secs);
+            this.formattedTime = formatCountdownTime(this.secondsLeft);
             updateColors();
         }
 
@@ -1692,7 +2168,7 @@ public class EveTestPlayerFragment extends BaseFragment {
             super.onDraw(canvas);
             float w = getWidth();
             float h = getHeight();
-            float pad = dp(4);
+            float pad = dp(2.5f);
             if (w <= pad * 2f || h <= pad * 2f) {
                 return;
             }
@@ -1701,9 +2177,11 @@ public class EveTestPlayerFragment extends BaseFragment {
             canvas.drawArc(arcRect, 0f, 360f, false, trackPaint);
             float sweep = Math.max(0f, Math.min(360f, (secondsLeft * 360f) / totalSeconds));
             canvas.drawArc(arcRect, -90f, sweep, false, progressPaint);
-            Paint.FontMetrics fm = textPaint.getFontMetrics();
-            float cy = h * 0.5f - (fm.ascent + fm.descent) * 0.5f;
-            canvas.drawText(formattedTime, w * 0.5f, cy, textPaint);
+            if (showCenterText) {
+                Paint.FontMetrics fm = textPaint.getFontMetrics();
+                float cy = h * 0.5f - (fm.ascent + fm.descent) * 0.5f;
+                canvas.drawText(formattedTime, w * 0.5f, cy, textPaint);
+            }
         }
     }
 }

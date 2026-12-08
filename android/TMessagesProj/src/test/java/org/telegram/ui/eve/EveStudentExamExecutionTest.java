@@ -678,6 +678,29 @@ public class EveStudentExamExecutionTest {
         EveTestPlayerFragment playerHi = new EveTestPlayerFragment(dynamicExam, launchTest, true);
         assertNotNull(playerHi);
 
+        // 4. Rebuilt Test Player detailed palette state, timers & ActionBar/swipe-back contracts
+        assertEquals(
+                EveTestPlayerFragment.DetailedPaletteState.UNATTEMPTED,
+                EveTestPlayerFragment.resolveDetailedPaletteState(false, false, false));
+        assertEquals(
+                EveTestPlayerFragment.DetailedPaletteState.VISITED,
+                EveTestPlayerFragment.resolveDetailedPaletteState(false, false, true));
+        assertEquals(
+                EveTestPlayerFragment.DetailedPaletteState.ANSWERED,
+                EveTestPlayerFragment.resolveDetailedPaletteState(true, false, true));
+        assertEquals(
+                EveTestPlayerFragment.DetailedPaletteState.MARKED,
+                EveTestPlayerFragment.resolveDetailedPaletteState(false, true, true));
+        assertEquals(
+                EveTestPlayerFragment.DetailedPaletteState.ANSWERED_AND_MARKED,
+                EveTestPlayerFragment.resolveDetailedPaletteState(true, true, true));
+        assertEquals("0:00", EveTestPlayerFragment.formatPerQuestionTime(0));
+        assertEquals("0:09", EveTestPlayerFragment.formatPerQuestionTime(9));
+        assertEquals("2:05", EveTestPlayerFragment.formatPerQuestionTime(125));
+        assertEquals("05:00", EveTestPlayerFragment.formatCountdownTime(300));
+        assertEquals("1:01:05", EveTestPlayerFragment.formatCountdownTime(3665));
+        assertTrue(playerHi.isSwipeBackEnabled(null));
+
         String[] cats = new String[] { "General", "OBC", "SC", "ST", "EWS" };
         String[] rawVals = new String[] { "115", "105.5", "", "abc", "108" };
         assertTrue(org.telegram.ui.eve.admin.EveAdminExamDialogs.buildCutoffOverrideMap(false, cats, rawVals).isEmpty());
