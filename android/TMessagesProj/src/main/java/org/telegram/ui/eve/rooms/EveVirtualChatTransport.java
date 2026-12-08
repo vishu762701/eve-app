@@ -1361,6 +1361,8 @@ public final class EveVirtualChatTransport {
                     optJson.put("replyPreview", rp);
                 }
                 MessageObject optObj = EveVirtualMessageMapper.mapJsonToMessageObject(account, dialogId, optJson, localPath);
+                optObj.wasJustSent = true;
+                optObj.sendAnimationData = params.sendAnimationData;
                 if (optObj.messageOwner != null) {
                     optObj.messageOwner.send_state = MessageObject.MESSAGE_SEND_STATE_SENDING;
                 }

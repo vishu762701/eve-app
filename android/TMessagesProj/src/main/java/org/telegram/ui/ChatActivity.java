@@ -22881,31 +22881,65 @@ public class ChatActivity extends BaseFragment implements
             }
             int max_id = (Integer) args[1];
             if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(dialog_id) && max_id == Integer.MAX_VALUE) {
-                endReached[0] = endReached[1] = true;
-                forwardEndReached[0] = forwardEndReached[1] = true;
-                loading = false;
-                checkDispatchHideSkeletons(false);
                 pinnedMessageIds.clear();
                 pinnedMessageObjects.clear();
                 currentPinnedMessageId = 0;
                 loadedPinnedMessagesCount = 0;
                 totalPinnedMessagesCount = 0;
                 updatePinnedMessageView(true);
-                messages.clear();
-                messagesDict[0].clear();
-                messagesDict[1].clear();
-                messagesByDays.clear();
-                messagesByDaysSorted.clear();
-                groupedMessagesMap.clear();
-                updateBottomOverlay();
-                if (chatAdapter != null) {
-                    chatAdapter.notifyDataSetChanged(true);
-                }
-                showProgressView(false);
-                createEmptyView(false);
-                if (chatListView != null && emptyViewContainer != null) {
-                    chatListView.setEmptyView(emptyViewContainer);
-                }
+                final java.util.HashSet<MessageObject> clearedSnapshot = new java.util.HashSet<>(messages);
+                org.telegram.ui.eve.rooms.EveVirtualUiHelper.animateClearHistory(
+                        chatListView, supportsThanosEffect(), this::getChatThanosEffect, () -> {
+                    if (chatAdapter == null && fragmentView == null) {
+                        return;
+                    }
+                    if (messages.size() == clearedSnapshot.size() && clearedSnapshot.containsAll(messages)) {
+                        endReached[0] = endReached[1] = true;
+                        forwardEndReached[0] = forwardEndReached[1] = true;
+                        loading = false;
+                        checkDispatchHideSkeletons(false);
+                        messages.clear();
+                        messagesDict[0].clear();
+                        messagesDict[1].clear();
+                        messagesByDays.clear();
+                        messagesByDaysSorted.clear();
+                        groupedMessagesMap.clear();
+                    } else {
+                        for (int i = messages.size() - 1; i >= 0; i--) {
+                            MessageObject m = messages.get(i);
+                            if (!clearedSnapshot.contains(m)) {
+                                continue;
+                            }
+                            messages.remove(i);
+                            if (m != null) {
+                                messagesDict[0].remove(m.getId());
+                                messagesDict[1].remove(m.getId());
+                                if (m.dateKey != null) {
+                                    ArrayList<MessageObject> dayArr = messagesByDays.get(m.dateKey);
+                                    if (dayArr != null) {
+                                        dayArr.remove(m);
+                                        if (dayArr.isEmpty()) {
+                                            messagesByDays.remove(m.dateKey);
+                                            messagesByDaysSorted.remove(m.dateKeyInt);
+                                        }
+                                    }
+                                }
+                                if (m.getGroupId() != 0) {
+                                    groupedMessagesMap.remove(m.getGroupId());
+                                }
+                            }
+                        }
+                    }
+                    updateBottomOverlay();
+                    if (chatAdapter != null) {
+                        chatAdapter.notifyDataSetChanged(true);
+                    }
+                    showProgressView(false);
+                    createEmptyView(false);
+                    if (chatListView != null && emptyViewContainer != null) {
+                        chatListView.setEmptyView(emptyViewContainer);
+                    }
+                });
                 return;
             }
             if (!pinnedMessageIds.isEmpty()) {
@@ -23184,7 +23218,7 @@ public class ChatActivity extends BaseFragment implements
                             break;
                         }
                     }
-                    chatAdapter.updateRowWithMessageObject(obj, animateSendingViews.contains(cell), false);
+                    chatAdapter.updateRowWithMessageObject(obj, animateSendingViews.contains(cell) || (cell != null && cell.isEnterTransitionInProgress()), false);
                 }
                 if (chatLayoutManager != null) {
                     if (mediaUpdated && chatLayoutManager.findFirstVisibleItemPosition() == 0) {
@@ -26313,7 +26347,7 @@ public class ChatActivity extends BaseFragment implements
                 if (a == 0 && obj.shouldAnimateSending() && chatMode != MODE_SCHEDULED) {
                     needAnimateToMessage = obj;
                 }
-                if (obj.isOut() && obj.wasJustSent) {
+                if ((obj.isOut() || (obj.wasJustSent && org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(dialog_id))) && obj.wasJustSent) {
                     scrollToLastMessage(true, false);
                     return;
                 }
@@ -26582,7 +26616,7 @@ public class ChatActivity extends BaseFragment implements
                     minDate[0] = obj.messageOwner.date;
                 }
 
-                if (obj.isOut() && !(obj.messageOwner.action instanceof TLRPC.TL_messageActionTodoCompletions || obj.messageOwner.action instanceof TLRPC.TL_messageActionTodoAppendTasks) && !obj.messageOwner.from_scheduled) {
+                if ((obj.isOut() || (obj.wasJustSent && org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(dialog_id))) && !(obj.messageOwner.action instanceof TLRPC.TL_messageActionTodoCompletions || obj.messageOwner.action instanceof TLRPC.TL_messageActionTodoAppendTasks) && !obj.messageOwner.from_scheduled) {
                     removeUnreadPlane(true);
                     hideInfoView();
                     hasFromMe = true;

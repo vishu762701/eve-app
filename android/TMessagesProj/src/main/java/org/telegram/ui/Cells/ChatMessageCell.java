@@ -292,6 +292,10 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
         invalidate();
     }
 
+    public boolean isEnterTransitionInProgress() {
+        return enterTransitionInProgress;
+    }
+
     public ReactionsLayoutInBubble.ReactionButton getReactionButton(ReactionsLayoutInBubble.VisibleReaction visibleReaction) {
         return reactionsLayoutInBubble.getReactionButton(visibleReaction);
     }
