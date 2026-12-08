@@ -793,14 +793,14 @@ public class EveAdminControlCenterTest {
         }
 
         // Telegram Links normalization & Floating Community Link removal
-        assertEquals("Any9ue", EveAdminConfigSubScreens.normalizeTelegramUsername("@Any9ue"));
-        assertEquals("eve_support", EveAdminConfigSubScreens.normalizeTelegramUsername("https://t.me/eve_support/"));
-        assertEquals("eve_support", EveAdminConfigSubScreens.normalizeTelegramUsername("t.me/eve_support?start=1"));
-        assertTrue(EveAdminConfigSubScreens.isValidTelegramUsernameOrEmpty("Any9ue"));
-        assertTrue(EveAdminConfigSubScreens.isValidTelegramUsernameOrEmpty(""));
-        assertFalse(EveAdminConfigSubScreens.isValidTelegramUsernameOrEmpty("1bad"));
+        assertEquals("Any9ue", org.telegram.ui.eve.admin.EveAdminConfigSubScreens.normalizeTelegramUsername("@Any9ue"));
+        assertEquals("eve_support", org.telegram.ui.eve.admin.EveAdminConfigSubScreens.normalizeTelegramUsername("https://t.me/eve_support/"));
+        assertEquals("eve_support", org.telegram.ui.eve.admin.EveAdminConfigSubScreens.normalizeTelegramUsername("t.me/eve_support?start=1"));
+        assertTrue(org.telegram.ui.eve.admin.EveAdminConfigSubScreens.isValidTelegramUsernameOrEmpty("Any9ue"));
+        assertTrue(org.telegram.ui.eve.admin.EveAdminConfigSubScreens.isValidTelegramUsernameOrEmpty(""));
+        assertFalse(org.telegram.ui.eve.admin.EveAdminConfigSubScreens.isValidTelegramUsernameOrEmpty("1bad"));
         boolean hasFloatingConst = false;
-        for (java.lang.reflect.Field f : EveAdminContentEditorFragment.class.getDeclaredFields()) {
+        for (java.lang.reflect.Field f : org.telegram.ui.eve.admin.EveAdminContentEditorFragment.class.getDeclaredFields()) {
             if ("MODE_FLOATING_LINK".equals(f.getName())) {
                 hasFloatingConst = true;
             }
