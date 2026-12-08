@@ -1,9 +1,9 @@
 # EVE Project State
 
 ## Current Work Position
-**ANNOUNCEMENTS NATIVE POLISH COMMITTED (`38bf12e9`..`f82622f1`), READY FOR SINGLE CI.**
-Fixed SWR empty/cached paint + silent `/events` delta + `endReached` skeleton settle, compact
-`Theme`/`Stamps`/native `Clear history` menu, student bottom margin & hidden `✓✓` ticks.
+**ANNOUNCEMENTS CHANNEL NATIVE PARITY COMMITTED (`f4411394`..HEAD), READY FOR SINGLE CI.**
+Enabled student `[Search]`+`[Mute/Unmute]` bar, removed crashing side share arrow, wired send
+`SendAnimationData` + `ThanosEffect` Clear History vanish, and fixed multi-user reactions sync.
 
 ## A. Project Identity
 - Repo: https://github.com/vishu762701/eve-app (`main`). Upstream Telegram: `21f7d109da6ab3506c9e9577f98c6a38771ab335`.
@@ -62,6 +62,11 @@ Fixed SWR empty/cached paint + silent `/events` delta + `endReached` skeleton se
   - `955928de`: `ChatActivity` settles `endReached` on virtual `isEnd`, renames `Theme`/`Stamps`, shows native `Clear history` + `AlertsCreator`, adds student `dp(18)` bottom pad & hides `✓✓`.
   - `f82622f1`+`d95a6066`: Added Robolectric & backend (`461/461`) tests; CI [47850822833](https://github.com/vishu762701/eve-app/actions/runs/47850822833) failed `JAVA_EVE`
     (`EveVirtualRoomsPhaseATest.java:767` `sun.misc` absent); fixed via `createStatusDrawableParams(MessageObject)`.
+- **`ANNOUNCEMENTS CHANNEL NATIVE PARITY` COMMITTED** (`f4411394`..`f810a78c`):
+  - `f4411394`: Restored student `bottomChannelButtonsLayout` (`Search` + `Mute/Unmute`, no Gift/Direct) + channel bottom padding; guarded virtual `NotificationsController` sync.
+  - `9c37d63f`: Hid side share arrow (`MessageObject.needDrawShareButton` / `ChatMessageCell`), disabled MTProto forward, and guarded `didPressSideButton` / `ShareAlert`.
+  - `ea5d0a3d`: Wired `wasJustSent` + `SendAnimationData` on optimistic send, added `EveVirtualUiHelper.animateClearHistory` (`ThanosEffect` vanish), and in-place ack update.
+  - `f810a78c`: Fixed multi-user reaction diff (`haveReactionsChanged` + `reactionsChanged`/`forceUpdate`), serialized `add`/`remove` with `401` retry & rollback, and added tests.
 
 ## C. Deployment & Archive Policy
 - Secrets required in Cloudflare/Actions: `OWNER_EMAILS`, AI keys, `TELEGRAM_BOT_TOKEN`,

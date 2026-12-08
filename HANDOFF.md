@@ -1,7 +1,8 @@
 # EVE App Handoff (Authoritative Base = `android/` & `backend/`)
-- **Branch**: `main` — **Announcements Native Polish** (`38bf12e9`..`f82622f1` + docs commit, single batch push).
-- **Baseline Green Build**: C3 CI [run 47809452565](https://github.com/vishu762701/eve-app/actions/runs/47809452565) (`Eve-debug-apk` `72,922,368` B, backend `461` pass).
-- **Announcements Loading & Cache (`38bf12e9`, `955928de`)**: SWR paints cached `0`-msg & N-msg snapshots immediately, `endReached` settles on virtual `isEnd` (no stuck shimmer), reopens run silent `/events?after=` delta.
-- **3-Dot Menu, Clear History, Student Polish (`955928de`)**: Compact `Theme`/`Stamps`, native `Clear history` (`R.drawable.msg_clear` + `AlertsCreator`) kept visible for Admins in `checkActionBarMenu`, student `dp(18)` bottom margin & hidden `✓✓` ticks.
-- **Local Verification (`f82622f1`)**: Backend `tsc --noEmit` + `461/461` tests pass (incl. student `PUT /api/rooms/announcements` 403 RBAC), Python verifier `35/35` OK, `PURITY_ERRORS: []`.
-- **Next for Owner**: Verify green CI APK run, deploy Worker if needed, and visual-check Announcements shimmer, 3-dot menu (`Theme`/`Stamps`/`Clear history`), and student bottom margin/ticks on device.
+- **Branch**: `main` — **Announcements Channel Native Parity** (`f4411394`..`f810a78c` + docs/test sync, single batch push).
+- **Student Bottom Bar (`f4411394`)**: Enabled native `bottomChannelButtonsLayout` (`Search` + `Mute / Unmute`, Gift/Direct hidden) with full channel bottom inset padding so latest messages never clip behind the gesture bar.
+- **No Side Share Arrow / Forward Crash (`9c37d63f`)**: Hidden side share arrow (`needDrawShareButton=false`) and disabled/guarded MTProto share & forward paths on virtual dialogs (`ChatMessageCell`, `ChatActivity`, `ShareAlert`).
+- **Send Delivery & Clear History Vanish (`ea5d0a3d`)**: Optimistic send sets `wasJustSent` + `SendAnimationData` for smooth composer-to-list transition; `Clear History` plays `ThanosEffect.animateGroup` (with fade fallback) via `EveVirtualUiHelper`.
+- **Multi-User Reactions (`f810a78c`)**: `ChatActivity.replaceMessageObjects` now marks `reactionsChanged` + `forceUpdate` via `EveVirtualMessageMapper.haveReactionsChanged`; `EveVirtualChatTransport.sendReaction` sends explicit `add`/`remove` actions sequentially with `401` retry and rollback.
+- **Local Verification**: Backend `tsc --noEmit` + `461/461` tests pass (incl. multi-user `student-a`/`student-b` reaction increment/decrement & delta sync), Python verifier `35/35` OK, `PURITY_ERRORS: []`.
+- **Next for Owner**: Confirm green CI `Eve-debug-apk` run and verify Announcements on device (student `[Search]`+`[Mute/Unmute]` bar, absent share arrow, send/Clear History animations, and two-user live reactions).

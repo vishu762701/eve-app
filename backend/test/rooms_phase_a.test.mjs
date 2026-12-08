@@ -362,43 +362,59 @@ test("EVE Rooms Phase A: reactions, quiz answer hiding/reveal, non-quiz poll rev
 
   // Multi-user reactions: Student A reacts ❤️, Student B sees ❤️ 1 (myReactions=[]),
   // Student B adds ❤️ -> ❤️ 2 (myReactions=["❤️"]), Student B removes ❤️ -> ❤️ 1 leaving Student A intact.
-  const studentBHeaders = { "X-Test-Uid": "student-b", "X-Test-Email": "studentb@example.com", "X-Test-Admin": "0" };
+  const prevUser = { ...activeUser };
+  activeUser.uid = "student-a";
+  activeUser.email = "studenta@eve.test";
+  activeUser.isAdmin = false;
+
   const reactUserA = await (await req(`/api/rooms/announcements/messages/${quizMsg.id}/react`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ emoji: "❤️", action: "add" }),
   })).json();
   assert.equal(reactUserA.data.reactions.counts["❤️"], 1);
-  assert.ok(reactUserA.data.reactions.myReactions.includes("❤️"));
+  assert.deepEqual(reactUserA.data.reactions.myReactions, ["❤️"]);
 
-  const listAsB = await (await req("/api/rooms/announcements/messages?limit=10", { headers: studentBHeaders })).json();
+  activeUser.uid = "student-b";
+  activeUser.email = "studentb@eve.test";
+  activeUser.isAdmin = false;
+
+  const listAsB = await (await req("/api/rooms/announcements/messages?limit=10")).json();
   const msgAsB = listAsB.data.messages.find((m) => m.id === quizMsg.id);
   assert.equal(msgAsB.reactions.counts["❤️"], 1);
   assert.deepEqual(msgAsB.reactions.myReactions, []);
 
   const reactUserB = await (await req(`/api/rooms/announcements/messages/${quizMsg.id}/react`, {
     method: "POST",
-    headers: { ...studentBHeaders, "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ emoji: "❤️", action: "add" }),
   })).json();
   assert.equal(reactUserB.data.reactions.counts["❤️"], 2);
   assert.deepEqual(reactUserB.data.reactions.myReactions, ["❤️"]);
 
+  activeUser.uid = "student-a";
+  activeUser.email = "studenta@eve.test";
   const deltaAsA = await (await req(`/api/rooms/announcements/events?after=${delta.nextAfterSeq}`)).json();
   assert.equal(deltaAsA.data.messagesById[String(quizMsg.id)].reactions.counts["❤️"], 2);
-  assert.ok(deltaAsA.data.messagesById[String(quizMsg.id)].reactions.myReactions.includes("❤️"));
+  assert.deepEqual(deltaAsA.data.messagesById[String(quizMsg.id)].reactions.myReactions, ["❤️"]);
 
+  activeUser.uid = "student-b";
+  activeUser.email = "studentb@eve.test";
   const removeUserB = await (await req(`/api/rooms/announcements/messages/${quizMsg.id}/react`, {
     method: "POST",
-    headers: { ...studentBHeaders, "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ emoji: "❤️", action: "remove" }),
   })).json();
   assert.equal(removeUserB.data.reactions.counts["❤️"], 1);
   assert.deepEqual(removeUserB.data.reactions.myReactions, []);
 
+  activeUser.uid = "student-a";
+  activeUser.email = "studenta@eve.test";
   const deltaAsAAfter = await (await req(`/api/rooms/announcements/events?after=${deltaAsA.data.nextAfterSeq}`)).json();
   assert.equal(deltaAsAAfter.data.messagesById[String(quizMsg.id)].reactions.counts["❤️"], 1);
-  assert.ok(deltaAsAAfter.data.messagesById[String(quizMsg.id)].reactions.myReactions.includes("❤️"));
+  assert.deepEqual(deltaAsAAfter.data.messagesById[String(quizMsg.id)].reactions.myReactions, ["❤️"]);
+
+  Object.assign(activeUser, prevUser);
 });
 
 test("EVE Rooms Phase A: media upload via AssetStorage, cron promotion, and FCM push hook", async () => {

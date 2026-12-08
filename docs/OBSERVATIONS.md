@@ -22,3 +22,4 @@ OBS-20 | android/TMessagesProj/src/main/java/org/telegram/ui/eve/rooms/EveVirtua
 OBS-21 | EveAdminConfig.java:185,198;EveAdminExamAnalytics:3;EmojiHelper:13;PackCache:7 | CacheStats class, 4 pre-existing unused imports, setSectionVisible unused | open | C4
 OBS-22 | android/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java:1885-1887 | Date-header tap dialog still uses "Hide Date Stamps" text outside 3-dot menu | open | Announcements Polish
 OBS-23 | android/TMessagesProj/src/main/java/org/telegram/ui/eve/rooms/EveVirtualChatTransport.java:1910,1934 | upsertSwrMessage and removeSwrMessages duplicate SWR JSON rewrite logic alongside persistSwrState | open | Announcements Polish
+OBS-24 | android/TMessagesProj/src/main/java/org/telegram/ui/eve/rooms/EveVirtualPeerRegistry.java:732 | registerVirtualAnnouncementsChannel passes mutedUntil=0L instead of reading cached notification mute state | open | Announcements Parity
