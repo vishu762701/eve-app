@@ -496,7 +496,10 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
             }
         }
 
-        if (channel) {
+        final boolean hasVirtualMessage = messages != null && !messages.isEmpty()
+                && messages.get(0) != null
+                && org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(messages.get(0).getDialogId());
+        if (channel && !hasVirtualMessage && messages != null && !messages.isEmpty()) {
             loadingLink = true;
             TLRPC.TL_channels_exportMessageLink req = new TLRPC.TL_channels_exportMessageLink();
             req.id = messages.get(0).getId();
@@ -1417,7 +1420,7 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
 
                 LinearLayout sharesLayout = null;
                 int rightMargin = 11;
-                if (sendingMessageObjects != null && sendingMessageObjects.size() > 0 && sendingMessageObjects.get(0).messageOwner != null && sendingMessageObjects.get(0).messageOwner.forwards > 0) {
+                if (sendingMessageObjects != null && sendingMessageObjects.size() > 0 && sendingMessageObjects.get(0).messageOwner != null && sendingMessageObjects.get(0).messageOwner.forwards > 0 && !org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(sendingMessageObjects.get(0).getDialogId())) {
                     final MessageObject messageObject = sendingMessageObjects.get(0);
                     final TLRPC.Chat chat = MessagesController.getInstance(currentAccount).getChat(-messageObject.getDialogId());
                     if (ChatObject.hasAdminRights(chat) && !messageObject.isForwarded()) {
@@ -1488,7 +1491,7 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
                 pickerBottomLayout.addView(pickerTextView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.FILL));
                 containerView.addView(pickerBottom, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 44 + 7 + 7, Gravity.FILL_HORIZONTAL | Gravity.BOTTOM));
 
-                if (sendingMessageObjects != null && sendingMessageObjects.size() > 0 && sendingMessageObjects.get(0).messageOwner != null && sendingMessageObjects.get(0).messageOwner.forwards > 0) {
+                if (sendingMessageObjects != null && sendingMessageObjects.size() > 0 && sendingMessageObjects.get(0).messageOwner != null && sendingMessageObjects.get(0).messageOwner.forwards > 0 && !org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(sendingMessageObjects.get(0).getDialogId())) {
                     final MessageObject messageObject = sendingMessageObjects.get(0);
                     final TLRPC.Chat chat = MessagesController.getInstance(currentAccount).getChat(-messageObject.getDialogId());
                     if (ChatObject.hasAdminRights(chat) && !messageObject.isForwarded()) {

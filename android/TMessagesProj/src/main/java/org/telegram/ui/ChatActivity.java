@@ -33898,6 +33898,12 @@ public class ChatActivity extends BaseFragment implements
                 break;
             }
             case OPTION_FORWARD: {
+                if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(dialog_id)) {
+                    selectedObject = null;
+                    selectedObjectToEditCaption = null;
+                    selectedObjectGroup = null;
+                    return;
+                }
                 if (getMessagesController().isFrozen()) {
                     AccountFrozenAlert.show(currentAccount);
                     selectedObject = null;
@@ -39795,6 +39801,9 @@ public class ChatActivity extends BaseFragment implements
                 chatActivityEnterView.closeKeyboard();
             }
             MessageObject messageObject = cell.getMessageObject();
+            if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(dialog_id) && chatMode != MODE_PINNED) {
+                return;
+            }
             if (chatMode == MODE_PINNED) {
                 chatActivityDelegate.openReplyMessage(messageObject.getId());
                 finishFragment();
@@ -46267,7 +46276,8 @@ public class ChatActivity extends BaseFragment implements
                     }
                 }
 
-                final boolean canForward = !selectedObject.isSponsored()
+                final boolean canForward = !org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(dialog_id)
+                    && !selectedObject.isSponsored()
                     && !isQuickRepliesOrWelcomeMessagesMode()
                     && chatMode != MODE_SCHEDULED
                     && (!selectedObject.needDrawBluredPreview() || selectedObject.hasExtendedMediaPreview())

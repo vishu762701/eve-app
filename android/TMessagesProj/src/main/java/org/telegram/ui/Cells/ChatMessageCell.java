@@ -15778,6 +15778,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
     }
 
     protected boolean checkNeedDrawShareButton(MessageObject messageObject) {
+        if (messageObject != null && org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(messageObject.getDialogId())) return false;
         if (isReportChat) return false;
         if (currentMessageObject.deleted && !currentMessageObject.deletedByThanos) return false;
         if (currentMessageObject.isSponsored()) return false;
