@@ -481,7 +481,7 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
                 id,
                 null,
                 new EveAdminUiChrome.AvatarRowCell.Payload(
-                        seed, title, status, null, avatarEmoji, avatarColor, badge, badgeStyle));
+                        seed, title, status, null, avatarEmoji, avatarColor, badge, badgeStyle, true));
     }
 
     private void onClick(UItem item, View view, int position, float x, float y) {
@@ -1030,12 +1030,13 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
 
             FrameLayout heroBox = new FrameLayout(context);
             heroAnimView = new BackupImageView(context);
-            heroAnimView.setRoundRadius(dp(34));
-            heroBox.addView(heroAnimView, LayoutHelper.createFrame(68, 68, Gravity.CENTER));
+            heroAnimView.setRoundRadius(0);
+            heroAnimView.setClipToOutline(false);
+            heroBox.addView(heroAnimView, LayoutHelper.createFrame(88, 88, Gravity.CENTER));
             heroEmojiView = EveAnimatedEmojiHelper.createEmojiTextView(context);
             heroEmojiView.setGravity(Gravity.CENTER);
             heroBox.addView(heroEmojiView, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER));
-            addView(heroBox, LayoutHelper.createLinear(76, 76, 0, 0, 0, 12));
+            addView(heroBox, LayoutHelper.createLinear(92, 92, 0, 0, 0, 12));
 
             LinearLayout podiumRow = new LinearLayout(context);
             podiumRow.setOrientation(HORIZONTAL);
@@ -1055,9 +1056,10 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
                 card.setPadding(dp(8), topPad, dp(8), dp(10));
 
                 FrameLayout badgeFrame = new FrameLayout(context);
-                int iconSizeDp = rankIdx == 0 ? 44 : 38;
+                int iconSizeDp = rankIdx == 0 ? 52 : 44;
                 BackupImageView bImg = new BackupImageView(context);
-                bImg.setRoundRadius(dp(iconSizeDp / 2f));
+                bImg.setRoundRadius(0);
+                bImg.setClipToOutline(false);
                 badgeFrame.addView(bImg, LayoutHelper.createFrame(iconSizeDp, iconSizeDp, Gravity.CENTER));
 
                 AnimatedEmojiSpan.TextViewEmojis eTv = EveAnimatedEmojiHelper.createEmojiTextView(context);
@@ -1109,10 +1111,10 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
                         + (cleanRaw.isEmpty() ? "" : (" (" + cleanRaw + ")"));
                 EveAnimatedEmojiHelper.bindText(scopeBadge, badgeText);
             }
-            EveAdminAvatarChrome.bindLeaderboardSlotIcon(heroAnimView, heroEmojiView, "lb_adm_hero", theme.heroIcon, "\uD83C\uDFC6", 68, 48);
-            EveAdminAvatarChrome.bindLeaderboardSlotIcon(rank1AnimView, rank1EmojiView, "lb_adm_r1", theme.rank1Icon, "\uD83E\uDD47", 44, 30);
-            EveAdminAvatarChrome.bindLeaderboardSlotIcon(rank2AnimView, rank2EmojiView, "lb_adm_r2", theme.rank2Icon, "\uD83E\uDD48", 38, 26);
-            EveAdminAvatarChrome.bindLeaderboardSlotIcon(rank3AnimView, rank3EmojiView, "lb_adm_r3", theme.rank3Icon, "\uD83E\uDD49", 38, 26);
+            EveAdminAvatarChrome.bindLeaderboardSlotIcon(heroAnimView, heroEmojiView, "lb_adm_hero", theme.heroIcon, "\uD83C\uDFC6", 88, 60, rp);
+            EveAdminAvatarChrome.bindLeaderboardSlotIcon(rank1AnimView, rank1EmojiView, "lb_adm_r1", theme.rank1Icon, "\uD83E\uDD47", 52, 34, rp);
+            EveAdminAvatarChrome.bindLeaderboardSlotIcon(rank2AnimView, rank2EmojiView, "lb_adm_r2", theme.rank2Icon, "\uD83E\uDD48", 44, 30, rp);
+            EveAdminAvatarChrome.bindLeaderboardSlotIcon(rank3AnimView, rank3EmojiView, "lb_adm_r3", theme.rank3Icon, "\uD83E\uDD49", 44, 30, rp);
         }
 
         void updateColors() {

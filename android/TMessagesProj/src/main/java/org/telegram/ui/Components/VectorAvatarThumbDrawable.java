@@ -50,6 +50,8 @@ public class VectorAvatarThumbDrawable extends Drawable implements AnimatedEmoji
     boolean imageSeted;
     TLRPC.TL_videoSizeStickerMarkup sizeStickerMarkup;
     private String playbackMode = org.telegram.ui.eve.admin.EveAnimatedEmojiHelper.PLAYBACK_LOOP;
+    // EVE-SHIM: allow transparent, borderless rendering for Hero, Podium, and Maintenance visuals
+    private boolean transparentBackground;
 
     public VectorAvatarThumbDrawable(TLRPC.VideoSize vectorImageMarkup, boolean isPremiumUser, int type) {
         this.type = type;
@@ -137,38 +139,42 @@ public class VectorAvatarThumbDrawable extends Drawable implements AnimatedEmoji
         }
         gradientTools.setBounds(bounds.left, bounds.top, bounds.right, bounds.bottom);
 
-        if (currentParent != null) {
+        if (currentParent != null && !transparentBackground) {
             int parentRadius = currentParent.getRoundRadius()[0];
             if (parentRadius > 0) {
                 roundRadius = parentRadius;
             }
         }
         int saveCount = -1;
-        if (roundRadius > 0) {
+        if (!transparentBackground && roundRadius > 0) {
             clipRect.set(bounds);
             clipPath.rewind();
             clipPath.addRoundRect(clipRect, roundRadius, roundRadius, Path.Direction.CW);
             saveCount = canvas.save();
             canvas.clipPath(clipPath);
         }
-        if (roundRadius == 0) {
-            canvas.drawRect(bounds, gradientTools.paint);
-        } else {
-            canvas.drawRoundRect(gradientTools.bounds, roundRadius, roundRadius, gradientTools.paint);
+        if (!transparentBackground) {
+            if (roundRadius == 0) {
+                canvas.drawRect(bounds, gradientTools.paint);
+            } else {
+                canvas.drawRoundRect(gradientTools.bounds, roundRadius, roundRadius, gradientTools.paint);
+            }
         }
         int cx = bounds.centerX();
         int cy = bounds.centerY();
         int minDim = Math.min(bounds.width(), bounds.height());
-        int size = (int) (minDim * AvatarConstructorFragment.STICKER_DEFAULT_SCALE) >> 1;
+        float stickerScale = transparentBackground ? 0.94f : AvatarConstructorFragment.STICKER_DEFAULT_SCALE;
+        int size = (int) (minDim * stickerScale) >> 1;
+        int innerRadius = transparentBackground ? 0 : (int) (size * 2 * AvatarConstructorFragment.STICKER_DEFAULT_ROUND_RADIUS);
         if (animatedEmojiDrawable != null) {
             if (animatedEmojiDrawable.getImageReceiver() != null) {
-                animatedEmojiDrawable.getImageReceiver().setRoundRadius((int) (size * 2 * AvatarConstructorFragment.STICKER_DEFAULT_ROUND_RADIUS));
+                animatedEmojiDrawable.getImageReceiver().setRoundRadius(innerRadius);
             }
             animatedEmojiDrawable.setBounds(cx - size, cy - size, cx + size, cy + size);
             animatedEmojiDrawable.draw(canvas);
         }
         if (imageReceiver != null) {
-            imageReceiver.setRoundRadius((int) (size * 2 * AvatarConstructorFragment.STICKER_DEFAULT_ROUND_RADIUS));
+            imageReceiver.setRoundRadius(innerRadius);
             imageReceiver.setImageCoords(cx - size, cy - size, size * 2, size * 2);
             imageReceiver.draw(canvas);
         }
@@ -196,7 +202,21 @@ public class VectorAvatarThumbDrawable extends Drawable implements AnimatedEmoji
     }
 
     public void setRoundRadius(float roundRadius) {
-        this.roundRadius = roundRadius;
+        this.roundRadius = transparentBackground ? 0 : roundRadius;
+    }
+
+    // EVE-SHIM: disable circle gradient backdrop and clipping when rendering standalone visuals
+    public void setTransparentBackground(boolean transparent, int adaptiveTextColor) {
+        this.transparentBackground = transparent;
+        if (transparent) {
+            this.roundRadius = 0;
+            if (animatedEmojiDrawable != null) {
+                animatedEmojiDrawable.setColorFilter(
+                        adaptiveTextColor != 0
+                                ? new PorterDuffColorFilter(adaptiveTextColor, PorterDuff.Mode.SRC_IN)
+                                : null);
+            }
+        }
     }
 
     public void setPlaybackMode(@Nullable String mode) {
@@ -272,7 +292,7 @@ public class VectorAvatarThumbDrawable extends Drawable implements AnimatedEmoji
         if (parent == null) {
             return;
         }
-        roundRadius = parent.getRoundRadius()[0];
+        roundRadius = transparentBackground ? 0 : parent.getRoundRadius()[0];
         boolean wasEmpty = parents.isEmpty();
         parents.add(parent);
         if (wasEmpty) {
@@ -331,7 +351,7 @@ public class VectorAvatarThumbDrawable extends Drawable implements AnimatedEmoji
         if (this == o) return true;
         if (o == null || getClass() != o.getClass()) return false;
         VectorAvatarThumbDrawable that = (VectorAvatarThumbDrawable) o;
-        if (type == that.type && java.util.Objects.equals(playbackMode, that.playbackMode) && gradientTools.color1 == that.gradientTools.color1 && gradientTools.color2 == that.gradientTools.color2 && gradientTools.color3 == that.gradientTools.color3 && gradientTools.color4 == that.gradientTools.color4) {
+        if (type == that.type && transparentBackground == that.transparentBackground && java.util.Objects.equals(playbackMode, that.playbackMode) && gradientTools.color1 == that.gradientTools.color1 && gradientTools.color2 == that.gradientTools.color2 && gradientTools.color3 == that.gradientTools.color3 && gradientTools.color4 == that.gradientTools.color4) {
             if (animatedEmojiDrawable != null && that.animatedEmojiDrawable != null) {
                 return animatedEmojiDrawable.getDocumentId() == that.animatedEmojiDrawable.getDocumentId();
             }

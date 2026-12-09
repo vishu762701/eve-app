@@ -35,7 +35,6 @@ import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.AnimatedEmojiSpan;
-import org.telegram.ui.Components.AvatarDrawable;
 import org.telegram.ui.Components.BackupImageView;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.FlickerLoadingView;
@@ -177,6 +176,7 @@ public class EveLeaderboardFragment extends BaseFragment {
                 this::onThemeColorsUpdated
         );
         listView = chrome.listView;
+        listView.setDisableHighlightState(!isInspectionInteractive(adminInspectionMode, EveAdminConfig.isAdminAvailable()) && bundle != null);
         fragmentView = chrome.rootView;
         loadData();
         return chrome.rootView;
@@ -258,8 +258,12 @@ public class EveLeaderboardFragment extends BaseFragment {
     }
 
     private void updateList() {
-        if (listView != null && listView.adapter != null) {
-            listView.adapter.update(true);
+        if (listView != null) {
+            boolean canInspect = isInspectionInteractive(adminInspectionMode, EveAdminConfig.isAdminAvailable());
+            listView.setDisableHighlightState(!canInspect && bundle != null);
+            if (listView.adapter != null) {
+                listView.adapter.update(true);
+            }
         }
     }
 
@@ -448,9 +452,6 @@ public class EveLeaderboardFragment extends BaseFragment {
         final TextView heroSubtitleView;
         final LinearLayout podiumRow;
         final LinearLayout[] slotCards = new LinearLayout[3];
-        final FrameLayout[] avatarRings = new FrameLayout[3];
-        final BackupImageView[] userAvatars = new BackupImageView[3];
-        final AvatarDrawable[] avatarDrawables = new AvatarDrawable[3];
         final BackupImageView[] badgeAnimViews = new BackupImageView[3];
         final AnimatedEmojiSpan.TextViewEmojis[] badgeEmojiViews = new AnimatedEmojiSpan.TextViewEmojis[3];
         final TextView[] nameViews = new TextView[3];
@@ -496,15 +497,16 @@ public class EveLeaderboardFragment extends BaseFragment {
             FrameLayout heroBox = new FrameLayout(context);
             disableTouchFeedback(heroBox);
             BackupImageView heroAnimView = new BackupImageView(context);
-            heroAnimView.setRoundRadius(dp(44));
+            heroAnimView.setRoundRadius(0);
+            heroAnimView.setClipToOutline(false);
             disableTouchFeedback(heroAnimView);
-            heroBox.addView(heroAnimView, LayoutHelper.createFrame(88, 88, Gravity.CENTER));
+            heroBox.addView(heroAnimView, LayoutHelper.createFrame(128, 128, Gravity.CENTER));
 
             AnimatedEmojiSpan.TextViewEmojis heroEmojiView = EveAnimatedEmojiHelper.createEmojiTextView(context);
             heroEmojiView.setGravity(Gravity.CENTER);
             disableTouchFeedback(heroEmojiView);
             heroBox.addView(heroEmojiView, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER));
-            root.addView(heroBox, LayoutHelper.createLinear(92, 92, 0, 0, 0, 6));
+            root.addView(heroBox, LayoutHelper.createLinear(132, 132, 0, 0, 0, 6));
 
             TextView heroTitleView = new TextView(context);
             heroTitleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 17);
@@ -542,9 +544,10 @@ public class EveLeaderboardFragment extends BaseFragment {
 
                 FrameLayout badgeBox = new FrameLayout(context);
                 disableTouchFeedback(badgeBox);
-                int badgeSizeDp = isFirst ? 36 : 30;
+                int badgeSizeDp = isFirst ? 56 : 46;
                 BackupImageView bAnim = new BackupImageView(context);
-                bAnim.setRoundRadius(dp(badgeSizeDp / 2f));
+                bAnim.setRoundRadius(0);
+                bAnim.setClipToOutline(false);
                 disableTouchFeedback(bAnim);
                 badgeBox.addView(bAnim, LayoutHelper.createFrame(badgeSizeDp, badgeSizeDp, Gravity.CENTER));
                 AnimatedEmojiSpan.TextViewEmojis bEmoji = EveAnimatedEmojiHelper.createEmojiTextView(context);
@@ -553,20 +556,7 @@ public class EveLeaderboardFragment extends BaseFragment {
                 badgeBox.addView(bEmoji, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER));
                 views.badgeAnimViews[idx] = bAnim;
                 views.badgeEmojiViews[idx] = bEmoji;
-                card.addView(badgeBox, LayoutHelper.createLinear(badgeSizeDp + 4, badgeSizeDp + 4, 0, 0, 0, 6));
-
-                int avatarDp = isFirst ? 60 : 48;
-                FrameLayout ring = new FrameLayout(context);
-                ring.setPadding(dp(3), dp(3), dp(3), dp(3));
-                disableTouchFeedback(ring);
-                BackupImageView uAvatar = new BackupImageView(context);
-                uAvatar.setRoundRadius(dp(avatarDp / 2f));
-                disableTouchFeedback(uAvatar);
-                ring.addView(uAvatar, LayoutHelper.createFrame(avatarDp, avatarDp, Gravity.CENTER));
-                views.avatarRings[idx] = ring;
-                views.userAvatars[idx] = uAvatar;
-                views.avatarDrawables[idx] = new AvatarDrawable();
-                card.addView(ring, LayoutHelper.createLinear(avatarDp + 6, avatarDp + 6, 0, 0, 0, 8));
+                card.addView(badgeBox, LayoutHelper.createLinear(badgeSizeDp + 4, badgeSizeDp + 4, 0, 0, 0, 8));
 
                 TextView nameTv = new TextView(context);
                 nameTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, isFirst ? 13.5f : 12.5f);
@@ -625,7 +615,7 @@ public class EveLeaderboardFragment extends BaseFragment {
             EveExamModels.LeaderboardTheme theme = payload.theme != null ? payload.theme : EveExamModels.LeaderboardTheme.EMPTY;
             String seedBase = !TextUtils.isEmpty(payload.examId) ? payload.examId : "overall";
             EveAdminAvatarChrome.bindLeaderboardSlotIcon(
-                    views.heroAnimView, views.heroEmojiView, "lb_hero_" + seedBase, theme.heroIcon, "\uD83C\uDFC6", 88, 60);
+                    views.heroAnimView, views.heroEmojiView, "lb_hero_" + seedBase, theme.heroIcon, "\uD83C\uDFC6", 128, 88, rp);
 
             String cleanTitle = EveAnimatedEmojiHelper.stripMarkupToPlainText(payload.titleText);
             views.heroTitleView.setText(!TextUtils.isEmpty(cleanTitle) ? cleanTitle : LocaleController.getString(R.string.EveLeaderboard));
@@ -645,12 +635,10 @@ public class EveLeaderboardFragment extends BaseFragment {
             views.podiumRow.setVisibility(View.VISIBLE);
             String[] slotIcons = new String[] { theme.rank1Icon, theme.rank2Icon, theme.rank3Icon };
             String[] fallbacks = new String[] { "\uD83E\uDD47", "\uD83E\uDD48", "\uD83E\uDD49" };
-            int[] avatarSizes = new int[] { 60, 48, 48 };
-            int[] badgeSizes = new int[] { 36, 30, 30 };
-            int[] emojiTextSizes = new int[] { 24, 21, 21 };
+            int[] badgeSizes = new int[] { 56, 46, 46 };
+            int[] emojiTextSizes = new int[] { 38, 32, 32 };
 
             int accent = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
-            int whiteBg = Theme.getColor(Theme.key_windowBackgroundWhite, rp);
             int blackText = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
             int grayText = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
             int selector = Theme.getColor(Theme.key_listSelector, rp);
@@ -672,10 +660,7 @@ public class EveLeaderboardFragment extends BaseFragment {
                         views.badgeAnimViews[i], views.badgeEmojiViews[i],
                         "lb_r" + (i + 1) + "_" + seedBase,
                         slotIcons[i], fallbacks[i],
-                        badgeSizes[i], emojiTextSizes[i]);
-
-                String userSeed = !TextUtils.isEmpty(entry.userId) ? entry.userId : entry.displayName;
-                EveAdminUiChrome.bindAvatar(views.userAvatars[i], views.avatarDrawables[i], userSeed, entry.displayName, "", avatarSizes[i]);
+                        badgeSizes[i], emojiTextSizes[i], rp);
 
                 views.nameViews[i].setText(isSelf ? (entry.displayName + " (You)") : entry.displayName);
                 views.nameViews[i].setTextColor(blackText);
@@ -716,9 +701,6 @@ public class EveLeaderboardFragment extends BaseFragment {
                     card.setOnClickListener(null);
                     disableTouchFeedback(card);
                 }
-
-                views.avatarRings[i].setBackground(EveResultDetailFragment.createRoundedBorderDrawable(
-                        dp(36), whiteBg, ringColor, Math.max(2, dp(i == 0 ? 2.5f : 2f))));
 
                 int pillColor = i == 0 ? ringColor : accent;
                 views.scoreViews[i].setTextColor(pillColor);
@@ -954,8 +936,6 @@ public class EveLeaderboardFragment extends BaseFragment {
     private static final class RowViews {
         final Theme.ResourcesProvider rp;
         final TextView rankBadge;
-        final AvatarDrawable avatarDrawable;
-        final BackupImageView avatarView;
         final TextView nameView;
         final TextView selfChip;
         final TextView subView;
@@ -964,16 +944,12 @@ public class EveLeaderboardFragment extends BaseFragment {
         RowViews(
                 Theme.ResourcesProvider rp,
                 TextView rankBadge,
-                AvatarDrawable avatarDrawable,
-                BackupImageView avatarView,
                 TextView nameView,
                 TextView selfChip,
                 TextView subView,
                 TextView scorePill) {
             this.rp = rp;
             this.rankBadge = rankBadge;
-            this.avatarDrawable = avatarDrawable;
-            this.avatarView = avatarView;
             this.nameView = nameView;
             this.selfChip = selfChip;
             this.subView = subView;
@@ -994,11 +970,6 @@ public class EveLeaderboardFragment extends BaseFragment {
         rankBadge.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
         rankBadge.setTypeface(AndroidUtilities.bold());
         disableTouchFeedback(rankBadge);
-
-        AvatarDrawable avatarDrawable = new AvatarDrawable();
-        BackupImageView avatarView = new BackupImageView(context);
-        avatarView.setRoundRadius(dp(21));
-        disableTouchFeedback(avatarView);
 
         LinearLayout col = new LinearLayout(context);
         col.setOrientation(LinearLayout.VERTICAL);
@@ -1045,12 +1016,11 @@ public class EveLeaderboardFragment extends BaseFragment {
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
         disableTouchFeedback(row);
-        row.addView(rankBadge, LayoutHelper.createLinear(36, 28, Gravity.CENTER_VERTICAL, 14, 0, 10, 0));
-        row.addView(avatarView, LayoutHelper.createLinear(42, 42, Gravity.CENTER_VERTICAL, 0, 0, 12, 0));
+        row.addView(rankBadge, LayoutHelper.createLinear(40, 28, Gravity.CENTER_VERTICAL, 14, 0, 12, 0));
         row.addView(col, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, Gravity.CENTER_VERTICAL, 0, 0, 8, 0));
         row.addView(scorePill, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL, 0, 0, 14, 0));
 
-        row.setTag(new RowViews(rp, rankBadge, avatarDrawable, avatarView, nameView, selfChip, subView, scorePill));
+        row.setTag(new RowViews(rp, rankBadge, nameView, selfChip, subView, scorePill));
         root.addView(row, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL, 0, 11, 0, 11));
         return root;
     }
@@ -1071,8 +1041,6 @@ public class EveLeaderboardFragment extends BaseFragment {
         Theme.ResourcesProvider rp = views.rp;
 
         views.rankBadge.setText(formatRankBadge(rank));
-        String seed = !TextUtils.isEmpty(entry.userId) ? entry.userId : entry.displayName;
-        EveAdminUiChrome.bindAvatar(views.avatarView, views.avatarDrawable, seed, entry.displayName, "", 42);
         views.nameView.setText(entry.displayName);
 
         StringBuilder sub = new StringBuilder();

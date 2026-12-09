@@ -157,12 +157,24 @@ public final class EveAdminAvatarChrome {
             @NonNull String fallbackEmoji,
             int sizeDp,
             int emojiTextSizeDp) {
+        bindLeaderboardSlotIcon(animView, emojiView, seed, descriptor, fallbackEmoji, sizeDp, emojiTextSizeDp, null);
+    }
+
+    public static void bindLeaderboardSlotIcon(
+            @NonNull BackupImageView animView,
+            @NonNull TextView emojiView,
+            @NonNull String seed,
+            @Nullable String descriptor,
+            @NonNull String fallbackEmoji,
+            int sizeDp,
+            int emojiTextSizeDp,
+            @Nullable Theme.ResourcesProvider resourcesProvider) {
         String raw = descriptor != null ? descriptor.trim() : "";
         EveAnimatedEmojiHelper.AnimatedAvatarSpec animSpec = EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(raw);
         if (animSpec != null && EveAnimatedEmojiHelper.isMtprotoAvailable()) {
             animView.setVisibility(View.VISIBLE);
             emojiView.setVisibility(View.GONE);
-            bindExamAvatar(animView, new AvatarDrawable(), seed, fallbackEmoji, null, raw, 0, sizeDp, null);
+            bindTransparentAnimatedVisual(animView, seed, raw, sizeDp, resourcesProvider);
             return;
         }
         animView.setVisibility(View.GONE);
@@ -174,6 +186,105 @@ public final class EveAdminAvatarChrome {
         emojiView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, Math.max(14, emojiTextSizeDp));
         String displayMarkup = (!raw.isEmpty() && animSpec == null) ? raw : fallbackEmoji;
         EveAnimatedEmojiHelper.bindText(emojiView, displayMarkup);
+    }
+
+    public static boolean bindTransparentAnimatedVisual(
+            @NonNull BackupImageView visualView,
+            @Nullable String seed,
+            @Nullable String descriptor,
+            int sizeDp,
+            @Nullable Theme.ResourcesProvider resourcesProvider) {
+        String raw = descriptor != null ? descriptor.trim() : "";
+        EveAnimatedEmojiHelper.AnimatedAvatarSpec animSpec = EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(raw);
+        TLRPC.VideoSize animMarkup = EveAnimatedEmojiHelper.toVideoSizeMarkup(animSpec);
+        if (animSpec == null || animMarkup == null || !EveAnimatedEmojiHelper.isMtprotoAvailable()) {
+            return false;
+        }
+        visualView.setRoundRadius(0);
+        visualView.setClipToOutline(false);
+        visualView.setOutlineProvider(null);
+        visualView.getImageReceiver().setInvalidateAll(true);
+        visualView.getImageReceiver().setUseRoundForThumbDrawable(false);
+        visualView.getImageReceiver().setDelegate(null);
+        String effectiveSeed = !TextUtils.isEmpty(seed) ? seed : "eve_visual";
+        String tag = effectiveSeed + "|transparent|" + raw;
+        bindVectorDrawable(visualView, animSpec, animMarkup, sizeDp, 0, true, resourcesProvider, tag);
+        return true;
+    }
+
+    private static void bindVectorDrawable(
+            @NonNull BackupImageView avatarView,
+            @NonNull EveAnimatedEmojiHelper.AnimatedAvatarSpec animSpec,
+            @NonNull TLRPC.VideoSize animMarkup,
+            int sizeDp,
+            int roundRadiusPx,
+            boolean transparent,
+            @Nullable Theme.ResourcesProvider resourcesProvider,
+            @NonNull String tag) {
+        Object previousTag = avatarView.getTag();
+        android.graphics.drawable.Drawable currentStaticThumb = avatarView.getImageReceiver().getStaticThumb();
+        if (Objects.equals(previousTag, tag) && currentStaticThumb instanceof VectorAvatarThumbDrawable) {
+            VectorAvatarThumbDrawable existingVector = (VectorAvatarThumbDrawable) currentStaticThumb;
+            if (transparent) {
+                existingVector.setTransparentBackground(true, Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, resourcesProvider));
+            } else {
+                existingVector.setRoundRadius(roundRadiusPx);
+            }
+            existingVector.setParent(avatarView.getImageReceiver());
+            return;
+        }
+        avatarView.setTag(tag);
+        View.OnAttachStateChangeListener prevListener = EXAM_AVATAR_ATTACH_LISTENERS.remove(avatarView);
+        if (prevListener != null) {
+            avatarView.removeOnAttachStateChangeListener(prevListener);
+        }
+        boolean animateEnabled = animSpec.isAnimationEnabled();
+        int repeatCount = animSpec.getRepeatCount();
+        int effectiveRepeat = repeatCount < 0 ? -1 : repeatCount;
+        VectorAvatarThumbDrawable vectorDrawable = new VectorAvatarThumbDrawable(
+                animMarkup,
+                true,
+                animateEnabled ? VectorAvatarThumbDrawable.TYPE_PROFILE : VectorAvatarThumbDrawable.TYPE_STATIC);
+        vectorDrawable.setPlaybackMode(animSpec.playbackMode);
+        if (transparent) {
+            vectorDrawable.setTransparentBackground(true, Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, resourcesProvider));
+        } else {
+            vectorDrawable.setRoundRadius(roundRadiusPx);
+        }
+        int avatarSizePx = dp(sizeDp);
+        vectorDrawable.setBounds(0, 0, avatarSizePx, avatarSizePx);
+        avatarView.getImageReceiver().setAllowStartAnimation(animateEnabled);
+        avatarView.getImageReceiver().setAllowStartLottieAnimation(animateEnabled);
+        avatarView.getImageReceiver().setAutoRepeat(animateEnabled ? 1 : 0);
+        avatarView.getImageReceiver().setAutoRepeatCount(effectiveRepeat);
+        vectorDrawable.setParent(avatarView.getImageReceiver());
+        avatarView.setImageDrawable(vectorDrawable);
+        android.graphics.drawable.Drawable activeThumb = avatarView.getImageReceiver().getStaticThumb();
+        VectorAvatarThumbDrawable activeVector = activeThumb instanceof VectorAvatarThumbDrawable
+                ? (VectorAvatarThumbDrawable) activeThumb
+                : vectorDrawable;
+        activeVector.setParent(avatarView.getImageReceiver());
+        View.OnAttachStateChangeListener attachListener = new View.OnAttachStateChangeListener() {
+            @Override
+            public void onViewAttachedToWindow(@NonNull View v) {
+                activeVector.setParent(avatarView.getImageReceiver());
+                avatarView.getImageReceiver().onAttachedToWindow();
+                activeVector.onAttachedToWindow(avatarView.getImageReceiver());
+                avatarView.invalidate();
+            }
+
+            @Override
+            public void onViewDetachedFromWindow(@NonNull View v) {
+                activeVector.onDetachedFromWindow(avatarView.getImageReceiver());
+            }
+        };
+        EXAM_AVATAR_ATTACH_LISTENERS.put(avatarView, attachListener);
+        avatarView.addOnAttachStateChangeListener(attachListener);
+        if (avatarView.isAttachedToWindow()) {
+            avatarView.getImageReceiver().onAttachedToWindow();
+            activeVector.onAttachedToWindow(avatarView.getImageReceiver());
+            avatarView.invalidate();
+        }
     }
 
     public static void bindExamAvatar(
@@ -200,66 +311,11 @@ public final class EveAdminAvatarChrome {
         avatarView.getImageReceiver().setDelegate(null);
         String resolvedUrl = EveBackendClient.resolveMediaUrl(avatarUrl);
         final String tag = effectiveSeed + "|" + resolvedUrl + "|" + emoji + "|" + avatarColor;
-        Object previousTag = avatarView.getTag();
 
         EveAnimatedEmojiHelper.AnimatedAvatarSpec animSpec = EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(emoji);
         TLRPC.VideoSize animMarkup = EveAnimatedEmojiHelper.toVideoSizeMarkup(animSpec);
-        if (animMarkup != null && EveAnimatedEmojiHelper.isMtprotoAvailable()) {
-            android.graphics.drawable.Drawable currentStaticThumb = avatarView.getImageReceiver().getStaticThumb();
-            if (Objects.equals(previousTag, tag) && currentStaticThumb instanceof VectorAvatarThumbDrawable) {
-                VectorAvatarThumbDrawable existingVector = (VectorAvatarThumbDrawable) currentStaticThumb;
-                existingVector.setRoundRadius(roundRadiusPx);
-                existingVector.setParent(avatarView.getImageReceiver());
-                return;
-            }
-            avatarView.setTag(tag);
-            View.OnAttachStateChangeListener prevListener = EXAM_AVATAR_ATTACH_LISTENERS.remove(avatarView);
-            if (prevListener != null) {
-                avatarView.removeOnAttachStateChangeListener(prevListener);
-            }
-            boolean animateEnabled = animSpec != null && animSpec.isAnimationEnabled();
-            int repeatCount = animSpec != null ? animSpec.getRepeatCount() : -1;
-            int effectiveRepeat = repeatCount < 0 ? -1 : repeatCount;
-            VectorAvatarThumbDrawable vectorDrawable = new VectorAvatarThumbDrawable(
-                    animMarkup,
-                    true,
-                    animateEnabled ? VectorAvatarThumbDrawable.TYPE_PROFILE : VectorAvatarThumbDrawable.TYPE_STATIC);
-            vectorDrawable.setPlaybackMode(animSpec != null ? animSpec.playbackMode : null);
-            vectorDrawable.setRoundRadius(roundRadiusPx);
-            int avatarSizePx = dp(sizeDp);
-            vectorDrawable.setBounds(0, 0, avatarSizePx, avatarSizePx);
-            avatarView.getImageReceiver().setAllowStartAnimation(animateEnabled);
-            avatarView.getImageReceiver().setAllowStartLottieAnimation(animateEnabled);
-            avatarView.getImageReceiver().setAutoRepeat(animateEnabled ? 1 : 0);
-            avatarView.getImageReceiver().setAutoRepeatCount(effectiveRepeat);
-            vectorDrawable.setParent(avatarView.getImageReceiver());
-            avatarView.setImageDrawable(vectorDrawable);
-            android.graphics.drawable.Drawable activeThumb = avatarView.getImageReceiver().getStaticThumb();
-            VectorAvatarThumbDrawable activeVector = activeThumb instanceof VectorAvatarThumbDrawable
-                    ? (VectorAvatarThumbDrawable) activeThumb
-                    : vectorDrawable;
-            activeVector.setParent(avatarView.getImageReceiver());
-            View.OnAttachStateChangeListener attachListener = new View.OnAttachStateChangeListener() {
-                @Override
-                public void onViewAttachedToWindow(@NonNull View v) {
-                    activeVector.setParent(avatarView.getImageReceiver());
-                    avatarView.getImageReceiver().onAttachedToWindow();
-                    activeVector.onAttachedToWindow(avatarView.getImageReceiver());
-                    avatarView.invalidate();
-                }
-
-                @Override
-                public void onViewDetachedFromWindow(@NonNull View v) {
-                    activeVector.onDetachedFromWindow(avatarView.getImageReceiver());
-                }
-            };
-            EXAM_AVATAR_ATTACH_LISTENERS.put(avatarView, attachListener);
-            avatarView.addOnAttachStateChangeListener(attachListener);
-            if (avatarView.isAttachedToWindow()) {
-                avatarView.getImageReceiver().onAttachedToWindow();
-                activeVector.onAttachedToWindow(avatarView.getImageReceiver());
-                avatarView.invalidate();
-            }
+        if (animSpec != null && animMarkup != null && EveAnimatedEmojiHelper.isMtprotoAvailable()) {
+            bindVectorDrawable(avatarView, animSpec, animMarkup, sizeDp, roundRadiusPx, false, resourcesProvider, tag);
             return;
         }
 

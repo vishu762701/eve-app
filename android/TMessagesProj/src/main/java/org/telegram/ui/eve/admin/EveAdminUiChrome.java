@@ -1199,21 +1199,39 @@ public final class EveAdminUiChrome {
         }
 
         public void bind(String seed, CharSequence title, CharSequence subtitle, String photoUrl, String emoji, int avatarColor, CharSequence badge, int style) {
+            bind(seed, title, subtitle, photoUrl, emoji, avatarColor, badge, style, false);
+        }
+
+        public void bind(String seed, CharSequence title, CharSequence subtitle, String photoUrl, String emoji, int avatarColor, CharSequence badge, int style, boolean transparentVisual) {
             this.badgeStyle = style;
             String cleanEmoji = emoji != null ? emoji.trim() : "";
             boolean isAnimDesc = EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(cleanEmoji) != null;
             boolean isInlineEmojiIcon = TextUtils.isEmpty(photoUrl) && !isAnimDesc && !cleanEmoji.isEmpty()
                     && (EveAnimatedEmojiHelper.TAG_PATTERN.matcher(cleanEmoji).find()
                             || EveAnimatedEmojiHelper.countStandaloneEmojis(cleanEmoji) > 0);
-            if (isInlineEmojiIcon) {
+            if (transparentVisual && TextUtils.isEmpty(photoUrl) && isAnimDesc) {
+                avatarEmojiView.setVisibility(View.GONE);
+                avatarEmojiView.setText("");
+                if (!EveAdminAvatarChrome.bindTransparentAnimatedVisual(avatarView, seed, cleanEmoji, 44, resourcesProvider)) {
+                    avatarView.setImageDrawable(null);
+                    avatarEmojiView.setVisibility(View.VISIBLE);
+                    EveAnimatedEmojiHelper.bindText(avatarEmojiView, cleanEmoji);
+                }
+            } else if (isInlineEmojiIcon) {
                 avatarView.setTag(null);
                 avatarView.getImageReceiver().setDelegate(null);
-                avatarDrawable.setAlpha(255);
-                avatarDrawable.setInfo(seed != null ? seed.hashCode() : 0L, "", "");
-                int circleBg = Theme.multAlpha(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, resourcesProvider), 0.12f);
-                avatarDrawable.setColor(circleBg, circleBg);
-                avatarView.setRoundRadius(dp(22));
-                avatarView.setImageDrawable(avatarDrawable);
+                if (transparentVisual) {
+                    avatarView.setRoundRadius(0);
+                    avatarView.setClipToOutline(false);
+                    avatarView.setImageDrawable(null);
+                } else {
+                    avatarDrawable.setAlpha(255);
+                    avatarDrawable.setInfo(seed != null ? seed.hashCode() : 0L, "", "");
+                    int circleBg = Theme.multAlpha(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, resourcesProvider), 0.12f);
+                    avatarDrawable.setColor(circleBg, circleBg);
+                    avatarView.setRoundRadius(dp(22));
+                    avatarView.setImageDrawable(avatarDrawable);
+                }
                 avatarEmojiView.setVisibility(View.VISIBLE);
                 EveAnimatedEmojiHelper.bindText(avatarEmojiView, cleanEmoji);
             } else {
@@ -1285,12 +1303,17 @@ public final class EveAdminUiChrome {
             public final int avatarColor;
             public final String badge;
             public final int badgeStyle;
+            public final boolean transparentVisual;
 
             public Payload(String seed, String title, String subtitle, String photoUrl, String badge, int badgeStyle) {
-                this(seed, title, subtitle, photoUrl, "", -1, badge, badgeStyle);
+                this(seed, title, subtitle, photoUrl, "", -1, badge, badgeStyle, false);
             }
 
             public Payload(String seed, String title, String subtitle, String photoUrl, String emoji, int avatarColor, String badge, int badgeStyle) {
+                this(seed, title, subtitle, photoUrl, emoji, avatarColor, badge, badgeStyle, false);
+            }
+
+            public Payload(String seed, String title, String subtitle, String photoUrl, String emoji, int avatarColor, String badge, int badgeStyle, boolean transparentVisual) {
                 this.seed = seed != null ? seed : "";
                 this.title = title != null ? title : "";
                 this.subtitle = subtitle != null ? subtitle : "";
@@ -1299,6 +1322,7 @@ public final class EveAdminUiChrome {
                 this.avatarColor = avatarColor;
                 this.badge = badge != null ? badge : "";
                 this.badgeStyle = badgeStyle;
+                this.transparentVisual = transparentVisual;
             }
         }
 
@@ -1316,7 +1340,7 @@ public final class EveAdminUiChrome {
             public void bindView(View view, UItem item, boolean divider, UniversalAdapter adapter, UniversalRecyclerView listView) {
                 if (item.object2 instanceof Payload) {
                     Payload p = (Payload) item.object2;
-                    ((AvatarRowCell) view).bind(p.seed, p.title, p.subtitle, p.photoUrl, p.emoji, p.avatarColor, p.badge, p.badgeStyle);
+                    ((AvatarRowCell) view).bind(p.seed, p.title, p.subtitle, p.photoUrl, p.emoji, p.avatarColor, p.badge, p.badgeStyle, p.transparentVisual);
                 }
             }
 
@@ -1335,6 +1359,7 @@ public final class EveAdminUiChrome {
                     Payload pb = (Payload) b.object2;
                     return pa.badgeStyle == pb.badgeStyle
                             && pa.avatarColor == pb.avatarColor
+                            && pa.transparentVisual == pb.transparentVisual
                             && TextUtils.equals(pa.title, pb.title)
                             && TextUtils.equals(pa.subtitle, pb.subtitle)
                             && TextUtils.equals(pa.photoUrl, pb.photoUrl)
