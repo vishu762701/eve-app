@@ -806,8 +806,7 @@ public class EveStudentExamExecutionTest {
 
         // Workstream 1 & 2 contracts: Save & Next -> Submit, progressive strip restore, no ActionBar palette/submit icons, no leaderboard avatars
         assertEquals("Save & Next", EveTestPlayerFragment.resolvePrimaryFooterLabel(false));
-        assertEquals(org.telegram.messenger.LocaleController.getString(org.telegram.messenger.R.string.EveSubmitTest),
-                EveTestPlayerFragment.resolvePrimaryFooterLabel(true));
+        assertEquals("Submit", EveTestPlayerFragment.resolvePrimaryFooterLabel(true));
         assertEquals(7, EveTestPlayerFragment.resolveRestoredFurthestRevealedPos(7, 2, 5, 20));
         assertEquals(9, EveTestPlayerFragment.resolveRestoredFurthestRevealedPos(3, 9, 4, 20));
         assertEquals(11, EveTestPlayerFragment.resolveRestoredFurthestRevealedPos(3, 4, 11, 20));

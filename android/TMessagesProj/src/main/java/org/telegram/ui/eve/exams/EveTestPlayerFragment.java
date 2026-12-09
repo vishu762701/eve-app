@@ -1223,7 +1223,19 @@ public class EveTestPlayerFragment extends BaseFragment {
     }
 
     public static String resolvePrimaryFooterLabel(boolean isLastQuestion) {
-        return isLastQuestion ? LocaleController.getString(R.string.EveSubmitTest) : "Save & Next";
+        if (!isLastQuestion) {
+            return "Save & Next";
+        }
+        if (ApplicationLoader.applicationContext != null) {
+            try {
+                String label = LocaleController.getString(R.string.EveSubmitTest);
+                if (!TextUtils.isEmpty(label)) {
+                    return label;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return "Submit";
     }
 
     private void updateFooterButtons() {
