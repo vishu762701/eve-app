@@ -85,6 +85,21 @@ public final class EveBackendClient {
         maintenanceSignalListener = listener;
     }
 
+    public static String normalizeMaintenanceTimerStyle(String raw) {
+        if (raw == null) return "minimal_bold";
+        String clean = raw.trim().toLowerCase(java.util.Locale.US);
+        switch (clean) {
+            case "digital_units":
+            case "split_columns":
+            case "compact_inline":
+            case "soft_pill":
+                return clean;
+            case "minimal_bold":
+            default:
+                return "minimal_bold";
+        }
+    }
+
     public static final class AppConfigResult {
         public final boolean maintenanceMode;
         public final String maintenanceMessage;
@@ -94,21 +109,6 @@ public final class EveBackendClient {
         public final String maintenanceBannerType;
         public final String maintenanceTimerStyle;
         public final boolean maintenanceAdminBypass;
-
-        public static String normalizeMaintenanceTimerStyle(String raw) {
-            if (raw == null) return "minimal_bold";
-            String clean = raw.trim().toLowerCase(java.util.Locale.US);
-            switch (clean) {
-                case "digital_units":
-                case "split_columns":
-                case "compact_inline":
-                case "soft_pill":
-                    return clean;
-                case "minimal_bold":
-                default:
-                    return "minimal_bold";
-            }
-        }
         public final String maintenanceAvatarUrl;
         public final String maintenanceAvatarEmoji;
         public final long serverTime;
