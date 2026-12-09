@@ -12,6 +12,7 @@ import android.graphics.Paint;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
 import android.graphics.RectF;
+import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.LayerDrawable;
 import android.graphics.drawable.ShapeDrawable;
@@ -40,7 +41,6 @@ import androidx.core.graphics.ColorUtils;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
-import androidx.recyclerview.widget.GridLayoutManager;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.PagerSnapHelper;
 import androidx.recyclerview.widget.RecyclerView;
@@ -62,6 +62,7 @@ import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Cells.BaseCell;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.ButtonBounce;
+import org.telegram.ui.Components.CubicBezierInterpolator;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RadialProgressView;
 import org.telegram.ui.Components.RadioButton;
@@ -90,8 +91,6 @@ public class EveTestPlayerFragment extends BaseFragment {
     private static final String PREFS_DRAFTS = "eve_test_drafts";
     private static final String PAYLOAD_REFRESH = "refresh";
     private static final int ID_TOGGLE_LANG = 1;
-    private static final int ID_PALETTE_MENU = 2;
-    private static final int ID_SUBMIT_MENU = 3;
     private static final String[] OPTION_LETTERS = new String[] { "A", "B", "C", "D" };
 
     public enum PaletteState {
@@ -199,6 +198,9 @@ public class EveTestPlayerFragment extends BaseFragment {
 
     private String clientAttemptId = "";
     private int currentQuestionIdx = 0;
+    private int savedFurthestGlobalIdx = 0;
+    private int furthestRevealedPos = 0;
+    private int pendingRevealAnimatePos = -1;
     private int timeLimitSeconds = 0;
     private int remainingSeconds = 0;
     private long timerAnchorElapsedMs = 0L;
@@ -221,7 +223,6 @@ public class EveTestPlayerFragment extends BaseFragment {
 
     private SizeNotifierFrameLayout rootFrame;
     private LinearLayout mainColumn;
-    private View actionBarDivider;
     private RadialProgressView loadingBar;
     private TextView statusMessageView;
     private LinearLayout errorCard;
@@ -234,7 +235,6 @@ public class EveTestPlayerFragment extends BaseFragment {
     private FrameLayout paletteStripContainer;
     private RecyclerListView inlinePaletteView;
     private PaletteAdapter inlinePaletteAdapter;
-    private View statusDivider;
     private HorizontalScrollView sectionStripScroll;
     private LinearLayout sectionStripLayout;
     private View sectionDivider;
@@ -253,8 +253,6 @@ public class EveTestPlayerFragment extends BaseFragment {
     private CircularTimerView circularTimerView;
     private TextView timerReadoutView;
     private ActionBarMenuItem langMenuItem;
-    private ActionBarMenuItem paletteMenuItem;
-    private ActionBarMenuItem submitMenuItem;
 
     private final Runnable timerRunnable = new Runnable() {
         @Override
@@ -434,9 +432,6 @@ public class EveTestPlayerFragment extends BaseFragment {
         mainColumn.setOrientation(LinearLayout.VERTICAL);
         rootFrame.addView(mainColumn, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
 
-        actionBarDivider = new View(context);
-        mainColumn.addView(actionBarDivider, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 1));
-
         loadingBar = new RadialProgressView(context, rp);
         loadingBar.setSize(dp(36));
         mainColumn.addView(loadingBar, LayoutHelper.createLinear(44, 44, Gravity.CENTER_HORIZONTAL, 0, 56, 0, 12));
@@ -498,15 +493,13 @@ public class EveTestPlayerFragment extends BaseFragment {
 
         inlinePaletteView = new RecyclerListView(context, rp);
         inlinePaletteView.setLayoutManager(new LinearLayoutManager(context, LinearLayoutManager.HORIZONTAL, false));
+        inlinePaletteView.setItemAnimator(null);
         inlinePaletteView.setClipToPadding(false);
         inlinePaletteView.setPadding(dp(12), dp(6), dp(12), dp(6));
         inlinePaletteView.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        inlinePaletteAdapter = new PaletteAdapter(true, null);
+        inlinePaletteAdapter = new PaletteAdapter();
         inlinePaletteView.setAdapter(inlinePaletteAdapter);
         paletteStripContainer.addView(inlinePaletteView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.CENTER_VERTICAL));
-
-        statusDivider = new View(context);
-        contentContainer.addView(statusDivider, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 1));
 
         sectionStripScroll = new HorizontalScrollView(context);
         sectionStripScroll.setHorizontalScrollBarEnabled(false);
@@ -579,9 +572,10 @@ public class EveTestPlayerFragment extends BaseFragment {
         prevBtn.setOnClickListener(v -> navigateRelative(-1));
         row2.addView(prevBtn, LayoutHelper.createLinear(0, 44, 1f, 0, 0, 6, 0));
 
-        nextBtn = createActionButton(context, LocaleController.getString(R.string.EveNext));
+        nextBtn = createActionButton(context, "Save & Next");
         nextBtn.setOnClickListener(v -> {
             if (isLastFilteredQuestion()) {
+                saveDraftAnswers();
                 promptSubmitConfirmation();
             } else {
                 navigateRelative(1);
@@ -629,10 +623,6 @@ public class EveTestPlayerFragment extends BaseFragment {
                     onBackPressed(true);
                 } else if (id == ID_TOGGLE_LANG) {
                     toggleQuestionLanguage();
-                } else if (id == ID_PALETTE_MENU) {
-                    showQuestionPaletteSheet();
-                } else if (id == ID_SUBMIT_MENU) {
-                    promptSubmitConfirmation();
                 }
             }
         });
@@ -645,7 +635,6 @@ public class EveTestPlayerFragment extends BaseFragment {
         timerContainer.setGravity(Gravity.CENTER_VERTICAL);
         timerContainer.setPadding(dp(8), dp(4), dp(10), dp(4));
         timerContainer.setVisibility(View.GONE);
-        timerContainer.setOnClickListener(v -> showQuestionPaletteSheet());
 
         circularTimerView = new CircularTimerView(context, rp);
         circularTimerView.setShowCenterText(false);
@@ -658,7 +647,7 @@ public class EveTestPlayerFragment extends BaseFragment {
         timerReadoutView.setText("00:00");
         timerContainer.addView(timerReadoutView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL));
 
-        menu.addView(timerContainer, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, 32, Gravity.CENTER_VERTICAL, 0, 0, 2, 0));
+        menu.addView(timerContainer, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, 32, Gravity.CENTER_VERTICAL, 0, 0, 8, 0));
 
         langMenuItem = menu.addItem(ID_TOGGLE_LANG, preferHindi ? "HI" : "EN");
         if (langMenuItem.getTextView() != null) {
@@ -667,9 +656,6 @@ public class EveTestPlayerFragment extends BaseFragment {
         }
         langMenuItem.setContentDescription("Switch Language");
         langMenuItem.setVisibility(View.GONE);
-
-        paletteMenuItem = menu.addItemWithWidth(ID_PALETTE_MENU, R.drawable.msg_palette, dp(40), "Question Palette");
-        submitMenuItem = menu.addItemWithWidth(ID_SUBMIT_MENU, R.drawable.ic_ab_done, dp(40), LocaleController.getString(R.string.EveSubmitTest));
 
         AndroidUtilities.removeFromParent(actionBar);
         rootFrame.addView(actionBar, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.FILL_HORIZONTAL | Gravity.TOP));
@@ -698,7 +684,6 @@ public class EveTestPlayerFragment extends BaseFragment {
         if (langMenuItem != null && langMenuItem.getTextView() != null) {
             langMenuItem.getTextView().setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText4, rp));
         }
-        if (actionBarDivider != null) actionBarDivider.setBackgroundColor(divider);
         if (loadingBar != null) loadingBar.setProgressColor(accent);
         if (statusMessageView != null) statusMessageView.setTextColor(grayText);
 
@@ -707,7 +692,6 @@ public class EveTestPlayerFragment extends BaseFragment {
             offlineBanner.setTextColor(orange);
         }
         if (paletteStripContainer != null) paletteStripContainer.setBackgroundColor(white);
-        if (statusDivider != null) statusDivider.setBackgroundColor(divider);
         if (sectionStripScroll != null) sectionStripScroll.setBackgroundColor(white);
         if (sectionDivider != null) sectionDivider.setBackgroundColor(divider);
         if (questionPager != null) questionPager.setBackgroundColor(white);
@@ -780,13 +764,27 @@ public class EveTestPlayerFragment extends BaseFragment {
         return tv;
     }
 
+    private static int resolveMarkedReviewColor(@Nullable Theme.ResourcesProvider rp) {
+        int yellow = Theme.getColor(Theme.key_color_yellow, rp);
+        int orange = Theme.getColor(Theme.key_color_orange, rp);
+        return ColorUtils.blendARGB(yellow, orange, 0.35f);
+    }
+
+    public static int resolveRestoredFurthestRevealedPos(int savedPos, int currentPos, int maxVisitedPos, int totalCount) {
+        if (totalCount <= 0) {
+            return 0;
+        }
+        int maxIdx = Math.max(savedPos, Math.max(currentPos, maxVisitedPos));
+        return Math.max(0, Math.min(totalCount - 1, maxIdx));
+    }
+
     private void styleActionButton(TextView tv, boolean primary, boolean activeWarning) {
         Theme.ResourcesProvider rp = getResourceProvider();
         int bgColor;
         int fgColor;
         int pressedColor;
         if (activeWarning) {
-            bgColor = Theme.getColor(Theme.key_color_orange, rp);
+            bgColor = resolveMarkedReviewColor(rp);
             fgColor = Theme.getColor(Theme.key_featuredStickers_buttonText, rp);
             pressedColor = Theme.multAlpha(fgColor, 0.18f);
         } else if (primary) {
@@ -799,7 +797,7 @@ public class EveTestPlayerFragment extends BaseFragment {
             pressedColor = Theme.getColor(Theme.key_listSelector, rp);
         }
         tv.setTextColor(fgColor);
-        tv.setBackground(Theme.createSimpleSelectorRoundRectDrawable(dp(10), bgColor, pressedColor));
+        tv.setBackground(Theme.createSimpleSelectorRoundRectDrawable(dp(22), bgColor, pressedColor));
     }
 
     private static Drawable createRoundedBorderDrawable(int radiusPx, int fillColor, int strokeColor, int strokeWidthPx) {
@@ -1040,6 +1038,29 @@ public class EveTestPlayerFragment extends BaseFragment {
         if (!filteredIndices.contains(currentQuestionIdx) && !filteredIndices.isEmpty()) {
             currentQuestionIdx = filteredIndices.get(0);
         }
+        recomputeFurthestRevealedPos();
+    }
+
+    private void recomputeFurthestRevealedPos() {
+        int currentPos = Math.max(0, filteredPosOf(currentQuestionIdx));
+        int savedPos = 0;
+        int maxVisitedPos = 0;
+        for (int i = 0; i < filteredIndices.size(); i++) {
+            int gIdx = filteredIndices.get(i);
+            if (selectedSection.isEmpty() && gIdx <= savedFurthestGlobalIdx) {
+                savedPos = Math.max(savedPos, i);
+            }
+            if (gIdx >= 0 && gIdx < allQuestions.size()) {
+                EveExamModels.TestQuestion q = allQuestions.get(gIdx);
+                if (q != null && (visitedIds.contains(q.id)
+                        || !TextUtils.isEmpty(selectedAnswers.get(q.id))
+                        || markedForReview.contains(q.id))) {
+                    maxVisitedPos = Math.max(maxVisitedPos, i);
+                }
+            }
+        }
+        furthestRevealedPos = resolveRestoredFurthestRevealedPos(savedPos, currentPos, maxVisitedPos, filteredIndices.size());
+        pendingRevealAnimatePos = -1;
     }
 
     private EveExamModels.TestQuestion currentQuestion() {
@@ -1063,6 +1084,10 @@ public class EveTestPlayerFragment extends BaseFragment {
     }
 
     private void syncPagerAndUiAfterJump(boolean immediateJump) {
+        syncPagerAndUiAfterJump(immediateJump, -1);
+    }
+
+    private void syncPagerAndUiAfterJump(boolean immediateJump, int prevPos) {
         int fPos = filteredPosOf(currentQuestionIdx);
         if (questionPagerAdapter != null) {
             if (immediateJump) {
@@ -1078,7 +1103,7 @@ public class EveTestPlayerFragment extends BaseFragment {
                 }
             }
         }
-        syncChromeForCurrentQuestion();
+        syncChromeForCurrentQuestion(prevPos, fPos);
     }
 
     private int findCurrentPagerPosition() {
@@ -1111,26 +1136,54 @@ public class EveTestPlayerFragment extends BaseFragment {
         int newGlobalIdx = filteredIndices.get(pos);
         if (newGlobalIdx != currentQuestionIdx) {
             recordCurrentQuestionTime();
+            int prevPos = filteredPosOf(currentQuestionIdx);
             currentQuestionIdx = newGlobalIdx;
             EveExamModels.TestQuestion newQ = currentQuestion();
             if (newQ != null) {
                 visitedIds.add(newQ.id);
             }
+            if (newGlobalIdx > savedFurthestGlobalIdx) {
+                savedFurthestGlobalIdx = newGlobalIdx;
+            }
             questionShownElapsedMs = SystemClock.elapsedRealtime();
             saveDraftAnswers();
-            syncChromeForCurrentQuestion();
+            syncChromeForCurrentQuestion(prevPos, pos);
         }
         updateVisiblePageTimer();
     }
 
     private void syncChromeForCurrentQuestion() {
-        updateFooterButtons();
         int fPos = filteredPosOf(currentQuestionIdx);
+        syncChromeForCurrentQuestion(-1, fPos);
+    }
+
+    private void syncChromeForCurrentQuestion(int prevPos, int targetPos) {
+        updateFooterButtons();
+        int fPos = targetPos >= 0 ? targetPos : filteredPosOf(currentQuestionIdx);
         if (inlinePaletteAdapter != null) {
-            inlinePaletteAdapter.notifyDataSetChanged();
+            if (fPos > furthestRevealedPos && fPos < filteredIndices.size()) {
+                int oldEnd = furthestRevealedPos;
+                furthestRevealedPos = fPos;
+                pendingRevealAnimatePos = fPos;
+                if (prevPos >= 0 && prevPos <= oldEnd) {
+                    inlinePaletteAdapter.notifyItemChanged(prevPos);
+                }
+                inlinePaletteAdapter.notifyItemRangeInserted(oldEnd + 1, furthestRevealedPos - oldEnd);
+            } else if (prevPos >= 0 && fPos >= 0 && prevPos != fPos
+                    && prevPos < inlinePaletteAdapter.getItemCount()
+                    && fPos < inlinePaletteAdapter.getItemCount()) {
+                inlinePaletteAdapter.notifyItemChanged(prevPos);
+                inlinePaletteAdapter.notifyItemChanged(fPos);
+            } else {
+                inlinePaletteAdapter.notifyDataSetChanged();
+            }
             if (fPos >= 0 && fPos < inlinePaletteAdapter.getItemCount() && inlinePaletteView != null) {
                 try {
-                    inlinePaletteView.scrollToPosition(fPos);
+                    if (fPos > 0) {
+                        inlinePaletteView.smoothScrollToPosition(fPos);
+                    } else {
+                        inlinePaletteView.scrollToPosition(fPos);
+                    }
                 } catch (Throwable ignored) {
                 }
             }
@@ -1169,6 +1222,10 @@ public class EveTestPlayerFragment extends BaseFragment {
         }
     }
 
+    public static String resolvePrimaryFooterLabel(boolean isLastQuestion) {
+        return isLastQuestion ? LocaleController.getString(R.string.EveSubmitTest) : "Save & Next";
+    }
+
     private void updateFooterButtons() {
         EveExamModels.TestQuestion q = currentQuestion();
         int fPos = filteredPosOf(currentQuestionIdx);
@@ -1191,7 +1248,7 @@ public class EveTestPlayerFragment extends BaseFragment {
             prevBtn.setAlpha(canPrev ? 1f : 0.45f);
         }
         if (nextBtn != null) {
-            nextBtn.setText(LocaleController.getString(isLastFilteredQuestion() ? R.string.EveSubmitTest : R.string.EveNext));
+            nextBtn.setText(resolvePrimaryFooterLabel(isLastFilteredQuestion()));
             styleActionButton(nextBtn, true, false);
         }
     }
@@ -1276,19 +1333,24 @@ public class EveTestPlayerFragment extends BaseFragment {
         int nextPos = pos + delta;
         if (nextPos >= 0 && nextPos < filteredIndices.size()) {
             recordCurrentQuestionTime();
-            currentQuestionIdx = filteredIndices.get(nextPos);
+            int nextGlobalIdx = filteredIndices.get(nextPos);
+            currentQuestionIdx = nextGlobalIdx;
             EveExamModels.TestQuestion q = currentQuestion();
             if (q != null) {
                 visitedIds.add(q.id);
             }
+            if (nextGlobalIdx > savedFurthestGlobalIdx) {
+                savedFurthestGlobalIdx = nextGlobalIdx;
+            }
             questionShownElapsedMs = SystemClock.elapsedRealtime();
             saveDraftAnswers();
-            syncPagerAndUiAfterJump(false);
+            syncPagerAndUiAfterJump(false, pos);
         }
     }
 
     private void jumpToFilteredQuestion(int globalIdx, boolean immediate) {
         if (globalIdx < 0 || globalIdx >= allQuestions.size()) return;
+        int prevPos = filteredPosOf(currentQuestionIdx);
         if (globalIdx != currentQuestionIdx) {
             recordCurrentQuestionTime();
             currentQuestionIdx = globalIdx;
@@ -1296,10 +1358,13 @@ public class EveTestPlayerFragment extends BaseFragment {
             if (q != null) {
                 visitedIds.add(q.id);
             }
+            if (globalIdx > savedFurthestGlobalIdx) {
+                savedFurthestGlobalIdx = globalIdx;
+            }
             questionShownElapsedMs = SystemClock.elapsedRealtime();
             saveDraftAnswers();
         }
-        syncPagerAndUiAfterJump(immediate);
+        syncPagerAndUiAfterJump(immediate, prevPos);
     }
 
     private void updateTimerPill(int secondsLeft) {
@@ -1318,62 +1383,6 @@ public class EveTestPlayerFragment extends BaseFragment {
                 : Theme.getColor(Theme.key_featuredStickers_addButton, rp);
         timerReadoutView.setTextColor(low ? color : Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
         timerContainer.setBackground(Theme.createRoundRectDrawable(dp(14), Theme.multAlpha(color, 0.12f)));
-    }
-
-    private void showQuestionPaletteSheet() {
-        Activity activity = getParentActivity();
-        if (activity == null || allQuestions.isEmpty()) return;
-        Theme.ResourcesProvider rp = getResourceProvider();
-
-        LinearLayout container = new LinearLayout(activity);
-        container.setOrientation(LinearLayout.VERTICAL);
-        container.setPadding(dp(16), dp(12), dp(16), dp(20));
-
-        TextView title = new TextView(activity);
-        title.setText("Question Palette");
-        title.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18);
-        title.setTypeface(AndroidUtilities.bold());
-        title.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
-        container.addView(title, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 10));
-
-        HorizontalScrollView legendScroll = new HorizontalScrollView(activity);
-        legendScroll.setHorizontalScrollBarEnabled(false);
-        LinearLayout legendRow = new LinearLayout(activity);
-        legendRow.setOrientation(LinearLayout.HORIZONTAL);
-        legendRow.setGravity(Gravity.CENTER_VERTICAL);
-        addLegendPill(activity, legendRow, "Answered", Theme.getColor(Theme.key_color_green, rp));
-        addLegendPill(activity, legendRow, "Marked", Theme.getColor(Theme.key_color_orange, rp));
-        addLegendPill(activity, legendRow, "Ans + Marked", Theme.getColor(Theme.key_color_purple, rp));
-        addLegendPill(activity, legendRow, "Visited", Theme.getColor(Theme.key_featuredStickers_addButton, rp));
-        addLegendPill(activity, legendRow, "Unattempted", Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp));
-        legendScroll.addView(legendRow);
-        container.addView(legendScroll, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 12));
-
-        RecyclerView grid = new RecyclerView(activity);
-        grid.setLayoutManager(new GridLayoutManager(activity, 5));
-        BottomSheet[] sheetHolder = new BottomSheet[1];
-        grid.setAdapter(new PaletteAdapter(false, () -> {
-            if (sheetHolder[0] != null) {
-                sheetHolder[0].dismiss();
-            }
-        }));
-        container.addView(grid, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 300));
-
-        BottomSheet sheet = new BottomSheet(activity, false, rp);
-        sheet.setCustomView(container);
-        sheetHolder[0] = sheet;
-        showDialog(sheet);
-    }
-
-    private void addLegendPill(Context ctx, LinearLayout row, String label, int color) {
-        TextView tv = new TextView(ctx);
-        tv.setText(label);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11);
-        tv.setTypeface(AndroidUtilities.bold());
-        tv.setTextColor(color);
-        tv.setPadding(dp(8), dp(3), dp(8), dp(3));
-        tv.setBackground(Theme.createRoundRectDrawable(dp(8), Theme.multAlpha(color, 0.14f)));
-        row.addView(tv, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 6, 0));
     }
 
     private void showReportQuestionDialog(@Nullable EveExamModels.TestQuestion q) {
@@ -1602,6 +1611,7 @@ public class EveTestPlayerFragment extends BaseFragment {
             JSONObject root = new JSONObject();
             root.put("clientAttemptId", clientAttemptId);
             root.put("currentQuestionIdx", currentQuestionIdx);
+            root.put("furthestRevealedGlobalIdx", Math.max(savedFurthestGlobalIdx, currentQuestionIdx));
             JSONObject picks = new JSONObject();
             for (Map.Entry<String, String> entry : selectedAnswers.entrySet()) {
                 picks.put(entry.getKey(), entry.getValue());
@@ -1696,6 +1706,12 @@ public class EveTestPlayerFragment extends BaseFragment {
             int idx = root.optInt("currentQuestionIdx", 0);
             if (idx >= 0 && idx < allQuestions.size()) {
                 currentQuestionIdx = idx;
+            }
+            int savedMaxIdx = root.optInt("furthestRevealedGlobalIdx", idx);
+            if (savedMaxIdx >= 0 && savedMaxIdx < allQuestions.size()) {
+                savedFurthestGlobalIdx = Math.max(idx, savedMaxIdx);
+            } else {
+                savedFurthestGlobalIdx = Math.max(0, currentQuestionIdx);
             }
         } catch (Throwable ignored) {
         }
@@ -1984,6 +2000,7 @@ public class EveTestPlayerFragment extends BaseFragment {
                 int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
                 int grayText = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
                 int accent = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
+                int selectionGreen = Theme.getColor(Theme.key_color_green, rp);
                 int divider = Theme.getColor(Theme.key_divider, rp);
                 int selector = Theme.getColor(Theme.key_listSelector, rp);
 
@@ -1996,13 +2013,13 @@ public class EveTestPlayerFragment extends BaseFragment {
                 for (int i = 0; i < 4; i++) {
                     String letter = OPTION_LETTERS[i];
                     boolean isPicked = letter.equalsIgnoreCase(picked);
-                    int fillColor = isPicked ? Theme.multAlpha(accent, 0.10f) : white;
-                    int strokeColor = isPicked ? accent : Theme.multAlpha(divider, 0.9f);
+                    int fillColor = isPicked ? Theme.multAlpha(selectionGreen, 0.12f) : white;
+                    int strokeColor = isPicked ? selectionGreen : Theme.multAlpha(divider, 0.9f);
                     int strokeWidth = isPicked ? Math.max(2, dp(1.8f)) : Math.max(1, dp(1f));
                     optionTiles[i].setBackground(createRoundedBorderSelectorDrawable(
                             dp(12), fillColor, strokeColor, strokeWidth, selector));
 
-                    optionRadios[i].setColor(grayText, accent);
+                    optionRadios[i].setColor(grayText, selectionGreen);
                     optionRadios[i].setChecked(isPicked, animateRadio);
                     optionTexts[i].setTextColor(black);
                 }
@@ -2011,23 +2028,16 @@ public class EveTestPlayerFragment extends BaseFragment {
     }
 
     private final class PaletteAdapter extends RecyclerView.Adapter<PaletteAdapter.Holder> {
-        private final boolean inlineStrip;
-        private final Runnable onPick;
-
-        PaletteAdapter(boolean inlineStrip, Runnable onPick) {
-            this.inlineStrip = inlineStrip;
-            this.onPick = onPick;
-        }
 
         @NonNull
         @Override
         public Holder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
             TextView tv = new TextView(parent.getContext());
             tv.setGravity(Gravity.CENTER);
-            tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, inlineStrip ? 12.5f : 14);
-            tv.setTypeface(AndroidUtilities.bold());
-            int size = dp(inlineStrip ? 36 : 44);
-            int margin = dp(inlineStrip ? 4 : 5);
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+            tv.setTypeface(Typeface.DEFAULT);
+            int size = dp(36);
+            int margin = dp(4);
             RecyclerView.LayoutParams lp = new RecyclerView.LayoutParams(size, size);
             lp.setMargins(margin, margin, margin, margin);
             tv.setLayoutParams(lp);
@@ -2062,11 +2072,8 @@ public class EveTestPlayerFragment extends BaseFragment {
             int strokeColor = 0;
             int strokeWidth = 0;
 
-            if (state == DetailedPaletteState.ANSWERED_AND_MARKED) {
-                fillColor = Theme.getColor(Theme.key_color_purple, rp);
-                textColor = buttonText;
-            } else if (state == DetailedPaletteState.MARKED) {
-                fillColor = Theme.getColor(Theme.key_color_orange, rp);
+            if (state == DetailedPaletteState.ANSWERED_AND_MARKED || state == DetailedPaletteState.MARKED) {
+                fillColor = resolveMarkedReviewColor(rp);
                 textColor = buttonText;
             } else if (state == DetailedPaletteState.ANSWERED) {
                 fillColor = Theme.getColor(Theme.key_color_green, rp);
@@ -2083,29 +2090,42 @@ public class EveTestPlayerFragment extends BaseFragment {
                 strokeWidth = Math.max(1, dp(1f));
             }
 
-            if (current) {
-                strokeColor = (state == DetailedPaletteState.VISITED || state == DetailedPaletteState.UNATTEMPTED)
-                        ? accent
-                        : Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
-                strokeWidth = Math.max(2, dp(2.2f));
-            }
-
-            int radius = dp(inlineStrip ? 18 : 22);
+            tv.setTypeface(current ? AndroidUtilities.bold() : Typeface.DEFAULT);
             tv.setTextColor(textColor);
             tv.setBackground(createRoundedBorderSelectorDrawable(
-                    radius, fillColor, strokeColor, strokeWidth, Theme.getColor(Theme.key_listSelector, rp)));
+                    dp(18), fillColor, strokeColor, strokeWidth, Theme.getColor(Theme.key_listSelector, rp)));
 
-            tv.setOnClickListener(v -> {
-                jumpToFilteredQuestion(globalIdx, !inlineStrip);
-                if (onPick != null) {
-                    onPick.run();
-                }
-            });
+            tv.animate().cancel();
+            if (position == pendingRevealAnimatePos) {
+                pendingRevealAnimatePos = -1;
+                tv.setAlpha(0f);
+                tv.setTranslationY(dp(4));
+                tv.setScaleX(0.92f);
+                tv.setScaleY(0.92f);
+                tv.animate()
+                        .alpha(1f)
+                        .translationY(0f)
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setDuration(320)
+                        .setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT)
+                        .start();
+            } else {
+                tv.setAlpha(1f);
+                tv.setTranslationY(0f);
+                tv.setScaleX(1f);
+                tv.setScaleY(1f);
+            }
+
+            tv.setOnClickListener(v -> jumpToFilteredQuestion(globalIdx, false));
         }
 
         @Override
         public int getItemCount() {
-            return filteredIndices.size();
+            if (filteredIndices.isEmpty()) {
+                return 0;
+            }
+            return Math.min(filteredIndices.size(), furthestRevealedPos + 1);
         }
 
         final class Holder extends RecyclerView.ViewHolder {
