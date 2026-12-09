@@ -783,7 +783,7 @@ public class EveStudentExamExecutionTest {
     }
 
     @Test
-    public void leaderboardInteractivityAndFormatting_enforcesStudentVsAdminRules() {
+    public void leaderboardInteractivityAndFormatting_enforcesStudentVsAdminRules() throws Exception {
         assertFalse(EveLeaderboardFragment.areVisualCardsClickable());
         assertFalse(EveLeaderboardFragment.isInspectionInteractive(false, false));
         assertFalse(EveLeaderboardFragment.isInspectionInteractive(false, true));

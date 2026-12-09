@@ -74,7 +74,7 @@ Leaderboard (128dp transparent Hero/Podium, 0 student avatars/ripples), Maintena
   - WS2 (`EveLeaderboardFragment`, `EveAdminLeaderboardThemeFragment`, `VectorAvatarThumbDrawable`): `128dp` Hero & `56dp`/`46dp` Top-3 transparent icons; 0 student avatars & ripples.
   - WS3 (`EveMaintenanceFragment`, `EveAdminConfigSubScreens`, `adminConfig.ts`, `appConfig.ts`): `144dp` borderless visual, bold black `tnum` timer, 5 `maintenanceTimerStyle` presets.
   - WS4 (Audit): `0` files safely deletable (`OBS-25` logs `media/EvePack*.java` covered only by `EveEmojiStickerPackLibraryTest`).
-  - CI [48218983408](https://github.com/vishu762701/eve-app/actions/runs/48218983408) (`b288164a`) failed `JAVA_EVE` (`EveMaintenanceFragment.java:145` / `EveBackendClient.java:98` nested `normalizeMaintenanceTimerStyle`); fixed cleanly.
+  - CI [48218983408](https://github.com/vishu762701/eve-app/actions/runs/48218983408) (`b288164a`) failed `JAVA_EVE` (`EveMaintenanceFragment.java:145`); CI [48219849908](https://github.com/vishu762701/eve-app/actions/runs/48219849908) (`806c965c`) failed `EveStudentExamExecutionTest.java:825` (`throws Exception`); fixed.
 
 ## C. Deployment & Archive Policy
 - Secrets required in Cloudflare/Actions: `OWNER_EMAILS`, AI keys, `TELEGRAM_BOT_TOKEN`,
