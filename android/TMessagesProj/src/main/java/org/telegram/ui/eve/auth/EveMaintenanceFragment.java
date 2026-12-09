@@ -5,12 +5,10 @@ import static org.telegram.messenger.AndroidUtilities.dp;
 import android.app.Activity;
 import android.content.Context;
 import android.graphics.Color;
-import android.graphics.Outline;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
-import android.view.ViewOutlineProvider;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -25,16 +23,19 @@ import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.Theme;
+import org.telegram.ui.Components.AnimatedEmojiSpan;
 import org.telegram.ui.Components.AnimatedTextView;
 import org.telegram.ui.Components.AvatarDrawable;
 import org.telegram.ui.Components.BackupImageView;
 import org.telegram.ui.Components.BulletinFactory;
+import org.telegram.ui.Components.CubicBezierInterpolator;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RLottieImageView;
 import org.telegram.ui.Components.RadialProgressView;
 import org.telegram.ui.LaunchActivity;
 import org.telegram.ui.eve.admin.EveAdminAvatarChrome;
 import org.telegram.ui.eve.admin.EveAdminConfig;
+import org.telegram.ui.eve.admin.EveAnimatedEmojiHelper;
 import org.telegram.ui.eve.exams.EveExamRepository;
 
 import java.util.ArrayList;
@@ -48,13 +49,14 @@ import java.util.List;
  */
 public class EveMaintenanceFragment extends BaseFragment {
 
-    private static final int VISUAL_SIZE_DP = 112;
+    private static final int VISUAL_SIZE_DP = 144;
 
     private String maintenanceMessage;
     private String maintenanceEta;
     private String maintenanceBannerType;
     private String maintenanceAvatarUrl;
     private String maintenanceAvatarEmoji;
+    private String maintenanceTimerStyle;
     private long maintenanceEndAt;
     private long serverTime;
     private long fetchedElapsedMs;
@@ -68,12 +70,18 @@ public class EveMaintenanceFragment extends BaseFragment {
     private FrameLayout visualContainer;
     private BackupImageView visualAvatarView;
     private AvatarDrawable visualAvatarDrawable;
+    private AnimatedEmojiSpan.TextViewEmojis visualEmojiView;
     private RLottieImageView defaultLottieView;
     private TextView titleView;
     private TextView messageView;
     private LinearLayout etaPillContainer;
     private TextView etaPrefixView;
     private AnimatedTextView etaCountdownView;
+    private LinearLayout splitTimerContainer;
+    private AnimatedTextView splitHourView;
+    private AnimatedTextView splitMinView;
+    private AnimatedTextView splitSecView;
+    private final TextView[] splitCaptions = new TextView[3];
     private TextView etaBadgeView;
     private TextView checkButton;
     private TextView switchAccountButton;
@@ -98,7 +106,7 @@ public class EveMaintenanceFragment extends BaseFragment {
             Runnable onResolved) {
         this(maintenanceMessage, maintenanceEta, maintenanceBannerType,
                 maintenanceAvatarUrl, maintenanceAvatarEmoji,
-                cachedEndAt(), cachedServerTime(), onResolved);
+                cachedEndAt(), cachedServerTime(), cachedTimerStyle(), onResolved);
     }
 
     public EveMaintenanceFragment(
@@ -110,17 +118,42 @@ public class EveMaintenanceFragment extends BaseFragment {
             long maintenanceEndAt,
             long serverTime,
             Runnable onResolved) {
+        this(maintenanceMessage, maintenanceEta, maintenanceBannerType,
+                maintenanceAvatarUrl, maintenanceAvatarEmoji,
+                maintenanceEndAt, serverTime, cachedTimerStyle(), onResolved);
+    }
+
+    public EveMaintenanceFragment(
+            String maintenanceMessage,
+            String maintenanceEta,
+            String maintenanceBannerType,
+            String maintenanceAvatarUrl,
+            String maintenanceAvatarEmoji,
+            long maintenanceEndAt,
+            long serverTime,
+            String maintenanceTimerStyle,
+            Runnable onResolved) {
         this.maintenanceMessage = maintenanceMessage != null && !maintenanceMessage.trim().isEmpty()
                 ? maintenanceMessage.trim()
                 : "Eve Mock Test is currently undergoing scheduled maintenance. Please check back shortly.";
-        this.maintenanceEta = maintenanceEta != null ? maintenanceEta.trim() : "";
+        this.maintenanceEta = maintenanceEta != null ? etaTrim(maintenanceEta) : "";
         this.maintenanceBannerType = "warning".equalsIgnoreCase(maintenanceBannerType) ? "warning" : "info";
         this.maintenanceAvatarUrl = maintenanceAvatarUrl != null ? maintenanceAvatarUrl.trim() : "";
         this.maintenanceAvatarEmoji = maintenanceAvatarEmoji != null ? maintenanceAvatarEmoji.trim() : "";
         this.maintenanceEndAt = Math.max(0L, maintenanceEndAt);
         this.serverTime = serverTime > 0L ? serverTime : System.currentTimeMillis();
+        this.maintenanceTimerStyle = EveBackendClient.normalizeMaintenanceTimerStyle(maintenanceTimerStyle);
         this.fetchedElapsedMs = android.os.SystemClock.elapsedRealtime();
         this.onResolved = onResolved;
+    }
+
+    private static String etaTrim(String s) {
+        return s != null ? s.trim() : "";
+    }
+
+    private static String cachedTimerStyle() {
+        EveBackendClient.AppConfigResult cached = EveExamRepository.getInstance().getCachedAppConfig();
+        return cached != null && cached.maintenanceTimerStyle != null ? cached.maintenanceTimerStyle : "minimal_bold";
     }
 
     private static String cachedAvatarUrl() {
@@ -155,6 +188,24 @@ public class EveMaintenanceFragment extends BaseFragment {
         return String.format(java.util.Locale.US, "%02d:%02d", minutes, seconds);
     }
 
+    /** Formats remaining countdown with unit suffixes ("01h  23m  32s" or "23m  32s"). */
+    public static String formatDigitalUnits(long remainingMs) {
+        long[] parts = splitCountdownParts(remainingMs);
+        if (parts[0] >= 1L) {
+            return String.format(java.util.Locale.US, "%02dh  %02dm  %02ds", parts[0], parts[1], parts[2]);
+        }
+        return String.format(java.util.Locale.US, "%02dm  %02ds", parts[1], parts[2]);
+    }
+
+    /** Returns [hours, minutes, seconds] for split-column countdown display. */
+    public static long[] splitCountdownParts(long remainingMs) {
+        long totalSeconds = remainingMs <= 0L ? 0L : (remainingMs + 999L) / 1000L;
+        long hours = totalSeconds / 3600L;
+        long minutes = (totalSeconds % 3600L) / 60L;
+        long seconds = totalSeconds % 60L;
+        return new long[] { hours, minutes, seconds };
+    }
+
     public long getAuthoritativeNowMs() {
         long elapsed = android.os.SystemClock.elapsedRealtime();
         long delta = Math.max(0L, elapsed - fetchedElapsedMs);
@@ -181,6 +232,18 @@ public class EveMaintenanceFragment extends BaseFragment {
             String avatarEmoji,
             long maintenanceEndAt,
             long serverTime) {
+        updateStatus(message, eta, bannerType, avatarUrl, avatarEmoji, maintenanceEndAt, serverTime, this.maintenanceTimerStyle);
+    }
+
+    public void updateStatus(
+            String message,
+            String eta,
+            String bannerType,
+            String avatarUrl,
+            String avatarEmoji,
+            long maintenanceEndAt,
+            long serverTime,
+            String maintenanceTimerStyle) {
         if (message != null && !message.trim().isEmpty()) {
             this.maintenanceMessage = message.trim();
             if (messageView != null) {
@@ -193,6 +256,7 @@ public class EveMaintenanceFragment extends BaseFragment {
         this.maintenanceAvatarEmoji = avatarEmoji != null ? avatarEmoji.trim() : "";
         this.maintenanceEndAt = Math.max(0L, maintenanceEndAt);
         this.serverTime = serverTime > 0L ? serverTime : System.currentTimeMillis();
+        this.maintenanceTimerStyle = EveBackendClient.normalizeMaintenanceTimerStyle(maintenanceTimerStyle);
         this.fetchedElapsedMs = android.os.SystemClock.elapsedRealtime();
         this.expiryRecheckTriggered = false;
         this.countdownFirstBind = true;
@@ -246,25 +310,19 @@ public class EveMaintenanceFragment extends BaseFragment {
         center.setPadding(dp(28), dp(24), dp(28), dp(24));
 
         visualContainer = new FrameLayout(context);
-        visualContainer.setClipToOutline(true);
-        visualContainer.setOutlineProvider(new ViewOutlineProvider() {
-            @Override
-            public void getOutline(View view, Outline outline) {
-                int w = view.getWidth();
-                int h = view.getHeight();
-                if (w <= 0 || h <= 0) {
-                    int side = dp(VISUAL_SIZE_DP);
-                    outline.setOval(0, 0, side, side);
-                } else {
-                    outline.setOval(0, 0, w, h);
-                }
-            }
-        });
 
         visualAvatarDrawable = new AvatarDrawable();
         visualAvatarView = new BackupImageView(context);
-        visualAvatarView.setRoundRadius(dp(VISUAL_SIZE_DP / 2f));
+        visualAvatarView.setRoundRadius(0);
+        visualAvatarView.setClipToOutline(false);
         visualContainer.addView(visualAvatarView, LayoutHelper.createFrame(VISUAL_SIZE_DP, VISUAL_SIZE_DP, Gravity.CENTER));
+
+        visualEmojiView = EveAnimatedEmojiHelper.createEmojiTextView(context);
+        visualEmojiView.setCacheType(org.telegram.ui.Components.AnimatedEmojiDrawable.CACHE_TYPE_AVATAR_CONSTRUCTOR_PREVIEW2);
+        visualEmojiView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 96);
+        visualEmojiView.setGravity(Gravity.CENTER);
+        visualEmojiView.setVisibility(View.GONE);
+        visualContainer.addView(visualEmojiView, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER));
 
         defaultLottieView = new RLottieImageView(context);
         defaultLottieView.setAutoRepeat(true);
@@ -289,23 +347,29 @@ public class EveMaintenanceFragment extends BaseFragment {
         etaPillContainer = new LinearLayout(context);
         etaPillContainer.setOrientation(LinearLayout.HORIZONTAL);
         etaPillContainer.setGravity(Gravity.CENTER);
-        etaPillContainer.setPadding(dp(14), dp(8), dp(14), dp(8));
 
         etaPrefixView = new TextView(context);
         etaPrefixView.setText("Back in ");
-        etaPrefixView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
+        etaPrefixView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
         etaPrefixView.setTypeface(AndroidUtilities.bold());
         etaPrefixView.setGravity(Gravity.CENTER_VERTICAL);
         etaPillContainer.addView(etaPrefixView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
 
-        etaCountdownView = new AnimatedTextView(context, false, true, true);
-        etaCountdownView.setTypeface(AndroidUtilities.bold());
-        etaCountdownView.setTextSize(dp(15));
-        etaCountdownView.getPaint().setFontFeatureSettings("tnum");
-        etaCountdownView.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
-        etaCountdownView.setAnimationProperties(0.3f, 0, 220, org.telegram.ui.Components.CubicBezierInterpolator.EASE_OUT_QUINT);
-        etaPillContainer.addView(etaCountdownView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, 24));
-        center.addView(etaPillContainer, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL, 0, 0, 0, 12));
+        etaCountdownView = createCountdownAnimatedTextView(context, 28);
+        etaPillContainer.addView(etaCountdownView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, 38));
+        center.addView(etaPillContainer, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL, 0, 0, 0, 14));
+
+        splitTimerContainer = new LinearLayout(context);
+        splitTimerContainer.setOrientation(LinearLayout.HORIZONTAL);
+        splitTimerContainer.setGravity(Gravity.CENTER);
+        splitTimerContainer.setVisibility(View.GONE);
+        splitHourView = createCountdownAnimatedTextView(context, 26);
+        splitMinView = createCountdownAnimatedTextView(context, 26);
+        splitSecView = createCountdownAnimatedTextView(context, 26);
+        splitTimerContainer.addView(buildSplitColumn(context, splitHourView, "HRS", 0), LayoutHelper.createLinear(60, LayoutHelper.WRAP_CONTENT, 0, 0, 8, 0));
+        splitTimerContainer.addView(buildSplitColumn(context, splitMinView, "MIN", 1), LayoutHelper.createLinear(60, LayoutHelper.WRAP_CONTENT, 0, 0, 8, 0));
+        splitTimerContainer.addView(buildSplitColumn(context, splitSecView, "SEC", 2), LayoutHelper.createLinear(60, LayoutHelper.WRAP_CONTENT));
+        center.addView(splitTimerContainer, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL, 0, 0, 0, 16));
 
         etaBadgeView = new TextView(context);
         etaBadgeView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
@@ -350,6 +414,32 @@ public class EveMaintenanceFragment extends BaseFragment {
         return root;
     }
 
+    private static AnimatedTextView createCountdownAnimatedTextView(Context context, int sizeDp) {
+        AnimatedTextView tv = new AnimatedTextView(context, false, true, true);
+        tv.setTypeface(AndroidUtilities.bold());
+        tv.setTextSize(dp(sizeDp));
+        tv.getPaint().setFontFeatureSettings("tnum");
+        tv.setGravity(Gravity.CENTER);
+        tv.setAnimationProperties(0.32f, 0, 260, CubicBezierInterpolator.EASE_OUT_QUINT);
+        return tv;
+    }
+
+    private LinearLayout buildSplitColumn(Context context, AnimatedTextView numberView, String captionText, int index) {
+        LinearLayout col = new LinearLayout(context);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setGravity(Gravity.CENTER_HORIZONTAL);
+        col.addView(numberView, LayoutHelper.createLinear(56, 34, Gravity.CENTER_HORIZONTAL));
+        TextView cap = new TextView(context);
+        cap.setText(captionText);
+        cap.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10.5f);
+        cap.setTypeface(AndroidUtilities.bold());
+        cap.setLetterSpacing(0.08f);
+        cap.setGravity(Gravity.CENTER);
+        splitCaptions[index] = cap;
+        col.addView(cap, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL, 0, 2, 0, 0));
+        return col;
+    }
+
     private void bindEtaDisplay() {
         AndroidUtilities.cancelRunOnUIThread(countdownTicker);
         if (etaPillContainer == null || etaBadgeView == null || etaCountdownView == null) {
@@ -357,10 +447,13 @@ public class EveMaintenanceFragment extends BaseFragment {
         }
         if (maintenanceEndAt > 0L) {
             etaBadgeView.setVisibility(View.GONE);
-            etaPillContainer.setVisibility(View.VISIBLE);
+            applyTimerStyleLayoutAndColors(getResourceProvider());
             tickCountdown();
         } else {
             etaPillContainer.setVisibility(View.GONE);
+            if (splitTimerContainer != null) {
+                splitTimerContainer.setVisibility(View.GONE);
+            }
             if (TextUtils.isEmpty(maintenanceEta)) {
                 etaBadgeView.setVisibility(View.GONE);
             } else {
@@ -370,22 +463,127 @@ public class EveMaintenanceFragment extends BaseFragment {
         }
     }
 
+    private void applyTimerStyleLayoutAndColors(Theme.ResourcesProvider rp) {
+        if (etaPillContainer == null || etaCountdownView == null) {
+            return;
+        }
+        int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
+        int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
+        String style = EveBackendClient.normalizeMaintenanceTimerStyle(maintenanceTimerStyle);
+        boolean activeCountdown = maintenanceEndAt > 0L;
+
+        if (!activeCountdown) {
+            etaPillContainer.setVisibility(View.GONE);
+            if (splitTimerContainer != null) {
+                splitTimerContainer.setVisibility(View.GONE);
+            }
+            return;
+        }
+
+        if ("split_columns".equals(style)) {
+            etaPillContainer.setVisibility(View.GONE);
+            if (splitTimerContainer != null) {
+                splitTimerContainer.setVisibility(View.VISIBLE);
+            }
+            if (splitHourView != null) splitHourView.setTextColor(black);
+            if (splitMinView != null) splitMinView.setTextColor(black);
+            if (splitSecView != null) splitSecView.setTextColor(black);
+            for (TextView cap : splitCaptions) {
+                if (cap != null) cap.setTextColor(gray);
+            }
+            return;
+        }
+
+        if (splitTimerContainer != null) {
+            splitTimerContainer.setVisibility(View.GONE);
+        }
+        etaPillContainer.setVisibility(View.VISIBLE);
+        etaCountdownView.setTextColor(black);
+        etaCountdownView.setGravity(Gravity.CENTER);
+
+        LinearLayout.LayoutParams countdownLp = (LinearLayout.LayoutParams) etaCountdownView.getLayoutParams();
+        if ("digital_units".equals(style)) {
+            etaPillContainer.setBackground(null);
+            etaPillContainer.setPadding(0, dp(4), 0, dp(4));
+            if (etaPrefixView != null) etaPrefixView.setVisibility(View.GONE);
+            etaCountdownView.setTextSize(dp(22));
+            if (countdownLp != null) {
+                countdownLp.width = dp(240);
+                countdownLp.height = dp(34);
+                etaCountdownView.setLayoutParams(countdownLp);
+            }
+        } else if ("compact_inline".equals(style)) {
+            etaPillContainer.setBackground(null);
+            etaPillContainer.setPadding(0, dp(4), 0, dp(4));
+            if (etaPrefixView != null) {
+                etaPrefixView.setVisibility(View.VISIBLE);
+                etaPrefixView.setText("Back in ");
+                etaPrefixView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
+                etaPrefixView.setTextColor(black);
+            }
+            etaCountdownView.setTextSize(dp(17));
+            if (countdownLp != null) {
+                countdownLp.width = dp(92);
+                countdownLp.height = dp(28);
+                etaCountdownView.setLayoutParams(countdownLp);
+            }
+        } else if ("soft_pill".equals(style)) {
+            etaPillContainer.setBackground(Theme.createRoundRectDrawable(dp(16), Theme.multAlpha(black, 0.06f)));
+            etaPillContainer.setPadding(dp(16), dp(8), dp(16), dp(8));
+            if (etaPrefixView != null) {
+                etaPrefixView.setVisibility(View.VISIBLE);
+                etaPrefixView.setText("Back in ");
+                etaPrefixView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
+                etaPrefixView.setTextColor(Theme.multAlpha(black, 0.78f));
+            }
+            etaCountdownView.setTextSize(dp(15));
+            if (countdownLp != null) {
+                countdownLp.width = dp(84);
+                countdownLp.height = dp(24);
+                etaCountdownView.setLayoutParams(countdownLp);
+            }
+        } else {
+            // minimal_bold (Default): borderless bold primary numerals, centered, zero jitter
+            etaPillContainer.setBackground(null);
+            etaPillContainer.setPadding(0, dp(4), 0, dp(4));
+            if (etaPrefixView != null) etaPrefixView.setVisibility(View.GONE);
+            etaCountdownView.setTextSize(dp(28));
+            if (countdownLp != null) {
+                countdownLp.width = dp(180);
+                countdownLp.height = dp(38);
+                etaCountdownView.setLayoutParams(countdownLp);
+            }
+        }
+    }
+
     private void tickCountdown() {
         if (destroyed || maintenanceEndAt <= 0L || etaCountdownView == null) {
             return;
         }
-        long remainingMs = maintenanceEndAt - getAuthoritativeNowMs();
+        long remainingMs = Math.max(0L, maintenanceEndAt - getAuthoritativeNowMs());
+        boolean animate = !countdownFirstBind;
+        String style = EveBackendClient.normalizeMaintenanceTimerStyle(maintenanceTimerStyle);
+
+        if ("digital_units".equals(style)) {
+            etaCountdownView.setText(formatDigitalUnits(remainingMs), animate, false);
+        } else {
+            etaCountdownView.setText(formatCountdown(remainingMs), animate, false);
+        }
+        if ("split_columns".equals(style) && splitHourView != null && splitMinView != null && splitSecView != null) {
+            long[] parts = splitCountdownParts(remainingMs);
+            splitHourView.setText(String.format(java.util.Locale.US, "%02d", parts[0]), animate, false);
+            splitMinView.setText(String.format(java.util.Locale.US, "%02d", parts[1]), animate, false);
+            splitSecView.setText(String.format(java.util.Locale.US, "%02d", parts[2]), animate, false);
+        }
+        countdownFirstBind = false;
+
         if (remainingMs <= 0L) {
-            etaCountdownView.setText("00:00", !countdownFirstBind, false);
-            countdownFirstBind = false;
             if (!expiryRecheckTriggered) {
                 expiryRecheckTriggered = true;
                 recheckMaintenance();
             }
             return;
         }
-        etaCountdownView.setText(formatCountdown(remainingMs), !countdownFirstBind, false);
-        countdownFirstBind = false;
         long rem = remainingMs % 1000L;
         long delayMs = (rem > 0L ? rem : 1000L) + 25L;
         AndroidUtilities.cancelRunOnUIThread(countdownTicker);
@@ -396,10 +594,34 @@ public class EveMaintenanceFragment extends BaseFragment {
         if (visualAvatarView == null || defaultLottieView == null) {
             return;
         }
-        boolean hasCustomVisual = !TextUtils.isEmpty(maintenanceAvatarEmoji) || !TextUtils.isEmpty(maintenanceAvatarUrl);
-        if (hasCustomVisual) {
+        boolean isAnimDescriptor = EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(maintenanceAvatarEmoji) != null;
+        boolean hasUrl = !TextUtils.isEmpty(maintenanceAvatarUrl);
+        boolean hasEmoji = !TextUtils.isEmpty(maintenanceAvatarEmoji);
+        if (isAnimDescriptor && EveAnimatedEmojiHelper.isMtprotoAvailable()) {
             defaultLottieView.stopAnimation();
             defaultLottieView.setVisibility(View.GONE);
+            if (visualEmojiView != null) {
+                visualEmojiView.setVisibility(View.GONE);
+            }
+            visualAvatarView.setVisibility(View.VISIBLE);
+            EveAdminAvatarChrome.bindTransparentAnimatedVisual(
+                    visualAvatarView,
+                    "eve_maintenance_visual",
+                    maintenanceAvatarEmoji,
+                    VISUAL_SIZE_DP,
+                    getResourceProvider());
+        } else if (!hasUrl && hasEmoji && visualEmojiView != null) {
+            defaultLottieView.stopAnimation();
+            defaultLottieView.setVisibility(View.GONE);
+            visualAvatarView.setVisibility(View.GONE);
+            visualEmojiView.setVisibility(View.VISIBLE);
+            EveAnimatedEmojiHelper.bindText(visualEmojiView, maintenanceAvatarEmoji);
+        } else if (hasUrl || hasEmoji) {
+            defaultLottieView.stopAnimation();
+            defaultLottieView.setVisibility(View.GONE);
+            if (visualEmojiView != null) {
+                visualEmojiView.setVisibility(View.GONE);
+            }
             visualAvatarView.setVisibility(View.VISIBLE);
             EveAdminAvatarChrome.bindExamAvatar(
                     visualAvatarView,
@@ -413,6 +635,9 @@ public class EveMaintenanceFragment extends BaseFragment {
                     getResourceProvider());
         } else {
             visualAvatarView.setVisibility(View.GONE);
+            if (visualEmojiView != null) {
+                visualEmojiView.setVisibility(View.GONE);
+            }
             defaultLottieView.setVisibility(View.VISIBLE);
             try {
                 defaultLottieView.setAnimation(R.raw.utyan_empty, VISUAL_SIZE_DP, VISUAL_SIZE_DP);
@@ -432,25 +657,14 @@ public class EveMaintenanceFragment extends BaseFragment {
         int blueText = Theme.getColor(Theme.key_featuredStickers_buttonText, rp);
         int secondaryBg = Theme.getColor(Theme.key_windowBackgroundGray, rp);
         int secondaryText = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp);
-        int accent = "warning".equalsIgnoreCase(maintenanceBannerType)
-                ? Theme.getColor(Theme.key_text_RedBold, rp)
-                : blue;
 
         if (fragmentView != null) {
             fragmentView.setBackgroundColor(bg);
         }
-        if (etaPillContainer != null) {
-            etaPillContainer.setBackground(Theme.createRoundRectDrawable(dp(14), Theme.multAlpha(accent, 0.12f)));
-        }
-        if (etaPrefixView != null) {
-            etaPrefixView.setTextColor(Theme.multAlpha(accent, 0.85f));
-        }
-        if (etaCountdownView != null) {
-            etaCountdownView.setTextColor(accent);
-        }
+        applyTimerStyleLayoutAndColors(rp);
         if (etaBadgeView != null) {
-            etaBadgeView.setBackground(Theme.createRoundRectDrawable(dp(12), Theme.multAlpha(accent, 0.12f)));
-            etaBadgeView.setTextColor(accent);
+            etaBadgeView.setBackground(Theme.createRoundRectDrawable(dp(12), Theme.multAlpha(black, 0.06f)));
+            etaBadgeView.setTextColor(black);
         }
 
         titleView.setTextColor(black);
@@ -533,7 +747,7 @@ public class EveMaintenanceFragment extends BaseFragment {
                         if (cfg != null) {
                             updateStatus(cfg.maintenanceMessage, cfg.maintenanceEta, cfg.maintenanceBannerType,
                                     cfg.maintenanceAvatarUrl, cfg.maintenanceAvatarEmoji,
-                                    cfg.maintenanceEndAt, cfg.serverTime);
+                                    cfg.maintenanceEndAt, cfg.serverTime, cfg.maintenanceTimerStyle);
                         }
                         if (getParentLayout() != null) {
                             BulletinFactory.of(EveMaintenanceFragment.this)
@@ -599,7 +813,7 @@ public class EveMaintenanceFragment extends BaseFragment {
             } else {
                 updateStatus(cfg.maintenanceMessage, cfg.maintenanceEta, cfg.maintenanceBannerType,
                         cfg.maintenanceAvatarUrl, cfg.maintenanceAvatarEmoji,
-                        cfg.maintenanceEndAt, cfg.serverTime);
+                        cfg.maintenanceEndAt, cfg.serverTime, cfg.maintenanceTimerStyle);
                 if (getParentLayout() != null) {
                     BulletinFactory.of(this).createSimpleBulletin(R.raw.info, "Maintenance is still ongoing.").show();
                 }

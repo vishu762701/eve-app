@@ -21,9 +21,11 @@ import {
   normalizeFailoverOrder,
   normalizeLeaderboardTheme,
   normalizeMaintenanceBannerType,
+  normalizeMaintenanceTimerStyle,
   readAppConfig,
   sanitizeTelegramAtUsername,
   VALID_AI_PROVIDERS,
+  VALID_MAINTENANCE_TIMER_STYLES,
   validateAiModelForProvider,
   validateHttpsUpdateUrl,
 } from "../../util/appConfig";
@@ -233,6 +235,32 @@ async function handleUpdateAppConfig(c: Context<AdminAppEnv>) {
       return adminError(c, 400, "INVALID_BANNER_TYPE", "maintenanceBannerType must be 'info' or 'warning'");
     }
     maintenanceBannerType = bt;
+  }
+
+  const rawTimerStyleProvided =
+    body.maintenance_timer_style !== undefined ? body.maintenance_timer_style : body.maintenanceTimerStyle;
+  let maintenanceTimerStyle = normalizeMaintenanceTimerStyle(
+    prevConfig.maintenance_timer_style ?? prevConfig.maintenanceTimerStyle
+  );
+  if (rawTimerStyleProvided !== undefined && rawTimerStyleProvided !== null) {
+    if (typeof rawTimerStyleProvided !== "string") {
+      return adminError(
+        c,
+        400,
+        "INVALID_MAINTENANCE_TIMER_STYLE",
+        `maintenanceTimerStyle must be one of: ${VALID_MAINTENANCE_TIMER_STYLES.join(", ")}`
+      );
+    }
+    const ts = rawTimerStyleProvided.trim().toLowerCase();
+    if (!(VALID_MAINTENANCE_TIMER_STYLES as readonly string[]).includes(ts)) {
+      return adminError(
+        c,
+        400,
+        "INVALID_MAINTENANCE_TIMER_STYLE",
+        `maintenanceTimerStyle must be one of: ${VALID_MAINTENANCE_TIMER_STYLES.join(", ")}`
+      );
+    }
+    maintenanceTimerStyle = ts as typeof maintenanceTimerStyle;
   }
 
   const rawAdminBypassProvided =
@@ -455,6 +483,10 @@ async function handleUpdateAppConfig(c: Context<AdminAppEnv>) {
     configObj.maintenance_banner_type = maintenanceBannerType;
     configObj.maintenanceBannerType = maintenanceBannerType;
   }
+  if (rawTimerStyleProvided !== undefined || prevConfig.maintenance_timer_style !== undefined || prevConfig.maintenanceTimerStyle !== undefined) {
+    configObj.maintenance_timer_style = maintenanceTimerStyle;
+    configObj.maintenanceTimerStyle = maintenanceTimerStyle;
+  }
   if (rawAdminBypassProvided !== undefined || prevConfig.maintenance_admin_bypass !== undefined) {
     configObj.maintenance_admin_bypass = maintenanceAdminBypass;
     configObj.maintenanceAdminBypass = maintenanceAdminBypass;
@@ -536,6 +568,10 @@ async function handleUpdateAppConfig(c: Context<AdminAppEnv>) {
     patch.maintenance_banner_type = maintenanceBannerType;
     patch.maintenanceBannerType = maintenanceBannerType;
   }
+  if (rawTimerStyleProvided !== undefined && rawTimerStyleProvided !== null) {
+    patch.maintenance_timer_style = maintenanceTimerStyle;
+    patch.maintenanceTimerStyle = maintenanceTimerStyle;
+  }
   if (rawAdminBypassProvided !== undefined && rawAdminBypassProvided !== null) {
     patch.maintenance_admin_bypass = maintenanceAdminBypass;
     patch.maintenanceAdminBypass = maintenanceAdminBypass;
@@ -601,6 +637,7 @@ async function handleUpdateAppConfig(c: Context<AdminAppEnv>) {
   pushDiff("maintenanceMessage", prevNorm.maintenanceMessage, maintenanceMessage);
   pushDiff("maintenanceEta", prevNorm.maintenanceEta, maintenanceEta);
   pushDiff("maintenanceBannerType", prevNorm.maintenanceBannerType, maintenanceBannerType);
+  pushDiff("maintenanceTimerStyle", prevNorm.maintenanceTimerStyle, maintenanceTimerStyle);
   pushDiff("maintenanceAdminBypass", prevNorm.maintenanceAdminBypass, maintenanceAdminBypass);
   pushDiff("minVersion", prevNorm.minSupportedVersionCode, minVersion);
   pushDiff("latestVersion", prevNorm.latestVersionCode, latestVersion);

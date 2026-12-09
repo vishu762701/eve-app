@@ -1807,6 +1807,7 @@ public final class EveAdminModels {
         public final long maintenanceStartAt;
         public final long maintenanceEndAt;
         public final String maintenanceBannerType;
+        public final String maintenanceTimerStyle;
         public final boolean maintenanceAdminBypass;
         public final String maintenanceAvatarUrl;
         public final String maintenanceAvatarEmoji;
@@ -1989,6 +1990,45 @@ public final class EveAdminModels {
                 org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme leaderboardTheme,
                 String maintenanceAvatarUrl,
                 String maintenanceAvatarEmoji) {
+            this(minSupportedVersionCode, latestVersionCode, updateUrl, updateMessage, maintenanceMode,
+                    maintenanceMessage, maintenanceEta, maintenanceStartAt, maintenanceEndAt,
+                    maintenanceBannerType, maintenanceAdminBypass, defaultPublishMode, announcementChannelName,
+                    announcementChannelAvatarUrl, announcementChannelAvatarEmoji, officialTelegramChannelUsername,
+                    officialTelegramSupportUsername, aiProvider, aiModel, aiEnabledProviders, aiFailoverOrder,
+                    aiTimeoutMs, configuredSecrets, updatedAt, updatedBy, leaderboardTheme,
+                    maintenanceAvatarUrl, maintenanceAvatarEmoji, "minimal_bold");
+        }
+
+        public AppConfigModel(
+                int minSupportedVersionCode,
+                int latestVersionCode,
+                String updateUrl,
+                String updateMessage,
+                boolean maintenanceMode,
+                String maintenanceMessage,
+                String maintenanceEta,
+                long maintenanceStartAt,
+                long maintenanceEndAt,
+                String maintenanceBannerType,
+                boolean maintenanceAdminBypass,
+                String defaultPublishMode,
+                String announcementChannelName,
+                String announcementChannelAvatarUrl,
+                String announcementChannelAvatarEmoji,
+                String officialTelegramChannelUsername,
+                String officialTelegramSupportUsername,
+                String aiProvider,
+                String aiModel,
+                Map<String, Boolean> aiEnabledProviders,
+                List<String> aiFailoverOrder,
+                int aiTimeoutMs,
+                Map<String, Boolean> configuredSecrets,
+                long updatedAt,
+                String updatedBy,
+                org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme leaderboardTheme,
+                String maintenanceAvatarUrl,
+                String maintenanceAvatarEmoji,
+                String maintenanceTimerStyle) {
             this.minSupportedVersionCode = Math.max(1, minSupportedVersionCode);
             this.latestVersionCode = Math.max(this.minSupportedVersionCode, latestVersionCode);
             this.updateUrl = updateUrl != null ? updateUrl.trim() : "";
@@ -2000,6 +2040,7 @@ public final class EveAdminModels {
             this.maintenanceEndAt = Math.max(0L, maintenanceEndAt);
             String cleanBannerType = maintenanceBannerType != null ? maintenanceBannerType.trim().toLowerCase(Locale.US) : "info";
             this.maintenanceBannerType = "warning".equals(cleanBannerType) ? "warning" : "info";
+            this.maintenanceTimerStyle = org.telegram.ui.eve.auth.EveBackendClient.normalizeMaintenanceTimerStyle(maintenanceTimerStyle);
             this.maintenanceAdminBypass = maintenanceAdminBypass;
             this.maintenanceAvatarUrl = maintenanceAvatarUrl != null ? maintenanceAvatarUrl.trim() : "";
             this.maintenanceAvatarEmoji = maintenanceAvatarEmoji != null ? maintenanceAvatarEmoji.trim() : "";

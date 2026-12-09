@@ -218,6 +218,11 @@ public final class EveAdminConfigSubScreens {
         private static final int ID_BANNER_WARN = 108;
         private static final int ID_BYPASS = 109;
         private static final int ID_VISUAL = 110;
+        private static final int ID_TIMER_MINIMAL_BOLD = 111;
+        private static final int ID_TIMER_DIGITAL_UNITS = 112;
+        private static final int ID_TIMER_SPLIT_COLUMNS = 113;
+        private static final int ID_TIMER_COMPACT_INLINE = 114;
+        private static final int ID_TIMER_SOFT_PILL = 115;
 
         private final EveAdminModels.AppConfigModel baseline;
         private final OnConfigSaved onSaved;
@@ -236,6 +241,7 @@ public final class EveAdminConfigSubScreens {
         private long maintenanceStartAt;
         private long maintenanceEndAt;
         private String bannerType;
+        private String timerStyle;
         private boolean adminBypass;
         private String maintenanceAvatarUrl;
         private String maintenanceAvatarEmoji;
@@ -253,6 +259,7 @@ public final class EveAdminConfigSubScreens {
                     ? EveAdminUiChrome.formatDateTime(this.maintenanceEndAt)
                     : "";
             this.bannerType = this.baseline.maintenanceBannerType;
+            this.timerStyle = org.telegram.ui.eve.auth.EveBackendClient.normalizeMaintenanceTimerStyle(this.baseline.maintenanceTimerStyle);
             this.adminBypass = this.baseline.maintenanceAdminBypass;
             this.maintenanceAvatarUrl = this.baseline.maintenanceAvatarUrl != null ? this.baseline.maintenanceAvatarUrl : "";
             this.maintenanceAvatarEmoji = this.baseline.maintenanceAvatarEmoji != null ? this.baseline.maintenanceAvatarEmoji : "";
@@ -356,6 +363,7 @@ public final class EveAdminConfigSubScreens {
                     || maintenanceStartAt != baseline.maintenanceStartAt
                     || maintenanceEndAt != baseline.maintenanceEndAt
                     || !bannerType.equals(baseline.maintenanceBannerType)
+                    || !timerStyle.equals(org.telegram.ui.eve.auth.EveBackendClient.normalizeMaintenanceTimerStyle(baseline.maintenanceTimerStyle))
                     || adminBypass != baseline.maintenanceAdminBypass;
         }
 
@@ -457,8 +465,17 @@ public final class EveAdminConfigSubScreens {
             items.add(UItem.asCustom(ID_ETA_PRESETS, etaPresetScroll));
             items.add(UItem.asShadow(null));
 
+            items.add(UItem.asHeader("Countdown Timer Style"));
+            items.add(UItem.asRadio(ID_TIMER_MINIMAL_BOLD, "Minimal Bold (01:23:32)").setChecked("minimal_bold".equals(timerStyle)));
+            items.add(UItem.asRadio(ID_TIMER_DIGITAL_UNITS, "Digital Units (01h 23m 32s)").setChecked("digital_units".equals(timerStyle)));
+            items.add(UItem.asRadio(ID_TIMER_SPLIT_COLUMNS, "Split Columns (HRS / MIN / SEC)").setChecked("split_columns".equals(timerStyle)));
+            items.add(UItem.asRadio(ID_TIMER_COMPACT_INLINE, "Compact Inline (Back in 01:23:32)").setChecked("compact_inline".equals(timerStyle)));
+            items.add(UItem.asRadio(ID_TIMER_SOFT_PILL, "Soft Pill (Subtle Bold Badge)").setChecked("soft_pill".equals(timerStyle)));
+            items.add(UItem.asShadow(null));
+
             items.add(UItem.asHeader("Screen Visual"));
             boolean hasVisual = !TextUtils.isEmpty(maintenanceAvatarUrl) || !TextUtils.isEmpty(maintenanceAvatarEmoji);
+            boolean transparentVisualPreview = TextUtils.isEmpty(maintenanceAvatarUrl) && !TextUtils.isEmpty(maintenanceAvatarEmoji);
             items.add(EveAdminUiChrome.AvatarRowCell.Factory.of(
                     ID_VISUAL,
                     "maintenance_visual",
@@ -470,7 +487,8 @@ public final class EveAdminConfigSubScreens {
                             maintenanceAvatarEmoji,
                             4,
                             hasVisual ? "Custom" : "Default",
-                            hasVisual ? EveAdminUiChrome.AvatarRowCell.BADGE_BLUE : EveAdminUiChrome.AvatarRowCell.BADGE_NEUTRAL)));
+                            hasVisual ? EveAdminUiChrome.AvatarRowCell.BADGE_BLUE : EveAdminUiChrome.AvatarRowCell.BADGE_NEUTRAL,
+                            transparentVisualPreview)));
             items.add(UItem.asShadow(null));
 
             items.add(UItem.asHeader("Admin Access"));
@@ -497,6 +515,21 @@ public final class EveAdminConfigSubScreens {
                 refresh();
             } else if (item.id == ID_BANNER_WARN) {
                 bannerType = "warning";
+                refresh();
+            } else if (item.id == ID_TIMER_MINIMAL_BOLD) {
+                timerStyle = "minimal_bold";
+                refresh();
+            } else if (item.id == ID_TIMER_DIGITAL_UNITS) {
+                timerStyle = "digital_units";
+                refresh();
+            } else if (item.id == ID_TIMER_SPLIT_COLUMNS) {
+                timerStyle = "split_columns";
+                refresh();
+            } else if (item.id == ID_TIMER_COMPACT_INLINE) {
+                timerStyle = "compact_inline";
+                refresh();
+            } else if (item.id == ID_TIMER_SOFT_PILL) {
+                timerStyle = "soft_pill";
                 refresh();
             } else if (item.id == ID_END) {
                 pickEndDateTime();
@@ -661,6 +694,7 @@ public final class EveAdminConfigSubScreens {
                 patch.put("maintenance_start_at", 0L);
                 patch.put("maintenance_end_at", maintenanceEndAt);
                 patch.put("maintenance_banner_type", bannerType);
+                patch.put("maintenance_timer_style", timerStyle);
                 patch.put("maintenance_admin_bypass", adminBypass);
             } catch (Exception ignored) {
             }

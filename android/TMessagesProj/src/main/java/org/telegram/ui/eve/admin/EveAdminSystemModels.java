@@ -377,6 +377,7 @@ public final class EveAdminSystemModels {
 
         String maintAvatarUrl = clean(data, "maintenanceAvatarUrl", clean(data, "maintenance_avatar_url", ""));
         String maintAvatarEmoji = clean(data, "maintenanceAvatarEmoji", clean(data, "maintenance_avatar_emoji", ""));
+        String maintTimerStyle = clean(data, "maintenanceTimerStyle", clean(data, "maintenance_timer_style", "minimal_bold"));
 
         return new EveAdminModels.AppConfigModel(
                 minVer, latestVer, updateUrl, updateMessage,
@@ -384,7 +385,7 @@ public final class EveAdminSystemModels {
                 pub, chName, chAvatar, chAvatarEmoji,
                 tgChannel, tgSupport,
                 aiProvider, aiModel, enabledProviders, failoverOrder, aiTimeoutMs,
-                secrets, updatedAt, updatedBy, lbTheme, maintAvatarUrl, maintAvatarEmoji);
+                secrets, updatedAt, updatedBy, lbTheme, maintAvatarUrl, maintAvatarEmoji, maintTimerStyle);
     }
 
     public static List<EveAdminModels.GenerationJobItem> parseGenerationJobList(JSONArray arr) {

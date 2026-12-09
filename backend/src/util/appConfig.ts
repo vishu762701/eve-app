@@ -9,9 +9,17 @@ export const DEFAULT_ANNOUNCEMENT_CHANNEL_NAME = "Announcements";
 
 export const VALID_AI_PROVIDERS = ["auto", "openrouter", "groq", "openai", "gemini"] as const;
 export const CONCRETE_AI_PROVIDERS = ["openrouter", "groq", "openai", "gemini"] as const;
+export const VALID_MAINTENANCE_TIMER_STYLES = [
+  "minimal_bold",
+  "digital_units",
+  "split_columns",
+  "compact_inline",
+  "soft_pill",
+] as const;
 export type AiProviderName = (typeof VALID_AI_PROVIDERS)[number];
 export type AiConcreteProviderName = (typeof CONCRETE_AI_PROVIDERS)[number];
 export type MaintenanceBannerType = "info" | "warning";
+export type MaintenanceTimerStyle = (typeof VALID_MAINTENANCE_TIMER_STYLES)[number];
 
 export const DEFAULT_AI_TIMEOUT_MS = 30_000;
 export const MIN_AI_TIMEOUT_MS = 5_000;
@@ -28,6 +36,14 @@ export function normalizeAiProvider(raw: unknown): AiProviderName {
 export function normalizeMaintenanceBannerType(raw: unknown): MaintenanceBannerType {
   const val = typeof raw === "string" ? raw.trim().toLowerCase() : "";
   return val === "warning" ? "warning" : "info";
+}
+
+export function normalizeMaintenanceTimerStyle(raw: unknown): MaintenanceTimerStyle {
+  const val = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if ((VALID_MAINTENANCE_TIMER_STYLES as readonly string[]).includes(val)) {
+    return val as MaintenanceTimerStyle;
+  }
+  return "minimal_bold";
 }
 
 export function normalizeEnabledProviders(raw: unknown): Record<AiConcreteProviderName, boolean> {
@@ -247,6 +263,7 @@ export interface NormalizedAppConfig {
   maintenance_start_at: number;
   maintenance_end_at: number;
   maintenance_banner_type: MaintenanceBannerType;
+  maintenance_timer_style: MaintenanceTimerStyle;
   maintenance_admin_bypass: boolean;
   maintenance_avatar_url: string;
   maintenance_avatar_emoji: string;
@@ -272,6 +289,7 @@ export interface NormalizedAppConfig {
   maintenanceStartAt: number;
   maintenanceEndAt: number;
   maintenanceBannerType: MaintenanceBannerType;
+  maintenanceTimerStyle: MaintenanceTimerStyle;
   maintenanceAdminBypass: boolean;
   maintenanceAvatarUrl: string;
   maintenanceAvatarEmoji: string;
@@ -375,6 +393,9 @@ export function normalizeAppConfigObject(
   const maintenanceBannerType = normalizeMaintenanceBannerType(
     src.maintenance_banner_type ?? src.maintenanceBannerType
   );
+  const maintenanceTimerStyle = normalizeMaintenanceTimerStyle(
+    src.maintenance_timer_style ?? src.maintenanceTimerStyle
+  );
   const bypassRaw = src.maintenance_admin_bypass ?? src.maintenanceAdminBypass;
   const maintenanceAdminBypass = bypassRaw === undefined ? true : Boolean(bypassRaw !== false);
 
@@ -444,6 +465,7 @@ export function normalizeAppConfigObject(
     maintenance_start_at: maintenanceStartAt,
     maintenance_end_at: maintenanceEndAt,
     maintenance_banner_type: maintenanceBannerType,
+    maintenance_timer_style: maintenanceTimerStyle,
     maintenance_admin_bypass: maintenanceAdminBypass,
     maintenance_avatar_url: maintenanceAvatarUrl,
     maintenance_avatar_emoji: maintenanceAvatarEmoji,
@@ -469,6 +491,7 @@ export function normalizeAppConfigObject(
     maintenanceStartAt,
     maintenanceEndAt,
     maintenanceBannerType,
+    maintenanceTimerStyle,
     maintenanceAdminBypass,
     maintenanceAvatarUrl,
     maintenanceAvatarEmoji,
@@ -521,6 +544,8 @@ export function toPublicAppConfig(cfg: NormalizedAppConfig) {
     maintenanceEndAt: cfg.maintenanceEndAt,
     maintenance_banner_type: cfg.maintenanceBannerType,
     maintenanceBannerType: cfg.maintenanceBannerType,
+    maintenance_timer_style: cfg.maintenanceTimerStyle,
+    maintenanceTimerStyle: cfg.maintenanceTimerStyle,
     maintenance_admin_bypass: cfg.maintenanceAdminBypass,
     maintenanceAdminBypass: cfg.maintenanceAdminBypass,
     maintenance_avatar_url: cfg.maintenanceAvatarUrl,

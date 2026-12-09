@@ -92,7 +92,23 @@ public final class EveBackendClient {
         public final long maintenanceStartAt;
         public final long maintenanceEndAt;
         public final String maintenanceBannerType;
+        public final String maintenanceTimerStyle;
         public final boolean maintenanceAdminBypass;
+
+        public static String normalizeMaintenanceTimerStyle(String raw) {
+            if (raw == null) return "minimal_bold";
+            String clean = raw.trim().toLowerCase(java.util.Locale.US);
+            switch (clean) {
+                case "digital_units":
+                case "split_columns":
+                case "compact_inline":
+                case "soft_pill":
+                    return clean;
+                case "minimal_bold":
+                default:
+                    return "minimal_bold";
+            }
+        }
         public final String maintenanceAvatarUrl;
         public final String maintenanceAvatarEmoji;
         public final long serverTime;
@@ -280,12 +296,46 @@ public final class EveBackendClient {
                 String maintenanceAvatarUrl,
                 String maintenanceAvatarEmoji,
                 long serverTime) {
+            this(maintenanceMode, maintenanceMessage, maintenanceEta, maintenanceStartAt, maintenanceEndAt,
+                    maintenanceBannerType, maintenanceAdminBypass, minSupportedVersionCode, latestVersionCode,
+                    updateUrl, updateMessage, defaultPublishMode, announcementChannelName, announcementChannelAvatarUrl,
+                    announcementChannelAvatarEmoji, officialTelegramChannelUsername, officialTelegramSupportUsername,
+                    aiProvider, aiModel, leaderboardTheme, maintenanceAvatarUrl, maintenanceAvatarEmoji, serverTime,
+                    "minimal_bold");
+        }
+
+        public AppConfigResult(
+                boolean maintenanceMode,
+                String maintenanceMessage,
+                String maintenanceEta,
+                long maintenanceStartAt,
+                long maintenanceEndAt,
+                String maintenanceBannerType,
+                boolean maintenanceAdminBypass,
+                int minSupportedVersionCode,
+                int latestVersionCode,
+                String updateUrl,
+                String updateMessage,
+                String defaultPublishMode,
+                String announcementChannelName,
+                String announcementChannelAvatarUrl,
+                String announcementChannelAvatarEmoji,
+                String officialTelegramChannelUsername,
+                String officialTelegramSupportUsername,
+                String aiProvider,
+                String aiModel,
+                org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme leaderboardTheme,
+                String maintenanceAvatarUrl,
+                String maintenanceAvatarEmoji,
+                long serverTime,
+                String maintenanceTimerStyle) {
             this.maintenanceMode = maintenanceMode;
             this.maintenanceMessage = maintenanceMessage != null ? maintenanceMessage : "";
             this.maintenanceEta = maintenanceEta != null ? maintenanceEta.trim() : "";
             this.maintenanceStartAt = Math.max(0L, maintenanceStartAt);
             this.maintenanceEndAt = Math.max(0L, maintenanceEndAt);
             this.maintenanceBannerType = "warning".equalsIgnoreCase(maintenanceBannerType) ? "warning" : "info";
+            this.maintenanceTimerStyle = normalizeMaintenanceTimerStyle(maintenanceTimerStyle);
             this.maintenanceAdminBypass = maintenanceAdminBypass;
             this.maintenanceAvatarUrl = maintenanceAvatarUrl != null ? maintenanceAvatarUrl.trim() : "";
             this.maintenanceAvatarEmoji = maintenanceAvatarEmoji != null ? maintenanceAvatarEmoji.trim() : "";
@@ -319,6 +369,7 @@ public final class EveBackendClient {
                 obj.put("maintenanceStartAt", maintenanceStartAt);
                 obj.put("maintenanceEndAt", maintenanceEndAt);
                 obj.put("maintenanceBannerType", maintenanceBannerType);
+                obj.put("maintenanceTimerStyle", maintenanceTimerStyle);
                 obj.put("maintenanceAdminBypass", maintenanceAdminBypass);
                 obj.put("maintenanceAvatarUrl", maintenanceAvatarUrl);
                 obj.put("maintenanceAvatarEmoji", maintenanceAvatarEmoji);
@@ -397,12 +448,14 @@ public final class EveBackendClient {
                     optCleanString(data, "maintenance_avatar_url", ""));
             String maintAvatarEmoji = optCleanString(data, "maintenanceAvatarEmoji",
                     optCleanString(data, "maintenance_avatar_emoji", ""));
+            String maintTimerStyle = optCleanString(data, "maintenanceTimerStyle",
+                    optCleanString(data, "maintenance_timer_style", "minimal_bold"));
             long serverTime = data.has("serverTime")
                     ? data.optLong("serverTime", 0L)
                     : data.optLong("server_time", 0L);
             return new AppConfigResult(maint, msg, eta, startAt, endAt, bannerType, adminBypass,
                     minVer, latestVer, updUrl, updMsg, pub, chName, chAvatar, chAvatarEmoji,
-                    tgChannel, tgSupport, aiProvider, aiModel, lbTheme, maintAvatarUrl, maintAvatarEmoji, serverTime);
+                    tgChannel, tgSupport, aiProvider, aiModel, lbTheme, maintAvatarUrl, maintAvatarEmoji, serverTime, maintTimerStyle);
         }
     }
 

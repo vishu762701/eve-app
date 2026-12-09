@@ -67,6 +67,7 @@ export async function enforceStudentMaintenanceMode(
             maintenanceMessage: config.maintenanceMessage,
             eta: config.maintenanceEta || "",
             bannerType: config.maintenanceBannerType || "info",
+            maintenanceTimerStyle: config.maintenanceTimerStyle || "minimal_bold",
           },
           503
         );

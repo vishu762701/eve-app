@@ -6619,7 +6619,8 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
                         c != null ? c.maintenanceAvatarUrl : "",
                         c != null ? c.maintenanceAvatarEmoji : "",
                         c != null ? c.maintenanceEndAt : 0L,
-                        c != null ? c.serverTime : 0L);
+                        c != null ? c.serverTime : 0L,
+                        c != null ? c.maintenanceTimerStyle : "minimal_bold");
             }
         }));
         org.telegram.ui.eve.exams.EveExamRepository examRepo = org.telegram.ui.eve.exams.EveExamRepository.getInstance();
@@ -6646,7 +6647,8 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
                     cfg.maintenanceAvatarUrl,
                     cfg.maintenanceAvatarEmoji,
                     cfg.maintenanceEndAt,
-                    cfg.serverTime);
+                    cfg.serverTime,
+                    cfg.maintenanceTimerStyle);
             return;
         }
         checkEveAppUpdatePrompt(cfg);
@@ -6738,7 +6740,8 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
         String avatarEmoji = cached != null && cached.maintenanceAvatarEmoji != null ? cached.maintenanceAvatarEmoji : "";
         long endAt = cached != null ? cached.maintenanceEndAt : 0L;
         long serverTime = cached != null ? cached.serverTime : 0L;
-        presentEveMaintenanceOverlay(message, eta, bannerType, avatarUrl, avatarEmoji, endAt, serverTime);
+        String timerStyle = cached != null ? cached.maintenanceTimerStyle : "minimal_bold";
+        presentEveMaintenanceOverlay(message, eta, bannerType, avatarUrl, avatarEmoji, endAt, serverTime, timerStyle);
     }
 
     private void presentEveMaintenanceOverlay(
@@ -6748,7 +6751,8 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
             String avatarUrl,
             String avatarEmoji,
             long maintenanceEndAt,
-            long serverTime) {
+            long serverTime,
+            String timerStyle) {
         if (actionBarLayout == null || isFinishing()) {
             return;
         }
@@ -6760,13 +6764,13 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
         }
         if (top instanceof org.telegram.ui.eve.auth.EveMaintenanceFragment) {
             ((org.telegram.ui.eve.auth.EveMaintenanceFragment) top).updateStatus(
-                    message, eta, bannerType, avatarUrl, avatarEmoji, maintenanceEndAt, serverTime);
+                    message, eta, bannerType, avatarUrl, avatarEmoji, maintenanceEndAt, serverTime, timerStyle);
             return;
         }
         actionBarLayout.presentFragment(
                 new org.telegram.ui.eve.auth.EveMaintenanceFragment(
                         message, eta, bannerType, avatarUrl, avatarEmoji,
-                        maintenanceEndAt, serverTime, this::checkEveMaintenanceOnResume),
+                        maintenanceEndAt, serverTime, timerStyle, this::checkEveMaintenanceOnResume),
                 false, true, true, false);
     }
 
