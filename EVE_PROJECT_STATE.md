@@ -1,9 +1,9 @@
 # EVE Project State
 
 ## Current Work Position
-**DYNAMIC AUTO-CUTOFFS, BILINGUAL TESTS & BULK STICKER FIX READY FOR CI.**
-Added dynamic category auto-cutoffs from live student scores (with optional manual override),
-Bilingual (`EN + HI`) exam defaults + student launch/in-test/review switcher, and bulk animated DP fix.
+**4-WORKSTREAM UI & MAINTENANCE POLISH PASS READY FOR CI.**
+Polished `EveTestPlayerFragment` (green selection, pill `Save & Next`/`Submit`, yellow `Marked`, progressive strip),
+Leaderboard (128dp transparent Hero/Podium, 0 student avatars/ripples), Maintenance (144dp visual, 5 timer styles) & Dead-File Audit.
 
 ## A. Project Identity
 - Repo: https://github.com/vishu762701/eve-app (`main`). Upstream Telegram: `21f7d109da6ab3506c9e9577f98c6a38771ab335`.
@@ -13,24 +13,6 @@ Bilingual (`EN + HI`) exam defaults + student launch/in-test/review switcher, an
 - Live Worker: https://eve-backend.anyqueairdrop.workers.dev (D1 `0001`–`0050`; deployed `47801340712` on `e0d7fe9a`).
 
 ## B. Recent Missions (max 6 lines each; older in docs/archive/EVE_PROJECT_STATE_ARCHIVE.md)
-- **`5-PHASE ANNOUNCEMENTS POLISH & 0ms ENGINE` DONE** (`e30ba2f6`..`8360297b`):
-  - CI [47751891357](https://github.com/vishu762701/eve-app/actions/runs/47751891357) (`72,920,480` B);
-    Worker [47755432425](https://github.com/vishu762701/eve-app/actions/runs/47755432425).
-  - Disabled `DialogsActivity` `storyHint`; deleted 2 dead media fragments; removed views/author header.
-  - Hid student bottom pill; added student `⋮` `Mute`/`Search` (`0050`, `/mute`, `fcmPush.ts`); cut Boost.
-  - Fixed `(created_at, id)` order, sticker `TL_document`, L/R alignment, `Hide Date Stamps`, Theme/Wallpaper.
-  - Added `Clear Chat` (`DELETE /messages`), `id==1` delete/edit fix, `0ms` optimistic send/delete & token cache.
-- **`MISSION R1: RULEBOOK & DEAD-FILE CLEANUP` DONE** (`4f1e50eb`..`c012ce35`):
-  - CI [47756274344](https://github.com/vishu762701/eve-app/actions/runs/47756274344) (`72,920,480` B).
-  - Synced `AGENTS.md`, `BUILD_FAILURE_RULES.md`, `backend/AGENTS.md`, `GEMINI.md`, `EVE_PROJECT_STATE.md`.
-  - Archived pre-R1 ledger in `docs/archive/EVE_PROJECT_STATE_ARCHIVE.md`; deleted 13 dead pre-`T0` files.
-- **`MISSION R2: DEAD ANDROID MODULES & TOOLING CLEANUP` DONE** (`9fae80b9`..`da3f093f`):
-  - R2a (`9fae80b9`, CI [47759510798](https://github.com/vishu762701/eve-app/actions/runs/47759510798), `72,920,480` B):
-    deleted `TMessagesProj_AppHuawei`, `TMessagesProj_AppHockeyApp`, `TMessagesProj_AppStandalone`.
-  - R2b (`fec11454`, CI [47761668898](https://github.com/vishu762701/eve-app/actions/runs/47761668898), `72,920,480` B):
-    deleted `android/Tools/`, `android/Dockerfile`, `android/apkdiff.py`, `android/apkfrombundle.py`.
-  - R2c (`da3f093f`, CI [47764317210](https://github.com/vishu762701/eve-app/actions/runs/47764317210), `72,920,480` B):
-    deleted `TMessagesProj_AppTests/` (`tlscheme/` + `TlGen_*`) & unhooked `android/settings.gradle` (~62.89 MB).
 - **`MISSION R3: LEFTOVER & STALE DOCS CLEANUP` DONE** (`bfd77527`..`ace2f188`):
   - R3a (`bfd77527`, CI [47770766388](https://github.com/vishu762701/eve-app/actions/runs/47770766388), `72,920,480` B, 16m56s): removed dead `buildSrc` TL codegen & unused deps.
   - R3b (`136af4fd`, CI [47773267247](https://github.com/vishu762701/eve-app/actions/runs/47773267247), `72,920,480` B, 18m46s):
@@ -87,6 +69,11 @@ Bilingual (`EN + HI`) exam defaults + student launch/in-test/review switcher, an
   - Dynamic Auto-Cutoff (`leaderboard.ts`, `EveAdminExamDialogs`, `EveTestResultFragment`, `EveLeaderboardFragment`): auto-computes `General/OBC/EWS/SC/ST` cutoffs from live `leaderboard` + `users.category`; replaces inline manual cutoff inputs with optional override toggle.
   - Bilingual Exam Experience (`exams.ts`, `telegramMiniApp.ts`, `EveExamTestsFragment`, `EveTestPlayerFragment`, `EveTestResultFragment`): defaults new exams to `"bilingual"`, adds pre-test language selector + persisted pref & instant `EN ↔ HI` pills in Player & Solutions.
   - Bulk Animated Sticker Fix (`EveAdminExamDetailFragment`, `EveAdminGeneratedTestsFragment`, `EveAdminDialogUi`): handles empty PNG fallback bytes via `bulkSetExamTestsAvatarEmoji` / `setGeneratedTestAvatarEmoji`.
+- **`4-WORKSTREAM UI & MAINTENANCE POLISH PASS`**:
+  - WS1 (`EveTestPlayerFragment`): `key_color_green` selection, `dp(22)` pill footer (`Save & Next`/`Submit`), yellow `Marked` (no purple), clean ActionBar & progressive strip.
+  - WS2 (`EveLeaderboardFragment`, `EveAdminLeaderboardThemeFragment`, `VectorAvatarThumbDrawable`): `128dp` Hero & `56dp`/`46dp` Top-3 transparent icons; 0 student avatars & ripples.
+  - WS3 (`EveMaintenanceFragment`, `EveAdminConfigSubScreens`, `adminConfig.ts`, `appConfig.ts`): `144dp` borderless visual, bold black `tnum` timer, 5 `maintenanceTimerStyle` presets.
+  - WS4 (Audit): `0` files safely deletable (`OBS-25` logs `media/EvePack*.java` covered only by `EveEmojiStickerPackLibraryTest`).
 
 ## C. Deployment & Archive Policy
 - Secrets required in Cloudflare/Actions: `OWNER_EMAILS`, AI keys, `TELEGRAM_BOT_TOKEN`,

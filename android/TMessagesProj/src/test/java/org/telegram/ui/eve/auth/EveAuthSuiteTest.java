@@ -509,5 +509,33 @@ public class EveAuthSuiteTest {
         assertNotNull(countdownView);
         assertEquals("00:45", countdownView.getText().toString());
         timedFragment.onFragmentDestroy();
+
+        // Workstream 3: 5 timer styles + digital units + split columns + normalization
+        assertEquals("minimal_bold", EveBackendClient.normalizeMaintenanceTimerStyle(null));
+        assertEquals("minimal_bold", EveBackendClient.normalizeMaintenanceTimerStyle("unknown"));
+        assertEquals("01h  23m  32s", EveMaintenanceFragment.formatDigitalUnits(5012_000L));
+        assertEquals("23m  32s", EveMaintenanceFragment.formatDigitalUnits(1412_000L));
+        assertEquals("00m  00s", EveMaintenanceFragment.formatDigitalUnits(0L));
+        long[] split = EveMaintenanceFragment.splitCountdownParts(5012_000L);
+        assertEquals(1L, split[0]);
+        assertEquals(23L, split[1]);
+        assertEquals(32L, split[2]);
+
+        for (String style : new String[] { "minimal_bold", "digital_units", "split_columns", "compact_inline", "soft_pill" }) {
+            JSONObject styleJson = new JSONObject()
+                    .put("maintenanceMode", true)
+                    .put("maintenanceEndAt", now + 5012_000L)
+                    .put("serverTime", now)
+                    .put("maintenance_timer_style", style);
+            EveBackendClient.AppConfigResult styleCfg = EveBackendClient.AppConfigResult.fromJson(styleJson);
+            assertEquals(style, styleCfg.maintenanceTimerStyle);
+            assertEquals(style, EveBackendClient.AppConfigResult.fromJson(styleCfg.toJson()).maintenanceTimerStyle);
+
+            EveMaintenanceFragment styledFrag = new EveMaintenanceFragment(
+                    "Upgrading", "", "info", "", "",
+                    styleCfg.maintenanceEndAt, styleCfg.serverTime, styleCfg.maintenanceTimerStyle, null);
+            assertNotNull(styledFrag.createView(context));
+            styledFrag.onFragmentDestroy();
+        }
     }
 }

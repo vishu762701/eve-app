@@ -803,5 +803,35 @@ public class EveStudentExamExecutionTest {
         EveLeaderboardFragment studentMode = new EveLeaderboardFragment("ex-1", "SSC Mock", false);
         assertFalse(studentMode.isAdminInspectionMode());
         assertTrue(studentMode.isSupportEdgeToEdge());
+
+        // Workstream 1 & 2 contracts: Save & Next -> Submit, progressive strip restore, no ActionBar palette/submit icons, no leaderboard avatars
+        assertEquals("Save & Next", EveTestPlayerFragment.resolvePrimaryFooterLabel(false));
+        assertEquals(org.telegram.messenger.LocaleController.getString(org.telegram.messenger.R.string.EveSubmitTest),
+                EveTestPlayerFragment.resolvePrimaryFooterLabel(true));
+        assertEquals(7, EveTestPlayerFragment.resolveRestoredFurthestRevealedPos(7, 2, 5, 20));
+        assertEquals(9, EveTestPlayerFragment.resolveRestoredFurthestRevealedPos(3, 9, 4, 20));
+        assertEquals(11, EveTestPlayerFragment.resolveRestoredFurthestRevealedPos(3, 4, 11, 20));
+        assertEquals(0, EveTestPlayerFragment.resolveRestoredFurthestRevealedPos(5, 5, 5, 0));
+
+        boolean hasPaletteMenuField = false;
+        boolean hasSubmitMenuField = false;
+        for (java.lang.reflect.Field f : EveTestPlayerFragment.class.getDeclaredFields()) {
+            if ("ID_PALETTE_MENU".equals(f.getName())) hasPaletteMenuField = true;
+            if ("ID_SUBMIT_MENU".equals(f.getName())) hasSubmitMenuField = true;
+        }
+        assertFalse("ActionBar ID_PALETTE_MENU must be removed", hasPaletteMenuField);
+        assertFalse("ActionBar ID_SUBMIT_MENU must be removed", hasSubmitMenuField);
+
+        Class<?> rowViewsCls = Class.forName("org.telegram.ui.eve.exams.EveLeaderboardFragment$RowViews");
+        for (java.lang.reflect.Field f : rowViewsCls.getDeclaredFields()) {
+            assertFalse("RankRowCell must not hold avatarView", "avatarView".equals(f.getName()));
+        }
+        Class<?> podiumViewsCls = Class.forName("org.telegram.ui.eve.exams.EveLeaderboardFragment$PodiumViews");
+        for (java.lang.reflect.Field f : podiumViewsCls.getDeclaredFields()) {
+            assertFalse("PodiumViews must not hold userAvatars", "userAvatars".equals(f.getName()));
+            assertFalse("PodiumViews must not hold avatarRings", "avatarRings".equals(f.getName()));
+        }
+        assertNotNull(org.telegram.ui.Components.VectorAvatarThumbDrawable.class.getMethod(
+                "setTransparentBackground", boolean.class, int.class));
     }
 }

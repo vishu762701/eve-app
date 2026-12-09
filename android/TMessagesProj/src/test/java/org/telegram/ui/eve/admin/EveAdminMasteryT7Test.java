@@ -222,6 +222,7 @@ public class EveAdminMasteryT7Test {
         EveAdminModels.AppConfigModel fallback = EveAdminModels.AppConfigModel.fromJson(null);
         assertEquals("draft", fallback.defaultPublishMode);
         assertEquals("info", fallback.maintenanceBannerType);
+        assertEquals("minimal_bold", fallback.maintenanceTimerStyle);
         assertTrue(fallback.maintenanceAdminBypass);
         assertEquals(30000, fallback.aiTimeoutMs);
 
@@ -234,6 +235,7 @@ public class EveAdminMasteryT7Test {
                 + "\"maintenanceMessage\":\"Back soon\","
                 + "\"maintenanceEta\":\"30 mins\","
                 + "\"maintenanceBannerType\":\"warning\","
+                + "\"maintenanceTimerStyle\":\"split_columns\","
                 + "\"maintenanceAdminBypass\":false,"
                 + "\"defaultPublishMode\":\"live\","
                 + "\"officialTelegramChannelUsername\":\"eve_channel\","
@@ -252,6 +254,7 @@ public class EveAdminMasteryT7Test {
         assertEquals("https://eve.example.com/update", parsed.updateUrl);
         assertEquals("30 mins", parsed.maintenanceEta);
         assertEquals("warning", parsed.maintenanceBannerType);
+        assertEquals("split_columns", parsed.maintenanceTimerStyle);
         assertFalse(parsed.maintenanceAdminBypass);
         assertEquals("live", parsed.defaultPublishMode);
         assertEquals("groq", parsed.aiProvider);

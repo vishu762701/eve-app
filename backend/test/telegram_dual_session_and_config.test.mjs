@@ -313,3 +313,46 @@ test("GET /api/premium/status auto-unlocks EVE Premium for Owner and D1 Admins w
   assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM premium_orders").get().n, 0);
   assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM premium_entitlements").get().n, 0);
 });
+
+test("maintenanceTimerStyle defaults to minimal_bold, validates all 5 curated styles, and round-trips through public /api/app-config", async () => {
+  const { sqlite, d1 } = isolatedD1();
+  sqlite.prepare("INSERT OR IGNORE INTO admins (email, created_at) VALUES (?, ?)").run("pronlike9@gmail.com", 1000);
+  const app = buildApp(d1, {
+    uid: "owner-timer-1",
+    email: "pronlike9@gmail.com",
+    displayName: "Owner",
+    isAdmin: true,
+    emailVerified: true,
+  });
+
+  const initialPublic = toPublicAppConfig(await readAppConfig(d1));
+  assert.equal(initialPublic.maintenanceTimerStyle, "minimal_bold");
+  assert.equal(initialPublic.maintenance_timer_style, "minimal_bold");
+
+  for (const style of ["minimal_bold", "digital_units", "split_columns", "compact_inline", "soft_pill"]) {
+    const res = await app.request("http://localhost/api/admin/config", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ maintenance_timer_style: style }),
+    });
+    assert.equal(res.status, 200);
+    const putJson = await res.json();
+    assert.equal(putJson.data.maintenanceTimerStyle, style);
+    assert.equal(putJson.data.maintenance_timer_style, style);
+
+    const pubRes = await app.request("http://localhost/api/app-config");
+    assert.equal(pubRes.status, 200);
+    const pubJson = await pubRes.json();
+    assert.equal(pubJson.data.maintenanceTimerStyle, style);
+    assert.equal(pubJson.data.maintenance_timer_style, style);
+  }
+
+  const badRes = await app.request("http://localhost/api/admin/config", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ maintenanceTimerStyle: "rainbow_neon" }),
+  });
+  assert.equal(badRes.status, 400);
+  const badJson = await badRes.json();
+  assert.equal(badJson.code, "INVALID_MAINTENANCE_TIMER_STYLE");
+});
