@@ -30,6 +30,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
+import androidx.core.graphics.ColorUtils;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
@@ -351,7 +352,7 @@ public final class EveAdminUiChrome {
             public void updateColors() {
                 try {
                     super.updateColors();
-                    setBackgroundColor(Theme.getColor(bgColorKey, resourcesProvider));
+                    setBackgroundColor(ColorUtils.setAlphaComponent(Theme.getColor(bgColorKey, resourcesProvider), 255));
                     actionBarFadeView.invalidate();
                     if (simpleActionBar != null) {
                         simpleActionBar.updateColors();
@@ -369,7 +370,27 @@ public final class EveAdminUiChrome {
             }
         };
         contentView.setClickable(true);
-        contentView.setBackgroundColor(Theme.getColor(bgColorKey, resourcesProvider));
+        contentView.setClipChildren(true);
+        contentView.setClipToPadding(true);
+        contentView.setBackgroundColor(ColorUtils.setAlphaComponent(Theme.getColor(bgColorKey, resourcesProvider), 255));
+        contentView.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override
+            public void onViewAttachedToWindow(@NonNull View v) {
+                contentView.setBackgroundColor(ColorUtils.setAlphaComponent(Theme.getColor(bgColorKey, resourcesProvider), 255));
+                int insetTop = Math.max(holder[0] != null ? holder[0].topInset : 0, AndroidUtilities.statusBarHeight);
+                int insetBottom = holder[0] != null ? holder[0].navigationBarHeight : 0;
+                updateActionBarFadeHeight(actionBarFadeView, insetTop, simpleActionBar != null ? simpleActionBar.getMeasuredHeight() : 0);
+                BaseFragmentSimpleGlass.setListViewParams(listView, insetTop, insetBottom, horizontalPadTop, 0);
+                ViewCompat.requestApplyInsets(v);
+                if (glassEngine != null && !fragment.isFragmentFinishing()) {
+                    glassEngine.invalidate();
+                }
+            }
+
+            @Override
+            public void onViewDetachedFromWindow(@NonNull View v) {
+            }
+        });
         listView.addOnScrollListener(new RecyclerView.OnScrollListener() {
             @Override
             public void onScrolled(@NonNull RecyclerView recyclerView, int dx, int dy) {

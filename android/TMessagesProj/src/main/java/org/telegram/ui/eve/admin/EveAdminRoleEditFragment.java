@@ -260,6 +260,33 @@ public class EveAdminRoleEditFragment extends BaseFragment {
     }
 
     @Override
+    public boolean canBeginSlide() {
+        return !saving && super.canBeginSlide();
+    }
+
+    @Override
+    public void onBeginSlide() {
+        super.onBeginSlide();
+        if (fragmentView != null) {
+            AndroidUtilities.hideKeyboard(fragmentView);
+        }
+    }
+
+    @Override
+    public void prepareFragmentToSlide(boolean topFragment, boolean beginSlide) {
+        super.prepareFragmentToSlide(topFragment, beginSlide);
+        if (fragmentView != null) {
+            int bg = androidx.core.graphics.ColorUtils.setAlphaComponent(
+                    Theme.getColor(Theme.key_windowBackgroundGray, getResourceProvider()), 255);
+            fragmentView.setBackgroundColor(bg);
+            fragmentView.invalidate();
+        }
+        if (glassEngine != null && !isFragmentFinishing()) {
+            glassEngine.invalidate();
+        }
+    }
+
+    @Override
     public boolean onBackPressed(boolean invoked) {
         if (isDirty()) {
             if (invoked) {
