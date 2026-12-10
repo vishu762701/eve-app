@@ -529,7 +529,7 @@ public class AnimatedEmojiDrawable extends Drawable {
         } else if (cacheType == CACHE_TYPE_AVATAR_CONSTRUCTOR_PREVIEW || cacheType == CACHE_TYPE_AVATAR_CONSTRUCTOR_PREVIEW2 || cacheType == CACHE_TYPE_EMOJI_CALL) {
             sizedp = 100;
         } else if (cacheType == CACHE_TYPE_EVE_VISUAL_HD) {
-            sizedp = 144;
+            sizedp = 172;
         } else if (cacheType == CACHE_TYPE_FORUM_TOPIC_LARGE || cacheType == CACHE_TYPE_FORUM_TOPIC_PULL_DOWN) {
             sizedp = 56;
         } else if (cacheType == CACHE_TYPE_ALERT_PREVIEW_LARGE_50) {

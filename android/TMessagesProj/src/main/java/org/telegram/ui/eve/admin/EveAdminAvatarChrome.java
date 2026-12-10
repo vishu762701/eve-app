@@ -19,6 +19,8 @@ import androidx.annotation.Nullable;
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.ImageLocation;
 import org.telegram.messenger.ImageReceiver;
+import org.telegram.messenger.MediaDataController;
+import org.telegram.messenger.Utilities;
 import org.telegram.tgnet.TLRPC;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.AnimatedEmojiSpan;
@@ -231,6 +233,168 @@ public final class EveAdminAvatarChrome {
         String tag = effectiveSeed + "|transparent|" + raw;
         bindVectorDrawable(visualView, animSpec, animMarkup, sizeDp, 0, true, resourcesProvider, tag, null, null, onVisualReady, onLoadFailed);
         return true;
+    }
+
+    /**
+     * Resolves the Telegram sticker {@link TLRPC.Document} for a sticker avatar descriptor
+     * so callers (such as Maintenance Mode) can bind it directly onto a native {@link BackupImageView}
+     * with {@code ChatMessageCell}-grade rendering sharpness.
+     */
+    public static void resolveStickerDocument(
+            int account,
+            @NonNull EveAnimatedEmojiHelper.AnimatedAvatarSpec spec,
+            @NonNull Utilities.Callback<TLRPC.Document> callback) {
+        if (!spec.isSticker || spec.stickerId == 0L || !EveAnimatedEmojiHelper.isMtprotoAvailable()) {
+            callback.run(null);
+            return;
+        }
+        TLRPC.Document cached = findCachedStickerDocument(account, spec);
+        if (cached != null) {
+            callback.run(cached);
+            return;
+        }
+        java.util.ArrayList<TLRPC.InputStickerSet> candidates = new java.util.ArrayList<>(2);
+        if (spec.stickersetId != 0L) {
+            TLRPC.TL_inputStickerSetID byId = new TLRPC.TL_inputStickerSetID();
+            byId.id = spec.stickersetId;
+            byId.access_hash = spec.stickersetAccessHash;
+            candidates.add(byId);
+        }
+        if (!TextUtils.isEmpty(spec.stickersetShortName)) {
+            TLRPC.TL_inputStickerSetShortName byShortName = new TLRPC.TL_inputStickerSetShortName();
+            byShortName.short_name = spec.stickersetShortName;
+            candidates.add(byShortName);
+        }
+        if (candidates.isEmpty()) {
+            callback.run(null);
+            return;
+        }
+        tryResolveStickerCandidate(account, spec.stickerId, candidates, 0, callback);
+    }
+
+    private static void tryResolveStickerCandidate(
+            int account,
+            long stickerId,
+            @NonNull java.util.ArrayList<TLRPC.InputStickerSet> candidates,
+            int index,
+            @NonNull Utilities.Callback<TLRPC.Document> callback) {
+        if (index >= candidates.size()) {
+            callback.run(null);
+            return;
+        }
+        try {
+            MediaDataController.getInstance(account).getStickerSet(
+                    candidates.get(index), null, false, loadedSet -> {
+                        TLRPC.Document match = findDocumentInStickerSet(loadedSet, stickerId);
+                        if (match != null) {
+                            callback.run(match);
+                        } else {
+                            tryResolveStickerCandidate(account, stickerId, candidates, index + 1, callback);
+                        }
+                    });
+        } catch (Throwable ignored) {
+            tryResolveStickerCandidate(account, stickerId, candidates, index + 1, callback);
+        }
+    }
+
+    @Nullable
+    private static TLRPC.Document findDocumentInStickerSet(@Nullable TLRPC.TL_messages_stickerSet set, long stickerId) {
+        if (set == null || set.documents == null || stickerId == 0L) {
+            return null;
+        }
+        for (int i = 0; i < set.documents.size(); i++) {
+            TLRPC.Document d = set.documents.get(i);
+            if (d != null && d.id == stickerId) {
+                return d;
+            }
+        }
+        return null;
+    }
+
+    @Nullable
+    public static TLRPC.Document findCachedStickerDocument(
+            int account,
+            @NonNull EveAnimatedEmojiHelper.AnimatedAvatarSpec spec) {
+        if (spec.stickerId == 0L) {
+            return null;
+        }
+        try {
+            MediaDataController mdc = MediaDataController.getInstance(account);
+            if (spec.stickersetId != 0L) {
+                TLRPC.TL_inputStickerSetID byId = new TLRPC.TL_inputStickerSetID();
+                byId.id = spec.stickersetId;
+                byId.access_hash = spec.stickersetAccessHash;
+                TLRPC.Document match = findDocumentInStickerSet(mdc.getStickerSet(byId, true), spec.stickerId);
+                if (match != null) return match;
+            }
+            if (!TextUtils.isEmpty(spec.stickersetShortName)) {
+                TLRPC.TL_inputStickerSetShortName byName = new TLRPC.TL_inputStickerSetShortName();
+                byName.short_name = spec.stickersetShortName;
+                TLRPC.Document match = findDocumentInStickerSet(mdc.getStickerSet(byName, true), spec.stickerId);
+                if (match != null) return match;
+            }
+            int[] types = new int[] { MediaDataController.TYPE_IMAGE, MediaDataController.TYPE_EMOJI, MediaDataController.TYPE_MASK };
+            for (int t : types) {
+                java.util.ArrayList<TLRPC.TL_messages_stickerSet> sets = mdc.getStickerSets(t);
+                if (sets != null) {
+                    for (int i = 0; i < sets.size(); i++) {
+                        TLRPC.Document match = findDocumentInStickerSet(sets.get(i), spec.stickerId);
+                        if (match != null) return match;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    /**
+     * Checks Telegram's official {@code EmojiAnimations} interaction pack to see if an emoji
+     * has an interactive tap animation, returning a reaction-effect document if present.
+     */
+    @Nullable
+    public static TLRPC.Document findInteractiveEmojiEffectDocument(int account, @Nullable String emojiRaw) {
+        if (TextUtils.isEmpty(emojiRaw) || !EveAnimatedEmojiHelper.isMtprotoAvailable()) {
+            return null;
+        }
+        String unwrapped = emojiRaw.trim().replace("\uFE0F", "");
+        if (unwrapped.isEmpty() || unwrapped.endsWith("\u20E3")) {
+            return null;
+        }
+        try {
+            MediaDataController mdc = MediaDataController.getInstance(account);
+            TLRPC.TL_messages_stickerSet set = mdc.getStickerSetByName("EmojiAnimations");
+            if (set == null) {
+                set = mdc.getStickerSetByEmojiOrName("EmojiAnimations");
+            }
+            if (set == null || set.packs == null || set.documents == null) {
+                return null;
+            }
+            String lookup = unwrapped;
+            if ("\uD83E\uDDE1".equals(lookup) || "\uD83D\uDC9B".equals(lookup) || "\uD83D\uDC9A".equals(lookup)
+                    || "\uD83D\uDC99".equals(lookup) || "\uD83D\uDC9C".equals(lookup) || "\uD83D\uDDA4".equals(lookup)
+                    || "\uD83E\uDD0D".equals(lookup) || "\uD83E\uDD0E".equals(lookup)) {
+                lookup = "\u2764";
+            }
+            java.util.ArrayList<Long> docIds = null;
+            for (int i = 0; i < set.packs.size(); i++) {
+                TLRPC.TL_stickerPack pack = set.packs.get(i);
+                if (pack != null && pack.emoticon != null) {
+                    String packEmoji = pack.emoticon.replace("\uFE0F", "");
+                    if (packEmoji.equals(lookup) && pack.documents != null && !pack.documents.isEmpty()) {
+                        docIds = pack.documents;
+                        break;
+                    }
+                }
+            }
+            if (docIds == null || docIds.isEmpty()) {
+                return null;
+            }
+            long targetDocId = docIds.get(java.util.concurrent.ThreadLocalRandom.current().nextInt(docIds.size()));
+            return findDocumentInStickerSet(set, targetDocId);
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     private static void bindVectorDrawable(

@@ -111,7 +111,10 @@ public final class EveBackendClient {
         public final boolean maintenanceAdminBypass;
         public final String maintenanceAvatarUrl;
         public final String maintenanceAvatarEmoji;
+        public final java.util.List<String> maintenanceAvatarPool;
         public final long serverTime;
+        public final long clockOffsetMs;
+        public final boolean hasClockOffset;
         public final long fetchedElapsedMs;
         public final int minSupportedVersionCode;
         public final int latestVersionCode;
@@ -329,18 +332,62 @@ public final class EveBackendClient {
                 String maintenanceAvatarEmoji,
                 long serverTime,
                 String maintenanceTimerStyle) {
+            this(maintenanceMode, maintenanceMessage, maintenanceEta, maintenanceStartAt, maintenanceEndAt,
+                    maintenanceBannerType, maintenanceAdminBypass, minSupportedVersionCode, latestVersionCode,
+                    updateUrl, updateMessage, defaultPublishMode, announcementChannelName, announcementChannelAvatarUrl,
+                    announcementChannelAvatarEmoji, officialTelegramChannelUsername, officialTelegramSupportUsername,
+                    aiProvider, aiModel, leaderboardTheme, maintenanceAvatarUrl, maintenanceAvatarEmoji,
+                    null, serverTime, computeClockOffsetMs(serverTime, System.currentTimeMillis()),
+                    serverTime > 0L, android.os.SystemClock.elapsedRealtime(), maintenanceTimerStyle);
+        }
+
+        public AppConfigResult(
+                boolean maintenanceMode,
+                String maintenanceMessage,
+                String maintenanceEta,
+                long maintenanceStartAt,
+                long maintenanceEndAt,
+                String maintenanceBannerType,
+                boolean maintenanceAdminBypass,
+                int minSupportedVersionCode,
+                int latestVersionCode,
+                String updateUrl,
+                String updateMessage,
+                String defaultPublishMode,
+                String announcementChannelName,
+                String announcementChannelAvatarUrl,
+                String announcementChannelAvatarEmoji,
+                String officialTelegramChannelUsername,
+                String officialTelegramSupportUsername,
+                String aiProvider,
+                String aiModel,
+                org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme leaderboardTheme,
+                String maintenanceAvatarUrl,
+                String maintenanceAvatarEmoji,
+                java.util.List<String> maintenanceAvatarPool,
+                long serverTime,
+                long clockOffsetMs,
+                boolean hasClockOffset,
+                long fetchedElapsedMs,
+                String maintenanceTimerStyle) {
             this.maintenanceMode = maintenanceMode;
             this.maintenanceMessage = maintenanceMessage != null ? maintenanceMessage : "";
-            this.maintenanceEta = maintenanceEta != null ? maintenanceEta.trim() : "";
+            this.maintenanceEta = maintenanceEta != null ? etaTrimStatic(maintenanceEta) : "";
             this.maintenanceStartAt = Math.max(0L, maintenanceStartAt);
             this.maintenanceEndAt = Math.max(0L, maintenanceEndAt);
             this.maintenanceBannerType = "warning".equalsIgnoreCase(maintenanceBannerType) ? "warning" : "info";
             this.maintenanceTimerStyle = normalizeMaintenanceTimerStyle(maintenanceTimerStyle);
             this.maintenanceAdminBypass = maintenanceAdminBypass;
             this.maintenanceAvatarUrl = maintenanceAvatarUrl != null ? maintenanceAvatarUrl.trim() : "";
-            this.maintenanceAvatarEmoji = maintenanceAvatarEmoji != null ? maintenanceAvatarEmoji.trim() : "";
+            String cleanSingleEmoji = maintenanceAvatarEmoji != null ? maintenanceAvatarEmoji.trim() : "";
+            this.maintenanceAvatarPool = normalizeMaintenanceAvatarPool(maintenanceAvatarPool, cleanSingleEmoji);
+            this.maintenanceAvatarEmoji = !cleanSingleEmoji.isEmpty()
+                    ? cleanSingleEmoji
+                    : (!this.maintenanceAvatarPool.isEmpty() ? this.maintenanceAvatarPool.get(0) : "");
             this.serverTime = serverTime > 0L ? serverTime : System.currentTimeMillis();
-            this.fetchedElapsedMs = android.os.SystemClock.elapsedRealtime();
+            this.clockOffsetMs = hasClockOffset ? clockOffsetMs : 0L;
+            this.hasClockOffset = hasClockOffset;
+            this.fetchedElapsedMs = fetchedElapsedMs > 0L ? fetchedElapsedMs : android.os.SystemClock.elapsedRealtime();
             this.minSupportedVersionCode = minSupportedVersionCode;
             this.latestVersionCode = Math.max(Math.max(1, minSupportedVersionCode), latestVersionCode);
             this.updateUrl = updateUrl != null ? updateUrl.trim() : "";
@@ -373,7 +420,15 @@ public final class EveBackendClient {
                 obj.put("maintenanceAdminBypass", maintenanceAdminBypass);
                 obj.put("maintenanceAvatarUrl", maintenanceAvatarUrl);
                 obj.put("maintenanceAvatarEmoji", maintenanceAvatarEmoji);
+                JSONArray poolArr = new JSONArray();
+                for (String item : maintenanceAvatarPool) {
+                    poolArr.put(item);
+                }
+                obj.put("maintenanceAvatarPool", poolArr);
                 obj.put("serverTime", serverTime);
+                if (hasClockOffset) {
+                    obj.put("clockOffsetMs", clockOffsetMs);
+                }
                 obj.put("minSupportedVersionCode", minSupportedVersionCode);
                 obj.put("latestVersionCode", latestVersionCode);
                 obj.put("updateUrl", updateUrl);
@@ -392,7 +447,70 @@ public final class EveBackendClient {
             return obj;
         }
 
+        public long getAuthoritativeNowMs() {
+            return getAuthoritativeNowMs(android.os.SystemClock.elapsedRealtime());
+        }
+
+        public long getAuthoritativeNowMs(long currentElapsedMs) {
+            long delta = Math.max(0L, currentElapsedMs - fetchedElapsedMs);
+            return serverTime + delta;
+        }
+
+        private static String etaTrimStatic(String s) {
+            return s != null ? s.trim() : "";
+        }
+
+        public static long computeClockOffsetMs(long serverTimeMs, long deviceWallNowMs) {
+            return serverTimeMs > 0L ? (serverTimeMs - deviceWallNowMs) : 0L;
+        }
+
+        public static java.util.List<String> normalizeMaintenanceAvatarPool(
+                java.util.List<String> rawPool,
+                String fallbackSingleEmoji) {
+            java.util.ArrayList<String> out = new java.util.ArrayList<>();
+            java.util.LinkedHashSet<String> seen = new java.util.LinkedHashSet<>();
+            if (rawPool != null) {
+                for (String item : rawPool) {
+                    if (out.size() >= 20) break;
+                    if (item == null) continue;
+                    String trimmed = item.trim();
+                    if (!trimmed.isEmpty() && seen.add(trimmed)) {
+                        out.add(trimmed);
+                    }
+                }
+                return java.util.Collections.unmodifiableList(out);
+            }
+            if (fallbackSingleEmoji != null) {
+                String trimmed = fallbackSingleEmoji.trim();
+                if (!trimmed.isEmpty()) {
+                    out.add(trimmed);
+                }
+            }
+            return java.util.Collections.unmodifiableList(out);
+        }
+
+        private static java.util.List<String> parsePoolArray(JSONArray arr, boolean hasPoolKey, String fallbackSingleEmoji) {
+            if (arr != null) {
+                java.util.ArrayList<String> list = new java.util.ArrayList<>(arr.length());
+                for (int i = 0; i < arr.length(); i++) {
+                    String v = arr.optString(i, "");
+                    if (v != null && !v.trim().isEmpty()) {
+                        list.add(v.trim());
+                    }
+                }
+                return normalizeMaintenanceAvatarPool(list, fallbackSingleEmoji);
+            }
+            if (hasPoolKey) {
+                return java.util.Collections.emptyList();
+            }
+            return normalizeMaintenanceAvatarPool(null, fallbackSingleEmoji);
+        }
+
         public static AppConfigResult fromJson(JSONObject data) {
+            return fromJson(data, System.currentTimeMillis(), android.os.SystemClock.elapsedRealtime());
+        }
+
+        public static AppConfigResult fromJson(JSONObject data, long currentWallMs, long currentElapsedMs) {
             if (data == null) {
                 return new AppConfigResult(false, "", 1, "draft", "Announcements", "", "", "", "auto", "", "");
             }
@@ -448,14 +566,37 @@ public final class EveBackendClient {
                     optCleanString(data, "maintenance_avatar_url", ""));
             String maintAvatarEmoji = optCleanString(data, "maintenanceAvatarEmoji",
                     optCleanString(data, "maintenance_avatar_emoji", ""));
+            boolean hasPoolKey = data.has("maintenanceAvatarPool") || data.has("maintenance_avatar_pool");
+            JSONArray poolArr = data.optJSONArray("maintenanceAvatarPool");
+            if (poolArr == null) {
+                poolArr = data.optJSONArray("maintenance_avatar_pool");
+            }
+            java.util.List<String> maintPool = parsePoolArray(poolArr, hasPoolKey, maintAvatarEmoji);
+            if (maintAvatarEmoji.isEmpty() && !maintPool.isEmpty()) {
+                maintAvatarEmoji = maintPool.get(0);
+            }
             String maintTimerStyle = optCleanString(data, "maintenanceTimerStyle",
                     optCleanString(data, "maintenance_timer_style", "minimal_bold"));
-            long serverTime = data.has("serverTime")
+            long rawServerTime = data.has("serverTime")
                     ? data.optLong("serverTime", 0L)
                     : data.optLong("server_time", 0L);
+            boolean hasClockOffset = data.has("clockOffsetMs") || rawServerTime > 0L;
+            long clockOffsetMs;
+            long effectiveServerTime;
+            if (data.has("clockOffsetMs")) {
+                clockOffsetMs = data.optLong("clockOffsetMs", 0L);
+                effectiveServerTime = currentWallMs + clockOffsetMs;
+            } else if (rawServerTime > 0L) {
+                clockOffsetMs = rawServerTime - currentWallMs;
+                effectiveServerTime = rawServerTime;
+            } else {
+                clockOffsetMs = 0L;
+                effectiveServerTime = currentWallMs;
+            }
             return new AppConfigResult(maint, msg, eta, startAt, endAt, bannerType, adminBypass,
                     minVer, latestVer, updUrl, updMsg, pub, chName, chAvatar, chAvatarEmoji,
-                    tgChannel, tgSupport, aiProvider, aiModel, lbTheme, maintAvatarUrl, maintAvatarEmoji, serverTime, maintTimerStyle);
+                    tgChannel, tgSupport, aiProvider, aiModel, lbTheme, maintAvatarUrl, maintAvatarEmoji,
+                    maintPool, effectiveServerTime, clockOffsetMs, hasClockOffset, currentElapsedMs, maintTimerStyle);
         }
     }
 

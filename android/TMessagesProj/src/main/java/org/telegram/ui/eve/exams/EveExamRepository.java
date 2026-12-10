@@ -836,7 +836,8 @@ public final class EveExamRepository {
                         prev.announcementChannelAvatarEmoji, prev.officialTelegramChannelUsername,
                         prev.officialTelegramSupportUsername, prev.aiProvider, prev.aiModel,
                         safeTheme, prev.maintenanceAvatarUrl, prev.maintenanceAvatarEmoji,
-                        prev.serverTime, prev.maintenanceTimerStyle);
+                        prev.maintenanceAvatarPool, prev.serverTime, prev.clockOffsetMs,
+                        prev.hasClockOffset, prev.fetchedElapsedMs, prev.maintenanceTimerStyle);
                 cachedAppConfig = updated;
                 putSwrJson("app_config", updated.toJson().toString());
             }
