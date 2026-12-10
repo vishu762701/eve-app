@@ -1252,6 +1252,8 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
             };
             EmojiView emojiView = new EmojiView(
                     this, true, true, false, activity, true, null, null, true, rp, false, false);
+            emojiView.allowEmojisForNonPremium(true);
+            emojiView.setAllowPremiumStickers(true);
             emojiView.setDelegate(new EmojiView.EmojiViewDelegate() {
                 @Override
                 public void onStickerSelected(

@@ -238,7 +238,7 @@ public final class EveAdminExamDialogs {
         container.addView(cutoffModePicker, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 4, 0, 6));
         container.addView(manualCutoffsBox, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
-        TextCheckCell autoGenCheck = new TextCheckCell(activity);
+        TextCheckCell autoGenCheck = new TextCheckCell(activity, rp);
         boolean initialAutoGen = existing != null && existing.autoGenerationEnabled;
         autoGenCheck.setTextAndCheck("Daily Auto-Generation", initialAutoGen, true);
         autoGenCheck.setOnClickListener(v -> autoGenCheck.setChecked(!autoGenCheck.isChecked()));

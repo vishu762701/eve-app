@@ -67,6 +67,7 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
     private UniversalRecyclerView listView;
     private EveAdminUiChrome.Chrome chrome;
+    @Nullable private EveAdminUiChrome.PinnedTabs pinnedTabs;
     @Nullable private ActionBarMenuItem searchItem;
 
     private List<EveAdminModels.AdminExamItem> exams = Collections.emptyList();
@@ -186,9 +187,28 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
                         }
                     }
                 },
-                null
+                () -> {
+                    if (pinnedTabs != null) {
+                        pinnedTabs.updateColors();
+                    }
+                }
         );
         listView = chrome.listView;
+        pinnedTabs = EveAdminUiChrome.attachPinnedTabs(
+                context,
+                chrome,
+                simpleActionBar,
+                getResourceProvider(),
+                buildTabLabels(),
+                activeTab,
+                tab -> {
+                    if (tab != null && tab >= 0 && tab <= 3 && activeTab != tab) {
+                        clearMultiSelect();
+                        activeTab = tab;
+                        applyFilter();
+                    }
+                }
+        );
 
         if (simpleActionBar != null) {
             SimpleActionBarMenu actionMode = simpleActionBar.createActionMode();
@@ -369,6 +389,9 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
             boolean hasAny = !allTests.isEmpty() || !failedEntries.isEmpty();
             searchItem.setVisibility(hasAny ? View.VISIBLE : View.GONE);
         }
+        if (pinnedTabs != null) {
+            pinnedTabs.setTabs(buildTabLabels(), activeTab);
+        }
         EveAdminUiChrome.setHeaderTitleAndSubtitle(simpleActionBar, "Test Review Queue", buildHeaderSubtitle());
         updateList();
     }
@@ -386,25 +409,19 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
         }
     }
 
+    private String[] buildTabLabels() {
+        return new String[]{
+                "Pending (" + pendingTests.size() + ")",
+                "Approved (" + approvedTests.size() + ")",
+                "Rejected (" + rejectedTests.size() + ")",
+                "Failed (" + failedEntries.size() + ")"
+        };
+    }
+
     private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
         EveAdminUiChrome.addTopSpace(items);
 
-        items.add(UItem.asSlideView(
-                new String[]{
-                        "Pending (" + pendingTests.size() + ")",
-                        "Approved (" + approvedTests.size() + ")",
-                        "Rejected (" + rejectedTests.size() + ")",
-                        "Failed (" + failedEntries.size() + ")"
-                },
-                activeTab,
-                tab -> {
-                    if (tab != null && tab >= 0 && tab <= 3 && activeTab != tab) {
-                        clearMultiSelect();
-                        activeTab = tab;
-                        applyFilter();
-                    }
-                }));
-        items.add(UItem.asShadow(null));
+        items.add(UItem.asSpace(dp(EveAdminUiChrome.TABS_BAR_HEIGHT_DP)));
 
         if (!errorText.isEmpty()) {
             items.add(SettingsActivity.SettingCell.Factory.of(

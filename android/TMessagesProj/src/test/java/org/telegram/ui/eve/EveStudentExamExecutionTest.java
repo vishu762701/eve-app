@@ -6,9 +6,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 import android.app.Application;
-import android.graphics.Color;
-import android.widget.RadioButton;
-import android.widget.RadioGroup;
+import android.widget.LinearLayout;
 
 import androidx.test.core.app.ApplicationProvider;
 
@@ -147,22 +145,37 @@ public class EveStudentExamExecutionTest {
 
     @Test
     public void reportDialogReasonSelector_defaultsToFirstAndTracksSingleChoiceSelection() {
+        assertEquals(
+                java.util.Arrays.asList(
+                        "Wrong Answer Key",
+                        "Wrong or Unclear Question",
+                        "Wrong Translation (EN / HI)",
+                        "Wrong or Missing Solution",
+                        "Out of Syllabus",
+                        "Typo / Formatting Issue",
+                        "Other"
+                ),
+                java.util.Arrays.asList(EveTestResultFragment.REPORT_REASONS)
+        );
         int[] pickedIdx = new int[] { -1 };
-        RadioGroup group = EveTestResultFragment.buildReportReasonGroup(
+        LinearLayout group = EveTestResultFragment.buildReportReasonGroup(
                 ApplicationProvider.getApplicationContext(),
                 EveTestResultFragment.REPORT_REASONS,
                 pickedIdx,
-                Color.BLACK
+                null
         );
         assertEquals(EveTestResultFragment.REPORT_REASONS.length, group.getChildCount());
         assertEquals(0, pickedIdx[0]);
-        assertTrue(((RadioButton) group.getChildAt(0)).isChecked());
+        org.telegram.ui.Cells.RadioColorCell firstCell = (org.telegram.ui.Cells.RadioColorCell) group.getChildAt(0);
+        org.telegram.ui.Cells.RadioColorCell thirdCell = (org.telegram.ui.Cells.RadioColorCell) group.getChildAt(2);
+        assertTrue(firstCell.isChecked());
+        assertFalse(thirdCell.isChecked());
 
-        group.check(3);
+        thirdCell.performClick();
         assertEquals(2, pickedIdx[0]);
-        assertEquals("Wrong Translation", EveTestResultFragment.REPORT_REASONS[pickedIdx[0]]);
-        assertFalse(((RadioButton) group.getChildAt(0)).isChecked());
-        assertTrue(((RadioButton) group.getChildAt(2)).isChecked());
+        assertEquals("Wrong Translation (EN / HI)", EveTestResultFragment.REPORT_REASONS[pickedIdx[0]]);
+        assertFalse(firstCell.isChecked());
+        assertTrue(thirdCell.isChecked());
     }
 
     @Test

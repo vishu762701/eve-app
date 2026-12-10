@@ -1659,7 +1659,7 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
                 } else if (previewView.document != null) {
                     TLRPC.TL_videoSizeStickerMarkup emojiMarkup = new TLRPC.TL_videoSizeStickerMarkup();
                     emojiMarkup.sticker_id = previewView.document.id;
-                    emojiMarkup.stickerset = MessageObject.getInputStickerSet(previewView.document);
+                    emojiMarkup.stickerset = resolveInputStickerSetId(previewView.document);
                     if (bgGrad != null) {
                         emojiMarkup.background_colors.add(bgGrad.color1);
                         if (bgGrad.color2 != 0) {
@@ -1744,7 +1744,7 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
                     } else {
                         TLRPC.TL_videoSizeStickerMarkup emojiMarkup = new TLRPC.TL_videoSizeStickerMarkup();
                         emojiMarkup.sticker_id = previewView.document.id;
-                        emojiMarkup.stickerset = MessageObject.getInputStickerSet(previewView.document);
+                        emojiMarkup.stickerset = resolveInputStickerSetId(previewView.document);
                         if (previewView.backgroundGradient != null) {
                             emojiMarkup.background_colors.add(previewView.backgroundGradient.color1);
                             if (previewView.backgroundGradient.color2 != 0) emojiMarkup.background_colors.add(previewView.backgroundGradient.color2);
@@ -1765,6 +1765,23 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
                 avatarConstructorFragment.finishFragment();
             }
         });
+    }
+
+    private TLRPC.InputStickerSet resolveInputStickerSetId(TLRPC.Document document) {
+        TLRPC.InputStickerSet inputSet = MessageObject.getInputStickerSet(document);
+        if (inputSet instanceof TLRPC.TL_inputStickerSetID && inputSet.id != 0L) {
+            return inputSet;
+        }
+        if (inputSet != null) {
+            TLRPC.TL_messages_stickerSet loaded = MediaDataController.getInstance(UserConfig.selectedAccount).getStickerSet(inputSet, true);
+            if (loaded != null && loaded.set != null && loaded.set.id != 0L) {
+                TLRPC.TL_inputStickerSetID resolved = new TLRPC.TL_inputStickerSetID();
+                resolved.id = loaded.set.id;
+                resolved.access_hash = loaded.set.access_hash;
+                return resolved;
+            }
+        }
+        return inputSet != null ? inputSet : new TLRPC.TL_inputStickerSetEmpty();
     }
 
     private boolean checkSendMediaEnabled(MediaController.PhotoEntry photoEntry) {

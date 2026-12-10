@@ -861,6 +861,7 @@ public class EveVirtualRoomsPhaseATest {
             }
         };
         NotificationCenter.getInstance(0).addObserver(obs, NotificationCenter.didReceiveNewMessages);
+        ShadowEveAdminConfig.adminOverride = true;
         try {
             EveVirtualChatTransport.getInstance().sendMessage(0, params);
             Shadows.shadowOf(Looper.getMainLooper()).idle();
@@ -870,6 +871,7 @@ public class EveVirtualRoomsPhaseATest {
             assertTrue("Optimistic virtual message must satisfy shouldAnimateSending()",
                     sentBatch.get(0).shouldAnimateSending());
         } finally {
+            ShadowEveAdminConfig.adminOverride = false;
             NotificationCenter.getInstance(0).removeObserver(obs, NotificationCenter.didReceiveNewMessages);
         }
 
@@ -893,5 +895,68 @@ public class EveVirtualRoomsPhaseATest {
         assertEquals(1, m1.messageOwner.reactions.results.get(0).count);
         assertTrue(m2.messageOwner.reactions.results.get(0).chosen);
         assertEquals(2, m2.messageOwner.reactions.results.get(0).count);
+    }
+
+    @Test
+    public void virtualAnnouncements_nonAdminReadOnlyEnforcedEverywhere() throws Exception {
+        try {
+            ShadowEveAdminConfig.adminOverride = false;
+            JSONObject permissiveJson = new JSONObject()
+                    .put("id", "announcements")
+                    .put("roomType", "group")
+                    .put("name", "Announcements")
+                    .put("role", "member")
+                    .put("canSend", true)
+                    .put("canSendText", true)
+                    .put("canSendMedia", true)
+                    .put("canSendStickers", true)
+                    .put("canSendPolls", true)
+                    .put("canSendLinks", true);
+            EveVirtualPeerRegistry.RoomDescriptor descriptor = EveVirtualPeerRegistry.RoomDescriptor.fromJson(permissiveJson);
+            assertNotNull(descriptor);
+            assertFalse("Announcements must never allow student canSend", descriptor.canSend);
+
+            EveVirtualPeerRegistry.registerVirtualAnnouncementsChannel(0, "EVE Announcements", null, 0);
+            TLRPC.Chat channel = MessagesController.getInstance(0).getChat(EveVirtualPeerRegistry.ANNOUNCEMENTS_CHAT_ID);
+            assertNotNull(channel);
+            assertTrue(channel.broadcast);
+            assertFalse(channel.megagroup);
+            assertFalse(channel.creator);
+            assertNull(channel.admin_rights);
+            assertFalse(org.telegram.messenger.ChatObject.canWriteToChat(channel));
+            assertFalse(org.telegram.messenger.ChatObject.canSendStickers(channel));
+            assertFalse(org.telegram.messenger.ChatObject.canSendAnyMedia(channel));
+            assertFalse(org.telegram.messenger.ChatObject.canSendPlain(channel));
+            assertFalse(org.telegram.messenger.ChatObject.canSendPolls(channel));
+            assertFalse(org.telegram.messenger.ChatObject.canSendEmbed(channel));
+            assertFalse(org.telegram.messenger.ChatObject.canPost(channel));
+
+            ArrayList<MessageObject> blockedBatch = new ArrayList<>();
+            NotificationCenter.NotificationCenterDelegate obs = (id, account, args) -> {
+                if (id == NotificationCenter.didReceiveNewMessages
+                        && Long.valueOf(EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID).equals(args[0])) {
+                    @SuppressWarnings("unchecked")
+                    ArrayList<MessageObject> arr = (ArrayList<MessageObject>) args[1];
+                    blockedBatch.addAll(arr);
+                }
+            };
+            NotificationCenter.getInstance(0).addObserver(obs, NotificationCenter.didReceiveNewMessages);
+            try {
+                org.telegram.messenger.SendMessagesHelper.SendMessageParams studentParams =
+                        org.telegram.messenger.SendMessagesHelper.SendMessageParams.of(
+                                "Should be blocked",
+                                EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID,
+                                null, null, null, false, null, null, null, true, 0, 0,
+                                null, false);
+                EveVirtualChatTransport.getInstance().sendMessage(0, studentParams);
+                Shadows.shadowOf(Looper.getMainLooper()).idle();
+                assertTrue("Student send to Announcements must be dropped before optimistic dispatch",
+                        blockedBatch.isEmpty());
+            } finally {
+                NotificationCenter.getInstance(0).removeObserver(obs, NotificationCenter.didReceiveNewMessages);
+            }
+        } finally {
+            ShadowEveAdminConfig.adminOverride = false;
+        }
     }
 }

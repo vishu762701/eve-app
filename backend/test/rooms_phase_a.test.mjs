@@ -898,3 +898,82 @@ test("EVE Rooms: mute and unmute work against migrated schema with zero runtime 
   assert.equal(unmutedRow?.muted_until, 0);
   assert.deepEqual(ddlStatements, []);
 });
+
+test("EVE Rooms: Announcements strictly rejects non-admin students for stickers, GIFs, media, polls, and disabled comments", async () => {
+  const { d1 } = isolatedD1();
+  const now = Date.now();
+  await d1
+    .prepare("INSERT INTO admins (email, created_at) VALUES (?, ?)")
+    .bind(OWNER_EMAIL, now)
+    .run();
+  await d1.prepare(
+    `INSERT OR IGNORE INTO eve_rooms (
+       id, slug, room_type, title, description, comments_enabled, created_at, updated_at
+     ) VALUES ('announcements', 'announcements', 'channel', 'Announcements', 'Official updates', 0, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET comments_enabled = 0, updated_at = excluded.updated_at`
+  ).bind(now, now).run();
+
+  // Even if a non-admin student has an elevated row in eve_room_members, announcements stays admin-only.
+  await d1.prepare(
+    `INSERT INTO eve_room_members (room_id, user_id, display_name, role, permissions_json, muted_until, last_sent_at, joined_at)
+     VALUES ('announcements', 'student-tamper', 'Tamper Student', 'admin', '{}', 0, 0, ?)`
+  ).bind(now).run();
+
+  const { activeUser, req } = createRoomsTestApp(d1);
+
+  // 1. Owner posts a seed announcement + sticker successfully
+  activeUser.uid = "owner-1";
+  activeUser.email = OWNER_EMAIL;
+  activeUser.isAdmin = true;
+
+  const ownerPostRes = await req("/api/rooms/announcements/messages", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      mediaType: "sticker",
+      mediaMeta: { stickerDocId: "99887766", stickerEmoji: "🔥" },
+    }),
+  });
+  assert.equal(ownerPostRes.status, 201);
+  const ownerMsg = (await ownerPostRes.json()).data;
+
+  // 2. Non-admin student (including tampered eve_room_members role) is rejected 403 across all send/media endpoints
+  activeUser.uid = "student-tamper";
+  activeUser.email = "tamper@eve.test";
+  activeUser.isAdmin = false;
+
+  const studentRoomRes = await req("/api/rooms/announcements");
+  assert.equal(studentRoomRes.status, 200);
+  const studentRoom = (await studentRoomRes.json()).data;
+  assert.equal(studentRoom.canSend, false);
+  assert.equal(studentRoom.myRole, "member");
+  assert.equal(studentRoom.myPermissions.canSendMessages, false);
+  assert.equal(studentRoom.myPermissions.canSendMedia, false);
+  assert.equal(studentRoom.myPermissions.canSendPolls, false);
+
+  const attempts = [
+    ["/api/rooms/announcements/messages", { text: "Student text" }],
+    ["/api/rooms/announcements/messages", { mediaType: "sticker", mediaMeta: { stickerDocId: "12345", stickerEmoji: "😀" } }],
+    ["/api/rooms/announcements/messages", { mediaType: "gif", base64: "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", mimeType: "image/gif" }],
+    ["/api/rooms/announcements/messages", { mediaType: "poll", poll: { question: "Q?", options: ["A", "B"] } }],
+    [`/api/rooms/announcements/messages/${ownerMsg.id}/comments`, { text: "Disabled comment" }],
+    ["/api/rooms/announcements/media", { mediaType: "sticker", mimeType: "application/x-tgsticker", base64: "H4sIAAAAAAAAAwMAAAAAAAAAAAA=" }],
+    ["/api/rooms/announcements/media", { mediaType: "photo", mimeType: "image/png", base64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" }],
+  ];
+
+  for (const [path, payload] of attempts) {
+    const res = await req(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    assert.equal(res.status, 403, `Expected 403 for student POST ${path} (${JSON.stringify(payload)})`);
+  }
+
+  // Multipart media upload to /api/rooms/announcements/media is also 403 for students
+  const form = new FormData();
+  form.set("mediaType", "sticker");
+  form.set("file", new Blob([new Uint8Array([0x1f, 0x8b, 0x08, 0x00])], { type: "application/x-tgsticker" }), "sticker.tgs");
+  const mpRes = await req("/api/rooms/announcements/media", { method: "POST", body: form });
+  assert.equal(mpRes.status, 403);
+});

@@ -62,14 +62,10 @@ public class EveAdminExamsFragment extends BaseFragment {
     private static final int ID_RETRY = 101;
     private static final int BASE_EXAM_ID = 1000;
 
-    private static final int TABS_BAR_HEIGHT_DP = 44;
-
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
     private UniversalRecyclerView listView;
     private EveAdminUiChrome.Chrome chrome;
-    @Nullable private FrameLayout tabsContainer;
-    @Nullable private ViewPagerFixed.TabsView statusTabsView;
-    @Nullable private View tabsDividerView;
+    @Nullable private EveAdminUiChrome.PinnedTabs pinnedTabs;
     @Nullable private ActionBarMenuItem searchItem;
     @Nullable private SimpleActionBarMenuItem reorderMenuItem;
 
@@ -177,12 +173,30 @@ public class EveAdminExamsFragment extends BaseFragment {
                         }
                     }
                 },
-                this::updateTabsColors
+                () -> {
+                    if (pinnedTabs != null) {
+                        pinnedTabs.updateColors();
+                    }
+                }
         );
         listView = chrome.listView;
         listView.setReorderLongPressEnabled(true);
         listView.listenReorder(this::handleExamsReorder);
-        setupPinnedStatusTabs(context);
+        pinnedTabs = EveAdminUiChrome.attachPinnedTabs(
+                context,
+                chrome,
+                simpleActionBar,
+                getResourceProvider(),
+                new String[]{"All", "Live", "Paused", "Draft", "Archived"},
+                statusFilter,
+                page -> {
+                    if (page != null && page >= FILTER_ALL && page <= FILTER_ARCHIVED && statusFilter != page) {
+                        if (reorderMode) toggleReorderMode(false);
+                        statusFilter = page;
+                        applyFilter();
+                    }
+                }
+        );
 
         if (simpleActionBar != null) {
             SimpleActionBarMenu menu = simpleActionBar.createMenu();
@@ -323,11 +337,11 @@ public class EveAdminExamsFragment extends BaseFragment {
             boolean canReorder = q.isEmpty() && statusFilter == FILTER_ALL && filteredExams.size() > 1;
             reorderMenuItem.setVisibility(canReorder || reorderMode ? View.VISIBLE : View.GONE);
         }
-        if (tabsContainer != null) {
-            tabsContainer.setVisibility(exams.isEmpty() ? View.GONE : View.VISIBLE);
+        if (pinnedTabs != null) {
+            pinnedTabs.tabsContainer.setVisibility(exams.isEmpty() ? View.GONE : View.VISIBLE);
         }
         if (chrome != null) {
-            chrome.setExtraTopInsetPx(exams.isEmpty() ? 0 : dp(TABS_BAR_HEIGHT_DP));
+            chrome.setExtraTopInsetPx(exams.isEmpty() ? 0 : dp(EveAdminUiChrome.TABS_BAR_HEIGHT_DP));
         }
         if (simpleActionBar != null) {
             if (reorderMode) {
@@ -418,7 +432,7 @@ public class EveAdminExamsFragment extends BaseFragment {
         }
 
         if (!exams.isEmpty()) {
-            items.add(UItem.asSpace(dp(TABS_BAR_HEIGHT_DP)));
+            items.add(UItem.asSpace(dp(EveAdminUiChrome.TABS_BAR_HEIGHT_DP)));
         }
 
         if (filteredExams.isEmpty()) {
@@ -533,80 +547,6 @@ public class EveAdminExamsFragment extends BaseFragment {
                 EveAdminModels.AdminExamItem exam = filteredExams.get(idx);
                 EveAdminUiChrome.safePresentFragment(this, new EveAdminExamDetailFragment(exam, generatedTests, this::reload));
             }
-        }
-    }
-
-    private void setupPinnedStatusTabs(Context context) {
-        if (chrome == null || chrome.rootView == null) {
-            return;
-        }
-        Theme.ResourcesProvider rp = getResourceProvider();
-        tabsContainer = new FrameLayout(context);
-        statusTabsView = new ViewPagerFixed.TabsView(context, true, ViewPagerFixed.SELECTOR_TYPE_BUBBLE_STYLE, rp);
-        statusTabsView.setColors(
-                Theme.key_windowBackgroundWhiteBlueText,
-                Theme.key_windowBackgroundWhiteBlueText,
-                Theme.key_windowBackgroundWhiteGrayText,
-                Theme.key_listSelector,
-                Theme.key_windowBackgroundWhite
-        );
-        String[] labels = new String[]{"All", "Live", "Paused", "Draft", "Archived"};
-        for (int i = 0; i < labels.length; i++) {
-            statusTabsView.addTab(i, labels[i]);
-        }
-        statusTabsView.finishAddingTabs();
-        statusTabsView.setDelegate(new ViewPagerFixed.TabsView.TabsViewDelegate() {
-            @Override
-            public void onPageSelected(int page, boolean forward) {
-                if (page >= FILTER_ALL && page <= FILTER_ARCHIVED && statusFilter != page) {
-                    if (reorderMode) toggleReorderMode(false);
-                    statusFilter = page;
-                    applyFilter();
-                }
-            }
-        });
-        tabsContainer.addView(statusTabsView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
-
-        tabsDividerView = new View(context);
-        tabsContainer.addView(tabsDividerView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 1, Gravity.BOTTOM));
-
-        int initialTop = AndroidUtilities.statusBarHeight + ActionBar.getCurrentActionBarHeight();
-        FrameLayout.LayoutParams lp = LayoutHelper.createFrame(
-                LayoutHelper.MATCH_PARENT, TABS_BAR_HEIGHT_DP, Gravity.TOP, 0, 0, 0, 0);
-        lp.topMargin = initialTop;
-        int insertIdx = simpleActionBar != null ? chrome.rootView.indexOfChild(simpleActionBar) : chrome.rootView.getChildCount();
-        if (insertIdx < 0) {
-            insertIdx = chrome.rootView.getChildCount();
-        }
-        chrome.rootView.addView(tabsContainer, insertIdx, lp);
-        if (simpleActionBar != null) {
-            simpleActionBar.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
-                if (tabsContainer == null) return;
-                int topY = Math.max(AndroidUtilities.statusBarHeight + ActionBar.getCurrentActionBarHeight(), b);
-                ViewGroup.MarginLayoutParams mlp = (ViewGroup.MarginLayoutParams) tabsContainer.getLayoutParams();
-                if (mlp != null && mlp.topMargin != topY) {
-                    mlp.topMargin = topY;
-                    tabsContainer.post(() -> {
-                        if (tabsContainer != null) {
-                            tabsContainer.requestLayout();
-                        }
-                    });
-                }
-            });
-        }
-        updateTabsColors();
-    }
-
-    private void updateTabsColors() {
-        Theme.ResourcesProvider rp = getResourceProvider();
-        if (tabsContainer != null) {
-            tabsContainer.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite, rp));
-        }
-        if (tabsDividerView != null) {
-            tabsDividerView.setBackgroundColor(Theme.getColor(Theme.key_divider, rp));
-        }
-        if (statusTabsView != null) {
-            statusTabsView.updateColors();
         }
     }
 

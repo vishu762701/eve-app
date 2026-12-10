@@ -23,10 +23,11 @@ import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.ActionBar;
-import org.telegram.ui.ActionBar.ActionBarMenuItem;
+import org.telegram.ui.ActionBar.ActionBarMenuSubItem;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
+import org.telegram.ui.ActionBar.SimpleActionBarMenuItem;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.AnimatedEmojiSpan;
 import org.telegram.ui.Components.AvatarDrawable;
@@ -34,7 +35,6 @@ import org.telegram.ui.Components.BackupImageView;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.EditTextBoldCursor;
 import org.telegram.ui.Components.IconBackgroundColors;
-import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.UItem;
@@ -60,6 +60,10 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     private static final int REQ_PICK_SYLLABUS_PDF = 6402;
     private static final int MAX_SYLLABUS_BYTES = 18 * 1024 * 1024;
     private static final int MENU_MORE = 10;
+    private static final int SUB_PREVIEW = 11;
+    private static final int SUB_TOGGLE_PUBLISH = 12;
+    private static final int SUB_ARCHIVE = 13;
+    private static final int SUB_DELETE = 14;
 
     private static final int ID_EXAM_HEADER = 96;
     private static final int ID_ANIMATE_DP = 97;
@@ -80,7 +84,9 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     private static final int ID_ADD_SUB_EXAM = 350;
     private static final int BASE_SUB_EXAM_ID = 1200;
 
-    private ActionBarMenuItem moreMenuItem;
+    private SimpleActionBarMenuItem moreMenuItem;
+    @Nullable private ActionBarMenuSubItem togglePublishSubItem;
+    @Nullable private ActionBarMenuSubItem archiveSubItem;
 
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
     private final Runnable onExamMutated;
@@ -291,8 +297,15 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                     public void onItemClick(int id) {
                         if (id == -1) {
                             finishFragment();
-                        } else if (id == MENU_MORE) {
-                            showOverflowMenu(moreMenuItem);
+                        } else if (id == SUB_PREVIEW && exam != null) {
+                            openStudentPreview();
+                        } else if (id == SUB_TOGGLE_PUBLISH && exam != null) {
+                            boolean canPublish = exam.isPaused() || exam.isArchived() || exam.isDraft();
+                            updatePublishMode(canPublish ? "live" : "paused");
+                        } else if (id == SUB_ARCHIVE && exam != null) {
+                            updatePublishMode(exam.isArchived() ? "paused" : "archived");
+                        } else if (id == SUB_DELETE && exam != null) {
+                            confirmSafeDeleteExam();
                         }
                     }
                 },
@@ -303,6 +316,14 @@ public class EveAdminExamDetailFragment extends BaseFragment {
             SimpleActionBarMenu menu = simpleActionBar.createMenu();
             moreMenuItem = menu.addItem(MENU_MORE, R.drawable.ic_ab_other, getResourceProvider());
             moreMenuItem.setContentDescription("Exam Actions");
+            moreMenuItem.addSubItem(SUB_PREVIEW, R.drawable.msg_openin, "Preview Student View");
+            togglePublishSubItem = moreMenuItem.addSubItem(SUB_TOGGLE_PUBLISH, R.drawable.msg_block, "Pause Exam");
+            archiveSubItem = moreMenuItem.addSubItem(SUB_ARCHIVE, R.drawable.msg_archive, "Archive Exam");
+            moreMenuItem.addColoredGap();
+            ActionBarMenuSubItem deleteSubItem = moreMenuItem.addSubItem(SUB_DELETE, R.drawable.msg_delete, "Delete Exam");
+            int dangerColor = Theme.getColor(Theme.key_text_RedBold, getResourceProvider());
+            deleteSubItem.setColors(dangerColor, dangerColor);
+            syncOverflowMenuItems();
         }
 
         fragmentView = chrome.rootView;
@@ -381,6 +402,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                     }
                 }
                 EveAdminUiChrome.setHeaderTitleAndSubtitle(simpleActionBar, exam.examName, buildSubtitle());
+                syncOverflowMenuItems();
                 updateList();
             }
 
@@ -683,22 +705,28 @@ public class EveAdminExamDetailFragment extends BaseFragment {
         }
     }
 
-    private void showOverflowMenu(@Nullable View anchor) {
-        if (destroyed || exam == null || anchor == null) {
+    private void syncOverflowMenuItems() {
+        if (moreMenuItem == null) {
             return;
         }
+        if (exam == null) {
+            moreMenuItem.setVisibility(View.GONE);
+            return;
+        }
+        moreMenuItem.setVisibility(View.VISIBLE);
         boolean canPublish = exam.isPaused() || exam.isArchived() || exam.isDraft();
-        ItemOptions.makeOptions(this, anchor)
-                .add(R.drawable.msg_openin, "Preview Student View", this::openStudentPreview)
-                .add(canPublish ? R.drawable.msg_select : R.drawable.msg_block,
-                        canPublish ? "Publish Live" : "Pause Exam",
-                        () -> updatePublishMode(canPublish ? "live" : "paused"))
-                .add(R.drawable.msg_archive,
-                        exam.isArchived() ? "Restore from Archive" : "Archive Exam",
-                        () -> updatePublishMode(exam.isArchived() ? "paused" : "archived"))
-                .addGap()
-                .add(R.drawable.msg_delete, "Delete Exam", true, this::confirmSafeDeleteExam)
-                .show();
+        if (togglePublishSubItem != null) {
+            togglePublishSubItem.setTextAndIcon(
+                    canPublish ? "Publish Live" : "Pause Exam",
+                    canPublish ? R.drawable.msg_select : R.drawable.msg_block
+            );
+        }
+        if (archiveSubItem != null) {
+            archiveSubItem.setTextAndIcon(
+                    exam.isArchived() ? "Restore from Archive" : "Archive Exam",
+                    R.drawable.msg_archive
+            );
+        }
     }
 
     private void openStudentPreview() {

@@ -321,19 +321,27 @@ async function getRoomMember(db: D1Database, roomId: string, userId: string): Pr
     .first<EveRoomMemberRow>();
 }
 
+function isAnnouncementsRoom(room: EveRoomRow): boolean {
+  return room.id === "announcements" || room.slug === "announcements";
+}
+
 function buildAccessFromMember(
   room: EveRoomRow,
   member: EveRoomMemberRow | null,
   isGlobalAdmin: boolean,
   now: number
 ): RoomAccessContext {
+  const isAnnouncements = isAnnouncementsRoom(room);
+  const effectiveRoomType = isAnnouncements ? "channel" : room.room_type;
   const roomDefaultPerms = parseRoomPermissions(room.default_permissions_json, DEFAULT_GROUP_PERMISSIONS);
-  const memberRole = member?.role || (isGlobalAdmin ? "admin" : "member");
-  const isBanned = memberRole === "banned";
+  const memberRole = isAnnouncements
+    ? (isGlobalAdmin ? "admin" : "member")
+    : (member?.role || (isGlobalAdmin ? "admin" : "member"));
+  const isBanned = !isGlobalAdmin && member?.role === "banned";
   const mutedUntil = Number(member?.muted_until || 0);
   const isTimeMuted = mutedUntil > now;
   const isMuted = !isGlobalAdmin && (memberRole === "restricted" || isTimeMuted);
-  const isRoomAdmin = memberRole === "creator" || memberRole === "admin";
+  const isRoomAdmin = !isAnnouncements && (memberRole === "creator" || memberRole === "admin");
   const isElevated = isGlobalAdmin || (!isBanned && isRoomAdmin);
 
   const memberOverride = member?.permissions_json
@@ -354,7 +362,7 @@ function buildAccessFromMember(
           canChangeInfo: false,
           canManageMembers: false,
         }
-      : room.room_type === "channel"
+      : effectiveRoomType === "channel"
         ? {
             canSendMessages: false,
             canSendMedia: false,
@@ -369,19 +377,19 @@ function buildAccessFromMember(
         : memberOverride;
 
   const canRead =
-    !isBanned && (room.room_type !== "direct" || isGlobalAdmin || member !== null);
+    !isBanned && (effectiveRoomType !== "direct" || isGlobalAdmin || member !== null);
 
   const canSend =
     canRead &&
     !isMuted &&
-    (room.room_type === "channel" ? isElevated : effectivePerms.canSendMessages);
+    (effectiveRoomType === "channel" ? isElevated : effectivePerms.canSendMessages);
 
   const memberAllowsSend = !member || member.permissions_json === "{}" || memberOverride.canSendMessages !== false;
   const memberAllowsMedia = !member || member.permissions_json === "{}" || memberOverride.canSendMedia !== false;
   const canComment =
     canRead &&
     !isMuted &&
-    (isElevated || (Boolean(room.comments_enabled) && (room.room_type === "channel" ? memberAllowsSend : effectivePerms.canSendMessages)));
+    (isElevated || (Boolean(room.comments_enabled) && (effectiveRoomType === "channel" ? memberAllowsSend : effectivePerms.canSendMessages)));
 
   return {
     isGlobalAdmin,
@@ -397,9 +405,9 @@ function buildAccessFromMember(
     canSendMedia: canSend && (isElevated || effectivePerms.canSendMedia),
     canSendPolls: canSend && (isElevated || effectivePerms.canSendPolls),
     canComment,
-    canCommentMedia: canComment && (isElevated || (room.room_type === "channel" ? memberAllowsMedia : effectivePerms.canSendMedia)),
-    canPin: !isBanned && (isElevated || (room.room_type !== "channel" && effectivePerms.canPinMessages)),
-    canInvite: !isBanned && (isElevated || (room.room_type !== "channel" && effectivePerms.canInviteUsers)),
+    canCommentMedia: canComment && (isElevated || (effectiveRoomType === "channel" ? memberAllowsMedia : effectivePerms.canSendMedia)),
+    canPin: !isBanned && (isElevated || (effectiveRoomType !== "channel" && effectivePerms.canPinMessages)),
+    canInvite: !isBanned && (isElevated || (effectiveRoomType !== "channel" && effectivePerms.canInviteUsers)),
     canDeleteOthers: !isBanned && (isElevated || effectivePerms.canDeleteOthers),
     canBan: !isBanned && (isElevated || effectivePerms.canBanUsers),
     canChangeInfo: !isBanned && (isElevated || effectivePerms.canChangeInfo),
@@ -1554,6 +1562,9 @@ roomRoutes.post("/:roomId/media", async (c) => {
     return c.json({ success: false, error: "Room not found" }, 404);
   }
   const access = await resolveRoomAccess(db, user, c.env, room);
+  if (isAnnouncementsRoom(room) && !access.isGlobalAdmin && (!room.comments_enabled || !access.canCommentMedia)) {
+    return c.json({ success: false, error: "Media upload not allowed in Announcements" }, 403);
+  }
   if (!access.canSendMedia && !access.canCommentMedia) {
     return c.json({ success: false, error: "Media upload not allowed in this room" }, 403);
   }

@@ -31,7 +31,6 @@ import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
@@ -1405,23 +1404,22 @@ public class EveTestPlayerFragment extends BaseFragment {
         final int[] pickedIdx = { 0 };
         LinearLayout box = new LinearLayout(activity);
         box.setOrientation(LinearLayout.VERTICAL);
-        int pad = dp(16);
-        box.setPadding(pad, dp(8), pad, 0);
+        box.setPadding(0, dp(4), 0, 0);
 
-        RadioGroup reasonGroup = EveTestResultFragment.buildReportReasonGroup(
+        LinearLayout reasonGroup = EveTestResultFragment.buildReportReasonGroup(
                 activity,
                 EveTestResultFragment.REPORT_REASONS,
                 pickedIdx,
-                Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp)
+                rp
         );
-        box.addView(reasonGroup);
+        box.addView(reasonGroup, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
         org.telegram.ui.Components.EditTextBoldCursor commentInput = new org.telegram.ui.Components.EditTextBoldCursor(activity);
         commentInput.setHint("Optional details (up to 500 chars)");
-        commentInput.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
-        commentInput.setHintTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteHintText, rp));
-        commentInput.setCursorColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp));
-        box.addView(commentInput, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 8, 0, 0));
+        commentInput.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, rp));
+        commentInput.setHintTextColor(Theme.getColor(Theme.key_dialogTextHint, rp));
+        commentInput.setCursorColor(Theme.getColor(Theme.key_radioBackgroundChecked, rp));
+        box.addView(commentInput, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 20, 8, 20, 4));
 
         ScrollView scroll = new ScrollView(activity);
         scroll.addView(box);

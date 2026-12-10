@@ -499,16 +499,6 @@ public final class EveAdminConfigSubScreens {
         private void onClick(UItem item, View view, int pos, float x, float y) {
             if (saving) return;
             if (item.id == ID_TOGGLE) {
-                if (view instanceof TextCheckCell) {
-                    Switch cb = ((TextCheckCell) view).getCheckBox();
-                    if (cb != null && cb.getWidth() > 0) {
-                        float minX = cb.getLeft() - dp(12);
-                        float maxX = cb.getRight() + dp(12);
-                        if (x < minX || x > maxX) {
-                            return;
-                        }
-                    }
-                }
                 confirmToggleMaintenance();
             } else if (item.id == ID_BANNER_INFO) {
                 bannerType = "info";

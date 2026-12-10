@@ -229,16 +229,26 @@ public final class EveVirtualPeerRegistry {
         public static RoomDescriptor fromJson(@NonNull JSONObject json) {
             String id = json.optString("id", ANNOUNCEMENTS_ROOM_ID).trim();
             if (id.isEmpty()) id = ANNOUNCEMENTS_ROOM_ID;
-            String roomType = json.optString("roomType", "channel").trim().toLowerCase(Locale.ROOT);
+            boolean isAnnouncements = ANNOUNCEMENTS_ROOM_ID.equalsIgnoreCase(id);
+            String roomType = isAnnouncements
+                    ? "channel"
+                    : json.optString("roomType", "channel").trim().toLowerCase(Locale.ROOT);
             if (!"channel".equals(roomType) && !"group".equals(roomType) && !"direct".equals(roomType)) {
                 roomType = "channel";
             }
             boolean isChan = "channel".equals(roomType);
+            String myRole = json.optString("myRole", isCurrentUserRoomAdmin() ? "admin" : "member");
+            if (isAnnouncements && !isCurrentUserRoomAdmin()) {
+                myRole = "member";
+            }
+            boolean canSend = isAnnouncements
+                    ? isCurrentUserRoomAdmin()
+                    : json.optBoolean("canSend", !isChan || isCurrentUserRoomAdmin());
             JSONObject myPermsObj = json.optJSONObject("myPermissions");
             JSONObject defPermsObj = json.optJSONObject("defaultPermissions");
-            RoomPermissions perms = RoomPermissions.fromJson(
-                    myPermsObj != null ? myPermsObj : defPermsObj,
-                    !isChan);
+            RoomPermissions perms = (isAnnouncements && !isCurrentUserRoomAdmin())
+                    ? RoomPermissions.all(false)
+                    : RoomPermissions.fromJson(myPermsObj != null ? myPermsObj : defPermsObj, !isChan);
             String title = json.optString("title", "Announcements").trim();
             if (title.isEmpty()) title = "Announcements";
             JSONObject settingsObj = json.optJSONObject("settings");
@@ -257,8 +267,8 @@ public final class EveVirtualPeerRegistry {
                     json.optInt("memberCount", 0),
                     json.optBoolean("commentsEnabled", false),
                     json.optString("linkedDiscussionRoomId", ""),
-                    json.optString("myRole", isCurrentUserRoomAdmin() ? "admin" : "member"),
-                    json.optBoolean("canSend", !isChan || isCurrentUserRoomAdmin()),
+                    myRole,
+                    canSend,
                     json.optLong("mutedUntil", 0L),
                     perms,
                     0,
@@ -508,8 +518,11 @@ public final class EveVirtualPeerRegistry {
             long chatId,
             @NonNull RoomDescriptor desc,
             boolean forceAdmin) {
-        boolean isChannel = "channel".equals(desc.roomType);
-        boolean isElevated = forceAdmin || desc.isElevatedAdmin();
+        boolean isAnnouncements = ANNOUNCEMENTS_ROOM_ID.equalsIgnoreCase(desc.id) || chatId == ANNOUNCEMENTS_CHAT_ID;
+        boolean isChannel = isAnnouncements || "channel".equals(desc.roomType);
+        boolean isElevated = isAnnouncements
+                ? (forceAdmin || isCurrentUserRoomAdmin())
+                : (forceAdmin || desc.isElevatedAdmin());
 
         TLRPC.TL_channel channel = new TLRPC.TL_channel();
         channel.id = chatId;
@@ -518,7 +531,7 @@ public final class EveVirtualPeerRegistry {
         channel.title = !TextUtils.isEmpty(plainTitle) ? plainTitle : "EVE Room";
         channel.broadcast = isChannel;
         channel.megagroup = !isChannel;
-        channel.verified = isChannel && ANNOUNCEMENTS_ROOM_ID.equals(desc.id);
+        channel.verified = isChannel && isAnnouncements;
         channel.left = false;
         channel.kicked = false;
         channel.min = false;
@@ -533,11 +546,42 @@ public final class EveVirtualPeerRegistry {
         }
 
         applyChannelRights(channel, desc, isChannel, isElevated);
-        if (!isChannel) {
+        if (isChannel && !isElevated) {
+            TLRPC.TL_chatBannedRights readOnlyRights = buildStrictReadOnlyRights(Integer.MAX_VALUE);
+            channel.default_banned_rights = readOnlyRights;
+            channel.banned_rights = buildStrictReadOnlyRights(Integer.MAX_VALUE);
+            channel.flags |= TLRPC.Chat.FLAG_15;
+        } else if (!isChannel) {
             applyGroupBannedRights(channel, desc, isElevated);
         }
         channel.photo = new TLRPC.TL_chatPhotoEmpty();
         return channel;
+    }
+
+    @NonNull
+    private static TLRPC.TL_chatBannedRights buildStrictReadOnlyRights(int untilDate) {
+        TLRPC.TL_chatBannedRights rights = new TLRPC.TL_chatBannedRights();
+        rights.send_messages = true;
+        rights.send_media = true;
+        rights.send_stickers = true;
+        rights.send_gifs = true;
+        rights.send_games = true;
+        rights.send_inline = true;
+        rights.embed_links = true;
+        rights.send_polls = true;
+        rights.send_photos = true;
+        rights.send_videos = true;
+        rights.send_roundvideos = true;
+        rights.send_voices = true;
+        rights.send_audios = true;
+        rights.send_docs = true;
+        rights.send_plain = true;
+        rights.pin_messages = true;
+        rights.invite_users = true;
+        rights.change_info = true;
+        rights.manage_topics = true;
+        rights.until_date = untilDate;
+        return rights;
     }
 
     private static void applyChannelRights(
@@ -585,20 +629,30 @@ public final class EveVirtualPeerRegistry {
         boolean timeMuted = desc.mutedUntil > nowMs;
         boolean blockedSend = !isElevated && (timeMuted || !desc.canSend || !desc.permissions.canSendMessages);
         TLRPC.TL_chatBannedRights defRights = new TLRPC.TL_chatBannedRights();
-        defRights.send_messages = !isElevated && !desc.permissions.canSendMessages;
-        defRights.send_media = !isElevated && !desc.permissions.canSendMedia;
+        boolean banMessages = !isElevated && !desc.permissions.canSendMessages;
+        boolean banMedia = !isElevated && !desc.permissions.canSendMedia;
+        defRights.send_messages = banMessages;
+        defRights.send_plain = banMessages;
+        defRights.send_media = banMedia;
+        defRights.send_stickers = banMedia;
+        defRights.send_gifs = banMedia;
+        defRights.send_games = banMedia;
+        defRights.send_inline = banMedia;
+        defRights.embed_links = banMessages && banMedia;
+        defRights.send_photos = banMedia;
+        defRights.send_videos = banMedia;
+        defRights.send_roundvideos = banMedia;
+        defRights.send_voices = banMedia;
+        defRights.send_audios = banMedia;
+        defRights.send_docs = banMedia;
         defRights.send_polls = !isElevated && !desc.permissions.canSendPolls;
         defRights.pin_messages = !isElevated && !desc.permissions.canPinMessages;
         defRights.invite_users = !isElevated && !desc.permissions.canInviteUsers;
         channel.default_banned_rights = defRights;
 
         if (blockedSend) {
-            TLRPC.TL_chatBannedRights personalBan = new TLRPC.TL_chatBannedRights();
-            personalBan.send_messages = true;
-            personalBan.send_media = true;
-            personalBan.send_polls = true;
-            personalBan.until_date = timeMuted ? (int) (desc.mutedUntil / 1000L) : Integer.MAX_VALUE;
-            channel.banned_rights = personalBan;
+            int untilDate = timeMuted ? (int) (desc.mutedUntil / 1000L) : Integer.MAX_VALUE;
+            channel.banned_rights = buildStrictReadOnlyRights(untilDate);
             channel.flags |= TLRPC.Chat.FLAG_15;
         }
     }

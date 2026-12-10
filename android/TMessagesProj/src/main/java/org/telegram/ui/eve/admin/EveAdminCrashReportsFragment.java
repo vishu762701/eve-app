@@ -61,8 +61,7 @@ public class EveAdminCrashReportsFragment extends BaseFragment {
     private final EveAdminModels.AdminProfile profile;
     private UniversalRecyclerView listView;
     private EveAdminUiChrome.Chrome chrome;
-    private LinearLayout tabsContainer;
-    private final TextView[] tabViews = new TextView[3];
+    @Nullable private EveAdminUiChrome.PinnedTabs pinnedTabs;
 
     private int activeTab = TAB_CRASHES;
     private boolean showResolved = false;
@@ -125,8 +124,6 @@ public class EveAdminCrashReportsFragment extends BaseFragment {
     public View createView(Context context) {
         destroyed = false;
         setHasOwnBackground(true);
-        buildTabsView(context);
-
         chrome = EveAdminUiChrome.setup(
                 this,
                 context,
@@ -149,9 +146,28 @@ public class EveAdminCrashReportsFragment extends BaseFragment {
                         }
                     }
                 },
-                this::updateTabColors
+                () -> {
+                    if (pinnedTabs != null) {
+                        pinnedTabs.updateColors();
+                    }
+                }
         );
         listView = chrome.listView;
+        pinnedTabs = EveAdminUiChrome.attachPinnedTabs(
+                context,
+                chrome,
+                simpleActionBar,
+                getResourceProvider(),
+                buildTabLabels(),
+                activeTab,
+                tabIdx -> {
+                    if (tabIdx != null && tabIdx >= 0 && tabIdx <= 2 && activeTab != tabIdx) {
+                        activeTab = tabIdx;
+                        updateSubtitle();
+                        updateList();
+                    }
+                }
+        );
         if (simpleActionBar != null) {
             SimpleActionBarMenu menu = simpleActionBar.createMenu();
             EveAdminUiChrome.attachSearchItem(menu, MENU_SEARCH, "Search crashes or errors", getResourceProvider(), q -> {
@@ -183,48 +199,12 @@ public class EveAdminCrashReportsFragment extends BaseFragment {
         super.onFragmentDestroy();
     }
 
-    private void buildTabsView(Context context) {
-        tabsContainer = new LinearLayout(context);
-        tabsContainer.setOrientation(LinearLayout.HORIZONTAL);
-        tabsContainer.setPadding(dp(10), dp(8), dp(10), dp(8));
-
-        String[] titles = new String[] { "Crashes", "App & API Errors", "Security Alerts" };
-        for (int i = 0; i < 3; i++) {
-            final int tabIdx = i;
-            TextView tv = new TextView(context);
-            tv.setText(titles[i]);
-            tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
-            tv.setTypeface(AndroidUtilities.bold());
-            tv.setGravity(Gravity.CENTER);
-            tv.setSingleLine(true);
-            tv.setPadding(dp(8), dp(8), dp(8), dp(8));
-            tv.setOnClickListener(v -> {
-                if (activeTab != tabIdx) {
-                    activeTab = tabIdx;
-                    updateTabColors();
-                    updateSubtitle();
-                    updateList();
-                }
-            });
-            tabViews[i] = tv;
-            tabsContainer.addView(tv, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, Gravity.CENTER_VERTICAL, 3, 0, 3, 0));
-        }
-        updateTabColors();
-    }
-
-    private void updateTabColors() {
-        Theme.ResourcesProvider rp = getResourceProvider();
-        int accent = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp);
-        int textBlack = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
-        int textGray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
-        for (int i = 0; i < tabViews.length; i++) {
-            TextView tv = tabViews[i];
-            if (tv == null) continue;
-            boolean selected = i == activeTab;
-            tv.setTextColor(selected ? accent : textGray);
-            tv.setBackground(Theme.createRoundRectDrawable(dp(10),
-                    selected ? Theme.multAlpha(accent, 0.14f) : Theme.multAlpha(textBlack, 0.05f)));
-        }
+    private String[] buildTabLabels() {
+        return new String[] {
+                "Crashes (" + crashes.size() + ")",
+                "Errors (" + appErrorCount + ")",
+                "Security (" + securityCount + ")"
+        };
     }
 
     private void reload() {
@@ -275,9 +255,9 @@ public class EveAdminCrashReportsFragment extends BaseFragment {
     }
 
     private void updateTabLabels() {
-        if (tabViews[0] != null) tabViews[0].setText("Crashes (" + crashes.size() + ")");
-        if (tabViews[1] != null) tabViews[1].setText("Errors (" + appErrorCount + ")");
-        if (tabViews[2] != null) tabViews[2].setText("Security (" + securityCount + ")");
+        if (pinnedTabs != null) {
+            pinnedTabs.setTabs(buildTabLabels(), activeTab);
+        }
     }
 
     private void updateSubtitle() {
@@ -343,8 +323,7 @@ public class EveAdminCrashReportsFragment extends BaseFragment {
     private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
         EveAdminUiChrome.addTopSpace(items);
 
-        items.add(UItem.asCustom(ID_SEGMENT_TABS, tabsContainer));
-        items.add(UItem.asShadow(null));
+        items.add(UItem.asSpace(dp(EveAdminUiChrome.TABS_BAR_HEIGHT_DP)));
 
         if (!errorText.isEmpty()) {
             items.add(SettingsActivity.SettingCell.Factory.of(

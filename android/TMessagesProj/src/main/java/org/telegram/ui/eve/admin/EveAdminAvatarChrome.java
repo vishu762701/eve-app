@@ -194,6 +194,16 @@ public final class EveAdminAvatarChrome {
             @Nullable String descriptor,
             int sizeDp,
             @Nullable Theme.ResourcesProvider resourcesProvider) {
+        return bindTransparentAnimatedVisual(visualView, seed, descriptor, sizeDp, resourcesProvider, null);
+    }
+
+    public static boolean bindTransparentAnimatedVisual(
+            @NonNull BackupImageView visualView,
+            @Nullable String seed,
+            @Nullable String descriptor,
+            int sizeDp,
+            @Nullable Theme.ResourcesProvider resourcesProvider,
+            @Nullable Runnable onLoadFailed) {
         String raw = descriptor != null ? descriptor.trim() : "";
         EveAnimatedEmojiHelper.AnimatedAvatarSpec animSpec = EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(raw);
         TLRPC.VideoSize animMarkup = EveAnimatedEmojiHelper.toVideoSizeMarkup(animSpec);
@@ -208,7 +218,7 @@ public final class EveAdminAvatarChrome {
         visualView.getImageReceiver().setDelegate(null);
         String effectiveSeed = !TextUtils.isEmpty(seed) ? seed : "eve_visual";
         String tag = effectiveSeed + "|transparent|" + raw;
-        bindVectorDrawable(visualView, animSpec, animMarkup, sizeDp, 0, true, resourcesProvider, tag);
+        bindVectorDrawable(visualView, animSpec, animMarkup, sizeDp, 0, true, resourcesProvider, tag, onLoadFailed);
         return true;
     }
 
@@ -221,10 +231,31 @@ public final class EveAdminAvatarChrome {
             boolean transparent,
             @Nullable Theme.ResourcesProvider resourcesProvider,
             @NonNull String tag) {
+        bindVectorDrawable(avatarView, animSpec, animMarkup, sizeDp, roundRadiusPx, transparent, resourcesProvider, tag, null);
+    }
+
+    private static void bindVectorDrawable(
+            @NonNull BackupImageView avatarView,
+            @NonNull EveAnimatedEmojiHelper.AnimatedAvatarSpec animSpec,
+            @NonNull TLRPC.VideoSize animMarkup,
+            int sizeDp,
+            int roundRadiusPx,
+            boolean transparent,
+            @Nullable Theme.ResourcesProvider resourcesProvider,
+            @NonNull String tag,
+            @Nullable Runnable onLoadFailed) {
         Object previousTag = avatarView.getTag();
         android.graphics.drawable.Drawable currentStaticThumb = avatarView.getImageReceiver().getStaticThumb();
         if (Objects.equals(previousTag, tag) && currentStaticThumb instanceof VectorAvatarThumbDrawable) {
             VectorAvatarThumbDrawable existingVector = (VectorAvatarThumbDrawable) currentStaticThumb;
+            existingVector.setHighRes(sizeDp >= 96);
+            existingVector.setOnLoadFailed(onLoadFailed != null
+                    ? () -> {
+                        if (Objects.equals(avatarView.getTag(), tag)) {
+                            onLoadFailed.run();
+                        }
+                    }
+                    : null);
             if (transparent) {
                 existingVector.setTransparentBackground(true, Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, resourcesProvider));
             } else {
@@ -245,7 +276,15 @@ public final class EveAdminAvatarChrome {
                 animMarkup,
                 true,
                 animateEnabled ? VectorAvatarThumbDrawable.TYPE_PROFILE : VectorAvatarThumbDrawable.TYPE_STATIC);
+        vectorDrawable.setHighRes(sizeDp >= 96);
         vectorDrawable.setPlaybackMode(animSpec.playbackMode);
+        if (onLoadFailed != null) {
+            vectorDrawable.setOnLoadFailed(() -> {
+                if (Objects.equals(avatarView.getTag(), tag)) {
+                    onLoadFailed.run();
+                }
+            });
+        }
         if (transparent) {
             vectorDrawable.setTransparentBackground(true, Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, resourcesProvider));
         } else {

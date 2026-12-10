@@ -494,6 +494,9 @@ public class AvatarConstructorFragment extends BaseFragment {
             }
         };
         selectAnimatedEmojiDialog.forUser = !forGroup;
+        if (eveLocalAvatarMode) {
+            selectAnimatedEmojiDialog.setAllowNonPremium(true);
+        }
 
         selectAnimatedEmojiDialog.setAnimationsEnabled(fragmentBeginToShow);
         selectAnimatedEmojiDialog.setClipChildren(false);
@@ -580,7 +583,11 @@ public class AvatarConstructorFragment extends BaseFragment {
             previewView.backupImageView.setAnimatedEmojiDrawable(null);
             if (document != null) {
                 SvgHelper.SvgDrawable svgThumb = DocumentObject.getSvgThumb(document, Theme.key_windowBackgroundWhiteGrayIcon, 0.2f);
-                previewView.backupImageView.getImageReceiver().setImage(ImageLocation.getForDocument(document), "100_100", null, null, svgThumb, 0, "tgs", document, 0);
+                boolean isWebm = MessageObject.isVideoStickerDocument(document) || "video/webm".equals(document.mime_type);
+                boolean isTgs = MessageObject.isAnimatedStickerDocument(document, true) || "application/x-tgsticker".equals(document.mime_type);
+                String filter = isWebm ? ("256_256_" + org.telegram.messenger.ImageLoader.AUTOPLAY_FILTER) : "256_256";
+                String ext = isWebm ? "webm" : (isTgs ? "tgs" : "webp");
+                previewView.backupImageView.getImageReceiver().setImage(ImageLocation.getForDocument(document), filter, null, null, svgThumb, 0, ext, document, 0);
             } else {
                 previewView.backupImageView.getImageReceiver().clearImage();
             }

@@ -284,6 +284,10 @@ public class ContentPreviewViewer {
             return false;
         }
 
+        default boolean allowPremiumStickers() {
+            return false;
+        }
+
         @Nullable
         default TLRPC.TL_messageMediaPoll getPoll() {
             return null;
@@ -712,7 +716,8 @@ public class ContentPreviewViewer {
                 menuVisible = true;
                 containerView.invalidate();
             } else if (currentContentType == CONTENT_TYPE_STICKER) {
-                if (MessageObject.isPremiumSticker(currentDocument) && !AccountInstance.getInstance(currentAccount).getUserConfig().isPremium()) {
+                boolean allowPremium = delegate != null && delegate.allowPremiumStickers();
+                if (MessageObject.isPremiumSticker(currentDocument) && !allowPremium && !AccountInstance.getInstance(currentAccount).getUserConfig().isPremium()) {
                     showUnlockPremiumView();
                     menuVisible = true;
                     containerView.invalidate();

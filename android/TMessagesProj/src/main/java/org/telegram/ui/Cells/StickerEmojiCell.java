@@ -69,6 +69,7 @@ public class StickerEmojiCell extends FrameLayout implements NotificationCenter.
     private int currentAccount = UserConfig.selectedAccount;
     private boolean fromEmojiPanel;
     private boolean isPremiumSticker;
+    private boolean allowPremiumStickers;
     private float premiumAlpha = 1f;
     private boolean showPremiumLock;
     public ImageView editModeIcon;
@@ -297,14 +298,22 @@ public class StickerEmojiCell extends FrameLayout implements NotificationCenter.
         }
     }
 
+    public void setAllowPremiumStickers(boolean allow) {
+        if (allowPremiumStickers != allow) {
+            allowPremiumStickers = allow;
+            updatePremiumStatus(false);
+        }
+    }
+
     private void updatePremiumStatus(boolean animated) {
-        if (isPremiumSticker) {
+        boolean isUnlocked = allowPremiumStickers || UserConfig.getInstance(currentAccount).isPremium();
+        if (isPremiumSticker && !allowPremiumStickers) {
             showPremiumLock = true;
         } else {
             showPremiumLock = false;
         }
         FrameLayout.LayoutParams layoutParams = (LayoutParams) premiumIconView.getLayoutParams();
-        if (!UserConfig.getInstance(currentAccount).isPremium()) {
+        if (!isUnlocked) {
             layoutParams.height = layoutParams.width = AndroidUtilities.dp(24);
             layoutParams.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
             layoutParams.rightMargin = 0;
@@ -317,7 +326,7 @@ public class StickerEmojiCell extends FrameLayout implements NotificationCenter.
             layoutParams.rightMargin = AndroidUtilities.dp(8);
             premiumIconView.setPadding(AndroidUtilities.dp(1), AndroidUtilities.dp(1), AndroidUtilities.dp(1), AndroidUtilities.dp(1));
         }
-        premiumIconView.setLocked(!UserConfig.getInstance(currentAccount).isPremium());
+        premiumIconView.setLocked(!isUnlocked);
         AndroidUtilities.updateViewVisibilityAnimated(premiumIconView, showPremiumLock, 0.9f, animated);
         invalidate();
     }

@@ -64,6 +64,7 @@ import org.telegram.ui.Components.StickerEmptyView;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalRecyclerView;
+import org.telegram.ui.Components.ViewPagerFixed;
 import org.telegram.ui.SettingsActivity;
 import org.telegram.utils.glass.BaseFragmentSimpleGlass;
 import org.telegram.utils.glass.GlassEngine;
@@ -680,6 +681,136 @@ public final class EveAdminUiChrome {
                 actionBarFadeView.setLayoutParams(params);
             }
         }
+    }
+
+    public static final int TABS_BAR_HEIGHT_DP = 44;
+
+    public static final class PinnedTabs {
+        public final FrameLayout tabsContainer;
+        public final ViewPagerFixed.TabsView tabsView;
+        public final View dividerView;
+        @Nullable private final Theme.ResourcesProvider rp;
+        private String[] labels;
+
+        PinnedTabs(FrameLayout tabsContainer, ViewPagerFixed.TabsView tabsView, View dividerView,
+                   @Nullable Theme.ResourcesProvider rp, String[] labels) {
+            this.tabsContainer = tabsContainer;
+            this.tabsView = tabsView;
+            this.dividerView = dividerView;
+            this.rp = rp;
+            this.labels = labels != null ? labels.clone() : new String[0];
+        }
+
+        public void selectTab(int index, boolean animated) {
+            int count = labels.length;
+            if (index < 0 || index >= count) {
+                return;
+            }
+            tabsView.selectTab(index, index, animated ? 1.0f : 0f);
+        }
+
+        public void setTabs(String[] newLabels, int selectedIndex) {
+            if (newLabels == null) {
+                return;
+            }
+            if (!java.util.Arrays.equals(labels, newLabels)) {
+                labels = newLabels.clone();
+                tabsView.removeTabs();
+                for (int i = 0; i < labels.length; i++) {
+                    tabsView.addTab(i, labels[i]);
+                }
+                tabsView.finishAddingTabs();
+            }
+            selectTab(selectedIndex, false);
+        }
+
+        public void updateColors() {
+            tabsContainer.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite, rp));
+            dividerView.setBackgroundColor(Theme.getColor(Theme.key_divider, rp));
+            tabsView.setColors(
+                    Theme.key_windowBackgroundWhiteBlueText,
+                    Theme.key_windowBackgroundWhiteBlueText,
+                    Theme.key_windowBackgroundWhiteGrayText,
+                    Theme.key_listSelector,
+                    Theme.key_windowBackgroundWhite
+            );
+            tabsView.updateColors();
+        }
+    }
+
+    public static PinnedTabs attachPinnedTabs(
+            @NonNull Context context,
+            @NonNull Chrome chrome,
+            @Nullable SimpleActionBar simpleActionBar,
+            @Nullable Theme.ResourcesProvider rp,
+            @NonNull String[] labels,
+            int initialTab,
+            @NonNull Utilities.Callback<Integer> onTabSelected
+    ) {
+        FrameLayout tabsContainer = new FrameLayout(context);
+        tabsContainer.setClickable(true);
+        tabsContainer.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite, rp));
+
+        ViewPagerFixed.TabsView tabsView = new ViewPagerFixed.TabsView(
+                context, true, ViewPagerFixed.SELECTOR_TYPE_BUBBLE_STYLE, rp);
+        tabsView.setColors(
+                Theme.key_windowBackgroundWhiteBlueText,
+                Theme.key_windowBackgroundWhiteBlueText,
+                Theme.key_windowBackgroundWhiteGrayText,
+                Theme.key_listSelector,
+                Theme.key_windowBackgroundWhite
+        );
+        for (int i = 0; i < labels.length; i++) {
+            tabsView.addTab(i, labels[i]);
+        }
+        tabsView.finishAddingTabs();
+        if (initialTab >= 0 && initialTab < labels.length) {
+            tabsView.selectTab(initialTab, initialTab, 0f);
+        }
+        tabsView.setDelegate(new ViewPagerFixed.TabsView.TabsViewDelegate() {
+            @Override
+            public void onPageSelected(int page, boolean forward) {
+                onTabSelected.run(page);
+            }
+        });
+        tabsContainer.addView(tabsView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+
+        View tabsDividerView = new View(context);
+        tabsDividerView.setBackgroundColor(Theme.getColor(Theme.key_divider, rp));
+        tabsContainer.addView(tabsDividerView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 1, Gravity.BOTTOM));
+
+        FrameLayout.LayoutParams lp = LayoutHelper.createFrame(
+                LayoutHelper.MATCH_PARENT, TABS_BAR_HEIGHT_DP, Gravity.TOP, 0, 0, 0, 0);
+        int topMargin = AndroidUtilities.statusBarHeight + ActionBar.getCurrentActionBarHeight();
+        if (simpleActionBar != null && simpleActionBar.getBottom() > 0) {
+            topMargin = simpleActionBar.getBottom();
+        }
+        lp.topMargin = topMargin;
+        int insertIdx = simpleActionBar != null
+                ? chrome.rootView.indexOfChild(simpleActionBar)
+                : chrome.rootView.getChildCount();
+        if (insertIdx < 0) {
+            insertIdx = chrome.rootView.getChildCount();
+        }
+        chrome.rootView.addView(tabsContainer, insertIdx, lp);
+        chrome.setExtraTopInsetPx(dp(TABS_BAR_HEIGHT_DP));
+
+        if (simpleActionBar != null) {
+            simpleActionBar.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+                int topY = Math.max(AndroidUtilities.statusBarHeight + ActionBar.getCurrentActionBarHeight(), bottom);
+                ViewGroup.MarginLayoutParams mlp = (ViewGroup.MarginLayoutParams) tabsContainer.getLayoutParams();
+                if (mlp != null && mlp.topMargin != topY) {
+                    mlp.topMargin = topY;
+                    tabsContainer.post(() -> {
+                        if (tabsContainer.getParent() != null) {
+                            tabsContainer.requestLayout();
+                        }
+                    });
+                }
+            });
+        }
+
+        return new PinnedTabs(tabsContainer, tabsView, tabsDividerView, rp, labels);
     }
 
     /**

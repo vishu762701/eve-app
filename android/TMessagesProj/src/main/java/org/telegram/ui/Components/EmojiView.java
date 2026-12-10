@@ -340,11 +340,26 @@ public class EmojiView extends FrameLayout implements
     }
 
     private boolean allowEmojisForNonPremium;
+    private boolean allowStickersForNonPremium;
+
     public void allowEmojisForNonPremium(boolean allow) {
         boolean changed = allowEmojisForNonPremium != allow;
         allowEmojisForNonPremium = allow;
         if (changed && emojiTabs != null) {
             emojiTabs.updateEmojiPacks(getEmojipacks());
+        }
+    }
+
+    public void setAllowPremiumStickers(boolean allow) {
+        if (allowStickersForNonPremium != allow) {
+            allowStickersForNonPremium = allow;
+            checkDocuments(false);
+            if (stickersGridAdapter != null) {
+                stickersGridAdapter.notifyDataSetChanged();
+            }
+            if (stickersSearchGridAdapter != null) {
+                stickersSearchGridAdapter.notifyDataSetChanged();
+            }
         }
     }
 
@@ -591,6 +606,11 @@ public class EmojiView extends FrameLayout implements
         }
 
         @Override
+        public boolean allowPremiumStickers() {
+            return allowStickersForNonPremium;
+        }
+
+        @Override
         public void sendSticker(TLRPC.Document sticker, String query, Object parent, boolean notify, int scheduleDate, int scheduleRepeatPeriod) {
             delegate.onStickerSelected(null, sticker, query, parent, null, notify, scheduleDate, 0);
         }
@@ -695,7 +715,7 @@ public class EmojiView extends FrameLayout implements
         @Override
         public boolean needSend(int contentType) {
             if (contentType == ContentPreviewViewer.CONTENT_TYPE_EMOJI) {
-                return fragment instanceof ChatActivity && ((ChatActivity) fragment).canSendMessage() && (UserConfig.getInstance(UserConfig.selectedAccount).isPremium() || ((ChatActivity) fragment).getCurrentUser() != null && UserObject.isUserSelf(((ChatActivity) fragment).getCurrentUser()));
+                return fragment instanceof ChatActivity && ((ChatActivity) fragment).canSendMessage() && (allowEmojisForNonPremium || UserConfig.getInstance(UserConfig.selectedAccount).isPremium() || ((ChatActivity) fragment).getCurrentUser() != null && UserObject.isUserSelf(((ChatActivity) fragment).getCurrentUser()));
             }
             return true;
         }
@@ -2387,7 +2407,7 @@ public class EmojiView extends FrameLayout implements
                     return;
                 }
                 StickerEmojiCell cell = (StickerEmojiCell) view;
-                if (cell.getSticker() != null && MessageObject.isPremiumSticker(cell.getSticker()) && !AccountInstance.getInstance(currentAccount).getUserConfig().isPremium()) {
+                if (cell.getSticker() != null && MessageObject.isPremiumSticker(cell.getSticker()) && !allowStickersForNonPremium && !AccountInstance.getInstance(currentAccount).getUserConfig().isPremium()) {
                     ContentPreviewViewer.getInstance().showMenuFor(cell);
                     return;
                 }
@@ -6387,7 +6407,7 @@ public class EmojiView extends FrameLayout implements
             int previousCount2 = favouriteStickers.size();
             recentStickers = MediaDataController.getInstance(currentAccount).getRecentStickers(MediaDataController.TYPE_IMAGE, true);
             favouriteStickers = MediaDataController.getInstance(currentAccount).getRecentStickers(MediaDataController.TYPE_FAVE);
-            if (UserConfig.getInstance(currentAccount).isPremium()) {
+            if (allowStickersForNonPremium || UserConfig.getInstance(currentAccount).isPremium()) {
                 premiumStickers = MediaDataController.getInstance(currentAccount).getRecentStickers(MediaDataController.TYPE_PREMIUM_STICKERS);
             } else {
                 premiumStickers = new ArrayList<>();
@@ -7127,6 +7147,7 @@ public class EmojiView extends FrameLayout implements
                 case 0: {
                     TLRPC.Document sticker = (TLRPC.Document) cache.get(position);
                     StickerEmojiCell cell = (StickerEmojiCell) holder.itemView;
+                    cell.setAllowPremiumStickers(allowStickersForNonPremium);
                     cell.setSticker(sticker, cacheParents.get(position), false);
                     cell.setRecent(recentStickers.contains(sticker));
                     break;
@@ -7567,7 +7588,7 @@ public class EmojiView extends FrameLayout implements
                             count += size;
                         }
                         if (code == null) {
-                            final boolean isPremium = UserConfig.getInstance(currentAccount).isPremium();
+                            final boolean isPremium = UserConfig.getInstance(currentAccount).isPremium() || allowEmojisForNonPremium;
                             final int maxlen = emojiLayoutManager.getSpanCount() * 3;
                             for (int b = 0; b < packStartPosition.size(); ++b) {
                                 EmojiPack pack = emojipacksProcessed.get(b);
@@ -7676,7 +7697,7 @@ public class EmojiView extends FrameLayout implements
                     int a = section - emojiTitles.length;
                     EmojiPack pack2 = emojipacksProcessed.get(a);
                     EmojiPack before = a - 1 >= 0 ? emojipacksProcessed.get(a - 1) : null;
-                    boolean divider = pack2 != null && pack2.featured && !(before != null && !before.free && before.installed && !UserConfig.getInstance(currentAccount).isPremium());
+                    boolean divider = pack2 != null && pack2.featured && !(before != null && !before.free && before.installed && !UserConfig.getInstance(currentAccount).isPremium() && !allowEmojisForNonPremium);
                     if (pack2 != null && pack2.needLoadSet != null) {
                         MediaDataController.getInstance(currentAccount).getStickerSet(pack2.needLoadSet, false);
                         pack2.needLoadSet = null;
@@ -10050,6 +10071,7 @@ public class EmojiView extends FrameLayout implements
                 case 0: {
                     TLRPC.Document sticker = (TLRPC.Document) cache.get(position);
                     StickerEmojiCell cell = (StickerEmojiCell) holder.itemView;
+                    cell.setAllowPremiumStickers(allowStickersForNonPremium);
                     cell.setSticker(sticker, null, cacheParent.get(position), positionToEmoji.get(position), false);
                     cell.setRecent(recentStickers.contains(sticker) || favouriteStickers.contains(sticker));
                     break;

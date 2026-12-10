@@ -16,16 +16,20 @@ import androidx.core.graphics.ColorUtils;
 
 
 
+import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.DocumentObject;
+import org.telegram.messenger.FileLoader;
 import org.telegram.messenger.ImageLocation;
 import org.telegram.messenger.ImageReceiver;
 import org.telegram.messenger.MediaDataController;
+import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.SvgHelper;
 import org.telegram.messenger.UserConfig;
 import org.telegram.tgnet.TLRPC;
 import org.telegram.ui.ActionBar.Theme;
 
+import java.util.ArrayList;
 import java.util.HashSet;
 
 public class VectorAvatarThumbDrawable extends Drawable implements AnimatedEmojiSpan.InvalidateHolder, AttachableDrawable, NotificationCenter.NotificationCenterDelegate {
@@ -52,10 +56,16 @@ public class VectorAvatarThumbDrawable extends Drawable implements AnimatedEmoji
     private String playbackMode = org.telegram.ui.eve.admin.EveAnimatedEmojiHelper.PLAYBACK_LOOP;
     // EVE-SHIM: allow transparent, borderless rendering for Hero, Podium, and Maintenance visuals
     private boolean transparentBackground;
+    private boolean highRes;
+    private boolean stickerResolveInFlight;
+    private boolean stickerResolveFailed;
+    @Nullable
+    private Runnable onLoadFailed;
 
     public VectorAvatarThumbDrawable(TLRPC.VideoSize vectorImageMarkup, boolean isPremiumUser, int type) {
         this.type = type;
         this.isPremium = isPremiumUser;
+        this.highRes = (type == TYPE_PROFILE);
         int color1 = !vectorImageMarkup.background_colors.isEmpty() ? ColorUtils.setAlphaComponent(vectorImageMarkup.background_colors.get(0), 255) : 0;
         int color2 = vectorImageMarkup.background_colors.size() > 1 ? ColorUtils.setAlphaComponent(vectorImageMarkup.background_colors.get(1), 255) : 0;
         int color3 = vectorImageMarkup.background_colors.size() > 2 ? ColorUtils.setAlphaComponent(vectorImageMarkup.background_colors.get(2), 255) : 0;
@@ -67,7 +77,7 @@ public class VectorAvatarThumbDrawable extends Drawable implements AnimatedEmoji
             if (type == TYPE_SMALL && isPremiumUser) {
                 cacheType = AnimatedEmojiDrawable.CACHE_TYPE_EMOJI_STATUS;
             } else if (type == TYPE_PROFILE || type == TYPE_STATIC) {
-                cacheType = AnimatedEmojiDrawable.CACHE_TYPE_AVATAR_CONSTRUCTOR_PREVIEW2;
+                cacheType = AnimatedEmojiDrawable.CACHE_TYPE_EVE_VISUAL_HD;
             }
 
             animatedEmojiDrawable = new AnimatedEmojiDrawable(cacheType, currentAccount, emojiMarkup.emoji_id);
@@ -93,42 +103,206 @@ public class VectorAvatarThumbDrawable extends Drawable implements AnimatedEmoji
         }
     }
 
-    private void setImage() {
-        if (sizeStickerMarkup == null || sizeStickerMarkup.stickerset == null || imageReceiver == null) {
-            return;
-        }
-        TLRPC.TL_messages_stickerSet set = MediaDataController.getInstance(currentAccount).getStickerSet(sizeStickerMarkup.stickerset, false);
-        if (set != null) {
-            imageSeted = true;
-            for (int i = 0; i < set.documents.size(); i++) {
-                if (set.documents.get(i).id == sizeStickerMarkup.sticker_id) {
-                    TLRPC.Document document = set.documents.get(i);
-                    TLRPC.Document thumb = null;
-                    boolean isWebmSticker = "video/webm".equals(document.mime_type);
-                    boolean isAnimatedTgs = "application/x-tgsticker".equals(document.mime_type);
-                    String filter = "256_256_firstframe";
-                    String thumbFilter = null;
-                    if (isPremium && type == TYPE_SMALL) {
-                        filter = isWebmSticker ? "100_100_" + org.telegram.messenger.ImageLoader.AUTOPLAY_FILTER : "100_100";
-                        thumbFilter = "100_100_firstframe";
-                        thumb = document;
-                    } else if (type == TYPE_PROFILE) {
-                        filter = isWebmSticker ? "256_256_" + org.telegram.messenger.ImageLoader.AUTOPLAY_FILTER : "256_256";
-                        thumbFilter = "100_100_firstframe";
-                        thumb = document;
-                    }
-                    String ext = isWebmSticker ? "webm" : (isAnimatedTgs ? "tgs" : null);
-                    SvgHelper.SvgDrawable svgThumb = DocumentObject.getSvgThumb(document, Theme.key_windowBackgroundWhiteGrayIcon, 0.2f);
-                    imageReceiver.setAllowLoadingOnAttachedOnly(false);
-                    imageReceiver.setImage(ImageLocation.getForDocument(document), filter, ImageLocation.getForDocument(thumb), thumbFilter, null, null, svgThumb, 0, ext, document, 0);
-                    if (type == TYPE_STATIC) {
-                        stickerPreloadImageReceiver.setImage(ImageLocation.getForDocument(document), isWebmSticker ? "256_256_" + org.telegram.messenger.ImageLoader.AUTOPLAY_FILTER : "256_256", null, null, null, 0, ext, document, 0);
-                    }
-                    invalidate();
-                    break;
-                }
+    public void setHighRes(boolean highRes) {
+        if (this.highRes != highRes) {
+            this.highRes = highRes;
+            if (sizeStickerMarkup != null && imageSeted) {
+                imageSeted = false;
+                setImage();
             }
         }
+    }
+
+    public void setOnLoadFailed(@Nullable Runnable onLoadFailed) {
+        this.onLoadFailed = onLoadFailed;
+        if (stickerResolveFailed && onLoadFailed != null) {
+            AndroidUtilities.runOnUIThread(onLoadFailed);
+        }
+    }
+
+    private void notifyLoadFailed() {
+        stickerResolveInFlight = false;
+        if (!imageSeted) {
+            stickerResolveFailed = true;
+            if (onLoadFailed != null) {
+                AndroidUtilities.runOnUIThread(onLoadFailed);
+            }
+        }
+    }
+
+    private void setImage() {
+        if (sizeStickerMarkup == null || imageReceiver == null) {
+            return;
+        }
+        TLRPC.Document localMatch = findCachedStickerDocument(sizeStickerMarkup.sticker_id);
+        if (localMatch != null) {
+            applyStickerDocument(localMatch);
+            return;
+        }
+        if (sizeStickerMarkup.stickerset != null && sizeStickerMarkup.stickerset.id != 0L) {
+            stickerResolveInFlight = true;
+            TLRPC.TL_messages_stickerSet set = MediaDataController.getInstance(currentAccount).getStickerSet(
+                    sizeStickerMarkup.stickerset, null, false, loadedSet -> {
+                        if (imageSeted) {
+                            return;
+                        }
+                        TLRPC.Document match = findDocumentInSet(loadedSet, sizeStickerMarkup.sticker_id);
+                        if (match != null) {
+                            applyStickerDocument(match);
+                        } else {
+                            resolveStickerDocumentFallback(sizeStickerMarkup.sticker_id);
+                        }
+                    });
+            if (set != null) {
+                TLRPC.Document match = findDocumentInSet(set, sizeStickerMarkup.sticker_id);
+                if (match != null) {
+                    applyStickerDocument(match);
+                    return;
+                }
+            }
+        } else {
+            resolveStickerDocumentFallback(sizeStickerMarkup.sticker_id);
+        }
+    }
+
+    @Nullable
+    private TLRPC.Document findDocumentInSet(@Nullable TLRPC.TL_messages_stickerSet set, long stickerId) {
+        if (set == null || set.documents == null || stickerId == 0L) {
+            return null;
+        }
+        for (int i = 0; i < set.documents.size(); i++) {
+            TLRPC.Document doc = set.documents.get(i);
+            if (doc != null && doc.id == stickerId) {
+                return doc;
+            }
+        }
+        return null;
+    }
+
+    @Nullable
+    private TLRPC.Document findCachedStickerDocument(long stickerId) {
+        if (stickerId == 0L) {
+            return null;
+        }
+        try {
+            MediaDataController mdc = MediaDataController.getInstance(currentAccount);
+            if (sizeStickerMarkup != null && sizeStickerMarkup.stickerset != null && sizeStickerMarkup.stickerset.id != 0L) {
+                TLRPC.TL_messages_stickerSet cachedSet = mdc.getStickerSet(sizeStickerMarkup.stickerset, true);
+                TLRPC.Document inSet = findDocumentInSet(cachedSet, stickerId);
+                if (inSet != null) {
+                    return inSet;
+                }
+            }
+            int[] types = new int[] { MediaDataController.TYPE_IMAGE, MediaDataController.TYPE_EMOJI };
+            for (int t : types) {
+                ArrayList<TLRPC.TL_messages_stickerSet> sets = mdc.getStickerSets(t);
+                if (sets != null) {
+                    for (int i = 0; i < sets.size(); i++) {
+                        TLRPC.Document match = findDocumentInSet(sets.get(i), stickerId);
+                        if (match != null) {
+                            return match;
+                        }
+                    }
+                }
+            }
+            ArrayList<TLRPC.Document> recents = mdc.getRecentStickers(MediaDataController.TYPE_IMAGE, true);
+            if (recents != null) {
+                for (int i = 0; i < recents.size(); i++) {
+                    TLRPC.Document d = recents.get(i);
+                    if (d != null && d.id == stickerId) return d;
+                }
+            }
+            ArrayList<TLRPC.Document> faved = mdc.getRecentStickers(MediaDataController.TYPE_FAVE);
+            if (faved != null) {
+                for (int i = 0; i < faved.size(); i++) {
+                    TLRPC.Document d = faved.get(i);
+                    if (d != null && d.id == stickerId) return d;
+                }
+            }
+            TLRPC.Document emojiDoc = AnimatedEmojiDrawable.findDocument(currentAccount, stickerId);
+            if (emojiDoc != null) {
+                return emojiDoc;
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private void resolveStickerDocumentFallback(long stickerId) {
+        if (stickerId == 0L) {
+            notifyLoadFailed();
+            return;
+        }
+        TLRPC.Document cached = findCachedStickerDocument(stickerId);
+        if (cached != null) {
+            applyStickerDocument(cached);
+            return;
+        }
+        stickerResolveInFlight = true;
+        try {
+            AnimatedEmojiDrawable.getDocumentFetcher(currentAccount).fetchDocument(stickerId, doc -> {
+                if (imageSeted) {
+                    return;
+                }
+                if (doc != null) {
+                    applyStickerDocument(doc);
+                } else {
+                    notifyLoadFailed();
+                }
+            });
+        } catch (Throwable ignored) {
+            notifyLoadFailed();
+        }
+    }
+
+    private void applyStickerDocument(@NonNull TLRPC.Document document) {
+        if (imageReceiver == null) {
+            return;
+        }
+        imageSeted = true;
+        stickerResolveInFlight = false;
+        stickerResolveFailed = false;
+
+        boolean isWebmSticker = MessageObject.isVideoStickerDocument(document) || "video/webm".equals(document.mime_type);
+        boolean isAnimatedTgs = MessageObject.isAnimatedStickerDocument(document, true) || "application/x-tgsticker".equals(document.mime_type);
+        boolean useHd = highRes || transparentBackground || type == TYPE_PROFILE;
+        String sizePrefix = useHd ? "512_512" : ((isPremium && type == TYPE_SMALL) ? "100_100" : "256_256");
+
+        String filter;
+        String thumbFilter = null;
+        TLRPC.Document thumbDoc = null;
+        TLRPC.PhotoSize thumbSize = FileLoader.getClosestPhotoSizeWithSize(document.thumbs, 90);
+        ImageLocation thumbLocation = null;
+
+        if (type == TYPE_STATIC) {
+            filter = (isWebmSticker || isAnimatedTgs) ? (sizePrefix + "_firstframe") : sizePrefix;
+            if (thumbSize != null) {
+                thumbLocation = ImageLocation.getForDocument(thumbSize, document);
+            }
+        } else {
+            filter = isWebmSticker ? (sizePrefix + "_" + org.telegram.messenger.ImageLoader.AUTOPLAY_FILTER) : sizePrefix;
+            if (thumbSize != null) {
+                thumbLocation = ImageLocation.getForDocument(thumbSize, document);
+            } else if (isWebmSticker || isAnimatedTgs) {
+                thumbDoc = document;
+                thumbLocation = ImageLocation.getForDocument(thumbDoc);
+                thumbFilter = "100_100_firstframe";
+            }
+        }
+
+        String ext = isWebmSticker ? "webm" : (isAnimatedTgs ? "tgs" : "webp");
+        SvgHelper.SvgDrawable svgThumb = DocumentObject.getSvgThumb(document, Theme.key_windowBackgroundWhiteGrayIcon, 0.2f);
+        imageReceiver.setAllowLoadingOnAttachedOnly(false);
+        imageReceiver.setImage(ImageLocation.getForDocument(document), filter, thumbLocation, thumbFilter, null, null, svgThumb, 0, ext, document, 0);
+        if (type == TYPE_STATIC) {
+            String preloadFilter = isWebmSticker ? (sizePrefix + "_" + org.telegram.messenger.ImageLoader.AUTOPLAY_FILTER) : sizePrefix;
+            stickerPreloadImageReceiver.setImage(ImageLocation.getForDocument(document), preloadFilter, null, null, null, 0, ext, document, 0);
+        }
+        applyPlaybackSettings(false);
+        if (!parents.isEmpty() && !imageReceiver.isAttachedToWindow()) {
+            imageReceiver.onAttachedToWindow();
+        }
+        invalidate();
     }
 
     @Override
@@ -313,7 +487,8 @@ public class VectorAvatarThumbDrawable extends Drawable implements AnimatedEmoji
         }
         if (sizeStickerMarkup != null) {
             NotificationCenter.getInstance(currentAccount).addWeakObserver(this, NotificationCenter.groupStickersDidLoad);
-            if (!imageSeted) {
+            NotificationCenter.getInstance(currentAccount).addWeakObserver(this, NotificationCenter.stickersDidLoad);
+            if (!imageSeted && !stickerResolveInFlight) {
                 setImage();
             }
         }
@@ -336,6 +511,7 @@ public class VectorAvatarThumbDrawable extends Drawable implements AnimatedEmoji
         }
         if (sizeStickerMarkup != null) {
             NotificationCenter.getInstance(currentAccount).removeObserver(this, NotificationCenter.groupStickersDidLoad);
+            NotificationCenter.getInstance(currentAccount).removeObserver(this, NotificationCenter.stickersDidLoad);
         }
     }
 
@@ -366,7 +542,7 @@ public class VectorAvatarThumbDrawable extends Drawable implements AnimatedEmoji
 
     @Override
     public void didReceivedNotification(int id, int account, Object... args) {
-        if (id == NotificationCenter.groupStickersDidLoad) {
+        if (id == NotificationCenter.groupStickersDidLoad || id == NotificationCenter.stickersDidLoad) {
             if (!imageSeted) {
                 setImage();
                 return;

@@ -22,8 +22,6 @@ import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.RadioButton;
-import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
@@ -41,6 +39,7 @@ import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
 import org.telegram.ui.ActionBar.SimpleActionBarMenuItem;
 import org.telegram.ui.ActionBar.Theme;
+import org.telegram.ui.Cells.RadioColorCell;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.EditTextBoldCursor;
 import org.telegram.ui.Components.LayoutHelper;
@@ -72,7 +71,7 @@ public class EveTestResultFragment extends BaseFragment {
     private static final int TAB_OVERVIEW = 0;
     private static final int TAB_REVIEW = 1;
     private static final int TAB_LEADERBOARD = 2;
-    private static final int TABS_BAR_HEIGHT_DP = 44;
+    private static final int TABS_BAR_HEIGHT_DP = EveAdminUiChrome.TABS_BAR_HEIGHT_DP;
 
     private static final int FILTER_ALL = 0;
     private static final int FILTER_CORRECT = 1;
@@ -174,9 +173,7 @@ public class EveTestResultFragment extends BaseFragment {
 
     private EveAdminUiChrome.Chrome chrome;
     private UniversalRecyclerView listView;
-    @Nullable private FrameLayout tabsContainer;
-    @Nullable private ViewPagerFixed.TabsView resultTabsView;
-    @Nullable private View tabsDividerView;
+    @Nullable private EveAdminUiChrome.PinnedTabs pinnedTabs;
     @Nullable private SimpleActionBarMenuItem langMenuItem;
 
     private boolean preferHindi = safeIsHindiSelected();
@@ -289,7 +286,23 @@ public class EveTestResultFragment extends BaseFragment {
                 this::onThemeColorsUpdated
         );
         listView = chrome.listView;
-        setupPinnedResultTabs(context);
+        pinnedTabs = EveAdminUiChrome.attachPinnedTabs(
+                context,
+                chrome,
+                simpleActionBar,
+                getResourceProvider(),
+                new String[] { "Overview", "Review", "Leaderboard" },
+                currentTab,
+                page -> {
+                    if (page != null && page >= TAB_OVERVIEW && page <= TAB_LEADERBOARD && currentTab != page) {
+                        currentTab = page;
+                        updateList();
+                        if (listView != null) {
+                            listView.scrollToPosition(0);
+                        }
+                    }
+                }
+        );
 
         if (simpleActionBar != null) {
             SimpleActionBarMenu menu = simpleActionBar.createMenu();
@@ -315,88 +328,10 @@ public class EveTestResultFragment extends BaseFragment {
         return chrome.rootView;
     }
 
-    private void setupPinnedResultTabs(Context context) {
-        if (chrome == null || chrome.rootView == null) {
-            return;
-        }
-        Theme.ResourcesProvider rp = getResourceProvider();
-        tabsContainer = new FrameLayout(context);
-        tabsContainer.setClickable(true);
-
-        resultTabsView = new ViewPagerFixed.TabsView(context, true, ViewPagerFixed.SELECTOR_TYPE_BUBBLE_STYLE, rp);
-        resultTabsView.setColors(
-                Theme.key_windowBackgroundWhiteBlueText,
-                Theme.key_windowBackgroundWhiteBlueText,
-                Theme.key_windowBackgroundWhiteGrayText,
-                Theme.key_listSelector,
-                Theme.key_windowBackgroundWhite
-        );
-        String[] labels = new String[] { "Overview", "Review", "Leaderboard" };
-        for (int i = 0; i < labels.length; i++) {
-            resultTabsView.addTab(i, labels[i]);
-        }
-        resultTabsView.finishAddingTabs();
-        resultTabsView.setDelegate(new ViewPagerFixed.TabsView.TabsViewDelegate() {
-            @Override
-            public void onPageSelected(int page, boolean forward) {
-                if (page >= TAB_OVERVIEW && page <= TAB_LEADERBOARD && currentTab != page) {
-                    currentTab = page;
-                    updateList();
-                    if (listView != null) {
-                        listView.scrollToPosition(0);
-                    }
-                }
-            }
-        });
-        tabsContainer.addView(resultTabsView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
-
-        tabsDividerView = new View(context);
-        tabsContainer.addView(tabsDividerView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 1, Gravity.BOTTOM));
-
-        int initialTop = AndroidUtilities.statusBarHeight + ActionBar.getCurrentActionBarHeight();
-        FrameLayout.LayoutParams lp = LayoutHelper.createFrame(
-                LayoutHelper.MATCH_PARENT, TABS_BAR_HEIGHT_DP, Gravity.TOP, 0, 0, 0, 0);
-        lp.topMargin = initialTop;
-        int insertIdx = simpleActionBar != null ? chrome.rootView.indexOfChild(simpleActionBar) : chrome.rootView.getChildCount();
-        if (insertIdx < 0) {
-            insertIdx = chrome.rootView.getChildCount();
-        }
-        chrome.rootView.addView(tabsContainer, insertIdx, lp);
-        chrome.setExtraTopInsetPx(dp(TABS_BAR_HEIGHT_DP));
-
-        if (simpleActionBar != null) {
-            simpleActionBar.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
-                if (tabsContainer == null) return;
-                int topY = Math.max(AndroidUtilities.statusBarHeight + ActionBar.getCurrentActionBarHeight(), b);
-                ViewGroup.MarginLayoutParams mlp = (ViewGroup.MarginLayoutParams) tabsContainer.getLayoutParams();
-                if (mlp != null && mlp.topMargin != topY) {
-                    mlp.topMargin = topY;
-                    tabsContainer.post(() -> {
-                        if (tabsContainer != null) {
-                            tabsContainer.requestLayout();
-                        }
-                    });
-                }
-            });
-        }
-        updateTabsColors();
-    }
-
-    private void updateTabsColors() {
-        Theme.ResourcesProvider rp = getResourceProvider();
-        if (tabsContainer != null) {
-            tabsContainer.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite, rp));
-        }
-        if (tabsDividerView != null) {
-            tabsDividerView.setBackgroundColor(Theme.getColor(Theme.key_divider, rp));
-        }
-        if (resultTabsView != null) {
-            resultTabsView.updateColors();
-        }
-    }
-
     private void onThemeColorsUpdated() {
-        updateTabsColors();
+        if (pinnedTabs != null) {
+            pinnedTabs.updateColors();
+        }
         if (listView != null && listView.adapter != null) {
             listView.adapter.notifyDataSetChanged();
         }
@@ -897,35 +832,57 @@ public class EveTestResultFragment extends BaseFragment {
     }
 
     public static final String[] REPORT_REASONS = new String[] {
-            "Wrong Question",
-            "No Solution",
-            "Wrong Translation",
+            "Wrong Answer Key",
+            "Wrong or Unclear Question",
+            "Wrong Translation (EN / HI)",
+            "Wrong or Missing Solution",
             "Out of Syllabus",
-            "Formatting Issues",
+            "Typo / Formatting Issue",
             "Other"
     };
 
-    public static RadioGroup buildReportReasonGroup(Context context, String[] reasons, int[] pickedIdx, int textColor) {
-        RadioGroup reasonGroup = new RadioGroup(context);
-        reasonGroup.setOrientation(RadioGroup.VERTICAL);
+    public static LinearLayout buildReportReasonGroup(Context context, String[] reasons, int[] pickedIdx, int unusedTextColor) {
+        return buildReportReasonGroup(context, reasons, pickedIdx, null);
+    }
+
+    public static LinearLayout buildReportReasonGroup(
+            Context context,
+            String[] reasons,
+            int[] pickedIdx,
+            @Nullable Theme.ResourcesProvider rp) {
+        LinearLayout reasonGroup = new LinearLayout(context);
+        reasonGroup.setOrientation(LinearLayout.VERTICAL);
         pickedIdx[0] = 0;
+        int uncheckedColor = Theme.getColor(Theme.key_radioBackground, rp);
+        int checkedColor = Theme.getColor(Theme.key_radioBackgroundChecked, rp);
         for (int i = 0; i < reasons.length; i++) {
-            RadioButton rb = new RadioButton(context);
-            rb.setId(i + 1);
-            rb.setText(reasons[i]);
-            rb.setTextColor(textColor);
-            if (i == 0) {
-                rb.setChecked(true);
-            }
-            reasonGroup.addView(rb);
+            final int idx = i;
+            RadioColorCell cell = new RadioColorCell(context, rp);
+            cell.heightDp = 46;
+            cell.setCheckColor(uncheckedColor, checkedColor);
+            cell.setTextAndValue(reasons[i], i == 0);
+            cell.setBackground(Theme.getSelectorDrawable(false));
+            cell.setOnClickListener(v -> selectReportReason(reasonGroup, idx, pickedIdx, true));
+            reasonGroup.addView(cell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
         }
-        reasonGroup.setOnCheckedChangeListener((group, checkedId) -> {
-            int idx = checkedId - 1;
-            if (idx >= 0 && idx < reasons.length) {
-                pickedIdx[0] = idx;
-            }
-        });
         return reasonGroup;
+    }
+
+    public static void selectReportReason(
+            @Nullable LinearLayout reasonGroup,
+            int index,
+            @NonNull int[] pickedIdx,
+            boolean animated) {
+        if (reasonGroup == null || index < 0 || index >= reasonGroup.getChildCount()) {
+            return;
+        }
+        pickedIdx[0] = index;
+        for (int i = 0; i < reasonGroup.getChildCount(); i++) {
+            View child = reasonGroup.getChildAt(i);
+            if (child instanceof RadioColorCell) {
+                ((RadioColorCell) child).setChecked(i == index, animated);
+            }
+        }
     }
 
     public void showReportDialog(EveExamModels.AttemptAnswerReview ans) {
@@ -936,23 +893,17 @@ public class EveTestResultFragment extends BaseFragment {
         final int[] pickedIdx = { 0 };
         LinearLayout box = new LinearLayout(activity);
         box.setOrientation(LinearLayout.VERTICAL);
-        int pad = dp(16);
-        box.setPadding(pad, dp(8), pad, 0);
+        box.setPadding(0, dp(4), 0, 0);
 
-        RadioGroup reasonGroup = buildReportReasonGroup(
-                activity,
-                reasons,
-                pickedIdx,
-                Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp)
-        );
-        box.addView(reasonGroup);
+        LinearLayout reasonGroup = buildReportReasonGroup(activity, reasons, pickedIdx, rp);
+        box.addView(reasonGroup, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
         EditTextBoldCursor commentInput = new EditTextBoldCursor(activity);
         commentInput.setHint("Optional details (up to 500 chars)");
-        commentInput.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
-        commentInput.setHintTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteHintText, rp));
-        commentInput.setCursorColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp));
-        box.addView(commentInput, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 8, 0, 0));
+        commentInput.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, rp));
+        commentInput.setHintTextColor(Theme.getColor(Theme.key_dialogTextHint, rp));
+        commentInput.setCursorColor(Theme.getColor(Theme.key_radioBackgroundChecked, rp));
+        box.addView(commentInput, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 20, 8, 20, 4));
 
         ScrollView scroll = new ScrollView(activity);
         scroll.addView(box);

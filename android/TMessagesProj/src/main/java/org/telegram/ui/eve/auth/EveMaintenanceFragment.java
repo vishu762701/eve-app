@@ -318,8 +318,8 @@ public class EveMaintenanceFragment extends BaseFragment {
         visualContainer.addView(visualAvatarView, LayoutHelper.createFrame(VISUAL_SIZE_DP, VISUAL_SIZE_DP, Gravity.CENTER));
 
         visualEmojiView = EveAnimatedEmojiHelper.createEmojiTextView(context);
-        visualEmojiView.setCacheType(org.telegram.ui.Components.AnimatedEmojiDrawable.CACHE_TYPE_AVATAR_CONSTRUCTOR_PREVIEW2);
-        visualEmojiView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 96);
+        visualEmojiView.setCacheType(org.telegram.ui.Components.AnimatedEmojiDrawable.CACHE_TYPE_EVE_VISUAL_HD);
+        visualEmojiView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 112);
         visualEmojiView.setGravity(Gravity.CENTER);
         visualEmojiView.setVisibility(View.GONE);
         visualContainer.addView(visualEmojiView, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER));
@@ -604,19 +604,39 @@ public class EveMaintenanceFragment extends BaseFragment {
                 visualEmojiView.setVisibility(View.GONE);
             }
             visualAvatarView.setVisibility(View.VISIBLE);
-            EveAdminAvatarChrome.bindTransparentAnimatedVisual(
+            boolean bound = EveAdminAvatarChrome.bindTransparentAnimatedVisual(
                     visualAvatarView,
                     "eve_maintenance_visual",
                     maintenanceAvatarEmoji,
                     VISUAL_SIZE_DP,
-                    getResourceProvider());
-        } else if (!hasUrl && hasEmoji && visualEmojiView != null) {
+                    getResourceProvider(),
+                    () -> {
+                        if (!destroyed) {
+                            bindFallbackVisual(hasUrl);
+                        }
+                    });
+            if (!bound) {
+                bindFallbackVisual(hasUrl);
+            }
+        } else if (!hasUrl && hasEmoji && !isAnimDescriptor && visualEmojiView != null) {
             defaultLottieView.stopAnimation();
             defaultLottieView.setVisibility(View.GONE);
             visualAvatarView.setVisibility(View.GONE);
             visualEmojiView.setVisibility(View.VISIBLE);
             EveAnimatedEmojiHelper.bindText(visualEmojiView, maintenanceAvatarEmoji);
-        } else if (hasUrl || hasEmoji) {
+        } else {
+            bindFallbackVisual(hasUrl || (hasEmoji && !isAnimDescriptor));
+        }
+    }
+
+    private void bindFallbackVisual(boolean allowImageFallback) {
+        if (visualAvatarView == null || defaultLottieView == null) {
+            return;
+        }
+        boolean hasUrl = !TextUtils.isEmpty(maintenanceAvatarUrl);
+        boolean isAnimDescriptor = EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(maintenanceAvatarEmoji) != null;
+        boolean hasPlainEmoji = !TextUtils.isEmpty(maintenanceAvatarEmoji) && !isAnimDescriptor;
+        if (allowImageFallback && (hasUrl || hasPlainEmoji)) {
             defaultLottieView.stopAnimation();
             defaultLottieView.setVisibility(View.GONE);
             if (visualEmojiView != null) {
@@ -629,23 +649,23 @@ public class EveMaintenanceFragment extends BaseFragment {
                     "eve_maintenance_visual",
                     "Maintenance",
                     maintenanceAvatarUrl,
-                    maintenanceAvatarEmoji,
+                    hasPlainEmoji ? maintenanceAvatarEmoji : "",
                     4,
                     VISUAL_SIZE_DP,
                     getResourceProvider());
-        } else {
-            visualAvatarView.setVisibility(View.GONE);
-            if (visualEmojiView != null) {
-                visualEmojiView.setVisibility(View.GONE);
-            }
-            defaultLottieView.setVisibility(View.VISIBLE);
-            try {
-                defaultLottieView.setAnimation(R.raw.utyan_empty, VISUAL_SIZE_DP, VISUAL_SIZE_DP);
-                defaultLottieView.setAutoRepeat(true);
-                defaultLottieView.playAnimation();
-            } catch (Throwable ignored) {
-                // Robolectric library unit tests omit assets/lottie_meta.bin.
-            }
+            return;
+        }
+        visualAvatarView.setVisibility(View.GONE);
+        if (visualEmojiView != null) {
+            visualEmojiView.setVisibility(View.GONE);
+        }
+        defaultLottieView.setVisibility(View.VISIBLE);
+        try {
+            defaultLottieView.setAnimation(R.raw.utyan_empty, VISUAL_SIZE_DP, VISUAL_SIZE_DP);
+            defaultLottieView.setAutoRepeat(true);
+            defaultLottieView.playAnimation();
+        } catch (Throwable ignored) {
+            // Robolectric library unit tests omit assets/lottie_meta.bin.
         }
     }
 

@@ -701,7 +701,7 @@ public class ChatActivity extends BaseFragment implements
     private String eveAppliedWallpaperUrl = "";
     private Drawable eveCustomWallpaperDrawable;
 
-    private boolean isEveStudentAnnouncementsLock() {
+    public boolean isEveStudentAnnouncementsLock() {
         return eveAnnouncementsOverride
                 && !org.telegram.ui.eve.admin.EveAdminConfig.isAdminAvailable();
     }
@@ -7954,7 +7954,7 @@ public class ChatActivity extends BaseFragment implements
                 }
             }
         };
-        chatActivityEnterView.setVisibility(View.VISIBLE);
+        chatActivityEnterView.setVisibility(isEveStudentAnnouncementsLock() ? View.GONE : View.VISIBLE);
         chatActivityEnterView.getEditField().adaptiveCreateLinkDialog = true;
         if (chatMode == MODE_EDIT_BUSINESS_LINK) {
             chatActivityEnterView.setDelegate(new ChatActivityEnterView.ChatActivityEnterViewDelegate() {
@@ -8047,7 +8047,10 @@ public class ChatActivity extends BaseFragment implements
             chatActivityEnterView.setFieldText(textToSet);
             textToSet = null;
         }
-        if (inPreviewMode || isInsideContainer) {
+        if (isEveStudentAnnouncementsLock()) {
+            chatActivityEnterView.setVisibility(View.GONE);
+            chatActivityEnterView.setEnabled(false);
+        } else if (inPreviewMode || isInsideContainer) {
             chatActivityEnterView.setVisibility(View.INVISIBLE);
         }
         if (!ChatObject.isChannel(currentChat) || currentChat.megagroup) {
@@ -19413,7 +19416,7 @@ public class ChatActivity extends BaseFragment implements
             } else if (currentEncryptedChat instanceof TLRPC.TL_encryptedChat) {
                 bottomOverlay.setVisibility(View.INVISIBLE);
                 if (!inPreviewMode && !isInsideContainer && chatMode != MODE_SAVED) {
-                    chatActivityEnterView.setVisibility(View.VISIBLE);
+                    chatActivityEnterView.setVisibility(isEveStudentAnnouncementsLock() ? View.GONE : View.VISIBLE);
                 }
             }
             checkRaiseSensors();
@@ -22432,7 +22435,7 @@ public class ChatActivity extends BaseFragment implements
 
                 bottomChannelButtonsLayout.setVisibility(View.GONE);
                 if (!isInsideContainer) {
-                    chatActivityEnterView.setVisibility(View.VISIBLE);
+                    chatActivityEnterView.setVisibility(isEveStudentAnnouncementsLock() ? View.GONE : View.VISIBLE);
                 }
                 chatActivityEnterView.setBotInfo(botInfo);
             }
@@ -28717,11 +28720,19 @@ public class ChatActivity extends BaseFragment implements
             invalidateChatListViewTopPadding();
         } else {
             bottomViewsVisibilityController.setViewVisible(MESSAGE_SEARCH_CONTAINER, false, true);
-            if (isEveStudentAnnouncementsLock() && chatInputViewsContainer != null) {
-                chatInputViewsContainer.drawInputBackground = true;
-                chatInputViewsContainer.setVisibility(View.VISIBLE);
+            if (isEveStudentAnnouncementsLock()) {
+                if (chatInputViewsContainer != null) {
+                    chatInputViewsContainer.drawInputBackground = true;
+                    chatInputViewsContainer.setVisibility(View.VISIBLE);
+                }
+                chatActivityEnterView.setFieldFocused(false);
+                chatActivityEnterView.setVisibility(View.GONE);
+                chatActivityEnterView.setEnabled(false);
+                chatActivityEnterView.closeKeyboard();
+                chatActivityEnterView.hidePopup(false);
+            } else {
+                chatActivityEnterView.setVisibility(View.VISIBLE);
             }
-            chatActivityEnterView.setVisibility(View.VISIBLE);
 
             if (searchExpandAnimator != null) {
                 searchExpandAnimator.removeAllListeners();
@@ -28759,6 +28770,25 @@ public class ChatActivity extends BaseFragment implements
             if (isInsideContainer || forceNoBottom) {
                 bottomChannelButtonsLayout.setVisibility(View.GONE);
                 chatActivityEnterView.setVisibility(View.GONE);
+            } else if (isEveStudentAnnouncementsLock()) {
+                bottomChannelButtonsLayout.setVisibility(View.VISIBLE);
+                chatActivityEnterView.setFieldFocused(false);
+                chatActivityEnterView.setVisibility(View.GONE);
+                chatActivityEnterView.setEnabled(false);
+                chatActivityEnterView.closeKeyboard();
+                chatActivityEnterView.hidePopup(false);
+                if (suggestEmojiPanel != null) {
+                    suggestEmojiPanel.forceClose();
+                }
+                if (attachItem != null) {
+                    attachItem.setVisibility(View.GONE);
+                }
+                if (otherIcon != null) {
+                    otherIcon.setIconVisible(false);
+                }
+                if (headerItem != null) {
+                    headerItem.setVisibility(View.VISIBLE);
+                }
             } else if (isReport()) {
                 bottomChannelButtonsLayout.setVisibility(View.VISIBLE);
                 chatActivityEnterView.setVisibility(View.INVISIBLE);
@@ -28766,7 +28796,7 @@ public class ChatActivity extends BaseFragment implements
                     currentChat != null && (!ChatObject.isMonoForum(currentChat) || !isSubscriberSuggestions) && ((ChatObject.isNotInChat(currentChat) && !UserObject.isBotForum(currentUser) || !ChatObject.canWriteToChat(currentChat)) && (currentChat.join_to_send || !isThreadChat() || ChatObject.isForum(currentChat)) || forumTopic != null && forumTopic.closed && !ChatObject.canManageTopic(currentAccount, currentChat, forumTopic) || shouldDisplaySwipeToLeftToReplyInForum()) ||
                     currentUser != null && (UserObject.isDeleted(currentUser) || userBlocked || UserObject.isReplyUser(currentUser))) {
                 if (chatActivityEnterView.isEditingMessage()) {
-                    chatActivityEnterView.setVisibility(View.VISIBLE);
+                    chatActivityEnterView.setVisibility(isEveStudentAnnouncementsLock() ? View.GONE : View.VISIBLE);
                     // AndroidUtilities.updateViewShow(bottomChannelButtonsLayout, false, false, true);
                     bottomChannelButtonsLayout.setVisibility(View.INVISIBLE);
                     chatActivityEnterView.setFieldFocused();
@@ -28796,7 +28826,7 @@ public class ChatActivity extends BaseFragment implements
                     chatActivityEnterView.setVisibility(View.INVISIBLE);
                 } else {
                     bottomChannelButtonsLayout.setVisibility(View.INVISIBLE);
-                    chatActivityEnterView.setVisibility(View.VISIBLE);
+                    chatActivityEnterView.setVisibility(isEveStudentAnnouncementsLock() ? View.GONE : View.VISIBLE);
                 }
             }
             if (topViewWasVisible == 1) {
@@ -28806,7 +28836,7 @@ public class ChatActivity extends BaseFragment implements
         }
         if (sentBotStart) {
             bottomChannelButtonsLayout.setVisibility(View.GONE);
-            chatActivityEnterView.setVisibility(View.VISIBLE);
+            chatActivityEnterView.setVisibility(isEveStudentAnnouncementsLock() ? View.GONE : View.VISIBLE);
             chatActivityEnterView.setBotInfo(botInfo);
         }
 
@@ -33669,7 +33699,7 @@ public class ChatActivity extends BaseFragment implements
         }
 
         mentionContainer.getAdapter().setNeedBotContext(false);
-        chatActivityEnterView.setVisibility(View.VISIBLE);
+        chatActivityEnterView.setVisibility(isEveStudentAnnouncementsLock() ? View.GONE : View.VISIBLE);
         showFieldPanelForEdit(true, messageObject);
         updateBottomOverlay();
         if (!asSuggestion) {

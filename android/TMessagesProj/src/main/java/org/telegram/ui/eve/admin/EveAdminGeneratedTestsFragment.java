@@ -26,6 +26,7 @@ import org.telegram.ui.ActionBar.ActionBarMenuItem;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
+import org.telegram.ui.ActionBar.SimpleActionBarMenuItem;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Cells.NotificationsCheckCell;
 import org.telegram.ui.Cells.TextSettingsCell;
@@ -278,7 +279,8 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
             searchItem.setSearchFieldHint(scopedExam != null ? "Search mock tests" : "Search exams");
             menu.addItem(MENU_ADD, R.drawable.msg_add, getResourceProvider());
             if (scopedExam != null) {
-                ActionBarMenuItem moreItem = menu.addItem(MENU_MORE, R.drawable.ic_ab_other, getResourceProvider());
+                SimpleActionBarMenuItem moreItem = menu.addItem(MENU_MORE, R.drawable.ic_ab_other, getResourceProvider());
+                moreItem.setContentDescription("More options");
                 moreItem.addSubItem(SUB_APPLY_DP_ALL, R.drawable.msg_photos, "Apply DP to All Mock Tests");
                 moreItem.addSubItem(SUB_BULK_DP_PLAYBACK, R.drawable.msg_emoji_activities, "DP Animation for All Tests");
             }

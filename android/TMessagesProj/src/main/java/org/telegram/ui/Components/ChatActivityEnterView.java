@@ -6349,7 +6349,19 @@ public class ChatActivityEnterView extends FrameLayout implements
         sendRoundEnabled = true;
         sendVoiceEnabled = true;
 
-        if (chat != null) {
+        if (parentFragment != null && parentFragment.isEveStudentAnnouncementsLock()) {
+            audioVideoButtonContainerForbidden = true;
+            stickersEnabled = false;
+            sendPlainEnabled = false;
+            sendRoundEnabled = false;
+            sendVoiceEnabled = false;
+            emojiButtonRestricted = true;
+            emojiButtonAlpha = 0.5f;
+            updateEmojiButtonParams();
+            if (emojiView != null) {
+                emojiView.setStickersBanned(true, true, -dialog_id);
+            }
+        } else if (chat != null) {
             audioVideoButtonContainerForbidden = !(ChatObject.canSendVoice(chat) || (ChatObject.canSendRoundVideo(chat) && hasRecordVideo));
             stickersEnabled = ChatObject.canSendStickers(chat);
             sendPlainEnabled = ChatObject.canSendPlain(chat);
@@ -6518,7 +6530,9 @@ public class ChatActivityEnterView extends FrameLayout implements
             updateSendAsButton(parentFragment != null && parentFragment.getFragmentBeginToShow());
         }
         if (emojiView != null) {
-            emojiView.allowEmojisForNonPremium(org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(dialog_id));
+            boolean isVirtual = org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(dialog_id);
+            emojiView.allowEmojisForNonPremium(isVirtual);
+            emojiView.setAllowPremiumStickers(isVirtual);
         }
     }
 
@@ -11511,7 +11525,9 @@ public class ChatActivityEnterView extends FrameLayout implements
             emojiView.updateColors();
         }
         emojiView.setAllow(allowStickers, allowGifs, true);
-        emojiView.allowEmojisForNonPremium(org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(dialog_id));
+        boolean isVirtual = org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(dialog_id);
+        emojiView.allowEmojisForNonPremium(isVirtual);
+        emojiView.setAllowPremiumStickers(isVirtual);
         emojiView.setVisibility(GONE);
         emojiView.setShowing(false);
         if (windowInsetsInAppController != null) {

@@ -1194,6 +1194,10 @@ public final class EveVirtualChatTransport {
     public void sendMessage(int account, @NonNull SendMessagesHelper.SendMessageParams params) {
         final long dialogId = params.peer;
         final RoomSessionState state = stateFor(dialogId);
+        if (EveVirtualPeerRegistry.ANNOUNCEMENTS_ROOM_ID.equals(state.roomId)
+                && !EveVirtualPeerRegistry.isCurrentUserRoomAdmin()) {
+            return;
+        }
         final boolean isScheduled = params.scheduleDate > 0;
         final JSONObject payload = new JSONObject();
         final String localPath = !TextUtils.isEmpty(params.path) ? params.path : null;
