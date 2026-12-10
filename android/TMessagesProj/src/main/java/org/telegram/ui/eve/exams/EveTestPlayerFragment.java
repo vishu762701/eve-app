@@ -1228,7 +1228,7 @@ public class EveTestPlayerFragment extends BaseFragment {
         if (ApplicationLoader.applicationContext != null) {
             try {
                 String label = LocaleController.getString(R.string.EveSubmitTest);
-                if (!TextUtils.isEmpty(label)) {
+                if (!TextUtils.isEmpty(label) && !label.startsWith("LOC_ERR")) {
                     return label;
                 }
             } catch (Throwable ignored) {
