@@ -19,7 +19,7 @@ isolated Google Sign-In strictly to server-verified `EveHiddenAdminPortalFragmen
   - Silent Student Auth: `EveAuthManager` syncs anonymous token + Telegram ID post-Frame-1 (`EveExamRepository`, `EvePremiumRepository`, `EveNotificationHelper`, `EveVirtualChatTransport`).
   - Identity & Logout: retired `ensureLocalUiUser` across UI; `LogoutActivity` uses `performLogout(1)` -> `IntroActivity`/next account.
   - Admin Isolation: cut student Google prompts; `EveHiddenAdminPortalFragment` & `EveAdminControlCenterActivity` fail closed & lock to student.
-  - Checks: updated `EveAuthSuiteTest`, `EveTelegramDualSessionTest`, `EveStartupOptimizationTest`, `OfficialTelegramLoginTest`; Python `35/35` & backend `467/467` pass; CI pending.
+  - Checks: tests updated (`35/35` Py, `467/467` BE); CI [48520351838](https://github.com/vishu762701/eve-app/actions/runs/48520351838) (`1196e671`) `EveVirtualChatTransport.java:186` fixed.
 - **`STARTUP THREADING, CACHE COALESCING & UI DEDUP` COMMITTED**:
   - Pre-Frame-1 (`EveAuthManager`, `LaunchActivity`): removed ctor `ensureInitialized()`, fast-pathed cached profile checks, deferred sync post-Frame-1.
   - Pool & Cache (`EveExamRepository`, `EveAdminRepoCore`): pure in-memory `getCachedAnnouncementChannelSummary`, disk hydration in `hydrateFromDiskCache`, `fanoutExecutor`.

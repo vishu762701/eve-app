@@ -183,7 +183,7 @@ public final class EveVirtualChatTransport {
                 FirebaseUser user = auth.getCurrentUser();
                 if (user == null) {
                     final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
-                    auth.ensureStudentSessionSilently(account, new org.telegram.ui.eve.auth.EveAuthManager.AuthCallback() {
+                    auth.ensureStudentSessionSilently(UserConfig.selectedAccount, new org.telegram.ui.eve.auth.EveAuthManager.AuthCallback() {
                         @Override
                         public void onSuccess(@NonNull org.telegram.ui.eve.auth.EveUserProfile profile,
                                               @NonNull org.telegram.ui.eve.auth.EveAuthCoordinator.SyncOutcome syncOutcome) {
