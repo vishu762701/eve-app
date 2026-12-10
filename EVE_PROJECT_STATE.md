@@ -1,9 +1,9 @@
 # EVE Project State
 
 ## Current Work Position
-**MAINTENANCE & PICKER POLISH + VISUAL POOL PUSHING FOR CI.**
-Backgroundless picker (`AvatarConstructorFragment`), crisp `172dp`/`132dp` chat-grade stickers,
-0 DP flash, centered smart tap effects, `clockOffsetMs` timer continuity, & random visual pool.
+**STARTUP THREADING, CACHE COALESCING & UI DEDUP PUSHING FOR CI.**
+Deferred `EveAuthManager` pre-Frame-1 Firebase init, pure in-memory channel summary,
+single-flight 25s TTL coalescing, non-blocking `fanoutExecutor`, & `DialogsActivity` diffing.
 
 ## A. Project Identity
 - Repo: https://github.com/vishu762701/eve-app (`main`). Upstream Telegram: `21f7d109da6ab3506c9e9577f98c6a38771ab335`.
@@ -13,7 +13,12 @@ Backgroundless picker (`AvatarConstructorFragment`), crisp `172dp`/`132dp` chat-
 - Live Worker: https://eve-backend.anyqueairdrop.workers.dev (D1 `0001`–`0050`; deployed `47801340712` on `e0d7fe9a`).
 
 ## B. Recent Missions (max 6 lines each; older in docs/archive/EVE_PROJECT_STATE_ARCHIVE.md)
-- **`MAINTENANCE & PICKER POLISH + VISUAL POOL` COMMITTED** (`c9ffa1c1`..`29f3ffa9`):
+- **`STARTUP THREADING, CACHE COALESCING & UI DEDUP` COMMITTED**:
+  - Pre-Frame-1 (`EveAuthManager`, `LaunchActivity`): removed ctor `ensureInitialized()`, fast-pathed cached profile checks, deferred sync post-Frame-1.
+  - Pool & Cache (`EveExamRepository`, `EveAdminRepoCore`): pure in-memory `getCachedAnnouncementChannelSummary`, disk hydration in `hydrateFromDiskCache`, `fanoutExecutor`.
+  - Coalescing & UI (`EveExamRepository`, `DialogsActivity`): single-flight 25s TTL (`fetchAppConfig`/`loadActiveBanners`/`loadAnnouncementChannelSummary`), `[EVE_STARTUP]` logs.
+  - Tests: `EveStartupOptimizationTest` + Python UI purity (`0` errors, debt `3, 7, 12`); awaiting CI & physical device check (`UNVERIFIED`).
+- **`MAINTENANCE & PICKER POLISH + VISUAL POOL` DONE**:
   - Backend (`c9ffa1c1`): added `maintenanceAvatarPool` (`appConfig.ts`, `adminConfig.ts`, no D1 SQL migration needed); `467/467` backend tests pass.
   - Picker (`2713ba46`): hid `chooseBackgroundHint`, `backgroundSelectView`, & circle gradient for Maintenance & Leaderboard (`AvatarConstructorFragment`, `ImageUpdater`, `EveTelegramAvatarPicker`).
   - Maintenance (`f4a868ea`): `172dp`/`132dp` native `BackupImageView` stickers, 0 DP flash, centered `premiumEffectOverlay`, smart tap, `clockOffsetMs` cold-reopen continuity.
