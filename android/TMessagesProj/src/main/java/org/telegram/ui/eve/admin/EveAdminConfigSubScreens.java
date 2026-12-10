@@ -223,6 +223,10 @@ public final class EveAdminConfigSubScreens {
         private static final int ID_TIMER_SPLIT_COLUMNS = 113;
         private static final int ID_TIMER_COMPACT_INLINE = 114;
         private static final int ID_TIMER_SOFT_PILL = 115;
+        private static final int ID_POOL_ADD = 116;
+        private static final int ID_POOL_CLEAR = 117;
+        private static final int ID_POOL_ITEM_BASE = 1000;
+        private static final int MAX_POOL_ITEMS = 20;
 
         private final EveAdminModels.AppConfigModel baseline;
         private final OnConfigSaved onSaved;
@@ -245,6 +249,9 @@ public final class EveAdminConfigSubScreens {
         private boolean adminBypass;
         private String maintenanceAvatarUrl;
         private String maintenanceAvatarEmoji;
+        private final ArrayList<String> baselinePool = new ArrayList<>();
+        private final ArrayList<String> maintenanceAvatarPool = new ArrayList<>();
+        private int replacePoolIndex = -1;
         private boolean saving = false;
         private boolean destroyed = false;
 
@@ -263,6 +270,12 @@ public final class EveAdminConfigSubScreens {
             this.adminBypass = this.baseline.maintenanceAdminBypass;
             this.maintenanceAvatarUrl = this.baseline.maintenanceAvatarUrl != null ? this.baseline.maintenanceAvatarUrl : "";
             this.maintenanceAvatarEmoji = this.baseline.maintenanceAvatarEmoji != null ? this.baseline.maintenanceAvatarEmoji : "";
+            if (this.baseline.maintenanceAvatarPool != null && !this.baseline.maintenanceAvatarPool.isEmpty()) {
+                this.baselinePool.addAll(this.baseline.maintenanceAvatarPool);
+            } else if (!this.maintenanceAvatarEmoji.isEmpty()) {
+                this.baselinePool.add(this.maintenanceAvatarEmoji);
+            }
+            this.maintenanceAvatarPool.addAll(this.baselinePool);
         }
 
         @Override public boolean onFragmentCreate() { return EveAdminConfig.isAdminAvailable() && super.onFragmentCreate(); }
@@ -330,7 +343,7 @@ public final class EveAdminConfigSubScreens {
                 public void onAnimatedEmojiAvatarCaptured(
                         long documentId, int[] backgroundColors, byte[] fallbackPngBytes, String mimeType, @Nullable Bitmap previewBitmap) {
                     String descriptor = EveAnimatedEmojiHelper.encodeAnimatedAvatarDescriptor(documentId, backgroundColors);
-                    uploadMaintenanceVisual(fallbackPngBytes, mimeType, descriptor);
+                    applyPickedPoolDescriptor(descriptor);
                 }
 
                 @Override
@@ -339,7 +352,7 @@ public final class EveAdminConfigSubScreens {
                         int[] backgroundColors, byte[] fallbackPngBytes, String mimeType, @Nullable Bitmap previewBitmap) {
                     String descriptor = EveAnimatedEmojiHelper.encodeAnimatedStickerAvatarDescriptor(
                             stickersetId, stickersetAccessHash, stickersetShortName, stickerId, backgroundColors, null);
-                    uploadMaintenanceVisual(fallbackPngBytes, mimeType, descriptor);
+                    applyPickedPoolDescriptor(descriptor);
                 }
 
                 @Override
@@ -347,6 +360,7 @@ public final class EveAdminConfigSubScreens {
                     removeMaintenanceVisual();
                 }
             });
+            visualPicker.setHideBackgroundPicker(true);
             if (simpleActionBar != null) {
                 SimpleActionBarMenu menu = simpleActionBar.createMenu();
                 menu.addItem(MENU_SAVE, R.drawable.ic_ab_done, rp);
@@ -364,7 +378,8 @@ public final class EveAdminConfigSubScreens {
                     || maintenanceEndAt != baseline.maintenanceEndAt
                     || !bannerType.equals(baseline.maintenanceBannerType)
                     || !timerStyle.equals(org.telegram.ui.eve.auth.EveBackendClient.normalizeMaintenanceTimerStyle(baseline.maintenanceTimerStyle))
-                    || adminBypass != baseline.maintenanceAdminBypass;
+                    || adminBypass != baseline.maintenanceAdminBypass
+                    || !maintenanceAvatarPool.equals(baselinePool);
         }
 
         private void updateSubtitle() {
@@ -473,22 +488,61 @@ public final class EveAdminConfigSubScreens {
             items.add(UItem.asRadio(ID_TIMER_SOFT_PILL, "Soft Pill (Subtle Bold Badge)").setChecked("soft_pill".equals(timerStyle)));
             items.add(UItem.asShadow(null));
 
-            items.add(UItem.asHeader("Screen Visual"));
-            boolean hasVisual = !TextUtils.isEmpty(maintenanceAvatarUrl) || !TextUtils.isEmpty(maintenanceAvatarEmoji);
-            boolean transparentVisualPreview = TextUtils.isEmpty(maintenanceAvatarUrl) && !TextUtils.isEmpty(maintenanceAvatarEmoji);
+            items.add(UItem.asHeader("Random Sticker & Emoji Pool"));
+            for (int i = 0; i < maintenanceAvatarPool.size(); i++) {
+                String itemDesc = maintenanceAvatarPool.get(i);
+                EveAnimatedEmojiHelper.AnimatedAvatarSpec spec = EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(itemDesc);
+                String label;
+                if (spec != null && spec.isSticker) {
+                    label = "Sticker #" + (i + 1);
+                } else if (spec != null) {
+                    label = "Animated Emoji #" + (i + 1);
+                } else {
+                    label = "Emoji #" + (i + 1) + " (" + itemDesc + ")";
+                }
+                items.add(EveAdminUiChrome.AvatarRowCell.Factory.of(
+                        ID_POOL_ITEM_BASE + i,
+                        "maint_pool_" + i,
+                        new EveAdminUiChrome.AvatarRowCell.Payload(
+                                "eve_maint_pool_" + i,
+                                label,
+                                "Tap to preview, replace, or remove",
+                                null,
+                                itemDesc,
+                                4,
+                                "#" + (i + 1),
+                                EveAdminUiChrome.AvatarRowCell.BADGE_BLUE,
+                                true)));
+            }
+            if (maintenanceAvatarPool.size() < MAX_POOL_ITEMS) {
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        ID_POOL_ADD,
+                        IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
+                        R.drawable.msg_sticker,
+                        "Add Sticker / Emoji to Pool",
+                        maintenanceAvatarPool.isEmpty()
+                                ? "Curate stickers/emojis shown randomly to students"
+                                : (maintenanceAvatarPool.size() + " in pool • Students see a random one per reopen"),
+                        "Add"));
+            }
+            if (!maintenanceAvatarPool.isEmpty()) {
+                items.add(UItem.asButton(ID_POOL_CLEAR, R.drawable.msg_delete, "Clear Visual Pool").red());
+            }
+
+            boolean hasPhotoFallback = !TextUtils.isEmpty(maintenanceAvatarUrl);
             items.add(EveAdminUiChrome.AvatarRowCell.Factory.of(
                     ID_VISUAL,
                     "maintenance_visual",
                     new EveAdminUiChrome.AvatarRowCell.Payload(
                             "eve_maintenance_visual",
-                            "Maintenance Visual",
-                            hasVisual ? "Custom Photo, Emoji, or Sticker" : "Default Telegram animation",
+                            "Static Photo Fallback",
+                            hasPhotoFallback ? "Shown only if stickers cannot load" : "Optional photo fallback (uses Telegram duck if empty)",
                             maintenanceAvatarUrl,
-                            maintenanceAvatarEmoji,
+                            "",
                             4,
-                            hasVisual ? "Custom" : "Default",
-                            hasVisual ? EveAdminUiChrome.AvatarRowCell.BADGE_BLUE : EveAdminUiChrome.AvatarRowCell.BADGE_NEUTRAL,
-                            transparentVisualPreview)));
+                            hasPhotoFallback ? "Photo" : "Default",
+                            hasPhotoFallback ? EveAdminUiChrome.AvatarRowCell.BADGE_NEUTRAL : EveAdminUiChrome.AvatarRowCell.BADGE_NEUTRAL,
+                            false)));
             items.add(UItem.asShadow(null));
 
             items.add(UItem.asHeader("Admin Access"));
@@ -523,15 +577,149 @@ public final class EveAdminConfigSubScreens {
                 refresh();
             } else if (item.id == ID_END) {
                 pickEndDateTime();
-            } else if (item.id == ID_VISUAL) {
+            } else if (item.id == ID_POOL_ADD) {
+                replacePoolIndex = -1;
                 if (visualPicker != null) {
-                    boolean hasVisual = !TextUtils.isEmpty(maintenanceAvatarUrl) || !TextUtils.isEmpty(maintenanceAvatarEmoji);
-                    visualPicker.open(hasVisual);
+                    visualPicker.openEmojiStickerConstructor(null);
+                }
+            } else if (item.id == ID_POOL_CLEAR) {
+                maintenanceAvatarPool.clear();
+                maintenanceAvatarEmoji = "";
+                refresh();
+            } else if (item.id >= ID_POOL_ITEM_BASE && item.id < ID_POOL_ITEM_BASE + maintenanceAvatarPool.size()) {
+                openPoolItemOptions(item.id - ID_POOL_ITEM_BASE);
+            } else if (item.id == ID_VISUAL) {
+                replacePoolIndex = -1;
+                if (visualPicker != null) {
+                    boolean hasPhotoFallback = !TextUtils.isEmpty(maintenanceAvatarUrl);
+                    visualPicker.open(hasPhotoFallback);
                 }
             } else if (item.id == ID_BYPASS) {
                 adminBypass = !adminBypass;
                 refresh();
             }
+        }
+
+        private void applyPickedPoolDescriptor(@Nullable String descriptor) {
+            if (destroyed || TextUtils.isEmpty(descriptor)) {
+                replacePoolIndex = -1;
+                return;
+            }
+            String clean = descriptor.trim();
+            if (replacePoolIndex >= 0 && replacePoolIndex < maintenanceAvatarPool.size()) {
+                int dupIdx = maintenanceAvatarPool.indexOf(clean);
+                if (dupIdx >= 0 && dupIdx != replacePoolIndex) {
+                    maintenanceAvatarPool.remove(replacePoolIndex);
+                } else {
+                    maintenanceAvatarPool.set(replacePoolIndex, clean);
+                }
+            } else if (!maintenanceAvatarPool.contains(clean)) {
+                if (maintenanceAvatarPool.size() >= MAX_POOL_ITEMS) {
+                    BulletinFactory.of(this).createErrorBulletin("Pool limit reached (max " + MAX_POOL_ITEMS + " visuals).").show();
+                    replacePoolIndex = -1;
+                    return;
+                }
+                maintenanceAvatarPool.add(clean);
+            }
+            replacePoolIndex = -1;
+            maintenanceAvatarEmoji = maintenanceAvatarPool.isEmpty() ? "" : maintenanceAvatarPool.get(0);
+            refresh();
+        }
+
+        private void openPoolItemOptions(int index) {
+            Activity act = getParentActivity();
+            if (act == null || index < 0 || index >= maintenanceAvatarPool.size()) {
+                return;
+            }
+            String descriptor = maintenanceAvatarPool.get(index);
+            org.telegram.ui.ActionBar.BottomSheet.Builder builder =
+                    new org.telegram.ui.ActionBar.BottomSheet.Builder(act, false, getResourceProvider());
+            builder.setTitle("Visual #" + (index + 1), true);
+            CharSequence[] items = new CharSequence[] {
+                    "Preview Visual",
+                    "Replace Sticker / Emoji",
+                    "Remove from Pool"
+            };
+            int[] icons = new int[] {
+                    R.drawable.msg_openprofile,
+                    R.drawable.msg_sticker,
+                    R.drawable.msg_delete
+            };
+            builder.setItems(items, icons, (d, which) -> {
+                if (which == 0) {
+                    showPoolVisualPreviewDialog(index, descriptor);
+                } else if (which == 1) {
+                    replacePoolIndex = index;
+                    if (visualPicker != null) {
+                        visualPicker.openEmojiStickerConstructor(descriptor);
+                    }
+                } else if (which == 2) {
+                    maintenanceAvatarPool.remove(index);
+                    maintenanceAvatarEmoji = maintenanceAvatarPool.isEmpty() ? "" : maintenanceAvatarPool.get(0);
+                    refresh();
+                }
+            });
+            org.telegram.ui.ActionBar.BottomSheet sheet = builder.create();
+            if (showDialog(sheet) != null) {
+                try {
+                    sheet.setItemColor(2,
+                            Theme.getColor(Theme.key_text_RedBold, getResourceProvider()),
+                            Theme.getColor(Theme.key_text_RedRegular, getResourceProvider()));
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+
+        private void showPoolVisualPreviewDialog(int index, String descriptor) {
+            Activity act = getParentActivity();
+            if (act == null) return;
+            Theme.ResourcesProvider rp = getResourceProvider();
+            android.widget.FrameLayout container = new android.widget.FrameLayout(act);
+            container.setPadding(dp(24), dp(20), dp(24), dp(12));
+            EveAnimatedEmojiHelper.AnimatedAvatarSpec spec = EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(descriptor);
+            if (spec != null && EveAnimatedEmojiHelper.isMtprotoAvailable()) {
+                org.telegram.ui.Components.BackupImageView preview = new org.telegram.ui.Components.BackupImageView(act);
+                preview.setAspectFit(true);
+                preview.setRoundRadius(0);
+                if (spec.isSticker) {
+                    int account = org.telegram.messenger.UserConfig.selectedAccount;
+                    EveAdminAvatarChrome.resolveStickerDocument(account, spec, doc -> {
+                        if (destroyed || doc == null) return;
+                        boolean isWebm = org.telegram.messenger.MessageObject.isVideoStickerDocument(doc) || "video/webm".equals(doc.mime_type);
+                        boolean isTgs = org.telegram.messenger.MessageObject.isAnimatedStickerDocument(doc, true) || "application/x-tgsticker".equals(doc.mime_type);
+                        String ext = isWebm ? "webm" : (isTgs ? "tgs" : "webp");
+                        String filter = isWebm ? ("172_172_" + org.telegram.messenger.ImageLoader.AUTOPLAY_FILTER) : "172_172";
+                        org.telegram.messenger.SvgHelper.SvgDrawable svgThumb =
+                                org.telegram.messenger.DocumentObject.getSvgThumb(doc, Theme.key_windowBackgroundWhiteGrayIcon, 0.2f);
+                        org.telegram.messenger.ImageReceiver ir = preview.getImageReceiver();
+                        ir.setAspectFit(true);
+                        ir.setAllowStartAnimation(true);
+                        ir.setAllowStartLottieAnimation(true);
+                        ir.setAutoRepeat(1);
+                        ir.setAutoRepeatCount(-1);
+                        ir.setImage(org.telegram.messenger.ImageLocation.getForDocument(doc), filter, null, null, svgThumb, doc.size, ext, doc, 1);
+                    });
+                } else {
+                    int adaptiveColor = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
+                    preview.setEmojiColorFilter(new android.graphics.PorterDuffColorFilter(adaptiveColor, android.graphics.PorterDuff.Mode.SRC_IN));
+                    preview.setAnimatedEmojiDrawable(new org.telegram.ui.Components.AnimatedEmojiDrawable(
+                            org.telegram.ui.Components.AnimatedEmojiDrawable.CACHE_TYPE_EVE_VISUAL_HD,
+                            org.telegram.messenger.UserConfig.selectedAccount, spec.documentId));
+                }
+                container.addView(preview, LayoutHelper.createFrame(172, 172, Gravity.CENTER));
+            } else {
+                org.telegram.ui.Components.AnimatedEmojiSpan.TextViewEmojis tv = EveAnimatedEmojiHelper.createEmojiTextView(act);
+                tv.setCacheType(org.telegram.ui.Components.AnimatedEmojiDrawable.CACHE_TYPE_EVE_VISUAL_HD);
+                tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 112);
+                tv.setGravity(Gravity.CENTER);
+                EveAnimatedEmojiHelper.bindText(tv, descriptor);
+                container.addView(tv, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER));
+            }
+            AlertDialog.Builder b = new AlertDialog.Builder(act, rp);
+            b.setTitle("Visual #" + (index + 1));
+            b.setView(container);
+            b.setPositiveButton("Close", null);
+            showDialog(b.create());
         }
 
         private void uploadMaintenanceVisual(byte[] bytes, String mimeType, @Nullable String avatarEmojiDescriptor) {
@@ -686,6 +874,14 @@ public final class EveAdminConfigSubScreens {
                 patch.put("maintenance_banner_type", bannerType);
                 patch.put("maintenance_timer_style", timerStyle);
                 patch.put("maintenance_admin_bypass", adminBypass);
+                JSONArray poolArr = new JSONArray();
+                for (String item : maintenanceAvatarPool) {
+                    if (item != null && !item.trim().isEmpty()) {
+                        poolArr.put(item.trim());
+                    }
+                }
+                patch.put("maintenance_avatar_pool", poolArr);
+                patch.put("maintenance_avatar_emoji", maintenanceAvatarPool.isEmpty() ? "" : maintenanceAvatarPool.get(0));
             } catch (Exception ignored) {
             }
             savePatch(this, patch,
