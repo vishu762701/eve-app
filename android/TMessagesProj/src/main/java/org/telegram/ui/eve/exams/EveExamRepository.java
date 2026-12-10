@@ -443,10 +443,12 @@ public final class EveExamRepository {
         hydrateExamCatalogFromDisk();
         diskHydrated = true;
         long launchStart = EveAuthManager.getInstance().getLaunchCreateStartElapsedMs();
-        long nowElapsed = android.os.SystemClock.elapsedRealtime();
-        long sinceLaunch = launchStart > 0L ? Math.max(0L, nowElapsed - launchStart) : Math.max(0L, nowElapsed - hydrateStartMs);
-        FileLog.d("[EVE_STARTUP] repo_disk_hydrated_ms=" + sinceLaunch
-                + " duration_ms=" + Math.max(0L, nowElapsed - hydrateStartMs));
+        if (launchStart > 0L) {
+            long nowElapsed = android.os.SystemClock.elapsedRealtime();
+            long sinceLaunch = Math.max(0L, nowElapsed - launchStart);
+            FileLog.d("[EVE_STARTUP] repo_disk_hydrated_ms=" + sinceLaunch
+                    + " duration_ms=" + Math.max(0L, nowElapsed - hydrateStartMs));
+        }
     }
 
     private void hydrateExamCatalogFromDisk() {
