@@ -93,7 +93,7 @@ public class EveSettingsAndPremiumTest {
     public void hiddenAdminItems_areRemovedFromRegularSettingsAndGatedBehindFooterPortal() {
         assertFalse(SettingsActivity.isEveSettingsItemEnabled(28));
         assertFalse(SettingsActivity.isEveSettingsItemEnabled(29));
-        assertFalse(SettingsActivity.isEveSettingsItemEnabled(SettingsActivity.EVE_SETTINGS_ITEM_TELEGRAM_CHAT));
+        assertFalse(SettingsActivity.isEveSettingsItemEnabled(SettingsActivity.EVE_SETTINGS_ITEM_TELEGRAM_FEATURES));
         assertTrue(SettingsActivity.isEveSettingsItemEnabled(SettingsActivity.EVE_SETTINGS_ITEM_PREMIUM));
 
         int taps = 0;
