@@ -19,7 +19,7 @@ zero-flicker Exams cold open, and Maintenance polling/admin Switch Account/prelo
   - Announcements: `EveVirtualUiHelper` + `MessageObject`/`ChatMessageCell`/`ChatActivity`/`SendMessagesHelper` allow non-sticker/emoji forward; `BUTTON_GIFT` opens Premium.
   - Exams Cold Open: `EveExamRepository` parallel single-flight `hydrateFromDiskCache()`; `DialogsActivity`/`DialogsAdapter` remove bind flicker & `progressView` flash.
   - Maintenance: removed `"Check Again"`, added 5s `fetchAppConfig(true)` polling, gated `"Switch Account"` to Admin devices, preloaded tap effects on bind.
-  - Tests: updated/added Robolectric cases in `EveVirtualRoomsPhaseATest`, `EveAuthSuiteTest`, `EveAdminChromeT7Test`, `EveStartupOptimizationTest`; `35/35` Py OK.
+  - Tests & CI: Robolectric tests in `EveVirtualRoomsPhaseATest`, `EveAuthSuiteTest`, `EveAdminChromeT7Test`, `EveStartupOptimizationTest`; `35/35` Py OK; CI [48570317024](https://github.com/vishu762701/eve-app/actions/runs/48570317024) (`e8ed0f61`) failed `JAVA_EVE` compile (`EveHiddenAdminPortalFragment:163`, `EveVirtualChatTransport:1658`, `EveAdminSystemModels:174`), fixed.
 - **`STUDENT JWT, ACCOUNT ISOLATION & SWIPE FIX` COMMITTED**:
   - Backend: `POST /api/auth/telegram-student-session` & HS256 `verifyStudentSessionToken` (`403` on `/api/admin/*`).
   - Android Auth: `EveAuthManager` + `EveBackendClient` use per-account student JWTs (`tg:<id>`); Admin Google persists.

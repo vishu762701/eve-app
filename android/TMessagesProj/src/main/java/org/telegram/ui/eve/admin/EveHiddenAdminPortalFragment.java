@@ -140,6 +140,7 @@ public class EveHiddenAdminPortalFragment extends BaseFragment {
             return false;
         }
         EveAdminConfig.markAdminPortalUnlocked(EveAuthManager.getInstance().getCachedProfile());
+        EveAdminRepository.getInstance().prewarmCacheAsync();
         return super.onFragmentCreate();
     }
 
@@ -157,12 +158,6 @@ public class EveHiddenAdminPortalFragment extends BaseFragment {
     @Override
     protected RecyclerListView getListViewForSimpleGlass() {
         return listView;
-    }
-
-    @Override
-    public boolean onFragmentCreate() {
-        EveAdminRepository.getInstance().prewarmCacheAsync();
-        return super.onFragmentCreate();
     }
 
     @Override

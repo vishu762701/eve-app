@@ -1655,7 +1655,7 @@ public final class EveVirtualChatTransport {
             int scheduleDate,
             int scheduleRepeatPeriod,
             long monoForumPeerId,
-            @Nullable SendMessagesHelper.MessageSuggestionParams suggestionParams) {
+            @Nullable org.telegram.messenger.MessageSuggestionParams suggestionParams) {
         if (messages == null || messages.isEmpty()) {
             return;
         }

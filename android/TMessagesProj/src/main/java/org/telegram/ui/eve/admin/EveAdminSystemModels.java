@@ -171,8 +171,7 @@ public final class EveAdminSystemModels {
                 o.put("testNumber", gt.testNumber);
                 o.put("status", gt.status);
                 o.put("questionCount", gt.questionCount);
-                o.put("timeLimitMinutes", gt.timeLimitMinutes);
-                o.put("generatedAt", gt.generatedAt);
+                o.put("generatedAt", gt.generatedAtMs);
                 gtArr.put(o);
             }
             root.put("generatedTests", gtArr);
