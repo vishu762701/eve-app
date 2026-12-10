@@ -2244,6 +2244,12 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                     currentAccount, messages, peer, notify, scheduleDate);
             return 0;
         }
+        // EVE-SHIM: Forward virtual Announcements content as fresh Telegram messages when target is a real chat
+        if (org.telegram.ui.eve.rooms.EveVirtualChatTransport.hasVirtualSourceMessages(messages)) {
+            org.telegram.ui.eve.rooms.EveVirtualChatTransport.getInstance().forwardVirtualMessagesToRealPeer(
+                    currentAccount, messages, peer, replyToTopMsg, notify, scheduleDate, scheduleRepeatPeriod, monoForumPeerId, suggestionParams);
+            return 0;
+        }
         int sendResult = 0;
         long myId = getUserConfig().getClientUserId();
         boolean isChannel = false;

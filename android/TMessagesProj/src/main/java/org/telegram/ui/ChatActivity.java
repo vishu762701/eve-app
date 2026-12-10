@@ -8387,6 +8387,10 @@ public class ChatActivity extends BaseFragment implements
         });
         bottomChannelButtonsLayout.setButtonOnClickListener(ChatActivityChannelButtonsLayout.BUTTON_GIFT, v -> {
             HintsController.Hint.ChannelGiftHint.doNotShowAgain();
+            // EVE-SHIM: Open student EVE Premium purchase screen from Announcements gift button
+            if (isEveStudentAnnouncementsLock()) {
+                org.telegram.ui.eve.rooms.EveVirtualUiHelper.openAnnouncementsPremium(ChatActivity.this);
+            }
         });
         bottomChannelButtonsLayout.setButtonOnClickListener(ChatActivityChannelButtonsLayout.BUTTON_DIRECT, v -> {
             HintsController.Hint.ChannelSuggestHint.doNotShowAgain();
@@ -8400,7 +8404,7 @@ public class ChatActivity extends BaseFragment implements
             }
         });
         bottomChannelButtonsLayout.setButtonOnFullyVisibleListener(ChatActivityChannelButtonsLayout.BUTTON_GIFT, (v, id, firstTime) -> {
-            if (bottomGiftHintView == null && firstTime && (bottomSuggestHintView == null || !bottomSuggestHintView.shown()) && HintsController.Hint.ChannelGiftHint.show()) {
+            if (bottomGiftHintView == null && firstTime && !isEveStudentAnnouncementsLock() && (bottomSuggestHintView == null || !bottomSuggestHintView.shown()) && HintsController.Hint.ChannelGiftHint.show()) {
                 AndroidUtilities.runOnUIThread(() -> {
                     if (getContext() == null) return;
                     final float offset = windowInsetsStateHolder.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom / AndroidUtilities.density;
@@ -28632,7 +28636,8 @@ public class ChatActivity extends BaseFragment implements
             showSuggestButton = false;
         }
         if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(dialog_id)) {
-            showGiftButton = false;
+            // EVE-SHIM: Show native gift button in student Announcements mode to open EVE Premium
+            showGiftButton = isEveStudentAnnouncementsLock();
             showSuggestButton = false;
             showGigaGroupButton = false;
         }
@@ -33964,7 +33969,7 @@ public class ChatActivity extends BaseFragment implements
                 break;
             }
             case OPTION_FORWARD: {
-                if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(dialog_id)) {
+                if (org.telegram.ui.eve.rooms.EveVirtualUiHelper.isForwardBlockedForMessage(dialog_id, selectedObject)) {
                     selectedObject = null;
                     selectedObjectToEditCaption = null;
                     selectedObjectGroup = null;
@@ -39867,7 +39872,7 @@ public class ChatActivity extends BaseFragment implements
                 chatActivityEnterView.closeKeyboard();
             }
             MessageObject messageObject = cell.getMessageObject();
-            if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(dialog_id) && chatMode != MODE_PINNED) {
+            if (org.telegram.ui.eve.rooms.EveVirtualUiHelper.isShareButtonBlocked(messageObject) && chatMode != MODE_PINNED) {
                 return;
             }
             if (chatMode == MODE_PINNED) {
@@ -45385,7 +45390,7 @@ public class ChatActivity extends BaseFragment implements
         }
 
         if (chatInfo != null) {
-            final boolean giftUpdate = (chatInfo.stargifts_available)
+            final boolean giftUpdate = (chatInfo.stargifts_available || isEveStudentAnnouncementsLock())
                 != (bottomChannelButtonsLayout != null && bottomChannelButtonsLayout.isButtonVisible(ChatActivityChannelButtonsLayout.BUTTON_GIFT));
 
             final boolean suggestUpdate = (currentChat != null && currentChat.broadcast_messages_allowed && currentChat.linked_monoforum_id != 0)
@@ -46342,7 +46347,7 @@ public class ChatActivity extends BaseFragment implements
                     }
                 }
 
-                final boolean canForward = !org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(dialog_id)
+                final boolean canForward = !org.telegram.ui.eve.rooms.EveVirtualUiHelper.isForwardBlockedForMessage(dialog_id, selectedObject)
                     && !selectedObject.isSponsored()
                     && !isQuickRepliesOrWelcomeMessagesMode()
                     && chatMode != MODE_SCHEDULED

@@ -1633,6 +1633,176 @@ public final class EveVirtualChatTransport {
         host.presentFragment(new ChatActivity(args));
     }
 
+    public static boolean hasVirtualSourceMessages(@Nullable ArrayList<MessageObject> messages) {
+        if (messages == null || messages.isEmpty()) {
+            return false;
+        }
+        for (int i = 0; i < messages.size(); i++) {
+            MessageObject m = messages.get(i);
+            if (m != null && EveVirtualPeerRegistry.isVirtualDialogId(m.getDialogId())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public void forwardVirtualMessagesToRealPeer(
+            int account,
+            @Nullable ArrayList<MessageObject> messages,
+            long targetPeer,
+            @Nullable MessageObject replyToTopMsg,
+            boolean notify,
+            int scheduleDate,
+            int scheduleRepeatPeriod,
+            long monoForumPeerId,
+            @Nullable SendMessagesHelper.MessageSuggestionParams suggestionParams) {
+        if (messages == null || messages.isEmpty()) {
+            return;
+        }
+        SendMessagesHelper helper = SendMessagesHelper.getInstance(account);
+        org.telegram.messenger.AccountInstance accountInstance = org.telegram.messenger.AccountInstance.getInstance(account);
+        for (int i = 0; i < messages.size(); i++) {
+            MessageObject src = messages.get(i);
+            if (src == null || src.messageOwner == null) {
+                continue;
+            }
+            if (EveVirtualPeerRegistry.isVirtualDialogId(src.getDialogId())
+                    && EveVirtualUiHelper.isForwardBlockedForMessage(src.getDialogId(), src)) {
+                continue;
+            }
+            String text = src.messageOwner.message != null ? src.messageOwner.message : "";
+            ArrayList<TLRPC.MessageEntity> entities = src.messageOwner.entities;
+            TLRPC.MessageMedia media = src.messageOwner.media;
+            if (media instanceof TLRPC.TL_messageMediaPoll && ((TLRPC.TL_messageMediaPoll) media).poll != null) {
+                TLRPC.TL_messageMediaPoll srcPoll = (TLRPC.TL_messageMediaPoll) media;
+                TLRPC.TL_messageMediaPoll cleanPoll = new TLRPC.TL_messageMediaPoll();
+                TLRPC.TL_poll pollCopy = new TLRPC.TL_poll();
+                pollCopy.question = srcPoll.poll.question;
+                pollCopy.answers = new ArrayList<>(srcPoll.poll.answers);
+                pollCopy.closed = false;
+                pollCopy.public_voters = srcPoll.poll.public_voters;
+                pollCopy.multiple_choice = srcPoll.poll.multiple_choice;
+                pollCopy.quiz = srcPoll.poll.quiz;
+                pollCopy.flags = srcPoll.poll.flags & ~1;
+                cleanPoll.poll = pollCopy;
+                cleanPoll.results = new TLRPC.TL_pollResults();
+                SendMessagesHelper.SendMessageParams p = SendMessagesHelper.SendMessageParams.of(
+                        cleanPoll, targetPeer, null, replyToTopMsg, null, null, notify, scheduleDate, scheduleRepeatPeriod);
+                p.monoForumPeer = monoForumPeerId;
+                p.suggestionParams = suggestionParams;
+                helper.sendMessage(p);
+                continue;
+            }
+            String localPath = src.messageOwner.attachPath;
+            boolean hasLocalFile = !TextUtils.isEmpty(localPath) && new File(localPath).exists();
+            if (media instanceof TLRPC.TL_messageMediaPhoto && hasLocalFile) {
+                SendMessagesHelper.prepareSendingPhoto(
+                        accountInstance, localPath, null, targetPeer, null, replyToTopMsg, null,
+                        text, entities, null, null, 0, null, notify, scheduleDate, 0, null);
+                continue;
+            }
+            if (media instanceof TLRPC.TL_messageMediaDocument && hasLocalFile) {
+                String mime = media.document != null && !TextUtils.isEmpty(media.document.mime_type)
+                        ? media.document.mime_type : "application/octet-stream";
+                SendMessagesHelper.prepareSendingDocument(
+                        accountInstance, localPath, localPath, null, text, mime, targetPeer,
+                        null, replyToTopMsg, null, null, null, notify, scheduleDate, null, null, false);
+                continue;
+            }
+            TLRPC.WebPage webPage = media instanceof TLRPC.TL_messageMediaWebPage ? media.webpage : null;
+            String mediaUrl = src.messageOwner.params != null ? src.messageOwner.params.get("eve_media_url") : null;
+            if (!hasLocalFile && !TextUtils.isEmpty(mediaUrl)) {
+                final boolean isPhoto = media instanceof TLRPC.TL_messageMediaPhoto;
+                final String mime = (media instanceof TLRPC.TL_messageMediaDocument && media.document != null && !TextUtils.isEmpty(media.document.mime_type))
+                        ? media.document.mime_type : (isPhoto ? "image/jpeg" : "application/octet-stream");
+                final String fileName = (media instanceof TLRPC.TL_messageMediaDocument && media.document != null)
+                        ? org.telegram.messenger.FileLoader.getDocumentFileName(media.document) : "";
+                ioExecutor.execute(() -> {
+                    File downloaded = downloadMediaBlockingForForward(mediaUrl, mime, fileName);
+                    AndroidUtilities.runOnUIThread(() -> {
+                        if (downloaded != null && downloaded.exists() && downloaded.length() > 0L) {
+                            String path = downloaded.getAbsolutePath();
+                            if (isPhoto) {
+                                SendMessagesHelper.prepareSendingPhoto(
+                                        accountInstance, path, null, targetPeer, null, replyToTopMsg, null,
+                                        text, entities, null, null, 0, null, notify, scheduleDate, 0, null);
+                            } else {
+                                SendMessagesHelper.prepareSendingDocument(
+                                        accountInstance, path, path, null, text, mime, targetPeer,
+                                        null, replyToTopMsg, null, null, null, notify, scheduleDate, null, null, false);
+                            }
+                        } else {
+                            String fallback = TextUtils.isEmpty(text) ? mediaUrl : (text + "\n" + mediaUrl);
+                            SendMessagesHelper.SendMessageParams p = SendMessagesHelper.SendMessageParams.of(
+                                    fallback, targetPeer, null, replyToTopMsg, webPage, true, entities,
+                                    null, null, notify, scheduleDate, scheduleRepeatPeriod, null, false);
+                            p.monoForumPeer = monoForumPeerId;
+                            p.suggestionParams = suggestionParams;
+                            helper.sendMessage(p);
+                        }
+                    });
+                });
+                continue;
+            }
+            if (!TextUtils.isEmpty(text) || webPage != null) {
+                SendMessagesHelper.SendMessageParams p = SendMessagesHelper.SendMessageParams.of(
+                        text, targetPeer, null, replyToTopMsg, webPage, webPage != null, entities,
+                        null, null, notify, scheduleDate, scheduleRepeatPeriod, null, false);
+                p.monoForumPeer = monoForumPeerId;
+                p.suggestionParams = suggestionParams;
+                helper.sendMessage(p);
+            }
+        }
+    }
+
+    @Nullable
+    private File downloadMediaBlockingForForward(@NonNull String mediaUrl, @Nullable String mimeType, @Nullable String fileName) {
+        File target = resolveCachedMediaFile(mediaUrl, mimeType, fileName);
+        if (target == null) {
+            return null;
+        }
+        if (target.exists() && target.length() > 0L) {
+            return target;
+        }
+        HttpURLConnection conn = null;
+        File tmp = new File(target.getParentFile(), target.getName() + ".fwd.tmp");
+        try {
+            URL url = new URL(mediaUrl);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setConnectTimeout(8_000);
+            conn.setReadTimeout(20_000);
+            conn.setRequestMethod("GET");
+            if (mediaUrl.contains("/messages/") && mediaUrl.contains("/media")) {
+                String token = fetchTokenSync();
+                if (!TextUtils.isEmpty(token)) {
+                    conn.setRequestProperty("Authorization", "Bearer " + token);
+                }
+            }
+            if (conn.getResponseCode() >= 200 && conn.getResponseCode() < 300) {
+                try (InputStream in = conn.getInputStream(); FileOutputStream out = new FileOutputStream(tmp)) {
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        out.write(buf, 0, n);
+                    }
+                    out.flush();
+                }
+                if (tmp.length() > 0L && tmp.renameTo(target)) {
+                    return target;
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (tmp.exists()) {
+                tmp.delete();
+            }
+            if (conn != null) {
+                conn.disconnect();
+            }
+        }
+        return target.exists() && target.length() > 0L ? target : null;
+    }
+
     public void forwardMessages(
             int account,
             @Nullable ArrayList<MessageObject> messages,

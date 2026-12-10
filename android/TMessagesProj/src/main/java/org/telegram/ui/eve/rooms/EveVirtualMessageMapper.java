@@ -632,6 +632,23 @@ public final class EveVirtualMessageMapper {
     private static boolean isEmojiOnlyText(
             @Nullable String text,
             @Nullable ArrayList<TLRPC.MessageEntity> entities) {
+        return isEmojiOnlyTextWithLimit(text, entities, 3);
+    }
+
+    /**
+     * Returns true when {@code text} contains only Unicode or custom emojis (any count >= 1),
+     * with no regular text or non-emoji formatting entities.
+     */
+    public static boolean isPureEmojiMessage(
+            @Nullable String text,
+            @Nullable ArrayList<TLRPC.MessageEntity> entities) {
+        return isEmojiOnlyTextWithLimit(text, entities, Integer.MAX_VALUE);
+    }
+
+    private static boolean isEmojiOnlyTextWithLimit(
+            @Nullable String text,
+            @Nullable ArrayList<TLRPC.MessageEntity> entities,
+            int maxEmojiCount) {
         if (TextUtils.isEmpty(text)) {
             return false;
         }
@@ -661,10 +678,10 @@ public final class EveVirtualMessageMapper {
             }
         }
         if (remaining.length() == 0) {
-            return customCount >= 1 && customCount <= 3;
+            return customCount >= 1 && customCount <= maxEmojiCount;
         }
         if (Emoji.isValidEmoji(remaining.toString())) {
-            return customCount + 1 <= 3;
+            return customCount + 1 <= maxEmojiCount;
         }
         ArrayList<Emoji.EmojiSpanRange> parsed = Emoji.parseEmojis(remaining);
         if (parsed == null || parsed.isEmpty()) {
@@ -674,7 +691,7 @@ public final class EveVirtualMessageMapper {
         for (Emoji.EmojiSpanRange r : parsed) {
             coveredChars += Math.max(0, r.end - r.start);
         }
-        return coveredChars >= remaining.length() && (customCount + parsed.size()) <= 3;
+        return coveredChars >= remaining.length() && (customCount + parsed.size()) <= maxEmojiCount;
     }
 
     @NonNull

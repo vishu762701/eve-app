@@ -8588,8 +8588,8 @@ public class MessageObject {
     }
 
     public boolean needDrawShareButton() {
-        // EVE-SHIM: Hide MTProto channel share arrow on virtual EVE dialogs
-        if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(getDialogId())) {
+        // EVE-SHIM: Hide share arrow on non-Announcements virtual rooms and Announcements stickers/emoji-only messages
+        if (org.telegram.ui.eve.rooms.EveVirtualUiHelper.isShareButtonBlocked(this)) {
             return false;
         }
         if (isRepostPreview) {
@@ -11920,7 +11920,8 @@ public class MessageObject {
     }
 
     public boolean canForwardMessage() {
-        if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(getDialogId())) return false;
+        // EVE-SHIM: Block forwarding only on non-Announcements virtual rooms and Announcements stickers/emoji-only messages
+        if (org.telegram.ui.eve.rooms.EveVirtualUiHelper.isForwardBlockedForMessage(getDialogId(), this)) return false;
         if (isQuickReply()) return false;
         if (type == TYPE_GIFT_STARS || type == TYPE_GIFT_THEME_UPDATE || type == TYPE_SUGGEST_BIRTHDAY || type == TYPE_GIFT_OFFER || type == TYPE_SHARING_OFFER || type == TYPE_COMMUNITY_CHANGED) return false;
         return !(messageOwner instanceof TLRPC.TL_message_secret) && !needDrawBluredPreview() && !isLiveLocation() && type != MessageObject.TYPE_PHONE_CALL && !isSponsored() && !messageOwner.noforwards;

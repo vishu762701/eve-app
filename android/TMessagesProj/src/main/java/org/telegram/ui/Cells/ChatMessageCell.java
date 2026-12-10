@@ -15782,7 +15782,8 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
     }
 
     protected boolean checkNeedDrawShareButton(MessageObject messageObject) {
-        if (messageObject != null && org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(messageObject.getDialogId())) return false;
+        // EVE-SHIM: Hide side share button only for non-Announcements virtual rooms and Announcements stickers/emoji-only messages
+        if (messageObject != null && org.telegram.ui.eve.rooms.EveVirtualUiHelper.isShareButtonBlocked(messageObject)) return false;
         if (isReportChat) return false;
         if (currentMessageObject.deleted && !currentMessageObject.deletedByThanos) return false;
         if (currentMessageObject.isSponsored()) return false;

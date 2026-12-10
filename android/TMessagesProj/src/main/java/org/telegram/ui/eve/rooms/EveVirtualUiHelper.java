@@ -18,11 +18,15 @@ import android.view.View;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import org.telegram.messenger.MessageObject;
+import org.telegram.tgnet.TLRPC;
+import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.Cells.ChatActionCell;
 import org.telegram.ui.Cells.ChatMessageCell;
 import org.telegram.ui.Components.CubicBezierInterpolator;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.ThanosEffect;
+import org.telegram.ui.PremiumPreviewFragment;
 
 import java.util.ArrayList;
 import java.util.function.Supplier;
@@ -33,6 +37,74 @@ import java.util.function.Supplier;
 public final class EveVirtualUiHelper {
 
     private EveVirtualUiHelper() {
+    }
+
+    /**
+     * Returns true when {@code message} is a sticker (static/animated/video) or an emoji-only
+     * message (single/multi unicode or custom emoji with no regular text).
+     */
+    public static boolean isStickerOrEmojiOnlyMessage(@Nullable MessageObject message) {
+        if (message == null) {
+            return false;
+        }
+        if (message.isSticker()
+                || message.isAnimatedSticker()
+                || message.isAnyKindOfSticker()
+                || message.isAnimatedEmoji()
+                || message.type == MessageObject.TYPE_STICKER
+                || message.type == MessageObject.TYPE_ANIMATED_STICKER
+                || message.type == MessageObject.TYPE_EMOJIS) {
+            return true;
+        }
+        if (message.messageOwner != null
+                && (message.messageOwner.media == null || message.messageOwner.media instanceof TLRPC.TL_messageMediaEmpty)) {
+            if (message.emojiOnlyCount > 0) {
+                return true;
+            }
+            return EveVirtualMessageMapper.isPureEmojiMessage(
+                    message.messageOwner.message, message.messageOwner.entities);
+        }
+        return false;
+    }
+
+    /**
+     * In Announcements, side share is hidden ONLY for stickers and emoji-only messages.
+     * Non-Announcements virtual rooms keep side share hidden for all messages.
+     */
+    public static boolean isShareButtonBlocked(@Nullable MessageObject message) {
+        if (message == null) {
+            return false;
+        }
+        long dialogId = message.getDialogId();
+        if (!EveVirtualPeerRegistry.isVirtualDialogId(dialogId)) {
+            return false;
+        }
+        if (dialogId != EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID) {
+            return true;
+        }
+        return isStickerOrEmojiOnlyMessage(message);
+    }
+
+    /**
+     * In Announcements, forwarding is blocked ONLY for stickers and emoji-only messages.
+     * All other Announcements messages (text, photos, PDFs/documents, polls) can be forwarded.
+     */
+    public static boolean isForwardBlockedForMessage(long dialogId, @Nullable MessageObject message) {
+        long effectiveDialogId = dialogId != 0L ? dialogId : (message != null ? message.getDialogId() : 0L);
+        if (!EveVirtualPeerRegistry.isVirtualDialogId(effectiveDialogId)) {
+            return false;
+        }
+        if (effectiveDialogId != EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID) {
+            return true;
+        }
+        return isStickerOrEmojiOnlyMessage(message);
+    }
+
+    public static void openAnnouncementsPremium(@Nullable BaseFragment fragment) {
+        if (fragment == null) {
+            return;
+        }
+        fragment.presentFragment(new PremiumPreviewFragment("announcements"));
     }
 
     /**
