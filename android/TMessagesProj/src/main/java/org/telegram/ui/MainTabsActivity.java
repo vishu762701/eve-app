@@ -835,27 +835,19 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
             dialogsActivity.setMainTabsActivityController(new MainTabsActivityControllerImpl());
             return dialogsActivity;
         } else if (position == POSITION_CHATS) {
-            if (org.telegram.ui.eve.auth.EveTelegramSessionManager.getInstance().isRealMtprotoSession(currentAccount)) {
-                Bundle args = new Bundle();
-                args.putBoolean("hasMainTabs", true);
-                args.putBoolean("eve_exams_mode", false);
-                chatsDialogsActivity = new DialogsActivity(args);
-                chatsDialogsActivity.setMainTabsActivityController(new MainTabsActivityControllerImpl());
-                return chatsDialogsActivity;
-            }
-            chatsDialogsActivity = null;
-            return new org.telegram.ui.eve.auth.EveTelegramChatOnboardingFragment();
+            Bundle args = new Bundle();
+            args.putBoolean("hasMainTabs", true);
+            args.putBoolean("eve_exams_mode", false);
+            chatsDialogsActivity = new DialogsActivity(args);
+            chatsDialogsActivity.setMainTabsActivityController(new MainTabsActivityControllerImpl());
+            return chatsDialogsActivity;
         } else if (position == POSITION_SETTINGS) {
             Bundle args = new Bundle();
             args.putBoolean("hasMainTabs", true);
             return new SettingsActivity(args);
         } else if (position == POSITION_PROFILE) {
-            long profileUid = org.telegram.ui.eve.auth.EveAuthManager.getInstance().ensureLocalUiUser(currentAccount);
-            if (profileUid == 0) {
-                return new org.telegram.ui.eve.auth.EveSignInFragment();
-            }
             Bundle args = new Bundle();
-            args.putLong("user_id", profileUid);
+            args.putLong("user_id", UserConfig.getInstance(currentAccount).getClientUserId());
             args.putBoolean("my_profile", true);
             // args.putBoolean("expandPhoto", true);
             args.putBoolean("hasMainTabs", true);

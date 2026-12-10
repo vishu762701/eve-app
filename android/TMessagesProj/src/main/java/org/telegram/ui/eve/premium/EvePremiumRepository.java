@@ -366,9 +366,25 @@ public final class EvePremiumRepository {
     }
 
     private void createOrderInternal(String paymentMethod, boolean allowRetryOn401, Callback<PaymentOrder> callback) {
-        FirebaseUser user = EveAuthManager.getInstance().getCurrentUser();
-        if (user == null || user.isAnonymous()) {
-            post(callback, null, "Sign in with your Google EVE Cloud account first.");
+        EveAuthManager auth = EveAuthManager.getInstance();
+        FirebaseUser user = auth.getCurrentUser();
+        if (user == null) {
+            if (allowRetryOn401) {
+                auth.ensureStudentSessionSilently(org.telegram.messenger.UserConfig.selectedAccount, new EveAuthManager.AuthCallback() {
+                    @Override
+                    public void onSuccess(@androidx.annotation.NonNull org.telegram.ui.eve.auth.EveUserProfile profile,
+                                          @androidx.annotation.NonNull org.telegram.ui.eve.auth.EveAuthCoordinator.SyncOutcome syncOutcome) {
+                        createOrderInternal(paymentMethod, false, callback);
+                    }
+
+                    @Override
+                    public void onError(@androidx.annotation.NonNull String message, boolean accountDisabled) {
+                        post(callback, null, message);
+                    }
+                });
+                return;
+            }
+            post(callback, null, "Could not establish EVE Cloud session.");
             return;
         }
         user.getIdToken(!allowRetryOn401).addOnSuccessListener(result -> {
@@ -423,7 +439,7 @@ public final class EvePremiumRepository {
 
     public void checkOrderStatus(String orderId, Callback<OrderStatusResult> callback) {
         FirebaseUser user = EveAuthManager.getInstance().getCurrentUser();
-        if (user == null || user.isAnonymous()) {
+        if (user == null) {
             post(callback, null, "Not signed in.");
             return;
         }

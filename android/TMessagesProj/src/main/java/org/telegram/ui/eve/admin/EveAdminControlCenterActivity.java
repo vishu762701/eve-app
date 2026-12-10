@@ -699,6 +699,8 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                 refreshDashboard();
                 break;
             case ID_OWNER_STATUS_CARD:
+                openAdminAccountActionsSheet();
+                break;
             case ID_ADMIN_SIGN_IN:
                 startAdminSignIn();
                 break;
@@ -1096,12 +1098,56 @@ public class EveAdminControlCenterActivity extends BaseFragment {
         EveAdminUiChrome.safePresentFragment(this, new EveAdminExamPickerFragment(title, subtitle, prefKey, examList, onPicked));
     }
 
+    private void openAdminAccountActionsSheet() {
+        Activity activity = getParentActivity();
+        if (activity == null) return;
+        EveUserProfile cached = EveAuthManager.getInstance().getCachedProfile();
+        String title = cached != null && !TextUtils.isEmpty(cached.email)
+                ? ("Admin Session • " + cached.email)
+                : "Admin Session";
+        EveAdminDialogUi.showIconActionSheet(
+                this,
+                title,
+                new CharSequence[] {
+                        "Switch Admin Gmail",
+                        "Lock & Sign Out Admin",
+                        LocaleController.getString(R.string.Cancel)
+                },
+                new int[] {
+                        R.drawable.settings_account,
+                        R.drawable.msg_leave,
+                        R.drawable.msg_close
+                },
+                new boolean[] { false, true, false },
+                which -> {
+                    if (which == 0) {
+                        startAdminSignIn();
+                    } else if (which == 1) {
+                        EveAuthManager.getInstance().lockAdminSessionAndRestoreStudent(activity, currentAccount, () -> {
+                            BulletinFactory.of(EveAdminControlCenterActivity.this)
+                                    .createSimpleBulletin(R.raw.info, "Admin session locked. Telegram session active.")
+                                    .show();
+                            finishFragment();
+                        });
+                    }
+                });
+    }
+
     private void startAdminSignIn() {
         Activity activity = getParentActivity();
         if (activity == null) return;
         EveAuthManager.getInstance().signInWithGoogle(activity, new EveAuthManager.AuthCallback() {
             @Override
             public void onSuccess(@NonNull EveUserProfile profile, @NonNull EveAuthCoordinator.SyncOutcome syncOutcome) {
+                if (!EveAdminConfig.isServerAdminProfile(profile)) {
+                    EveAuthManager.getInstance().lockAdminSessionAndRestoreStudent(activity, currentAccount, () -> {
+                        BulletinFactory.of(EveAdminControlCenterActivity.this)
+                                .createErrorBulletin(EveHiddenAdminPortalFragment.ACCESS_DENIED_MESSAGE).show();
+                        finishFragment();
+                    });
+                    return;
+                }
+                EveAdminConfig.markAdminPortalUnlocked(profile);
                 BulletinFactory.of(EveAdminControlCenterActivity.this)
                         .createSimpleBulletin(R.raw.info, "Signed in as " + profile.email).show();
                 refreshDashboard();

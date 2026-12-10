@@ -537,12 +537,10 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
 
         LiteMode.addOnPowerSaverAppliedListener(onPowerSaverCallback = this::onPowerSaver);
         if (actionBarLayout.getFragmentStack().isEmpty() && (layersActionBarLayout == null || layersActionBarLayout.getFragmentStack().isEmpty())) {
-            final boolean eveSignedIn = org.telegram.ui.eve.auth.EveAuthManager.getInstance().isSignedInAccount()
-                    || org.telegram.ui.eve.auth.EveTelegramSessionManager.getInstance().isRealMtprotoSession(currentAccount);
-            if (!eveSignedIn) {
+            final boolean tgActivated = org.telegram.ui.eve.auth.EveTelegramSessionManager.getInstance().isRealMtprotoSession(currentAccount);
+            if (!tgActivated) {
                 actionBarLayout.addFragmentToStack(getClientNotActivatedFragment());
             } else {
-                org.telegram.ui.eve.auth.EveAuthManager.getInstance().ensureLocalUiUser(currentAccount);
                 MainTabsActivity mainTabsActivity = new MainTabsActivity();
                 actionBarLayout.addFragmentToStack(mainTabsActivity);
             }
@@ -1243,18 +1241,10 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
             termsOfServiceView.setVisibility(View.GONE);
         }
         if (account != -1) {
+            org.telegram.ui.eve.auth.EveTelegramSessionManager.getInstance().clearTelegramSessionState(currentAccount);
             switchToAccount(account, true);
-        } else if (org.telegram.ui.eve.auth.EveAuthManager.getInstance().isSignedInAccount()) {
-            // Keep EVE Google/Firebase session & MainTabsActivity intact when only Telegram MTProto disconnects.
-            org.telegram.ui.eve.auth.EveAuthManager.getInstance().ensureLocalUiUser(currentAccount);
-            for (int i = 0; i < mainFragmentsStack.size(); i++) {
-                BaseFragment f = mainFragmentsStack.get(i);
-                if (f instanceof MainTabsActivity) {
-                    ((MainTabsActivity) f).onTelegramSessionStateChanged(false);
-                }
-            }
-            NotificationCenter.getInstance(currentAccount).postNotificationName(NotificationCenter.mainUserInfoChanged);
         } else {
+            org.telegram.ui.eve.auth.EveAuthManager.getInstance().signOutForTelegramLogout(currentAccount, null);
             RestrictedLanguagesSelectActivity.checkRestrictedLanguages(true);
             clearFragments();
             actionBarLayout.rebuildLogout();
@@ -3170,16 +3160,14 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
             }
         }
         if (!pushOpened && !isNew) {
-            final boolean eveSignedIn = org.telegram.ui.eve.auth.EveAuthManager.getInstance().isSignedInAccount()
-                    || org.telegram.ui.eve.auth.EveTelegramSessionManager.getInstance().isRealMtprotoSession(currentAccount);
+            final boolean tgActivated = org.telegram.ui.eve.auth.EveTelegramSessionManager.getInstance().isRealMtprotoSession(currentAccount);
             if (AndroidUtilities.isTablet()) {
-                if (!eveSignedIn) {
+                if (!tgActivated) {
                     if (layersActionBarLayout.getFragmentStack().isEmpty()) {
                         layersActionBarLayout.addFragmentToStack(getClientNotActivatedFragment(), INavigationLayout.FORCE_NOT_ATTACH_VIEW);
                     }
                 } else {
                     if (actionBarLayout.getFragmentStack().isEmpty()) {
-                        org.telegram.ui.eve.auth.EveAuthManager.getInstance().ensureLocalUiUser(currentAccount);
                         MainTabsActivity mainTabsActivity = new MainTabsActivity();
                         DialogsActivity dialogsActivity = mainTabsActivity.prepareDialogsActivity(null);
                         if (searchQuery != null) {
@@ -3190,10 +3178,9 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
                 }
             } else {
                 if (actionBarLayout.getFragmentStack().isEmpty()) {
-                    if (!eveSignedIn) {
+                    if (!tgActivated) {
                         actionBarLayout.addFragmentToStack(getClientNotActivatedFragment(), INavigationLayout.FORCE_NOT_ATTACH_VIEW);
                     } else {
-                        org.telegram.ui.eve.auth.EveAuthManager.getInstance().ensureLocalUiUser(currentAccount);
                         MainTabsActivity mainTabsActivity = new MainTabsActivity();
                         DialogsActivity dialogsActivity = mainTabsActivity.prepareDialogsActivity(null);
                         if (searchQuery != null) {
@@ -6675,8 +6662,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
             return;
         }
         BaseFragment top = actionBarLayout.getLastFragment();
-        if (top instanceof org.telegram.ui.eve.auth.EveSignInFragment
-                || top instanceof LoginActivity
+        if (top instanceof LoginActivity
                 || top instanceof IntroActivity
                 || top instanceof org.telegram.ui.eve.auth.EveMaintenanceFragment) {
             return;
@@ -6764,8 +6750,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
             return;
         }
         BaseFragment top = actionBarLayout.getLastFragment();
-        if (top instanceof org.telegram.ui.eve.auth.EveSignInFragment
-                || top instanceof LoginActivity
+        if (top instanceof LoginActivity
                 || top instanceof IntroActivity) {
             return;
         }

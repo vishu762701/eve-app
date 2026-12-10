@@ -321,8 +321,7 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
                     if (hasMainTabs) {
                         // no back on the main tab: the left button opens the QR code (with the search open, the action bar closes it instead)
                         final Bundle args = new Bundle();
-                        long effectiveUid = org.telegram.ui.eve.auth.EveAuthManager.getInstance().ensureLocalUiUser(currentAccount);
-                        args.putLong("user_id", effectiveUid);
+                        args.putLong("user_id", getUserConfig().getClientUserId());
                         args.putBoolean(QrShareActivity.ARG_IMMEDIATE, true);
                         presentFragment(new QrShareActivity(args));
                     } else {
@@ -420,8 +419,11 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
         };
         topView.addView(avatarTouchView, LayoutHelper.createFrame(120, 120, Gravity.CENTER_HORIZONTAL | Gravity.TOP, 0, 23 - 12, 0, 0));
         avatarTouchView.setOnClickListener(v -> {
-            long uiUid = org.telegram.ui.eve.auth.EveAuthManager.getInstance().ensureLocalUiUser(currentAccount);
-            TLRPC.User user = uiUid != 0 ? MessagesController.getInstance(currentAccount).getUser(uiUid) : null;
+            TLRPC.User user = getUserConfig().getCurrentUser();
+            if (user == null) {
+                long uid = getUserConfig().getClientUserId();
+                user = uid != 0 ? getMessagesController().getUser(uid) : null;
+            }
             if (user == null) {
                 return;
             }
@@ -582,12 +584,10 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
     }
 
     public void setInfo() {
-        TLRPC.User current = null;
-        if (org.telegram.ui.eve.auth.EveTelegramSessionManager.getInstance().isRealMtprotoSession(currentAccount)) {
-            current = getUserConfig().getCurrentUser();
-        } else if (org.telegram.ui.eve.auth.EveAuthManager.getInstance().isSignedInAccount()) {
-            long uiId = org.telegram.ui.eve.auth.EveAuthManager.getInstance().ensureLocalUiUser(currentAccount);
-            current = uiId != 0 ? getMessagesController().getUser(uiId) : null;
+        TLRPC.User current = getUserConfig().getCurrentUser();
+        if (current == null) {
+            long uid = getUserConfig().getClientUserId();
+            current = uid != 0 ? getMessagesController().getUser(uid) : null;
         }
         setInfo(current);
     }
@@ -598,20 +598,10 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
 
         avatarDrawable.setInfo(user);
         avatarView.setForUserOrChat(user, avatarDrawable);
-        final org.telegram.ui.eve.auth.EveUserProfile eveProfile = org.telegram.ui.eve.auth.EveAuthManager.getInstance().getCachedProfile();
         String displayTitle = UserObject.getUserName(user);
-        if ((displayTitle == null || displayTitle.trim().isEmpty()) && eveProfile != null) {
-            displayTitle = eveProfile.displayName;
-        }
-        titleView.setText(displayTitle != null ? displayTitle : getString(R.string.AppName));
-        String rawPhone = (user != null && !TextUtils.isEmpty(user.phone))
-                ? user.phone
-                : (eveProfile != null ? eveProfile.phone : "");
+        titleView.setText(displayTitle != null && !displayTitle.trim().isEmpty() ? displayTitle : getString(R.string.AppName));
+        String rawPhone = user != null && !TextUtils.isEmpty(user.phone) ? user.phone : "";
         String username = UserObject.getPublicUsername(user);
-        if (TextUtils.isEmpty(username) && eveProfile != null
-                && !org.telegram.ui.eve.auth.EveTelegramSessionManager.getInstance().isRealMtprotoSession(currentAccount)) {
-            username = eveProfile.username;
-        }
         subtitleView.setText(formatTelegramHeaderSubtitle(rawPhone, username));
 
         versionView.setText(getVersionName());
@@ -879,15 +869,13 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
 
     public static final int EVE_SETTINGS_ITEM_PREMIUM = 11;
     public static final int EVE_SETTINGS_ITEM_TELEGRAM_FEATURES = 23;
-    public static final int EVE_SETTINGS_ITEM_TELEGRAM_CHAT = 30;
     public static final int EVE_SETTINGS_ITEM_ADD_ACCOUNT = 31;
 
-    // EVE-PATCH: Hide Admin/Cloud/Telegram Chat items & Telegram Features from regular Settings.
+    // EVE-PATCH: Hide Telegram Features from regular Settings.
     public static boolean isEveSettingsItemEnabled(int itemId) {
         return itemId != EVE_SETTINGS_ITEM_TELEGRAM_FEATURES
                 && itemId != 28
-                && itemId != 29
-                && itemId != EVE_SETTINGS_ITEM_TELEGRAM_CHAT;
+                && itemId != 29;
     }
 
     private void presentSettingFragment(BaseFragment fragment) {
@@ -1007,20 +995,6 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
                 presentFragment(new AudioRecorderSettingsActivity());
                 break;
             }
-            case 28: {
-                if (org.telegram.ui.eve.admin.EveAdminConfig.isAdminAvailable()) {
-                    presentSettingFragment(new org.telegram.ui.eve.admin.EveAdminControlCenterActivity());
-                }
-                break;
-            }
-            case 29: {
-                handleEveCloudAccountClick();
-                break;
-            }
-            case EVE_SETTINGS_ITEM_TELEGRAM_CHAT: {
-                handleEveTelegramChatClick();
-                break;
-            }
             case EVE_SETTINGS_ITEM_ADD_ACCOUNT: {
                 org.telegram.ui.eve.auth.EveTelegramSessionManager tgManager =
                         org.telegram.ui.eve.auth.EveTelegramSessionManager.getInstance();
@@ -1080,108 +1054,6 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
                 .setMessage(message)
                 .setPositiveButton(getString(R.string.OK), null)
                 .create());
-    }
-
-    private void handleEveTelegramChatClick() {
-        Activity activity = getParentActivity();
-        if (activity == null) {
-            return;
-        }
-        org.telegram.ui.eve.auth.EveTelegramSessionManager tgManager =
-                org.telegram.ui.eve.auth.EveTelegramSessionManager.getInstance();
-        if (!tgManager.isRealMtprotoSession(currentAccount)) {
-            tgManager.launchTelegramLogin(SettingsActivity.this);
-            return;
-        }
-        String statusText = tgManager.getConnectionStatusSubtitle(currentAccount);
-        showDialog(new AlertDialog.Builder(activity, resourceProvider)
-                .setTitle(getString(R.string.EveTelegramChatSync))
-                .setMessage(statusText + "\n\nTelegram Chats, groups, channels, and polls are active alongside your EVE Exams account.")
-                .setPositiveButton("Open Chats", (d, w) -> {
-                    if (parentLayout != null && parentLayout.getFragmentStack() != null) {
-                        for (int i = parentLayout.getFragmentStack().size() - 1; i >= 0; i--) {
-                            BaseFragment f = parentLayout.getFragmentStack().get(i);
-                            if (f instanceof MainTabsActivity) {
-                                ((MainTabsActivity) f).onTelegramSessionStateChanged(true);
-                                if (f != this) {
-                                    finishFragment();
-                                }
-                                return;
-                            }
-                        }
-                    }
-                    Bundle args = new Bundle();
-                    args.putBoolean("eve_exams_mode", false);
-                    presentFragment(new DialogsActivity(args));
-                })
-                .setNeutralButton("Disconnect", (d, w) -> tgManager.confirmAndDisconnect(SettingsActivity.this, () -> {
-                    if (listView != null && listView.adapter != null) {
-                        listView.adapter.update(true);
-                    }
-                    BulletinFactory.of(SettingsActivity.this)
-                            .createSimpleBulletin(R.raw.info, "Telegram Chat disconnected. EVE Exams remain active.")
-                            .show();
-                }))
-                .setNegativeButton(getString(R.string.Cancel), null)
-                .create());
-    }
-
-    private void handleEveCloudAccountClick() {
-        Activity activity = getParentActivity();
-        if (activity == null) {
-            return;
-        }
-        org.telegram.ui.eve.auth.EveAuthManager auth = org.telegram.ui.eve.auth.EveAuthManager.getInstance();
-        org.telegram.ui.eve.auth.EveUserProfile profile = auth.getCachedProfile();
-        if (auth.isSignedInAccount() && profile != null && !profile.email.isEmpty()) {
-            StringBuilder details = new StringBuilder();
-            details.append("Email: ").append(profile.email).append("\n");
-            details.append("Role: ").append(org.telegram.ui.eve.admin.EveAdminConfig.isServerAdminProfile(profile) ? "EVE Administrator" : "Student");
-            showDialog(new AlertDialog.Builder(activity, resourceProvider)
-                    .setTitle(getString(R.string.EveCloudAccount))
-                    .setMessage(details.toString())
-                    .setPositiveButton(getString(R.string.Refresh), (d, w) -> auth.reloadUserAndSync(new org.telegram.ui.eve.auth.EveAuthManager.AuthCallback() {
-                        @Override
-                        public void onSuccess(@NonNull org.telegram.ui.eve.auth.EveUserProfile synced, @NonNull org.telegram.ui.eve.auth.EveAuthCoordinator.SyncOutcome syncOutcome) {
-                            BulletinFactory.of(SettingsActivity.this).createSimpleBulletin(R.raw.info, "EVE Cloud synced (" + synced.email + ").").show();
-                            org.telegram.ui.eve.notifications.EveNotificationHelper.syncFcmTokenIfSignedIn();
-                            if (listView != null && listView.adapter != null) {
-                                listView.adapter.update(true);
-                            }
-                        }
-
-                        @Override
-                        public void onError(@NonNull String message, boolean accountDisabled) {
-                            BulletinFactory.of(SettingsActivity.this).createErrorBulletin(message).show();
-                        }
-                    }))
-                    .setNeutralButton(getString(R.string.LogOut), (d, w) -> {
-                        org.telegram.ui.eve.auth.EveTelegramSessionManager.getInstance().clearBoundEmailForAccount(currentAccount);
-                        auth.signOut(activity, () -> {
-                            presentFragment(new org.telegram.ui.eve.auth.EveSignInFragment(), true);
-                        });
-                    })
-                    .setNegativeButton(getString(R.string.Cancel), null)
-                    .create());
-            return;
-        }
-
-        auth.signInWithGoogle(activity, new org.telegram.ui.eve.auth.EveAuthManager.AuthCallback() {
-            @Override
-            public void onSuccess(@NonNull org.telegram.ui.eve.auth.EveUserProfile synced, @NonNull org.telegram.ui.eve.auth.EveAuthCoordinator.SyncOutcome syncOutcome) {
-                BulletinFactory.of(SettingsActivity.this).createSimpleBulletin(R.raw.info, "Signed in as " + synced.email).show();
-                org.telegram.ui.eve.notifications.EveNotificationHelper.syncFcmTokenIfSignedIn();
-                org.telegram.ui.eve.exams.EveExamRepository.getInstance().loadExams(true);
-                if (listView != null && listView.adapter != null) {
-                    listView.adapter.update(true);
-                }
-            }
-
-            @Override
-            public void onError(@NonNull String message, boolean accountDisabled) {
-                BulletinFactory.of(SettingsActivity.this).createErrorBulletin(message).show();
-            }
-        });
     }
 
     public String getVersionName() {

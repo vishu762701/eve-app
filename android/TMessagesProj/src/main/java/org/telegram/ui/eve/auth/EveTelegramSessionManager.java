@@ -39,9 +39,10 @@ import java.util.Comparator;
  * Dual-session invariants:
  *  - Both Debug and Release builds target Production DC (`shouldUseTestDc() == false`) because Telegram
  *    disabled +99966XYYYY Test DC accounts; `recoverStuckTestDcIfNeeded(...)` returns stale Test DC clients to Production.
- *  - Real MTProto sessions are tracked separately from EVE's synthetic in-memory UI mirror user so
- *    EveAuthManager.ensureLocalUiUser(...) never overwrites a real Telegram UserConfig / MessagesController user.
- *  - Disconnecting Telegram MTProto never signs out of Firebase / EVE Exams / Admin Control Center.
+ *  - Every user authenticates through Telegram MTProto (`IntroActivity` -> `LoginActivity`), so `UserConfig`
+ *    and `MessagesController` are the single source of truth for user identity, profile, and chats.
+ *  - Signing out of Telegram MTProto clears EVE's cached session state cleanly and returns to `IntroActivity`
+ *    (or the next active Telegram account).
  */
 public final class EveTelegramSessionManager {
 
@@ -126,16 +127,7 @@ public final class EveTelegramSessionManager {
                 return false;
             }
             long clientUserId = userConfig.getClientUserId();
-            long syntheticId = EveAuthManager.getInstance().getEffectiveUiUserId();
-            if (!isRealMtprotoUserId(true, clientUserId, syntheticId)) {
-                return false;
-            }
-            SharedPreferences prefs = getPrefs();
-            if (prefs != null && prefs.getBoolean(KEY_REAL_MTPROTO_PREFIX + account, false)) {
-                return true;
-            }
-            // Persisted UserConfig.currentUser from LoginActivity also proves a real MTProto login.
-            return true;
+            return isRealMtprotoUserId(true, clientUserId, 0L);
         } catch (Throwable t) {
             FileLog.e("EveTelegramSessionManager: isRealMtprotoSession check failed", t);
             return false;
@@ -296,20 +288,27 @@ public final class EveTelegramSessionManager {
             String currentFbEmail = auth.getCurrentFirebaseEmail();
             if (existingBound != null && currentFbEmail != null && existingBound.equalsIgnoreCase(currentFbEmail)) {
                 auth.refreshSessionSilentlyIfSignedIn();
-            } else if (existingBound == null
-                    && currentFbEmail != null
-                    && tgUid > 0L
-                    && countRealMtprotoAccountsExcluding(account) == 0
-                    && !isEmailBoundToAnyOtherTelegramUser(currentFbEmail, tgUid)) {
-                // First-time Telegram link right after initial Google sign-in: bind this initial account cleanly.
-                bindEmailToTelegramUser(tgUid, currentFbEmail);
-                auth.refreshSessionSilentlyIfSignedIn();
             } else {
-                // Never auto-bind an existing Gmail (especially Admin Gmail) to a 2nd or unbound Telegram account.
-                auth.onActiveTelegramAccountChanged(account);
+                // Establish a silent Telegram-backed student session without exposing Google Sign-In UI.
+                auth.ensureStudentSessionSilently(account, null);
             }
         } catch (Throwable t) {
             FileLog.e("EveTelegramSessionManager: onTelegramAuthSuccess failed", t);
+        }
+    }
+
+    public void clearTelegramSessionState(int account) {
+        try {
+            clearBoundEmailForAccount(account);
+            SharedPreferences prefs = getPrefs();
+            if (prefs != null) {
+                prefs.edit()
+                        .remove(KEY_REAL_MTPROTO_PREFIX + account)
+                        .remove(KEY_REAL_USER_ID_PREFIX + account)
+                        .apply();
+            }
+        } catch (Throwable t) {
+            FileLog.e("EveTelegramSessionManager: clearTelegramSessionState failed", t);
         }
     }
 
@@ -411,17 +410,9 @@ public final class EveTelegramSessionManager {
         }
         final int account = UserConfig.selectedAccount;
         try {
-            SharedPreferences prefs = getPrefs();
-            if (prefs != null) {
-                prefs.edit()
-                        .remove(KEY_REAL_MTPROTO_PREFIX + account)
-                        .remove(KEY_REAL_USER_ID_PREFIX + account)
-                        .apply();
-            }
+            clearTelegramSessionState(account);
+            EveAuthManager.getInstance().signOutForTelegramLogout(account, null);
             MessagesController.getInstance(account).performLogout(1);
-            if (EveAuthManager.getInstance().isSignedInAccount()) {
-                EveAuthManager.getInstance().ensureLocalUiUser(account);
-            }
             NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.mainUserInfoChanged);
             NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.dialogsUnreadCounterChanged);
             if (onDisconnected != null) {

@@ -1116,23 +1116,29 @@ public class EveMaintenanceFragment extends BaseFragment {
                 activatedSlots.add(i);
             }
         }
+        int freeSlot = EveTelegramSessionManager.getInstance().findAvailableAccountSlotForLogin();
+        boolean canAddAccount = freeSlot >= 0 && activity instanceof LaunchActivity;
         if (activatedSlots.size() > 1 && activity instanceof LaunchActivity) {
             Theme.ResourcesProvider rp = getResourceProvider();
-            CharSequence[] labels = new CharSequence[1 + activatedSlots.size()];
-            labels[0] = "Switch Google Account";
+            int extra = canAddAccount ? 1 : 0;
+            CharSequence[] labels = new CharSequence[activatedSlots.size() + extra];
             for (int idx = 0; idx < activatedSlots.size(); idx++) {
                 int slot = activatedSlots.get(idx);
-                labels[1 + idx] = slot == currentAccount
+                labels[idx] = slot == currentAccount
                         ? ("Telegram Account " + (slot + 1) + " (Current)")
                         : ("Switch to Telegram Account " + (slot + 1));
+            }
+            if (canAddAccount) {
+                labels[activatedSlots.size()] = "Add Telegram Account";
             }
             AlertDialog.Builder builder = new AlertDialog.Builder(activity, rp);
             builder.setTitle("Switch Account");
             builder.setItems(labels, (d, which) -> {
-                if (which == 0) {
-                    launchGoogleAccountPicker();
+                if (canAddAccount && which == activatedSlots.size()) {
+                    EveTelegramSessionManager.getInstance().prepareFreeSlotForLogin(freeSlot);
+                    presentFragment(new org.telegram.ui.LoginActivity(freeSlot));
                 } else {
-                    int targetSlot = activatedSlots.get(which - 1);
+                    int targetSlot = activatedSlots.get(which);
                     if (targetSlot != currentAccount && getParentActivity() instanceof LaunchActivity) {
                         ((LaunchActivity) getParentActivity()).switchToAccount(targetSlot, true);
                     }
@@ -1142,57 +1148,14 @@ public class EveMaintenanceFragment extends BaseFragment {
             showDialog(builder.create());
             return;
         }
-        launchGoogleAccountPicker();
-    }
-
-    private void launchGoogleAccountPicker() {
-        Activity activity = getParentActivity();
-        if (activity == null || checking || switchingAccount || destroyed) {
-            return;
+        if (canAddAccount) {
+            EveTelegramSessionManager.getInstance().prepareFreeSlotForLogin(freeSlot);
+            presentFragment(new org.telegram.ui.LoginActivity(freeSlot));
+        } else if (getParentLayout() != null) {
+            BulletinFactory.of(this)
+                    .createSimpleBulletin(R.raw.info, "No other Telegram account available.")
+                    .show();
         }
-        switchingAccount = true;
-        if (switchAccountButton != null) {
-            switchAccountButton.setText("Switching Account...");
-            switchAccountButton.setEnabled(false);
-        }
-
-        EveAuthManager.getInstance().signInWithGoogle(activity, new EveAuthManager.AuthCallback() {
-            @Override
-            public void onSuccess(@NonNull EveUserProfile profile, @NonNull EveAuthCoordinator.SyncOutcome syncOutcome) {
-                if (destroyed) return;
-                EveAuthManager.getInstance().ensureLocalUiUser(currentAccount);
-                EveExamRepository.getInstance().fetchAppConfig((cfg, err) -> {
-                    if (destroyed) return;
-                    resetSwitchButton();
-                    if (EveAdminConfig.isAdminAvailable() || (cfg != null && !cfg.maintenanceMode)) {
-                        if (onResolved != null) {
-                            onResolved.run();
-                        }
-                        finishFragment();
-                    } else {
-                        if (cfg != null) {
-                            updateStatus(cfg.maintenanceMessage, cfg.maintenanceEta, cfg.maintenanceBannerType,
-                                    cfg.maintenanceAvatarUrl, cfg.maintenanceAvatarEmoji,
-                                    cfg.maintenanceEndAt, cfg.serverTime, cfg.maintenanceTimerStyle);
-                        }
-                        if (getParentLayout() != null) {
-                            BulletinFactory.of(EveMaintenanceFragment.this)
-                                    .createSimpleBulletin(R.raw.info, "Signed in as " + profile.email + ". Maintenance is still active.")
-                                    .show();
-                        }
-                    }
-                });
-            }
-
-            @Override
-            public void onError(@NonNull String message, boolean accountDisabled) {
-                if (destroyed) return;
-                resetSwitchButton();
-                if (!TextUtils.isEmpty(message) && getParentLayout() != null) {
-                    BulletinFactory.of(EveMaintenanceFragment.this).createErrorBulletin(message).show();
-                }
-            }
-        });
     }
 
     private void resetSwitchButton() {

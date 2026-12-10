@@ -373,20 +373,19 @@ public class UserInfoActivity extends UniversalFragment implements NotificationC
         items.add(UItem.asCustom(bioEdit));
         items.add(UItem.asShadow(bioInfo));
 
-        final boolean realMtproto = org.telegram.ui.eve.auth.EveTelegramSessionManager.getInstance().isRealMtprotoSession(currentAccount);
-        final long effectiveId = realMtproto
-                ? getUserConfig().getClientUserId()
-                : org.telegram.ui.eve.auth.EveAuthManager.getInstance().ensureLocalUiUser(currentAccount);
-        TLRPC.User user = effectiveId != 0 ? getMessagesController().getUser(effectiveId) : null;
-        if (user == null && realMtproto) {
+        final long selfId = getUserConfig().getClientUserId();
+        TLRPC.UserFull userFull = selfId != 0 ? getMessagesController().getUserFull(selfId) : null;
+        TLRPC.User user = userFull != null && userFull.user != null ? userFull.user : null;
+        if (user == null && selfId != 0) {
+            user = getMessagesController().getUser(selfId);
+        }
+        if (user == null) {
             user = getUserConfig().getCurrentUser();
         }
         items.add(UItem.asHeader(getString(R.string.EditAccountInfoHeader)));
         numberRow = items.size();
         org.telegram.ui.eve.auth.EveUserProfile eveCached = org.telegram.ui.eve.auth.EveAuthManager.getInstance().getCachedProfile();
-        String evePhone = (user != null && !TextUtils.isEmpty(user.phone))
-                ? user.phone
-                : (!realMtproto && eveCached != null ? eveCached.phone : "");
+        String evePhone = (user != null && !TextUtils.isEmpty(user.phone)) ? user.phone : "";
         if (!TextUtils.isEmpty(evePhone)) {
             String phoneLabel = evePhone.startsWith("+") ? evePhone : PhoneFormat.getInstance().format("+" + evePhone);
             items.add(SettingsActivity.SettingCell.Factory.of(INFO_PHONE, IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom, R.drawable.settings_calls, phoneLabel, getString(R.string.Phone)));
@@ -698,13 +697,13 @@ public class UserInfoActivity extends UniversalFragment implements NotificationC
     private boolean valueSet;
     private boolean fullInfoLoaded;
     private void setValue() {
-        final long selfId = org.telegram.ui.eve.auth.EveAuthManager.getInstance().ensureLocalUiUser(currentAccount);
+        final long selfId = getUserConfig().getClientUserId();
         TLRPC.UserFull userFull = selfId != 0 ? getMessagesController().getUserFull(selfId) : null;
         TLRPC.User user = userFull != null && userFull.user != null ? userFull.user : null;
-        if (user == null) {
-            user = selfId != 0 ? getMessagesController().getUser(selfId) : null;
+        if (user == null && selfId != 0) {
+            user = getMessagesController().getUser(selfId);
         }
-        if (user == null && org.telegram.ui.eve.auth.EveTelegramSessionManager.getInstance().isRealMtprotoSession(currentAccount)) {
+        if (user == null) {
             user = getUserConfig().getCurrentUser();
         }
         if (user == null) {
@@ -803,36 +802,6 @@ public class UserInfoActivity extends UniversalFragment implements NotificationC
         }
 
         doneButton.setLoading(true, true);
-        if (!org.telegram.ui.eve.auth.EveTelegramSessionManager.getInstance().isRealMtprotoSession(currentAccount)) {
-            if (!hasChanges()) {
-                wasSaved = true;
-                doneButton.setLoading(false, true);
-                finishFragment();
-                return;
-            }
-            JSONObject updates = buildEveProfileUpdatesJson();
-            if (updates.length() == 0) {
-                wasSaved = true;
-                doneButton.setLoading(false, true);
-                finishFragment();
-                return;
-            }
-            org.telegram.ui.eve.auth.EveAuthManager.getInstance().updateEveProfileFields(updates, new org.telegram.ui.eve.auth.EveAuthManager.SimpleCallback() {
-                @Override
-                public void onSuccess(String message) {
-                    wasSaved = true;
-                    doneButton.setLoading(false, true);
-                    finishFragment();
-                }
-
-                @Override
-                public void onError(String message) {
-                    doneButton.setLoading(false, true);
-                    BulletinFactory.of(UserInfoActivity.this).createErrorBulletin(message).show();
-                }
-            });
-            return;
-        }
         TLRPC.User user = getUserConfig().getCurrentUser();
         TLRPC.UserFull userFull = getMessagesController().getUserFull(getUserConfig().getClientUserId());
         if (user == null) {

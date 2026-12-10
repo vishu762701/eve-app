@@ -309,8 +309,8 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
 
     public void handleEmptyExamAction() {
         EveExamModels.LoadState state = getCurrentExamCatalogResult().state;
-        if (state == EveExamModels.LoadState.AUTH_REQUIRED && getParentActivity() != null) {
-            EveAuthManager.getInstance().signInWithGoogle(getParentActivity(), new EveAuthManager.AuthCallback() {
+        if (state == EveExamModels.LoadState.AUTH_REQUIRED) {
+            EveAuthManager.getInstance().ensureStudentSessionSilently(currentAccount, new EveAuthManager.AuthCallback() {
                 @Override
                 public void onSuccess(EveUserProfile profile, EveAuthCoordinator.SyncOutcome syncOutcome) {
                     EveExamRepository.getInstance().loadExams(true);
@@ -318,7 +318,10 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
 
                 @Override
                 public void onError(String message, boolean accountDisabled) {
-                    BulletinFactory.of(DialogsActivity.this).createSimpleBulletin(R.raw.error, message).show();
+                    if (getParentLayout() != null && message != null && !message.isEmpty()) {
+                        BulletinFactory.of(DialogsActivity.this).createSimpleBulletin(R.raw.error, message).show();
+                    }
+                    EveExamRepository.getInstance().loadExams(true);
                 }
             });
         } else {

@@ -38,7 +38,8 @@ public final class EveAdminConfig {
         return profile != null
                 && profile.isAdmin
                 && profile.emailVerified
-                && !profile.email.isEmpty();
+                && !profile.email.isEmpty()
+                && !"anonymous".equalsIgnoreCase(profile.authProvider);
     }
 
     public static boolean isServerAdminSession() {

@@ -418,7 +418,9 @@ public class IntroActivity extends BaseFragment implements NotificationCenter.No
             }
             startPressed = true;
 
-            presentFragment(new org.telegram.ui.eve.auth.EveSignInFragment(), true);
+            // EVE-SHIM: Route EVE intro CTA directly to Telegram native LoginActivity.
+            org.telegram.ui.eve.auth.EveTelegramSessionManager.getInstance().prepareFreeSlotForLogin(currentAccount);
+            presentFragment(new LoginActivity(currentAccount), true);
             destroyed = true;
         });
 
@@ -448,7 +450,9 @@ public class IntroActivity extends BaseFragment implements NotificationCenter.No
 
                         NotificationCenter.getGlobalInstance().removeObserver(this, id);
                         AndroidUtilities.runOnUIThread(()->{
-                            presentFragment(new org.telegram.ui.eve.auth.EveSignInFragment(), true);
+                            // EVE-SHIM: Route EVE intro CTA directly to Telegram native LoginActivity.
+                            org.telegram.ui.eve.auth.EveTelegramSessionManager.getInstance().prepareFreeSlotForLogin(currentAccount);
+                            presentFragment(new LoginActivity(currentAccount), true);
                             destroyed = true;
                         }, 100);
                     }

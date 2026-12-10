@@ -405,7 +405,112 @@ public class EveAuthSuiteTest {
         assertEquals("+919876543210", roundTrip.phone);
         assertEquals("EV-5T9X1B", roundTrip.eveId);
         assertFalse(org.telegram.messenger.UserConfig.getInstance(0).isClientActivated());
-        assertNotNull(EveSignInFragment.class);
+        assertFalse(org.telegram.ui.eve.auth.EveTelegramSessionManager.getInstance().isRealMtprotoSession(0));
+        assertFalse(EveAuthManager.getInstance().isSignedInAccount());
+        assertFalse(org.telegram.ui.eve.admin.EveAdminConfig.isAdminAvailable());
+
+        // Obsolete dual-auth screens must remain deleted
+        for (String deletedClass : new String[] {
+                "org.telegram.ui.eve.auth.EveSignInFragment",
+                "org.telegram.ui.eve.auth.EveTelegramChatOnboardingFragment"
+        }) {
+            boolean found = false;
+            try {
+                Class.forName(deletedClass);
+                found = true;
+            } catch (ClassNotFoundException expected) {
+                found = false;
+            }
+            assertFalse("Deleted class must not exist: " + deletedClass, found);
+        }
+    }
+
+    @Test
+    public void anonymousStudentSession_failsClosedForAdminAndSyncsTelegramIdentity() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        ApplicationLoader.applicationContext = context;
+        ApplicationLoader.applicationHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+
+        // Even if isAdmin=true were somehow spoofed on an anonymous or unverified profile, Admin MUST fail closed.
+        EveUserProfile spoofedAnon = new EveUserProfile(
+                "anon_1", "EV-STU11", "Telegram Student", "", "", "anonymous",
+                false, EveUserProfile.STATUS_UNVERIFIED, true, "tg_student", "General", "", 1L, 1L, 1L, true);
+        assertFalse(org.telegram.ui.eve.admin.EveAdminConfig.isServerAdminProfile(spoofedAnon));
+        assertFalse(org.telegram.ui.eve.admin.EveAdminConfig.isAdminPortalUnlockedForAccount(
+                spoofedAnon, true, "anon_1"));
+        assertFalse(org.telegram.ui.eve.admin.EveAdminConfig.isAdminAvailable());
+
+        // Anonymous student session syncs Telegram identity seamlessly without Google email.
+        EveBackendClient client = new EveBackendClient("https://example.workers.dev", (m, url, tok, body) -> {
+            if (url.endsWith("/api/users/sync")) {
+                return new EveBackendClient.HttpResponse(200,
+                        "{\"success\":true,\"data\":{\"eveId\":\"EV-ANON1\",\"telegramUserId\":\"777001\",\"telegramUsername\":\"tg_stu\"}}");
+            }
+            if (url.endsWith("/api/users/profile")) {
+                return new EveBackendClient.HttpResponse(200,
+                        "{\"success\":true,\"data\":{\"id\":\"anon_1\",\"eveId\":\"EV-ANON1\",\"displayName\":\"Telegram Student\"}}");
+            }
+            if (url.endsWith("/api/auth/me")) {
+                return new EveBackendClient.HttpResponse(200,
+                        "{\"success\":true,\"data\":{\"uid\":\"anon_1\",\"email\":\"\",\"displayName\":\"Telegram Student\",\"isAdmin\":false,\"isOwner\":false}}");
+            }
+            return new EveBackendClient.HttpResponse(404, "{\"success\":false}");
+        });
+
+        EveUserProfile baseAnon = new EveUserProfile(
+                "anon_1", "", "Telegram Student", "", "", "anonymous",
+                false, EveUserProfile.STATUS_UNVERIFIED, false, "", "General", "", 1L, 1L, 1L, false);
+        EveAuthCoordinator.SyncOutcome outcome = EveAuthCoordinator.executeCloudSync(
+                client, baseAnon, "anon-jwt", "777001", "tg_stu", "+919999999999", "Telegram Student", "");
+        assertEquals(EveAuthCoordinator.SyncState.CLOUD_SYNCHRONIZED, outcome.state);
+        assertNotNull(outcome.profile);
+        assertEquals("EV-ANON1", outcome.profile.eveId);
+        assertFalse(outcome.profile.isAdmin);
+        assertFalse(org.telegram.ui.eve.admin.EveAdminConfig.isServerAdminProfile(outcome.profile));
+    }
+
+    @Test
+    @Config(shadows = {
+            org.telegram.ui.eve.admin.EveAdminLeaderboardThemeTest.ShadowConnectionsManager.class,
+            org.telegram.ui.eve.admin.EveAdminLeaderboardThemeTest.ShadowMessagesStorage.class,
+            org.telegram.ui.eve.admin.EveAdminLeaderboardThemeTest.ShadowLocalization.class,
+            org.telegram.ui.eve.admin.EveAdminLeaderboardThemeTest.ShadowLocationController.class
+    })
+    public void hiddenAdminPortalUnlockAndLock_preservesActiveTelegramSession() {
+        Context context = ApplicationProvider.getApplicationContext();
+        ApplicationLoader.applicationContext = context;
+        ApplicationLoader.applicationHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+
+        org.telegram.tgnet.TLRPC.TL_user tgUser = new org.telegram.tgnet.TLRPC.TL_user();
+        tgUser.id = 888002L;
+        tgUser.first_name = "Rohan";
+        tgUser.last_name = "Admin";
+        tgUser.username = "rohan_tg";
+        org.telegram.messenger.UserConfig uc = org.telegram.messenger.UserConfig.getInstance(0);
+        uc.setCurrentUser(tgUser);
+
+        try {
+            assertTrue(org.telegram.ui.eve.auth.EveTelegramSessionManager.getInstance().isRealMtprotoSession(0));
+
+            EveUserProfile verifiedAdmin = new EveUserProfile(
+                    "adm_uid", "EV-ADM02", "Rohan Admin", "owner@eve.app", "", "google.com",
+                    true, EveUserProfile.STATUS_ACTIVE, true, true, "rohan_tg", "General", "", "", "",
+                    1L, 1L, 1L, true);
+            assertTrue(org.telegram.ui.eve.admin.EveAdminConfig.isServerAdminProfile(verifiedAdmin));
+            org.telegram.ui.eve.admin.EveAdminConfig.markAdminPortalUnlocked(verifiedAdmin);
+            assertTrue(org.telegram.ui.eve.admin.EveAdminConfig.isAdminPortalUnlockedForAccount(
+                    verifiedAdmin, true, "owner@eve.app"));
+
+            // Locking Admin Portal clears admin unlock state without disturbing Telegram MTProto session.
+            org.telegram.ui.eve.admin.EveAdminConfig.clearAdminPortalUnlocked();
+            assertFalse(org.telegram.ui.eve.admin.EveAdminConfig.isAdminPortalUnlocked());
+            assertTrue(uc.isClientActivated());
+            assertTrue(org.telegram.ui.eve.auth.EveTelegramSessionManager.getInstance().isRealMtprotoSession(0));
+            assertEquals(888002L, uc.getClientUserId());
+        } finally {
+            org.telegram.ui.eve.admin.EveAdminConfig.clearAdminPortalUnlocked();
+            uc.clearConfig();
+        }
     }
 
     @Test

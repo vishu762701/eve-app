@@ -196,16 +196,8 @@ public class LogoutActivity extends BaseFragment {
             .setTitle(getString(R.string.LogOut))
             .setMessage(AndroidUtilities.replaceTags(getString(R.string.AreYouSureLogout)))
             .setPositiveButton(getString(R.string.LogOut), (dialogInterface, i) -> {
-                org.telegram.ui.eve.auth.EveAuthManager.getInstance().signOut(getParentActivity(), () -> {
-                    if (UserConfig.getInstance(currentAccount).isClientActivated()) {
-                        MessagesController.getInstance(currentAccount).performLogout(0);
-                    }
-                    if (LaunchActivity.instance != null && LaunchActivity.instance.getActionBarLayout() != null) {
-                        LaunchActivity.instance.presentFragment(new org.telegram.ui.eve.auth.EveSignInFragment(), true, false);
-                    } else {
-                        presentFragment(new org.telegram.ui.eve.auth.EveSignInFragment(), true);
-                    }
-                });
+                org.telegram.ui.eve.auth.EveAuthManager.getInstance().signOutForTelegramLogout(currentAccount, null);
+                MessagesController.getInstance(currentAccount).performLogout(1);
             })
             .setNegativeButton(getString(R.string.Cancel), null)
             .makeRed(DialogInterface.BUTTON_POSITIVE)

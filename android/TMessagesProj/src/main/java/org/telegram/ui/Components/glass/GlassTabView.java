@@ -434,16 +434,16 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
         tab.textView.setText(LocaleController.getString(stringRes));
         tab.imageView.setVisibility(GONE);
 
-        long uid = org.telegram.ui.eve.auth.EveAuthManager.getInstance().ensureLocalUiUser(currentAccount);
+        long uid = org.telegram.messenger.UserConfig.getInstance(currentAccount).getClientUserId();
         TLRPC.User user = uid != 0 ? MessagesController.getInstance(currentAccount).getUser(uid) : null;
+        if (user == null) {
+            user = org.telegram.messenger.UserConfig.getInstance(currentAccount).getCurrentUser();
+        }
         AvatarDrawable avatarDrawable = new AvatarDrawable(resourcesProvider);
         if (user != null) {
             avatarDrawable.setInfo(currentAccount, user);
         } else {
-            org.telegram.ui.eve.auth.EveUserProfile cached = org.telegram.ui.eve.auth.EveAuthManager.getInstance().getCachedProfile();
-            String label = cached != null && cached.displayName != null && !cached.displayName.trim().isEmpty()
-                    ? cached.displayName.trim() : "EVE";
-            avatarDrawable.setInfo(5, label, null);
+            avatarDrawable.setInfo(5, "EVE", null);
         }
         tab.avatarDrawable = avatarDrawable;
 
@@ -465,18 +465,18 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
         if (backupImageView == null) {
             return;
         }
-        long uid = org.telegram.ui.eve.auth.EveAuthManager.getInstance().ensureLocalUiUser(currentAccount);
+        long uid = org.telegram.messenger.UserConfig.getInstance(currentAccount).getClientUserId();
         TLRPC.User user = uid != 0 ? MessagesController.getInstance(currentAccount).getUser(uid) : null;
+        if (user == null) {
+            user = org.telegram.messenger.UserConfig.getInstance(currentAccount).getCurrentUser();
+        }
         if (avatarDrawable == null) {
             avatarDrawable = new AvatarDrawable(resourcesProvider);
         }
         if (user != null) {
             avatarDrawable.setInfo(currentAccount, user);
         } else {
-            org.telegram.ui.eve.auth.EveUserProfile cached = org.telegram.ui.eve.auth.EveAuthManager.getInstance().getCachedProfile();
-            String label = cached != null && cached.displayName != null && !cached.displayName.trim().isEmpty()
-                    ? cached.displayName.trim() : "EVE";
-            avatarDrawable.setInfo(5, label, null);
+            avatarDrawable.setInfo(5, "EVE", null);
         }
         backupImageView.getImageReceiver().setCurrentAccount(currentAccount);
         backupImageView.setForUserOrChat(user, avatarDrawable);

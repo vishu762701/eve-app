@@ -2314,10 +2314,11 @@ public class PremiumPreviewFragment extends BaseFragment implements Notification
             return;
         }
         if (!org.telegram.ui.eve.auth.EveAuthManager.getInstance().isSignedInAccount()) {
-            org.telegram.ui.eve.auth.EveAuthManager.getInstance().signInWithGoogle(activity, new org.telegram.ui.eve.auth.EveAuthManager.AuthCallback() {
+            org.telegram.ui.eve.auth.EveAuthManager.getInstance().ensureStudentSessionSilently(currentAccount, new org.telegram.ui.eve.auth.EveAuthManager.AuthCallback() {
                 @Override
                 public void onSuccess(@NonNull org.telegram.ui.eve.auth.EveUserProfile profile, @NonNull org.telegram.ui.eve.auth.EveAuthCoordinator.SyncOutcome syncOutcome) {
                     loadEvePremiumData();
+                    startEveUpiCheckout(plan);
                 }
 
                 @Override
@@ -2357,12 +2358,6 @@ public class PremiumPreviewFragment extends BaseFragment implements Notification
                 premiumButtonView.setButton(getString(R.string.EvePremiumPayUpi) + " • ₹" + evePremiumSnapshot.plan.priceInr, null, animated);
                 premiumButtonView.setFlickerDisabled(false);
                 buttonContainerInternal.setOnClickListener(v -> startEveUpiCheckout(evePremiumSnapshot.plan));
-            } else if (!org.telegram.ui.eve.auth.EveAuthManager.getInstance().isSignedInAccount()) {
-                premiumButtonView.setButton(getString(R.string.EveCloudAccount), null, animated);
-                premiumButtonView.setFlickerDisabled(false);
-                buttonContainerInternal.setOnClickListener(v -> startEveUpiCheckout(
-                        evePremiumSnapshot != null ? evePremiumSnapshot.plan : new org.telegram.ui.eve.premium.EvePremiumRepository.PlanDetails(false, "default", "EVE Premium", 99, "INR", 30, false, "", null, false, false, 10)
-                ));
             } else {
                 premiumButtonView.setButton(getString(R.string.EvePremium), null, animated);
                 premiumButtonView.setFlickerDisabled(true);

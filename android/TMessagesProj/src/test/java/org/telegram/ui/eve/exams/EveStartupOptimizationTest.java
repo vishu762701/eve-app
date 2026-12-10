@@ -497,9 +497,10 @@ public class EveStartupOptimizationTest {
             EveAuthManager manager = EveAuthManager.getInstance();
             assertFalse("Constructor must not eagerly initialize Firebase", initializedField.getBoolean(manager));
 
-            long uiUserId = manager.getEffectiveUiUserId();
-            assertTrue("Expected positive synthetic UI user ID from cached profile", uiUserId > 0L);
-            assertFalse("getEffectiveUiUserId must stay fast and not trigger sync Firebase init", initializedField.getBoolean(manager));
+            boolean signedIn = manager.isSignedInAccount();
+            assertFalse("Unactivated Telegram account must not count as signed-in without Firebase init", signedIn);
+            assertNull("getCachedProfile must not expose profile when Telegram is unactivated", manager.getCachedProfile());
+            assertFalse("isSignedInAccount/getCachedProfile must stay fast and not trigger sync Firebase init", initializedField.getBoolean(manager));
         } finally {
             instanceField.set(null, previousInstance);
         }

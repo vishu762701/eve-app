@@ -19,6 +19,7 @@ import androidx.annotation.Nullable;
 
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
+import org.telegram.messenger.UserConfig;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
@@ -34,7 +35,6 @@ import org.telegram.ui.MainTabsActivity;
 import org.telegram.ui.SettingsActivity;
 import org.telegram.ui.eve.auth.EveAuthCoordinator;
 import org.telegram.ui.eve.auth.EveAuthManager;
-import org.telegram.ui.eve.auth.EveSignInFragment;
 import org.telegram.ui.eve.auth.EveTelegramSessionManager;
 import org.telegram.ui.eve.auth.EveUserProfile;
 
@@ -77,7 +77,7 @@ public class EveHiddenAdminPortalFragment extends BaseFragment {
             return;
         }
         EveAuthManager auth = EveAuthManager.getInstance();
-        if (auth.isSignedInAccount() && EveAdminConfig.isAdminAvailable()) {
+        if (auth.isGoogleSignedInGlobally() && EveAdminConfig.isAdminAvailable()) {
             EveAdminConfig.markAdminPortalUnlocked(auth.getCachedProfile());
             EveAdminUiChrome.safePresentFragment(hostFragment, new EveHiddenAdminPortalFragment());
             return;
@@ -85,8 +85,9 @@ public class EveHiddenAdminPortalFragment extends BaseFragment {
         EveAdminConfig.clearAdminPortalUnlocked();
 
         Theme.ResourcesProvider rp = hostFragment.getResourceProvider();
-        String currentEmail = auth.getCachedProfile() != null ? auth.getCachedProfile().email : "";
-        String msg = auth.isSignedInAccount() && !TextUtils.isEmpty(currentEmail)
+        String currentEmail = auth.isGoogleSignedInGlobally() && auth.getCachedProfile() != null
+                ? auth.getCachedProfile().email : "";
+        String msg = !TextUtils.isEmpty(currentEmail)
                 ? ("Signed in as " + currentEmail + ", which does not have Admin or Owner permissions.\n\nSign in with an authorized Admin or Owner Gmail account to continue.")
                 : "Sign in with an authorized Admin or Owner Gmail account to open the EVE Admin Portal.";
 
@@ -100,16 +101,18 @@ public class EveHiddenAdminPortalFragment extends BaseFragment {
     }
 
     private static void launchAdminGoogleSignIn(@NonNull BaseFragment hostFragment, @NonNull Activity activity) {
+        final int account = UserConfig.selectedAccount;
         EveAuthManager.getInstance().signInWithGoogle(activity, new EveAuthManager.AuthCallback() {
             @Override
             public void onSuccess(@NonNull EveUserProfile synced, @NonNull EveAuthCoordinator.SyncOutcome syncOutcome) {
-                if (EveAdminConfig.isServerAdminProfile(synced) || EveAdminConfig.isAdminAvailable()) {
+                if (EveAdminConfig.isServerAdminProfile(synced)) {
                     EveAdminConfig.markAdminPortalUnlocked(synced);
                     BulletinFactory.of(hostFragment)
                             .createSimpleBulletin(R.raw.contact_check, "Admin verified: " + synced.email).show();
                     EveAdminUiChrome.safePresentFragment(hostFragment, new EveHiddenAdminPortalFragment());
                 } else {
-                    EveAdminConfig.clearAdminPortalUnlocked();
+                    // Fail closed: revoke non-admin Google session and restore the silent student session.
+                    EveAuthManager.getInstance().lockAdminSessionAndRestoreStudent(activity, account, null);
                     BulletinFactory.of(hostFragment)
                             .createErrorBulletin(ACCESS_DENIED_MESSAGE).show();
                 }
@@ -118,6 +121,11 @@ public class EveHiddenAdminPortalFragment extends BaseFragment {
             @Override
             public void onError(@NonNull String message, boolean accountDisabled) {
                 EveAdminConfig.clearAdminPortalUnlocked();
+                if (EveAuthManager.getInstance().isGoogleSignedInGlobally() && !EveAdminConfig.isAdminAvailable()) {
+                    EveAuthManager.getInstance().lockAdminSessionAndRestoreStudent(activity, account, null);
+                } else if (!EveAuthManager.getInstance().isSignedInAccount()) {
+                    EveAuthManager.getInstance().ensureStudentSessionSilently(account, null);
+                }
                 BulletinFactory.of(hostFragment)
                         .createErrorBulletin(!TextUtils.isEmpty(message) ? message : ACCESS_DENIED_MESSAGE).show();
             }
@@ -276,7 +284,7 @@ public class EveHiddenAdminPortalFragment extends BaseFragment {
                 summary,
                 new CharSequence[] {
                         "Switch Gmail",
-                        LocaleController.getString(R.string.LogOut),
+                        "Lock Admin Session",
                         LocaleController.getString(R.string.Cancel)
                 },
                 new int[] {
@@ -291,10 +299,11 @@ public class EveHiddenAdminPortalFragment extends BaseFragment {
                             @Override
                             public void onSuccess(@NonNull EveUserProfile synced, @NonNull EveAuthCoordinator.SyncOutcome syncOutcome) {
                                 if (!EveAdminConfig.isServerAdminProfile(synced)) {
-                                    EveAdminConfig.clearAdminPortalUnlocked();
-                                    BulletinFactory.of(EveHiddenAdminPortalFragment.this)
-                                            .createErrorBulletin(ACCESS_DENIED_MESSAGE).show();
-                                    finishFragment();
+                                    auth.lockAdminSessionAndRestoreStudent(activity, currentAccount, () -> {
+                                        BulletinFactory.of(EveHiddenAdminPortalFragment.this)
+                                                .createErrorBulletin(ACCESS_DENIED_MESSAGE).show();
+                                        finishFragment();
+                                    });
                                     return;
                                 }
                                 EveAdminConfig.markAdminPortalUnlocked(synced);
@@ -309,7 +318,12 @@ public class EveHiddenAdminPortalFragment extends BaseFragment {
                             }
                         });
                     } else if (which == 1) {
-                        auth.signOut(activity, () -> EveAdminUiChrome.safePresentFragment(this, new EveSignInFragment(), true));
+                        auth.lockAdminSessionAndRestoreStudent(activity, currentAccount, () -> {
+                            BulletinFactory.of(EveHiddenAdminPortalFragment.this)
+                                    .createSimpleBulletin(R.raw.info, "Admin session locked. Telegram session active.")
+                                    .show();
+                            finishFragment();
+                        });
                     }
                 });
     }
@@ -328,15 +342,13 @@ public class EveHiddenAdminPortalFragment extends BaseFragment {
                 "Telegram Chat & Sync • " + statusText,
                 new CharSequence[] {
                         "Open Chats",
-                        "Disconnect",
                         LocaleController.getString(R.string.Cancel)
                 },
                 new int[] {
                         R.drawable.msg_message,
-                        R.drawable.msg_leave,
                         R.drawable.msg_close
                 },
-                new boolean[] { false, true, false },
+                new boolean[] { false, false },
                 which -> {
                     if (which == 0) {
                         if (parentLayout != null && parentLayout.getFragmentStack() != null) {
@@ -354,13 +366,6 @@ public class EveHiddenAdminPortalFragment extends BaseFragment {
                         Bundle args = new Bundle();
                         args.putBoolean("eve_exams_mode", false);
                         EveAdminUiChrome.safePresentFragment(this, new DialogsActivity(args));
-                    } else if (which == 1) {
-                        tgManager.confirmAndDisconnect(this, () -> {
-                            updateList();
-                            BulletinFactory.of(this)
-                                    .createSimpleBulletin(R.raw.info, "Telegram Chat disconnected. EVE Exams remain active.")
-                                    .show();
-                        });
                     }
                 });
     }

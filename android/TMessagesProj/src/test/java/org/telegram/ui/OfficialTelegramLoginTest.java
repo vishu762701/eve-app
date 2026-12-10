@@ -148,6 +148,20 @@ public class OfficialTelegramLoginTest {
                 EveAuthCoordinator.resolvePostAuthDestination(true, EveAuthCoordinator.SyncState.CLOUD_SYNCHRONIZED));
         assertTrue(EveAuthValidator.validateEmail("student@eve.app").valid);
 
+        for (String obsoleteClass : new String[] {
+                "org.telegram.ui.eve.auth.EveSignInFragment",
+                "org.telegram.ui.eve.auth.EveTelegramChatOnboardingFragment"
+        }) {
+            boolean exists = false;
+            try {
+                Class.forName(obsoleteClass);
+                exists = true;
+            } catch (ClassNotFoundException expected) {
+                exists = false;
+            }
+            assertFalse("Obsolete class should remain deleted: " + obsoleteClass, exists);
+        }
+
         EveUserProfile profile = new EveUserProfile(
                 "uid_t0", "EV-11AA22", "Student", "student@eve.app", "", "password",
                 true, EveUserProfile.STATUS_ACTIVE, false, "", "General", "",

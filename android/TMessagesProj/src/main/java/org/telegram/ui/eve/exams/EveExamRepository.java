@@ -585,43 +585,44 @@ public final class EveExamRepository {
             EveAuthManager authManager = EveAuthManager.getInstance();
             authManager.ensureInitialized();
             FirebaseUser user = authManager.getCurrentUser();
-            if (user != null) {
+            if (user != null && authManager.isSessionMatchedForAccount(org.telegram.messenger.UserConfig.selectedAccount)) {
                 fetchWithUser(user);
                 return;
             }
 
             // Student catalog reads require a verified Firebase token on the Worker.
-            // Try anonymous Firebase session if enabled; otherwise surface AUTH_REQUIRED honestly.
-            try {
-                FirebaseAuth auth = FirebaseAuth.getInstance();
-                auth.signInAnonymously()
-                        .addOnSuccessListener(authResult -> {
-                            FirebaseUser anon = authResult.getUser();
-                            if (anon == null) {
-                                loading.set(false);
-                                publishResult(new EveExamModels.ExamCatalogResult(
-                                        EveExamModels.LoadState.AUTH_REQUIRED,
-                                        Collections.emptyList(),
-                                        "Sign in to EVE Cloud to load available exams."));
-                            } else {
-                                fetchWithUser(anon);
-                            }
-                        })
-                        .addOnFailureListener(e -> {
-                            loading.set(false);
-                            FileLog.d("EveExamRepository: Firebase anonymous auth unavailable: " + e.getMessage());
-                            publishResult(new EveExamModels.ExamCatalogResult(
-                                    EveExamModels.LoadState.AUTH_REQUIRED,
-                                    Collections.emptyList(),
-                                    "Connect EVE Cloud account to load available exams."));
-                        });
-            } catch (Throwable t) {
-                loading.set(false);
-                publishResult(new EveExamModels.ExamCatalogResult(
-                        EveExamModels.LoadState.AUTH_REQUIRED,
-                        Collections.emptyList(),
-                        "Connect EVE Cloud account to load available exams."));
-            }
+            // Silently establish & sync the Telegram-backed student session.
+            authManager.ensureStudentSessionSilently(org.telegram.messenger.UserConfig.selectedAccount, new EveAuthManager.AuthCallback() {
+                @Override
+                public void onSuccess(@androidx.annotation.NonNull org.telegram.ui.eve.auth.EveUserProfile profile,
+                                      @androidx.annotation.NonNull org.telegram.ui.eve.auth.EveAuthCoordinator.SyncOutcome syncOutcome) {
+                    FirebaseUser ready = authManager.getCurrentUser();
+                    if (ready != null) {
+                        fetchWithUser(ready);
+                    } else {
+                        loading.set(false);
+                        publishResult(new EveExamModels.ExamCatalogResult(
+                                EveExamModels.LoadState.AUTH_REQUIRED,
+                                Collections.emptyList(),
+                                "Could not verify EVE Cloud session."));
+                    }
+                }
+
+                @Override
+                public void onError(@androidx.annotation.NonNull String message, boolean accountDisabled) {
+                    FirebaseUser ready = authManager.getCurrentUser();
+                    if (!accountDisabled && ready != null) {
+                        // Even if /api/users/sync is transiently offline, Firebase ID token can still load catalog.
+                        fetchWithUser(ready);
+                        return;
+                    }
+                    loading.set(false);
+                    publishResult(new EveExamModels.ExamCatalogResult(
+                            EveExamModels.LoadState.AUTH_REQUIRED,
+                            Collections.emptyList(),
+                            message != null && !message.isEmpty() ? message : "Could not verify EVE Cloud session."));
+                }
+            });
         });
     }
 
@@ -1862,47 +1863,72 @@ public final class EveExamRepository {
             EveAuthManager authManager = EveAuthManager.getInstance();
             authManager.ensureInitialized();
             FirebaseUser user = authManager.getCurrentUser();
-            if (user == null) {
-                postComplete(callback, null, "Sign in to EVE Cloud to continue.");
-                return;
-            }
-            user.getIdToken(!allowRetryOn401)
-                    .addOnSuccessListener(ioExecutor, result -> {
-                        String token = result != null ? result.getToken() : null;
-                        if (token == null || token.trim().isEmpty()) {
-                            if (allowRetryOn401) {
-                                withFreshTokenInternal(callback, task, false);
-                                return;
-                            }
-                            postComplete(callback, null, "Authentication token unavailable.");
+            if (user == null || !authManager.isSessionMatchedForAccount(org.telegram.messenger.UserConfig.selectedAccount)) {
+                authManager.ensureStudentSessionSilently(org.telegram.messenger.UserConfig.selectedAccount, new EveAuthManager.AuthCallback() {
+                    @Override
+                    public void onSuccess(@androidx.annotation.NonNull org.telegram.ui.eve.auth.EveUserProfile profile,
+                                          @androidx.annotation.NonNull org.telegram.ui.eve.auth.EveAuthCoordinator.SyncOutcome syncOutcome) {
+                        FirebaseUser ready = authManager.getCurrentUser();
+                        if (ready == null) {
+                            postComplete(callback, null, "Could not verify EVE Cloud session.");
                             return;
                         }
-                        try {
-                            task.execute(token);
-                        } catch (EveBackendClient.BackendException be) {
-                            if (be.unauthorized && allowRetryOn401) {
-                                withFreshTokenInternal(callback, task, false);
-                                return;
-                            }
-                            String msg = be.getMessage() != null && !be.getMessage().trim().isEmpty()
-                                    ? be.getMessage()
-                                    : "Request to EVE Cloud failed.";
-                            postComplete(callback, null, msg);
-                        } catch (Throwable t) {
-                            String msg = t.getMessage() != null && !t.getMessage().trim().isEmpty()
-                                    ? t.getMessage()
-                                    : "Request to EVE Cloud failed.";
-                            postComplete(callback, null, msg);
+                        executeWithFirebaseUser(ready, callback, task, allowRetryOn401);
+                    }
+
+                    @Override
+                    public void onError(@androidx.annotation.NonNull String message, boolean accountDisabled) {
+                        FirebaseUser ready = authManager.getCurrentUser();
+                        if (!accountDisabled && ready != null) {
+                            executeWithFirebaseUser(ready, callback, task, allowRetryOn401);
+                            return;
                         }
-                    })
-                    .addOnFailureListener(ioExecutor, e -> {
+                        postComplete(callback, null, message != null && !message.isEmpty() ? message : "Could not verify EVE Cloud session.");
+                    }
+                });
+                return;
+            }
+            executeWithFirebaseUser(user, callback, task, allowRetryOn401);
+        });
+    }
+
+    private <T> void executeWithFirebaseUser(FirebaseUser user, ApiCallback<T> callback, TokenTask task, boolean allowRetryOn401) {
+        user.getIdToken(!allowRetryOn401)
+                .addOnSuccessListener(ioExecutor, result -> {
+                    String token = result != null ? result.getToken() : null;
+                    if (token == null || token.trim().isEmpty()) {
                         if (allowRetryOn401) {
                             withFreshTokenInternal(callback, task, false);
                             return;
                         }
-                        postComplete(callback, null, "Could not verify EVE Cloud session.");
-                    });
-        });
+                        postComplete(callback, null, "Authentication token unavailable.");
+                        return;
+                    }
+                    try {
+                        task.execute(token);
+                    } catch (EveBackendClient.BackendException be) {
+                        if (be.unauthorized && allowRetryOn401) {
+                            withFreshTokenInternal(callback, task, false);
+                            return;
+                        }
+                        String msg = be.getMessage() != null && !be.getMessage().trim().isEmpty()
+                                ? be.getMessage()
+                                : "Request to EVE Cloud failed.";
+                        postComplete(callback, null, msg);
+                    } catch (Throwable t) {
+                        String msg = t.getMessage() != null && !t.getMessage().trim().isEmpty()
+                                ? t.getMessage()
+                                : "Request to EVE Cloud failed.";
+                        postComplete(callback, null, msg);
+                    }
+                })
+                .addOnFailureListener(ioExecutor, e -> {
+                    if (allowRetryOn401) {
+                        withFreshTokenInternal(callback, task, false);
+                        return;
+                    }
+                    postComplete(callback, null, "Could not verify EVE Cloud session.");
+                });
     }
 
     private <T> void postComplete(ApiCallback<T> callback, T data, String error) {

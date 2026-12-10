@@ -31,7 +31,6 @@ import org.telegram.ui.eve.admin.EveAdminModels;
 import org.telegram.ui.eve.admin.EveAnimatedEmojiHelper;
 import org.telegram.ui.eve.auth.EveAuthCoordinator;
 import org.telegram.ui.eve.auth.EveBackendClient;
-import org.telegram.ui.eve.auth.EveTelegramChatOnboardingFragment;
 import org.telegram.ui.eve.auth.EveTelegramSessionManager;
 import org.telegram.ui.eve.auth.EveUserProfile;
 import org.telegram.ui.eve.exams.EveExamDialogsMapper;
@@ -176,7 +175,6 @@ public class EveTelegramDualSessionTest {
         assertEquals("@eve_support", adminCfg.officialTelegramSupportUsername);
 
         assertEquals(4, MainTabsActivity.TABS_COUNT);
-        assertNotNull(EveTelegramChatOnboardingFragment.class);
         assertEquals("Exams", appContext.getString(R.string.MainTabsExams));
         assertEquals("Chats", appContext.getString(R.string.MainTabsChats));
         assertEquals("Telegram Chat & Sync", appContext.getString(R.string.EveTelegramChatSync));
@@ -214,9 +212,6 @@ public class EveTelegramDualSessionTest {
                         "EVE Updates", "/api/announcement-channel/avatar?v=2", "Notice", 1700000000, 1700000000000L, 1));
         assertEquals("/api/announcement-channel/avatar?v=2", channelDialog.avatarUrl);
         assertTrue(EveBackendClient.resolveMediaUrl(channelDialog.avatarUrl).startsWith("https://"));
-
-        assertFalse(EveTelegramChatOnboardingFragment.LOGIN_CAPTION.contains("999662"));
-        assertFalse(EveTelegramChatOnboardingFragment.LOGIN_CAPTION.contains("22222"));
     }
 
     @Test

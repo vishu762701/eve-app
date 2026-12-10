@@ -228,7 +228,7 @@ public final class EveNotificationHelper {
                 FirebaseApp.initializeApp(ctx);
             }
             FirebaseUser user = FirebaseAuth.getInstance().getCurrentUser();
-            if (user == null || user.isAnonymous()) {
+            if (user == null) {
                 return;
             }
             if (cleanToken.equals(lastRegisteredToken)) {

@@ -2113,11 +2113,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
             }
             participantsMap = null;
 
-            final boolean isEveSelf = user.id == org.telegram.ui.eve.auth.EveAuthManager.getInstance().getEffectiveUiUserId();
-            if (UserObject.isUserSelf(user) || isEveSelf) {
-                if (isEveSelf && !myProfile) {
-                    myProfile = true;
-                }
+            if (UserObject.isUserSelf(user)) {
                 imageUpdater = new ImageUpdater(true, ImageUpdater.FOR_TYPE_USER, true);
                 imageUpdater.setOpenWithFrontfaceCamera(true);
                 imageUpdater.parentFragment = this;

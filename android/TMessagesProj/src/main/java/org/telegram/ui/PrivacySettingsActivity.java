@@ -316,7 +316,8 @@ public class PrivacySettingsActivity extends BaseFragment implements Notificatio
                                 @Override
                                 public void onSuccess(String message) {
                                     progressDialog.dismiss();
-                                    presentFragment(new org.telegram.ui.eve.auth.EveSignInFragment(), true);
+                                    org.telegram.ui.eve.auth.EveTelegramSessionManager.getInstance().clearTelegramSessionState(currentAccount);
+                                    MessagesController.getInstance(currentAccount).performLogout(1);
                                 }
 
                                 @Override
