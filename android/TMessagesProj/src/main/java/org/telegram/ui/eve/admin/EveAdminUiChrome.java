@@ -2,6 +2,9 @@ package org.telegram.ui.eve.admin;
 
 import static org.telegram.messenger.AndroidUtilities.dp;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
@@ -9,6 +12,9 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffColorFilter;
+import android.graphics.drawable.Drawable;
 import android.net.Uri;
 import android.text.TextUtils;
 import android.util.TypedValue;
@@ -22,10 +28,12 @@ import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
+import androidx.recyclerview.widget.DefaultItemAnimator;
 import androidx.recyclerview.widget.RecyclerView;
 
 import org.telegram.messenger.AndroidUtilities;
@@ -40,6 +48,7 @@ import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.SimpleActionBar;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
+import org.telegram.ui.ActionBar.SimpleActionBarMenuItem;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Cells.CheckBoxCell;
@@ -56,6 +65,9 @@ import org.telegram.ui.Cells.TextSettingsCell;
 import org.telegram.ui.Components.AnimatedEmojiSpan;
 import org.telegram.ui.Components.AvatarDrawable;
 import org.telegram.ui.Components.BackupImageView;
+import org.telegram.ui.Components.CircularProgressDrawable;
+import org.telegram.ui.Components.CrossfadeDrawable;
+import org.telegram.ui.Components.CubicBezierInterpolator;
 import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
@@ -158,22 +170,58 @@ public final class EveAdminUiChrome {
                 view.button.setVisibility(View.GONE);
                 view.button.setOnClickListener(null);
             }
-            view.showProgress(false, false);
+            boolean animated = view.isAttachedToWindow() && view.isLaidOut();
+            view.showProgress(false, animated);
             if (view.getVisibility() != View.VISIBLE) {
-                view.setVisibility(View.VISIBLE, false);
+                view.setVisibility(View.VISIBLE, animated);
             }
-            if (listView.getVisibility() != View.GONE) {
+            listView.animate().setListener(null).cancel();
+            if (animated && listView.getVisibility() == View.VISIBLE) {
+                listView.animate()
+                        .alpha(0f)
+                        .setDuration(150L)
+                        .setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT)
+                        .setListener(new AnimatorListenerAdapter() {
+                            @Override
+                            public void onAnimationEnd(Animator animation) {
+                                if (emptyView != null && emptyView.getVisibility() == View.VISIBLE) {
+                                    listView.setVisibility(View.GONE);
+                                }
+                                listView.setAlpha(1f);
+                            }
+                        })
+                        .start();
+            } else if (listView.getVisibility() != View.GONE) {
+                listView.setAlpha(1f);
                 listView.setVisibility(View.GONE);
             }
         }
 
         public void hideEmptyState() {
+            boolean animated = emptyView != null && emptyView.isAttachedToWindow() && emptyView.isLaidOut();
             if (emptyView != null && emptyView.getVisibility() != View.GONE) {
-                emptyView.setVisibility(View.GONE, false);
+                emptyView.setVisibility(View.GONE, animated);
             }
+            listView.animate().setListener(null).cancel();
             if (listView.getVisibility() != View.VISIBLE) {
                 listView.setVisibility(View.VISIBLE);
+                if (animated) {
+                    listView.setAlpha(0f);
+                    listView.animate()
+                            .alpha(1f)
+                            .setDuration(180L)
+                            .setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT)
+                            .start();
+                } else {
+                    listView.setAlpha(1f);
+                }
+            } else {
+                listView.setAlpha(1f);
             }
+        }
+
+        public boolean isEmptyStateVisible() {
+            return emptyView != null && emptyView.getVisibility() == View.VISIBLE;
         }
 
         public void syncInsets(int top, int bottom) {
@@ -276,6 +324,7 @@ public final class EveAdminUiChrome {
         }
         BaseFragmentSimpleGlass.setListViewParams(listView, 0, 0, horizontalPadTop, 0);
         listView.setClipToPadding(false);
+        configureSmoothItemAnimator(listView);
 
         final View actionBarFadeView = new View(context);
         actionBarFadeView.setClickable(false);
@@ -506,6 +555,105 @@ public final class EveAdminUiChrome {
                 });
         item.setSearchFieldHint(hint);
         return item;
+    }
+
+    public static void configureSmoothItemAnimator(@Nullable RecyclerListView listView) {
+        if (listView == null) {
+            return;
+        }
+        RecyclerView.ItemAnimator existing = listView.getItemAnimator();
+        DefaultItemAnimator animator;
+        if (existing instanceof DefaultItemAnimator) {
+            animator = (DefaultItemAnimator) existing;
+        } else {
+            animator = new DefaultItemAnimator();
+            listView.setItemAnimator(animator);
+        }
+        animator.setSupportsChangeAnimations(false);
+        animator.setDelayAnimations(false);
+        animator.setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT);
+        animator.setDurations(320);
+    }
+
+    public static final class DoneButtonHandle {
+        public final SimpleActionBarMenuItem item;
+        private final CrossfadeDrawable drawable;
+        private final CircularProgressDrawable progressDrawable;
+        @Nullable private ValueAnimator animator;
+        private boolean loading;
+
+        private DoneButtonHandle(
+                SimpleActionBarMenuItem item,
+                CrossfadeDrawable drawable,
+                CircularProgressDrawable progressDrawable) {
+            this.item = item;
+            this.drawable = drawable;
+            this.progressDrawable = progressDrawable;
+        }
+
+        public void setLoading(boolean isLoading) {
+            if (this.loading == isLoading) {
+                return;
+            }
+            this.loading = isLoading;
+            item.setEnabled(!isLoading);
+            if (animator != null) {
+                animator.cancel();
+                animator = null;
+            }
+            float target = isLoading ? 1f : 0f;
+            if (!item.isAttachedToWindow() || !item.isLaidOut()) {
+                drawable.setProgress(target);
+                drawable.invalidateSelf();
+                return;
+            }
+            animator = ValueAnimator.ofFloat(drawable.getProgress(), target);
+            animator.addUpdateListener(a -> {
+                drawable.setProgress((float) a.getAnimatedValue());
+                drawable.invalidateSelf();
+            });
+            animator.setDuration((long) Math.max(80L, 200f * Math.abs(drawable.getProgress() - target)));
+            animator.setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT);
+            animator.start();
+        }
+
+        public boolean isLoading() {
+            return loading;
+        }
+
+        public void setReady(boolean ready) {
+            if (!loading) {
+                item.setAlpha(ready ? 1.0f : 0.55f);
+            }
+        }
+
+        public void updateColors(@Nullable Theme.ResourcesProvider rp) {
+            int color = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
+            progressDrawable.setColor(color);
+            item.setIconColor(color);
+        }
+    }
+
+    @Nullable
+    public static DoneButtonHandle attachDoneButton(
+            @Nullable SimpleActionBarMenu menu,
+            int menuId,
+            @NonNull Context context,
+            @Nullable Theme.ResourcesProvider rp,
+            @NonNull CharSequence contentDescription) {
+        if (menu == null) {
+            return null;
+        }
+        int iconColor = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
+        Drawable raw = ContextCompat.getDrawable(context, R.drawable.ic_ab_done);
+        Drawable checkmark = raw != null ? raw.mutate() : null;
+        if (checkmark != null) {
+            checkmark.setColorFilter(new PorterDuffColorFilter(iconColor, PorterDuff.Mode.MULTIPLY));
+        }
+        CircularProgressDrawable progress = new CircularProgressDrawable(dp(18), dp(2), iconColor);
+        CrossfadeDrawable crossfade = new CrossfadeDrawable(checkmark, progress);
+        SimpleActionBarMenuItem item = menu.addItemWithWidth(menuId, crossfade, dp(52), contentDescription);
+        return new DoneButtonHandle(item, crossfade, progress);
     }
 
     public static void runWithUndo(

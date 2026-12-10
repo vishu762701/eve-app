@@ -34,6 +34,7 @@ import org.telegram.ui.Components.AvatarDrawable;
 import org.telegram.ui.Components.BackupImageView;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.EditTextBoldCursor;
+import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.IconBackgroundColors;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
@@ -68,6 +69,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     private static final int ID_EXAM_HEADER = 96;
     private static final int ID_ANIMATE_DP = 97;
     private static final int ID_PLAYBACK_MODE = 98;
+    private static final int ID_RETRY_CATALOG = 99;
 
     private static final int ID_MOCK_TESTS = 101;
     private static final int ID_QUESTION_BANK = 102;
@@ -95,8 +97,11 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     private List<EveAdminModels.AdminExamItem> childSubExams = Collections.emptyList();
     private List<EveAdminModels.AdminGeneratedTestItem> allTests = Collections.emptyList();
     private UniversalRecyclerView listView;
+    private EveAdminUiChrome.Chrome chrome;
     private EveTelegramAvatarPicker avatarPicker;
     private boolean avatarPickTargetsAllTests = false;
+    private boolean loadingCatalog = false;
+    private String catalogError = "";
     private boolean destroyed = false;
     private final EveAdminUiChrome.AutoSyncController autoSync = new EveAdminUiChrome.AutoSyncController(this::reloadCatalog);
 
@@ -280,7 +285,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
             }
         });
 
-        EveAdminUiChrome.Chrome chrome = EveAdminUiChrome.setup(
+        EveAdminUiChrome.Chrome setupChrome = EveAdminUiChrome.setup(
                 this,
                 context,
                 simpleActionBar,
@@ -312,7 +317,8 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 },
                 null
         );
-        listView = chrome.listView;
+        chrome = setupChrome;
+        listView = setupChrome.listView;
         if (simpleActionBar != null) {
             SimpleActionBarMenu menu = simpleActionBar.createMenu();
             moreMenuItem = menu.addItem(MENU_MORE, R.drawable.ic_ab_other, getResourceProvider());
@@ -327,9 +333,9 @@ public class EveAdminExamDetailFragment extends BaseFragment {
             syncOverflowMenuItems();
         }
 
-        fragmentView = chrome.rootView;
+        fragmentView = setupChrome.rootView;
         reloadCatalog();
-        return chrome.rootView;
+        return setupChrome.rootView;
     }
 
     @Override
@@ -389,10 +395,17 @@ public class EveAdminExamDetailFragment extends BaseFragment {
 
     private void reloadCatalog() {
         if (destroyed || exam == null) return;
+        loadingCatalog = allExams.isEmpty() && allTests.isEmpty();
+        catalogError = "";
+        if (loadingCatalog) {
+            updateList();
+        }
         repo.loadExamsCatalogAsync(new EveAdminRepository.ResultCallback<EveAdminRepository.ExamsCatalogData>() {
             @Override
             public void onSuccess(EveAdminRepository.ExamsCatalogData data) {
                 if (destroyed || data == null) return;
+                loadingCatalog = false;
+                catalogError = "";
                 autoSync.markSynced();
                 allExams = data.exams;
                 allTests = data.generatedTests;
@@ -410,10 +423,13 @@ public class EveAdminExamDetailFragment extends BaseFragment {
             @Override
             public void onError(String message, int httpStatus) {
                 if (destroyed) return;
+                loadingCatalog = false;
                 autoSync.markSynced();
                 String err = message != null && !message.trim().isEmpty() ? message : "Unable to refresh exam details.";
+                catalogError = err;
                 EveErrorReporter.reportAsyncFailure("EveAdminExamDetailFragment", "reloadCatalog", err, httpStatus);
                 BulletinFactory.of(EveAdminExamDetailFragment.this).createErrorBulletin(err).show();
+                updateList();
             }
         });
     }
@@ -429,6 +445,13 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     private void updateList() {
         if (listView != null && listView.adapter != null) {
             listView.adapter.update(true);
+        }
+        if (chrome != null) {
+            if (exam == null && !catalogError.isEmpty()) {
+                chrome.showErrorState("Couldn't Load Exam", catalogError, this::reloadCatalog);
+            } else {
+                chrome.hideEmptyState();
+            }
         }
     }
 
@@ -513,6 +536,18 @@ public class EveAdminExamDetailFragment extends BaseFragment {
         // Sub-Exams Hierarchy right below Avatar Identity (only for top-level exams)
         if (exam.parentExamId.trim().isEmpty()) {
             items.add(UItem.asHeader("Sub-Exams" + (childSubExams.isEmpty() ? "" : " (" + childSubExams.size() + ")")));
+            if (loadingCatalog && childSubExams.isEmpty()) {
+                items.add(UItem.asFlicker(FlickerLoadingView.DIALOG_CELL_TYPE));
+                items.add(UItem.asFlicker(FlickerLoadingView.DIALOG_CELL_TYPE));
+            } else if (!catalogError.isEmpty() && allExams.isEmpty()) {
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        ID_RETRY_CATALOG,
+                        IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
+                        R.drawable.msg_retry,
+                        "Retry Loading Sub-Exams & Counts",
+                        catalogError,
+                        "Retry"));
+            }
             for (int i = 0; i < childSubExams.size(); i++) {
                 EveAdminModels.AdminExamItem sub = childSubExams.get(i);
                 int subTests = countTestsForExamId(sub.id);
@@ -637,6 +672,9 @@ public class EveAdminExamDetailFragment extends BaseFragment {
             return;
         }
         switch (item.id) {
+            case ID_RETRY_CATALOG:
+                reloadCatalog();
+                break;
             case ID_EXAM_HEADER:
                 showAvatarPickerDialog();
                 break;

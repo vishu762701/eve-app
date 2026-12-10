@@ -19,6 +19,7 @@ import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.IconBackgroundColors;
 import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.RecyclerListView;
+import org.telegram.ui.Components.StickerEmptyView;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalRecyclerView;
@@ -215,6 +216,16 @@ public class EveAdminPollsFragment extends BaseFragment {
         if (chrome != null) {
             if (!loading && polls.isEmpty() && !errorText.isEmpty()) {
                 chrome.showErrorState("Couldn't Load Student Quizzes", errorText, this::reload);
+            } else if (!loading && filteredPolls.isEmpty() && errorText.isEmpty()) {
+                boolean searching = !searchQuery.trim().isEmpty();
+                chrome.showEmptyState(
+                        searching ? "No Quizzes Found" : "No Student Quizzes Yet",
+                        searching ? ("No quizzes matching \"" + searchQuery.trim() + "\".")
+                                : "Create a Telegram Quiz or Poll to engage students in Announcements.",
+                        searching ? StickerEmptyView.STICKER_TYPE_SEARCH : StickerEmptyView.STICKER_TYPE_NO_CONTACTS,
+                        searching ? null : "Create Quiz",
+                        searching ? null : () -> EveAdminUiChrome.safePresentFragment(
+                                this, new EveAdminPollCreateFragment(this::reload)));
             } else {
                 chrome.hideEmptyState();
             }

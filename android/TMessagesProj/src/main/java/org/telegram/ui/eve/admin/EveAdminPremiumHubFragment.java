@@ -20,6 +20,7 @@ import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.Components.BulletinFactory;
+import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.IconBackgroundColors;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.UItem;
@@ -42,11 +43,15 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
     private static final int ID_PAYMENT_ORDERS = 103;
     private static final int ID_REV_SUMMARY = 104;
     private static final int ID_REV_14D = 105;
+    private static final int ID_RETRY_COUNTS = 106;
     private static final int ID_RESET_DEMO_PLAN = 201;
     private static final int ID_CLEAR_TEST_ORDERS = 202;
 
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
     private UniversalRecyclerView listView;
+    private EveAdminUiChrome.Chrome chrome;
+    private boolean loadingCounts = true;
+    private String countsError = "";
     private boolean destroyed = false;
     private boolean busyCleanup = false;
     private int activeSubscribersCount = -1;
@@ -90,7 +95,7 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
     public View createView(Context context) {
         destroyed = false;
         setHasOwnBackground(true);
-        EveAdminUiChrome.Chrome chrome = EveAdminUiChrome.setup(
+        EveAdminUiChrome.Chrome setupChrome = EveAdminUiChrome.setup(
                 this,
                 context,
                 simpleActionBar,
@@ -112,10 +117,11 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
                 },
                 null
         );
-        listView = chrome.listView;
-        fragmentView = chrome.rootView;
+        chrome = setupChrome;
+        listView = setupChrome.listView;
+        fragmentView = setupChrome.rootView;
         loadLiveCounts();
-        return chrome.rootView;
+        return setupChrome.rootView;
     }
 
     @Override
@@ -147,16 +153,26 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
     }
 
     private void loadLiveCounts() {
+        loadingCounts = revenueData == null && activeSubscribersCount < 0;
+        countsError = "";
+        if (loadingCounts && listView != null && listView.adapter != null) {
+            listView.adapter.update(true);
+        }
         EveAdminRepository.ResultCallback<HubSummary> cb = new EveAdminRepository.ResultCallback<HubSummary>() {
             @Override
             public void onSuccess(HubSummary counts) {
                 if (destroyed || counts == null) return;
+                loadingCounts = false;
+                countsError = "";
                 activeSubscribersCount = counts.activeSubs;
                 totalSubscribersCount = counts.totalSubs;
                 pendingOrdersCount = counts.pendingOrd;
                 totalOrdersCount = counts.totalOrd;
                 if (counts.revenue != null) {
                     revenueData = counts.revenue;
+                }
+                if (chrome != null) {
+                    chrome.hideEmptyState();
                 }
                 if (listView != null && listView.adapter != null) {
                     listView.adapter.update(true);
@@ -165,7 +181,13 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
 
             @Override
             public void onError(String message, int httpStatus) {
-                // Silent count refresh; sub-screens handle full error states.
+                if (destroyed) return;
+                loadingCounts = false;
+                countsError = !android.text.TextUtils.isEmpty(message) ? message : "Unable to load live revenue stats.";
+                EveErrorReporter.reportAsyncFailure("EveAdminPremiumHubFragment", "loadLiveCounts", countsError, httpStatus);
+                if (listView != null && listView.adapter != null) {
+                    listView.adapter.update(true);
+                }
             }
         };
         repo.runWithAdminToken(cb, token -> {
@@ -244,7 +266,23 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
         ));
         items.add(UItem.asShadow("Payments from UPI/QR are processed asynchronously via payment provider webhooks."));
 
-        if (revenueData != null) {
+        if (loadingCounts && revenueData == null) {
+            items.add(UItem.asHeader("Revenue & Refund Summary"));
+            items.add(UItem.asFlicker(FlickerLoadingView.DIALOG_CELL_TYPE));
+            items.add(UItem.asFlicker(FlickerLoadingView.DIALOG_CELL_TYPE));
+            items.add(UItem.asShadow(null));
+        } else if (!countsError.isEmpty() && revenueData == null) {
+            items.add(UItem.asHeader("Revenue & Refund Summary"));
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_RETRY_COUNTS,
+                    IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
+                    R.drawable.msg_retry,
+                    "Retry Loading Revenue Stats",
+                    countsError,
+                    "Retry"
+            ));
+            items.add(UItem.asShadow(null));
+        } else if (revenueData != null) {
             items.add(UItem.asHeader("Revenue & Refund Summary"));
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_REV_SUMMARY,
@@ -295,6 +333,8 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
             EveAdminUiChrome.safePresentFragment(this, new EveAdminPremiumUsersFragment());
         } else if (item.id == ID_PAYMENT_ORDERS) {
             EveAdminUiChrome.safePresentFragment(this, new EveAdminPaymentsFragment());
+        } else if (item.id == ID_RETRY_COUNTS) {
+            loadLiveCounts();
         } else if (item.id == ID_REV_SUMMARY || item.id == ID_REV_14D) {
             showRevenueBreakdownDialog();
         } else if (item.id == ID_RESET_DEMO_PLAN) {

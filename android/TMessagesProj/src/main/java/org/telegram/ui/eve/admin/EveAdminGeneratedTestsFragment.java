@@ -36,6 +36,7 @@ import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.IconBackgroundColors;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
+import org.telegram.ui.Components.StickerEmptyView;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalRecyclerView;
@@ -426,6 +427,16 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
             boolean isEmptyData = scopedExam == null ? exams.isEmpty() : allTests.isEmpty();
             if (!loading && isEmptyData && !errorText.isEmpty()) {
                 chrome.showErrorState("Couldn't Load Mock Tests", errorText, this::reload);
+            } else if (scopedExam != null && !loading && filteredTests.isEmpty() && errorText.isEmpty()) {
+                boolean searching = !searchQuery.trim().isEmpty();
+                chrome.showEmptyState(
+                        searching ? "No Mock Tests Found" : "No Mock Tests Yet",
+                        searching ? ("No mock tests matched \"" + searchQuery.trim() + "\".")
+                                : "Generate an AI mock test for this exam to populate the catalog.",
+                        searching ? StickerEmptyView.STICKER_TYPE_SEARCH : StickerEmptyView.STICKER_TYPE_NO_CONTACTS,
+                        searching ? null : "Generate Test",
+                        searching ? null : () -> EveAdminUiChrome.safePresentFragment(
+                                this, new EveAdminExamPromptFragment(scopedExam, exams, this::reload)));
             } else {
                 chrome.hideEmptyState();
             }
