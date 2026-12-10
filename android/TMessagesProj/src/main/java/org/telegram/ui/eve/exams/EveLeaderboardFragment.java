@@ -96,9 +96,9 @@ public class EveLeaderboardFragment extends BaseFragment {
                 : LocaleController.getString(R.string.EveLeaderboard);
         this.adminInspectionMode = isInspectionInteractive(adminInspectionMode, EveAdminConfig.isAdminAvailable());
         try {
-            FirebaseUser u = FirebaseAuth.getInstance().getCurrentUser();
-            if (u != null && u.getUid() != null) {
-                currentUid = u.getUid();
+            String uid = org.telegram.ui.eve.auth.EveAuthManager.getInstance().getActiveUidSync();
+            if (!uid.isEmpty()) {
+                currentUid = uid;
             }
         } catch (Throwable ignored) {
         }

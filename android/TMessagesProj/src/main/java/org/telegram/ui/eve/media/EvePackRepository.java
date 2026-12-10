@@ -180,6 +180,11 @@ public final class EvePackRepository {
                 consumer.onToken(optional ? "" : null);
                 return;
             }
+            org.telegram.ui.eve.auth.EveAuthManager auth = org.telegram.ui.eve.auth.EveAuthManager.getInstance();
+            if (!auth.isFirebaseGoogleMatchedForAccount(org.telegram.messenger.UserConfig.selectedAccount)) {
+                consumer.onToken(optional ? "" : null);
+                return;
+            }
             FirebaseUser user = FirebaseAuth.getInstance().getCurrentUser();
             if (user == null || user.isAnonymous()) {
                 consumer.onToken(optional ? "" : null);

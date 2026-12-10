@@ -214,15 +214,19 @@ public final class EveErrorReporter {
             if (ctx == null) {
                 return null;
             }
-            FirebaseUser user = EveAuthManager.getInstance().getCurrentUser();
-            if (user == null) {
-                return null;
+            int account = org.telegram.messenger.UserConfig.selectedAccount;
+            EveAuthManager auth = EveAuthManager.getInstance();
+            if (auth.isFirebaseGoogleMatchedForAccount(account)) {
+                FirebaseUser user = auth.getCurrentUser();
+                if (user != null) {
+                    Task<GetTokenResult> task = user.getIdToken(false);
+                    GetTokenResult res = Tasks.await(task, 3, TimeUnit.SECONDS);
+                    return res != null ? res.getToken() : null;
+                }
             }
-            Task<GetTokenResult> task = user.getIdToken(false);
-            GetTokenResult res = Tasks.await(task, 3, TimeUnit.SECONDS);
-            return res != null ? res.getToken() : null;
+            return auth.getCachedStudentTokenSync(account);
         } catch (Throwable ignored) {
-            // Uninitialized ApplicationLoader or missing Firebase session has no token to attach.
+            // Uninitialized ApplicationLoader or missing session has no token to attach.
             return null;
         }
     }

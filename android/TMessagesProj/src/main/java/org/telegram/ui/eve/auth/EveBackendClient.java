@@ -726,6 +726,30 @@ public final class EveBackendClient {
         }
     }
 
+    public static final class StudentSessionResponse {
+        public final String token;
+        public final String uid;
+        public final String telegramUserId;
+        public final String displayName;
+        public final long expiresAt;
+        public final long expiresInSeconds;
+
+        public StudentSessionResponse(
+                String token,
+                String uid,
+                String telegramUserId,
+                String displayName,
+                long expiresAt,
+                long expiresInSeconds) {
+            this.token = token != null ? token : "";
+            this.uid = uid != null ? uid : "";
+            this.telegramUserId = telegramUserId != null ? telegramUserId : "";
+            this.displayName = displayName != null ? displayName : "Student";
+            this.expiresAt = Math.max(0L, expiresAt);
+            this.expiresInSeconds = Math.max(0L, expiresInSeconds);
+        }
+    }
+
     public static final class AuthMeResponse {
         public final String uid;
         public final String email;
@@ -846,6 +870,44 @@ public final class EveBackendClient {
 
     public String getBaseUrl() {
         return baseUrl;
+    }
+
+    public StudentSessionResponse fetchTelegramStudentSession(
+            String telegramUserId,
+            String displayName,
+            String username) throws BackendException {
+        if (telegramUserId == null || telegramUserId.trim().isEmpty()) {
+            throw new BackendException(400, "/api/auth/telegram-student-session", "INVALID_TELEGRAM_ID",
+                    ErrorKind.CLIENT_BAD_REQUEST, "Telegram user ID is required.");
+        }
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("telegramUserId", telegramUserId.trim());
+            if (displayName != null && !displayName.trim().isEmpty()) {
+                String cleanName = displayName.trim();
+                payload.put("displayName", cleanName.length() > 100 ? cleanName.substring(0, 100) : cleanName);
+            }
+            if (username != null && !username.trim().isEmpty()) {
+                payload.put("username", username.trim().replaceFirst("^@+", ""));
+            }
+        } catch (JSONException e) {
+            throw new BackendException(400, "/api/auth/telegram-student-session", "JSON_BUILD_ERROR",
+                    ErrorKind.CLIENT_BAD_REQUEST, "Could not prepare student session payload.");
+        }
+        JSONObject data = executeJsonRequest("POST", "/api/auth/telegram-student-session", null, payload.toString());
+        String token = optCleanString(data, "token", "");
+        if (token.isEmpty()) {
+            throw new BackendException(502, "/api/auth/telegram-student-session", "EMPTY_STUDENT_TOKEN",
+                    ErrorKind.INVALID_RESPONSE, "Server returned an empty student session token.");
+        }
+        return new StudentSessionResponse(
+                token,
+                optCleanString(data, "uid", "tg:" + telegramUserId.trim()),
+                optCleanString(data, "telegramUserId", telegramUserId.trim()),
+                optCleanString(data, "displayName", "Student"),
+                data.optLong("expiresAt", 0L),
+                data.optLong("expiresInSeconds", 0L)
+        );
     }
 
     public AuthMeResponse fetchAuthMe(String firebaseIdToken) throws BackendException {

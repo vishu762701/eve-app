@@ -56,6 +56,7 @@ import org.telegram.messenger.UserConfig;
 import org.telegram.ui.BasePermissionsActivity;
 
 import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -76,14 +77,37 @@ public final class EveAuthManager {
 
     private static final String PREFS_NAME = "eve_auth_session";
     private static final String KEY_CACHED_PROFILE = "cached_profile_json";
+    private static final String KEY_ACCOUNT_PROFILE_PREFIX = "account_profile_json_";
+    private static final String KEY_STUDENT_JWT_PREFIX = "student_jwt_v1_";
+    private static final String KEY_STUDENT_JWT_EXP_PREFIX = "student_jwt_exp_v1_";
+    private static final long STUDENT_JWT_REFRESH_MARGIN_MS = 120_000L;
 
     private static volatile EveAuthManager instance;
+
+    private static final class StudentTokenRecord {
+        final String token;
+        final String uid;
+        final long expiresAtMs;
+
+        StudentTokenRecord(String token, String uid, long expiresAtMs) {
+            this.token = token != null ? token : "";
+            this.uid = uid != null ? uid : "";
+            this.expiresAtMs = expiresAtMs;
+        }
+
+        boolean isUsable(long nowMs, long marginMs) {
+            return !token.isEmpty() && (expiresAtMs <= 0L || nowMs < (expiresAtMs - marginMs));
+        }
+    }
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor();
     private final CopyOnWriteArrayList<SessionListener> listeners = new CopyOnWriteArrayList<>();
+    private final ConcurrentHashMap<String, StudentTokenRecord> studentTokenCache = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, EveUserProfile> accountProfileCache = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Object> studentSessionLocks = new ConcurrentHashMap<>();
     private final AtomicBoolean syncInFlight = new AtomicBoolean(false);
-    private final EveBackendClient backendClient;
+    private volatile EveBackendClient backendClient;
 
     @Nullable
     private FirebaseAuth firebaseAuth;
@@ -131,21 +155,34 @@ public final class EveAuthManager {
 
     private final FirebaseAuth.AuthStateListener authStateListener = auth -> {
         FirebaseUser user = auth.getCurrentUser();
+        final int activeAccount = UserConfig.selectedAccount;
         if (user == null) {
-            clearCachedProfile();
+            if (isSessionMatchedForAccount(activeAccount)) {
+                EveUserProfile studentProfile = resolveCachedProfileForAccount(activeAccount);
+                notifyListeners(true, studentProfile, currentSyncState, lastSyncDiagnostic);
+                return;
+            }
+            cachedProfile = null;
             currentSyncState = EveAuthCoordinator.SyncState.SIGNED_IN;
             lastSyncDiagnostic = "";
             unregisterConnectivityRetry();
             notifyListeners(false, null, currentSyncState, "");
         } else {
-            EveUserProfile profile = cachedProfile;
+            if (!isFirebaseGoogleMatchedForAccount(activeAccount)) {
+                EveUserProfile studentProfile = resolveCachedProfileForAccount(activeAccount);
+                if (studentProfile != null && isSessionMatchedForAccount(activeAccount)) {
+                    notifyListeners(true, studentProfile, currentSyncState, lastSyncDiagnostic);
+                } else {
+                    notifyListeners(false, null, EveAuthCoordinator.SyncState.SIGNED_IN, "");
+                }
+                return;
+            }
+            EveUserProfile profile = resolveCachedProfileForAccount(activeAccount);
             if (profile == null || !user.getUid().equals(profile.uid)) {
                 profile = buildLocalProfile(user, null);
-                saveCachedProfile(profile);
-            }
-            if (!isSessionMatchedForAccount(UserConfig.selectedAccount)) {
-                notifyListeners(false, null, EveAuthCoordinator.SyncState.SIGNED_IN, "");
-                return;
+                saveCachedProfileForAccount(activeAccount, profile);
+            } else {
+                cachedProfile = profile;
             }
             if (profile.syncedWithBackend && !profile.eveId.isEmpty()) {
                 currentSyncState = EveAuthCoordinator.SyncState.CLOUD_SYNCHRONIZED;
@@ -156,6 +193,10 @@ public final class EveAuthManager {
 
     private EveAuthManager() {
         this.backendClient = new EveBackendClient();
+    }
+
+    public void setBackendClientForTest(@NonNull EveBackendClient customClient) {
+        this.backendClient = customClient;
     }
 
     public static EveAuthManager getInstance() {
@@ -240,9 +281,8 @@ public final class EveAuthManager {
                 }
                 ensureInitialized();
                 if (isSignedInAccount()) {
-                    FirebaseUser current = getCurrentUser();
-                    if (current != null && !current.isAnonymous()) {
-                        EveUserProfile cached = getCachedProfile();
+                    if (isFirebaseGoogleMatchedForAccount(account)) {
+                        EveUserProfile cached = resolveCachedProfileForAccount(account);
                         if (!org.telegram.ui.eve.admin.EveAdminConfig.isServerAdminProfile(cached)) {
                             // Never leave a non-admin Google session lingering; revert silently to student session.
                             lockAdminSessionAndRestoreStudent(ApplicationLoader.applicationContext, account, null);
@@ -293,8 +333,7 @@ public final class EveAuthManager {
                     FirebaseApp.initializeApp(appContext);
                 }
                 if (!cachedProfileLoaded) {
-                    SharedPreferences prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-                    cachedProfile = EveUserProfile.fromJson(prefs.getString(KEY_CACHED_PROFILE, null));
+                    cachedProfile = resolveCachedProfileForAccount(UserConfig.selectedAccount);
                     if (cachedProfile != null && cachedProfile.syncedWithBackend && !cachedProfile.eveId.isEmpty()) {
                         currentSyncState = EveAuthCoordinator.SyncState.CLOUD_SYNCHRONIZED;
                     }
@@ -334,82 +373,230 @@ public final class EveAuthManager {
         return EveTelegramSessionManager.normalizeEmail(user.getEmail());
     }
 
-    public boolean isSessionMatchedForAccount(int account) {
+    private static String resolveAccountScopeKey(int account) {
+        String tgUid = EveTelegramSessionManager.getInstance().getLinkedTelegramUserId(account);
+        if (tgUid != null && !tgUid.trim().isEmpty()) {
+            return "tg_" + tgUid.trim();
+        }
+        return "slot_" + account;
+    }
+
+    @Nullable
+    private EveUserProfile resolveCachedProfileForAccount(int account) {
+        EveTelegramSessionManager tg = EveTelegramSessionManager.getInstance();
+        if (!tg.isRealMtprotoSession(account)) {
+            return null;
+        }
+        String scope = resolveAccountScopeKey(account);
+        EveUserProfile mem = accountProfileCache.get(scope);
+        if (mem != null) {
+            return mem;
+        }
+        try {
+            Context appContext = ApplicationLoader.applicationContext;
+            if (appContext != null) {
+                SharedPreferences prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+                String raw = prefs.getString(KEY_ACCOUNT_PROFILE_PREFIX + scope, null);
+                EveUserProfile parsed = EveUserProfile.fromJson(raw);
+                if (parsed != null) {
+                    accountProfileCache.put(scope, parsed);
+                    return parsed;
+                }
+                // Legacy fallback: only adopt global KEY_CACHED_PROFILE if its bound email matches this Telegram account.
+                EveUserProfile legacy = EveUserProfile.fromJson(prefs.getString(KEY_CACHED_PROFILE, null));
+                if (legacy != null) {
+                    String boundEmail = tg.getBoundEmailForAccount(account);
+                    String legacyEmail = EveTelegramSessionManager.normalizeEmail(legacy.email);
+                    if (boundEmail != null && legacyEmail != null && boundEmail.equals(legacyEmail)) {
+                        accountProfileCache.put(scope, legacy);
+                        return legacy;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    @Nullable
+    private StudentTokenRecord getValidStudentTokenRecord(int account, long marginMs) {
+        EveTelegramSessionManager tg = EveTelegramSessionManager.getInstance();
+        if (!tg.isRealMtprotoSession(account)) {
+            return null;
+        }
+        String scope = resolveAccountScopeKey(account);
+        long now = System.currentTimeMillis();
+        StudentTokenRecord mem = studentTokenCache.get(scope);
+        if (mem != null && mem.isUsable(now, marginMs)) {
+            return mem;
+        }
+        try {
+            Context appContext = ApplicationLoader.applicationContext;
+            if (appContext != null) {
+                SharedPreferences prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+                String token = prefs.getString(KEY_STUDENT_JWT_PREFIX + scope, null);
+                long exp = prefs.getLong(KEY_STUDENT_JWT_EXP_PREFIX + scope, 0L);
+                if (token != null && !token.trim().isEmpty()) {
+                    String tgUid = tg.getLinkedTelegramUserId(account);
+                    String uid = (tgUid != null && !tgUid.trim().isEmpty()) ? ("tg:" + tgUid.trim()) : "";
+                    StudentTokenRecord rec = new StudentTokenRecord(token.trim(), uid, exp);
+                    if (rec.isUsable(now, marginMs)) {
+                        studentTokenCache.put(scope, rec);
+                        return rec;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private void saveStudentTokenRecord(int account, @NonNull EveBackendClient.StudentSessionResponse resp) {
+        String scope = resolveAccountScopeKey(account);
+        StudentTokenRecord rec = new StudentTokenRecord(resp.token, resp.uid, resp.expiresAt);
+        studentTokenCache.put(scope, rec);
+        try {
+            Context appContext = ApplicationLoader.applicationContext;
+            if (appContext != null) {
+                appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                        .edit()
+                        .putString(KEY_STUDENT_JWT_PREFIX + scope, rec.token)
+                        .putLong(KEY_STUDENT_JWT_EXP_PREFIX + scope, rec.expiresAt)
+                        .apply();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void clearStudentSessionForAccount(int account) {
+        String scope = resolveAccountScopeKey(account);
+        studentTokenCache.remove(scope);
+        accountProfileCache.remove(scope);
+        if (account == UserConfig.selectedAccount) {
+            cachedProfile = null;
+        }
+        try {
+            Context appContext = ApplicationLoader.applicationContext;
+            if (appContext != null) {
+                appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                        .edit()
+                        .remove(KEY_STUDENT_JWT_PREFIX + scope)
+                        .remove(KEY_STUDENT_JWT_EXP_PREFIX + scope)
+                        .remove(KEY_ACCOUNT_PROFILE_PREFIX + scope)
+                        .apply();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public boolean isFirebaseGoogleMatchedForAccount(int account) {
         EveTelegramSessionManager tg = EveTelegramSessionManager.getInstance();
         if (!tg.isRealMtprotoSession(account)) {
             return false;
         }
         FirebaseUser user = getCurrentUser();
-        if (user == null) {
+        if (user == null || user.isAnonymous()) {
             return false;
-        }
-        if (user.isAnonymous()) {
-            return true;
         }
         String boundEmail = tg.getBoundEmailForAccount(account);
         String fbEmail = EveTelegramSessionManager.normalizeEmail(user.getEmail());
         return boundEmail != null && fbEmail != null && boundEmail.equals(fbEmail);
     }
 
+    public boolean isSessionMatchedForAccount(int account) {
+        EveTelegramSessionManager tg = EveTelegramSessionManager.getInstance();
+        if (!tg.isRealMtprotoSession(account)) {
+            return false;
+        }
+        if (isFirebaseGoogleMatchedForAccount(account)) {
+            return true;
+        }
+        if (getValidStudentTokenRecord(account, 0L) != null) {
+            return true;
+        }
+        EveUserProfile cached = resolveCachedProfileForAccount(account);
+        return cached != null
+                && cached.uid != null
+                && !cached.uid.isEmpty()
+                && ("telegram_student".equalsIgnoreCase(cached.authProvider)
+                || "anonymous".equalsIgnoreCase(cached.authProvider));
+    }
+
     public void onActiveTelegramAccountChanged(int account) {
         lastSyncedStudentSignature = "";
-        org.telegram.ui.eve.admin.EveAdminConfig.clearAdminPortalUnlocked();
-        if (!isSessionMatchedForAccount(account)) {
-            syncInFlight.set(false);
-            currentSyncState = EveAuthCoordinator.SyncState.SIGNED_IN;
+        syncInFlight.set(false);
+        unregisterConnectivityRetry();
+        try {
+            org.telegram.ui.eve.exams.EveExamRepository.getInstance().onAccountChanged();
+        } catch (Throwable ignored) {
+        }
+
+        if (isFirebaseGoogleMatchedForAccount(account)) {
+            EveUserProfile adminProfile = resolveCachedProfileForAccount(account);
+            if (adminProfile == null) {
+                FirebaseUser fbUser = getCurrentUser();
+                if (fbUser != null && !fbUser.isAnonymous()) {
+                    adminProfile = buildLocalProfile(fbUser, null);
+                    saveCachedProfileForAccount(account, adminProfile);
+                }
+            }
+            cachedProfile = adminProfile;
+            currentSyncState = (adminProfile != null && adminProfile.syncedWithBackend && !adminProfile.eveId.isEmpty())
+                    ? EveAuthCoordinator.SyncState.CLOUD_SYNCHRONIZED
+                    : EveAuthCoordinator.SyncState.SIGNED_IN;
             lastSyncDiagnostic = "";
-            unregisterConnectivityRetry();
-            try {
-                EveLocalDiskCache.getInstance().clearAll();
-            } catch (Throwable ignored) {
-            }
-            try {
-                org.telegram.ui.eve.exams.EveExamRepository.getInstance().clearCacheOnSignOut();
-            } catch (Throwable ignored) {
-            }
-            try {
-                org.telegram.ui.eve.admin.EveAdminRepository.getInstance().invalidateCache();
-            } catch (Throwable ignored) {
-            }
-            notifyListeners(false, null, EveAuthCoordinator.SyncState.SIGNED_IN, "");
+            notifyListeners(true, adminProfile, currentSyncState, lastSyncDiagnostic);
             if (EveTelegramSessionManager.getInstance().isRealMtprotoSession(account)) {
                 ensureStudentSessionSilently(account, null);
             }
-        } else {
-            EveUserProfile profile = getCachedProfile();
-            if (!org.telegram.ui.eve.admin.EveAdminConfig.isServerAdminProfile(profile)) {
-                org.telegram.ui.eve.admin.EveAdminConfig.clearAdminPortalUnlocked();
-            }
-            notifyListeners(true, profile, currentSyncState, lastSyncDiagnostic);
-            if (EveTelegramSessionManager.getInstance().isRealMtprotoSession(account)) {
-                ensureStudentSessionSilently(account, null);
-            }
+            return;
+        }
+
+        // Switching to a student slot must NEVER clear Admin Account A's Firebase Google session,
+        // Admin Portal unlock binding (already scoped by Admin email/uid), or public caches.
+        try {
+            org.telegram.ui.eve.admin.EveAdminRepository.getInstance().invalidateCache();
+        } catch (Throwable ignored) {
+        }
+        EveUserProfile studentProfile = resolveCachedProfileForAccount(account);
+        cachedProfile = studentProfile;
+        boolean hasStudentSession = studentProfile != null || getValidStudentTokenRecord(account, 0L) != null;
+        currentSyncState = (studentProfile != null && studentProfile.syncedWithBackend && !studentProfile.eveId.isEmpty())
+                ? EveAuthCoordinator.SyncState.CLOUD_SYNCHRONIZED
+                : EveAuthCoordinator.SyncState.SIGNED_IN;
+        lastSyncDiagnostic = "";
+        notifyListeners(hasStudentSession, studentProfile, currentSyncState, "");
+        if (EveTelegramSessionManager.getInstance().isRealMtprotoSession(account)) {
+            ensureStudentSessionSilently(account, null);
         }
     }
 
     public boolean isAuthenticated() {
-        return getCurrentUser() != null && isSessionMatchedForAccount(UserConfig.selectedAccount);
+        return isSessionMatchedForAccount(UserConfig.selectedAccount);
     }
 
     public boolean isSignedInAccount() {
+        final int account = UserConfig.selectedAccount;
         EveTelegramSessionManager tg = EveTelegramSessionManager.getInstance();
-        if (!tg.isRealMtprotoSession(UserConfig.selectedAccount)) {
+        if (!tg.isRealMtprotoSession(account)) {
             return false;
         }
         if (!initialized) {
             ensureCachedProfileLoaded();
-            EveUserProfile profile = cachedProfile;
-            if (profile == null || profile.uid == null || profile.uid.isEmpty()) {
-                return false;
+            EveUserProfile profile = resolveCachedProfileForAccount(account);
+            if (profile != null && profile.uid != null && !profile.uid.isEmpty()) {
+                if ("telegram_student".equalsIgnoreCase(profile.authProvider)
+                        || "anonymous".equalsIgnoreCase(profile.authProvider)) {
+                    return true;
+                }
+                String boundEmail = tg.getBoundEmailForAccount(account);
+                String cachedEmail = EveTelegramSessionManager.normalizeEmail(profile.email);
+                return boundEmail != null && cachedEmail != null && boundEmail.equals(cachedEmail);
             }
-            if ("anonymous".equalsIgnoreCase(profile.authProvider)) {
-                return true;
-            }
-            String boundEmail = tg.getBoundEmailForAccount(UserConfig.selectedAccount);
-            String cachedEmail = EveTelegramSessionManager.normalizeEmail(profile.email);
-            return boundEmail != null && cachedEmail != null && boundEmail.equals(cachedEmail);
+            return getValidStudentTokenRecord(account, 0L) != null;
         }
-        return isFirebaseSignedInGlobally() && isSessionMatchedForAccount(UserConfig.selectedAccount);
+        return isFirebaseGoogleMatchedForAccount(account) || getValidStudentTokenRecord(account, 0L) != null
+                || resolveCachedProfileForAccount(account) != null;
     }
 
     public void refreshSessionSilentlyIfSignedIn() {
@@ -439,20 +626,70 @@ public final class EveAuthManager {
 
     @Nullable
     public EveUserProfile getCachedProfile() {
-        if (!initialized) {
-            ensureCachedProfileLoaded();
-            return isSignedInAccount() ? cachedProfile : null;
-        }
-        FirebaseUser user = getCurrentUser();
-        if (user == null || !isSessionMatchedForAccount(UserConfig.selectedAccount)) {
+        final int account = UserConfig.selectedAccount;
+        EveTelegramSessionManager tg = EveTelegramSessionManager.getInstance();
+        if (!tg.isRealMtprotoSession(account)) {
             return null;
         }
-        EveUserProfile local = cachedProfile;
-        if (local == null || !user.getUid().equals(profileUid(local))) {
-            local = buildLocalProfile(user, null);
-            saveCachedProfile(local);
+        if (!initialized) {
+            ensureCachedProfileLoaded();
+            if (!isSignedInAccount()) {
+                return null;
+            }
+            EveUserProfile scoped = resolveCachedProfileForAccount(account);
+            cachedProfile = scoped;
+            return scoped;
         }
-        return local;
+        if (isFirebaseGoogleMatchedForAccount(account)) {
+            FirebaseUser user = getCurrentUser();
+            EveUserProfile local = resolveCachedProfileForAccount(account);
+            if (local == null || (user != null && !user.getUid().equals(profileUid(local)))) {
+                local = buildLocalProfile(user, null);
+                saveCachedProfileForAccount(account, local);
+            } else {
+                cachedProfile = local;
+            }
+            return local;
+        }
+        EveUserProfile studentLocal = resolveCachedProfileForAccount(account);
+        if (studentLocal != null
+                && !"telegram_student".equalsIgnoreCase(studentLocal.authProvider)
+                && !"anonymous".equalsIgnoreCase(studentLocal.authProvider)) {
+            // Never expose another account's Google/Admin profile on a non-matched student slot.
+            studentLocal = null;
+        }
+        if (studentLocal == null && getValidStudentTokenRecord(account, 0L) != null) {
+            studentLocal = buildTelegramStudentLocalProfile(account, null);
+            saveCachedProfileForAccount(account, studentLocal);
+        }
+        cachedProfile = studentLocal;
+        return studentLocal;
+    }
+
+    @NonNull
+    public String getActiveUidSync() {
+        EveUserProfile p = getCachedProfile();
+        if (p != null && p.uid != null && !p.uid.trim().isEmpty()) {
+            return p.uid.trim();
+        }
+        int account = UserConfig.selectedAccount;
+        if (isFirebaseGoogleMatchedForAccount(account)) {
+            FirebaseUser fb = getCurrentUser();
+            if (fb != null && fb.getUid() != null) {
+                return fb.getUid();
+            }
+        }
+        String tgUid = EveTelegramSessionManager.getInstance().getLinkedTelegramUserId(account);
+        if (tgUid != null && !tgUid.trim().isEmpty() && getValidStudentTokenRecord(account, 0L) != null) {
+            return "tg:" + tgUid.trim();
+        }
+        return "";
+    }
+
+    @Nullable
+    public String getCachedStudentTokenSync(int account) {
+        StudentTokenRecord rec = getValidStudentTokenRecord(account, STUDENT_JWT_REFRESH_MARGIN_MS);
+        return rec != null && !rec.token.isEmpty() ? rec.token : null;
     }
 
     private static String profileUid(@Nullable EveUserProfile profile) {
@@ -582,47 +819,62 @@ public final class EveAuthManager {
                 return;
             }
             ensureInitialized();
-            if (firebaseAuth == null) {
-                if (callback != null) {
-                    postError(callback, "Authentication service is unavailable.", false);
-                }
-                return;
-            }
             String tgUserId = tg.getLinkedTelegramUserId(account);
             String tgDisplayName = tg.getLinkedTelegramDisplayName(account);
             String tgUsername = tg.getLinkedTelegramUsername(account);
-            String signature = account + "|" + (tgUserId != null ? tgUserId : "")
-                    + "|" + (tgDisplayName != null ? tgDisplayName : "")
-                    + "|" + (tgUsername != null ? tgUsername : "");
+            String tgPhone = tg.getLinkedTelegramPhone(account);
+            String tgBio = tg.getLinkedTelegramBio(account);
+            if (tgUserId == null || tgUserId.trim().isEmpty()) {
+                if (callback != null) {
+                    postError(callback, "Active Telegram user ID is unavailable.", false);
+                }
+                return;
+            }
 
-            FirebaseUser current = firebaseAuth.getCurrentUser();
-            if (current != null && !current.isAnonymous()) {
-                EveUserProfile existingProfile = getCachedProfile();
-                if (isSessionMatchedForAccount(account) && org.telegram.ui.eve.admin.EveAdminConfig.isServerAdminProfile(existingProfile)) {
+            // If this Telegram account explicitly holds a verified Admin Google Firebase session,
+            // keep that Admin session intact. Never touch Firebase Google sessions belonging to other accounts.
+            if (isFirebaseGoogleMatchedForAccount(account)) {
+                EveUserProfile existingAdmin = resolveCachedProfileForAccount(account);
+                if (org.telegram.ui.eve.admin.EveAdminConfig.isServerAdminProfile(existingAdmin)) {
                     if (callback != null) {
-                        postSuccess(callback, existingProfile, new EveAuthCoordinator.SyncOutcome(
-                                currentSyncState, existingProfile, 200, "/api/users/sync", "OK",
+                        postSuccess(callback, existingAdmin, new EveAuthCoordinator.SyncOutcome(
+                                currentSyncState, existingAdmin, 200, "/api/users/sync", "OK",
                                 "Admin session active.", false, false));
                     }
                     return;
                 }
-                // Never leave a non-admin or cross-account Google session active on a Telegram account.
+                // Only clear Firebase session if a non-admin Google user is bound to THIS account.
                 org.telegram.ui.eve.admin.EveAdminConfig.clearAdminPortalUnlocked();
                 tg.clearBoundEmailForAccount(account);
-                try {
-                    firebaseAuth.signOut();
-                } catch (Throwable ignored) {
+                if (firebaseAuth != null) {
+                    try {
+                        firebaseAuth.signOut();
+                    } catch (Throwable ignored) {
+                    }
                 }
-                current = null;
             }
 
-            if (current != null) {
-                EveUserProfile existingProfile = cachedProfile;
-                if (signature.equals(lastSyncedStudentSignature)
-                        && currentSyncState == EveAuthCoordinator.SyncState.CLOUD_SYNCHRONIZED
+            String scope = resolveAccountScopeKey(account);
+            Object lock = studentSessionLocks.computeIfAbsent(scope, k -> new Object());
+            synchronized (lock) {
+                String cleanTgId = tgUserId.trim();
+                String signature = account + "|" + cleanTgId
+                        + "|" + (tgDisplayName != null ? tgDisplayName : "")
+                        + "|" + (tgUsername != null ? tgUsername : "");
+                String expectedUid = "tg:" + cleanTgId;
+
+                StudentTokenRecord tokenRec = getValidStudentTokenRecord(account, STUDENT_JWT_REFRESH_MARGIN_MS);
+                EveUserProfile existingProfile = resolveCachedProfileForAccount(account);
+                if (tokenRec != null
+                        && signature.equals(lastSyncedStudentSignature)
                         && existingProfile != null
-                        && current.getUid().equals(existingProfile.uid)
-                        && !existingProfile.eveId.isEmpty()) {
+                        && expectedUid.equals(existingProfile.uid)
+                        && !existingProfile.eveId.isEmpty()
+                        && existingProfile.syncedWithBackend) {
+                    if (account == UserConfig.selectedAccount) {
+                        cachedProfile = existingProfile;
+                        currentSyncState = EveAuthCoordinator.SyncState.CLOUD_SYNCHRONIZED;
+                    }
                     if (callback != null) {
                         postSuccess(callback, existingProfile, new EveAuthCoordinator.SyncOutcome(
                                 EveAuthCoordinator.SyncState.CLOUD_SYNCHRONIZED, existingProfile, 200,
@@ -630,97 +882,172 @@ public final class EveAuthManager {
                     }
                     return;
                 }
-                final FirebaseUser activeAnon = current;
-                lastSyncedStudentSignature = signature;
-                AuthCallback safeCb = callback != null ? callback : new AuthCallback() {
-                    @Override
-                    public void onSuccess(@NonNull EveUserProfile profile, @NonNull EveAuthCoordinator.SyncOutcome syncOutcome) {
+
+                try {
+                    if (tokenRec == null) {
+                        EveBackendClient.StudentSessionResponse sessionResp =
+                                backendClient.fetchTelegramStudentSession(cleanTgId, tgDisplayName, tgUsername);
+                        saveStudentTokenRecord(account, sessionResp);
+                        tokenRec = getValidStudentTokenRecord(account, 0L);
+                    }
+                    if (tokenRec == null || tokenRec.token.isEmpty()) {
+                        lastSyncedStudentSignature = "";
+                        if (callback != null) {
+                            postError(callback, "Could not establish student session.", false);
+                        }
+                        return;
+                    }
+
+                    EveUserProfile workingProfile = buildTelegramStudentLocalProfile(account, tgDisplayName);
+                    if (existingProfile != null && expectedUid.equals(existingProfile.uid) && !existingProfile.eveId.isEmpty()) {
+                        workingProfile = workingProfile.withBackendSync(
+                                existingProfile.eveId,
+                                workingProfile.displayName,
+                                existingProfile.username,
+                                existingProfile.category,
+                                existingProfile.bio,
+                                existingProfile.dob,
+                                existingProfile.phone,
+                                false,
+                                workingProfile.updatedAt
+                        );
+                    }
+                    saveCachedProfileForAccount(account, workingProfile);
+
+                    EveAuthCoordinator.SyncOutcome outcome = EveAuthCoordinator.executeCloudSync(
+                            backendClient, workingProfile, tokenRec.token,
+                            cleanTgId, tgUsername, tgPhone, tgDisplayName, tgBio);
+
+                    if (outcome.state == EveAuthCoordinator.SyncState.AUTH_EXPIRED) {
+                        EveBackendClient.StudentSessionResponse refreshed =
+                                backendClient.fetchTelegramStudentSession(cleanTgId, tgDisplayName, tgUsername);
+                        saveStudentTokenRecord(account, refreshed);
+                        outcome = EveAuthCoordinator.executeCloudSync(
+                                backendClient, workingProfile, refreshed.token,
+                                cleanTgId, tgUsername, tgPhone, tgDisplayName, tgBio);
+                    }
+
+                    if (outcome.state == EveAuthCoordinator.SyncState.ACCOUNT_DISABLED) {
+                        clearStudentSessionForAccount(account);
+                        lastSyncedStudentSignature = "";
+                        if (account == UserConfig.selectedAccount) {
+                            currentSyncState = EveAuthCoordinator.SyncState.ACCOUNT_DISABLED;
+                            lastSyncDiagnostic = outcome.message;
+                            notifyListeners(false, null, currentSyncState, lastSyncDiagnostic);
+                        }
+                        if (callback != null) {
+                            postError(callback, outcome.message, true);
+                        }
+                        return;
+                    }
+
+                    if (outcome.profile != null) {
+                        saveCachedProfileForAccount(account, outcome.profile);
+                        if (outcome.state == EveAuthCoordinator.SyncState.CLOUD_SYNCHRONIZED) {
+                            lastSyncedStudentSignature = signature;
+                        }
+                    }
+
+                    if (account == UserConfig.selectedAccount) {
+                        currentSyncState = outcome.state;
+                        lastSyncDiagnostic = outcome.message;
+                        notifyListeners(true, outcome.profile != null ? outcome.profile : workingProfile,
+                                outcome.state, outcome.message);
+                    }
+                    if (callback != null) {
+                        EveUserProfile delivered = outcome.profile != null ? outcome.profile : workingProfile;
+                        postSuccess(callback, delivered, outcome);
+                    } else if (outcome.state == EveAuthCoordinator.SyncState.CLOUD_SYNCHRONIZED) {
                         org.telegram.ui.eve.notifications.EveNotificationHelper.syncFcmTokenIfSignedIn();
                     }
-
-                    @Override
-                    public void onError(@NonNull String message, boolean accountDisabled) {
-                        lastSyncedStudentSignature = "";
+                } catch (EveBackendClient.BackendException be) {
+                    lastSyncedStudentSignature = "";
+                    boolean disabled = be.errorKind == EveBackendClient.ErrorKind.ACCOUNT_DISABLED || be.httpStatus == 403;
+                    if (disabled) {
+                        clearStudentSessionForAccount(account);
                     }
-                };
-                syncSessionWithBackend(activeAnon, tgDisplayName, safeCb);
-                return;
+                    String errMsg = !TextUtils.isEmpty(be.getMessage())
+                            ? be.getMessage()
+                            : "Unable to connect student session. Please retry.";
+                    if (callback != null) {
+                        postError(callback, errMsg, disabled);
+                    }
+                } catch (Throwable t) {
+                    lastSyncedStudentSignature = "";
+                    FileLog.e("EveAuthManager: silent student session failed", t);
+                    if (callback != null) {
+                        postError(callback, "Unable to connect student session. Please retry.", false);
+                    }
+                }
             }
-
-            firebaseAuth.signInAnonymously()
-                    .addOnSuccessListener(ioExecutor, authResult -> {
-                        FirebaseUser anon = authResult != null ? authResult.getUser() : null;
-                        if (anon == null) {
-                            lastSyncedStudentSignature = "";
-                            if (callback != null) {
-                                postError(callback, "Could not establish student session.", false);
-                            }
-                            return;
-                        }
-                        lastSyncedStudentSignature = signature;
-                        AuthCallback safeCb = callback != null ? callback : new AuthCallback() {
-                            @Override
-                            public void onSuccess(@NonNull EveUserProfile profile, @NonNull EveAuthCoordinator.SyncOutcome syncOutcome) {
-                                org.telegram.ui.eve.notifications.EveNotificationHelper.syncFcmTokenIfSignedIn();
-                            }
-
-                            @Override
-                            public void onError(@NonNull String message, boolean accountDisabled) {
-                                lastSyncedStudentSignature = "";
-                            }
-                        };
-                        completeLocalLoginAndStartSync(anon, tgDisplayName, safeCb);
-                    })
-                    .addOnFailureListener(ioExecutor, e -> {
-                        lastSyncedStudentSignature = "";
-                        FileLog.e("EveAuthManager: silent anonymous sign-in failed", e);
-                        if (callback != null) {
-                            postError(callback, mapFirebaseError(e), isDisabledError(e));
-                        }
-                    });
         });
     }
 
     public void ensureStudentToken(int account, boolean forceRefresh, @NonNull TokenCallback callback) {
         ioExecutor.execute(() -> {
-            if (!EveTelegramSessionManager.getInstance().isRealMtprotoSession(account)) {
+            EveTelegramSessionManager tg = EveTelegramSessionManager.getInstance();
+            if (!tg.isRealMtprotoSession(account)) {
                 mainHandler.post(() -> callback.onToken(null, "Active Telegram session required."));
                 return;
             }
             ensureInitialized();
-            FirebaseUser user = getCurrentUser();
-            if (user != null && isSessionMatchedForAccount(account)) {
-                user.getIdToken(forceRefresh)
-                        .addOnSuccessListener(result -> {
-                            String tok = result != null ? result.getToken() : null;
-                            if (tok == null || tok.trim().isEmpty()) {
-                                mainHandler.post(() -> callback.onToken(null, "Authentication token unavailable."));
-                            } else {
-                                mainHandler.post(() -> callback.onToken(tok, null));
-                            }
-                        })
-                        .addOnFailureListener(e -> mainHandler.post(() -> callback.onToken(null, mapFirebaseError(e))));
+            if (isFirebaseGoogleMatchedForAccount(account)) {
+                FirebaseUser user = getCurrentUser();
+                if (user != null) {
+                    user.getIdToken(forceRefresh)
+                            .addOnSuccessListener(result -> {
+                                String tok = result != null ? result.getToken() : null;
+                                if (tok == null || tok.trim().isEmpty()) {
+                                    mainHandler.post(() -> callback.onToken(null, "Authentication token unavailable."));
+                                } else {
+                                    mainHandler.post(() -> callback.onToken(tok, null));
+                                }
+                            })
+                            .addOnFailureListener(e -> mainHandler.post(() -> callback.onToken(null, mapFirebaseError(e))));
+                    return;
+                }
+            }
+
+            if (!forceRefresh) {
+                StudentTokenRecord cachedToken = getValidStudentTokenRecord(account, STUDENT_JWT_REFRESH_MARGIN_MS);
+                if (cachedToken != null && !cachedToken.token.isEmpty()) {
+                    mainHandler.post(() -> callback.onToken(cachedToken.token, null));
+                    return;
+                }
+            }
+
+            String tgUserId = tg.getLinkedTelegramUserId(account);
+            if (tgUserId == null || tgUserId.trim().isEmpty()) {
+                mainHandler.post(() -> callback.onToken(null, "Active Telegram user ID is unavailable."));
                 return;
             }
-            ensureStudentSessionSilently(account, new AuthCallback() {
-                @Override
-                public void onSuccess(@NonNull EveUserProfile profile, @NonNull EveAuthCoordinator.SyncOutcome syncOutcome) {
-                    FirebaseUser ready = getCurrentUser();
-                    if (ready == null) {
-                        mainHandler.post(() -> callback.onToken(null, "Student session unavailable."));
+            String scope = resolveAccountScopeKey(account);
+            Object lock = studentSessionLocks.computeIfAbsent(scope, k -> new Object());
+            synchronized (lock) {
+                if (!forceRefresh) {
+                    StudentTokenRecord cachedAfterWait = getValidStudentTokenRecord(account, STUDENT_JWT_REFRESH_MARGIN_MS);
+                    if (cachedAfterWait != null && !cachedAfterWait.token.isEmpty()) {
+                        mainHandler.post(() -> callback.onToken(cachedAfterWait.token, null));
                         return;
                     }
-                    ready.getIdToken(forceRefresh)
-                            .addOnSuccessListener(result -> mainHandler.post(() ->
-                                    callback.onToken(result != null ? result.getToken() : null, null)))
-                            .addOnFailureListener(e -> mainHandler.post(() -> callback.onToken(null, mapFirebaseError(e))));
                 }
-
-                @Override
-                public void onError(@NonNull String message, boolean accountDisabled) {
-                    mainHandler.post(() -> callback.onToken(null, message));
+                try {
+                    EveBackendClient.StudentSessionResponse resp = backendClient.fetchTelegramStudentSession(
+                            tgUserId.trim(),
+                            tg.getLinkedTelegramDisplayName(account),
+                            tg.getLinkedTelegramUsername(account));
+                    saveStudentTokenRecord(account, resp);
+                    mainHandler.post(() -> callback.onToken(resp.token, null));
+                } catch (EveBackendClient.BackendException be) {
+                    if (be.errorKind == EveBackendClient.ErrorKind.ACCOUNT_DISABLED || be.httpStatus == 403) {
+                        clearStudentSessionForAccount(account);
+                    }
+                    String err = !TextUtils.isEmpty(be.getMessage()) ? be.getMessage() : "Student session unavailable.";
+                    mainHandler.post(() -> callback.onToken(null, err));
+                } catch (Throwable t) {
+                    mainHandler.post(() -> callback.onToken(null, "Student session unavailable."));
                 }
-            });
+            }
         });
     }
 
@@ -759,9 +1086,10 @@ public final class EveAuthManager {
     }
 
     public void reloadUserAndSync(@NonNull AuthCallback callback) {
+        final int account = UserConfig.selectedAccount;
         FirebaseUser user = getCurrentUser();
-        if (user == null || !isSessionMatchedForAccount(UserConfig.selectedAccount)) {
-            ensureStudentSessionSilently(UserConfig.selectedAccount, callback);
+        if (user == null || !isFirebaseGoogleMatchedForAccount(account)) {
+            ensureStudentSessionSilently(account, callback);
             return;
         }
         if (!syncInFlight.compareAndSet(false, true)) {
@@ -1059,7 +1387,7 @@ public final class EveAuthManager {
             @NonNull FirebaseUser user,
             @Nullable String overrideDisplayName,
             @NonNull AuthCallback callback) {
-        if (!isSessionMatchedForAccount(UserConfig.selectedAccount)) {
+        if (!isFirebaseGoogleMatchedForAccount(UserConfig.selectedAccount)) {
             postError(callback, "Active Telegram session is required.", false);
             return;
         }
@@ -1081,14 +1409,14 @@ public final class EveAuthManager {
             boolean allowRetryOn401,
             @NonNull AuthCallback callback) {
         final int syncAccount = UserConfig.selectedAccount;
-        if (!isSessionMatchedForAccount(syncAccount)) {
+        if (!isFirebaseGoogleMatchedForAccount(syncAccount)) {
             syncInFlight.set(false);
             postError(callback, "Active Telegram session is required.", false);
             return;
         }
         final EveUserProfile baseProfile = buildLocalProfile(user, overrideDisplayName);
         // Preserve any previously confirmed eveId while syncing so we never regress UI state.
-        final EveUserProfile existing = cachedProfile;
+        final EveUserProfile existing = resolveCachedProfileForAccount(syncAccount);
         final EveUserProfile workingProfile = (existing != null && user.getUid().equals(existing.uid) && !existing.eveId.isEmpty())
                 ? baseProfile.withBackendSync(
                 existing.eveId,
@@ -1101,7 +1429,7 @@ public final class EveAuthManager {
                 existing.isAdmin,
                 baseProfile.updatedAt)
                 : baseProfile;
-        saveCachedProfile(workingProfile);
+        saveCachedProfileForAccount(syncAccount, workingProfile);
 
         // Use cached Firebase token (~1ms) first; only force-refresh on automatic 401 retry.
         user.getIdToken(!allowRetryOn401)
@@ -1113,11 +1441,11 @@ public final class EveAuthManager {
                                 EveAuthCoordinator.SyncState.AUTH_EXPIRED, workingProfile, 401,
                                 "/api/users/sync", "EMPTY_ID_TOKEN",
                                 "Firebase returned an empty ID token. Please sign in again.", false, false);
-                        applySyncOutcome(outcome, callback);
+                        applySyncOutcome(syncAccount, outcome, callback);
                         return;
                     }
                     ioExecutor.execute(() -> {
-                        if (!isSessionMatchedForAccount(syncAccount)) {
+                        if (!isFirebaseGoogleMatchedForAccount(syncAccount)) {
                             syncInFlight.set(false);
                             postError(callback, "Active Telegram account changed before sync completed.", false);
                             return;
@@ -1137,7 +1465,7 @@ public final class EveAuthManager {
                             return;
                         }
                         syncInFlight.set(false);
-                        applySyncOutcome(outcome, callback);
+                        applySyncOutcome(syncAccount, outcome, callback);
                     });
                 })
                 .addOnFailureListener(e -> {
@@ -1161,11 +1489,11 @@ public final class EveAuthManager {
                             true,
                             false
                     );
-                    applySyncOutcome(outcome, callback);
+                    applySyncOutcome(syncAccount, outcome, callback);
                 });
     }
 
-    private void applySyncOutcome(@NonNull EveAuthCoordinator.SyncOutcome outcome, @NonNull AuthCallback callback) {
+    private void applySyncOutcome(int syncAccount, @NonNull EveAuthCoordinator.SyncOutcome outcome, @NonNull AuthCallback callback) {
         currentSyncState = outcome.state;
         lastSyncDiagnostic = outcome.message;
         FileLog.d("EveAuthManager: Cloud sync state=" + outcome.state
@@ -1185,7 +1513,7 @@ public final class EveAuthManager {
             if (!org.telegram.ui.eve.admin.EveAdminConfig.isServerAdminProfile(outcome.profile)) {
                 org.telegram.ui.eve.admin.EveAdminConfig.clearAdminPortalUnlocked();
             }
-            saveCachedProfile(outcome.profile);
+            saveCachedProfileForAccount(syncAccount, outcome.profile);
         } else if (outcome.state == EveAuthCoordinator.SyncState.AUTH_EXPIRED
                 || outcome.state == EveAuthCoordinator.SyncState.ACCOUNT_DISABLED) {
             org.telegram.ui.eve.admin.EveAdminConfig.clearAdminPortalUnlocked();
@@ -1197,7 +1525,9 @@ public final class EveAuthManager {
             unregisterConnectivityRetry();
         }
 
-        notifyListeners(true, outcome.profile, outcome.state, outcome.message);
+        if (syncAccount == UserConfig.selectedAccount) {
+            notifyListeners(true, outcome.profile, outcome.state, outcome.message);
+        }
         if (outcome.profile != null) {
             postSuccess(callback, outcome.profile, outcome);
         } else {
@@ -1280,8 +1610,23 @@ public final class EveAuthManager {
 
     public void signOutForTelegramLogout(int account, @Nullable Runnable onComplete) {
         lastSyncedStudentSignature = "";
+        boolean matchedFirebase = isFirebaseGoogleMatchedForAccount(account);
+        clearStudentSessionForAccount(account);
         EveTelegramSessionManager.getInstance().clearTelegramSessionState(account);
-        signOut(ApplicationLoader.applicationContext, onComplete);
+        if (matchedFirebase) {
+            signOut(ApplicationLoader.applicationContext, onComplete);
+            return;
+        }
+        try {
+            org.telegram.ui.eve.exams.EveExamRepository.getInstance().onAccountChanged();
+        } catch (Throwable ignored) {
+        }
+        if (account == UserConfig.selectedAccount) {
+            notifyListeners(false, null, EveAuthCoordinator.SyncState.SIGNED_IN, "");
+        }
+        if (onComplete != null) {
+            mainHandler.post(onComplete);
+        }
     }
 
     public void signOut(@Nullable Context context, @Nullable Runnable onComplete) {
@@ -1397,21 +1742,71 @@ public final class EveAuthManager {
         );
     }
 
+    private static EveUserProfile buildTelegramStudentLocalProfile(int account, @Nullable String overrideDisplayName) {
+        EveTelegramSessionManager tg = EveTelegramSessionManager.getInstance();
+        String tgUserId = tg.getLinkedTelegramUserId(account);
+        String uid = (tgUserId != null && !tgUserId.trim().isEmpty()) ? ("tg:" + tgUserId.trim()) : ("slot:" + account);
+        String name = overrideDisplayName;
+        if (name == null || name.trim().isEmpty()) {
+            name = tg.getLinkedTelegramDisplayName(account);
+        }
+        if (name == null || name.trim().isEmpty()) {
+            name = "Student";
+        }
+        String username = tg.getLinkedTelegramUsername(account);
+        String phone = tg.getLinkedTelegramPhone(account);
+        String bio = tg.getLinkedTelegramBio(account);
+        long now = System.currentTimeMillis();
+        return new EveUserProfile(
+                uid,
+                "",
+                name.trim(),
+                "",
+                "",
+                "telegram_student",
+                false,
+                EveUserProfile.STATUS_UNVERIFIED,
+                false,
+                username != null ? username : "",
+                "General",
+                bio != null ? bio : "",
+                "",
+                phone != null ? phone : "",
+                now,
+                now,
+                now,
+                false
+        );
+    }
+
     private void saveCachedProfile(@NonNull EveUserProfile profile) {
-        cachedProfile = profile;
+        saveCachedProfileForAccount(UserConfig.selectedAccount, profile);
+    }
+
+    private void saveCachedProfileForAccount(int account, @NonNull EveUserProfile profile) {
+        String scope = resolveAccountScopeKey(account);
+        accountProfileCache.put(scope, profile);
+        if (account == UserConfig.selectedAccount) {
+            cachedProfile = profile;
+        }
         Context appContext = ApplicationLoader.applicationContext;
         if (appContext != null) {
-            appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                    .edit()
-                    .putString(KEY_CACHED_PROFILE, profile.toJson().toString())
-                    .apply();
+            SharedPreferences.Editor editor = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit();
+            String json = profile.toJson().toString();
+            editor.putString(KEY_ACCOUNT_PROFILE_PREFIX + scope, json);
+            if (account == UserConfig.selectedAccount) {
+                editor.putString(KEY_CACHED_PROFILE, json);
+            }
+            editor.apply();
         }
     }
 
     private void clearCachedProfile() {
         cachedProfile = null;
+        accountProfileCache.clear();
+        studentTokenCache.clear();
         try {
-            EveLocalDiskCache.getInstance().clearAll();
+            EveLocalDiskCache.getInstance().clearUserScopedCache();
         } catch (Throwable ignored) {
         }
         try {
@@ -1457,107 +1852,90 @@ public final class EveAuthManager {
     }
 
     private void updateEveProfileFieldsInternal(@NonNull JSONObject updates, boolean allowRetryOn401, @Nullable SimpleCallback callback) {
-        ensureInitialized();
-        FirebaseUser user = getCurrentUser();
-        if (user == null || !isSessionMatchedForAccount(UserConfig.selectedAccount)) {
-            if (EveTelegramSessionManager.getInstance().isRealMtprotoSession(UserConfig.selectedAccount)) {
-                ensureStudentSessionSilently(UserConfig.selectedAccount, new AuthCallback() {
-                    @Override
-                    public void onSuccess(@NonNull EveUserProfile profile, @NonNull EveAuthCoordinator.SyncOutcome syncOutcome) {
-                        updateEveProfileFieldsInternal(updates, allowRetryOn401, callback);
-                    }
-
-                    @Override
-                    public void onError(@NonNull String message, boolean accountDisabled) {
-                        notifySimpleError(callback, message);
-                    }
-                });
-                return;
-            }
+        final int targetAccount = UserConfig.selectedAccount;
+        if (!EveTelegramSessionManager.getInstance().isRealMtprotoSession(targetAccount)) {
             notifySimpleError(callback, "Active Telegram session is required.");
             return;
         }
-        user.getIdToken(!allowRetryOn401)
-                .addOnSuccessListener(result -> {
-                    String token = result != null ? result.getToken() : null;
-                    if (token == null || token.trim().isEmpty()) {
-                        if (allowRetryOn401) {
-                            updateEveProfileFieldsInternal(updates, false, callback);
-                            return;
-                        }
-                        notifySimpleError(callback, "Authentication token unavailable.");
-                        return;
+        ensureStudentToken(targetAccount, !allowRetryOn401, (token, errorMessage) -> {
+            if (token == null || token.trim().isEmpty()) {
+                notifySimpleError(callback, !TextUtils.isEmpty(errorMessage) ? errorMessage : "Authentication token unavailable.");
+                return;
+            }
+            ioExecutor.execute(() -> {
+                try {
+                    backendClient.updateUserProfile(token, updates);
+                    EveUserProfile current = resolveCachedProfileForAccount(targetAccount);
+                    if (current != null) {
+                        EveUserProfile updated = current.withBackendSync(
+                                current.eveId,
+                                updates.has("displayName") ? updates.optString("displayName", current.displayName) : current.displayName,
+                                updates.has("username") ? updates.optString("username", current.username) : current.username,
+                                updates.has("category") ? updates.optString("category", current.category) : current.category,
+                                updates.has("bio") ? updates.optString("bio", current.bio) : current.bio,
+                                updates.has("dob") ? updates.optString("dob", current.dob) : current.dob,
+                                updates.has("phone") ? updates.optString("phone", current.phone) : current.phone,
+                                current.isAdmin,
+                                System.currentTimeMillis()
+                        );
+                        saveCachedProfileForAccount(targetAccount, updated);
                     }
-                    ioExecutor.execute(() -> {
-                        try {
-                            backendClient.updateUserProfile(token, updates);
-                            EveUserProfile current = getCachedProfile();
-                            if (current != null) {
-                                EveUserProfile updated = current.withBackendSync(
-                                        current.eveId,
-                                        updates.has("displayName") ? updates.optString("displayName", current.displayName) : current.displayName,
-                                        updates.has("username") ? updates.optString("username", current.username) : current.username,
-                                        updates.has("category") ? updates.optString("category", current.category) : current.category,
-                                        updates.has("bio") ? updates.optString("bio", current.bio) : current.bio,
-                                        updates.has("dob") ? updates.optString("dob", current.dob) : current.dob,
-                                        updates.has("phone") ? updates.optString("phone", current.phone) : current.phone,
-                                        current.isAdmin,
-                                        System.currentTimeMillis()
-                                );
-                                saveCachedProfile(updated);
-                            }
-                            mainHandler.post(() -> {
-                                NotificationCenter.getInstance(UserConfig.selectedAccount).postNotificationName(NotificationCenter.mainUserInfoChanged);
-                                NotificationCenter.getInstance(UserConfig.selectedAccount).postNotificationName(NotificationCenter.updateInterfaces, MessagesController.UPDATE_MASK_NAME);
-                                if (callback != null) {
-                                    callback.onSuccess("Profile saved to EVE Cloud.");
-                                }
-                            });
-                        } catch (EveBackendClient.BackendException be) {
-                            if (be.unauthorized && allowRetryOn401) {
-                                updateEveProfileFieldsInternal(updates, false, callback);
-                                return;
-                            }
-                            String msg = be.getMessage() != null ? be.getMessage() : "Could not update EVE profile.";
-                            notifySimpleError(callback, msg);
-                        } catch (Throwable t) {
-                            String msg = t.getMessage() != null ? t.getMessage() : "Could not update EVE profile.";
-                            notifySimpleError(callback, msg);
+                    mainHandler.post(() -> {
+                        NotificationCenter.getInstance(targetAccount).postNotificationName(NotificationCenter.mainUserInfoChanged);
+                        NotificationCenter.getInstance(targetAccount).postNotificationName(NotificationCenter.updateInterfaces, MessagesController.UPDATE_MASK_NAME);
+                        if (callback != null) {
+                            callback.onSuccess("Profile saved to EVE Cloud.");
                         }
                     });
-                })
-                .addOnFailureListener(e -> notifySimpleError(callback, mapFirebaseError(e)));
+                } catch (EveBackendClient.BackendException be) {
+                    if (be.unauthorized && allowRetryOn401) {
+                        updateEveProfileFieldsInternal(updates, false, callback);
+                        return;
+                    }
+                    String msg = be.getMessage() != null ? be.getMessage() : "Could not update EVE profile.";
+                    notifySimpleError(callback, msg);
+                } catch (Throwable t) {
+                    String msg = t.getMessage() != null ? t.getMessage() : "Could not update EVE profile.";
+                    notifySimpleError(callback, msg);
+                }
+            });
+        });
     }
 
     public void deleteEveAccount(@Nullable Activity activity, @Nullable SimpleCallback callback) {
-        ensureInitialized();
-        FirebaseUser user = getCurrentUser();
-        if (user == null || !isSessionMatchedForAccount(UserConfig.selectedAccount)) {
+        final int targetAccount = UserConfig.selectedAccount;
+        if (!isSessionMatchedForAccount(targetAccount)) {
             notifySimpleError(callback, "Please sign in to EVE for this account first.");
             return;
         }
-        user.getIdToken(true)
-                .addOnSuccessListener(result -> {
-                    String token = result != null ? result.getToken() : null;
-                    if (token == null || token.trim().isEmpty()) {
-                        notifySimpleError(callback, "Authentication token unavailable.");
-                        return;
+        ensureStudentToken(targetAccount, true, (token, errorMessage) -> {
+            if (token == null || token.trim().isEmpty()) {
+                notifySimpleError(callback, !TextUtils.isEmpty(errorMessage) ? errorMessage : "Authentication token unavailable.");
+                return;
+            }
+            ioExecutor.execute(() -> {
+                try {
+                    backendClient.deleteAccount(token);
+                    clearStudentSessionForAccount(targetAccount);
+                    if (isFirebaseGoogleMatchedForAccount(targetAccount)) {
+                        signOut(activity, () -> {
+                            if (callback != null) {
+                                callback.onSuccess("EVE account deleted.");
+                            }
+                        });
+                    } else {
+                        mainHandler.post(() -> {
+                            if (callback != null) {
+                                callback.onSuccess("EVE account deleted.");
+                            }
+                        });
                     }
-                    ioExecutor.execute(() -> {
-                        try {
-                            backendClient.deleteAccount(token);
-                            signOut(activity, () -> {
-                                if (callback != null) {
-                                    callback.onSuccess("EVE account deleted.");
-                                }
-                            });
-                        } catch (Throwable t) {
-                            String msg = t.getMessage() != null ? t.getMessage() : "Could not delete EVE account.";
-                            notifySimpleError(callback, msg);
-                        }
-                    });
-                })
-                .addOnFailureListener(e -> notifySimpleError(callback, mapFirebaseError(e)));
+                } catch (Throwable t) {
+                    String msg = t.getMessage() != null ? t.getMessage() : "Could not delete EVE account.";
+                    notifySimpleError(callback, msg);
+                }
+            });
+        });
     }
 
     private void postSuccess(

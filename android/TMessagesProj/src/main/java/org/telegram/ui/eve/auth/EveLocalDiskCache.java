@@ -15,7 +15,10 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -30,6 +33,14 @@ public final class EveLocalDiskCache {
     private static final String FILE_EXT = ".json";
     public static final long DEFAULT_MAX_DISK_BYTES = 10L * 1024L * 1024L;
     private static final long MAX_SINGLE_ENTRY_BYTES = 4L * 1024L * 1024L;
+    private static final Set<String> PUBLIC_SHARED_CACHE_KEYS = new HashSet<>(Arrays.asList(
+            "student_app_config",
+            "student_banners_home",
+            "student_broadcasts_all",
+            "student_polls_active",
+            "app_config",
+            "banners_home"
+    ));
 
     public static final class CacheEntry {
         public final String key;
@@ -220,6 +231,46 @@ public final class EveLocalDiskCache {
             }
             for (File f : files) {
                 if (f != null && f.isFile()) {
+                    f.delete();
+                }
+            }
+        };
+        if (isMainThread()) {
+            diskWriter.execute(clearTask);
+        } else {
+            clearTask.run();
+        }
+    }
+
+    public static boolean isPublicSharedCacheKey(@Nullable String key) {
+        return key != null && PUBLIC_SHARED_CACHE_KEYS.contains(key.trim());
+    }
+
+    /**
+     * Clears user-scoped caches on account switch / sign-out while preserving shared public
+     * caches (app_config / announcement channel / home banners / public broadcasts & polls).
+     */
+    public void clearUserScopedCache() {
+        for (String key : memoryCache.keySet()) {
+            if (!isPublicSharedCacheKey(key)) {
+                memoryCache.remove(key);
+            }
+        }
+        Runnable clearTask = () -> {
+            File dir = resolveCacheDir();
+            if (dir == null || !dir.exists()) {
+                return;
+            }
+            File[] files = dir.listFiles();
+            if (files == null) {
+                return;
+            }
+            for (File f : files) {
+                if (f == null || !f.isFile() || !f.getName().endsWith(FILE_EXT)) {
+                    continue;
+                }
+                CacheEntry entry = readEntryFile(f);
+                if (entry == null || !isPublicSharedCacheKey(entry.key)) {
                     f.delete();
                 }
             }

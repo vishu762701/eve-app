@@ -407,8 +407,7 @@ public final class EveVirtualMessageMapper {
 
     private static boolean isCurrentEveUser(@NonNull String senderUid) {
         try {
-            com.google.firebase.auth.FirebaseUser user = EveAuthManager.getInstance().getCurrentUser();
-            String currentUid = user != null ? user.getUid() : null;
+            String currentUid = EveAuthManager.getInstance().getActiveUidSync();
             return !TextUtils.isEmpty(currentUid) && currentUid.equals(senderUid);
         } catch (Throwable ignored) {
             return false;

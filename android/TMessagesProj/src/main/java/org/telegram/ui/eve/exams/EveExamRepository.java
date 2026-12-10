@@ -264,19 +264,9 @@ public final class EveExamRepository {
         fanoutExecutor.execute(() -> {
             try {
                 EveAuthManager authManager = EveAuthManager.getInstance();
-                authManager.ensureInitialized();
-                FirebaseUser user = authManager.getCurrentUser();
-                if (user == null) {
-                    if (callback != null) callback.onComplete(null, "");
-                    return;
-                }
-                user.getIdToken(false).addOnCompleteListener(fanoutExecutor, task -> {
-                    String token = null;
-                    if (task != null && task.isSuccessful() && task.getResult() != null) {
-                        token = task.getResult().getToken();
-                    }
+                authManager.ensureStudentToken(org.telegram.messenger.UserConfig.selectedAccount, false, (token, errorMessage) -> {
                     if (callback != null) {
-                        callback.onComplete(token, "");
+                        callback.onComplete(token, errorMessage != null ? errorMessage : "");
                     }
                 });
             } catch (Throwable t) {
@@ -362,28 +352,62 @@ public final class EveExamRepository {
         lastChannelSummarySuccessMs = 0L;
     }
 
-    public void clearCacheOnSignOut() {
-        swrMemoryCache.clear();
-        allExamSummaries = Collections.emptyList();
-        cachedBanners = Collections.emptyList();
-        cachedAppConfig = null;
-        cachedBroadcasts = Collections.emptyList();
-        cachedActivePolls = Collections.emptyList();
-        cachedChannelSummary = null;
+    /**
+     * Switches user-scoped state cleanly when switching Telegram accounts without wiping
+     * shared public metadata (app_config, announcement channel avatar/name, banners) or
+     * dropping visible exam cards into an empty flicker state.
+     */
+    public void onAccountChanged() {
+        recentSubmittedAttempts.clear();
         pinnedExamIds = Collections.emptySet();
         lastSuccessLoadMs = 0L;
-        lastAppConfigSuccessMs = 0L;
-        lastBannersSuccessMs = 0L;
+        lastChannelSummarySuccessMs = 0L;
+        try {
+            EveLocalDiskCache.getInstance().invalidatePrefix("student_leaderboard_");
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveExamRepository", "onAccountChanged leaderboard clear failed", t);
+        }
+        List<EveExamModels.ExamSummary> currentExams = currentResult != null ? currentResult.exams : Collections.emptyList();
+        if (currentExams != null && !currentExams.isEmpty()) {
+            List<EveExamModels.ExamSummary> unpinned = new ArrayList<>(currentExams.size());
+            for (EveExamModels.ExamSummary exam : currentExams) {
+                if (exam != null) {
+                    unpinned.add(exam.withPinned(false));
+                }
+            }
+            currentResult = new EveExamModels.ExamCatalogResult(EveExamModels.LoadState.LOADED, Collections.unmodifiableList(unpinned), "");
+            notifyListeners(currentResult);
+        }
+    }
+
+    public void clearCacheOnSignOut() {
+        for (String key : swrMemoryCache.keySet()) {
+            if (!"app_config".equals(key)
+                    && !"banners_home".equals(key)
+                    && !"broadcasts_all".equals(key)
+                    && !"polls_active".equals(key)) {
+                swrMemoryCache.remove(key);
+            }
+        }
+        recentSubmittedAttempts.clear();
+        allExamSummaries = Collections.emptyList();
+        pinnedExamIds = Collections.emptySet();
+        lastSuccessLoadMs = 0L;
         lastChannelSummarySuccessMs = 0L;
         lastSeenAnnouncementMsCache = 0L;
         diskHydrated = false;
         currentResult = new EveExamModels.ExamCatalogResult(EveExamModels.LoadState.LOADING, Collections.emptyList(), "");
         try {
-            EveLocalDiskCache.getInstance().clearAll();
+            EveLocalDiskCache.getInstance().clearUserScopedCache();
             Context ctx = ApplicationLoader.applicationContext;
             if (ctx != null) {
-                ctx.getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE).edit().clear().apply();
-                ctx.getSharedPreferences(PREFS_SWR, Context.MODE_PRIVATE).edit().clear().apply();
+                ctx.getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE)
+                        .edit()
+                        .remove(KEY_EXAMS_JSON)
+                        .remove(KEY_TESTS_JSON)
+                        .remove(KEY_PINS_JSON)
+                        .remove(KEY_CACHED_AT)
+                        .apply();
             }
         } catch (Throwable t) {
             EveErrorReporter.report("EveExamRepository", "invalidateAllCaches clear failed", t);
@@ -582,144 +606,102 @@ public final class EveExamRepository {
         }
 
         ioExecutor.execute(() -> {
-            EveAuthManager authManager = EveAuthManager.getInstance();
-            authManager.ensureInitialized();
-            FirebaseUser user = authManager.getCurrentUser();
-            if (user != null && authManager.isSessionMatchedForAccount(org.telegram.messenger.UserConfig.selectedAccount)) {
-                fetchWithUser(user);
-                return;
+            if (!diskHydrated) {
+                hydrateFromDiskCache();
+                if (!currentResult.exams.isEmpty()) {
+                    notifyListeners(currentResult);
+                }
             }
-
-            // Student catalog reads require a verified Firebase token on the Worker.
-            // Silently establish & sync the Telegram-backed student session.
-            authManager.ensureStudentSessionSilently(org.telegram.messenger.UserConfig.selectedAccount, new EveAuthManager.AuthCallback() {
-                @Override
-                public void onSuccess(@androidx.annotation.NonNull org.telegram.ui.eve.auth.EveUserProfile profile,
-                                      @androidx.annotation.NonNull org.telegram.ui.eve.auth.EveAuthCoordinator.SyncOutcome syncOutcome) {
-                    FirebaseUser ready = authManager.getCurrentUser();
-                    if (ready != null) {
-                        fetchWithUser(ready);
-                    } else {
-                        loading.set(false);
-                        publishResult(new EveExamModels.ExamCatalogResult(
-                                EveExamModels.LoadState.AUTH_REQUIRED,
-                                Collections.emptyList(),
-                                "Could not verify EVE Cloud session."));
-                    }
-                }
-
-                @Override
-                public void onError(@androidx.annotation.NonNull String message, boolean accountDisabled) {
-                    FirebaseUser ready = authManager.getCurrentUser();
-                    if (!accountDisabled && ready != null) {
-                        // Even if /api/users/sync is transiently offline, Firebase ID token can still load catalog.
-                        fetchWithUser(ready);
-                        return;
-                    }
-                    loading.set(false);
-                    publishResult(new EveExamModels.ExamCatalogResult(
-                            EveExamModels.LoadState.AUTH_REQUIRED,
-                            Collections.emptyList(),
-                            message != null && !message.isEmpty() ? message : "Could not verify EVE Cloud session."));
-                }
-            });
+            fetchCatalogWithActiveAccountToken(org.telegram.messenger.UserConfig.selectedAccount, false, true);
         });
     }
 
-    private void fetchWithUser(FirebaseUser user) {
-        fetchWithUserInternal(user, true);
-    }
-
-    private void fetchWithUserInternal(FirebaseUser user, boolean allowRetryOn401) {
-        user.getIdToken(!allowRetryOn401)
-                .addOnSuccessListener(tokenResult -> {
-                    String token = tokenResult != null ? tokenResult.getToken() : null;
-                    if (token == null || token.trim().isEmpty()) {
-                        if (allowRetryOn401) {
-                            fetchWithUserInternal(user, false);
-                            return;
-                        }
-                        loading.set(false);
-                        publishResult(new EveExamModels.ExamCatalogResult(
-                                EveExamModels.LoadState.AUTH_REQUIRED,
-                                Collections.emptyList(),
-                                "Sign in to EVE Cloud to refresh exams."));
-                        return;
-                    }
-                    ioExecutor.execute(() -> {
+    private void fetchCatalogWithActiveAccountToken(int account, boolean forceRefreshToken, boolean allowRetryOn401) {
+        EveAuthManager.getInstance().ensureStudentToken(account, forceRefreshToken, (token, errorMessage) -> {
+            if (token == null || token.trim().isEmpty()) {
+                loading.set(false);
+                String err = (errorMessage != null && !errorMessage.trim().isEmpty())
+                        ? errorMessage
+                        : "Could not verify EVE Cloud session.";
+                if (!currentResult.exams.isEmpty()) {
+                    // Keep cached exams visible on transient token fetch failure to prevent flicker.
+                    publishResult(new EveExamModels.ExamCatalogResult(EveExamModels.LoadState.LOADED, currentResult.exams, ""));
+                } else {
+                    publishResult(new EveExamModels.ExamCatalogResult(EveExamModels.LoadState.AUTH_REQUIRED, Collections.emptyList(), err));
+                }
+                return;
+            }
+            ioExecutor.execute(() -> {
+                try {
+                    Future<JSONArray> testsFuture = fanoutExecutor.submit(() -> {
                         try {
-                            Future<JSONArray> testsFuture = fanoutExecutor.submit(() -> {
-                                try {
-                                    return backendClient.fetchGeneratedTestsJson(token, null);
-                                } catch (Exception e) {
-                                    EveErrorReporter.report("EveExamRepository", "fetchGeneratedTestsJson failed", e);
-                                    return null;
-                                }
-                            });
-                            Future<Set<String>> pinsFuture = fanoutExecutor.submit(() -> {
-                                try {
-                                    return parsePinnedIds(backendClient.fetchPinnedExamIdsJson(token));
-                                } catch (Exception e) {
-                                    EveErrorReporter.report("EveExamRepository", "fetchPinnedExamIdsJson failed", e);
-                                    return null;
-                                }
-                            });
-                            JSONArray examsJson = backendClient.fetchExamsJson(token);
-                            JSONArray testsJson = null;
-                            try {
-                                testsJson = testsFuture.get();
-                            } catch (Exception e) {
-                                EveErrorReporter.report("EveExamRepository", "testsFuture.get failed", e);
-                            }
-                            Set<String> fetchedPins = null;
-                            try {
-                                fetchedPins = pinsFuture.get();
-                            } catch (Exception e) {
-                                EveErrorReporter.report("EveExamRepository", "pinsFuture.get failed", e);
-                            }
-                            if (fetchedPins != null) {
-                                pinnedExamIds = fetchedPins;
-                            }
-                            saveDiskCache(examsJson, testsJson, pinnedExamIds);
-                            allExamSummaries = parseAllExamsCatalog(examsJson, testsJson, pinnedExamIds);
-                            List<EveExamModels.ExamSummary> parsed = parseExamCatalog(examsJson, testsJson, pinnedExamIds);
-                            lastSuccessLoadMs = System.currentTimeMillis();
-                            EveExamModels.LoadState state = parsed.isEmpty()
-                                    ? EveExamModels.LoadState.EMPTY
-                                    : EveExamModels.LoadState.LOADED;
-                            loading.set(false);
-                            publishResult(new EveExamModels.ExamCatalogResult(state, parsed, ""));
-                        } catch (EveBackendClient.BackendException be) {
-                            if (be.unauthorized && allowRetryOn401) {
-                                fetchWithUserInternal(user, false);
-                                return;
-                            }
-                            loading.set(false);
-                            EveExamModels.LoadState errState = be.unauthorized
-                                    ? EveExamModels.LoadState.AUTH_REQUIRED
-                                    : EveExamModels.LoadState.ERROR;
-                            publishResult(new EveExamModels.ExamCatalogResult(errState, currentResult.exams, be.getMessage()));
-                        } catch (Throwable t) {
-                            loading.set(false);
-                            FileLog.e("EveExamRepository: failed to load exams", t);
-                            publishResult(new EveExamModels.ExamCatalogResult(
-                                    EveExamModels.LoadState.ERROR,
-                                    currentResult.exams,
-                                    "Could not load exams from EVE Cloud."));
+                            return backendClient.fetchGeneratedTestsJson(token, null);
+                        } catch (Exception e) {
+                            EveErrorReporter.report("EveExamRepository", "fetchGeneratedTestsJson failed", e);
+                            return null;
                         }
                     });
-                })
-                .addOnFailureListener(e -> {
-                    if (allowRetryOn401) {
-                        fetchWithUserInternal(user, false);
+                    Future<Set<String>> pinsFuture = fanoutExecutor.submit(() -> {
+                        try {
+                            return parsePinnedIds(backendClient.fetchPinnedExamIdsJson(token));
+                        } catch (Exception e) {
+                            EveErrorReporter.report("EveExamRepository", "fetchPinnedExamIdsJson failed", e);
+                            return null;
+                        }
+                    });
+                    JSONArray examsJson = backendClient.fetchExamsJson(token);
+                    JSONArray testsJson = null;
+                    try {
+                        testsJson = testsFuture.get();
+                    } catch (Exception e) {
+                        EveErrorReporter.report("EveExamRepository", "testsFuture.get failed", e);
+                    }
+                    Set<String> fetchedPins = null;
+                    try {
+                        fetchedPins = pinsFuture.get();
+                    } catch (Exception e) {
+                        EveErrorReporter.report("EveExamRepository", "pinsFuture.get failed", e);
+                    }
+                    if (fetchedPins != null) {
+                        pinnedExamIds = fetchedPins;
+                    }
+                    saveDiskCache(examsJson, testsJson, pinnedExamIds);
+                    allExamSummaries = parseAllExamsCatalog(examsJson, testsJson, pinnedExamIds);
+                    List<EveExamModels.ExamSummary> parsed = parseExamCatalog(examsJson, testsJson, pinnedExamIds);
+                    lastSuccessLoadMs = System.currentTimeMillis();
+                    EveExamModels.LoadState state = parsed.isEmpty()
+                            ? EveExamModels.LoadState.EMPTY
+                            : EveExamModels.LoadState.LOADED;
+                    loading.set(false);
+                    publishResult(new EveExamModels.ExamCatalogResult(state, parsed, ""));
+                } catch (EveBackendClient.BackendException be) {
+                    if (be.unauthorized && allowRetryOn401) {
+                        fetchCatalogWithActiveAccountToken(account, true, false);
                         return;
                     }
                     loading.set(false);
-                    publishResult(new EveExamModels.ExamCatalogResult(
-                            EveExamModels.LoadState.AUTH_REQUIRED,
-                            currentResult.exams,
-                            "Connect EVE Cloud account to load available exams."));
-                });
+                    if (!currentResult.exams.isEmpty()) {
+                        publishResult(new EveExamModels.ExamCatalogResult(EveExamModels.LoadState.LOADED, currentResult.exams, ""));
+                    } else {
+                        EveExamModels.LoadState errState = be.unauthorized
+                                ? EveExamModels.LoadState.AUTH_REQUIRED
+                                : EveExamModels.LoadState.ERROR;
+                        publishResult(new EveExamModels.ExamCatalogResult(errState, Collections.emptyList(), be.getMessage()));
+                    }
+                } catch (Throwable t) {
+                    loading.set(false);
+                    FileLog.e("EveExamRepository: failed to load exams", t);
+                    if (!currentResult.exams.isEmpty()) {
+                        publishResult(new EveExamModels.ExamCatalogResult(EveExamModels.LoadState.LOADED, currentResult.exams, ""));
+                    } else {
+                        publishResult(new EveExamModels.ExamCatalogResult(
+                                EveExamModels.LoadState.ERROR,
+                                Collections.emptyList(),
+                                "Could not load exams from EVE Cloud."));
+                    }
+                }
+            });
+        });
     }
 
     public List<EveExamModels.GeneratedTestSummary> getCachedTestsForExam(String examId) {
@@ -818,14 +800,10 @@ public final class EveExamRepository {
     }
 
     public void pauseAttempt(String attemptKey) {
-        EveAuthManager authManager = EveAuthManager.getInstance();
-        authManager.ensureInitialized();
-        FirebaseUser user = authManager.getCurrentUser();
-        if (user == null || attemptKey == null || attemptKey.trim().isEmpty()) {
+        if (attemptKey == null || attemptKey.trim().isEmpty()) {
             return;
         }
-        user.getIdToken(false).addOnSuccessListener(result -> {
-            String token = result != null ? result.getToken() : null;
+        EveAuthManager.getInstance().ensureStudentToken(org.telegram.messenger.UserConfig.selectedAccount, false, (token, errorMessage) -> {
             if (token == null || token.trim().isEmpty()) {
                 return;
             }
@@ -1859,76 +1837,35 @@ public final class EveExamRepository {
     }
 
     private <T> void withFreshTokenInternal(ApiCallback<T> callback, TokenTask task, boolean allowRetryOn401) {
-        ioExecutor.execute(() -> {
-            EveAuthManager authManager = EveAuthManager.getInstance();
-            authManager.ensureInitialized();
-            FirebaseUser user = authManager.getCurrentUser();
-            if (user == null || !authManager.isSessionMatchedForAccount(org.telegram.messenger.UserConfig.selectedAccount)) {
-                authManager.ensureStudentSessionSilently(org.telegram.messenger.UserConfig.selectedAccount, new EveAuthManager.AuthCallback() {
-                    @Override
-                    public void onSuccess(@androidx.annotation.NonNull org.telegram.ui.eve.auth.EveUserProfile profile,
-                                          @androidx.annotation.NonNull org.telegram.ui.eve.auth.EveAuthCoordinator.SyncOutcome syncOutcome) {
-                        FirebaseUser ready = authManager.getCurrentUser();
-                        if (ready == null) {
-                            postComplete(callback, null, "Could not verify EVE Cloud session.");
-                            return;
-                        }
-                        executeWithFirebaseUser(ready, callback, task, allowRetryOn401);
-                    }
-
-                    @Override
-                    public void onError(@androidx.annotation.NonNull String message, boolean accountDisabled) {
-                        FirebaseUser ready = authManager.getCurrentUser();
-                        if (!accountDisabled && ready != null) {
-                            executeWithFirebaseUser(ready, callback, task, allowRetryOn401);
-                            return;
-                        }
-                        postComplete(callback, null, message != null && !message.isEmpty() ? message : "Could not verify EVE Cloud session.");
-                    }
-                });
+        final int account = org.telegram.messenger.UserConfig.selectedAccount;
+        EveAuthManager.getInstance().ensureStudentToken(account, !allowRetryOn401, (token, errorMessage) -> {
+            if (token == null || token.trim().isEmpty()) {
+                String msg = (errorMessage != null && !errorMessage.trim().isEmpty())
+                        ? errorMessage
+                        : "Could not verify EVE Cloud session.";
+                postComplete(callback, null, msg);
                 return;
             }
-            executeWithFirebaseUser(user, callback, task, allowRetryOn401);
-        });
-    }
-
-    private <T> void executeWithFirebaseUser(FirebaseUser user, ApiCallback<T> callback, TokenTask task, boolean allowRetryOn401) {
-        user.getIdToken(!allowRetryOn401)
-                .addOnSuccessListener(ioExecutor, result -> {
-                    String token = result != null ? result.getToken() : null;
-                    if (token == null || token.trim().isEmpty()) {
-                        if (allowRetryOn401) {
-                            withFreshTokenInternal(callback, task, false);
-                            return;
-                        }
-                        postComplete(callback, null, "Authentication token unavailable.");
-                        return;
-                    }
-                    try {
-                        task.execute(token);
-                    } catch (EveBackendClient.BackendException be) {
-                        if (be.unauthorized && allowRetryOn401) {
-                            withFreshTokenInternal(callback, task, false);
-                            return;
-                        }
-                        String msg = be.getMessage() != null && !be.getMessage().trim().isEmpty()
-                                ? be.getMessage()
-                                : "Request to EVE Cloud failed.";
-                        postComplete(callback, null, msg);
-                    } catch (Throwable t) {
-                        String msg = t.getMessage() != null && !t.getMessage().trim().isEmpty()
-                                ? t.getMessage()
-                                : "Request to EVE Cloud failed.";
-                        postComplete(callback, null, msg);
-                    }
-                })
-                .addOnFailureListener(ioExecutor, e -> {
-                    if (allowRetryOn401) {
+            ioExecutor.execute(() -> {
+                try {
+                    task.execute(token);
+                } catch (EveBackendClient.BackendException be) {
+                    if (be.unauthorized && allowRetryOn401) {
                         withFreshTokenInternal(callback, task, false);
                         return;
                     }
-                    postComplete(callback, null, "Could not verify EVE Cloud session.");
-                });
+                    String msg = be.getMessage() != null && !be.getMessage().trim().isEmpty()
+                            ? be.getMessage()
+                            : "Request to EVE Cloud failed.";
+                    postComplete(callback, null, msg);
+                } catch (Throwable t) {
+                    String msg = t.getMessage() != null && !t.getMessage().trim().isEmpty()
+                            ? t.getMessage()
+                            : "Request to EVE Cloud failed.";
+                    postComplete(callback, null, msg);
+                }
+            });
+        });
     }
 
     private <T> void postComplete(ApiCallback<T> callback, T data, String error) {

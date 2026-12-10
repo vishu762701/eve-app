@@ -179,44 +179,21 @@ public final class EveVirtualChatTransport {
             }
             try {
                 EveAuthManager auth = EveAuthManager.getInstance();
-                auth.ensureInitialized();
-                FirebaseUser user = auth.getCurrentUser();
-                if (user == null) {
-                    final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
-                    auth.ensureStudentSessionSilently(UserConfig.selectedAccount, new org.telegram.ui.eve.auth.EveAuthManager.AuthCallback() {
-                        @Override
-                        public void onSuccess(@NonNull org.telegram.ui.eve.auth.EveUserProfile profile,
-                                              @NonNull org.telegram.ui.eve.auth.EveAuthCoordinator.SyncOutcome syncOutcome) {
-                            latch.countDown();
-                        }
-
-                        @Override
-                        public void onError(@NonNull String message, boolean accountDisabled) {
-                            latch.countDown();
-                        }
-                    });
-                    latch.await(5, TimeUnit.SECONDS);
-                    user = auth.getCurrentUser();
-                }
-                if (user == null) {
-                    cachedToken = null;
-                    cachedTokenExpiresAtMs = 0L;
-                    return null;
-                }
-                Task<GetTokenResult> task = user.getIdToken(false);
-                Tasks.await(task, 5, TimeUnit.SECONDS);
-                if (task.isSuccessful() && task.getResult() != null) {
-                    GetTokenResult res = task.getResult();
-                    String tok = res.getToken();
-                    long rawExp = res.getExpirationTimestamp();
-                    long expMs = (rawExp > 0L && rawExp < 10_000_000_000L) ? (rawExp * 1000L) : rawExp;
-                    if (expMs <= now) {
-                        expMs = now + 50L * 60_000L;
-                    }
+                final String[] tokenHolder = new String[1];
+                final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+                auth.ensureStudentToken(account, false, (tok, err) -> {
+                    tokenHolder[0] = tok;
+                    latch.countDown();
+                });
+                latch.await(5, TimeUnit.SECONDS);
+                String tok = tokenHolder[0];
+                if (!TextUtils.isEmpty(tok)) {
                     cachedToken = tok;
-                    cachedTokenExpiresAtMs = expMs;
+                    cachedTokenExpiresAtMs = now + 50L * 60_000L;
                     return tok;
                 }
+                cachedToken = null;
+                cachedTokenExpiresAtMs = 0L;
             } catch (Throwable t) {
                 EveErrorReporter.report("EveVirtualChatTransport", "fetchTokenSync", t);
             }
@@ -1393,9 +1370,9 @@ public final class EveVirtualChatTransport {
                 optJson.put("roomId", state.roomId);
                 long optCreatedMs = Math.max(System.currentTimeMillis(), state.latestCreatedAtMs);
                 optJson.put("createdAt", optCreatedMs);
-                FirebaseUser fbUser = EveAuthManager.getInstance().getCurrentUser();
-                if (fbUser != null && !TextUtils.isEmpty(fbUser.getUid())) {
-                    optJson.put("senderUid", fbUser.getUid());
+                String activeUid = EveAuthManager.getInstance().getActiveUidSync();
+                if (!TextUtils.isEmpty(activeUid)) {
+                    optJson.put("senderUid", activeUid);
                 }
                 if (params.replyToMsg != null && params.replyToMsg.getId() > 0) {
                     JSONObject rp = new JSONObject();

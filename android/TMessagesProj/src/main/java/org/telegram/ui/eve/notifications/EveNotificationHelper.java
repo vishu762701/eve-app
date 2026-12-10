@@ -227,29 +227,27 @@ public final class EveNotificationHelper {
             if (ctx != null && FirebaseApp.getApps(ctx).isEmpty()) {
                 FirebaseApp.initializeApp(ctx);
             }
-            FirebaseUser user = FirebaseAuth.getInstance().getCurrentUser();
-            if (user == null) {
-                return;
-            }
             if (cleanToken.equals(lastRegisteredToken)) {
                 return;
             }
-            user.getIdToken(false).addOnSuccessListener(result -> {
-                String idToken = result != null ? result.getToken() : null;
-                if (idToken == null || idToken.trim().isEmpty()) {
-                    return;
-                }
-                IO_EXECUTOR.execute(() -> {
-                    try {
-                        JSONObject payload = new JSONObject();
-                        payload.put("fcmToken", cleanToken);
-                        new EveBackendClient().postJsonRoot("/api/users/fcm-token", idToken, payload);
-                        lastRegisteredToken = cleanToken;
-                    } catch (Throwable t) {
-                        FileLog.e("EveNotificationHelper: failed to register FCM token with EVE Worker", t);
-                    }
-                });
-            });
+            org.telegram.ui.eve.auth.EveAuthManager.getInstance().ensureStudentToken(
+                    org.telegram.messenger.UserConfig.selectedAccount,
+                    false,
+                    (idToken, errorMessage) -> {
+                        if (idToken == null || idToken.trim().isEmpty()) {
+                            return;
+                        }
+                        IO_EXECUTOR.execute(() -> {
+                            try {
+                                JSONObject payload = new JSONObject();
+                                payload.put("fcmToken", cleanToken);
+                                new EveBackendClient().postJsonRoot("/api/users/fcm-token", idToken, payload);
+                                lastRegisteredToken = cleanToken;
+                            } catch (Throwable t) {
+                                FileLog.e("EveNotificationHelper: failed to register FCM token with EVE Worker", t);
+                            }
+                        });
+                    });
         } catch (Throwable t) {
             FileLog.e("EveNotificationHelper: registerFcmToken error", t);
         }

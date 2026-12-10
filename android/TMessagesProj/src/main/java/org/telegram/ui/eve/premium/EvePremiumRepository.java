@@ -303,13 +303,7 @@ public final class EvePremiumRepository {
 
     public void loadSnapshot(Callback<PremiumSnapshot> callback) {
         final boolean ownerUnlocked = isOwnerOrAdminUnlocked();
-        FirebaseUser user = EveAuthManager.getInstance().getCurrentUser();
-        if (user == null) {
-            loadPublicPlanOnly(callback, ownerUnlocked);
-            return;
-        }
-        user.getIdToken(false).addOnSuccessListener(result -> {
-            String token = result != null ? result.getToken() : null;
+        EveAuthManager.getInstance().ensureStudentToken(org.telegram.messenger.UserConfig.selectedAccount, false, (token, errorMessage) -> {
             if (token == null || token.trim().isEmpty()) {
                 loadPublicPlanOnly(callback, ownerUnlocked);
                 return;
@@ -337,7 +331,7 @@ public final class EvePremiumRepository {
                     post(callback, null, t.getMessage() != null ? t.getMessage() : "Unable to load EVE Premium details.");
                 }
             });
-        }).addOnFailureListener(e -> loadPublicPlanOnly(callback, ownerUnlocked));
+        });
     }
 
     private void loadPublicPlanOnly(Callback<PremiumSnapshot> callback, boolean ownerUnlocked) {
@@ -367,34 +361,11 @@ public final class EvePremiumRepository {
 
     private void createOrderInternal(String paymentMethod, boolean allowRetryOn401, Callback<PaymentOrder> callback) {
         EveAuthManager auth = EveAuthManager.getInstance();
-        FirebaseUser user = auth.getCurrentUser();
-        if (user == null) {
-            if (allowRetryOn401) {
-                auth.ensureStudentSessionSilently(org.telegram.messenger.UserConfig.selectedAccount, new EveAuthManager.AuthCallback() {
-                    @Override
-                    public void onSuccess(@androidx.annotation.NonNull org.telegram.ui.eve.auth.EveUserProfile profile,
-                                          @androidx.annotation.NonNull org.telegram.ui.eve.auth.EveAuthCoordinator.SyncOutcome syncOutcome) {
-                        createOrderInternal(paymentMethod, false, callback);
-                    }
-
-                    @Override
-                    public void onError(@androidx.annotation.NonNull String message, boolean accountDisabled) {
-                        post(callback, null, message);
-                    }
-                });
-                return;
-            }
-            post(callback, null, "Could not establish EVE Cloud session.");
-            return;
-        }
-        user.getIdToken(!allowRetryOn401).addOnSuccessListener(result -> {
-            String token = result != null ? result.getToken() : null;
+        auth.ensureStudentToken(org.telegram.messenger.UserConfig.selectedAccount, !allowRetryOn401, (token, errorMessage) -> {
             if (token == null || token.trim().isEmpty()) {
-                if (allowRetryOn401) {
-                    createOrderInternal(paymentMethod, false, callback);
-                    return;
-                }
-                post(callback, null, "Authentication token unavailable.");
+                post(callback, null, errorMessage != null && !errorMessage.isEmpty()
+                        ? errorMessage
+                        : "Authentication token unavailable.");
                 return;
             }
             executor.execute(() -> {
@@ -428,25 +399,15 @@ public final class EvePremiumRepository {
                     post(callback, null, t.getMessage() != null ? t.getMessage() : "Unable to create payment order.");
                 }
             });
-        }).addOnFailureListener(e -> {
-            if (allowRetryOn401) {
-                createOrderInternal(paymentMethod, false, callback);
-                return;
-            }
-            post(callback, null, "Could not verify EVE Cloud session.");
         });
     }
 
     public void checkOrderStatus(String orderId, Callback<OrderStatusResult> callback) {
-        FirebaseUser user = EveAuthManager.getInstance().getCurrentUser();
-        if (user == null) {
-            post(callback, null, "Not signed in.");
-            return;
-        }
-        user.getIdToken(false).addOnSuccessListener(result -> {
-            String token = result != null ? result.getToken() : null;
+        EveAuthManager.getInstance().ensureStudentToken(org.telegram.messenger.UserConfig.selectedAccount, false, (token, errorMessage) -> {
             if (token == null || token.trim().isEmpty()) {
-                post(callback, null, "Authentication token unavailable.");
+                post(callback, null, errorMessage != null && !errorMessage.isEmpty()
+                        ? errorMessage
+                        : "Authentication token unavailable.");
                 return;
             }
             executor.execute(() -> {
@@ -466,7 +427,7 @@ public final class EvePremiumRepository {
                     post(callback, null, t.getMessage() != null ? t.getMessage() : "Unable to check payment status.");
                 }
             });
-        }).addOnFailureListener(e -> post(callback, null, "Could not verify EVE Cloud session."));
+        });
     }
 
     public static Bitmap generateQrBitmap(String content, int sizePx) {

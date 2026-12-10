@@ -292,6 +292,9 @@ final class EveAdminRepoCore {
             if (FirebaseApp.getApps(ApplicationLoader.applicationContext).isEmpty()) {
                 return null;
             }
+            if (!org.telegram.ui.eve.auth.EveAuthManager.getInstance().isFirebaseGoogleMatchedForAccount(org.telegram.messenger.UserConfig.selectedAccount)) {
+                return null;
+            }
             return FirebaseAuth.getInstance().getCurrentUser();
         } catch (Throwable ignored) {
             // FirebaseApp may not be initialized yet in JVM unit tests or early process startup.
