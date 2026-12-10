@@ -148,6 +148,11 @@ final class EveAdminRepoCore {
         EveLocalDiskCache.getInstance().invalidate("student_polls_active");
         EveLocalDiskCache.getInstance().invalidate("student_broadcasts_all");
         EveLocalDiskCache.getInstance().invalidatePrefix("admin_dashboard_");
+        try {
+            org.telegram.ui.eve.exams.EveExamRepository.getInstance().invalidateContentCachesOnAdminMutation();
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAdminRepository", "invalidateContentCaches cross-repo clear failed", t);
+        }
     }
 
     void invalidateConfigCaches() {

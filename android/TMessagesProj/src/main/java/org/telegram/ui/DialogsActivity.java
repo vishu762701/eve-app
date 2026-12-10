@@ -329,8 +329,8 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     private EveExamModels.ExamCatalogResult lastBoundExamCatalogResult;
     private java.util.List<org.telegram.ui.eve.admin.EveAdminModels.BannerItem> eveHomeBanners = java.util.Collections.emptyList();
     private final java.util.Set<EveHomeBannerCarouselView> eveBannerCarousels = new java.util.HashSet<>();
-    private EveExamRepository.AnnouncementChannelSummary eveAnnouncementChannel =
-            EveExamRepository.getInstance().getCachedAnnouncementChannelSummary();
+    private EveExamRepository.AnnouncementChannelSummary eveAnnouncementChannel;
+    private boolean eveStartupExamsLogged;
     private TextView eveMaintenanceNoticeBar;
     private boolean eveSwipeHandled;
 
@@ -387,9 +387,48 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                 && TextUtils.equals(a.latestPreview, b.latestPreview);
     }
 
+    private static boolean areExamCatalogResultsEqual(
+            EveExamModels.ExamCatalogResult a,
+            EveExamModels.ExamCatalogResult b) {
+        if (a == b) return true;
+        if (a == null || b == null) return false;
+        if (a.state != b.state || !TextUtils.equals(a.errorMessage, b.errorMessage)) {
+            return false;
+        }
+        int sizeA = a.exams != null ? a.exams.size() : 0;
+        int sizeB = b.exams != null ? b.exams.size() : 0;
+        if (sizeA != sizeB) return false;
+        for (int i = 0; i < sizeA; i++) {
+            EveExamModels.ExamSummary ea = a.exams.get(i);
+            EveExamModels.ExamSummary eb = b.exams.get(i);
+            if (ea == eb) continue;
+            if (ea == null || eb == null
+                    || ea.liveTestCount != eb.liveTestCount
+                    || ea.latestTestTimestampSec != eb.latestTestTimestampSec
+                    || ea.isPinned != eb.isPinned
+                    || ea.avatarColor != eb.avatarColor
+                    || ea.timeLimitMinutes != eb.timeLimitMinutes
+                    || ea.questionCount != eb.questionCount
+                    || !TextUtils.equals(ea.id, eb.id)
+                    || !TextUtils.equals(ea.examName, eb.examName)
+                    || !TextUtils.equals(ea.category, eb.category)
+                    || !TextUtils.equals(ea.nextTestLabel, eb.nextTestLabel)
+                    || !TextUtils.equals(ea.avatarUrl, eb.avatarUrl)
+                    || !TextUtils.equals(ea.avatarEmoji, eb.avatarEmoji)
+                    || !TextUtils.equals(ea.publishMode, eb.publishMode)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private void loadEveHomeBanners() {
+        loadEveHomeBanners(false);
+    }
+
+    private void loadEveHomeBanners(boolean forceRefresh) {
         if (!isEveExamsMode()) return;
-        EveExamRepository.getInstance().loadActiveBanners((loaded, err) -> {
+        EveExamRepository.getInstance().loadActiveBanners(forceRefresh, (loaded, err) -> {
             if (!isEveExamsMode() || loaded == null) return;
             if (areBannersEqual(eveHomeBanners, loaded)) {
                 return;
@@ -406,8 +445,12 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     }
 
     private void loadEveAnnouncementChannel() {
+        loadEveAnnouncementChannel(false);
+    }
+
+    private void loadEveAnnouncementChannel(boolean forceRefresh) {
         if (!isEveExamsMode()) return;
-        EveExamRepository.getInstance().loadAnnouncementChannelSummary((summary, err) -> {
+        EveExamRepository.getInstance().loadAnnouncementChannelSummary(forceRefresh, (summary, err) -> {
             if (!isEveExamsMode() || summary == null) return;
             if (areAnnouncementSummariesEqual(eveAnnouncementChannel, summary)) {
                 return;
@@ -424,6 +467,10 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     }
 
     private void checkEveMaintenanceMode() {
+        checkEveMaintenanceMode(false);
+    }
+
+    private void checkEveMaintenanceMode(boolean forceRefresh) {
         if (!isEveExamsMode()) return;
         org.telegram.ui.eve.auth.EveBackendClient.setMaintenanceSignalListener(message -> AndroidUtilities.runOnUIThread(() -> {
             if (getParentActivity() == null) return;
@@ -447,7 +494,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         if (cachedCfg != null) {
             applyEveAppConfig(cachedCfg);
         }
-        EveExamRepository.getInstance().fetchAppConfig((cfg, err) -> {
+        EveExamRepository.getInstance().fetchAppConfig(forceRefresh, (cfg, err) -> {
             if (cfg != null) {
                 applyEveAppConfig(cfg);
             }
@@ -492,10 +539,10 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             return;
         }
         presentFragment(new org.telegram.ui.eve.auth.EveMaintenanceFragment(message, eta, bannerType, avatarUrl, avatarEmoji, maintenanceEndAt, serverTime, timerStyle, () -> {
-            checkEveMaintenanceMode();
+            checkEveMaintenanceMode(true);
             EveExamRepository.getInstance().loadExams(true);
-            loadEveHomeBanners();
-            loadEveAnnouncementChannel();
+            loadEveHomeBanners(true);
+            loadEveAnnouncementChannel(true);
         }), false, true);
     }
 
@@ -544,10 +591,33 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
 
     @Override
     public void onExamCatalogUpdated(EveExamModels.ExamCatalogResult result) {
-        if (!isEveExamsMode() || viewPages == null || result == lastBoundExamCatalogResult) {
+        if (!isEveExamsMode() || viewPages == null) {
+            return;
+        }
+        EveExamRepository repo = EveExamRepository.getInstance();
+        java.util.List<org.telegram.ui.eve.admin.EveAdminModels.BannerItem> cachedBanners = repo.getCachedBanners();
+        boolean bannersChanged = cachedBanners != null && !areBannersEqual(eveHomeBanners, cachedBanners);
+        if (bannersChanged) {
+            eveHomeBanners = cachedBanners;
+        }
+        EveExamRepository.AnnouncementChannelSummary cachedSummary = repo.getCachedAnnouncementChannelSummary();
+        boolean summaryChanged = cachedSummary != null && !areAnnouncementSummariesEqual(eveAnnouncementChannel, cachedSummary);
+        if (summaryChanged) {
+            eveAnnouncementChannel = cachedSummary;
+        }
+        boolean catalogChanged = !areExamCatalogResultsEqual(lastBoundExamCatalogResult, result);
+        if (!catalogChanged && !bannersChanged && !summaryChanged) {
             return;
         }
         lastBoundExamCatalogResult = result;
+        if (!eveStartupExamsLogged && result != null && result.state == EveExamModels.LoadState.LOADED) {
+            eveStartupExamsLogged = true;
+            long launchStart = org.telegram.ui.eve.auth.EveAuthManager.getInstance().getLaunchCreateStartElapsedMs();
+            if (launchStart > 0L) {
+                long delta = Math.max(0L, android.os.SystemClock.elapsedRealtime() - launchStart);
+                FileLog.d("[EVE_STARTUP] exams_hydrated_ms=" + delta + " count=" + (result.exams != null ? result.exams.size() : 0));
+            }
+        }
         for (ViewPage viewPage : viewPages) {
             if (viewPage == null) {
                 continue;
@@ -3088,10 +3158,12 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             SharedConfig.loadProxyList();
         }
         if (isEveExamsMode()) {
-            EveExamRepository.getInstance().addListener(this);
-            eveHomeBanners = EveExamRepository.getInstance().getCachedBanners();
-            EveExamRepository.getInstance().loadExams(false);
-            loadEveHomeBanners();
+            EveExamRepository repo = EveExamRepository.getInstance();
+            repo.addListener(this);
+            eveHomeBanners = repo.getCachedBanners();
+            eveAnnouncementChannel = repo.getCachedAnnouncementChannelSummary();
+            repo.loadExams(false);
+            loadEveHomeBanners(false);
         }
 
         observersGroup = getNotificationCenter().createObserversGroup(this);

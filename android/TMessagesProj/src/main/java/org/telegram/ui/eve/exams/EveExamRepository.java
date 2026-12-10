@@ -39,6 +39,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Authoritative repository loading available exams, published tests,
@@ -110,22 +112,58 @@ public final class EveExamRepository {
         }
     }
 
+    static final long STARTUP_FRESHNESS_TTL_MS = 25_000L;
+
+    interface AsyncTokenProvider {
+        void resolveToken(ApiCallback<String> callback);
+    }
+
+    interface BackendGateway {
+        EveBackendClient.AppConfigResult fetchPublicAppConfig() throws EveBackendClient.BackendException;
+        JSONObject getPublicJsonRoot(String path) throws EveBackendClient.BackendException;
+        JSONObject getJsonRoot(String path, String firebaseIdToken) throws EveBackendClient.BackendException;
+    }
+
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService ioExecutor = Executors.newFixedThreadPool(6);
+    private final ExecutorService fanoutExecutor = Executors.newFixedThreadPool(4);
+    private final ExecutorService legacyVoteExecutor = Executors.newFixedThreadPool(2);
     private final CopyOnWriteArrayList<CatalogListener> listeners = new CopyOnWriteArrayList<>();
     private final Map<String, EveExamModels.AttemptResult> recentSubmittedAttempts = new java.util.concurrent.ConcurrentHashMap<>();
     private final AtomicBoolean loading = new AtomicBoolean(false);
     private final ConcurrentHashMap<String, String> swrMemoryCache = new ConcurrentHashMap<>();
     private final EveBackendClient backendClient;
+    private final BackendGateway backendGateway;
+    private final AsyncTokenProvider asyncTokenProvider;
+
+    private final Object appConfigLock = new Object();
+    private boolean appConfigInFlight = false;
+    private final List<ApiCallback<EveBackendClient.AppConfigResult>> appConfigWaiters = new ArrayList<>();
+    private final List<ApiCallback<EveBackendClient.AppConfigResult>> appConfigWorkerWaiters = new ArrayList<>();
+
+    private final Object bannersLock = new Object();
+    private boolean bannersInFlight = false;
+    private final List<ApiCallback<List<EveAdminModels.BannerItem>>> bannersWaiters = new ArrayList<>();
+
+    private final Object channelSummaryLock = new Object();
+    private boolean channelSummaryInFlight = false;
+    private final List<ApiCallback<AnnouncementChannelSummary>> channelSummaryWaiters = new ArrayList<>();
 
     private volatile EveExamModels.ExamCatalogResult currentResult =
             new EveExamModels.ExamCatalogResult(EveExamModels.LoadState.LOADING, Collections.emptyList(), "");
     private volatile List<EveExamModels.ExamSummary> allExamSummaries = Collections.emptyList();
     private volatile List<EveAdminModels.BannerItem> cachedBanners = Collections.emptyList();
     private volatile EveBackendClient.AppConfigResult cachedAppConfig;
+    private volatile List<EveExamModels.BroadcastItem> cachedBroadcasts = Collections.emptyList();
+    private volatile List<EvePollModel> cachedActivePolls = Collections.emptyList();
     private volatile AnnouncementChannelSummary cachedChannelSummary;
     private volatile Set<String> pinnedExamIds = Collections.emptySet();
     private volatile long lastSuccessLoadMs;
+    private volatile long lastAppConfigSuccessMs;
+    private volatile long lastBannersSuccessMs;
+    private volatile long lastChannelSummarySuccessMs;
+    private volatile long lastSeenAnnouncementMsCache = -1L;
+    private volatile boolean diskHydrated = false;
 
     private volatile String preferredTestLanguageCache;
 
@@ -175,17 +213,79 @@ public final class EveExamRepository {
     }
 
     private EveExamRepository() {
-        this.backendClient = new EveBackendClient();
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            ioExecutor.execute(() -> {
+        this(new EveBackendClient(), null, true, null);
+    }
+
+    EveExamRepository(
+            @NonNull EveBackendClient customBackendClient,
+            @Nullable BackendGateway customGateway,
+            boolean autoHydrate,
+            @Nullable AsyncTokenProvider customTokenProvider) {
+        this.backendClient = customBackendClient;
+        this.backendGateway = customGateway != null ? customGateway : new BackendGateway() {
+            @Override
+            public EveBackendClient.AppConfigResult fetchPublicAppConfig() throws EveBackendClient.BackendException {
+                return backendClient.fetchPublicAppConfig();
+            }
+
+            @Override
+            public JSONObject getPublicJsonRoot(String path) throws EveBackendClient.BackendException {
+                return backendClient.getPublicJsonRoot(path);
+            }
+
+            @Override
+            public JSONObject getJsonRoot(String path, String firebaseIdToken) throws EveBackendClient.BackendException {
+                return backendClient.getJsonRoot(path, firebaseIdToken);
+            }
+        };
+        this.asyncTokenProvider = customTokenProvider != null ? customTokenProvider : this::resolveFirebaseTokenAsync;
+        if (autoHydrate) {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                ioExecutor.execute(() -> {
+                    hydrateFromDiskCache();
+                    if (currentResult != null) {
+                        notifyListeners(currentResult);
+                    }
+                });
+            } else {
                 hydrateFromDiskCache();
-                if (currentResult != null) {
-                    notifyListeners(currentResult);
-                }
-            });
-        } else {
-            hydrateFromDiskCache();
+            }
         }
+    }
+
+    void expireStartupTtlsForTest() {
+        long stale = System.currentTimeMillis() - STARTUP_FRESHNESS_TTL_MS - 1_000L;
+        lastAppConfigSuccessMs = stale;
+        lastBannersSuccessMs = stale;
+        lastChannelSummarySuccessMs = stale;
+    }
+
+    private void resolveFirebaseTokenAsync(ApiCallback<String> callback) {
+        fanoutExecutor.execute(() -> {
+            try {
+                EveAuthManager authManager = EveAuthManager.getInstance();
+                authManager.ensureInitialized();
+                FirebaseUser user = authManager.getCurrentUser();
+                if (user == null) {
+                    if (callback != null) callback.onComplete(null, "");
+                    return;
+                }
+                user.getIdToken(false).addOnCompleteListener(fanoutExecutor, task -> {
+                    String token = null;
+                    if (task != null && task.isSuccessful() && task.getResult() != null) {
+                        token = task.getResult().getToken();
+                    }
+                    if (callback != null) {
+                        callback.onComplete(token, "");
+                    }
+                });
+            } catch (Throwable t) {
+                EveErrorReporter.report("EveExamRepository", "resolveFirebaseTokenAsync failed", t);
+                if (callback != null) {
+                    callback.onComplete(null, "");
+                }
+            }
+        });
     }
 
     private void putSwrJson(String key, String raw) {
@@ -238,6 +338,8 @@ public final class EveExamRepository {
             swrMemoryCache.remove("app_config");
             cachedAppConfig = null;
             cachedChannelSummary = null;
+            lastAppConfigSuccessMs = 0L;
+            lastChannelSummarySuccessMs = 0L;
         } else {
             for (String key : swrMemoryCache.keySet()) {
                 if (key.startsWith("exam_tests_")) {
@@ -248,14 +350,33 @@ public final class EveExamRepository {
         }
     }
 
+    public void invalidateContentCachesOnAdminMutation() {
+        swrMemoryCache.remove("banners_home");
+        swrMemoryCache.remove("polls_active");
+        swrMemoryCache.remove("broadcasts_all");
+        cachedBanners = Collections.emptyList();
+        cachedBroadcasts = Collections.emptyList();
+        cachedActivePolls = Collections.emptyList();
+        cachedChannelSummary = null;
+        lastBannersSuccessMs = 0L;
+        lastChannelSummarySuccessMs = 0L;
+    }
+
     public void clearCacheOnSignOut() {
         swrMemoryCache.clear();
         allExamSummaries = Collections.emptyList();
         cachedBanners = Collections.emptyList();
         cachedAppConfig = null;
+        cachedBroadcasts = Collections.emptyList();
+        cachedActivePolls = Collections.emptyList();
         cachedChannelSummary = null;
         pinnedExamIds = Collections.emptySet();
         lastSuccessLoadMs = 0L;
+        lastAppConfigSuccessMs = 0L;
+        lastBannersSuccessMs = 0L;
+        lastChannelSummarySuccessMs = 0L;
+        lastSeenAnnouncementMsCache = 0L;
+        diskHydrated = false;
         currentResult = new EveExamModels.ExamCatalogResult(EveExamModels.LoadState.LOADING, Collections.emptyList(), "");
         try {
             EveLocalDiskCache.getInstance().clearAll();
@@ -269,7 +390,8 @@ public final class EveExamRepository {
         }
     }
 
-    private void hydrateFromDiskCache() {
+    void hydrateFromDiskCache() {
+        long hydrateStartMs = android.os.SystemClock.elapsedRealtime();
         try {
             String bannersRaw = getSwrJson("banners_home");
             if (!bannersRaw.isEmpty()) {
@@ -293,6 +415,41 @@ public final class EveExamRepository {
         } catch (Throwable t) {
             EveErrorReporter.report("EveExamRepository", "hydrateFromDiskCache appConfig failed", t);
         }
+        long lastSeenMs = 0L;
+        try {
+            lastSeenMs = getLastSeenAnnouncementMs();
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveExamRepository", "hydrateFromDiskCache lastSeen failed", t);
+        }
+        try {
+            List<EveExamModels.BroadcastItem> bcs = getCachedBroadcasts();
+            if (!bcs.isEmpty()) {
+                cachedBroadcasts = Collections.unmodifiableList(bcs);
+            }
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveExamRepository", "hydrateFromDiskCache broadcasts failed", t);
+        }
+        try {
+            List<EvePollModel> polls = getCachedActivePolls();
+            if (!polls.isEmpty()) {
+                cachedActivePolls = Collections.unmodifiableList(polls);
+            }
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveExamRepository", "hydrateFromDiskCache polls failed", t);
+        }
+        if (cachedAppConfig != null || !cachedBroadcasts.isEmpty() || !cachedActivePolls.isEmpty()) {
+            cachedChannelSummary = buildChannelSummary(cachedAppConfig, cachedBroadcasts, cachedActivePolls, lastSeenMs);
+        }
+        hydrateExamCatalogFromDisk();
+        diskHydrated = true;
+        long launchStart = EveAuthManager.getInstance().getLaunchCreateStartElapsedMs();
+        long nowElapsed = android.os.SystemClock.elapsedRealtime();
+        long sinceLaunch = launchStart > 0L ? Math.max(0L, nowElapsed - launchStart) : Math.max(0L, nowElapsed - hydrateStartMs);
+        FileLog.d("[EVE_STARTUP] repo_disk_hydrated_ms=" + sinceLaunch
+                + " duration_ms=" + Math.max(0L, nowElapsed - hydrateStartMs));
+    }
+
+    private void hydrateExamCatalogFromDisk() {
         try {
             String catalogRaw = EveLocalDiskCache.getInstance().get("student_catalog_v1");
             if (!catalogRaw.isEmpty()) {
@@ -330,7 +487,7 @@ public final class EveExamRepository {
                 currentResult = new EveExamModels.ExamCatalogResult(EveExamModels.LoadState.LOADED, parsed, "");
             }
         } catch (Throwable t) {
-            EveErrorReporter.report("EveExamRepository", "hydrateFromDiskCache catalog failed", t);
+            EveErrorReporter.report("EveExamRepository", "hydrateExamCatalogFromDisk failed", t);
         }
     }
 
@@ -422,46 +579,48 @@ public final class EveExamRepository {
             publishResult(new EveExamModels.ExamCatalogResult(EveExamModels.LoadState.LOADING, currentResult.exams, ""));
         }
 
-        EveAuthManager authManager = EveAuthManager.getInstance();
-        authManager.ensureInitialized();
-        FirebaseUser user = authManager.getCurrentUser();
-        if (user != null) {
-            fetchWithUser(user);
-            return;
-        }
+        ioExecutor.execute(() -> {
+            EveAuthManager authManager = EveAuthManager.getInstance();
+            authManager.ensureInitialized();
+            FirebaseUser user = authManager.getCurrentUser();
+            if (user != null) {
+                fetchWithUser(user);
+                return;
+            }
 
-        // Student catalog reads require a verified Firebase token on the Worker.
-        // Try anonymous Firebase session if enabled; otherwise surface AUTH_REQUIRED honestly.
-        try {
-            FirebaseAuth auth = FirebaseAuth.getInstance();
-            auth.signInAnonymously()
-                    .addOnSuccessListener(authResult -> {
-                        FirebaseUser anon = authResult.getUser();
-                        if (anon == null) {
+            // Student catalog reads require a verified Firebase token on the Worker.
+            // Try anonymous Firebase session if enabled; otherwise surface AUTH_REQUIRED honestly.
+            try {
+                FirebaseAuth auth = FirebaseAuth.getInstance();
+                auth.signInAnonymously()
+                        .addOnSuccessListener(authResult -> {
+                            FirebaseUser anon = authResult.getUser();
+                            if (anon == null) {
+                                loading.set(false);
+                                publishResult(new EveExamModels.ExamCatalogResult(
+                                        EveExamModels.LoadState.AUTH_REQUIRED,
+                                        Collections.emptyList(),
+                                        "Sign in to EVE Cloud to load available exams."));
+                            } else {
+                                fetchWithUser(anon);
+                            }
+                        })
+                        .addOnFailureListener(e -> {
                             loading.set(false);
+                            FileLog.d("EveExamRepository: Firebase anonymous auth unavailable: " + e.getMessage());
                             publishResult(new EveExamModels.ExamCatalogResult(
                                     EveExamModels.LoadState.AUTH_REQUIRED,
                                     Collections.emptyList(),
-                                    "Sign in to EVE Cloud to load available exams."));
-                        } else {
-                            fetchWithUser(anon);
-                        }
-                    })
-                    .addOnFailureListener(e -> {
-                        loading.set(false);
-                        FileLog.d("EveExamRepository: Firebase anonymous auth unavailable: " + e.getMessage());
-                        publishResult(new EveExamModels.ExamCatalogResult(
-                                EveExamModels.LoadState.AUTH_REQUIRED,
-                                Collections.emptyList(),
-                                "Connect EVE Cloud account to load available exams."));
-                    });
-        } catch (Throwable t) {
-            loading.set(false);
-            publishResult(new EveExamModels.ExamCatalogResult(
-                    EveExamModels.LoadState.AUTH_REQUIRED,
-                    Collections.emptyList(),
-                    "Connect EVE Cloud account to load available exams."));
-        }
+                                    "Connect EVE Cloud account to load available exams."));
+                        });
+            } catch (Throwable t) {
+                loading.set(false);
+                publishResult(new EveExamModels.ExamCatalogResult(
+                        EveExamModels.LoadState.AUTH_REQUIRED,
+                        Collections.emptyList(),
+                        "Connect EVE Cloud account to load available exams."));
+            }
+        });
     }
 
     private void fetchWithUser(FirebaseUser user) {
@@ -486,7 +645,7 @@ public final class EveExamRepository {
                     }
                     ioExecutor.execute(() -> {
                         try {
-                            Future<JSONArray> testsFuture = ioExecutor.submit(() -> {
+                            Future<JSONArray> testsFuture = fanoutExecutor.submit(() -> {
                                 try {
                                     return backendClient.fetchGeneratedTestsJson(token, null);
                                 } catch (Exception e) {
@@ -494,7 +653,7 @@ public final class EveExamRepository {
                                     return null;
                                 }
                             });
-                            Future<Set<String>> pinsFuture = ioExecutor.submit(() -> {
+                            Future<Set<String>> pinsFuture = fanoutExecutor.submit(() -> {
                                 try {
                                     return parsePinnedIds(backendClient.fetchPinnedExamIdsJson(token));
                                 } catch (Exception e) {
@@ -1118,7 +1277,9 @@ public final class EveExamRepository {
             if (arr != null) {
                 putSwrJson("broadcasts_all", arr.toString());
             }
-            postComplete(callback, parseBroadcastsArray(arr), "");
+            List<EveExamModels.BroadcastItem> parsed = Collections.unmodifiableList(parseBroadcastsArray(arr));
+            cachedBroadcasts = parsed;
+            postComplete(callback, parsed, "");
         });
     }
 
@@ -1141,9 +1302,30 @@ public final class EveExamRepository {
     }
 
     public void loadActiveBanners(ApiCallback<List<EveAdminModels.BannerItem>> callback) {
+        loadActiveBanners(false, callback);
+    }
+
+    public void loadActiveBanners(boolean forceRefresh, ApiCallback<List<EveAdminModels.BannerItem>> callback) {
+        long now = System.currentTimeMillis();
+        if (!forceRefresh && lastBannersSuccessMs > 0L
+                && (now - lastBannersSuccessMs) < STARTUP_FRESHNESS_TTL_MS) {
+            postComplete(callback, cachedBanners, "");
+            return;
+        }
+        synchronized (bannersLock) {
+            if (callback != null) {
+                bannersWaiters.add(callback);
+            }
+            if (bannersInFlight) {
+                return;
+            }
+            bannersInFlight = true;
+        }
         ioExecutor.execute(() -> {
+            List<EveAdminModels.BannerItem> result;
+            String errMsg = "";
             try {
-                JSONObject root = backendClient.getPublicJsonRoot("/api/banners");
+                JSONObject root = backendGateway.getPublicJsonRoot("/api/banners");
                 JSONArray rawArr = root.optJSONArray("data");
                 if (rawArr != null) {
                     putSwrJson("banners_home", rawArr.toString());
@@ -1156,9 +1338,20 @@ public final class EveExamRepository {
                     }
                 }
                 cachedBanners = Collections.unmodifiableList(activeOnly);
-                postComplete(callback, cachedBanners, "");
+                lastBannersSuccessMs = System.currentTimeMillis();
+                result = cachedBanners;
             } catch (Throwable t) {
-                postComplete(callback, cachedBanners, t.getMessage() != null ? t.getMessage() : "Unable to load banners.");
+                result = cachedBanners;
+                errMsg = t.getMessage() != null ? t.getMessage() : "Unable to load banners.";
+            }
+            List<ApiCallback<List<EveAdminModels.BannerItem>>> callbacks;
+            synchronized (bannersLock) {
+                callbacks = new ArrayList<>(bannersWaiters);
+                bannersWaiters.clear();
+                bannersInFlight = false;
+            }
+            for (ApiCallback<List<EveAdminModels.BannerItem>> cb : callbacks) {
+                postComplete(cb, result, errMsg);
             }
         });
     }
@@ -1247,7 +1440,7 @@ public final class EveExamRepository {
         if (!needsFallbackPollIds.isEmpty() && optionalTokenForLegacyFallback != null) {
             List<Future<Integer>> futures = new ArrayList<>(needsFallbackPollIds.size());
             for (String pid : needsFallbackPollIds) {
-                futures.add(ioExecutor.submit(() -> {
+                futures.add(legacyVoteExecutor.submit(() -> {
                     try {
                         JSONObject voteRoot = backendClient.getJsonRoot("/api/polls/" + urlEncode(pid) + "/vote", optionalTokenForLegacyFallback);
                         JSONObject voteData = voteRoot.optJSONObject("data");
@@ -1282,7 +1475,8 @@ public final class EveExamRepository {
             if (arr != null) {
                 putSwrJson("polls_active", arr.toString());
             }
-            List<EvePollModel> activePolls = parsePollsFromArray(arr, token);
+            List<EvePollModel> activePolls = Collections.unmodifiableList(parsePollsFromArray(arr, token));
+            cachedActivePolls = activePolls;
             postComplete(callback, activePolls, "");
         });
     }
@@ -1298,6 +1492,7 @@ public final class EveExamRepository {
         try {
             EveBackendClient.AppConfigResult parsed = EveBackendClient.AppConfigResult.fromJson(rawConfigJson);
             cachedAppConfig = parsed;
+            lastAppConfigSuccessMs = System.currentTimeMillis();
             putSwrJson("app_config", parsed.toJson().toString());
         } catch (Throwable t) {
             EveErrorReporter.report("EveExamRepository", "updateCachedAppConfig failed", t);
@@ -1305,25 +1500,91 @@ public final class EveExamRepository {
     }
 
     public void fetchAppConfig(ApiCallback<EveBackendClient.AppConfigResult> callback) {
+        fetchAppConfig(false, callback);
+    }
+
+    public void fetchAppConfig(boolean forceRefresh, ApiCallback<EveBackendClient.AppConfigResult> callback) {
+        fetchAppConfigInternal(forceRefresh, true, callback);
+    }
+
+    private void fetchAppConfigInternal(
+            boolean forceRefresh,
+            boolean postCallbackOnMainThread,
+            ApiCallback<EveBackendClient.AppConfigResult> callback) {
+        EveBackendClient.AppConfigResult cached = cachedAppConfig;
+        long now = System.currentTimeMillis();
+        if (!forceRefresh && cached != null && lastAppConfigSuccessMs > 0L
+                && (now - lastAppConfigSuccessMs) < STARTUP_FRESHNESS_TTL_MS) {
+            if (callback != null) {
+                if (postCallbackOnMainThread) {
+                    postComplete(callback, cached, "");
+                } else {
+                    callback.onComplete(cached, "");
+                }
+            }
+            return;
+        }
+        synchronized (appConfigLock) {
+            if (callback != null) {
+                if (postCallbackOnMainThread) {
+                    appConfigWaiters.add(callback);
+                } else {
+                    appConfigWorkerWaiters.add(callback);
+                }
+            }
+            if (appConfigInFlight) {
+                return;
+            }
+            appConfigInFlight = true;
+        }
         ioExecutor.execute(() -> {
+            EveBackendClient.AppConfigResult result = null;
+            String errMsg = "";
             try {
-                EveBackendClient.AppConfigResult cfg = backendClient.fetchPublicAppConfig();
+                EveBackendClient.AppConfigResult cfg = backendGateway.fetchPublicAppConfig();
                 cachedAppConfig = cfg;
                 if (cfg != null) {
+                    lastAppConfigSuccessMs = System.currentTimeMillis();
                     putSwrJson("app_config", cfg.toJson().toString());
                 }
-                postComplete(callback, cfg, "");
+                result = cfg;
             } catch (Throwable t) {
-                postComplete(callback, cachedAppConfig, t.getMessage() != null ? t.getMessage() : "Could not check server status.");
+                result = cachedAppConfig;
+                errMsg = t.getMessage() != null ? t.getMessage() : "Could not check server status.";
+            }
+            List<ApiCallback<EveBackendClient.AppConfigResult>> mainCallbacks;
+            List<ApiCallback<EveBackendClient.AppConfigResult>> workerCallbacks;
+            synchronized (appConfigLock) {
+                mainCallbacks = new ArrayList<>(appConfigWaiters);
+                workerCallbacks = new ArrayList<>(appConfigWorkerWaiters);
+                appConfigWaiters.clear();
+                appConfigWorkerWaiters.clear();
+                appConfigInFlight = false;
+            }
+            for (ApiCallback<EveBackendClient.AppConfigResult> cb : workerCallbacks) {
+                try {
+                    cb.onComplete(result, errMsg);
+                } catch (Throwable t) {
+                    EveErrorReporter.report("EveExamRepository", "worker appConfig callback failed", t);
+                }
+            }
+            for (ApiCallback<EveBackendClient.AppConfigResult> cb : mainCallbacks) {
+                postComplete(cb, result, errMsg);
             }
         });
     }
 
     public long getLastSeenAnnouncementMs() {
+        long cachedSeen = lastSeenAnnouncementMsCache;
+        if (cachedSeen >= 0L) {
+            return cachedSeen;
+        }
         try {
             Context ctx = ApplicationLoader.applicationContext;
             if (ctx == null) return 0L;
-            return ctx.getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE).getLong(KEY_LAST_SEEN_ANNOUNCEMENT_MS, 0L);
+            long val = ctx.getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE).getLong(KEY_LAST_SEEN_ANNOUNCEMENT_MS, 0L);
+            lastSeenAnnouncementMsCache = val;
+            return val;
         } catch (Throwable t) {
             EveErrorReporter.report("EveExamRepository", "getLastSeenAnnouncementMs failed", t);
             return 0L;
@@ -1332,6 +1593,7 @@ public final class EveExamRepository {
 
     public void markAllAnnouncementsSeen(long latestTimestampMs) {
         long ts = Math.max(getLastSeenAnnouncementMs(), Math.max(System.currentTimeMillis(), latestTimestampMs));
+        lastSeenAnnouncementMsCache = ts;
         try {
             Context ctx = ApplicationLoader.applicationContext;
             if (ctx != null) {
@@ -1345,89 +1607,146 @@ public final class EveExamRepository {
         if (prev != null) {
             cachedChannelSummary = new AnnouncementChannelSummary(
                     prev.channelName, prev.channelAvatarUrl, prev.latestPreview,
-                    prev.latestTimestampSec, Math.max(prev.latestTimestampMs, ts), 0);
+                    prev.latestTimestampSec, Math.max(prev.latestTimestampMs, ts), 0, prev.channelAvatarEmoji);
         }
     }
 
     public AnnouncementChannelSummary getCachedAnnouncementChannelSummary() {
-        if (cachedChannelSummary != null) {
-            return cachedChannelSummary;
-        }
-        EveBackendClient.AppConfigResult cfg = cachedAppConfig;
-        List<EveExamModels.BroadcastItem> broadcasts = getCachedBroadcasts();
-        List<EvePollModel> polls = getCachedActivePolls();
-        if (cfg == null && broadcasts.isEmpty() && polls.isEmpty()) {
-            return null;
-        }
-        return buildChannelSummary(cfg, broadcasts, polls, getLastSeenAnnouncementMs());
+        return cachedChannelSummary;
     }
 
     public void loadAnnouncementChannelSummary(ApiCallback<AnnouncementChannelSummary> callback) {
-        AnnouncementChannelSummary immediate = getCachedAnnouncementChannelSummary();
-        if (immediate != null && callback != null) {
-            cachedChannelSummary = immediate;
+        loadAnnouncementChannelSummary(false, callback);
+    }
+
+    public void loadAnnouncementChannelSummary(boolean forceRefresh, ApiCallback<AnnouncementChannelSummary> callback) {
+        AnnouncementChannelSummary cachedSummary = cachedChannelSummary;
+        long now = System.currentTimeMillis();
+        if (!forceRefresh && cachedSummary != null && lastChannelSummarySuccessMs > 0L
+                && (now - lastChannelSummarySuccessMs) < STARTUP_FRESHNESS_TTL_MS) {
+            postComplete(callback, cachedSummary, "");
+            return;
         }
-        EveAuthManager authManager = EveAuthManager.getInstance();
-        authManager.ensureInitialized();
-        FirebaseUser user = authManager.getCurrentUser();
-        ioExecutor.execute(() -> {
-            Future<EveBackendClient.AppConfigResult> cfgFuture = ioExecutor.submit(() -> {
-                try {
-                    EveBackendClient.AppConfigResult cfg = backendClient.fetchPublicAppConfig();
-                    cachedAppConfig = cfg;
-                    if (cfg != null) putSwrJson("app_config", cfg.toJson().toString());
-                    return cfg;
-                } catch (Throwable t) {
-                    EveErrorReporter.report("EveExamRepository", "loadAnnouncementsSummary appConfig failed", t);
-                    return cachedAppConfig;
-                }
-            });
-            String token = null;
-            if (user != null) {
-                try {
-                    com.google.android.gms.tasks.Task<com.google.firebase.auth.GetTokenResult> t = user.getIdToken(false);
-                    com.google.android.gms.tasks.Tasks.await(t, 5, java.util.concurrent.TimeUnit.SECONDS);
-                    if (t.isSuccessful() && t.getResult() != null) {
-                        token = t.getResult().getToken();
-                    }
-                } catch (Throwable t) {
-                    EveErrorReporter.report("EveExamRepository", "loadAnnouncementsSummary token lookup failed", t);
-                }
+        synchronized (channelSummaryLock) {
+            if (callback != null) {
+                channelSummaryWaiters.add(callback);
             }
-            final String authToken = token;
-            Future<List<EveExamModels.BroadcastItem>> bcFuture = ioExecutor.submit(() -> {
-                if (authToken == null || authToken.isEmpty()) return getCachedBroadcasts();
+            if (channelSummaryInFlight) {
+                return;
+            }
+            channelSummaryInFlight = true;
+        }
+
+        final AtomicInteger remaining = new AtomicInteger(3);
+        final AtomicReference<EveBackendClient.AppConfigResult> cfgRef = new AtomicReference<>(cachedAppConfig);
+        final AtomicReference<List<EveExamModels.BroadcastItem>> bcRef = new AtomicReference<>(cachedBroadcasts);
+        final AtomicReference<List<EvePollModel>> pollsRef = new AtomicReference<>(cachedActivePolls);
+        final AtomicReference<String> errorRef = new AtomicReference<>("");
+
+        final Runnable onBranchDone = () -> {
+            if (remaining.decrementAndGet() != 0) {
+                return;
+            }
+            long lastSeenMs = getLastSeenAnnouncementMs();
+            AnnouncementChannelSummary summary = buildChannelSummary(
+                    cfgRef.get(), bcRef.get(), pollsRef.get(), lastSeenMs);
+            cachedChannelSummary = summary;
+            if (errorRef.get().isEmpty()) {
+                lastChannelSummarySuccessMs = System.currentTimeMillis();
+            }
+            List<ApiCallback<AnnouncementChannelSummary>> waiters;
+            synchronized (channelSummaryLock) {
+                waiters = new ArrayList<>(channelSummaryWaiters);
+                channelSummaryWaiters.clear();
+                channelSummaryInFlight = false;
+            }
+            for (ApiCallback<AnnouncementChannelSummary> waiter : waiters) {
+                postComplete(waiter, summary, errorRef.get());
+            }
+        };
+
+        fetchAppConfigInternal(forceRefresh, false, (cfg, err) -> {
+            if (cfg != null) {
+                cfgRef.set(cfg);
+            } else if (err != null && !err.isEmpty()) {
+                errorRef.compareAndSet("", err);
+            }
+            fanoutExecutor.execute(onBranchDone);
+        });
+
+        asyncTokenProvider.resolveToken((token, tokenErr) -> {
+            String authToken = token != null ? token.trim() : "";
+            if (authToken.isEmpty()) {
+                fanoutExecutor.execute(() -> {
+                    if (bcRef.get().isEmpty()) {
+                        List<EveExamModels.BroadcastItem> diskBcs = getCachedBroadcasts();
+                        if (!diskBcs.isEmpty()) {
+                            cachedBroadcasts = Collections.unmodifiableList(diskBcs);
+                            bcRef.set(cachedBroadcasts);
+                        }
+                    }
+                    onBranchDone.run();
+                });
+                fanoutExecutor.execute(() -> {
+                    if (pollsRef.get().isEmpty()) {
+                        List<EvePollModel> diskPolls = getCachedActivePolls();
+                        if (!diskPolls.isEmpty()) {
+                            cachedActivePolls = Collections.unmodifiableList(diskPolls);
+                            pollsRef.set(cachedActivePolls);
+                        }
+                    }
+                    onBranchDone.run();
+                });
+                return;
+            }
+
+            fanoutExecutor.execute(() -> {
                 try {
-                    JSONObject root = backendClient.getJsonRoot("/api/broadcasts?limit=50", authToken);
-                    JSONArray arr = root.optJSONArray("data");
-                    if (arr != null) putSwrJson("broadcasts_all", arr.toString());
-                    return parseBroadcastsArray(arr);
+                    JSONObject bcRoot = backendGateway.getJsonRoot("/api/broadcasts?limit=50", authToken);
+                    JSONArray bcArr = bcRoot.optJSONArray("data");
+                    if (bcArr != null) {
+                        putSwrJson("broadcasts_all", bcArr.toString());
+                    }
+                    List<EveExamModels.BroadcastItem> parsed = Collections.unmodifiableList(parseBroadcastsArray(bcArr));
+                    cachedBroadcasts = parsed;
+                    bcRef.set(parsed);
                 } catch (Throwable t) {
                     EveErrorReporter.report("EveExamRepository", "loadAnnouncementsSummary broadcasts failed", t);
-                    return getCachedBroadcasts();
+                    if (bcRef.get().isEmpty()) {
+                        List<EveExamModels.BroadcastItem> fallback = getCachedBroadcasts();
+                        if (!fallback.isEmpty()) {
+                            cachedBroadcasts = Collections.unmodifiableList(fallback);
+                            bcRef.set(cachedBroadcasts);
+                        }
+                    }
+                } finally {
+                    onBranchDone.run();
                 }
             });
-            Future<List<EvePollModel>> pollFuture = ioExecutor.submit(() -> {
-                if (authToken == null || authToken.isEmpty()) return getCachedActivePolls();
+
+            fanoutExecutor.execute(() -> {
                 try {
-                    JSONObject root = backendClient.getJsonRoot("/api/polls", authToken);
-                    JSONArray arr = root.optJSONArray("data");
-                    if (arr != null) putSwrJson("polls_active", arr.toString());
-                    return parsePollsFromArray(arr, authToken);
+                    JSONObject pRoot = backendGateway.getJsonRoot("/api/polls", authToken);
+                    JSONArray pArr = pRoot.optJSONArray("data");
+                    if (pArr != null) {
+                        putSwrJson("polls_active", pArr.toString());
+                    }
+                    List<EvePollModel> parsed = Collections.unmodifiableList(parsePollsFromArray(pArr, authToken));
+                    cachedActivePolls = parsed;
+                    pollsRef.set(parsed);
                 } catch (Throwable t) {
                     EveErrorReporter.report("EveExamRepository", "loadAnnouncementsSummary polls failed", t);
-                    return getCachedActivePolls();
+                    if (pollsRef.get().isEmpty()) {
+                        List<EvePollModel> fallback = getCachedActivePolls();
+                        if (!fallback.isEmpty()) {
+                            cachedActivePolls = Collections.unmodifiableList(fallback);
+                            pollsRef.set(cachedActivePolls);
+                        }
+                    }
+                } finally {
+                    onBranchDone.run();
                 }
             });
-            try {
-                AnnouncementChannelSummary summary = buildChannelSummary(
-                        cfgFuture.get(), bcFuture.get(), pollFuture.get(), getLastSeenAnnouncementMs());
-                cachedChannelSummary = summary;
-                postComplete(callback, summary, "");
-            } catch (Throwable t) {
-                postComplete(callback, getCachedAnnouncementChannelSummary(),
-                        t.getMessage() != null ? t.getMessage() : "Unable to load channel summary.");
-            }
         });
     }
 
@@ -1518,6 +1837,7 @@ public final class EveExamRepository {
             payload.put("optionIndex", optionIndex);
             JSONObject root = backendClient.postJsonRoot("/api/polls/" + urlEncode(pollId.trim()) + "/vote", token, payload);
             invalidateSwrKey("polls_active");
+            lastChannelSummarySuccessMs = 0L;
             JSONObject data = root != null ? root.optJSONObject("data") : null;
             boolean isQuiz = data == null || data.optBoolean("isQuiz", true);
             int correctIdx = (data != null && data.has("correctOptionIndex") && !data.isNull("correctOptionIndex"))
@@ -1536,25 +1856,25 @@ public final class EveExamRepository {
     }
 
     private <T> void withFreshTokenInternal(ApiCallback<T> callback, TokenTask task, boolean allowRetryOn401) {
-        EveAuthManager authManager = EveAuthManager.getInstance();
-        authManager.ensureInitialized();
-        FirebaseUser user = authManager.getCurrentUser();
-        if (user == null) {
-            postComplete(callback, null, "Sign in to EVE Cloud to continue.");
-            return;
-        }
-        user.getIdToken(!allowRetryOn401)
-                .addOnSuccessListener(result -> {
-                    String token = result != null ? result.getToken() : null;
-                    if (token == null || token.trim().isEmpty()) {
-                        if (allowRetryOn401) {
-                            withFreshTokenInternal(callback, task, false);
+        ioExecutor.execute(() -> {
+            EveAuthManager authManager = EveAuthManager.getInstance();
+            authManager.ensureInitialized();
+            FirebaseUser user = authManager.getCurrentUser();
+            if (user == null) {
+                postComplete(callback, null, "Sign in to EVE Cloud to continue.");
+                return;
+            }
+            user.getIdToken(!allowRetryOn401)
+                    .addOnSuccessListener(ioExecutor, result -> {
+                        String token = result != null ? result.getToken() : null;
+                        if (token == null || token.trim().isEmpty()) {
+                            if (allowRetryOn401) {
+                                withFreshTokenInternal(callback, task, false);
+                                return;
+                            }
+                            postComplete(callback, null, "Authentication token unavailable.");
                             return;
                         }
-                        postComplete(callback, null, "Authentication token unavailable.");
-                        return;
-                    }
-                    ioExecutor.execute(() -> {
                         try {
                             task.execute(token);
                         } catch (EveBackendClient.BackendException be) {
@@ -1572,15 +1892,15 @@ public final class EveExamRepository {
                                     : "Request to EVE Cloud failed.";
                             postComplete(callback, null, msg);
                         }
+                    })
+                    .addOnFailureListener(ioExecutor, e -> {
+                        if (allowRetryOn401) {
+                            withFreshTokenInternal(callback, task, false);
+                            return;
+                        }
+                        postComplete(callback, null, "Could not verify EVE Cloud session.");
                     });
-                })
-                .addOnFailureListener(e -> {
-                    if (allowRetryOn401) {
-                        withFreshTokenInternal(callback, task, false);
-                        return;
-                    }
-                    postComplete(callback, null, "Could not verify EVE Cloud session.");
-                });
+        });
     }
 
     private <T> void postComplete(ApiCallback<T> callback, T data, String error) {
