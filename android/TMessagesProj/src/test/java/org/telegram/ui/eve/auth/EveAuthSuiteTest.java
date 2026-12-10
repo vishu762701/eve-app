@@ -883,12 +883,13 @@ public class EveAuthSuiteTest {
 
             // Verify Admin Account 0's portal unlock and email binding remained intact after switching to B & back to A
             org.telegram.messenger.UserConfig.selectedAccount = 0;
-            SharedPreferences adminPrefs = context.getSharedPreferences("eve_admin_prefs", Context.MODE_PRIVATE);
+            auth.onActiveTelegramAccountChanged(0);
+            SharedPreferences adminPrefs = context.getSharedPreferences("eve_debug_admin_config", Context.MODE_PRIVATE);
             assertTrue("Account 0 Admin portal unlock must persist across student account switch",
                     org.telegram.ui.eve.admin.EveAdminConfig.isAdminPortalUnlockedForAccount(
                             adminProfile,
-                            adminPrefs.getBoolean("admin_portal_unlocked", false),
-                            adminPrefs.getString("admin_portal_unlocked_account", "")));
+                            adminPrefs.getBoolean("eve_admin_portal_unlocked", false),
+                            adminPrefs.getString("eve_admin_portal_unlocked_account", "")));
             assertEquals("owner@eve.app", EveTelegramSessionManager.getInstance().getBoundEmailForAccount(0));
         } finally {
             org.telegram.messenger.UserConfig.selectedAccount = prevSelected;

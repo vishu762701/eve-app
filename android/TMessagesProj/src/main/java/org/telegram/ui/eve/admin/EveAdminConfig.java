@@ -39,7 +39,8 @@ public final class EveAdminConfig {
                 && profile.isAdmin
                 && profile.emailVerified
                 && !profile.email.isEmpty()
-                && !"anonymous".equalsIgnoreCase(profile.authProvider);
+                && !"anonymous".equalsIgnoreCase(profile.authProvider)
+                && !"telegram_student".equalsIgnoreCase(profile.authProvider);
     }
 
     public static boolean isServerAdminSession() {
