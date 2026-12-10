@@ -257,13 +257,14 @@ public class EveAdminExamDetailFragment extends BaseFragment {
             public void onAnimatedStickerAvatarCaptured(
                     long stickersetId,
                     long stickersetAccessHash,
+                    @Nullable String stickersetShortName,
                     long stickerId,
                     @NonNull int[] backgroundColors,
                     @NonNull byte[] fallbackPngBytes,
                     @NonNull String mimeType,
                     @Nullable Bitmap previewBitmap) {
                 String descriptor = EveAnimatedEmojiHelper.encodeAnimatedStickerAvatarDescriptor(
-                        stickersetId, stickersetAccessHash, stickerId, backgroundColors);
+                        stickersetId, stickersetAccessHash, stickersetShortName, stickerId, backgroundColors, null);
                 if (avatarPickTargetsAllTests) {
                     avatarPickTargetsAllTests = false;
                     applyCustomDpToAllTests(fallbackPngBytes, mimeType, descriptor);

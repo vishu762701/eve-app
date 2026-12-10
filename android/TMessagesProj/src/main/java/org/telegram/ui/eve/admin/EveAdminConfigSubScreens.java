@@ -335,10 +335,10 @@ public final class EveAdminConfigSubScreens {
 
                 @Override
                 public void onAnimatedStickerAvatarCaptured(
-                        long stickersetId, long stickersetAccessHash, long stickerId,
+                        long stickersetId, long stickersetAccessHash, @Nullable String stickersetShortName, long stickerId,
                         int[] backgroundColors, byte[] fallbackPngBytes, String mimeType, @Nullable Bitmap previewBitmap) {
                     String descriptor = EveAnimatedEmojiHelper.encodeAnimatedStickerAvatarDescriptor(
-                            stickersetId, stickersetAccessHash, stickerId, backgroundColors);
+                            stickersetId, stickersetAccessHash, stickersetShortName, stickerId, backgroundColors, null);
                     uploadMaintenanceVisual(fallbackPngBytes, mimeType, descriptor);
                 }
 

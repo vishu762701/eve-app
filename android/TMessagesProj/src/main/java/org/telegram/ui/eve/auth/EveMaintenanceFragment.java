@@ -4,21 +4,31 @@ import static org.telegram.messenger.AndroidUtilities.dp;
 
 import android.app.Activity;
 import android.content.Context;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.drawable.Drawable;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import org.telegram.messenger.AndroidUtilities;
+import org.telegram.messenger.BuildVars;
+import org.telegram.messenger.ImageLocation;
+import org.telegram.messenger.ImageReceiver;
 import org.telegram.messenger.LocaleController;
+import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.R;
+import org.telegram.messenger.SharedConfig;
 import org.telegram.messenger.UserConfig;
+import org.telegram.tgnet.TLRPC;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
@@ -30,8 +40,11 @@ import org.telegram.ui.Components.BackupImageView;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.CubicBezierInterpolator;
 import org.telegram.ui.Components.LayoutHelper;
+import org.telegram.ui.Components.RLottieDrawable;
 import org.telegram.ui.Components.RLottieImageView;
 import org.telegram.ui.Components.RadialProgressView;
+import org.telegram.ui.Components.VectorAvatarThumbDrawable;
+import org.telegram.ui.EmojiAnimationsOverlay;
 import org.telegram.ui.LaunchActivity;
 import org.telegram.ui.eve.admin.EveAdminAvatarChrome;
 import org.telegram.ui.eve.admin.EveAdminConfig;
@@ -50,6 +63,7 @@ import java.util.List;
 public class EveMaintenanceFragment extends BaseFragment {
 
     private static final int VISUAL_SIZE_DP = 144;
+    private static final long PREMIUM_EFFECT_SAFETY_TIMEOUT_MS = 6000L;
 
     private String maintenanceMessage;
     private String maintenanceEta;
@@ -67,11 +81,18 @@ public class EveMaintenanceFragment extends BaseFragment {
     private boolean expiryRecheckTriggered = false;
     private boolean countdownFirstBind = true;
 
+    private LinearLayout centerLayout;
     private FrameLayout visualContainer;
+    private BackupImageView fallbackAvatarView;
+    private AvatarDrawable fallbackAvatarDrawable;
     private BackupImageView visualAvatarView;
     private AvatarDrawable visualAvatarDrawable;
     private AnimatedEmojiSpan.TextViewEmojis visualEmojiView;
     private RLottieImageView defaultLottieView;
+    private View premiumEffectOverlay;
+    private ImageReceiver premiumEffectReceiver;
+    private boolean effectWasPlayed = false;
+    private int effectPlayNonce = 0;
     private TextView titleView;
     private TextView messageView;
     private LinearLayout etaPillContainer;
@@ -87,6 +108,7 @@ public class EveMaintenanceFragment extends BaseFragment {
     private TextView switchAccountButton;
     private RadialProgressView progressView;
     private final Runnable countdownTicker = this::tickCountdown;
+    private final Runnable effectSafetyTimeoutRunnable = this::stopPremiumStickerEffect;
 
     public EveMaintenanceFragment(String maintenanceMessage, Runnable onResolved) {
         this(maintenanceMessage, "", "info", onResolved);
@@ -308,10 +330,22 @@ public class EveMaintenanceFragment extends BaseFragment {
         center.setOrientation(LinearLayout.VERTICAL);
         center.setGravity(Gravity.CENTER_HORIZONTAL);
         center.setPadding(dp(28), dp(24), dp(28), dp(24));
+        centerLayout = center;
 
         visualContainer = new FrameLayout(context);
+        visualContainer.setSoundEffectsEnabled(false);
+        visualContainer.setOnClickListener(v -> handleVisualTap());
 
         visualAvatarDrawable = new AvatarDrawable();
+        fallbackAvatarDrawable = new AvatarDrawable();
+        fallbackAvatarView = new BackupImageView(context);
+        fallbackAvatarView.setVisibility(View.GONE);
+        visualContainer.addView(fallbackAvatarView, LayoutHelper.createFrame(VISUAL_SIZE_DP, VISUAL_SIZE_DP, Gravity.CENTER));
+
+        defaultLottieView = new RLottieImageView(context);
+        defaultLottieView.setAutoRepeat(true);
+        visualContainer.addView(defaultLottieView, LayoutHelper.createFrame(VISUAL_SIZE_DP, VISUAL_SIZE_DP, Gravity.CENTER));
+
         visualAvatarView = new BackupImageView(context);
         visualAvatarView.setRoundRadius(0);
         visualAvatarView.setClipToOutline(false);
@@ -323,10 +357,6 @@ public class EveMaintenanceFragment extends BaseFragment {
         visualEmojiView.setGravity(Gravity.CENTER);
         visualEmojiView.setVisibility(View.GONE);
         visualContainer.addView(visualEmojiView, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER));
-
-        defaultLottieView = new RLottieImageView(context);
-        defaultLottieView.setAutoRepeat(true);
-        visualContainer.addView(defaultLottieView, LayoutHelper.createFrame(VISUAL_SIZE_DP, VISUAL_SIZE_DP, Gravity.CENTER));
 
         center.addView(visualContainer, LayoutHelper.createLinear(VISUAL_SIZE_DP, VISUAL_SIZE_DP, Gravity.CENTER_HORIZONTAL, 0, 0, 0, 22));
 
@@ -406,6 +436,59 @@ public class EveMaintenanceFragment extends BaseFragment {
         center.addView(switchAccountButton, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48, 0, 12, 0, 0));
 
         root.addView(center, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER));
+
+        premiumEffectOverlay = new View(context) {
+            @Override
+            protected void onDraw(@NonNull Canvas canvas) {
+                super.onDraw(canvas);
+                if (premiumEffectReceiver == null || centerLayout == null || visualContainer == null) {
+                    return;
+                }
+                float stickerW = dp(VISUAL_SIZE_DP) * 0.94f;
+                float stickerLeft = centerLayout.getX() + visualContainer.getX() + (visualContainer.getWidth() - stickerW) / 2f;
+                float stickerTop = centerLayout.getY() + visualContainer.getY() + (visualContainer.getHeight() - stickerW) / 2f;
+                float effectSize = stickerW * 1.499267f;
+                float effectX = stickerLeft - (effectSize - stickerW - effectSize * 0.02f);
+                float effectY = stickerTop - (effectSize - stickerW) / 2f;
+                if (getWidth() > 0 && effectSize <= getWidth()) {
+                    effectX = Math.max(0f, Math.min(effectX, getWidth() - effectSize));
+                }
+                if (getHeight() > 0 && effectSize <= getHeight()) {
+                    effectY = Math.max(0f, Math.min(effectY, getHeight() - effectSize));
+                }
+                premiumEffectReceiver.setImageCoords(effectX, effectY, effectSize, effectSize);
+                premiumEffectReceiver.draw(canvas);
+
+                RLottieDrawable lottie = premiumEffectReceiver.getLottieAnimation();
+                if (lottie != null) {
+                    if (lottie.isRunning()) {
+                        effectWasPlayed = true;
+                    }
+                    if (effectWasPlayed && (!lottie.isRunning() || lottie.getCurrentFrame() >= lottie.getFramesCount() - 2)) {
+                        AndroidUtilities.runOnUIThread(EveMaintenanceFragment.this::stopPremiumStickerEffect);
+                    } else if (!effectWasPlayed && !lottie.isRunning()) {
+                        lottie.setCurrentFrame(0, false, true);
+                        lottie.start();
+                        invalidate();
+                    } else {
+                        invalidate();
+                    }
+                } else if (getVisibility() == View.VISIBLE) {
+                    invalidate();
+                }
+            }
+        };
+        premiumEffectOverlay.setClickable(false);
+        premiumEffectOverlay.setFocusable(false);
+        premiumEffectOverlay.setVisibility(View.GONE);
+        premiumEffectReceiver = new ImageReceiver(premiumEffectOverlay);
+        premiumEffectReceiver.setLayerNum(Integer.MAX_VALUE);
+        premiumEffectReceiver.setAllowStartAnimation(true);
+        premiumEffectReceiver.setAllowStartLottieAnimation(true);
+        premiumEffectReceiver.setAutoRepeat(0);
+        premiumEffectReceiver.setAllowDecodeSingleFrame(false);
+        root.addView(premiumEffectOverlay, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+
         bindVisual();
         bindEtaDisplay();
         applyColors(rp);
@@ -594,15 +677,16 @@ public class EveMaintenanceFragment extends BaseFragment {
         if (visualAvatarView == null || defaultLottieView == null) {
             return;
         }
+        stopPremiumStickerEffect();
         boolean isAnimDescriptor = EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(maintenanceAvatarEmoji) != null;
         boolean hasUrl = !TextUtils.isEmpty(maintenanceAvatarUrl);
         boolean hasEmoji = !TextUtils.isEmpty(maintenanceAvatarEmoji);
         if (isAnimDescriptor && EveAnimatedEmojiHelper.isMtprotoAvailable()) {
-            defaultLottieView.stopAnimation();
-            defaultLottieView.setVisibility(View.GONE);
             if (visualEmojiView != null) {
                 visualEmojiView.setVisibility(View.GONE);
             }
+            // Show saved preview/duck immediately underneath so there is never a blank gap while MTProto resolves.
+            showFallbackPlaceholder(hasUrl);
             visualAvatarView.setVisibility(View.VISIBLE);
             boolean bound = EveAdminAvatarChrome.bindTransparentAnimatedVisual(
                     visualAvatarView,
@@ -612,15 +696,26 @@ public class EveMaintenanceFragment extends BaseFragment {
                     getResourceProvider(),
                     () -> {
                         if (!destroyed) {
+                            hideFallbackPlaceholder();
+                        }
+                    },
+                    () -> {
+                        if (!destroyed) {
+                            visualAvatarView.setVisibility(View.GONE);
                             bindFallbackVisual(hasUrl);
                         }
                     });
             if (!bound) {
+                visualAvatarView.setVisibility(View.GONE);
                 bindFallbackVisual(hasUrl);
+            } else {
+                Drawable thumb = visualAvatarView.getImageReceiver().getStaticThumb();
+                if (thumb instanceof VectorAvatarThumbDrawable && ((VectorAvatarThumbDrawable) thumb).hasRenderedVisualFrame()) {
+                    hideFallbackPlaceholder();
+                }
             }
         } else if (!hasUrl && hasEmoji && !isAnimDescriptor && visualEmojiView != null) {
-            defaultLottieView.stopAnimation();
-            defaultLottieView.setVisibility(View.GONE);
+            hideFallbackPlaceholder();
             visualAvatarView.setVisibility(View.GONE);
             visualEmojiView.setVisibility(View.VISIBLE);
             EveAnimatedEmojiHelper.bindText(visualEmojiView, maintenanceAvatarEmoji);
@@ -629,9 +724,59 @@ public class EveMaintenanceFragment extends BaseFragment {
         }
     }
 
+    private void showFallbackPlaceholder(boolean hasUrl) {
+        if (hasUrl && fallbackAvatarView != null) {
+            defaultLottieView.stopAnimation();
+            defaultLottieView.setVisibility(View.GONE);
+            fallbackAvatarView.setVisibility(View.VISIBLE);
+            EveAdminAvatarChrome.bindExamAvatar(
+                    fallbackAvatarView,
+                    fallbackAvatarDrawable != null ? fallbackAvatarDrawable : visualAvatarDrawable,
+                    "eve_maintenance_visual_placeholder",
+                    "Maintenance",
+                    maintenanceAvatarUrl,
+                    "",
+                    4,
+                    VISUAL_SIZE_DP,
+                    getResourceProvider());
+            return;
+        }
+        if (fallbackAvatarView != null) {
+            fallbackAvatarView.setVisibility(View.GONE);
+        }
+        startDefaultLottie();
+    }
+
+    private void hideFallbackPlaceholder() {
+        if (fallbackAvatarView != null) {
+            fallbackAvatarView.setVisibility(View.GONE);
+        }
+        if (defaultLottieView != null) {
+            defaultLottieView.stopAnimation();
+            defaultLottieView.setVisibility(View.GONE);
+        }
+    }
+
+    private void startDefaultLottie() {
+        if (defaultLottieView == null) {
+            return;
+        }
+        defaultLottieView.setVisibility(View.VISIBLE);
+        try {
+            defaultLottieView.setAnimation(R.raw.utyan_empty, VISUAL_SIZE_DP, VISUAL_SIZE_DP);
+            defaultLottieView.setAutoRepeat(true);
+            defaultLottieView.playAnimation();
+        } catch (Throwable ignored) {
+            // Robolectric library unit tests omit assets/lottie_meta.bin.
+        }
+    }
+
     private void bindFallbackVisual(boolean allowImageFallback) {
         if (visualAvatarView == null || defaultLottieView == null) {
             return;
+        }
+        if (fallbackAvatarView != null) {
+            fallbackAvatarView.setVisibility(View.GONE);
         }
         boolean hasUrl = !TextUtils.isEmpty(maintenanceAvatarUrl);
         boolean isAnimDescriptor = EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(maintenanceAvatarEmoji) != null;
@@ -659,13 +804,124 @@ public class EveMaintenanceFragment extends BaseFragment {
         if (visualEmojiView != null) {
             visualEmojiView.setVisibility(View.GONE);
         }
-        defaultLottieView.setVisibility(View.VISIBLE);
+        startDefaultLottie();
+    }
+
+    private void handleVisualTap() {
+        if (destroyed || visualContainer == null) {
+            return;
+        }
         try {
-            defaultLottieView.setAnimation(R.raw.utyan_empty, VISUAL_SIZE_DP, VISUAL_SIZE_DP);
-            defaultLottieView.setAutoRepeat(true);
-            defaultLottieView.playAnimation();
+            visualContainer.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING);
         } catch (Throwable ignored) {
-            // Robolectric library unit tests omit assets/lottie_meta.bin.
+        }
+        visualContainer.animate().cancel();
+        visualContainer.animate()
+                .scaleX(0.91f)
+                .scaleY(0.91f)
+                .setDuration(85)
+                .setInterpolator(CubicBezierInterpolator.EASE_OUT)
+                .withEndAction(() -> {
+                    if (!destroyed && visualContainer != null) {
+                        visualContainer.animate()
+                                .scaleX(1f)
+                                .scaleY(1f)
+                                .setDuration(260)
+                                .setInterpolator(CubicBezierInterpolator.EASE_OUT_BACK)
+                                .start();
+                    }
+                })
+                .start();
+
+        Drawable thumb = visualAvatarView != null && visualAvatarView.getVisibility() == View.VISIBLE
+                ? visualAvatarView.getImageReceiver().getStaticThumb()
+                : null;
+        if (thumb instanceof VectorAvatarThumbDrawable) {
+            VectorAvatarThumbDrawable vector = (VectorAvatarThumbDrawable) thumb;
+            vector.restartAnimation();
+            TLRPC.Document doc = vector.getResolvedStickerDocument();
+            TLRPC.VideoSize effectVideoSize = doc != null ? MessageObject.getPremiumStickerAnimation(doc) : null;
+            if (doc != null && effectVideoSize != null) {
+                playPremiumStickerEffect(doc, effectVideoSize);
+            }
+        } else if (defaultLottieView != null && defaultLottieView.getVisibility() == View.VISIBLE) {
+            try {
+                defaultLottieView.setProgress(0f);
+                defaultLottieView.playAnimation();
+            } catch (Throwable ignored) {
+            }
+        } else if (visualEmojiView != null && visualEmojiView.getVisibility() == View.VISIBLE) {
+            EveAnimatedEmojiHelper.bindText(visualEmojiView, maintenanceAvatarEmoji);
+        }
+    }
+
+    private void playPremiumStickerEffect(@NonNull TLRPC.Document doc, @NonNull TLRPC.VideoSize effectVideoSize) {
+        if (destroyed || premiumEffectOverlay == null || premiumEffectReceiver == null) {
+            return;
+        }
+        stopPremiumStickerEffect();
+        effectWasPlayed = false;
+        premiumEffectOverlay.setVisibility(View.VISIBLE);
+        if (!premiumEffectReceiver.isAttachedToWindow()) {
+            premiumEffectReceiver.onAttachedToWindow();
+        }
+        int w = Math.max(140, EmojiAnimationsOverlay.getFilterWidth());
+        boolean pcache = SharedConfig.getDevicePerformanceClass() <= SharedConfig.PERFORMANCE_CLASS_AVERAGE || !BuildVars.DEBUG_VERSION;
+        premiumEffectReceiver.setUniqKeyPrefix((++effectPlayNonce) + "_eve_maint_");
+        premiumEffectReceiver.setDelegate(new ImageReceiver.ImageReceiverDelegate() {
+            @Override
+            public void didSetImage(ImageReceiver imageReceiver, boolean set, boolean thumb, boolean memCache) {
+                RLottieDrawable lottie = imageReceiver.getLottieAnimation();
+                if (lottie != null) {
+                    lottie.setAutoRepeat(0);
+                    lottie.setCurrentFrame(0, false, true);
+                    lottie.start();
+                }
+                if (premiumEffectOverlay != null) {
+                    premiumEffectOverlay.invalidate();
+                }
+            }
+
+            @Override
+            public void onAnimationReady(ImageReceiver imageReceiver) {
+                RLottieDrawable lottie = imageReceiver.getLottieAnimation();
+                if (lottie != null) {
+                    lottie.setAutoRepeat(0);
+                    lottie.setCurrentFrame(0, false, true);
+                    lottie.start();
+                }
+                if (premiumEffectOverlay != null) {
+                    premiumEffectOverlay.invalidate();
+                }
+            }
+        });
+        premiumEffectReceiver.setImage(
+                ImageLocation.getForDocument(effectVideoSize, doc),
+                w + "_" + w + (pcache ? "_pcache" : ""),
+                null,
+                "tgs",
+                doc,
+                1);
+        premiumEffectOverlay.invalidate();
+        AndroidUtilities.runOnUIThread(effectSafetyTimeoutRunnable, PREMIUM_EFFECT_SAFETY_TIMEOUT_MS);
+    }
+
+    private void stopPremiumStickerEffect() {
+        AndroidUtilities.cancelRunOnUIThread(effectSafetyTimeoutRunnable);
+        effectWasPlayed = false;
+        if (premiumEffectReceiver != null) {
+            RLottieDrawable lottie = premiumEffectReceiver.getLottieAnimation();
+            if (lottie != null) {
+                lottie.stop();
+            }
+            premiumEffectReceiver.setDelegate(null);
+            premiumEffectReceiver.clearImage();
+            if (premiumEffectReceiver.isAttachedToWindow()) {
+                premiumEffectReceiver.onDetachedFromWindow();
+            }
+        }
+        if (premiumEffectOverlay != null) {
+            premiumEffectOverlay.setVisibility(View.GONE);
         }
     }
 
@@ -855,6 +1111,7 @@ public class EveMaintenanceFragment extends BaseFragment {
     @Override
     public void onPause() {
         AndroidUtilities.cancelRunOnUIThread(countdownTicker);
+        stopPremiumStickerEffect();
         if (defaultLottieView != null) {
             defaultLottieView.stopAnimation();
         }
@@ -865,6 +1122,7 @@ public class EveMaintenanceFragment extends BaseFragment {
     public void onFragmentDestroy() {
         destroyed = true;
         AndroidUtilities.cancelRunOnUIThread(countdownTicker);
+        stopPremiumStickerEffect();
         if (defaultLottieView != null) {
             defaultLottieView.stopAnimation();
         }

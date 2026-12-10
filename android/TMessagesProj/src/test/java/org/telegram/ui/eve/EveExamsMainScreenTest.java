@@ -324,5 +324,41 @@ public class EveExamsMainScreenTest {
         coloredBmp.eraseColor(0xFF1E88E5);
         assertFalse(EveAdminUiChrome.isBlankWhiteBitmap(coloredBmp));
         coloredBmp.recycle();
+
+        // 4. Sticker descriptor short_name preservation & zero-color guard
+        String withShortName = EveAnimatedEmojiHelper.encodeAnimatedStickerAvatarDescriptor(
+                100L, 200L, "MyPackName", 300L, new int[] { 0, 0xFF112233 }, EveAnimatedEmojiHelper.PLAYBACK_TWICE);
+        assertTrue(withShortName.length() <= 128);
+        assertTrue(withShortName.contains("@MyPackName"));
+        assertFalse("Zero color entry must not serialize opaque black 000000", withShortName.contains(":000000"));
+        assertTrue(withShortName.endsWith("|2x"));
+
+        EveAnimatedEmojiHelper.AnimatedAvatarSpec parsedWithName =
+                EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(withShortName);
+        assertNotNull(parsedWithName);
+        assertTrue(parsedWithName.isSticker);
+        assertEquals(100L, parsedWithName.stickersetId);
+        assertEquals(200L, parsedWithName.stickersetAccessHash);
+        assertEquals("MyPackName", parsedWithName.stickersetShortName);
+        assertEquals(300L, parsedWithName.stickerId);
+        assertEquals(EveAnimatedEmojiHelper.PLAYBACK_TWICE, parsedWithName.playbackMode);
+
+        TLRPC.VideoSize idPlusNameMarkup = EveAnimatedEmojiHelper.toVideoSizeMarkup(parsedWithName);
+        assertTrue(idPlusNameMarkup instanceof TLRPC.TL_videoSizeStickerMarkup);
+        TLRPC.TL_videoSizeStickerMarkup typedIdPlusName = (TLRPC.TL_videoSizeStickerMarkup) idPlusNameMarkup;
+        assertTrue(typedIdPlusName.stickerset instanceof TLRPC.TL_inputStickerSetID);
+        assertEquals("MyPackName", typedIdPlusName.stickerset.short_name);
+
+        // When setId == 0 and short_name is present, markup resolves to TL_inputStickerSetShortName
+        String shortOnly = EveAnimatedEmojiHelper.encodeAnimatedStickerAvatarDescriptor(
+                0L, 0L, "FallbackPack", 444L, new int[] { 0xFF224466 }, null);
+        EveAnimatedEmojiHelper.AnimatedAvatarSpec shortOnlySpec =
+                EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(shortOnly);
+        assertNotNull(shortOnlySpec);
+        TLRPC.VideoSize shortOnlyMarkup = EveAnimatedEmojiHelper.toVideoSizeMarkup(shortOnlySpec);
+        assertTrue(shortOnlyMarkup instanceof TLRPC.TL_videoSizeStickerMarkup);
+        TLRPC.TL_videoSizeStickerMarkup typedShortOnly = (TLRPC.TL_videoSizeStickerMarkup) shortOnlyMarkup;
+        assertTrue(typedShortOnly.stickerset instanceof TLRPC.TL_inputStickerSetShortName);
+        assertEquals("FallbackPack", typedShortOnly.stickerset.short_name);
     }
 }

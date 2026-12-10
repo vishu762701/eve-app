@@ -204,6 +204,17 @@ public final class EveAdminAvatarChrome {
             int sizeDp,
             @Nullable Theme.ResourcesProvider resourcesProvider,
             @Nullable Runnable onLoadFailed) {
+        return bindTransparentAnimatedVisual(visualView, seed, descriptor, sizeDp, resourcesProvider, null, onLoadFailed);
+    }
+
+    public static boolean bindTransparentAnimatedVisual(
+            @NonNull BackupImageView visualView,
+            @Nullable String seed,
+            @Nullable String descriptor,
+            int sizeDp,
+            @Nullable Theme.ResourcesProvider resourcesProvider,
+            @Nullable Runnable onVisualReady,
+            @Nullable Runnable onLoadFailed) {
         String raw = descriptor != null ? descriptor.trim() : "";
         EveAnimatedEmojiHelper.AnimatedAvatarSpec animSpec = EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(raw);
         TLRPC.VideoSize animMarkup = EveAnimatedEmojiHelper.toVideoSizeMarkup(animSpec);
@@ -218,7 +229,7 @@ public final class EveAdminAvatarChrome {
         visualView.getImageReceiver().setDelegate(null);
         String effectiveSeed = !TextUtils.isEmpty(seed) ? seed : "eve_visual";
         String tag = effectiveSeed + "|transparent|" + raw;
-        bindVectorDrawable(visualView, animSpec, animMarkup, sizeDp, 0, true, resourcesProvider, tag, onLoadFailed);
+        bindVectorDrawable(visualView, animSpec, animMarkup, sizeDp, 0, true, resourcesProvider, tag, null, null, onVisualReady, onLoadFailed);
         return true;
     }
 
@@ -230,25 +241,23 @@ public final class EveAdminAvatarChrome {
             int roundRadiusPx,
             boolean transparent,
             @Nullable Theme.ResourcesProvider resourcesProvider,
-            @NonNull String tag) {
-        bindVectorDrawable(avatarView, animSpec, animMarkup, sizeDp, roundRadiusPx, transparent, resourcesProvider, tag, null);
-    }
-
-    private static void bindVectorDrawable(
-            @NonNull BackupImageView avatarView,
-            @NonNull EveAnimatedEmojiHelper.AnimatedAvatarSpec animSpec,
-            @NonNull TLRPC.VideoSize animMarkup,
-            int sizeDp,
-            int roundRadiusPx,
-            boolean transparent,
-            @Nullable Theme.ResourcesProvider resourcesProvider,
             @NonNull String tag,
+            @Nullable android.graphics.drawable.Drawable fallbackDrawable,
+            @Nullable String fallbackUrl,
+            @Nullable Runnable onVisualReady,
             @Nullable Runnable onLoadFailed) {
         Object previousTag = avatarView.getTag();
         android.graphics.drawable.Drawable currentStaticThumb = avatarView.getImageReceiver().getStaticThumb();
         if (Objects.equals(previousTag, tag) && currentStaticThumb instanceof VectorAvatarThumbDrawable) {
             VectorAvatarThumbDrawable existingVector = (VectorAvatarThumbDrawable) currentStaticThumb;
             existingVector.setHighRes(sizeDp >= 96);
+            existingVector.setOnVisualReady(onVisualReady != null
+                    ? () -> {
+                        if (Objects.equals(avatarView.getTag(), tag)) {
+                            onVisualReady.run();
+                        }
+                    }
+                    : null);
             existingVector.setOnLoadFailed(onLoadFailed != null
                     ? () -> {
                         if (Objects.equals(avatarView.getTag(), tag)) {
@@ -258,8 +267,10 @@ public final class EveAdminAvatarChrome {
                     : null);
             if (transparent) {
                 existingVector.setTransparentBackground(true, Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, resourcesProvider));
+                existingVector.setFallbackVisual(null, null);
             } else {
                 existingVector.setRoundRadius(roundRadiusPx);
+                existingVector.setFallbackVisual(fallbackDrawable, fallbackUrl);
             }
             existingVector.setParent(avatarView.getImageReceiver());
             return;
@@ -278,6 +289,13 @@ public final class EveAdminAvatarChrome {
                 animateEnabled ? VectorAvatarThumbDrawable.TYPE_PROFILE : VectorAvatarThumbDrawable.TYPE_STATIC);
         vectorDrawable.setHighRes(sizeDp >= 96);
         vectorDrawable.setPlaybackMode(animSpec.playbackMode);
+        if (onVisualReady != null) {
+            vectorDrawable.setOnVisualReady(() -> {
+                if (Objects.equals(avatarView.getTag(), tag)) {
+                    onVisualReady.run();
+                }
+            });
+        }
         if (onLoadFailed != null) {
             vectorDrawable.setOnLoadFailed(() -> {
                 if (Objects.equals(avatarView.getTag(), tag)) {
@@ -289,6 +307,7 @@ public final class EveAdminAvatarChrome {
             vectorDrawable.setTransparentBackground(true, Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, resourcesProvider));
         } else {
             vectorDrawable.setRoundRadius(roundRadiusPx);
+            vectorDrawable.setFallbackVisual(fallbackDrawable, fallbackUrl);
         }
         int avatarSizePx = dp(sizeDp);
         vectorDrawable.setBounds(0, 0, avatarSizePx, avatarSizePx);
@@ -353,16 +372,6 @@ public final class EveAdminAvatarChrome {
 
         EveAnimatedEmojiHelper.AnimatedAvatarSpec animSpec = EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(emoji);
         TLRPC.VideoSize animMarkup = EveAnimatedEmojiHelper.toVideoSizeMarkup(animSpec);
-        if (animSpec != null && animMarkup != null && EveAnimatedEmojiHelper.isMtprotoAvailable()) {
-            bindVectorDrawable(avatarView, animSpec, animMarkup, sizeDp, roundRadiusPx, false, resourcesProvider, tag);
-            return;
-        }
-
-        avatarView.setTag(tag);
-        View.OnAttachStateChangeListener prevListener = EXAM_AVATAR_ATTACH_LISTENERS.remove(avatarView);
-        if (prevListener != null) {
-            avatarView.removeOnAttachStateChangeListener(prevListener);
-        }
 
         avatarDrawable.setAlpha(255);
         if (!emoji.isEmpty() && animMarkup == null) {
@@ -379,7 +388,32 @@ public final class EveAdminAvatarChrome {
                     Theme.getColor(Theme.keys_avatar_background2[avatarColor], resourcesProvider)
             );
         }
-        if (isLoadableAvatarUrl(resolvedUrl)) {
+        boolean hasLoadableUrl = isLoadableAvatarUrl(resolvedUrl);
+
+        if (animSpec != null && animMarkup != null && EveAnimatedEmojiHelper.isMtprotoAvailable()) {
+            bindVectorDrawable(
+                    avatarView,
+                    animSpec,
+                    animMarkup,
+                    sizeDp,
+                    roundRadiusPx,
+                    false,
+                    resourcesProvider,
+                    tag,
+                    avatarDrawable,
+                    hasLoadableUrl ? resolvedUrl : null,
+                    null,
+                    null);
+            return;
+        }
+
+        avatarView.setTag(tag);
+        View.OnAttachStateChangeListener prevListener = EXAM_AVATAR_ATTACH_LISTENERS.remove(avatarView);
+        if (prevListener != null) {
+            avatarView.removeOnAttachStateChangeListener(prevListener);
+        }
+
+        if (hasLoadableUrl) {
             installAvatarFallbackDelegate(avatarView.getImageReceiver(), avatarDrawable, () -> Objects.equals(avatarView.getTag(), tag));
             avatarView.setImage(ImageLocation.getForPath(resolvedUrl), "100_100", avatarDrawable, null);
         } else {

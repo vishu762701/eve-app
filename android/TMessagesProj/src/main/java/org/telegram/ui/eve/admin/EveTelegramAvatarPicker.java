@@ -3,6 +3,7 @@ package org.telegram.ui.eve.admin;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.text.TextUtils;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -11,6 +12,7 @@ import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.FileLoader;
 import org.telegram.messenger.FileLog;
 import org.telegram.messenger.LocaleController;
+import org.telegram.messenger.MediaDataController;
 import org.telegram.messenger.R;
 import org.telegram.messenger.UserConfig;
 import org.telegram.messenger.Utilities;
@@ -52,6 +54,18 @@ public final class EveTelegramAvatarPicker {
                 @NonNull String mimeType,
                 @Nullable Bitmap previewBitmap) {
             onAvatarCaptured(fallbackPngBytes, mimeType, previewBitmap);
+        }
+        default void onAnimatedStickerAvatarCaptured(
+                long stickersetId,
+                long stickersetAccessHash,
+                @Nullable String stickersetShortName,
+                long stickerId,
+                @NonNull int[] backgroundColors,
+                @NonNull byte[] fallbackPngBytes,
+                @NonNull String mimeType,
+                @Nullable Bitmap previewBitmap) {
+            onAnimatedStickerAvatarCaptured(
+                    stickersetId, stickersetAccessHash, stickerId, backgroundColors, fallbackPngBytes, mimeType, previewBitmap);
         }
         default void onAvatarRemoved() {}
     }
@@ -201,6 +215,7 @@ public final class EveTelegramAvatarPicker {
         final boolean isSticker;
         final long stickersetId;
         final long stickersetAccessHash;
+        final String stickersetShortName;
         final long stickerId;
         final int[] animColors;
         if (emojiMarkup instanceof TLRPC.TL_videoSizeEmojiMarkup) {
@@ -209,14 +224,36 @@ public final class EveTelegramAvatarPicker {
             isSticker = false;
             stickersetId = 0L;
             stickersetAccessHash = 0L;
+            stickersetShortName = "";
             stickerId = 0L;
             animColors = extractColors(em.background_colors);
         } else if (emojiMarkup instanceof TLRPC.TL_videoSizeStickerMarkup) {
             TLRPC.TL_videoSizeStickerMarkup sm = (TLRPC.TL_videoSizeStickerMarkup) emojiMarkup;
             animDocId = 0L;
             isSticker = true;
-            stickersetId = sm.stickerset != null ? sm.stickerset.id : 0L;
-            stickersetAccessHash = sm.stickerset != null ? sm.stickerset.access_hash : 0L;
+            long resolvedSetId = sm.stickerset != null ? sm.stickerset.id : 0L;
+            long resolvedAccessHash = sm.stickerset != null ? sm.stickerset.access_hash : 0L;
+            String resolvedShortName = (sm.stickerset != null && !TextUtils.isEmpty(sm.stickerset.short_name))
+                    ? sm.stickerset.short_name.trim()
+                    : "";
+            if (sm.stickerset != null && (resolvedSetId == 0L || resolvedShortName.isEmpty())) {
+                try {
+                    TLRPC.TL_messages_stickerSet cachedSet = MediaDataController.getInstance(currentAccount).getStickerSet(sm.stickerset, true);
+                    if (cachedSet != null && cachedSet.set != null) {
+                        if (resolvedSetId == 0L && cachedSet.set.id != 0L) {
+                            resolvedSetId = cachedSet.set.id;
+                            resolvedAccessHash = cachedSet.set.access_hash;
+                        }
+                        if (resolvedShortName.isEmpty() && !TextUtils.isEmpty(cachedSet.set.short_name)) {
+                            resolvedShortName = cachedSet.set.short_name.trim();
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            stickersetId = resolvedSetId;
+            stickersetAccessHash = resolvedAccessHash;
+            stickersetShortName = resolvedShortName;
             stickerId = sm.sticker_id;
             animColors = extractColors(sm.background_colors);
         } else {
@@ -224,6 +261,7 @@ public final class EveTelegramAvatarPicker {
             isSticker = false;
             stickersetId = 0L;
             stickersetAccessHash = 0L;
+            stickersetShortName = "";
             stickerId = 0L;
             animColors = new int[0];
         }
@@ -265,7 +303,7 @@ public final class EveTelegramAvatarPicker {
                 if (destroyed) return;
                 if (isSticker && stickerId != 0L) {
                     delegate.onAnimatedStickerAvatarCaptured(
-                            stickersetId, stickersetAccessHash, stickerId,
+                            stickersetId, stickersetAccessHash, stickersetShortName, stickerId,
                             animColors, safeBytes, finalMime, finalPreview);
                 } else if (animDocId != 0L) {
                     delegate.onAnimatedEmojiAvatarCaptured(animDocId, animColors, safeBytes, finalMime, finalPreview);

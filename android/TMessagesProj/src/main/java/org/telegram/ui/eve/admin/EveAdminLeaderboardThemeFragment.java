@@ -200,6 +200,7 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
             public void onAnimatedStickerAvatarCaptured(
                     long stickersetId,
                     long stickersetAccessHash,
+                    @Nullable String stickersetShortName,
                     long stickerId,
                     @NonNull int[] backgroundColors,
                     @NonNull byte[] fallbackPngBytes,
@@ -207,7 +208,7 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
                     @Nullable Bitmap previewBitmap) {
                 if (destroyed) return;
                 String descriptor = EveAnimatedEmojiHelper.encodeAnimatedStickerAvatarDescriptor(
-                        stickersetId, stickersetAccessHash, stickerId, backgroundColors);
+                        stickersetId, stickersetAccessHash, stickersetShortName, stickerId, backgroundColors, null);
                 applySlotDescriptor(activePickSlot, descriptor);
             }
         });

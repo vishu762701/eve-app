@@ -3328,6 +3328,8 @@ public class DialogCell extends BaseCell implements Theme.Colorable {
                         && TextUtils.equals(eveVectorAvatarDescriptor, vectorKey)
                         && avatarImage.getStaticThumb() == eveVectorAvatarDrawable) {
                     eveVectorAvatarDrawable.setRoundRadius(avatarRadiusPx);
+                    // EVE-SHIM: keep fallback initials/avatarUrl visible until animated frames arrive
+                    eveVectorAvatarDrawable.setFallbackVisual(avatarDrawable, hasValidAvatarUrl ? resolvedAvatarUrl : null);
                     eveVectorAvatarDrawable.setParent(avatarImage);
                 } else {
                     VectorAvatarThumbDrawable vectorDrawable = new VectorAvatarThumbDrawable(
@@ -3336,6 +3338,8 @@ public class DialogCell extends BaseCell implements Theme.Colorable {
                             animateEnabled ? VectorAvatarThumbDrawable.TYPE_PROFILE : VectorAvatarThumbDrawable.TYPE_STATIC);
                     vectorDrawable.setPlaybackMode(animSpec != null ? animSpec.playbackMode : null);
                     vectorDrawable.setRoundRadius(avatarRadiusPx);
+                    // EVE-SHIM: render saved avatarUrl or AvatarDrawable initials underneath until animated sticker/emoji loads
+                    vectorDrawable.setFallbackVisual(avatarDrawable, hasValidAvatarUrl ? resolvedAvatarUrl : null);
                     avatarImage.setAllowStartAnimation(animateEnabled);
                     avatarImage.setAllowStartLottieAnimation(animateEnabled);
                     avatarImage.setAutoRepeat(animateEnabled ? 1 : 0);

@@ -1769,7 +1769,14 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
 
     private TLRPC.InputStickerSet resolveInputStickerSetId(TLRPC.Document document) {
         TLRPC.InputStickerSet inputSet = MessageObject.getInputStickerSet(document);
+        // EVE-SHIM: preserve stickerset short_name alongside id/access_hash for cross-account resolution
         if (inputSet instanceof TLRPC.TL_inputStickerSetID && inputSet.id != 0L) {
+            if (TextUtils.isEmpty(inputSet.short_name)) {
+                TLRPC.TL_messages_stickerSet loaded = MediaDataController.getInstance(UserConfig.selectedAccount).getStickerSet(inputSet, true);
+                if (loaded != null && loaded.set != null && !TextUtils.isEmpty(loaded.set.short_name)) {
+                    inputSet.short_name = loaded.set.short_name;
+                }
+            }
             return inputSet;
         }
         if (inputSet != null) {
@@ -1778,6 +1785,11 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
                 TLRPC.TL_inputStickerSetID resolved = new TLRPC.TL_inputStickerSetID();
                 resolved.id = loaded.set.id;
                 resolved.access_hash = loaded.set.access_hash;
+                if (!TextUtils.isEmpty(loaded.set.short_name)) {
+                    resolved.short_name = loaded.set.short_name;
+                } else if (!TextUtils.isEmpty(inputSet.short_name)) {
+                    resolved.short_name = inputSet.short_name;
+                }
                 return resolved;
             }
         }

@@ -16,6 +16,8 @@ import org.robolectric.annotation.Config;
 import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.AuthTokensHelper;
 import org.telegram.messenger.CallReceiver;
+import org.telegram.messenger.MediaDataController;
+import org.telegram.tgnet.TLRPC;
 
 import android.app.Application;
 import android.content.Context;
@@ -475,6 +477,19 @@ public class EveAuthSuiteTest {
         assertNotNull(switchBtn);
         assertEquals("Switch Account", switchBtn.getText().toString());
 
+        java.lang.reflect.Field visualContainerField = EveMaintenanceFragment.class.getDeclaredField("visualContainer");
+        visualContainerField.setAccessible(true);
+        View visualContainer = (View) visualContainerField.get(fragment);
+        assertNotNull(visualContainer);
+        assertTrue("Maintenance visual must attach tap listener for replay/premium effect", visualContainer.hasOnClickListeners());
+        visualContainer.performClick();
+
+        java.lang.reflect.Field overlayField = EveMaintenanceFragment.class.getDeclaredField("premiumEffectOverlay");
+        overlayField.setAccessible(true);
+        View effectOverlay = (View) overlayField.get(fragment);
+        assertNotNull(effectOverlay);
+        assertEquals(View.GONE, effectOverlay.getVisibility());
+
         fragment.onFragmentDestroy();
 
         // Live ETA countdown formatting + AnimatedTextView binding
@@ -537,5 +552,70 @@ public class EveAuthSuiteTest {
             assertNotNull(styledFrag.createView(context));
             styledFrag.onFragmentDestroy();
         }
+    }
+
+    @Test
+    @Config(shadows = {
+            org.telegram.ui.eve.admin.EveAdminLeaderboardThemeTest.ShadowConnectionsManager.class,
+            org.telegram.ui.eve.admin.EveAdminLeaderboardThemeTest.ShadowMessagesStorage.class,
+            org.telegram.ui.eve.admin.EveAdminLeaderboardThemeTest.ShadowLocalization.class,
+            org.telegram.ui.eve.admin.EveAdminLeaderboardThemeTest.ShadowLocationController.class
+    })
+    public void updateEveProfileFields_withNullCallback_doesNotThrowNpe() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        ApplicationLoader.applicationContext = context;
+        ApplicationLoader.applicationHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+
+        JSONObject updates = new JSONObject()
+                .put("displayName", "Aarav Sharma")
+                .put("bio", "Preparing for SSC CGL")
+                .put("dob", "2002-05-14");
+        EveAuthManager.getInstance().updateEveProfileFields(updates, null);
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+    }
+
+    @org.robolectric.annotation.Implements(MediaDataController.class)
+    public static class ShadowMediaDataController {
+        @org.robolectric.annotation.Implementation
+        public static MediaDataController getInstance(int num) {
+            return null;
+        }
+    }
+
+    @Test
+    @Config(shadows = {
+            org.telegram.ui.eve.admin.EveAdminLeaderboardThemeTest.ShadowConnectionsManager.class,
+            org.telegram.ui.eve.admin.EveAdminLeaderboardThemeTest.ShadowMessagesStorage.class,
+            org.telegram.ui.eve.admin.EveAdminLeaderboardThemeTest.ShadowLocalization.class,
+            org.telegram.ui.eve.admin.EveAdminLeaderboardThemeTest.ShadowLocationController.class,
+            ShadowMediaDataController.class
+    })
+    public void vectorAvatarThumbDrawable_unresolvableStickerFiresOnLoadFailedAndShowsFallback() {
+        Context context = ApplicationProvider.getApplicationContext();
+        ApplicationLoader.applicationContext = context;
+        ApplicationLoader.applicationHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+
+        TLRPC.TL_videoSizeStickerMarkup emptySetMarkup = new TLRPC.TL_videoSizeStickerMarkup();
+        emptySetMarkup.sticker_id = 987654321L;
+        emptySetMarkup.stickerset = new TLRPC.TL_inputStickerSetEmpty();
+
+        org.telegram.ui.Components.VectorAvatarThumbDrawable drawable =
+                new org.telegram.ui.Components.VectorAvatarThumbDrawable(
+                        emptySetMarkup, true, org.telegram.ui.Components.VectorAvatarThumbDrawable.TYPE_PROFILE);
+        AtomicBoolean loadFailed = new AtomicBoolean(false);
+        drawable.setOnLoadFailed(() -> loadFailed.set(true));
+
+        org.telegram.ui.Components.AvatarDrawable fallback = new org.telegram.ui.Components.AvatarDrawable();
+        fallback.setInfo(101L, "Announcements", "");
+        drawable.setFallbackVisual(fallback, null);
+
+        assertFalse(drawable.hasRenderedVisualFrame());
+        assertNull(drawable.getResolvedStickerDocument());
+        assertFalse("Empty background_colors must not fall back to solid black",
+                drawable.gradientTools.paint.getColor() == android.graphics.Color.BLACK
+                        && drawable.gradientTools.paint.getShader() == null);
+
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+        assertTrue("Sticker with unresolvable set must fire onLoadFailed instead of hanging", loadFailed.get());
     }
 }
