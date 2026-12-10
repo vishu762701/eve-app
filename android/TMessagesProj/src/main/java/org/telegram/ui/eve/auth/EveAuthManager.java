@@ -364,6 +364,38 @@ public final class EveAuthManager {
         return user != null && !user.isAnonymous();
     }
 
+    public boolean hasAnyVerifiedAdminProfileOnDevice() {
+        if (org.telegram.ui.eve.admin.EveAdminConfig.isServerAdminProfile(cachedProfile)) {
+            return true;
+        }
+        for (EveUserProfile profile : accountProfileCache.values()) {
+            if (org.telegram.ui.eve.admin.EveAdminConfig.isServerAdminProfile(profile)) {
+                return true;
+            }
+        }
+        try {
+            Context appContext = ApplicationLoader.applicationContext;
+            if (appContext != null) {
+                SharedPreferences prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+                for (java.util.Map.Entry<String, ?> entry : prefs.getAll().entrySet()) {
+                    String key = entry.getKey();
+                    if (key == null || (!key.startsWith(KEY_ACCOUNT_PROFILE_PREFIX) && !KEY_CACHED_PROFILE.equals(key))) {
+                        continue;
+                    }
+                    Object val = entry.getValue();
+                    if (val instanceof String) {
+                        EveUserProfile parsed = EveUserProfile.fromJson((String) val);
+                        if (org.telegram.ui.eve.admin.EveAdminConfig.isServerAdminProfile(parsed)) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
     @Nullable
     public String getCurrentFirebaseEmail() {
         FirebaseUser user = getCurrentUser();

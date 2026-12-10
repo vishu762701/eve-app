@@ -5,7 +5,6 @@ import static org.telegram.messenger.AndroidUtilities.dp;
 import android.app.Activity;
 import android.content.Context;
 import android.graphics.Canvas;
-import android.graphics.Color;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
 import android.text.TextUtils;
@@ -24,10 +23,12 @@ import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.BuildVars;
 import org.telegram.messenger.DocumentObject;
+import org.telegram.messenger.FileLoader;
 import org.telegram.messenger.ImageLoader;
 import org.telegram.messenger.ImageLocation;
 import org.telegram.messenger.ImageReceiver;
 import org.telegram.messenger.LocaleController;
+import org.telegram.messenger.MediaDataController;
 import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.R;
 import org.telegram.messenger.SharedConfig;
@@ -48,7 +49,6 @@ import org.telegram.ui.Components.CubicBezierInterpolator;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RLottieDrawable;
 import org.telegram.ui.Components.RLottieImageView;
-import org.telegram.ui.Components.RadialProgressView;
 import org.telegram.ui.EmojiAnimationsOverlay;
 import org.telegram.ui.LaunchActivity;
 import org.telegram.ui.eve.admin.EveAdminAvatarChrome;
@@ -71,6 +71,7 @@ public class EveMaintenanceFragment extends BaseFragment {
     private static final int VISUAL_SIZE_DP = 172;
     private static final int VISUAL_EMOJI_SIZE_DP = 132;
     private static final long PREMIUM_EFFECT_SAFETY_TIMEOUT_MS = 6000L;
+    static final long MAINTENANCE_POLL_INTERVAL_MS = 5000L;
     private static final String PREFS_MAINT_VISUAL = "eve_maintenance_visual_prefs";
     private static final String KEY_LAST_PICKED_VISUAL = "last_picked_visual";
 
@@ -85,6 +86,10 @@ public class EveMaintenanceFragment extends BaseFragment {
     private int visualBindNonce = 0;
     @Nullable
     private TLRPC.Document resolvedStickerDocument;
+    @Nullable
+    private TLRPC.Document preloadedEffectDoc;
+    @Nullable
+    private TLRPC.VideoSize preloadedEffectVideoSize;
     private String maintenanceTimerStyle;
     private long maintenanceEndAt;
     private long serverTime;
@@ -93,6 +98,8 @@ public class EveMaintenanceFragment extends BaseFragment {
     private boolean checking = false;
     private boolean switchingAccount = false;
     private boolean destroyed = false;
+    private boolean resumed = false;
+    private boolean pollScheduled = false;
     private boolean expiryRecheckTriggered = false;
     private boolean countdownFirstBind = true;
 
@@ -104,6 +111,7 @@ public class EveMaintenanceFragment extends BaseFragment {
     private RLottieImageView defaultLottieView;
     private View premiumEffectOverlay;
     private ImageReceiver premiumEffectReceiver;
+    private ImageReceiver preloadEffectReceiver;
     private boolean effectWasPlayed = false;
     private int effectPlayNonce = 0;
     private TextView titleView;
@@ -117,10 +125,9 @@ public class EveMaintenanceFragment extends BaseFragment {
     private AnimatedTextView splitSecView;
     private final TextView[] splitCaptions = new TextView[3];
     private TextView etaBadgeView;
-    private TextView checkButton;
     private TextView switchAccountButton;
-    private RadialProgressView progressView;
     private final Runnable countdownTicker = this::tickCountdown;
+    private final Runnable pollTicker = this::pollMaintenanceStatus;
     private final Runnable effectSafetyTimeoutRunnable = this::stopPremiumStickerEffect;
 
     public EveMaintenanceFragment(String maintenanceMessage, Runnable onResolved) {
@@ -398,6 +405,7 @@ public class EveMaintenanceFragment extends BaseFragment {
 
         bindEtaDisplay();
         bindVisual();
+        updateSwitchAccountVisibility();
         if (fragmentView != null) {
             applyColors(getResourceProvider());
         }
@@ -519,24 +527,6 @@ public class EveMaintenanceFragment extends BaseFragment {
         etaBadgeView.setPadding(dp(12), dp(6), dp(12), dp(6));
         center.addView(etaBadgeView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL, 0, 0, 0, 24));
 
-        FrameLayout btnWrapper = new FrameLayout(context);
-        checkButton = new TextView(context);
-        checkButton.setText("Check Again");
-        checkButton.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
-        checkButton.setTypeface(AndroidUtilities.bold());
-        checkButton.setGravity(Gravity.CENTER);
-        checkButton.setPadding(dp(24), 0, dp(24), 0);
-        checkButton.setOnClickListener(v -> recheckMaintenance());
-        btnWrapper.addView(checkButton, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 48));
-
-        progressView = new RadialProgressView(context, rp);
-        progressView.setSize(dp(20));
-        progressView.setProgressColor(Color.WHITE);
-        progressView.setVisibility(View.GONE);
-        btnWrapper.addView(progressView, LayoutHelper.createFrame(24, 24, Gravity.CENTER_VERTICAL | Gravity.RIGHT, 0, 0, 16, 0));
-
-        center.addView(btnWrapper, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48));
-
         switchAccountButton = new TextView(context);
         switchAccountButton.setText("Switch Account");
         switchAccountButton.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
@@ -544,7 +534,8 @@ public class EveMaintenanceFragment extends BaseFragment {
         switchAccountButton.setGravity(Gravity.CENTER);
         switchAccountButton.setPadding(dp(24), 0, dp(24), 0);
         switchAccountButton.setOnClickListener(v -> handleSwitchAccount());
-        center.addView(switchAccountButton, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48, 0, 12, 0, 0));
+        switchAccountButton.setVisibility(shouldShowSwitchAccountButton() ? View.VISIBLE : View.GONE);
+        center.addView(switchAccountButton, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48, 0, 8, 0, 0));
 
         root.addView(center, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER));
 
@@ -598,6 +589,12 @@ public class EveMaintenanceFragment extends BaseFragment {
         premiumEffectReceiver.setAllowStartLottieAnimation(true);
         premiumEffectReceiver.setAutoRepeat(0);
         premiumEffectReceiver.setAllowDecodeSingleFrame(false);
+        preloadEffectReceiver = new ImageReceiver(premiumEffectOverlay);
+        preloadEffectReceiver.setLayerNum(Integer.MAX_VALUE);
+        preloadEffectReceiver.setAllowStartAnimation(false);
+        preloadEffectReceiver.setAllowStartLottieAnimation(false);
+        preloadEffectReceiver.setAutoRepeat(0);
+        preloadEffectReceiver.setAllowDecodeSingleFrame(true);
         root.addView(premiumEffectOverlay, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
 
         bindVisual();
@@ -796,6 +793,7 @@ public class EveMaintenanceFragment extends BaseFragment {
         lastBoundVisualKey = bindKey;
         final int nonce = ++visualBindNonce;
         stopPremiumStickerEffect();
+        clearPreloadedTapEffect();
         resolvedStickerDocument = null;
         EveAnimatedEmojiHelper.AnimatedAvatarSpec animSpec = EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(effectiveVisual);
         boolean isAnimDescriptor = animSpec != null;
@@ -828,6 +826,7 @@ public class EveMaintenanceFragment extends BaseFragment {
                         return;
                     }
                     resolvedStickerDocument = doc;
+                    preloadTapEffectForDocument(doc);
                     bindChatGradeStickerDocument(doc, nonce, hasUrl, effectiveVisual);
                 });
             } else {
@@ -835,8 +834,13 @@ public class EveMaintenanceFragment extends BaseFragment {
                 visualAvatarView.getImageReceiver().clearImage();
                 int adaptiveColor = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, getResourceProvider());
                 visualAvatarView.setEmojiColorFilter(new PorterDuffColorFilter(adaptiveColor, PorterDuff.Mode.SRC_IN));
-                visualAvatarView.setAnimatedEmojiDrawable(new AnimatedEmojiDrawable(
-                        AnimatedEmojiDrawable.CACHE_TYPE_EVE_VISUAL_HD, currentAccount, animSpec.documentId));
+                AnimatedEmojiDrawable emojiDrawable = new AnimatedEmojiDrawable(
+                        AnimatedEmojiDrawable.CACHE_TYPE_EVE_VISUAL_HD, currentAccount, animSpec.documentId);
+                visualAvatarView.setAnimatedEmojiDrawable(emojiDrawable);
+                TLRPC.Document emojiDoc = emojiDrawable.getDocument();
+                if (emojiDoc != null) {
+                    preloadTapEffectForDocument(emojiDoc);
+                }
             }
         } else if (hasEmoji && !isAnimDescriptor && visualEmojiView != null) {
             defaultLottieView.stopAnimation();
@@ -846,6 +850,7 @@ public class EveMaintenanceFragment extends BaseFragment {
             visualAvatarView.setVisibility(View.GONE);
             visualEmojiView.setVisibility(View.VISIBLE);
             EveAnimatedEmojiHelper.bindText(visualEmojiView, effectiveVisual);
+            preloadTapEffectForEmoji(effectiveVisual);
         } else {
             bindFallbackVisual(hasUrl, effectiveVisual);
         }
@@ -943,33 +948,109 @@ public class EveMaintenanceFragment extends BaseFragment {
         startDefaultLottie();
     }
 
+    private void preloadTapEffectForDocument(@Nullable TLRPC.Document stickerDoc) {
+        if (destroyed || stickerDoc == null) {
+            return;
+        }
+        TLRPC.VideoSize premEffect = MessageObject.getPremiumStickerAnimation(stickerDoc);
+        if (premEffect != null) {
+            preloadTapEffect(stickerDoc, premEffect);
+            return;
+        }
+        String emoticon = MessageObject.findAnimatedEmojiEmoticon(stickerDoc, null);
+        TLRPC.Document emojiEffect = EveAdminAvatarChrome.findInteractiveEmojiEffectDocument(currentAccount, emoticon);
+        if (emojiEffect != null) {
+            preloadTapEffect(emojiEffect, null);
+        }
+    }
+
+    private void preloadTapEffectForEmoji(@Nullable String emoji) {
+        if (destroyed || TextUtils.isEmpty(emoji)) {
+            return;
+        }
+        TLRPC.Document emojiEffect = EveAdminAvatarChrome.findInteractiveEmojiEffectDocument(currentAccount, emoji);
+        if (emojiEffect != null) {
+            preloadTapEffect(emojiEffect, null);
+        }
+    }
+
+    private void preloadTapEffect(@NonNull TLRPC.Document doc, @Nullable TLRPC.VideoSize effectVideoSize) {
+        preloadedEffectDoc = doc;
+        preloadedEffectVideoSize = effectVideoSize;
+        if (destroyed || !EveAnimatedEmojiHelper.isMtprotoAvailable()) {
+            return;
+        }
+        try {
+            ImageLocation location = effectVideoSize != null
+                    ? ImageLocation.getForDocument(effectVideoSize, doc)
+                    : ImageLocation.getForDocument(doc);
+            if (location == null) {
+                return;
+            }
+            MediaDataController.getInstance(currentAccount).preloadImage(location, FileLoader.PRIORITY_NORMAL_UP);
+            if (preloadEffectReceiver != null) {
+                if (!preloadEffectReceiver.isAttachedToWindow()) {
+                    preloadEffectReceiver.onAttachedToWindow();
+                }
+                int w = Math.max(140, EmojiAnimationsOverlay.getFilterWidth());
+                boolean pcache = SharedConfig.getDevicePerformanceClass() <= SharedConfig.PERFORMANCE_CLASS_AVERAGE || !BuildVars.DEBUG_VERSION;
+                preloadEffectReceiver.setUniqKeyPrefix("preload_eve_maint_" + doc.id + "_");
+                preloadEffectReceiver.setImage(
+                        location,
+                        w + "_" + w + (pcache ? "_pcache" : ""),
+                        null,
+                        "tgs",
+                        doc,
+                        1);
+            }
+        } catch (Throwable ignored) {
+            // Preloading is best-effort and skipped cleanly if native RLottie/FileLoader is unavailable in JVM tests.
+        }
+    }
+
+    private void clearPreloadedTapEffect() {
+        preloadedEffectDoc = null;
+        preloadedEffectVideoSize = null;
+        if (preloadEffectReceiver != null) {
+            try {
+                preloadEffectReceiver.clearImage();
+                if (preloadEffectReceiver.isAttachedToWindow()) {
+                    preloadEffectReceiver.onDetachedFromWindow();
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
     private void handleVisualTap() {
         if (destroyed || visualContainer == null) {
             return;
         }
-        TLRPC.Document effectDoc = null;
-        TLRPC.VideoSize effectVideoSize = null;
-        if (visualAvatarView != null && visualAvatarView.getVisibility() == View.VISIBLE) {
-            TLRPC.Document stickerDoc = resolvedStickerDocument;
-            if (stickerDoc == null && visualAvatarView.getAnimatedEmojiDrawable() != null) {
-                stickerDoc = visualAvatarView.getAnimatedEmojiDrawable().getDocument();
-            }
-            if (stickerDoc != null) {
-                TLRPC.VideoSize premEffect = MessageObject.getPremiumStickerAnimation(stickerDoc);
-                if (premEffect != null) {
-                    effectDoc = stickerDoc;
-                    effectVideoSize = premEffect;
-                } else {
-                    String emoticon = MessageObject.findAnimatedEmojiEmoticon(stickerDoc, null);
-                    TLRPC.Document emojiEffect = EveAdminAvatarChrome.findInteractiveEmojiEffectDocument(currentAccount, emoticon);
-                    if (emojiEffect != null) {
-                        effectDoc = emojiEffect;
+        TLRPC.Document effectDoc = preloadedEffectDoc;
+        TLRPC.VideoSize effectVideoSize = preloadedEffectVideoSize;
+        if (effectDoc == null) {
+            if (visualAvatarView != null && visualAvatarView.getVisibility() == View.VISIBLE) {
+                TLRPC.Document stickerDoc = resolvedStickerDocument;
+                if (stickerDoc == null && visualAvatarView.getAnimatedEmojiDrawable() != null) {
+                    stickerDoc = visualAvatarView.getAnimatedEmojiDrawable().getDocument();
+                }
+                if (stickerDoc != null) {
+                    TLRPC.VideoSize premEffect = MessageObject.getPremiumStickerAnimation(stickerDoc);
+                    if (premEffect != null) {
+                        effectDoc = stickerDoc;
+                        effectVideoSize = premEffect;
+                    } else {
+                        String emoticon = MessageObject.findAnimatedEmojiEmoticon(stickerDoc, null);
+                        TLRPC.Document emojiEffect = EveAdminAvatarChrome.findInteractiveEmojiEffectDocument(currentAccount, emoticon);
+                        if (emojiEffect != null) {
+                            effectDoc = emojiEffect;
+                        }
                     }
                 }
+            } else if (visualEmojiView != null && visualEmojiView.getVisibility() == View.VISIBLE) {
+                String activeEmoji = !TextUtils.isEmpty(activePoolVisual) ? activePoolVisual : maintenanceAvatarEmoji;
+                effectDoc = EveAdminAvatarChrome.findInteractiveEmojiEffectDocument(currentAccount, activeEmoji);
             }
-        } else if (visualEmojiView != null && visualEmojiView.getVisibility() == View.VISIBLE) {
-            String activeEmoji = !TextUtils.isEmpty(activePoolVisual) ? activePoolVisual : maintenanceAvatarEmoji;
-            effectDoc = EveAdminAvatarChrome.findInteractiveEmojiEffectDocument(currentAccount, activeEmoji);
         }
 
         // Only trigger bounce, haptics, and effect overlay when the visual actually has a hidden/interactive effect.
@@ -1079,8 +1160,6 @@ public class EveMaintenanceFragment extends BaseFragment {
         int bg = Theme.getColor(Theme.key_windowBackgroundWhite, rp);
         int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
         int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
-        int blue = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
-        int blueText = Theme.getColor(Theme.key_featuredStickers_buttonText, rp);
         int secondaryBg = Theme.getColor(Theme.key_windowBackgroundGray, rp);
         int secondaryText = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp);
 
@@ -1095,9 +1174,6 @@ public class EveMaintenanceFragment extends BaseFragment {
 
         titleView.setTextColor(black);
         messageView.setTextColor(gray);
-        checkButton.setTextColor(blueText);
-        checkButton.setBackground(Theme.AdaptiveRipple.filledRect(blue, 14));
-        progressView.setProgressColor(blueText);
 
         if (switchAccountButton != null) {
             switchAccountButton.setTextColor(secondaryText);
@@ -1166,63 +1242,125 @@ public class EveMaintenanceFragment extends BaseFragment {
         }
     }
 
+    public static boolean shouldShowSwitchAccountButton() {
+        if (EveAdminConfig.isAdminAvailable() || EveAdminConfig.isAdminPortalUnlocked()) {
+            return true;
+        }
+        EveAuthManager auth = EveAuthManager.getInstance();
+        return auth.isGoogleSignedInGlobally() || auth.hasAnyVerifiedAdminProfileOnDevice();
+    }
+
+    private void updateSwitchAccountVisibility() {
+        if (switchAccountButton != null) {
+            switchAccountButton.setVisibility(shouldShowSwitchAccountButton() ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    private void scheduleNextPoll() {
+        if (destroyed || !resumed) {
+            return;
+        }
+        AndroidUtilities.cancelRunOnUIThread(pollTicker);
+        pollScheduled = true;
+        AndroidUtilities.runOnUIThread(pollTicker, MAINTENANCE_POLL_INTERVAL_MS);
+    }
+
+    private void stopPolling() {
+        pollScheduled = false;
+        AndroidUtilities.cancelRunOnUIThread(pollTicker);
+    }
+
+    private void pollMaintenanceStatus() {
+        pollScheduled = false;
+        if (destroyed || !resumed) {
+            return;
+        }
+        recheckMaintenanceInternal(true);
+    }
+
     public void recheckMaintenance() {
-        if (checking || switchingAccount || destroyed) return;
+        recheckMaintenanceInternal(false);
+    }
+
+    private void recheckMaintenanceInternal(boolean silentPoll) {
+        if (checking || switchingAccount || destroyed) {
+            if (silentPoll && resumed && !destroyed) {
+                scheduleNextPoll();
+            }
+            return;
+        }
         checking = true;
-        if (checkButton != null) {
-            checkButton.setText("Checking...");
-            checkButton.setEnabled(false);
-        }
-        if (progressView != null) {
-            progressView.setVisibility(View.VISIBLE);
-        }
-        EveExamRepository.getInstance().fetchAppConfig((cfg, err) -> {
+        EveExamRepository.getInstance().fetchAppConfig(true, (cfg, err) -> {
             if (destroyed) return;
             checking = false;
-            if (checkButton != null) {
-                checkButton.setText("Check Again");
-                checkButton.setEnabled(true);
-            }
-            if (progressView != null) {
-                progressView.setVisibility(View.GONE);
-            }
             if (cfg == null) {
-                if (getParentLayout() != null) {
+                if (!silentPoll && getParentLayout() != null) {
                     BulletinFactory.of(this).createErrorBulletin(
                             !TextUtils.isEmpty(err) ? err : "Could not reach server. Try again.").show();
                 }
+                if (resumed) {
+                    scheduleNextPoll();
+                }
                 return;
             }
-            if (!cfg.maintenanceMode || EveAdminConfig.isAdminAvailable()) {
+            long authoritativeNow = cfg.getAuthoritativeNowMs(android.os.SystemClock.elapsedRealtime());
+            boolean expiredByEndAt = cfg.maintenanceEndAt > 0L && authoritativeNow >= cfg.maintenanceEndAt;
+            if (!cfg.maintenanceMode || expiredByEndAt || EveAdminConfig.isAdminAvailable()) {
+                stopPolling();
                 AndroidUtilities.cancelRunOnUIThread(countdownTicker);
                 if (onResolved != null) {
                     onResolved.run();
                 }
                 finishFragment();
             } else {
-                updateStatus(cfg.maintenanceMessage, cfg.maintenanceEta, cfg.maintenanceBannerType,
-                        cfg.maintenanceAvatarUrl, cfg.maintenanceAvatarEmoji,
-                        cfg.maintenanceEndAt, cfg.serverTime, cfg.maintenanceTimerStyle);
-                if (getParentLayout() != null) {
-                    BulletinFactory.of(this).createSimpleBulletin(R.raw.info, "Maintenance is still ongoing.").show();
+                if (hasDisplayedConfigChanged(cfg)) {
+                    updateStatus(cfg.maintenanceMessage, cfg.maintenanceEta, cfg.maintenanceBannerType,
+                            cfg.maintenanceAvatarUrl, cfg.maintenanceAvatarEmoji,
+                            cfg.maintenanceEndAt, cfg.serverTime, cfg.maintenanceTimerStyle);
+                }
+                if (resumed) {
+                    scheduleNextPoll();
                 }
             }
         });
     }
 
+    private boolean hasDisplayedConfigChanged(@NonNull EveBackendClient.AppConfigResult cfg) {
+        String nextMsg = cfg.maintenanceMessage != null && !cfg.maintenanceMessage.trim().isEmpty()
+                ? cfg.maintenanceMessage.trim()
+                : maintenanceMessage;
+        String nextEta = etaTrim(cfg.maintenanceEta);
+        String nextType = "warning".equalsIgnoreCase(cfg.maintenanceBannerType) ? "warning" : "info";
+        String nextUrl = cfg.maintenanceAvatarUrl != null ? cfg.maintenanceAvatarUrl.trim() : "";
+        String nextEmoji = cfg.maintenanceAvatarEmoji != null ? cfg.maintenanceAvatarEmoji.trim() : "";
+        String nextStyle = EveBackendClient.normalizeMaintenanceTimerStyle(cfg.maintenanceTimerStyle);
+        return !TextUtils.equals(nextMsg, maintenanceMessage)
+                || !TextUtils.equals(nextEta, maintenanceEta)
+                || !TextUtils.equals(nextType, maintenanceBannerType)
+                || !TextUtils.equals(nextUrl, maintenanceAvatarUrl)
+                || !TextUtils.equals(nextEmoji, maintenanceAvatarEmoji)
+                || Math.max(0L, cfg.maintenanceEndAt) != maintenanceEndAt
+                || !TextUtils.equals(nextStyle, maintenanceTimerStyle);
+    }
+
     @Override
     public void onResume() {
         super.onResume();
+        resumed = true;
+        updateSwitchAccountVisibility();
         if (defaultLottieView != null && defaultLottieView.getVisibility() == View.VISIBLE) {
             defaultLottieView.playAnimation();
         }
         if (maintenanceEndAt > 0L) {
             tickCountdown();
         }
+        scheduleNextPoll();
     }
 
     @Override
     public void onPause() {
+        resumed = false;
+        stopPolling();
         AndroidUtilities.cancelRunOnUIThread(countdownTicker);
         stopPremiumStickerEffect();
         if (defaultLottieView != null) {
@@ -1234,8 +1372,11 @@ public class EveMaintenanceFragment extends BaseFragment {
     @Override
     public void onFragmentDestroy() {
         destroyed = true;
+        resumed = false;
+        stopPolling();
         AndroidUtilities.cancelRunOnUIThread(countdownTicker);
         stopPremiumStickerEffect();
+        clearPreloadedTapEffect();
         if (defaultLottieView != null) {
             defaultLottieView.stopAnimation();
         }
