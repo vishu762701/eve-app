@@ -182,10 +182,11 @@ public class EveHomeBannerCarouselView extends FrameLayout implements Theme.Colo
             EveAdminModels.BannerItem y = b.get(i);
             if (!TextUtils.equals(x.id, y.id)
                     || !TextUtils.equals(x.imageUrl, y.imageUrl)
+                    || !TextUtils.equals(x.linkUrl, y.linkUrl)
+                    || !TextUtils.equals(x.linkLabel, y.linkLabel)
                     || !TextUtils.equals(x.mediaType, y.mediaType)
-                    || !TextUtils.equals(x.actionType, y.actionType)
-                    || !TextUtils.equals(x.actionValue, y.actionValue)
-                    || x.displayOrder != y.displayOrder
+                    || !TextUtils.equals(x.storagePath, y.storagePath)
+                    || x.sortOrder != y.sortOrder
                     || x.active != y.active) {
                 return false;
             }

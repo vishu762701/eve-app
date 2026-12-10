@@ -179,7 +179,9 @@ public final class EveExamRepository {
         if (Looper.myLooper() == Looper.getMainLooper()) {
             ioExecutor.execute(() -> {
                 hydrateFromDiskCache();
-                notifyListeners();
+                if (currentResult != null) {
+                    notifyListeners(currentResult);
+                }
             });
         } else {
             hydrateFromDiskCache();
