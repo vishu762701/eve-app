@@ -397,6 +397,9 @@ public class EveAdminExamPromptFragment extends BaseFragment {
     }
 
     private void onClick(UItem item, View view, int position, float x, float y) {
+        if (item == null) {
+            return;
+        }
         if (item.id == ID_OPEN_REVIEW_QUEUE) {
             EveAdminUiChrome.safePresentFragment(this, new EveAdminGeneratedTestsReviewFragment());
             return;

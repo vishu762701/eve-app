@@ -296,6 +296,9 @@ public class EveAdminPollsFragment extends BaseFragment {
     }
 
     private void onClick(UItem item, View view, int position, float x, float y) {
+        if (item == null) {
+            return;
+        }
         if (item.id == ID_RETRY) {
             reload();
             return;

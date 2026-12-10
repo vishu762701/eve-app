@@ -172,7 +172,9 @@ public class EveAdminControlCenterActivity extends BaseFragment {
     private String globalSearchQuery = "";
     private int globalSearchSeq = 0;
     private boolean globalSearchLoading = false;
+    private String globalSearchError = "";
     private EveAdminModels.GlobalSearchResult globalSearchResult;
+    private long lastAppConfigFetchUptimeMs = 0L;
     private final Runnable debouncedSearchRunnable = this::executeGlobalSearch;
     private final EveAdminUiChrome.AutoSyncController autoSync = new EveAdminUiChrome.AutoSyncController(this::refreshDashboard);
 
@@ -228,6 +230,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
 
         snapshot = repo.getCachedSnapshot();
         appConfig = repo.getCachedAppConfig();
+        loading = snapshot == null;
         EveUserProfile cachedInit = EveAuthManager.getInstance().getCachedProfile();
         String initialSubtitle;
         if (snapshot != null && snapshot.adminProfile != null) {
@@ -277,7 +280,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
 
         fragmentView = chrome.rootView;
         refreshDashboard();
-        loadLiveAppConfig();
+        loadLiveAppConfig(true);
         return chrome.rootView;
     }
 
@@ -286,24 +289,34 @@ public class EveAdminControlCenterActivity extends BaseFragment {
         super.onResume();
         appConfig = repo.getCachedAppConfig();
         EveAdminModels.DashboardSnapshot latestCached = repo.getCachedSnapshot();
-        if (latestCached != null && latestCached != snapshot && snapshot == null) {
+        if (latestCached != null && latestCached != snapshot) {
             snapshot = latestCached;
+            loading = false;
             updateHeaderSubtitle();
             updateList();
         }
-        loadLiveAppConfig();
+        loadLiveAppConfig(false);
         autoSync.onResume();
     }
 
-    private void loadLiveAppConfig() {
+    private void loadLiveAppConfig(boolean force) {
         if (destroyed) return;
+        long now = android.os.SystemClock.uptimeMillis();
+        if (!force && lastAppConfigFetchUptimeMs > 0L && (now - lastAppConfigFetchUptimeMs) < 10_000L) {
+            return;
+        }
+        lastAppConfigFetchUptimeMs = now;
         EveAdminRepository.ResultCallback<EveAdminModels.AppConfigModel> cb =
                 new EveAdminRepository.ResultCallback<EveAdminModels.AppConfigModel>() {
                     @Override
                     public void onSuccess(EveAdminModels.AppConfigModel cfg) {
                         if (destroyed || cfg == null) return;
+                        boolean changed = appConfig == null
+                                || appConfig.maintenanceMode != cfg.maintenanceMode
+                                || appConfig.maintenanceEndAt != cfg.maintenanceEndAt
+                                || appConfig.minSupportedVersionCode != cfg.minSupportedVersionCode;
                         appConfig = cfg;
-                        if (listView != null && listView.adapter != null) {
+                        if (changed && listView != null && listView.adapter != null) {
                             listView.adapter.update(true);
                         }
                     }
@@ -409,7 +422,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
         }
         if (chrome != null) {
             boolean authBlocked = lastHttpStatus == 401 || lastHttpStatus == 403;
-            if (snapshot == null && !loadError.isEmpty() && !authBlocked) {
+            if (globalSearchQuery.isEmpty() && snapshot == null && !loadError.isEmpty() && !authBlocked) {
                 chrome.showErrorState("Couldn't Load Admin Dashboard", loadError, this::refreshDashboard);
             } else {
                 chrome.hideEmptyState();
@@ -780,12 +793,15 @@ public class EveAdminControlCenterActivity extends BaseFragment {
         AndroidUtilities.cancelRunOnUIThread(debouncedSearchRunnable);
         if (globalSearchQuery.isEmpty()) {
             globalSearchLoading = false;
+            globalSearchError = "";
             globalSearchResult = null;
             globalSearchSeq++;
             updateList();
             return;
         }
         globalSearchLoading = true;
+        globalSearchError = "";
+        globalSearchResult = null;
         updateList();
         AndroidUtilities.runOnUIThread(debouncedSearchRunnable, 260L);
     }
@@ -802,6 +818,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                     public void onSuccess(EveAdminModels.GlobalSearchResult data) {
                         if (destroyed || seq != globalSearchSeq) return;
                         globalSearchLoading = false;
+                        globalSearchError = "";
                         globalSearchResult = data;
                         updateList();
                     }
@@ -810,6 +827,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                     public void onError(String message, int httpStatus) {
                         if (destroyed || seq != globalSearchSeq) return;
                         globalSearchLoading = false;
+                        globalSearchError = !TextUtils.isEmpty(message) ? message : "Remote search unavailable.";
                         EveErrorReporter.reportAsyncFailure("EveAdminControlCenterActivity", "globalSearch", message, httpStatus);
                         updateList();
                     }
@@ -955,7 +973,9 @@ public class EveAdminControlCenterActivity extends BaseFragment {
             }
         }
         if (!anyResult && !globalSearchLoading) {
-            items.add(UItem.asShadow("No matching admin modules, students, exams, tests, or questions for \"" + globalSearchQuery + "\"."));
+            items.add(UItem.asShadow(!globalSearchError.isEmpty()
+                    ? ("Search error: " + globalSearchError)
+                    : ("No matching admin modules, students, exams, tests, or questions for \"" + globalSearchQuery + "\".")));
         }
     }
 
@@ -1058,7 +1078,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
     private void openMaintenanceEditor() {
         EveAdminUiChrome.safePresentFragment(this, new EveAdminMaintenanceConfigFragment(appConfig, () -> {
             appConfig = repo.getCachedAppConfig();
-            loadLiveAppConfig();
+            loadLiveAppConfig(true);
             refreshDashboard();
         }));
     }

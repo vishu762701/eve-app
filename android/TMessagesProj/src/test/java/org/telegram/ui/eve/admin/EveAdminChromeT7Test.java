@@ -220,4 +220,53 @@ public class EveAdminChromeT7Test {
         }
         assertFalse("Admin Rooms hub must stay removed from Control Center", foundRoomsHub);
     }
+
+    @Test
+    public void deadLegacyDialogWrappersRetired_andExamEditorValidationEnforced() {
+        ClassLoader cl = EveAdminChromeT7Test.class.getClassLoader();
+        for (String retired : new String[] {
+                "org.telegram.ui.eve.admin.EveAdminOperationsDialogs",
+                "org.telegram.ui.eve.admin.EveAdminExamDialogs"
+        }) {
+            boolean exists = true;
+            try {
+                Class.forName(retired, false, cl);
+            } catch (ClassNotFoundException expected) {
+                exists = false;
+            }
+            assertFalse("Retired dialog class must not exist: " + retired, exists);
+        }
+
+        for (String removedStub : new String[] {
+                "showCreateOrEditExamDialog",
+                "showCreateSubExamDialog",
+                "showGenerateTestDialog",
+                "showDuplicateExamDialog",
+                "showGeneratedTestsManager",
+                "showStudentSearchDialog",
+                "showPricingAndUpiDialog",
+                "showTransactionsDialog",
+                "showAdminsManager",
+                "showAuditLogDialog",
+                "showPremiumUsersDialog",
+                "showGenerationJobsDialog"
+        }) {
+            for (java.lang.reflect.Method m : EveAdminDialogs.class.getDeclaredMethods()) {
+                assertFalse("Dead forwarding stub must be removed: " + removedStub, removedStub.equals(m.getName()));
+            }
+        }
+
+        EveAdminExamEditorFragment.ExamFormValidation invalid =
+                EveAdminExamEditorFragment.validateExamForm("", "0", "250", true, "", true, new String[] { "-5" });
+        assertFalse(invalid.isValid());
+        assertFalse(invalid.nameError.isEmpty());
+        assertFalse(invalid.minutesError.isEmpty());
+        assertFalse(invalid.countError.isEmpty());
+        assertFalse(invalid.negError.isEmpty());
+        assertFalse(invalid.cutoffError.isEmpty());
+
+        EveAdminExamEditorFragment.ExamFormValidation valid =
+                EveAdminExamEditorFragment.validateExamForm("SSC CGL", "60", "100", false, "0.25", true, new String[] { "115.5", "" });
+        assertTrue(valid.isValid());
+    }
 }

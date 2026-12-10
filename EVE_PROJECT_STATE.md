@@ -1,10 +1,10 @@
 # EVE Project State
 
 ## Current Work Position
-**UNIFIED TELEGRAM-NATIVE AUTH & ADMIN ISOLATION PUSHING FOR CI.**
-All users sign in via `IntroActivity` -> `LoginActivity` + silent anonymous backend sync;
-deleted `EveSignInFragment` & `EveTelegramChatOnboardingFragment`, retired `ensureLocalUiUser`,
-isolated Google Sign-In strictly to server-verified `EveHiddenAdminPortalFragment` with lock.
+**ADMIN NATIVE PARITY & SMOOTHNESS PASS COMMITTED (AWAITING CI).**
+Upgraded `EveAdminUiChrome` (`DefaultItemAnimator`, animated `StickerEmptyView`, `DoneButtonHandle`),
+added full-screen `EveAdminExamEditorFragment`, retired `EveAdminOperationsDialogs` & `EveAdminExamDialogs`,
+audited `EveAdminControlCenterActivity` (Frame-1 shimmer, dedup config fetch, search), and added tests.
 
 ## A. Project Identity
 - Repo: https://github.com/vishu762701/eve-app (`main`). Upstream Telegram: `21f7d109da6ab3506c9e9577f98c6a38771ab335`.
@@ -14,6 +14,11 @@ isolated Google Sign-In strictly to server-verified `EveHiddenAdminPortalFragmen
 - Live Worker: https://eve-backend.anyqueairdrop.workers.dev (D1 `0001`–`0050`; deployed `47801340712` on `e0d7fe9a`).
 
 ## B. Recent Missions (max 6 lines each; older in docs/archive/EVE_PROJECT_STATE_ARCHIVE.md)
+- **`ADMIN NATIVE PARITY & SMOOTHNESS PASS` COMMITTED**:
+  - Chrome & States: `EveAdminUiChrome` (`configureSmoothItemAnimator`, animated `StickerEmptyView`, `DoneButtonHandle`) + shimmer/empty states.
+  - Full-Screen Editors: `EveAdminExamEditorFragment` & `EveAdminExamPromptFragment` (`OutlineTextContainerView`, `EditTextEmoji`, inline validation).
+  - Retired Dead Dialogs: deleted `EveAdminOperationsDialogs` & `EveAdminExamDialogs`; moved `showGenerationJobsSheet` to `EveAdminDialogUi`.
+  - Control Center & Tests: fixed Frame-1 shimmer, dedup config fetch, search; updated `EveAdminChromeT7Test` & `EveAdminMission5FragmentsSmokeTest`.
 - **`UNIFIED TELEGRAM-NATIVE AUTH & ADMIN ISOLATION` COMMITTED**:
   - Onboarding: `IntroActivity` -> `LoginActivity`; deleted `EveSignInFragment` & `EveTelegramChatOnboardingFragment`; `PORT_MANIFEST` `0,7,12`, `0` PB.
   - Silent Student Auth: `EveAuthManager` syncs anonymous token + Telegram ID post-Frame-1 (`EveExamRepository`, `EvePremiumRepository`, `EveNotificationHelper`, `EveVirtualChatTransport`).

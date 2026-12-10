@@ -148,6 +148,13 @@ public class EveAdminMission5FragmentsSmokeTest {
         fragments.add(new EveAdminStudentDetailFragment(sampleStudent, null));
         fragments.add(new EveAdminExamDetailFragment(animatedExam, Collections.emptyList(), null));
         fragments.add(new EveAdminInsightsAndSystemFragment(profile));
+        fragments.add(new EveAdminPremiumHubFragment());
+        fragments.add(new EveAdminPollsFragment());
+        fragments.add(new EveAdminGeneratedTestsFragment(sampleExam));
+        fragments.add(new EveAdminExamPromptFragment(sampleExam, Collections.singletonList(sampleExam), null));
+        fragments.add(EveAdminExamEditorFragment.forCreateExam(null));
+        fragments.add(EveAdminExamEditorFragment.forEditExam(sampleExam, null));
+        fragments.add(EveAdminExamEditorFragment.forCreateSubExam(sampleExam, null));
 
         for (BaseFragment fragment : fragments) {
             exerciseFragmentLifecycleAndFilters(context, fragment, sampleExam);
@@ -324,6 +331,78 @@ public class EveAdminMission5FragmentsSmokeTest {
         assertFalse(container.ignoreTouches);
         assertTrue(container.isClickable());
         assertTrue(container.getAvatarImageView().isClickable());
+    }
+
+    @Test
+    public void eveAdminUiChrome_configuresSmoothAnimatorAndEmptyErrorTransitions() {
+        Context context = ApplicationProvider.getApplicationContext();
+        EveAdminExamsFragment host = new EveAdminExamsFragment();
+        SimpleActionBar bar = host.createSimpleActionBar(context);
+        EveAdminUiChrome.Chrome chrome = EveAdminUiChrome.setup(
+                host,
+                context,
+                bar,
+                null,
+                null,
+                null,
+                "Exams",
+                "Subtitle",
+                true,
+                true,
+                (items, adapter) -> items.add(UItem.asHeader("Items")),
+                null,
+                null,
+                null);
+        assertNotNull(chrome.listView);
+        androidx.recyclerview.widget.RecyclerView.ItemAnimator animator = chrome.listView.getItemAnimator();
+        assertTrue("ItemAnimator must be DefaultItemAnimator", animator instanceof androidx.recyclerview.widget.DefaultItemAnimator);
+        androidx.recyclerview.widget.DefaultItemAnimator defAnim = (androidx.recyclerview.widget.DefaultItemAnimator) animator;
+        assertFalse("Change animations must be disabled", defAnim.getSupportsChangeAnimations());
+
+        chrome.showEmptyState("Empty", "Nothing here", org.telegram.ui.Components.StickerEmptyView.STICKER_TYPE_NO_CONTACTS, "Action", () -> {});
+        assertTrue(chrome.isEmptyStateVisible());
+        assertTrue(chrome.listView.getVisibility() == View.GONE);
+
+        chrome.showErrorState("Error", "Failed", () -> {});
+        assertTrue(chrome.isEmptyStateVisible());
+        assertTrue(chrome.listView.getVisibility() == View.GONE);
+
+        chrome.hideEmptyState();
+        assertFalse(chrome.isEmptyStateVisible());
+        assertTrue(chrome.listView.getVisibility() == View.VISIBLE);
+    }
+
+    @Test
+    public void eveAdminExamEditorFragment_validatesAndSubmitsAcrossAllModes() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        EveAdminModels.AdminExamItem sample = new EveAdminModels.AdminExamItem(
+                "ex-edit-1", "SSC CGL", "SSC", 60, 100, "Mock 1", "0.25", "live", "");
+
+        EveAdminExamEditorFragment createFrag = EveAdminExamEditorFragment.forCreateExam(null);
+        assertNotNull(createFrag.createSimpleActionBar(context));
+        assertNotNull(createFrag.createView(context));
+        assertFalse("Empty exam name must fail validation", createFrag.saveExam());
+
+        Field nameField = EveAdminExamEditorFragment.class.getDeclaredField("nameInput");
+        nameField.setAccessible(true);
+        org.telegram.ui.Components.EditTextEmoji nameEmoji =
+                (org.telegram.ui.Components.EditTextEmoji) nameField.get(createFrag);
+        assertNotNull(nameEmoji);
+        nameEmoji.setText("UPSC CSE Prelims");
+        assertTrue("Valid exam form must pass validation and start save", createFrag.saveExam());
+        createFrag.onFragmentDestroy();
+
+        EveAdminExamEditorFragment editFrag = EveAdminExamEditorFragment.forEditExam(sample, null);
+        assertNotNull(editFrag.createSimpleActionBar(context));
+        assertNotNull(editFrag.createView(context));
+        assertTrue("Pre-filled edit exam must pass validation", editFrag.saveExam());
+        editFrag.onFragmentDestroy();
+
+        EveAdminExamEditorFragment subFrag = EveAdminExamEditorFragment.forCreateSubExam(sample, null);
+        assertNotNull(subFrag.createSimpleActionBar(context));
+        assertNotNull(subFrag.createView(context));
+        assertFalse("Empty sub-exam name must fail validation", subFrag.saveExam());
+        subFrag.onFragmentDestroy();
     }
 
     private static Method findMethod(Class<?> cls, String name, Class<?>... params) throws NoSuchMethodException {

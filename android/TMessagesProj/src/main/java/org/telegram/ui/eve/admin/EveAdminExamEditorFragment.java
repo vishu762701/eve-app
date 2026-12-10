@@ -926,7 +926,9 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         }
 
         if (!validation.isValid()) {
-            BulletinFactory.of(this).createErrorBulletin(validation.firstSummary()).show();
+            if (BulletinFactory.canShowBulletin(this)) {
+                BulletinFactory.of(this).createErrorBulletin(validation.firstSummary()).show();
+            }
             return false;
         }
 
@@ -956,9 +958,11 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                             repo.invalidateCache();
                             if (onSaved != null) onSaved.run();
                             if (createdItem != null) {
-                                BulletinFactory.of(EveAdminExamEditorFragment.this)
-                                        .createSimpleBulletin(R.raw.contact_check,
-                                                "Sub-exam created! Tap its avatar to customize photo.").show();
+                                if (BulletinFactory.canShowBulletin(EveAdminExamEditorFragment.this)) {
+                                    BulletinFactory.of(EveAdminExamEditorFragment.this)
+                                            .createSimpleBulletin(R.raw.contact_check,
+                                                    "Sub-exam created! Tap its avatar to customize photo.").show();
+                                }
                                 EveAdminUiChrome.safePresentFragment(
                                         EveAdminExamEditorFragment.this,
                                         new EveAdminExamDetailFragment(createdItem, null, onSaved),
@@ -975,7 +979,9 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                             saving = false;
                             if (doneButton != null) doneButton.setLoading(false);
                             String err = !TextUtils.isEmpty(message) ? message : "Failed to create sub-exam.";
-                            BulletinFactory.of(EveAdminExamEditorFragment.this).createErrorBulletin(err).show();
+                            if (BulletinFactory.canShowBulletin(EveAdminExamEditorFragment.this)) {
+                                BulletinFactory.of(EveAdminExamEditorFragment.this).createErrorBulletin(err).show();
+                            }
                         }
                     };
             repo.runWithAdminToken(cb, token -> {
@@ -1011,7 +1017,9 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                             saving = false;
                             if (doneButton != null) doneButton.setLoading(false);
                             String err = !TextUtils.isEmpty(message) ? message : "Failed to save exam.";
-                            BulletinFactory.of(EveAdminExamEditorFragment.this).createErrorBulletin(err).show();
+                            if (BulletinFactory.canShowBulletin(EveAdminExamEditorFragment.this)) {
+                                BulletinFactory.of(EveAdminExamEditorFragment.this).createErrorBulletin(err).show();
+                            }
                         }
                     };
             repo.runWithAdminToken(cb, token -> {

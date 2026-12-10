@@ -327,6 +327,9 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
     }
 
     private void onClick(UItem item, View view, int position, float x, float y) {
+        if (item == null) {
+            return;
+        }
         if (item.id == ID_PLAN_UPI_QR) {
             EveAdminUiChrome.safePresentFragment(this, new EveAdminPremiumConfigFragment());
         } else if (item.id == ID_SUBSCRIBERS) {
