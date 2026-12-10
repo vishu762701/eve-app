@@ -124,6 +124,7 @@ public final class EveVirtualChatTransport {
     private final Object tokenLock = new Object();
     private volatile String cachedToken;
     private volatile long cachedTokenExpiresAtMs = 0L;
+    private volatile int cachedTokenAccount = -1;
 
     private EveVirtualChatTransport() {
     }
@@ -166,22 +167,23 @@ public final class EveVirtualChatTransport {
 
     @Nullable
     private String fetchTokenSync() {
+        final int activeAccount = UserConfig.selectedAccount;
         long now = System.currentTimeMillis();
         String existing = cachedToken;
-        if (!TextUtils.isEmpty(existing) && now < cachedTokenExpiresAtMs - 120_000L) {
+        if (cachedTokenAccount == activeAccount && !TextUtils.isEmpty(existing) && now < cachedTokenExpiresAtMs - 120_000L) {
             return existing;
         }
         synchronized (tokenLock) {
             now = System.currentTimeMillis();
             existing = cachedToken;
-            if (!TextUtils.isEmpty(existing) && now < cachedTokenExpiresAtMs - 120_000L) {
+            if (cachedTokenAccount == activeAccount && !TextUtils.isEmpty(existing) && now < cachedTokenExpiresAtMs - 120_000L) {
                 return existing;
             }
             try {
                 EveAuthManager auth = EveAuthManager.getInstance();
                 final String[] tokenHolder = new String[1];
                 final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
-                auth.ensureStudentToken(account, false, (tok, err) -> {
+                auth.ensureStudentToken(activeAccount, false, (tok, err) -> {
                     tokenHolder[0] = tok;
                     latch.countDown();
                 });
@@ -189,10 +191,12 @@ public final class EveVirtualChatTransport {
                 String tok = tokenHolder[0];
                 if (!TextUtils.isEmpty(tok)) {
                     cachedToken = tok;
+                    cachedTokenAccount = activeAccount;
                     cachedTokenExpiresAtMs = now + 50L * 60_000L;
                     return tok;
                 }
                 cachedToken = null;
+                cachedTokenAccount = -1;
                 cachedTokenExpiresAtMs = 0L;
             } catch (Throwable t) {
                 EveErrorReporter.report("EveVirtualChatTransport", "fetchTokenSync", t);

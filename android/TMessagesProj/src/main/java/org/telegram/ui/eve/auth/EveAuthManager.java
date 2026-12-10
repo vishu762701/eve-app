@@ -461,7 +461,7 @@ public final class EveAuthManager {
                 appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                         .edit()
                         .putString(KEY_STUDENT_JWT_PREFIX + scope, rec.token)
-                        .putLong(KEY_STUDENT_JWT_EXP_PREFIX + scope, rec.expiresAt)
+                        .putLong(KEY_STUDENT_JWT_EXP_PREFIX + scope, rec.expiresAtMs)
                         .apply();
             }
         } catch (Throwable ignored) {
@@ -962,7 +962,7 @@ public final class EveAuthManager {
                     }
                 } catch (EveBackendClient.BackendException be) {
                     lastSyncedStudentSignature = "";
-                    boolean disabled = be.errorKind == EveBackendClient.ErrorKind.ACCOUNT_DISABLED || be.httpStatus == 403;
+                    boolean disabled = be.kind == EveBackendClient.ErrorKind.ACCOUNT_DISABLED || be.httpStatus == 403;
                     if (disabled) {
                         clearStudentSessionForAccount(account);
                     }
@@ -1039,7 +1039,7 @@ public final class EveAuthManager {
                     saveStudentTokenRecord(account, resp);
                     mainHandler.post(() -> callback.onToken(resp.token, null));
                 } catch (EveBackendClient.BackendException be) {
-                    if (be.errorKind == EveBackendClient.ErrorKind.ACCOUNT_DISABLED || be.httpStatus == 403) {
+                    if (be.kind == EveBackendClient.ErrorKind.ACCOUNT_DISABLED || be.httpStatus == 403) {
                         clearStudentSessionForAccount(account);
                     }
                     String err = !TextUtils.isEmpty(be.getMessage()) ? be.getMessage() : "Student session unavailable.";
