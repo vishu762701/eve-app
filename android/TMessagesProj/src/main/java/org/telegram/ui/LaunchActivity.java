@@ -421,7 +421,8 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
         flagSecureReason.attach();
 
         super.onCreate(savedInstanceState);
-        org.telegram.ui.eve.auth.EveAuthManager.getInstance().refreshSessionSilentlyIfSignedIn();
+        // EVE-SHIM: prewarm auth/exam cache asynchronously off pre-Frame-1 critical path
+        org.telegram.ui.eve.auth.EveAuthManager.getInstance().onLaunchCreatePrewarm();
         if (Build.VERSION.SDK_INT >= 24) {
             AndroidUtilities.isInMultiwindow = isInMultiWindowMode();
         }
@@ -699,6 +700,12 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
 
         AndroidUtilities.enableEdgeToEdge(this);
+        // EVE-SHIM: log first frame latency and defer silent session refresh after Frame 1
+        org.telegram.ui.eve.auth.EveAuthManager.getInstance().schedulePostFirstFrameRefresh(frameLayout, () -> {
+            if (!isFinishing() && actionBarLayout != null && !org.telegram.ui.eve.auth.EveTelegramSessionManager.getInstance().isRealMtprotoSession(currentAccount)) {
+                actionBarLayout.presentFragment(getClientNotActivatedFragment(), true, true, true, false);
+            }
+        });
 
         BackupAgent.requestBackup();
 

@@ -100,6 +100,8 @@ public final class EveAuthManager {
     @Nullable
     private volatile String pendingLinkEmail;
     private volatile boolean initialized;
+    private volatile boolean cachedProfileLoaded;
+    private volatile long launchCreateStartElapsedMs;
     private volatile boolean offlineRetryQueued;
     @Nullable
     private ConnectivityManager.NetworkCallback connectivityCallback;
@@ -155,7 +157,6 @@ public final class EveAuthManager {
 
     private EveAuthManager() {
         this.backendClient = new EveBackendClient();
-        ensureInitialized();
     }
 
     public static EveAuthManager getInstance() {
@@ -172,6 +173,103 @@ public final class EveAuthManager {
         return local;
     }
 
+    public void onLaunchCreatePrewarm() {
+        if (launchCreateStartElapsedMs == 0L) {
+            launchCreateStartElapsedMs = android.os.SystemClock.elapsedRealtime();
+            FileLog.d("[EVE_STARTUP] launch_onCreate_start");
+        }
+        prewarmAsync();
+        org.telegram.ui.eve.exams.EveExamRepository.getInstance();
+    }
+
+    public long getLaunchCreateStartElapsedMs() {
+        return launchCreateStartElapsedMs;
+    }
+
+    public void prewarmAsync() {
+        if (initialized) {
+            return;
+        }
+        ioExecutor.execute(() -> {
+            ensureCachedProfileLoaded();
+            ensureInitialized();
+        });
+    }
+
+    private void ensureCachedProfileLoaded() {
+        if (cachedProfileLoaded || initialized) {
+            return;
+        }
+        synchronized (this) {
+            if (cachedProfileLoaded || initialized) {
+                return;
+            }
+            try {
+                Context appContext = ApplicationLoader.applicationContext;
+                if (appContext != null) {
+                    SharedPreferences prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+                    cachedProfile = EveUserProfile.fromJson(prefs.getString(KEY_CACHED_PROFILE, null));
+                    if (cachedProfile != null && cachedProfile.syncedWithBackend && !cachedProfile.eveId.isEmpty()) {
+                        currentSyncState = EveAuthCoordinator.SyncState.CLOUD_SYNCHRONIZED;
+                    }
+                    cachedProfileLoaded = true;
+                }
+            } catch (Throwable t) {
+                FileLog.e("EveAuthManager: cached profile load failed", t);
+            }
+        }
+    }
+
+    public void schedulePostFirstFrameRefresh(
+            @Nullable android.view.View rootView,
+            @Nullable Runnable onSessionInvalidated) {
+        Runnable runAfterFirstFrame = () -> {
+            long startMs = launchCreateStartElapsedMs;
+            if (startMs > 0L) {
+                long delta = Math.max(0L, android.os.SystemClock.elapsedRealtime() - startMs);
+                FileLog.d("[EVE_STARTUP] first_frame_ms=" + delta);
+            }
+            ioExecutor.execute(() -> {
+                boolean hadCachedProfile = cachedProfile != null;
+                ensureInitialized();
+                boolean signedIn = isSignedInAccount();
+                if (signedIn) {
+                    mainHandler.post(this::refreshSessionSilentlyIfSignedIn);
+                } else if (hadCachedProfile) {
+                    clearCachedProfile();
+                    if (onSessionInvalidated != null) {
+                        mainHandler.post(onSessionInvalidated);
+                    }
+                }
+            });
+        };
+        if (rootView != null && rootView.getViewTreeObserver() != null && rootView.getViewTreeObserver().isAlive()) {
+            final android.view.ViewTreeObserver vto = rootView.getViewTreeObserver();
+            vto.addOnPreDrawListener(new android.view.ViewTreeObserver.OnPreDrawListener() {
+                private boolean dispatched = false;
+
+                @Override
+                public boolean onPreDraw() {
+                    if (dispatched) {
+                        return true;
+                    }
+                    dispatched = true;
+                    try {
+                        android.view.ViewTreeObserver current = rootView.getViewTreeObserver();
+                        if (current != null && current.isAlive()) {
+                            current.removeOnPreDrawListener(this);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    mainHandler.post(runAfterFirstFrame);
+                    return true;
+                }
+            });
+        } else {
+            mainHandler.post(runAfterFirstFrame);
+        }
+    }
+
     public synchronized void ensureInitialized() {
         if (initialized) {
             return;
@@ -182,10 +280,13 @@ public final class EveAuthManager {
                 if (FirebaseApp.getApps(appContext).isEmpty()) {
                     FirebaseApp.initializeApp(appContext);
                 }
-                SharedPreferences prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-                cachedProfile = EveUserProfile.fromJson(prefs.getString(KEY_CACHED_PROFILE, null));
-                if (cachedProfile != null && cachedProfile.syncedWithBackend && !cachedProfile.eveId.isEmpty()) {
-                    currentSyncState = EveAuthCoordinator.SyncState.CLOUD_SYNCHRONIZED;
+                if (!cachedProfileLoaded) {
+                    SharedPreferences prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+                    cachedProfile = EveUserProfile.fromJson(prefs.getString(KEY_CACHED_PROFILE, null));
+                    if (cachedProfile != null && cachedProfile.syncedWithBackend && !cachedProfile.eveId.isEmpty()) {
+                        currentSyncState = EveAuthCoordinator.SyncState.CLOUD_SYNCHRONIZED;
+                    }
+                    cachedProfileLoaded = true;
                 }
             }
             firebaseAuth = FirebaseAuth.getInstance();
@@ -265,11 +366,33 @@ public final class EveAuthManager {
     }
 
     public boolean isSignedInAccount() {
+        if (!initialized) {
+            ensureCachedProfileLoaded();
+            EveUserProfile profile = cachedProfile;
+            if (profile == null || profile.uid == null || profile.uid.isEmpty()) {
+                return false;
+            }
+            EveTelegramSessionManager tg = EveTelegramSessionManager.getInstance();
+            if (!tg.isRealMtprotoSession(UserConfig.selectedAccount)) {
+                return true;
+            }
+            String boundEmail = tg.getBoundEmailForAccount(UserConfig.selectedAccount);
+            String cachedEmail = EveTelegramSessionManager.normalizeEmail(profile.email);
+            return boundEmail != null && cachedEmail != null && boundEmail.equals(cachedEmail);
+        }
         return isFirebaseSignedInGlobally() && isSessionMatchedForAccount(UserConfig.selectedAccount);
     }
 
     public void refreshSessionSilentlyIfSignedIn() {
-        ensureInitialized();
+        if (!initialized) {
+            ioExecutor.execute(() -> {
+                ensureInitialized();
+                if (isSignedInAccount()) {
+                    mainHandler.post(this::refreshSessionSilentlyIfSignedIn);
+                }
+            });
+            return;
+        }
         if (!isSignedInAccount()) {
             return;
         }
@@ -1116,16 +1239,23 @@ public final class EveAuthManager {
         return e != null && e.getMessage() != null && e.getMessage().toLowerCase().contains("disabled");
     }
 
-    public long getEffectiveUiUserId() {
-        FirebaseUser user = getCurrentUser();
-        if (user == null || user.isAnonymous()) {
-            return 0L;
-        }
-        String uid = user.getUid();
-        if (uid == null || uid.isEmpty()) {
-            return 0L;
-        }
+    private static long computeEffectiveUiUserId(@NonNull String uid) {
         return 1_000_000L + (Math.abs((long) uid.hashCode()) % 899_000_000L);
+    }
+
+    public long getEffectiveUiUserId() {
+        ensureCachedProfileLoaded();
+        EveUserProfile profile = cachedProfile;
+        if (profile != null && profile.uid != null && !profile.uid.isEmpty()) {
+            return computeEffectiveUiUserId(profile.uid);
+        }
+        if (initialized && firebaseAuth != null) {
+            FirebaseUser user = firebaseAuth.getCurrentUser();
+            if (user != null && !user.isAnonymous() && user.getUid() != null && !user.getUid().isEmpty()) {
+                return computeEffectiveUiUserId(user.getUid());
+            }
+        }
+        return 0L;
     }
 
     /**
@@ -1140,7 +1270,8 @@ public final class EveAuthManager {
             return UserConfig.getInstance(account).getClientUserId();
         }
         long userId = getEffectiveUiUserId();
-        EveUserProfile profile = getCachedProfile();
+        ensureCachedProfileLoaded();
+        EveUserProfile profile = initialized ? getCachedProfile() : cachedProfile;
         if (userId == 0L || profile == null) {
             return 0L;
         }
