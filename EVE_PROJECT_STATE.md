@@ -19,6 +19,7 @@ audited `EveAdminControlCenterActivity` (Frame-1 shimmer, dedup config fetch, se
   - Full-Screen Editors: `EveAdminExamEditorFragment` & `EveAdminExamPromptFragment` (`OutlineTextContainerView`, `EditTextEmoji`, inline validation).
   - Retired Dead Dialogs: deleted `EveAdminOperationsDialogs` & `EveAdminExamDialogs`; moved `showGenerationJobsSheet` to `EveAdminDialogUi`.
   - Control Center & Tests: fixed Frame-1 shimmer, dedup config fetch, search; updated `EveAdminChromeT7Test` & `EveAdminMission5FragmentsSmokeTest`.
+  - CI fix: [48528065308](https://github.com/vishu762701/eve-app/actions/runs/48528065308) (`e3314ac5`) `EveAdminExamEditorFragment:348` (`SizeNotifierFrameLayout` param) fixed.
 - **`UNIFIED TELEGRAM-NATIVE AUTH & ADMIN ISOLATION` COMMITTED**:
   - Onboarding: `IntroActivity` -> `LoginActivity`; deleted `EveSignInFragment` & `EveTelegramChatOnboardingFragment`; `PORT_MANIFEST` `0,7,12`, `0` PB.
   - Silent Student Auth: `EveAuthManager` syncs anonymous token + Telegram ID post-Frame-1 (`EveExamRepository`, `EvePremiumRepository`, `EveNotificationHelper`, `EveVirtualChatTransport`).

@@ -31,6 +31,7 @@ import org.telegram.ui.Components.IconBackgroundColors;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.OutlineTextContainerView;
 import org.telegram.ui.Components.RecyclerListView;
+import org.telegram.ui.Components.SizeNotifierFrameLayout;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalRecyclerView;
@@ -412,7 +413,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
 
     private void buildIdentityCard(
             Context context,
-            EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout emojiParent,
+            SizeNotifierFrameLayout emojiParent,
             Theme.ResourcesProvider rp) {
         identityCard = new LinearLayout(context);
         identityCard.setOrientation(LinearLayout.VERTICAL);
