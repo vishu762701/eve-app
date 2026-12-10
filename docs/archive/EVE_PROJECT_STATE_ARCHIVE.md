@@ -1,6 +1,18 @@
 # EVE project state (Historical Archive — Pre-Mission R1)
 
-> **Archive Notice:** Historical ledger prior to Mission R1. Live project state lives in [`EVE_PROJECT_STATE.md`](../../EVE_PROJECT_STATE.md). Legacy root `app/`, `functions/`, and Firestore were retired in `2ce9dc94`; the authoritative stack is `android/` + Firebase Auth/FCM + `backend/` (Cloudflare Worker + D1).
+> **Archive Notice:** Historical ledger prior to Mission R1 (plus archived post-R1 missions). Live project state lives in [`EVE_PROJECT_STATE.md`](../../EVE_PROJECT_STATE.md). Legacy root `app/`, `functions/`, and Firestore were retired in `2ce9dc94`; the authoritative stack is `android/` + Firebase Auth/FCM + `backend/` (Cloudflare Worker + D1).
+
+## Archived Post-R1 Missions
+- **`MISSION R3: LEFTOVER & STALE DOCS CLEANUP` DONE** (`bfd77527`..`ace2f188`):
+  - R3a (`bfd77527`, CI [47770766388](https://github.com/vishu762701/eve-app/actions/runs/47770766388), `72,920,480` B, 16m56s): removed dead `buildSrc` TL codegen & unused deps.
+  - R3b (`136af4fd`, CI [47773267247](https://github.com/vishu762701/eve-app/actions/runs/47773267247), `72,920,480` B, 18m46s): removed `HA_*`/`standalone` branches, `AndroidManifest_standalone.xml`, `proguard-rules.pro:15`.
+  - R3c (`ace2f188`, CI [47776055914](https://github.com/vishu762701/eve-app/actions/runs/47776055914), `72,920,480` B, 20m01s): updated `android/README.md`, `THIRD_PARTY_NOTICES.md` & archive header.
+- **`MISSION C1` DONE** (`b8ec9b8b`..`e0d7fe9a`, docs CI [47798585248](https://github.com/vishu762701/eve-app/actions/runs/47798585248)):
+  - Pre-C1 (`b8ec9b8b`, CI [47785216790](https://github.com/vishu762701/eve-app/actions/runs/47785216790), `72,921,760` B): cleaned `EveTelegramSessionManager` & `EveVirtualPeerRegistry`.
+  - C1a (`b0bf540a`, CI [47787495845](https://github.com/vishu762701/eve-app/actions/runs/47787495845), `72,921,760` B): cut `rooms.ts` mute `CREATE TABLE`; added no-DDL mute/unmute test.
+  - C1b (`4b9a650f`, CI [47791263461](https://github.com/vishu762701/eve-app/actions/runs/47791263461), `72,921,095` B): removed dead `storyHint` fields/branches in `DialogsActivity`.
+  - C1c (`df64e567`, CI [47794315245](https://github.com/vishu762701/eve-app/actions/runs/47794315245), `72,921,095` B): fixed 2 `ChatActivity` indents.
+  - C1d audit: 16 runtime `ALTER TABLE`/`CREATE UNIQUE INDEX` left in `auth.ts`/`exams.ts`/`adminConfig.ts` (all covered by `0007`–`0046`).
 
 ## A. Project identity (Historical Snapshot)
 Repository: https://github.com/vishu762701/eve-app ; branch: `main`. Telegram Android: https://github.com/DrKLO/Telegram at `21f7d109da6ab3506c9e9577f98c6a38771ab335`. Authoritative Android client base: `android/` (`android/TMessagesProj_App`, applicationId `com.eve.app`, variant `:TMessagesProj_App:assembleAfatDebug`, AGP `8.13.2`, Gradle `8.13`, compileSdk/targetSdk `36`, NDK `27.2.12479018`, CMake `3.22.1`). Older entries below reference retired `app/`, `functions/`, and Firestore history preserved for provenance.

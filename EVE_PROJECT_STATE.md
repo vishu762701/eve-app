@@ -1,9 +1,9 @@
 # EVE Project State
 
 ## Current Work Position
-**4-WORKSTREAM UI & MAINTENANCE POLISH PASS READY FOR CI.**
-Polished `EveTestPlayerFragment` (green selection, pill `Save & Next`/`Submit`, yellow `Marked`, progressive strip),
-Leaderboard (128dp transparent Hero/Podium, 0 student avatars/ripples), Maintenance (144dp visual, 5 timer styles) & Dead-File Audit.
+**MAINTENANCE & PICKER POLISH + VISUAL POOL PUSHING FOR CI.**
+Backgroundless picker (`AvatarConstructorFragment`), crisp `172dp`/`132dp` chat-grade stickers,
+0 DP flash, centered smart tap effects, `clockOffsetMs` timer continuity, & random visual pool.
 
 ## A. Project Identity
 - Repo: https://github.com/vishu762701/eve-app (`main`). Upstream Telegram: `21f7d109da6ab3506c9e9577f98c6a38771ab335`.
@@ -13,17 +13,11 @@ Leaderboard (128dp transparent Hero/Podium, 0 student avatars/ripples), Maintena
 - Live Worker: https://eve-backend.anyqueairdrop.workers.dev (D1 `0001`–`0050`; deployed `47801340712` on `e0d7fe9a`).
 
 ## B. Recent Missions (max 6 lines each; older in docs/archive/EVE_PROJECT_STATE_ARCHIVE.md)
-- **`MISSION R3: LEFTOVER & STALE DOCS CLEANUP` DONE** (`bfd77527`..`ace2f188`):
-  - R3a (`bfd77527`, CI [47770766388](https://github.com/vishu762701/eve-app/actions/runs/47770766388), `72,920,480` B, 16m56s): removed dead `buildSrc` TL codegen & unused deps.
-  - R3b (`136af4fd`, CI [47773267247](https://github.com/vishu762701/eve-app/actions/runs/47773267247), `72,920,480` B, 18m46s):
-    removed `HA_*`/`standalone` branches, `AndroidManifest_standalone.xml`, `proguard-rules.pro:15`.
-  - R3c (`ace2f188`, CI [47776055914](https://github.com/vishu762701/eve-app/actions/runs/47776055914), `72,920,480` B, 20m01s): updated `android/README.md`, `THIRD_PARTY_NOTICES.md` & archive header.
-- **`MISSION C1` DONE** (`b8ec9b8b`..`e0d7fe9a`, docs CI [47798585248](https://github.com/vishu762701/eve-app/actions/runs/47798585248)):
-  - Pre-C1 (`b8ec9b8b`, CI [47785216790](https://github.com/vishu762701/eve-app/actions/runs/47785216790), `72,921,760` B): cleaned `EveTelegramSessionManager` & `EveVirtualPeerRegistry`.
-  - C1a (`b0bf540a`, CI [47787495845](https://github.com/vishu762701/eve-app/actions/runs/47787495845), `72,921,760` B): cut `rooms.ts` mute `CREATE TABLE`; added no-DDL mute/unmute test.
-  - C1b (`4b9a650f`, CI [47791263461](https://github.com/vishu762701/eve-app/actions/runs/47791263461), `72,921,095` B): removed dead `storyHint` fields/branches in `DialogsActivity`.
-  - C1c (`df64e567`, CI [47794315245](https://github.com/vishu762701/eve-app/actions/runs/47794315245), `72,921,095` B): fixed 2 `ChatActivity` indents.
-  - C1d audit: 16 runtime `ALTER TABLE`/`CREATE UNIQUE INDEX` left in `auth.ts`/`exams.ts`/`adminConfig.ts` (all covered by `0007`–`0046`).
+- **`MAINTENANCE & PICKER POLISH + VISUAL POOL` COMMITTED** (`c9ffa1c1`..`29f3ffa9`):
+  - Backend (`c9ffa1c1`): added `maintenanceAvatarPool` (`appConfig.ts`, `adminConfig.ts`, no D1 SQL migration needed); `467/467` backend tests pass.
+  - Picker (`2713ba46`): hid `chooseBackgroundHint`, `backgroundSelectView`, & circle gradient for Maintenance & Leaderboard (`AvatarConstructorFragment`, `ImageUpdater`, `EveTelegramAvatarPicker`).
+  - Maintenance (`f4a868ea`): `172dp`/`132dp` native `BackupImageView` stickers, 0 DP flash, centered `premiumEffectOverlay`, smart tap, `clockOffsetMs` cold-reopen continuity.
+  - Admin & Tests (`29f3ffa9`): multi-visual pool UI (`MaintenanceSubFragment`), `EveMaintenancePoolAndClockTest`, `35/35` Python verifier (`PURITY_ERRORS: []`).
 - **`MISSION C2: MIGRATION-ONLY BACKEND, TEST FIX & RULES` DONE** (`dd1cc200`..`1d7b2cbd`, CI [47802930047](https://github.com/vishu762701/eve-app/actions/runs/47802930047) `72,922,368` B):
   - C2a (`dd1cc200`): removed all 16 redundant runtime DDLs in `auth.ts`, `exams.ts`, `adminConfig.ts` (`461/461` backend tests pass).
   - C2b (`6da91977`): drained `ioExecutor` + `CountDownLatch` on `MODE_DEFAULT` in `EveVirtualRoomsPhaseATest` before `MODE_SCHEDULED`.
