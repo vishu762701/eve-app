@@ -10,9 +10,11 @@ import android.app.Application;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.SharedPreferences;
+import android.location.Location;
 import android.os.Handler;
 import android.os.Looper;
 
+import androidx.core.util.Consumer;
 import androidx.test.core.app.ApplicationProvider;
 
 import org.json.JSONArray;
@@ -96,6 +98,10 @@ public class EveStartupOptimizationTest {
                             };
                         }
                         @Override public boolean checkServices() { return false; }
+                        @Override public void getLastLocation(Consumer<Location> callback) {}
+                        @Override public void requestLocationUpdates(ILocationRequest request, ILocationListener locationListener) {}
+                        @Override public void removeLocationUpdates(ILocationListener locationListener) {}
+                        @Override public void checkLocationSettings(ILocationRequest request, Consumer<Integer> callback) {}
                     };
                 }
             };
@@ -124,10 +130,10 @@ public class EveStartupOptimizationTest {
         return EveBackendClient.AppConfigResult.fromJson(obj);
     }
 
-    private static JSONObject buildBannersRoot(String title) throws Exception {
+    private static JSONObject buildBannersRoot(String label) throws Exception {
         JSONObject banner = new JSONObject();
         banner.put("id", "b1");
-        banner.put("title", title);
+        banner.put("linkLabel", label);
         banner.put("imageUrl", "https://example.com/banner.png");
         banner.put("active", true);
         JSONArray arr = new JSONArray();
@@ -160,7 +166,9 @@ public class EveStartupOptimizationTest {
                 try {
                     return buildConfig("Notice-" + count);
                 } catch (Exception e) {
-                    throw new EveBackendClient.BackendException(e.getMessage(), false, 500, "/api/app-config", "test");
+                    throw new EveBackendClient.BackendException(
+                            500, "/api/app-config", "TEST_ERROR",
+                            EveBackendClient.ErrorKind.D1_OR_SERVER_ERROR, e.getMessage());
                 }
             }
 
@@ -177,7 +185,9 @@ public class EveStartupOptimizationTest {
                 try {
                     return buildBannersRoot("Banner-" + count);
                 } catch (Exception e) {
-                    throw new EveBackendClient.BackendException(e.getMessage(), false, 500, path, "test");
+                    throw new EveBackendClient.BackendException(
+                            500, path, "TEST_ERROR",
+                            EveBackendClient.ErrorKind.D1_OR_SERVER_ERROR, e.getMessage());
                 }
             }
 
@@ -209,10 +219,10 @@ public class EveStartupOptimizationTest {
         }
 
         AtomicInteger bannerDone = new AtomicInteger(0);
-        List<String> bannerTitles = Collections.synchronizedList(new ArrayList<>());
+        List<String> bannerLabels = Collections.synchronizedList(new ArrayList<>());
         for (int i = 0; i < callers; i++) {
             repo.loadActiveBanners((banners, err) -> {
-                bannerTitles.add(banners != null && !banners.isEmpty() ? banners.get(0).title : "");
+                bannerLabels.add(banners != null && !banners.isEmpty() ? banners.get(0).linkLabel : "");
                 bannerDone.incrementAndGet();
             });
         }
@@ -220,8 +230,8 @@ public class EveStartupOptimizationTest {
         releaseBanners.countDown();
         awaitMainCallbacks(bannerDone, callers);
         assertEquals(1, bannersCalls.get());
-        for (String title : bannerTitles) {
-            assertEquals("Banner-1", title);
+        for (String label : bannerLabels) {
+            assertEquals("Banner-1", label);
         }
 
         // 2. Freshness TTL prevents duplicate network fetches on non-forced calls.
@@ -239,7 +249,7 @@ public class EveStartupOptimizationTest {
             forceDone.incrementAndGet();
         });
         repo.loadActiveBanners(true, (banners, err) -> {
-            assertEquals("Banner-2", banners.get(0).title);
+            assertEquals("Banner-2", banners.get(0).linkLabel);
             forceDone.incrementAndGet();
         });
         awaitMainCallbacks(forceDone, 2);
@@ -255,7 +265,7 @@ public class EveStartupOptimizationTest {
             invalidDone.incrementAndGet();
         });
         repo.loadActiveBanners((banners, err) -> {
-            assertEquals("Banner-3", banners.get(0).title);
+            assertEquals("Banner-3", banners.get(0).linkLabel);
             invalidDone.incrementAndGet();
         });
         awaitMainCallbacks(invalidDone, 2);
@@ -361,7 +371,9 @@ public class EveStartupOptimizationTest {
                 try {
                     return buildConfig("EVE Notices");
                 } catch (Exception e) {
-                    throw new EveBackendClient.BackendException(e.getMessage(), false, 500, "/api/app-config", "test");
+                    throw new EveBackendClient.BackendException(
+                            500, "/api/app-config", "TEST_ERROR",
+                            EveBackendClient.ErrorKind.D1_OR_SERVER_ERROR, e.getMessage());
                 }
             }
 
@@ -405,7 +417,9 @@ public class EveStartupOptimizationTest {
                     }
                     return new JSONObject();
                 } catch (Exception e) {
-                    throw new EveBackendClient.BackendException(e.getMessage(), false, 500, path, "test");
+                    throw new EveBackendClient.BackendException(
+                            500, path, "TEST_ERROR",
+                            EveBackendClient.ErrorKind.D1_OR_SERVER_ERROR, e.getMessage());
                 }
             }
         };
@@ -483,8 +497,8 @@ public class EveStartupOptimizationTest {
             EveAuthManager manager = EveAuthManager.getInstance();
             assertFalse("Constructor must not eagerly initialize Firebase", initializedField.getBoolean(manager));
 
-            String uiUserId = manager.getEffectiveUiUserId();
-            assertEquals("EVE-999", uiUserId);
+            long uiUserId = manager.getEffectiveUiUserId();
+            assertTrue("Expected positive synthetic UI user ID from cached profile", uiUserId > 0L);
             assertFalse("getEffectiveUiUserId must stay fast and not trigger sync Firebase init", initializedField.getBoolean(manager));
         } finally {
             instanceField.set(null, previousInstance);
