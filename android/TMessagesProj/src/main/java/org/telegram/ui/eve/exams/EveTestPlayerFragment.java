@@ -994,8 +994,8 @@ public class EveTestPlayerFragment extends BaseFragment {
 
     private void addSectionPill(Context context, String sectionKey, String label) {
         Theme.ResourcesProvider rp = getResourceProvider();
-        TextView chip = new TextView(context);
-        chip.setText(EveAnimatedEmojiHelper.stripMarkupToPlainText(label));
+        TextView chip = EveAnimatedEmojiHelper.createEmojiTextView(context);
+        EveAnimatedEmojiHelper.bindText(chip, label);
         chip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
         chip.setTypeface(AndroidUtilities.bold());
         chip.setPadding(dp(12), dp(6), dp(12), dp(6));

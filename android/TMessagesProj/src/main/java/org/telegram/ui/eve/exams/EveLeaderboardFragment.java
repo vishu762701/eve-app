@@ -448,7 +448,7 @@ public class EveLeaderboardFragment extends BaseFragment {
         final Theme.ResourcesProvider rp;
         final BackupImageView heroAnimView;
         final AnimatedEmojiSpan.TextViewEmojis heroEmojiView;
-        final TextView heroTitleView;
+        final AnimatedEmojiSpan.TextViewEmojis heroTitleView;
         final TextView heroSubtitleView;
         final LinearLayout podiumRow;
         final LinearLayout[] slotCards = new LinearLayout[3];
@@ -462,7 +462,7 @@ public class EveLeaderboardFragment extends BaseFragment {
                 Theme.ResourcesProvider rp,
                 BackupImageView heroAnimView,
                 AnimatedEmojiSpan.TextViewEmojis heroEmojiView,
-                TextView heroTitleView,
+                AnimatedEmojiSpan.TextViewEmojis heroTitleView,
                 TextView heroSubtitleView,
                 LinearLayout podiumRow) {
             this.rp = rp;
@@ -500,15 +500,15 @@ public class EveLeaderboardFragment extends BaseFragment {
             heroAnimView.setRoundRadius(0);
             heroAnimView.setClipToOutline(false);
             disableTouchFeedback(heroAnimView);
-            heroBox.addView(heroAnimView, LayoutHelper.createFrame(128, 128, Gravity.CENTER));
+            heroBox.addView(heroAnimView, LayoutHelper.createFrame(160, 160, Gravity.CENTER));
 
             AnimatedEmojiSpan.TextViewEmojis heroEmojiView = EveAnimatedEmojiHelper.createEmojiTextView(context);
             heroEmojiView.setGravity(Gravity.CENTER);
             disableTouchFeedback(heroEmojiView);
             heroBox.addView(heroEmojiView, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER));
-            root.addView(heroBox, LayoutHelper.createLinear(132, 132, 0, 0, 0, 6));
+            root.addView(heroBox, LayoutHelper.createLinear(164, 164, 0, 0, 0, 6));
 
-            TextView heroTitleView = new TextView(context);
+            AnimatedEmojiSpan.TextViewEmojis heroTitleView = EveAnimatedEmojiHelper.createEmojiTextView(context);
             heroTitleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 17);
             heroTitleView.setTypeface(AndroidUtilities.bold());
             heroTitleView.setGravity(Gravity.CENTER);
@@ -615,10 +615,11 @@ public class EveLeaderboardFragment extends BaseFragment {
             EveExamModels.LeaderboardTheme theme = payload.theme != null ? payload.theme : EveExamModels.LeaderboardTheme.EMPTY;
             String seedBase = !TextUtils.isEmpty(payload.examId) ? payload.examId : "overall";
             EveAdminAvatarChrome.bindLeaderboardSlotIcon(
-                    views.heroAnimView, views.heroEmojiView, "lb_hero_" + seedBase, theme.heroIcon, "\uD83C\uDFC6", 128, 88, rp);
+                    views.heroAnimView, views.heroEmojiView, "lb_hero_" + seedBase, theme.heroIcon, "\uD83C\uDFC6", 160, 110, rp);
 
             String cleanTitle = EveAnimatedEmojiHelper.stripMarkupToPlainText(payload.titleText);
-            views.heroTitleView.setText(!TextUtils.isEmpty(cleanTitle) ? cleanTitle : LocaleController.getString(R.string.EveLeaderboard));
+            String titleSource = !TextUtils.isEmpty(cleanTitle) ? payload.titleText : LocaleController.getString(R.string.EveLeaderboard);
+            EveAnimatedEmojiHelper.bindText(views.heroTitleView, titleSource);
 
             int participantCount = payload.stats != null && payload.stats.participants > 0
                     ? payload.stats.participants
@@ -999,7 +1000,7 @@ public class EveLeaderboardFragment extends BaseFragment {
 
         col.addView(nameRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
-        TextView subView = new TextView(context);
+        AnimatedEmojiSpan.TextViewEmojis subView = EveAnimatedEmojiHelper.createEmojiTextView(context);
         subView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
         subView.setSingleLine(true);
         subView.setEllipsize(TextUtils.TruncateAt.END);
@@ -1043,19 +1044,19 @@ public class EveLeaderboardFragment extends BaseFragment {
         views.rankBadge.setText(formatRankBadge(rank));
         views.nameView.setText(entry.displayName);
 
-        StringBuilder sub = new StringBuilder();
+        android.text.SpannableStringBuilder sub = new android.text.SpannableStringBuilder();
         if (!TextUtils.isEmpty(entry.examName)) {
-            sub.append(EveAnimatedEmojiHelper.stripMarkupToPlainText(entry.examName));
+            sub.append(EveAnimatedEmojiHelper.decode(entry.examName, views.subView.getPaint().getFontMetricsInt()));
         }
         if (entry.accuracy >= 60) {
             if (sub.length() > 0) sub.append(" \u2022 ");
-            sub.append(entry.accuracy).append("% accuracy");
+            sub.append(String.valueOf(entry.accuracy)).append("% accuracy");
         }
         if (entry.timeTakenSeconds > 0) {
             if (sub.length() > 0) sub.append(" \u2022 ");
-            sub.append(entry.timeTakenSeconds / 60).append("m ").append(entry.timeTakenSeconds % 60).append("s");
+            sub.append(String.valueOf(entry.timeTakenSeconds / 60)).append("m ").append(String.valueOf(entry.timeTakenSeconds % 60)).append("s");
         }
-        views.subView.setText(sub.toString());
+        views.subView.setText(sub);
         views.subView.setVisibility(sub.length() == 0 ? View.GONE : View.VISIBLE);
         views.scorePill.setText(entry.total > 0 ? (formatScore(entry.score) + " / " + entry.total) : (formatScore(entry.score) + " pts"));
 

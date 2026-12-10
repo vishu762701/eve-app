@@ -505,7 +505,7 @@ public class EveStudyHubFragment extends BaseFragment {
         box.setPadding(dp(20), dp(10), dp(20), dp(8));
         scroll.addView(box);
 
-        TextView body = new TextView(ctx);
+        TextView body = EveAnimatedEmojiHelper.createEmojiTextView(ctx);
         body.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14.5f);
         body.setLineSpacing(dp(3), 1f);
         body.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
@@ -566,7 +566,7 @@ public class EveStudyHubFragment extends BaseFragment {
         box.setPadding(dp(20), dp(10), dp(20), dp(8));
         scroll.addView(box);
 
-        TextView body = new TextView(ctx);
+        TextView body = EveAnimatedEmojiHelper.createEmojiTextView(ctx);
         body.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14.5f);
         body.setLineSpacing(dp(3), 1f);
         body.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));

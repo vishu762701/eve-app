@@ -559,6 +559,16 @@ public final class EveAdminUiChrome {
         fragment.showDialog(builder.create());
     }
 
+    @NonNull
+    public static java.io.File getCsvExportDir(@NonNull Context context) {
+        java.io.File cacheBase = new java.io.File(context.getFilesDir(), "cache");
+        java.io.File dir = new java.io.File(cacheBase, "exports");
+        if (!dir.exists()) {
+            dir.mkdirs();
+        }
+        return dir;
+    }
+
     public static void shareCsvFile(
             @NonNull BaseFragment fragment,
             @NonNull String filename,
@@ -573,10 +583,7 @@ public final class EveAdminUiChrome {
             safeName += ".csv";
         }
         try {
-            java.io.File dir = new java.io.File(activity.getCacheDir(), "exports");
-            if (!dir.exists()) {
-                dir.mkdirs();
-            }
+            java.io.File dir = getCsvExportDir(activity);
             java.io.File outFile = new java.io.File(dir, safeName);
             try (java.io.FileOutputStream fos = new java.io.FileOutputStream(outFile)) {
                 fos.write((csvContent != null ? csvContent : "").getBytes(java.nio.charset.StandardCharsets.UTF_8));

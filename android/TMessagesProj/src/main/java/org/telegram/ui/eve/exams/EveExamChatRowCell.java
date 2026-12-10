@@ -67,6 +67,9 @@ public final class EveExamChatRowCell extends FrameLayout implements Theme.Color
 
     private int badgeStyle = BADGE_BLUE;
     private boolean needDivider = false;
+    @Nullable private Payload lastBoundPayload;
+    private boolean lastBoundDivider = false;
+    private boolean lastBoundDark = false;
 
     public EveExamChatRowCell(@NonNull Context context, @Nullable Theme.ResourcesProvider resourcesProvider) {
         super(context);
@@ -121,6 +124,13 @@ public final class EveExamChatRowCell extends FrameLayout implements Theme.Color
     }
 
     public void bind(@NonNull Payload p, boolean divider) {
+        boolean isDark = resourcesProvider != null ? resourcesProvider.isDark() : Theme.isCurrentThemeDark();
+        if (Objects.equals(lastBoundPayload, p) && lastBoundDivider == divider && lastBoundDark == isDark) {
+            return;
+        }
+        this.lastBoundPayload = p;
+        this.lastBoundDivider = divider;
+        this.lastBoundDark = isDark;
         this.badgeStyle = p.badgeStyle;
         this.needDivider = divider;
 
@@ -244,6 +254,34 @@ public final class EveExamChatRowCell extends FrameLayout implements Theme.Color
             this.badge = badge != null ? badge : "";
             this.badgeStyle = badgeStyle;
         }
+
+        @Override
+        public boolean equals(@Nullable Object o) {
+            if (this == o) return true;
+            if (!(o instanceof Payload)) return false;
+            Payload other = (Payload) o;
+            return avatarColor == other.avatarColor
+                    && badgeStyle == other.badgeStyle
+                    && TextUtils.equals(seed, other.seed)
+                    && TextUtils.equals(title, other.title)
+                    && TextUtils.equals(subtitle, other.subtitle)
+                    && TextUtils.equals(photoUrl, other.photoUrl)
+                    && TextUtils.equals(emoji, other.emoji)
+                    && TextUtils.equals(badge, other.badge);
+        }
+
+        @Override
+        public int hashCode() {
+            int result = seed.hashCode();
+            result = 31 * result + title.hashCode();
+            result = 31 * result + subtitle.hashCode();
+            result = 31 * result + photoUrl.hashCode();
+            result = 31 * result + emoji.hashCode();
+            result = 31 * result + avatarColor;
+            result = 31 * result + badge.hashCode();
+            result = 31 * result + badgeStyle;
+            return result;
+        }
     }
 
     public static final class Factory extends UItem.UItemFactory<EveExamChatRowCell> {
@@ -273,17 +311,6 @@ public final class EveExamChatRowCell extends FrameLayout implements Theme.Color
 
         @Override
         public boolean contentsEquals(UItem a, UItem b) {
-            if (a.object2 instanceof Payload && b.object2 instanceof Payload) {
-                Payload pa = (Payload) a.object2;
-                Payload pb = (Payload) b.object2;
-                return pa.badgeStyle == pb.badgeStyle
-                        && pa.avatarColor == pb.avatarColor
-                        && TextUtils.equals(pa.title, pb.title)
-                        && TextUtils.equals(pa.subtitle, pb.subtitle)
-                        && TextUtils.equals(pa.photoUrl, pb.photoUrl)
-                        && TextUtils.equals(pa.emoji, pb.emoji)
-                        && TextUtils.equals(pa.badge, pb.badge);
-            }
             return Objects.equals(a.object2, b.object2);
         }
 

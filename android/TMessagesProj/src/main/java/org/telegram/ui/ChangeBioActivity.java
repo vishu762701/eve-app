@@ -198,15 +198,12 @@ public class ChangeBioActivity extends BaseFragment {
 
     private void saveName() {
         final TLRPC.UserFull userFull = MessagesController.getInstance(currentAccount).getUserFull(UserConfig.getInstance(currentAccount).getClientUserId());
-        if (getParentActivity() == null || userFull == null) {
+        if (getParentActivity() == null) {
             return;
         }
-        String currentName = userFull.about;
-        if (currentName == null) {
-            currentName = "";
-        }
+        String currentName = userFull != null && userFull.about != null ? userFull.about : "";
         final String newName = firstNameField.getText().toString().replace("\n", "");
-        if (currentName.equals(newName)) {
+        if (userFull != null && currentName.equals(newName)) {
             finishFragment();
             return;
         }
@@ -226,8 +223,16 @@ public class ChangeBioActivity extends BaseFragment {
                     } catch (Exception e) {
                         FileLog.e(e);
                     }
-                    userFull.about = newName;
-                    NotificationCenter.getInstance(currentAccount).postNotificationName(NotificationCenter.userInfoDidLoad, user.id, userFull);
+                    if (userFull != null) {
+                        userFull.about = newName;
+                        NotificationCenter.getInstance(currentAccount).postNotificationName(NotificationCenter.userInfoDidLoad, user.id, userFull);
+                    }
+                    try {
+                        org.json.JSONObject updates = new org.json.JSONObject();
+                        updates.put("bio", newName.trim());
+                        org.telegram.ui.eve.auth.EveAuthManager.getInstance().updateEveProfileFields(updates, null);
+                    } catch (Throwable ignored) {
+                    }
                     finishFragment();
                 });
             } else {

@@ -585,6 +585,7 @@ public class EveAdminBannerEditorFragment extends BaseFragment {
         private final LinearLayout mockExamSkeleton;
         private final TextView mockExamTitle;
         @Nullable private VideoPlayer player;
+        private int imageDecodeGen = 0;
 
         HomeMockBannerPreview(Context context, Theme.ResourcesProvider rp) {
             super(context);
@@ -662,6 +663,7 @@ public class EveAdminBannerEditorFragment extends BaseFragment {
 
         void bindLocalMedia(@Nullable Uri uri, @Nullable byte[] bytes, boolean video) {
             releaseVideo();
+            final int gen = imageDecodeGen;
             emptyLabel.setVisibility(GONE);
             if (video && uri != null) {
                 imageView.setVisibility(GONE);
@@ -675,7 +677,35 @@ public class EveAdminBannerEditorFragment extends BaseFragment {
             } else if (bytes != null && bytes.length > 0) {
                 videoTexture.setVisibility(GONE);
                 imageView.setVisibility(VISIBLE);
-                imageView.setImageBitmap(BitmapFactory.decodeByteArray(bytes, 0, bytes.length));
+                final byte[] bytesCopy = bytes;
+                org.telegram.messenger.Utilities.globalQueue.postRunnable(() -> {
+                    android.graphics.Bitmap decoded = null;
+                    try {
+                        android.graphics.BitmapFactory.Options bounds = new android.graphics.BitmapFactory.Options();
+                        bounds.inJustDecodeBounds = true;
+                        BitmapFactory.decodeByteArray(bytesCopy, 0, bytesCopy.length, bounds);
+                        android.graphics.BitmapFactory.Options opts = new android.graphics.BitmapFactory.Options();
+                        int sample = 1;
+                        while (bounds.outWidth / (sample * 2) >= 1080 || bounds.outHeight / (sample * 2) >= 1080) {
+                            sample *= 2;
+                        }
+                        opts.inSampleSize = sample;
+                        decoded = BitmapFactory.decodeByteArray(bytesCopy, 0, bytesCopy.length, opts);
+                    } catch (Throwable ignored) {
+                    }
+                    final android.graphics.Bitmap finalBitmap = decoded;
+                    AndroidUtilities.runOnUIThread(() -> {
+                        if (gen != imageDecodeGen) {
+                            if (finalBitmap != null && !finalBitmap.isRecycled()) {
+                                finalBitmap.recycle();
+                            }
+                            return;
+                        }
+                        if (finalBitmap != null) {
+                            imageView.setImageBitmap(finalBitmap);
+                        }
+                    });
+                });
             } else if (uri != null) {
                 videoTexture.setVisibility(GONE);
                 imageView.setVisibility(VISIBLE);
@@ -690,6 +720,7 @@ public class EveAdminBannerEditorFragment extends BaseFragment {
         }
 
         void releaseVideo() {
+            imageDecodeGen++;
             if (player != null) {
                 player.releasePlayer(true);
                 player = null;

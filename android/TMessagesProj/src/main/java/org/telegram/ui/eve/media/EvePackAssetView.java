@@ -11,6 +11,7 @@ import android.widget.TextView;
 
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.UserConfig;
+import org.telegram.messenger.Utilities;
 import org.telegram.ui.Components.AnimatedFileDrawable;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RLottieDrawable;
@@ -34,6 +35,7 @@ public class EvePackAssetView extends FrameLayout {
     private AnimatedFileDrawable animatedFileDrawable;
     private Bitmap staticBitmap;
     private boolean attachedToWindow;
+    private int bindGeneration = 0;
 
     public EvePackAssetView(Context context) {
         this(context, 44);
@@ -69,6 +71,7 @@ public class EvePackAssetView extends FrameLayout {
             return;
         }
         currentItem = item;
+        bindGeneration++;
         recycleDrawables();
         fallbackEmojiView.setText(item.altEmoji);
         fallbackEmojiView.setVisibility(VISIBLE);
@@ -131,13 +134,40 @@ public class EvePackAssetView extends FrameLayout {
                 }
                 return;
             }
-            Bitmap bmp = BitmapFactory.decodeFile(file.getAbsolutePath());
-            if (bmp != null) {
-                staticBitmap = bmp;
-                imageView.setImageBitmap(bmp);
-                imageView.setVisibility(VISIBLE);
-                fallbackEmojiView.setVisibility(GONE);
-            }
+            final int expectedGen = bindGeneration;
+            final int targetPx = Math.max(1, AndroidUtilities.dp(renderSizeDp));
+            final String path = file.getAbsolutePath();
+            Utilities.globalQueue.postRunnable(() -> {
+                Bitmap decoded = null;
+                try {
+                    BitmapFactory.Options bounds = new BitmapFactory.Options();
+                    bounds.inJustDecodeBounds = true;
+                    BitmapFactory.decodeFile(path, bounds);
+                    BitmapFactory.Options opts = new BitmapFactory.Options();
+                    int sample = 1;
+                    while (bounds.outWidth / (sample * 2) >= targetPx && bounds.outHeight / (sample * 2) >= targetPx) {
+                        sample *= 2;
+                    }
+                    opts.inSampleSize = sample;
+                    decoded = BitmapFactory.decodeFile(path, opts);
+                } catch (Throwable ignored) {
+                }
+                final Bitmap finalBmp = decoded;
+                AndroidUtilities.runOnUIThread(() -> {
+                    if (expectedGen != bindGeneration || currentItem != item) {
+                        if (finalBmp != null && !finalBmp.isRecycled()) {
+                            finalBmp.recycle();
+                        }
+                        return;
+                    }
+                    if (finalBmp != null) {
+                        staticBitmap = finalBmp;
+                        imageView.setImageBitmap(finalBmp);
+                        imageView.setVisibility(VISIBLE);
+                        fallbackEmojiView.setVisibility(GONE);
+                    }
+                });
+            });
         } catch (Throwable ignored) {
             recycleDrawables();
             fallbackEmojiView.setText(item.altEmoji);

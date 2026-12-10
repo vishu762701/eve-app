@@ -900,4 +900,63 @@ public class EveStudentExamExecutionTest {
         assertNotNull(org.telegram.ui.Components.VectorAvatarThumbDrawable.class.getMethod(
                 "setTransparentBackground", boolean.class, int.class));
     }
+
+    @Test
+    public void csvExportDirectory_matchesFileProviderCachePath() {
+        Context ctx = ApplicationProvider.getApplicationContext();
+        java.io.File exportDir = org.telegram.ui.eve.admin.EveAdminUiChrome.getCsvExportDir(ctx);
+        java.io.File expectedCacheRoot = new java.io.File(ctx.getFilesDir(), "cache");
+        assertEquals(new java.io.File(expectedCacheRoot, "exports"), exportDir);
+        assertEquals(expectedCacheRoot, exportDir.getParentFile());
+    }
+
+    @Test
+    public void animatedEmojiHelper_cachesTokensWithoutSharingMutableSpans() {
+        Context ctx = ApplicationProvider.getApplicationContext();
+        assertTrue(EveAnimatedEmojiHelper.createEmojiTextView(ctx)
+                instanceof org.telegram.ui.Components.AnimatedEmojiSpan.TextViewEmojis);
+
+        String markup = "[tg_emoji:5368324170671202286:\uD83D\uDD25] 1st grade";
+        android.text.SpannableStringBuilder first = EveAnimatedEmojiHelper.decode(markup, null, true);
+        android.text.SpannableStringBuilder second = EveAnimatedEmojiHelper.decode(markup, null, true);
+
+        org.telegram.ui.Components.AnimatedEmojiSpan[] firstSpans = first.getSpans(
+                0, first.length(), org.telegram.ui.Components.AnimatedEmojiSpan.class);
+        org.telegram.ui.Components.AnimatedEmojiSpan[] secondSpans = second.getSpans(
+                0, second.length(), org.telegram.ui.Components.AnimatedEmojiSpan.class);
+
+        assertEquals(1, firstSpans.length);
+        assertEquals(1, secondSpans.length);
+        assertEquals(5368324170671202286L, firstSpans[0].getDocumentId());
+        assertFalse("Cached token decode must instantiate fresh AnimatedEmojiSpan per View",
+                firstSpans[0] == secondSpans[0]);
+        assertEquals("Pure ASCII Label", EveAnimatedEmojiHelper.decode("Pure ASCII Label", null, true).toString());
+        assertEquals("Pure ASCII Label", EveAnimatedEmojiHelper.stripMarkupToPlainText("Pure ASCII Label"));
+    }
+
+    @Test
+    public void examChatRowCell_payloadEqualityAndFactoryContentsEquals() {
+        org.telegram.ui.eve.exams.EveExamChatRowCell.Payload p1 =
+                new org.telegram.ui.eve.exams.EveExamChatRowCell.Payload(
+                        "ex-1", "SSC CGL", "10 tests", "", "📘", 0xff112233, "NEW", 1);
+        org.telegram.ui.eve.exams.EveExamChatRowCell.Payload p2 =
+                new org.telegram.ui.eve.exams.EveExamChatRowCell.Payload(
+                        "ex-1", "SSC CGL", "10 tests", "", "📘", 0xff112233, "NEW", 1);
+        org.telegram.ui.eve.exams.EveExamChatRowCell.Payload pDiff =
+                new org.telegram.ui.eve.exams.EveExamChatRowCell.Payload(
+                        "ex-2", "SSC CGL", "10 tests", "", "📘", 0xff112233, "NEW", 1);
+
+        assertEquals(p1, p2);
+        assertEquals(p1.hashCode(), p2.hashCode());
+        assertFalse(p1.equals(pDiff));
+
+        org.telegram.ui.Components.UItem item1 = org.telegram.ui.eve.exams.EveExamChatRowCell.Factory.of(1, null, p1);
+        org.telegram.ui.Components.UItem item2 = org.telegram.ui.eve.exams.EveExamChatRowCell.Factory.of(1, null, p2);
+        org.telegram.ui.Components.UItem itemDiff = org.telegram.ui.eve.exams.EveExamChatRowCell.Factory.of(1, null, pDiff);
+
+        org.telegram.ui.eve.exams.EveExamChatRowCell.Factory factory =
+                new org.telegram.ui.eve.exams.EveExamChatRowCell.Factory();
+        assertTrue(factory.contentsEquals(item1, item2));
+        assertFalse(factory.contentsEquals(item1, itemDiff));
+    }
 }

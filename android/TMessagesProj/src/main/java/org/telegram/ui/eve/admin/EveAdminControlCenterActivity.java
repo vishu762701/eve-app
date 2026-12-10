@@ -908,12 +908,15 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                 items.add(UItem.asHeader("Mock Tests (" + globalSearchResult.generatedTests.size() + ")"));
                 for (int i = 0; i < globalSearchResult.generatedTests.size(); i++) {
                     EveAdminModels.AdminGeneratedTestItem t = globalSearchResult.generatedTests.get(i);
+                    android.text.SpannableStringBuilder sub = new android.text.SpannableStringBuilder(
+                            EveAnimatedEmojiHelper.decode(t.examName, null));
+                    sub.append(" • ").append(String.valueOf(t.questionCount)).append(" Qs");
                     items.add(SettingsActivity.SettingCell.Factory.of(
                             BASE_SEARCH_TEST_ID + i,
                             IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
                             R.drawable.msg_list,
                             EveAnimatedEmojiHelper.decode(t.title, null),
-                            EveAnimatedEmojiHelper.stripMarkupToPlainText(t.examName) + " • " + t.questionCount + " Qs",
+                            sub,
                             t.status));
                 }
                 items.add(UItem.asShadow(null));

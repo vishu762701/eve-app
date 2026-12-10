@@ -176,7 +176,14 @@ public final class EveExamRepository {
 
     private EveExamRepository() {
         this.backendClient = new EveBackendClient();
-        hydrateFromDiskCache();
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            ioExecutor.execute(() -> {
+                hydrateFromDiskCache();
+                notifyListeners();
+            });
+        } else {
+            hydrateFromDiskCache();
+        }
     }
 
     private void putSwrJson(String key, String raw) {

@@ -354,10 +354,46 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         }
     }
 
+    private static boolean areBannersEqual(
+            java.util.List<org.telegram.ui.eve.admin.EveAdminModels.BannerItem> a,
+            java.util.List<org.telegram.ui.eve.admin.EveAdminModels.BannerItem> b) {
+        if (a == b) return true;
+        if (a == null || b == null || a.size() != b.size()) return false;
+        for (int i = 0; i < a.size(); i++) {
+            org.telegram.ui.eve.admin.EveAdminModels.BannerItem ba = a.get(i);
+            org.telegram.ui.eve.admin.EveAdminModels.BannerItem bb = b.get(i);
+            if (ba == bb) continue;
+            if (ba == null || bb == null || ba.active != bb.active
+                    || !TextUtils.equals(ba.id, bb.id)
+                    || !TextUtils.equals(ba.imageUrl, bb.imageUrl)
+                    || !TextUtils.equals(ba.linkLabel, bb.linkLabel)
+                    || !TextUtils.equals(ba.linkUrl, bb.linkUrl)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean areAnnouncementSummariesEqual(
+            EveExamRepository.AnnouncementChannelSummary a,
+            EveExamRepository.AnnouncementChannelSummary b) {
+        if (a == b) return true;
+        if (a == null || b == null) return false;
+        return a.unreadCount == b.unreadCount
+                && a.latestTimestampSec == b.latestTimestampSec
+                && TextUtils.equals(a.channelName, b.channelName)
+                && TextUtils.equals(a.channelAvatarUrl, b.channelAvatarUrl)
+                && TextUtils.equals(a.channelAvatarEmoji, b.channelAvatarEmoji)
+                && TextUtils.equals(a.latestPreview, b.latestPreview);
+    }
+
     private void loadEveHomeBanners() {
         if (!isEveExamsMode()) return;
         EveExamRepository.getInstance().loadActiveBanners((loaded, err) -> {
             if (!isEveExamsMode() || loaded == null) return;
+            if (areBannersEqual(eveHomeBanners, loaded)) {
+                return;
+            }
             eveHomeBanners = loaded;
             if (viewPages != null) {
                 for (ViewPage vp : viewPages) {
@@ -373,6 +409,9 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         if (!isEveExamsMode()) return;
         EveExamRepository.getInstance().loadAnnouncementChannelSummary((summary, err) -> {
             if (!isEveExamsMode() || summary == null) return;
+            if (areAnnouncementSummariesEqual(eveAnnouncementChannel, summary)) {
+                return;
+            }
             eveAnnouncementChannel = summary;
             if (viewPages != null) {
                 for (ViewPage vp : viewPages) {

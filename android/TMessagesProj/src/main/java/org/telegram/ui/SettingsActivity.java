@@ -99,6 +99,7 @@ import org.telegram.ui.ActionBar.ThemeBind;
 import org.telegram.ui.Cells.SettingsSearchCell;
 import org.telegram.ui.Components.AlertsCreator;
 import org.telegram.ui.Components.AnimatedEmojiDrawable;
+import org.telegram.ui.Components.AnimatedEmojiSpan;
 import org.telegram.ui.Components.AvatarDrawable;
 import org.telegram.ui.Components.BackupImageView;
 import org.telegram.ui.Components.BulletinFactory;
@@ -1430,8 +1431,8 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
         private final FrameLayout iconLayout;
         private final ImageView iconView;
         private final LinearLayout textLayout;
-        private final TextView titleView;
-        private final TextView subtitleView;
+        private final AnimatedEmojiSpan.TextViewEmojis titleView;
+        private final AnimatedEmojiSpan.TextViewEmojis subtitleView;
         private final TextView valueView;
         private final boolean mini;
         private boolean hasBackground = true;
@@ -1457,11 +1458,13 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
             textLayout = new LinearLayout(context);
             textLayout.setOrientation(VERTICAL);
 
-            titleView = new TextView(context);
+            titleView = new AnimatedEmojiSpan.TextViewEmojis(context);
+            titleView.setCacheType(AnimatedEmojiDrawable.CACHE_TYPE_MESSAGES);
             titleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
             textLayout.addView(titleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 0));
 
-            subtitleView = new TextView(context);
+            subtitleView = new AnimatedEmojiSpan.TextViewEmojis(context);
+            subtitleView.setCacheType(AnimatedEmojiDrawable.CACHE_TYPE_MESSAGES);
             subtitleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
             textLayout.addView(subtitleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 4, 0, 0));
 

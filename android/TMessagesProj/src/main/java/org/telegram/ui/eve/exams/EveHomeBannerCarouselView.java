@@ -64,6 +64,7 @@ public class EveHomeBannerCarouselView extends FrameLayout implements Theme.Colo
 
     private static final ExecutorService VIDEO_FETCH_EXECUTOR = Executors.newSingleThreadExecutor();
     private static final ConcurrentHashMap<String, List<BannerDownloadListener>> IN_FLIGHT = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, File> VERIFIED_VIDEO_CACHE = new ConcurrentHashMap<>();
 
     private interface BannerDownloadListener {
         void onComplete(@Nullable File cachedFile);
@@ -139,14 +140,19 @@ public class EveHomeBannerCarouselView extends FrameLayout implements Theme.Colo
     }
 
     public void setBanners(@Nullable List<EveAdminModels.BannerItem> banners) {
-        items.clear();
+        ArrayList<EveAdminModels.BannerItem> filtered = new ArrayList<>();
         if (banners != null) {
             for (EveAdminModels.BannerItem b : banners) {
                 if (b != null && b.active && !TextUtils.isEmpty(b.imageUrl)) {
-                    items.add(b);
+                    filtered.add(b);
                 }
             }
         }
+        if (sameBannerItems(items, filtered)) {
+            return;
+        }
+        items.clear();
+        items.addAll(filtered);
         if (currentPage >= items.size()) {
             currentPage = 0;
         }
@@ -163,6 +169,28 @@ public class EveHomeBannerCarouselView extends FrameLayout implements Theme.Colo
         }
         adapter.notifyDataSetChanged();
         requestLayout();
+    }
+
+    private static boolean sameBannerItems(
+            @NonNull List<EveAdminModels.BannerItem> a,
+            @NonNull List<EveAdminModels.BannerItem> b) {
+        if (a.size() != b.size()) {
+            return false;
+        }
+        for (int i = 0; i < a.size(); i++) {
+            EveAdminModels.BannerItem x = a.get(i);
+            EveAdminModels.BannerItem y = b.get(i);
+            if (!TextUtils.equals(x.id, y.id)
+                    || !TextUtils.equals(x.imageUrl, y.imageUrl)
+                    || !TextUtils.equals(x.mediaType, y.mediaType)
+                    || !TextUtils.equals(x.actionType, y.actionType)
+                    || !TextUtils.equals(x.actionValue, y.actionValue)
+                    || x.displayOrder != y.displayOrder
+                    || x.active != y.active) {
+                return false;
+            }
+        }
+        return true;
     }
 
     public void onPauseCarousel() {
@@ -261,17 +289,12 @@ public class EveHomeBannerCarouselView extends FrameLayout implements Theme.Colo
             @NonNull String cacheKey,
             @NonNull String remoteUrl,
             @NonNull BannerDownloadListener listener) {
-        File dir = resolveBannerMediaCacheDir(ctx);
-        if (dir == null) {
-            AndroidUtilities.runOnUIThread(() -> listener.onComplete(null));
+        File memCached = VERIFIED_VIDEO_CACHE.get(cacheKey);
+        if (memCached != null) {
+            AndroidUtilities.runOnUIThread(() -> listener.onComplete(memCached));
             return;
         }
-        File target = new File(dir, cacheKey + ".mp4");
-        if (target.exists() && target.isFile() && target.length() > 0L) {
-            target.setLastModified(System.currentTimeMillis());
-            AndroidUtilities.runOnUIThread(() -> listener.onComplete(target));
-            return;
-        }
+        final Context appCtx = ctx != null ? ctx.getApplicationContext() : ApplicationLoader.applicationContext;
 
         boolean shouldStartDownload = false;
         synchronized (IN_FLIGHT) {
@@ -290,14 +313,17 @@ public class EveHomeBannerCarouselView extends FrameLayout implements Theme.Colo
         }
 
         VIDEO_FETCH_EXECUTOR.execute(() -> {
+            File dir = resolveBannerMediaCacheDir(appCtx);
+            File target = dir != null ? new File(dir, cacheKey + ".mp4") : null;
             File resultFile = null;
-            File tmp = new File(dir, cacheKey + ".tmp");
+            File tmp = dir != null ? new File(dir, cacheKey + ".tmp") : null;
             HttpURLConnection conn = null;
             try {
-                if (target.exists() && target.isFile() && target.length() > 0L) {
+                if (target != null && target.exists() && target.isFile() && target.length() > 0L) {
                     target.setLastModified(System.currentTimeMillis());
+                    VERIFIED_VIDEO_CACHE.put(cacheKey, target);
                     resultFile = target;
-                } else {
+                } else if (dir != null && target != null && tmp != null) {
                     conn = (HttpURLConnection) new URL(remoteUrl).openConnection();
                     conn.setConnectTimeout(15000);
                     conn.setReadTimeout(25000);
@@ -320,6 +346,7 @@ public class EveHomeBannerCarouselView extends FrameLayout implements Theme.Colo
                         }
                         if (totalWritten > 0L && (tmp.renameTo(target) || (!target.exists() || target.delete()) && tmp.renameTo(target))) {
                             target.setLastModified(System.currentTimeMillis());
+                            VERIFIED_VIDEO_CACHE.put(cacheKey, target);
                             resultFile = target;
                         }
                     }
@@ -328,7 +355,7 @@ public class EveHomeBannerCarouselView extends FrameLayout implements Theme.Colo
             } catch (Throwable err) {
                 FileLog.e("EveHomeBannerCarouselView video fetch failed: " + remoteUrl, err);
             } finally {
-                if (tmp.exists()) {
+                if (tmp != null && tmp.exists()) {
                     tmp.delete();
                 }
                 if (conn != null) {
@@ -392,6 +419,10 @@ public class EveHomeBannerCarouselView extends FrameLayout implements Theme.Colo
                 }
                 long len = Math.max(0L, f.length());
                 if (f.delete()) {
+                    String name = f.getName();
+                    if (name.endsWith(".mp4")) {
+                        VERIFIED_VIDEO_CACHE.remove(name.substring(0, name.length() - 4));
+                    }
                     total = Math.max(0L, total - len);
                 }
             }

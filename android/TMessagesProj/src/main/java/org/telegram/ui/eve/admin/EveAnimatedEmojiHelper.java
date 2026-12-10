@@ -98,6 +98,63 @@ public final class EveAnimatedEmojiHelper {
         return out.toString();
     }
 
+    private static final class ParsedToken {
+        @Nullable final String literal;
+        final long docId;
+        @Nullable final String fallback;
+
+        ParsedToken(@NonNull String literal) {
+            this.literal = literal;
+            this.docId = 0L;
+            this.fallback = null;
+        }
+
+        ParsedToken(long docId, @NonNull String fallback) {
+            this.literal = null;
+            this.docId = docId;
+            this.fallback = fallback;
+        }
+    }
+
+    private static final android.util.LruCache<String, ParsedToken[]> PARSED_MARKUP_CACHE =
+            new android.util.LruCache<>(512);
+
+    @NonNull
+    private static ParsedToken[] getOrParseTokens(@NonNull String source) {
+        ParsedToken[] cached = PARSED_MARKUP_CACHE.get(source);
+        if (cached != null) {
+            return cached;
+        }
+        ArrayList<ParsedToken> tokens = new ArrayList<>();
+        Matcher matcher = TAG_PATTERN.matcher(source);
+        int lastEnd = 0;
+        while (matcher.find()) {
+            if (matcher.start() > lastEnd) {
+                tokens.add(new ParsedToken(source.substring(lastEnd, matcher.start())));
+            }
+            long docId = 0L;
+            try {
+                docId = Long.parseLong(matcher.group(1));
+            } catch (Throwable ignored) {
+                // Malformed emoji document ID falls back to static emoji glyph below.
+            }
+            String fallback = matcher.group(2);
+            if (TextUtils.isEmpty(fallback)) {
+                fallback = "\u2728";
+            }
+            tokens.add(new ParsedToken(docId, fallback));
+            lastEnd = matcher.end();
+        }
+        if (lastEnd < source.length()) {
+            tokens.add(new ParsedToken(source.substring(lastEnd)));
+        }
+        ParsedToken[] result = tokens.toArray(new ParsedToken[0]);
+        if (source.length() <= 512) {
+            PARSED_MARKUP_CACHE.put(source, result);
+        }
+        return result;
+    }
+
     @NonNull
     public static SpannableStringBuilder decode(@Nullable String raw, @Nullable Paint.FontMetricsInt fontMetrics) {
         return decode(raw, fontMetrics, isMtprotoAvailable());
@@ -113,37 +170,25 @@ public final class EveAnimatedEmojiHelper {
         if (source.isEmpty()) {
             return out;
         }
-
-        Matcher matcher = TAG_PATTERN.matcher(source);
-        int lastEnd = 0;
-        while (matcher.find()) {
-            if (matcher.start() > lastEnd) {
-                appendStandardText(out, source.substring(lastEnd, matcher.start()), fontMetrics);
-            }
-            long docId = 0L;
-            try {
-                docId = Long.parseLong(matcher.group(1));
-            } catch (Throwable ignored) {
-                // Malformed emoji document ID falls back to static emoji glyph below.
-            }
-            String fallback = matcher.group(2);
-            if (TextUtils.isEmpty(fallback)) {
-                fallback = "\u2728";
-            }
-            if (useAnimatedSpans && docId != 0L) {
-                int spanStart = out.length();
-                out.append(fallback);
-                int spanEnd = out.length();
-                AnimatedEmojiSpan span = new AnimatedEmojiSpan(docId, fontMetrics);
-                span.emoji = fallback;
-                out.setSpan(span, spanStart, spanEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            } else {
-                appendStandardText(out, fallback, fontMetrics);
-            }
-            lastEnd = matcher.end();
+        if (source.indexOf("[tg_emoji:") < 0) {
+            appendStandardText(out, source, fontMetrics);
+            return out;
         }
-        if (lastEnd < source.length()) {
-            appendStandardText(out, source.substring(lastEnd), fontMetrics);
+
+        ParsedToken[] tokens = getOrParseTokens(source);
+        for (ParsedToken token : tokens) {
+            if (token.literal != null) {
+                appendStandardText(out, token.literal, fontMetrics);
+            } else if (useAnimatedSpans && token.docId != 0L) {
+                int spanStart = out.length();
+                out.append(token.fallback);
+                int spanEnd = out.length();
+                AnimatedEmojiSpan span = new AnimatedEmojiSpan(token.docId, fontMetrics);
+                span.emoji = token.fallback;
+                out.setSpan(span, spanStart, spanEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            } else if (token.fallback != null) {
+                appendStandardText(out, token.fallback, fontMetrics);
+            }
         }
         return out;
     }
@@ -162,10 +207,14 @@ public final class EveAnimatedEmojiHelper {
         SpannableStringBuilder out = raw instanceof SpannableStringBuilder
                 ? (SpannableStringBuilder) raw
                 : new SpannableStringBuilder(raw);
+        String rawText = out.toString();
+        if (rawText.indexOf("[tg_emoji:") < 0) {
+            return out;
+        }
         boolean useAnimatedSpans = isMtprotoAvailable();
         java.util.List<int[]> matches = new java.util.ArrayList<>();
         java.util.List<String[]> groups = new java.util.ArrayList<>();
-        Matcher matcher = TAG_PATTERN.matcher(out.toString());
+        Matcher matcher = TAG_PATTERN.matcher(rawText);
         while (matcher.find()) {
             matches.add(new int[] { matcher.start(), matcher.end() });
             groups.add(new String[] { matcher.group(1), matcher.group(2) });
@@ -1024,6 +1073,9 @@ public final class EveAnimatedEmojiHelper {
         if (raw == null || raw.isEmpty()) {
             return "";
         }
+        if (raw.indexOf("[tg_emoji:") < 0) {
+            return raw;
+        }
         Matcher matcher = TAG_PATTERN.matcher(raw);
         StringBuffer sb = new StringBuffer();
         while (matcher.find()) {
@@ -1173,11 +1225,25 @@ public final class EveAnimatedEmojiHelper {
         }
     }
 
+    private static boolean isPureAscii(@NonNull String chunk) {
+        int len = chunk.length();
+        for (int i = 0; i < len; i++) {
+            if (chunk.charAt(i) >= 0x80) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private static void appendStandardText(
             @NonNull SpannableStringBuilder target,
             @NonNull String chunk,
             @Nullable Paint.FontMetricsInt fontMetrics) {
         if (chunk.isEmpty()) {
+            return;
+        }
+        if (isPureAscii(chunk)) {
+            target.append(chunk);
             return;
         }
         try {
