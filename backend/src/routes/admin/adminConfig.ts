@@ -14,12 +14,15 @@ import {
   hasCustomLeaderboardTheme,
   MAX_AI_TIMEOUT_MS,
   MAX_MAINTENANCE_MESSAGE_CHARS,
+  MAX_MAINTENANCE_POOL_ITEMS,
+  MAX_MAINTENANCE_VISUAL_LEN,
   MIN_AI_TIMEOUT_MS,
   normalizeAiProvider,
   normalizeAppConfigObject,
   normalizeEnabledProviders,
   normalizeFailoverOrder,
   normalizeLeaderboardTheme,
+  normalizeMaintenanceAvatarPool,
   normalizeMaintenanceBannerType,
   normalizeMaintenanceTimerStyle,
   readAppConfig,
@@ -294,10 +297,36 @@ async function handleUpdateAppConfig(c: Context<AdminAppEnv>) {
     prevConfig.maintenance_avatar_emoji ?? prevConfig.maintenanceAvatarEmoji ?? ""
   ).trim();
   if (rawMaintAvatarEmojiProvided !== undefined && rawMaintAvatarEmojiProvided !== null) {
-    if (typeof rawMaintAvatarEmojiProvided !== "string" || rawMaintAvatarEmojiProvided.length > 128) {
-      return adminError(c, 400, "INVALID_MAINTENANCE_AVATAR", "maintenanceAvatarEmoji must be a string up to 128 characters");
+    if (typeof rawMaintAvatarEmojiProvided !== "string" || rawMaintAvatarEmojiProvided.length > MAX_MAINTENANCE_VISUAL_LEN) {
+      return adminError(c, 400, "INVALID_MAINTENANCE_AVATAR", `maintenanceAvatarEmoji must be a string up to ${MAX_MAINTENANCE_VISUAL_LEN} characters`);
     }
     maintenanceAvatarEmoji = rawMaintAvatarEmojiProvided.trim();
+  }
+
+  const rawMaintAvatarPoolProvided =
+    body.maintenance_avatar_pool !== undefined ? body.maintenance_avatar_pool : body.maintenanceAvatarPool;
+  let maintenanceAvatarPool = normalizeMaintenanceAvatarPool(
+    prevConfig.maintenance_avatar_pool !== undefined ? prevConfig.maintenance_avatar_pool : prevConfig.maintenanceAvatarPool,
+    maintenanceAvatarEmoji
+  );
+  if (rawMaintAvatarPoolProvided !== undefined && rawMaintAvatarPoolProvided !== null) {
+    if (!Array.isArray(rawMaintAvatarPoolProvided)) {
+      return adminError(c, 400, "INVALID_MAINTENANCE_AVATAR_POOL", "maintenanceAvatarPool must be an array of visual strings");
+    }
+    if (rawMaintAvatarPoolProvided.length > MAX_MAINTENANCE_POOL_ITEMS) {
+      return adminError(c, 400, "INVALID_MAINTENANCE_AVATAR_POOL", `maintenanceAvatarPool cannot exceed ${MAX_MAINTENANCE_POOL_ITEMS} items`);
+    }
+    for (const item of rawMaintAvatarPoolProvided) {
+      if (typeof item !== "string" || item.length > MAX_MAINTENANCE_VISUAL_LEN) {
+        return adminError(c, 400, "INVALID_MAINTENANCE_AVATAR_POOL", `Each pool visual must be a string up to ${MAX_MAINTENANCE_VISUAL_LEN} characters`);
+      }
+    }
+    maintenanceAvatarPool = normalizeMaintenanceAvatarPool(rawMaintAvatarPoolProvided);
+    if (rawMaintAvatarEmojiProvided === undefined || rawMaintAvatarEmojiProvided === null) {
+      maintenanceAvatarEmoji = maintenanceAvatarPool.length > 0 ? maintenanceAvatarPool[0] : "";
+    }
+  } else if (rawMaintAvatarEmojiProvided !== undefined && rawMaintAvatarEmojiProvided !== null) {
+    maintenanceAvatarPool = maintenanceAvatarEmoji ? [maintenanceAvatarEmoji] : [];
   }
 
   // 4. Validate default_publish_mode (Global default: 'draft' or 'live' only)
@@ -495,9 +524,13 @@ async function handleUpdateAppConfig(c: Context<AdminAppEnv>) {
     configObj.maintenance_avatar_url = maintenanceAvatarUrl;
     configObj.maintenanceAvatarUrl = maintenanceAvatarUrl;
   }
-  if (rawMaintAvatarEmojiProvided !== undefined || prevConfig.maintenance_avatar_emoji !== undefined || prevConfig.maintenanceAvatarEmoji !== undefined) {
+  if (rawMaintAvatarEmojiProvided !== undefined || rawMaintAvatarPoolProvided !== undefined || prevConfig.maintenance_avatar_emoji !== undefined || prevConfig.maintenanceAvatarEmoji !== undefined) {
     configObj.maintenance_avatar_emoji = maintenanceAvatarEmoji;
     configObj.maintenanceAvatarEmoji = maintenanceAvatarEmoji;
+  }
+  if (rawMaintAvatarPoolProvided !== undefined || rawMaintAvatarEmojiProvided !== undefined || prevConfig.maintenance_avatar_pool !== undefined || prevConfig.maintenanceAvatarPool !== undefined) {
+    configObj.maintenance_avatar_pool = maintenanceAvatarPool;
+    configObj.maintenanceAvatarPool = maintenanceAvatarPool;
   }
   if (rawEnabledProvided !== undefined || prevConfig.ai_enabled_providers !== undefined) {
     configObj.ai_enabled_providers = aiEnabledProviders;
@@ -583,6 +616,17 @@ async function handleUpdateAppConfig(c: Context<AdminAppEnv>) {
   if (rawMaintAvatarEmojiProvided !== undefined && rawMaintAvatarEmojiProvided !== null) {
     patch.maintenance_avatar_emoji = maintenanceAvatarEmoji;
     patch.maintenanceAvatarEmoji = maintenanceAvatarEmoji;
+  }
+  if (rawMaintAvatarPoolProvided !== undefined && rawMaintAvatarPoolProvided !== null) {
+    patch.maintenance_avatar_pool = maintenanceAvatarPool;
+    patch.maintenanceAvatarPool = maintenanceAvatarPool;
+    if (rawMaintAvatarEmojiProvided === undefined || rawMaintAvatarEmojiProvided === null) {
+      patch.maintenance_avatar_emoji = maintenanceAvatarEmoji;
+      patch.maintenanceAvatarEmoji = maintenanceAvatarEmoji;
+    }
+  } else if (rawMaintAvatarEmojiProvided !== undefined && rawMaintAvatarEmojiProvided !== null) {
+    patch.maintenance_avatar_pool = maintenanceAvatarPool;
+    patch.maintenanceAvatarPool = maintenanceAvatarPool;
   }
   if (rawPubProvided !== undefined && rawPubProvided !== null) {
     patch.default_publish_mode = defaultPublishMode;
@@ -892,16 +936,27 @@ async function handleConfigAvatarUpload(c: Context<AdminAppEnv>, target: ConfigA
     }
     const preserveAvatarUrl = parsed.parsedBody?.preserveAvatarUrl === true;
     const nextAvatarUrl = preserveAvatarUrl ? prevAvatarUrl : "";
+    const extraTargetPatch: Record<string, any> = {};
+    if (target === MAINTENANCE_AVATAR_TARGET) {
+      const appendToPool = parsed.parsedBody?.appendToPool === true;
+      const nextPool = appendToPool
+        ? normalizeMaintenanceAvatarPool([...(prev.maintenanceAvatarPool || []), emojiRaw])
+        : normalizeMaintenanceAvatarPool([emojiRaw]);
+      extraTargetPatch.maintenance_avatar_pool = nextPool;
+      extraTargetPatch.maintenanceAvatarPool = nextPool;
+    }
     const updated = normalizeAppConfigObject({
       ...prev,
       [target.urlSnake]: nextAvatarUrl,
       [target.emojiSnake]: emojiRaw,
+      ...extraTargetPatch,
     });
-    const patch = {
+    const patch: Record<string, any> = {
       [target.urlSnake]: nextAvatarUrl,
       [target.urlCamel]: nextAvatarUrl,
       [target.emojiSnake]: emojiRaw,
       [target.emojiCamel]: emojiRaw,
+      ...extraTargetPatch,
     };
     const saveStmt = db
       .prepare(
@@ -935,16 +990,25 @@ async function handleConfigAvatarUpload(c: Context<AdminAppEnv>, target: ConfigA
   const avatarUrl = buildAvatarProxyUrl(target.proxyPath, storagePath, storedLocation);
   const headerEmoji = extractAvatarEmojiFromRequest(c, parsed.parsedBody);
 
+  const extraImgPatch: Record<string, any> =
+    target === MAINTENANCE_AVATAR_TARGET
+      ? {
+          maintenance_avatar_pool: headerEmoji ? normalizeMaintenanceAvatarPool([headerEmoji]) : [],
+          maintenanceAvatarPool: headerEmoji ? normalizeMaintenanceAvatarPool([headerEmoji]) : [],
+        }
+      : {};
   const updated = normalizeAppConfigObject({
     ...prev,
     [target.urlSnake]: avatarUrl,
     [target.emojiSnake]: headerEmoji,
+    ...extraImgPatch,
   });
-  const patch = {
+  const patch: Record<string, any> = {
     [target.urlSnake]: avatarUrl,
     [target.urlCamel]: avatarUrl,
     [target.emojiSnake]: headerEmoji,
     [target.emojiCamel]: headerEmoji,
+    ...extraImgPatch,
   };
   const saveStmt = db
     .prepare(
@@ -981,16 +1045,22 @@ async function handleConfigAvatarDelete(c: Context<AdminAppEnv>, target: ConfigA
   const db = c.env.DB;
   const prev = await readAppConfig(db).catch(() => normalizeAppConfigObject({}));
   const oldKey = extractStorageAvatarKey(prev[target.urlCamel] || "", target.storagePrefix);
+  const extraDelPatch: Record<string, any> =
+    target === MAINTENANCE_AVATAR_TARGET
+      ? { maintenance_avatar_pool: [], maintenanceAvatarPool: [] }
+      : {};
   const updated = normalizeAppConfigObject({
     ...prev,
     [target.urlSnake]: "",
     [target.emojiSnake]: "",
+    ...extraDelPatch,
   });
-  const patch = {
+  const patch: Record<string, any> = {
     [target.urlSnake]: "",
     [target.urlCamel]: "",
     [target.emojiSnake]: "",
     [target.emojiCamel]: "",
+    ...extraDelPatch,
   };
   const saveStmt = db
     .prepare(

@@ -198,6 +198,48 @@ export const EMPTY_LEADERBOARD_THEME: LeaderboardTheme = {
 };
 
 const MAX_THEME_ICON_LEN = 512;
+export const MAX_MAINTENANCE_POOL_ITEMS = 20;
+export const MAX_MAINTENANCE_VISUAL_LEN = 512;
+
+export function normalizeMaintenanceAvatarPool(raw: unknown, fallbackSingleEmoji?: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const addItem = (val: unknown) => {
+    if (typeof val !== "string") return;
+    const trimmed = val.trim().slice(0, MAX_MAINTENANCE_VISUAL_LEN);
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    out.push(trimmed);
+  };
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (out.length >= MAX_MAINTENANCE_POOL_ITEMS) break;
+      addItem(item);
+    }
+    return out;
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith("[")) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) {
+          for (const item of parsed) {
+            if (out.length >= MAX_MAINTENANCE_POOL_ITEMS) break;
+            addItem(item);
+          }
+          return out;
+        }
+      } catch {
+        // Fall back to single-item handling below
+      }
+    }
+  }
+  if (raw === undefined && fallbackSingleEmoji) {
+    addItem(fallbackSingleEmoji);
+  }
+  return out;
+}
 
 function sanitizeThemeIcon(raw: unknown): string {
   if (typeof raw !== "string") return "";
@@ -267,6 +309,7 @@ export interface NormalizedAppConfig {
   maintenance_admin_bypass: boolean;
   maintenance_avatar_url: string;
   maintenance_avatar_emoji: string;
+  maintenance_avatar_pool: string[];
   default_publish_mode: string;
   announcement_channel_name: string;
   announcement_channel_avatar_url: string;
@@ -293,6 +336,7 @@ export interface NormalizedAppConfig {
   maintenanceAdminBypass: boolean;
   maintenanceAvatarUrl: string;
   maintenanceAvatarEmoji: string;
+  maintenanceAvatarPool: string[];
   defaultPublishMode: string;
   announcementChannelName: string;
   announcementChannelAvatarUrl: string;
@@ -404,8 +448,14 @@ export function normalizeAppConfigObject(
     typeof maintAvatarRaw === "string" ? maintAvatarRaw.trim().slice(0, 1024) : "";
 
   const maintAvatarEmojiRaw = src.maintenance_avatar_emoji ?? src.maintenanceAvatarEmoji;
+  const maintenanceAvatarEmojiInitial =
+    typeof maintAvatarEmojiRaw === "string" ? maintAvatarEmojiRaw.trim().slice(0, MAX_MAINTENANCE_VISUAL_LEN) : "";
+
+  const maintAvatarPoolRaw =
+    src.maintenance_avatar_pool !== undefined ? src.maintenance_avatar_pool : src.maintenanceAvatarPool;
+  const maintenanceAvatarPool = normalizeMaintenanceAvatarPool(maintAvatarPoolRaw, maintenanceAvatarEmojiInitial);
   const maintenanceAvatarEmoji =
-    typeof maintAvatarEmojiRaw === "string" ? maintAvatarEmojiRaw.trim().slice(0, 128) : "";
+    maintenanceAvatarEmojiInitial || (maintenanceAvatarPool.length > 0 ? maintenanceAvatarPool[0] : "");
 
   const pubRaw = typeof (src.default_publish_mode ?? src.defaultPublishMode) === "string"
     ? String(src.default_publish_mode ?? src.defaultPublishMode).trim().toLowerCase()
@@ -469,6 +519,7 @@ export function normalizeAppConfigObject(
     maintenance_admin_bypass: maintenanceAdminBypass,
     maintenance_avatar_url: maintenanceAvatarUrl,
     maintenance_avatar_emoji: maintenanceAvatarEmoji,
+    maintenance_avatar_pool: maintenanceAvatarPool,
     default_publish_mode: defaultPublishMode,
     announcement_channel_name: announcementChannelName,
     announcement_channel_avatar_url: announcementChannelAvatarUrl,
@@ -495,6 +546,7 @@ export function normalizeAppConfigObject(
     maintenanceAdminBypass,
     maintenanceAvatarUrl,
     maintenanceAvatarEmoji,
+    maintenanceAvatarPool,
     defaultPublishMode,
     announcementChannelName,
     announcementChannelAvatarUrl,
@@ -552,6 +604,8 @@ export function toPublicAppConfig(cfg: NormalizedAppConfig) {
     maintenanceAvatarUrl: cfg.maintenanceAvatarUrl,
     maintenance_avatar_emoji: cfg.maintenanceAvatarEmoji,
     maintenanceAvatarEmoji: cfg.maintenanceAvatarEmoji,
+    maintenance_avatar_pool: cfg.maintenanceAvatarPool,
+    maintenanceAvatarPool: cfg.maintenanceAvatarPool,
     announcement_channel_name: cfg.announcementChannelName,
     announcementChannelName: cfg.announcementChannelName,
     announcement_channel_avatar_url: cfg.announcementChannelAvatarUrl,

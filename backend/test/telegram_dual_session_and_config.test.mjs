@@ -356,3 +356,76 @@ test("maintenanceTimerStyle defaults to minimal_bold, validates all 5 curated st
   const badJson = await badRes.json();
   assert.equal(badJson.code, "INVALID_MAINTENANCE_TIMER_STYLE");
 });
+
+test("maintenanceAvatarPool validates, deduplicates, stays backward-compatible with legacy single emoji, and round-trips through /api/app-config", async () => {
+  const { sqlite, d1 } = isolatedD1();
+  sqlite.prepare("INSERT OR IGNORE INTO admins (email, created_at) VALUES (?, ?)").run("pronlike9@gmail.com", 1000);
+  const app = buildApp(d1, {
+    uid: "owner-pool-1",
+    email: "pronlike9@gmail.com",
+    displayName: "Owner",
+    isAdmin: true,
+    emailVerified: true,
+  });
+
+  // Legacy single maintenance_avatar_emoji row with no pool array should expose [emoji] as backward-compatible pool
+  const legacySave = await app.request("http://localhost/api/admin/config", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ maintenance_avatar_emoji: "tg_anim:111:ff112233" }),
+  });
+  assert.equal(legacySave.status, 200);
+  const legacyPub = await (await app.request("http://localhost/api/app-config")).json();
+  assert.equal(legacyPub.data.maintenanceAvatarEmoji, "tg_anim:111:ff112233");
+  assert.deepEqual(legacyPub.data.maintenanceAvatarPool, ["tg_anim:111:ff112233"]);
+
+  // Curated multi-visual pool saves, deduplicates, and syncs maintenanceAvatarEmoji to pool[0]
+  const poolInput = [
+    "  tg_anim_st:10:20:30:ff112233@pack1  ",
+    "tg_anim:555:ff00ff00",
+    "tg_anim_st:10:20:30:ff112233@pack1",
+    "",
+    "🔧",
+  ];
+  const poolRes = await app.request("http://localhost/api/admin/app-config", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ maintenance_avatar_pool: poolInput }),
+  });
+  assert.equal(poolRes.status, 200);
+  const poolJson = await poolRes.json();
+  assert.deepEqual(poolJson.data.maintenanceAvatarPool, [
+    "tg_anim_st:10:20:30:ff112233@pack1",
+    "tg_anim:555:ff00ff00",
+    "🔧",
+  ]);
+  assert.deepEqual(poolJson.data.maintenance_avatar_pool, poolJson.data.maintenanceAvatarPool);
+  assert.equal(poolJson.data.maintenanceAvatarEmoji, "tg_anim_st:10:20:30:ff112233@pack1");
+
+  const pubRes = await app.request("http://localhost/api/app-config");
+  assert.equal(pubRes.status, 200);
+  const pubJson = await pubRes.json();
+  assert.deepEqual(pubJson.data.maintenanceAvatarPool, [
+    "tg_anim_st:10:20:30:ff112233@pack1",
+    "tg_anim:555:ff00ff00",
+    "🔧",
+  ]);
+
+  // Reject non-array or oversized (>20) pool
+  const nonArrRes = await app.request("http://localhost/api/admin/config", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ maintenanceAvatarPool: "not-an-array" }),
+  });
+  assert.equal(nonArrRes.status, 400);
+  assert.equal((await nonArrRes.json()).code, "INVALID_MAINTENANCE_AVATAR_POOL");
+
+  const tooMany = Array.from({ length: 21 }, (_, i) => `emoji_${i}`);
+  const tooManyRes = await app.request("http://localhost/api/admin/config", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ maintenanceAvatarPool: tooMany }),
+  });
+  assert.equal(tooManyRes.status, 400);
+  assert.equal((await tooManyRes.json()).code, "INVALID_MAINTENANCE_AVATAR_POOL");
+});
