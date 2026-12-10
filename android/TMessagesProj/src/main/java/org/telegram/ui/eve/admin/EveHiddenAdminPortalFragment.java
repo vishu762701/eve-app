@@ -79,6 +79,7 @@ public class EveHiddenAdminPortalFragment extends BaseFragment {
         EveAuthManager auth = EveAuthManager.getInstance();
         if (auth.isGoogleSignedInGlobally() && EveAdminConfig.isAdminAvailable()) {
             EveAdminConfig.markAdminPortalUnlocked(auth.getCachedProfile());
+            EveAdminRepository.getInstance().prewarmCacheAsync();
             EveAdminUiChrome.safePresentFragment(hostFragment, new EveHiddenAdminPortalFragment());
             return;
         }
@@ -156,6 +157,12 @@ public class EveHiddenAdminPortalFragment extends BaseFragment {
     @Override
     protected RecyclerListView getListViewForSimpleGlass() {
         return listView;
+    }
+
+    @Override
+    public boolean onFragmentCreate() {
+        EveAdminRepository.getInstance().prewarmCacheAsync();
+        return super.onFragmentCreate();
     }
 
     @Override

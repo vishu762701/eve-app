@@ -37,6 +37,13 @@ public final class EveAdminSystemRepository {
         this.contentRepo = contentRepo;
     }
 
+    public void prewarmCacheAsync() {
+        core.executor.execute(() -> {
+            getCachedSnapshot();
+            getCachedAppConfig();
+        });
+    }
+
     public EveAdminModels.DashboardSnapshot getCachedSnapshot() {
         EveAdminModels.DashboardSnapshot memory = core.cachedSnapshot;
         if (memory != null) {

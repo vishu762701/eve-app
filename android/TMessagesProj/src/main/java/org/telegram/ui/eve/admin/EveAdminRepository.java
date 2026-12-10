@@ -125,6 +125,10 @@ public final class EveAdminRepository {
         this.system = new EveAdminSystemRepository(core, students, revenue, content);
     }
 
+    public void prewarmCacheAsync() {
+        system.prewarmCacheAsync();
+    }
+
     public EveAdminModels.DashboardSnapshot getCachedSnapshot() {
         return system.getCachedSnapshot();
     }
@@ -134,6 +138,14 @@ public final class EveAdminRepository {
     }
 
     public void invalidateCache() {
+        core.invalidateMutationCaches();
+    }
+
+    public void clearOnAccountSwitch() {
+        core.clearMemorySessionOnAccountSwitch();
+    }
+
+    public void clearOnSignOut() {
         core.clearAllCaches();
     }
 

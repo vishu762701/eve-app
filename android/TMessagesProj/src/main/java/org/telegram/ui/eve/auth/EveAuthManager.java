@@ -555,7 +555,7 @@ public final class EveAuthManager {
         // Switching to a student slot must NEVER clear Admin Account A's Firebase Google session,
         // Admin Portal unlock binding (already scoped by Admin email/uid), or public caches.
         try {
-            org.telegram.ui.eve.admin.EveAdminRepository.getInstance().invalidateCache();
+            org.telegram.ui.eve.admin.EveAdminRepository.getInstance().clearOnAccountSwitch();
         } catch (Throwable ignored) {
         }
         EveUserProfile studentProfile = resolveCachedProfileForAccount(account);
@@ -1814,7 +1814,7 @@ public final class EveAuthManager {
         } catch (Throwable ignored) {
         }
         try {
-            org.telegram.ui.eve.admin.EveAdminRepository.getInstance().invalidateCache();
+            org.telegram.ui.eve.admin.EveAdminRepository.getInstance().clearOnSignOut();
         } catch (Throwable ignored) {
         }
         Context appContext = ApplicationLoader.applicationContext;

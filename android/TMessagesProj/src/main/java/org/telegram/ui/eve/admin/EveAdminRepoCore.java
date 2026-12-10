@@ -34,6 +34,8 @@ final class EveAdminRepoCore {
     static final String PREFS_ADMIN_SWR = "eve_admin_swr_cache";
     static final String KEY_SNAPSHOT_PREFIX = "dashboard_snapshot_v2_";
     static final long DASHBOARD_STALE_AFTER_MS = 60_000L;
+    private static final long TOKEN_REFRESH_MARGIN_MS = 120_000L;
+    private static final long DEFAULT_TOKEN_TTL_MS = 45L * 60_000L;
 
     final EveBackendClient client;
     final ExecutorService executor = Executors.newFixedThreadPool(6);
@@ -41,6 +43,9 @@ final class EveAdminRepoCore {
     final ConcurrentHashMap<String, String> swrMemory = new ConcurrentHashMap<>();
     volatile EveAdminModels.DashboardSnapshot cachedSnapshot;
     volatile long cachedSnapshotAtMs;
+    private volatile String cachedToken = "";
+    private volatile String cachedTokenUid = "";
+    private volatile long cachedTokenExpiresAtMs = 0L;
 
     EveAdminRepoCore(EveBackendClient client) {
         this.client = client != null ? client : new EveBackendClient();
@@ -104,9 +109,22 @@ final class EveAdminRepoCore {
         }
     }
 
-    void invalidateExamAndTestCaches(String examId) {
-        cachedSnapshot = null;
+    void markSnapshotStale() {
+        EveAdminModels.DashboardSnapshot cur = cachedSnapshot;
+        if (cur != null && (!cur.isFromCache || !cur.isStale)) {
+            cachedSnapshot = cur.asCacheCopy(true);
+        }
         cachedSnapshotAtMs = 0L;
+    }
+
+    void clearTokenCache() {
+        cachedToken = "";
+        cachedTokenUid = "";
+        cachedTokenExpiresAtMs = 0L;
+    }
+
+    void invalidateExamAndTestCaches(String examId) {
+        markSnapshotStale();
         invalidateSwrKey("catalog_exams");
         invalidateSwrKey("catalog_tests");
         invalidateSwrKey("exam_analytics");
@@ -120,7 +138,6 @@ final class EveAdminRepoCore {
         }
         EveLocalDiskCache.getInstance().invalidate("student_catalog_v1");
         EveLocalDiskCache.getInstance().invalidatePrefix("student_leaderboard_");
-        EveLocalDiskCache.getInstance().invalidatePrefix("admin_dashboard_");
         try {
             org.telegram.ui.eve.exams.EveExamRepository.getInstance().invalidateMemoryCachesOnAdminMutation(false);
         } catch (Throwable t) {
@@ -129,16 +146,13 @@ final class EveAdminRepoCore {
     }
 
     void invalidateStudentDirectoryCaches() {
-        cachedSnapshot = null;
-        cachedSnapshotAtMs = 0L;
+        markSnapshotStale();
         invalidateSwrKey("students_all_p1");
         invalidateSwrKey("audit_log");
-        EveLocalDiskCache.getInstance().invalidatePrefix("admin_dashboard_");
     }
 
     void invalidateContentCaches() {
-        cachedSnapshot = null;
-        cachedSnapshotAtMs = 0L;
+        markSnapshotStale();
         invalidateSwrKey("banners");
         invalidateSwrKey("polls");
         invalidateSwrKey("broadcasts");
@@ -147,7 +161,6 @@ final class EveAdminRepoCore {
         EveLocalDiskCache.getInstance().invalidate("student_banners_home");
         EveLocalDiskCache.getInstance().invalidate("student_polls_active");
         EveLocalDiskCache.getInstance().invalidate("student_broadcasts_all");
-        EveLocalDiskCache.getInstance().invalidatePrefix("admin_dashboard_");
         try {
             org.telegram.ui.eve.exams.EveExamRepository.getInstance().invalidateContentCachesOnAdminMutation();
         } catch (Throwable t) {
@@ -156,13 +169,11 @@ final class EveAdminRepoCore {
     }
 
     void invalidateConfigCaches() {
-        cachedSnapshot = null;
-        cachedSnapshotAtMs = 0L;
+        markSnapshotStale();
         invalidateSwrKey("app_config");
         invalidateSwrKey("audit_log");
         EveLocalDiskCache.getInstance().invalidate("student_app_config");
         EveLocalDiskCache.getInstance().invalidatePrefix("student_leaderboard_");
-        EveLocalDiskCache.getInstance().invalidatePrefix("admin_dashboard_");
         try {
             org.telegram.ui.eve.exams.EveExamRepository.getInstance().invalidateMemoryCachesOnAdminMutation(true);
         } catch (Throwable t) {
@@ -170,10 +181,28 @@ final class EveAdminRepoCore {
         }
     }
 
+    void invalidateMutationCaches() {
+        markSnapshotStale();
+        swrMemory.clear();
+        try {
+            EveLocalDiskCache.getInstance().invalidatePrefix("admin_");
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAdminRepository", "invalidateMutationCaches disk clear failed", t);
+        }
+    }
+
+    void clearMemorySessionOnAccountSwitch() {
+        cachedSnapshot = null;
+        cachedSnapshotAtMs = 0L;
+        swrMemory.clear();
+        clearTokenCache();
+    }
+
     void clearAllCaches() {
         cachedSnapshot = null;
         cachedSnapshotAtMs = 0L;
         swrMemory.clear();
+        clearTokenCache();
         clearPersistedSnapshot();
         try {
             EveLocalDiskCache.getInstance().invalidatePrefix("admin_");
@@ -245,30 +274,60 @@ final class EveAdminRepoCore {
         executor.execute(() -> {
             FirebaseUser user = resolveFirebaseUser();
             if (user == null || user.isAnonymous()) {
+                clearTokenCache();
                 postError(callback, "Sign in with a verified EVE administrator account to access the Admin Control Center.", 401);
                 return;
             }
-            user.getIdToken(!allowRetryOn401).addOnCompleteListener(task -> {
+            String uid = user.getUid();
+            long now = System.currentTimeMillis();
+            if (allowRetryOn401
+                    && !cachedToken.isEmpty()
+                    && uid.equals(cachedTokenUid)
+                    && now < (cachedTokenExpiresAtMs - TOKEN_REFRESH_MARGIN_MS)) {
+                final String memToken = cachedToken;
+                try {
+                    work.run(memToken);
+                    return;
+                } catch (EveBackendClient.BackendException e) {
+                    if (e.unauthorized) {
+                        clearTokenCache();
+                        withAdminTokenInternal(callback, work, false);
+                        return;
+                    }
+                    postError(callback, e.getMessage() != null ? e.getMessage() : "Admin operation failed.", e.httpStatus);
+                    return;
+                }
+            }
+            if (!allowRetryOn401) {
+                clearTokenCache();
+            }
+            user.getIdToken(!allowRetryOn401).addOnCompleteListener(executor, task -> {
                 if (!task.isSuccessful() || task.getResult() == null || task.getResult().getToken() == null) {
                     if (allowRetryOn401) {
                         withAdminTokenInternal(callback, work, false);
                         return;
                     }
+                    clearTokenCache();
                     postError(callback, "Unable to refresh Firebase admin credentials. Sign in again.", 401);
                     return;
                 }
                 final String token = task.getResult().getToken();
-                executor.execute(() -> {
-                    try {
-                        work.run(token);
-                    } catch (EveBackendClient.BackendException e) {
-                        if (e.unauthorized && allowRetryOn401) {
-                            withAdminTokenInternal(callback, work, false);
-                            return;
-                        }
-                        postError(callback, e.getMessage() != null ? e.getMessage() : "Admin operation failed.", e.httpStatus);
+                long expMs = task.getResult().getExpirationTimestamp() * 1000L;
+                cachedToken = token;
+                cachedTokenUid = uid;
+                cachedTokenExpiresAtMs = expMs > System.currentTimeMillis()
+                        ? expMs
+                        : (System.currentTimeMillis() + DEFAULT_TOKEN_TTL_MS);
+                try {
+                    work.run(token);
+                } catch (EveBackendClient.BackendException e) {
+                    if (e.unauthorized && allowRetryOn401) {
+                        clearTokenCache();
+                        withAdminTokenInternal(callback, work, false);
+                        return;
                     }
-                });
+                    postError(callback, e.getMessage() != null ? e.getMessage() : "Admin operation failed.", e.httpStatus);
+                }
             });
         });
     }

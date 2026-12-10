@@ -230,8 +230,8 @@ public class EveAdminControlCenterActivity extends BaseFragment {
 
         snapshot = repo.getCachedSnapshot();
         appConfig = repo.getCachedAppConfig();
-        loading = snapshot == null;
         EveUserProfile cachedInit = EveAuthManager.getInstance().getCachedProfile();
+        loading = snapshot == null && cachedInit == null;
         String initialSubtitle;
         if (snapshot != null && snapshot.adminProfile != null) {
             boolean owner = isOwnerProfile(snapshot.adminProfile, cachedInit);
@@ -294,6 +294,9 @@ public class EveAdminControlCenterActivity extends BaseFragment {
             loading = false;
             updateHeaderSubtitle();
             updateList();
+        }
+        if ((latestCached != null && latestCached.isStale) || repo.getCachedSnapshotAtMs() == 0L) {
+            refreshDashboard();
         }
         loadLiveAppConfig(false);
         autoSync.onResume();
@@ -376,7 +379,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
             repo.cancelDashboardCallback(activeCallback);
         }
         loadError = "";
-        loading = snapshot == null;
+        loading = snapshot == null && EveAuthManager.getInstance().getCachedProfile() == null;
         if (loading) {
             updateList();
         }

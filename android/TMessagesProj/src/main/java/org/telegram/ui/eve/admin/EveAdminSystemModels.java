@@ -161,6 +161,22 @@ public final class EveAdminSystemModels {
             }
             root.put("exams", exArr);
 
+            JSONArray gtArr = new JSONArray();
+            for (EveAdminModels.AdminGeneratedTestItem gt : s.generatedTests) {
+                JSONObject o = new JSONObject();
+                o.put("id", gt.id);
+                o.put("examId", gt.examId);
+                o.put("examName", gt.examName);
+                o.put("title", gt.title);
+                o.put("testNumber", gt.testNumber);
+                o.put("status", gt.status);
+                o.put("questionCount", gt.questionCount);
+                o.put("timeLimitMinutes", gt.timeLimitMinutes);
+                o.put("generatedAt", gt.generatedAt);
+                gtArr.put(o);
+            }
+            root.put("generatedTests", gtArr);
+
             JSONArray actArr = new JSONArray();
             for (EveAdminModels.AuditLogEntry entry : s.recentActions) {
                 JSONObject o = new JSONObject();
