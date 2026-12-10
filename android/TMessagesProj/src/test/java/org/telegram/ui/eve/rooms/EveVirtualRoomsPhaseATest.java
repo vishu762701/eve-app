@@ -808,14 +808,117 @@ public class EveVirtualRoomsPhaseATest {
             assertFalse(org.telegram.messenger.ChatObject.isNotInChat(currentChat));
             assertFalse(org.telegram.messenger.ChatObject.canWriteToChat(currentChat));
 
-            // Virtual Announcements hides side share arrow & disables MTProto forward while real Telegram channels keep them
-            MessageObject virtualMsg = EveVirtualMessageMapper.mapJsonToMessageObject(
+            // Selective forward/share in Announcements:
+            // - Normal text, photo, document/PDF, and poll messages allow side share & forward
+            // - Stickers & emoji-only messages hide side share & block forward
+            MessageObject virtualTextMsg = EveVirtualMessageMapper.mapJsonToMessageObject(
                     0,
                     EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID,
                     new JSONObject().put("id", 402).put("text", "Hello boys 7:00 AM").put("createdAt", 1700000700000L),
                     null);
-            assertFalse("Virtual Announcements must hide side share arrow", virtualMsg.needDrawShareButton());
-            assertFalse("Virtual Announcements must disable MTProto forward", virtualMsg.canForwardMessage());
+            assertTrue("Announcements text post allows side share arrow", virtualTextMsg.needDrawShareButton());
+            assertTrue("Announcements text post allows forward", virtualTextMsg.canForwardMessage());
+            assertFalse(EveVirtualUiHelper.isShareButtonBlocked(virtualTextMsg));
+            assertFalse(EveVirtualUiHelper.isForwardBlockedForMessage(EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID, virtualTextMsg));
+
+            MessageObject virtualPhotoMsg = EveVirtualMessageMapper.mapJsonToMessageObject(
+                    0,
+                    EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID,
+                    new JSONObject()
+                            .put("id", 4021)
+                            .put("text", "Schedule image")
+                            .put("mediaType", "photo")
+                            .put("mediaUrl", "https://example.com/pic.jpg")
+                            .put("createdAt", 1700000701000L),
+                    null);
+            assertTrue("Announcements photo post allows side share arrow", virtualPhotoMsg.needDrawShareButton());
+            assertTrue("Announcements photo post allows forward", virtualPhotoMsg.canForwardMessage());
+
+            MessageObject virtualPdfMsg = EveVirtualMessageMapper.mapJsonToMessageObject(
+                    0,
+                    EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID,
+                    new JSONObject()
+                            .put("id", 4022)
+                            .put("text", "Syllabus PDF")
+                            .put("mediaType", "file")
+                            .put("mediaUrl", "https://example.com/syllabus.pdf")
+                            .put("mediaMeta", new JSONObject().put("fileName", "syllabus.pdf").put("mimeType", "application/pdf"))
+                            .put("createdAt", 1700000702000L),
+                    null);
+            assertTrue("Announcements PDF post allows side share arrow", virtualPdfMsg.needDrawShareButton());
+            assertTrue("Announcements PDF post allows forward", virtualPdfMsg.canForwardMessage());
+
+            MessageObject virtualEmojiOnlyMsg = EveVirtualMessageMapper.mapJsonToMessageObject(
+                    0,
+                    EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID,
+                    new JSONObject().put("id", 4023).put("text", "\uD83D\uDD25").put("createdAt", 1700000703000L),
+                    null);
+            assertFalse("Announcements emoji-only message hides side share arrow", virtualEmojiOnlyMsg.needDrawShareButton());
+            assertFalse("Announcements emoji-only message blocks forward", virtualEmojiOnlyMsg.canForwardMessage());
+
+            MessageObject virtualMultiEmojiMsg = EveVirtualMessageMapper.mapJsonToMessageObject(
+                    0,
+                    EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID,
+                    new JSONObject().put("id", 4024).put("text", "\uD83D\uDD25\uD83C\uDF89\uD83D\uDE80\uD83D\uDC4F").put("createdAt", 1700000704000L),
+                    null);
+            assertFalse("Announcements multi-emoji-only message hides side share arrow", virtualMultiEmojiMsg.needDrawShareButton());
+            assertFalse("Announcements multi-emoji-only message blocks forward", virtualMultiEmojiMsg.canForwardMessage());
+
+            MessageObject virtualStickerMsg = EveVirtualMessageMapper.mapJsonToMessageObject(
+                    0,
+                    EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID,
+                    new JSONObject()
+                            .put("id", 4025)
+                            .put("mediaType", "sticker")
+                            .put("mediaMeta", new JSONObject().put("docId", "123456789").put("mimeType", "application/x-tgsticker"))
+                            .put("createdAt", 1700000705000L),
+                    null);
+            assertFalse("Announcements sticker hides side share arrow", virtualStickerMsg.needDrawShareButton());
+            assertFalse("Announcements sticker blocks forward", virtualStickerMsg.canForwardMessage());
+
+            ArrayList<MessageObject> fwdBatch = new ArrayList<>();
+            fwdBatch.add(virtualTextMsg);
+            assertTrue(EveVirtualChatTransport.hasVirtualSourceMessages(fwdBatch));
+            assertTrue("Student Announcements lock mode enables Gift -> EVE Premium button", chat.isEveStudentAnnouncementsLock());
+            assertTrue(EveVirtualUiHelper.shouldShowAnnouncementsGiftButton(
+                    EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID, chat.isEveStudentAnnouncementsLock()));
+            assertFalse(EveVirtualUiHelper.shouldShowAnnouncementsGiftButton(
+                    EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID, false));
+
+            org.telegram.ui.Components.chat.layouts.ChatActivityChannelButtonsLayout channelButtons =
+                    new org.telegram.ui.Components.chat.layouts.ChatActivityChannelButtonsLayout(
+                            ApplicationProvider.getApplicationContext(),
+                            null,
+                            org.telegram.ui.Components.blur3.drawable.color.impl.BlurredBackgroundProviderImpl.tabsPanelNoShadow(null),
+                            new org.telegram.ui.Components.blur3.BlurredBackgroundDrawableViewFactory(
+                                    (org.telegram.utils.glass.source.GlassSource) null));
+            channelButtons.showButton(
+                    org.telegram.ui.Components.chat.layouts.ChatActivityChannelButtonsLayout.BUTTON_SEARCH,
+                    true,
+                    false);
+            channelButtons.showButton(
+                    org.telegram.ui.Components.chat.layouts.ChatActivityChannelButtonsLayout.BUTTON_GIFT,
+                    EveVirtualUiHelper.shouldShowAnnouncementsGiftButton(
+                            EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID, chat.isEveStudentAnnouncementsLock()),
+                    false);
+            assertTrue("Student Announcements bottom bar must show Gift button",
+                    channelButtons.isButtonVisible(org.telegram.ui.Components.chat.layouts.ChatActivityChannelButtonsLayout.BUTTON_GIFT));
+            assertTrue("Student Announcements bottom bar keeps Search button",
+                    channelButtons.isButtonVisible(org.telegram.ui.Components.chat.layouts.ChatActivityChannelButtonsLayout.BUTTON_SEARCH));
+            AtomicBoolean giftClicked = new AtomicBoolean(false);
+            channelButtons.setButtonOnClickListener(
+                    org.telegram.ui.Components.chat.layouts.ChatActivityChannelButtonsLayout.BUTTON_GIFT,
+                    v -> giftClicked.set(true));
+            for (int i = 0; i < channelButtons.getChildCount(); i++) {
+                android.view.View child = channelButtons.getChildAt(i);
+                if (child instanceof org.telegram.ui.Components.chat.buttons.ChatActivityBlurredRoundButton
+                        && org.telegram.messenger.LocaleController.getString(org.telegram.messenger.R.string.ProfileActionsGift)
+                                .contentEquals(child.getContentDescription())) {
+                    child.performClick();
+                    break;
+                }
+            }
+            assertTrue("Gift button click must fire wired handler", giftClicked.get());
 
             TLRPC.TL_message realChannelTl = new TLRPC.TL_message();
             realChannelTl.id = 403;

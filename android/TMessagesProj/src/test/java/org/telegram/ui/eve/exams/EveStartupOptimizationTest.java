@@ -505,4 +505,55 @@ public class EveStartupOptimizationTest {
             instanceField.set(null, previousInstance);
         }
     }
+
+    @Test
+    public void examsColdOpen_singleFlightHydrationAndAntiFlickerEqualCheck() throws Exception {
+        Context appContext = ApplicationProvider.getApplicationContext();
+        ApplicationLoader.applicationContext = appContext;
+        ApplicationLoader.applicationHandler = new Handler(Looper.getMainLooper());
+
+        JSONObject catalogJson = new JSONObject()
+                .put("exams", new JSONArray().put(new JSONObject()
+                        .put("id", "ex-ssc-1")
+                        .put("examName", "SSC CGL")
+                        .put("category", "SSC")
+                        .put("timeLimitMinutes", 60)
+                        .put("questionCount", 100)
+                        .put("publishMode", "live")))
+                .put("tests", new JSONArray())
+                .put("pins", new JSONArray());
+        EveLocalDiskCache.getInstance().put("student_catalog_v1", catalogJson.toString());
+
+        EveExamRepository.BackendGateway noopGateway = new EveExamRepository.BackendGateway() {
+            @Override public EveBackendClient.AppConfigResult fetchPublicAppConfig() { return null; }
+            @Override public JSONObject getPublicJsonRoot(String path) { return new JSONObject(); }
+            @Override public JSONObject getJsonRoot(String path, String firebaseIdToken) { return new JSONObject(); }
+        };
+
+        EveExamRepository repo = new EveExamRepository(
+                new EveBackendClient(), noopGateway, false, cb -> cb.onComplete(null, ""));
+        assertFalse(repo.isDiskHydrated());
+        repo.hydrateFromDiskCache();
+        assertTrue(repo.isDiskHydrated());
+        // Calling hydrateFromDiskCache again is a single-flight no-op
+        repo.hydrateFromDiskCache();
+        EveExamModels.ExamCatalogResult hydrated = repo.getCurrentResult();
+        assertEquals(EveExamModels.LoadState.LOADED, hydrated.state);
+        assertEquals(1, hydrated.exams.size());
+        assertEquals("ex-ssc-1", hydrated.exams.get(0).id);
+
+        // Equal ExamCatalogResult instances must not trigger redundant adapter updates
+        EveExamModels.ExamCatalogResult duplicate = new EveExamModels.ExamCatalogResult(
+                EveExamModels.LoadState.LOADED,
+                new ArrayList<>(hydrated.exams),
+                "");
+        java.lang.reflect.Method eqMethod = org.telegram.ui.DialogsActivity.class.getDeclaredMethod(
+                "areExamCatalogResultsEqual",
+                EveExamModels.ExamCatalogResult.class,
+                EveExamModels.ExamCatalogResult.class);
+        eqMethod.setAccessible(true);
+        assertTrue((Boolean) eqMethod.invoke(null, hydrated, duplicate));
+
+        EveLocalDiskCache.getInstance().invalidate("student_catalog_v1");
+    }
 }

@@ -100,6 +100,10 @@ public final class EveVirtualUiHelper {
         return isStickerOrEmojiOnlyMessage(message);
     }
 
+    public static boolean shouldShowAnnouncementsGiftButton(long dialogId, boolean studentAnnouncementsLock) {
+        return dialogId == EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID && studentAnnouncementsLock;
+    }
+
     public static void openAnnouncementsPremium(@Nullable BaseFragment fragment) {
         if (fragment == null) {
             return;

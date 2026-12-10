@@ -571,17 +571,50 @@ public class EveAuthSuiteTest {
         View root = fragment.createView(context);
         assertNotNull(root);
 
-        java.lang.reflect.Field checkBtnField = EveMaintenanceFragment.class.getDeclaredField("checkButton");
-        checkBtnField.setAccessible(true);
-        TextView checkBtn = (TextView) checkBtnField.get(fragment);
-        assertNotNull(checkBtn);
-        assertEquals("Check Again", checkBtn.getText().toString());
+        // Verify Check Again button is completely removed
+        boolean hasCheckButtonField = false;
+        for (java.lang.reflect.Field f : EveMaintenanceFragment.class.getDeclaredFields()) {
+            if ("checkButton".equals(f.getName())) {
+                hasCheckButtonField = true;
+                break;
+            }
+        }
+        assertFalse("checkButton field must be removed from EveMaintenanceFragment", hasCheckButtonField);
+        assertFalse("No 'Check Again' view may appear on Maintenance screen", hasTextViewWithText(root, "Check Again"));
 
+        // Verify Switch Account is hidden (View.GONE) on regular student devices
         java.lang.reflect.Field switchBtnField = EveMaintenanceFragment.class.getDeclaredField("switchAccountButton");
         switchBtnField.setAccessible(true);
         TextView switchBtn = (TextView) switchBtnField.get(fragment);
         assertNotNull(switchBtn);
         assertEquals("Switch Account", switchBtn.getText().toString());
+        assertFalse(EveMaintenanceFragment.shouldShowSwitchAccountButton());
+        assertEquals(View.GONE, switchBtn.getVisibility());
+
+        // Verify Switch Account becomes visible when an Admin profile is present on the device (even on student slot)
+        EveUserProfile cachedAdmin = new EveUserProfile(
+                "adm-maint", "EV-ADM9", "Admin Maint", "admin@eve.app", "", "google.com",
+                true, EveUserProfile.STATUS_ACTIVE, true, true, "admin9", "General", "", "", "",
+                1L, 1L, 1L, true);
+        context.getSharedPreferences("eve_auth_session", Context.MODE_PRIVATE)
+                .edit()
+                .putString("account_profile_json_tg_999001", cachedAdmin.toJson().toString())
+                .commit();
+        try {
+            assertTrue(EveMaintenanceFragment.shouldShowSwitchAccountButton());
+            fragment.onResume();
+            assertEquals(View.VISIBLE, switchBtn.getVisibility());
+            java.lang.reflect.Field pollScheduledField = EveMaintenanceFragment.class.getDeclaredField("pollScheduled");
+            pollScheduledField.setAccessible(true);
+            assertTrue("onResume must schedule real-time maintenance polling", pollScheduledField.getBoolean(fragment));
+            fragment.onPause();
+            assertFalse("onPause must cancel real-time maintenance polling", pollScheduledField.getBoolean(fragment));
+        } finally {
+            context.getSharedPreferences("eve_auth_session", Context.MODE_PRIVATE)
+                    .edit()
+                    .remove("account_profile_json_tg_999001")
+                    .commit();
+        }
 
         java.lang.reflect.Field visualContainerField = EveMaintenanceFragment.class.getDeclaredField("visualContainer");
         visualContainerField.setAccessible(true);
@@ -595,6 +628,27 @@ public class EveAuthSuiteTest {
         View effectOverlay = (View) overlayField.get(fragment);
         assertNotNull(effectOverlay);
         assertEquals(View.GONE, effectOverlay.getVisibility());
+
+        // Verify premium sticker tap effect preloads immediately on document bind before any tap
+        org.telegram.tgnet.TLRPC.TL_document stickerDoc = new org.telegram.tgnet.TLRPC.TL_document();
+        stickerDoc.id = 778899L;
+        stickerDoc.thumbs = new java.util.ArrayList<>();
+        stickerDoc.video_thumbs = new java.util.ArrayList<>();
+        org.telegram.tgnet.TLRPC.TL_videoSize effectVideo = new org.telegram.tgnet.TLRPC.TL_videoSize();
+        effectVideo.type = "f";
+        effectVideo.w = 512;
+        effectVideo.h = 512;
+        stickerDoc.video_thumbs.add(effectVideo);
+        java.lang.reflect.Method preloadDocMethod = EveMaintenanceFragment.class.getDeclaredMethod(
+                "preloadTapEffectForDocument", org.telegram.tgnet.TLRPC.Document.class);
+        preloadDocMethod.setAccessible(true);
+        preloadDocMethod.invoke(fragment, stickerDoc);
+        java.lang.reflect.Field preloadedDocField = EveMaintenanceFragment.class.getDeclaredField("preloadedEffectDoc");
+        preloadedDocField.setAccessible(true);
+        java.lang.reflect.Field preloadedVideoField = EveMaintenanceFragment.class.getDeclaredField("preloadedEffectVideoSize");
+        preloadedVideoField.setAccessible(true);
+        assertEquals(stickerDoc, preloadedDocField.get(fragment));
+        assertEquals(effectVideo, preloadedVideoField.get(fragment));
 
         fragment.onFragmentDestroy();
 
@@ -900,5 +954,23 @@ public class EveAuthSuiteTest {
             uc0.clearConfig();
             uc1.clearConfig();
         }
+    }
+
+    private static boolean hasTextViewWithText(View view, String needle) {
+        if (view instanceof TextView) {
+            CharSequence text = ((TextView) view).getText();
+            if (text != null && needle.equals(text.toString())) {
+                return true;
+            }
+        }
+        if (view instanceof android.view.ViewGroup) {
+            android.view.ViewGroup vg = (android.view.ViewGroup) view;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                if (hasTextViewWithText(vg.getChildAt(i), needle)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 }

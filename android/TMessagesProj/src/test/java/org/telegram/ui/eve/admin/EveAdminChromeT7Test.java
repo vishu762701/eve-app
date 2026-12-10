@@ -3,13 +3,18 @@ package org.telegram.ui.eve.admin;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import android.app.Application;
 import android.content.Context;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.SpannableStringBuilder;
 import android.view.View;
+
+import androidx.test.core.app.ApplicationProvider;
 
 import org.json.JSONObject;
 import org.junit.Test;
@@ -268,5 +273,88 @@ public class EveAdminChromeT7Test {
         EveAdminExamEditorFragment.ExamFormValidation valid =
                 EveAdminExamEditorFragment.validateExamForm("SSC CGL", "60", "100", false, "0.25", true, new String[] { "115.5", "" });
         assertTrue(valid.isValid());
+    }
+
+    @Test
+    @Config(shadows = {
+            EveAdminLeaderboardThemeTest.ShadowConnectionsManager.class,
+            EveAdminLeaderboardThemeTest.ShadowMessagesStorage.class,
+            EveAdminLeaderboardThemeTest.ShadowLocalization.class,
+            EveAdminLeaderboardThemeTest.ShadowLocationController.class
+    })
+    public void adminDashboard_staleInvalidationAndCachedProfile_preventFullScreenShimmer() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        org.telegram.messenger.ApplicationLoader.applicationContext = context;
+        org.telegram.messenger.ApplicationLoader.applicationHandler = new Handler(Looper.getMainLooper());
+        if (org.telegram.messenger.ApplicationLoader.applicationLoaderInstance == null) {
+            org.telegram.messenger.ApplicationLoader.applicationLoaderInstance = new org.telegram.messenger.ApplicationLoader() {
+                @Override
+                protected String onGetApplicationId() {
+                    return "com.eve.app";
+                }
+            };
+        }
+
+        EveBackendClient client = new EveBackendClient("https://eve-backend.anyqueairdrop.workers.dev", (method, url, token, body) ->
+                new EveBackendClient.HttpResponse(200,
+                        "{\"success\":true,\"data\":{"
+                                + "\"adminProfile\":{\"email\":\"owner@example.com\",\"isOwner\":true,\"customTitle\":\"Owner\",\"rights\":[]},"
+                                + "\"metrics\":{\"totalStudents\":12,\"activeStudents\":3,\"totalExams\":2,\"publishedExams\":2,\"draftExams\":0,\"totalTests\":4,\"liveTests\":4,\"draftTests\":0,\"totalAttempts\":9,\"completedAttempts\":9,\"averageScorePct\":70.0,\"totalTransactions\":1,\"paidTransactions\":1,\"pendingTransactions\":0,\"totalRevenueInr\":199,\"activePremiumUsers\":1,\"pendingReports\":0},"
+                                + "\"exams\":[],\"generatedTests\":[],\"recentActions\":[],\"partialErrors\":[],\"loadedAt\":1700000500000,\"durationMs\":10}}"));
+        EveAdminRepository repo = new EveAdminRepository(client);
+        EveAdminModels.DashboardSnapshot fresh = repo.loadDashboardSnapshot("admin-jwt");
+        java.lang.reflect.Field coreField = EveAdminRepository.class.getDeclaredField("core");
+        coreField.setAccessible(true);
+        EveAdminRepoCore core = (EveAdminRepoCore) coreField.get(repo);
+        core.cachedSnapshot = fresh;
+        core.cachedSnapshotAtMs = fresh.loadedAtMs;
+
+        // Mutation invalidation marks snapshot stale instead of dropping to null (prevents shimmer flash on return)
+        repo.invalidateCache();
+        assertEquals(0L, repo.getCachedSnapshotAtMs());
+        EveAdminModels.DashboardSnapshot staleCopy = repo.getCachedSnapshot();
+        assertNotNull(staleCopy);
+        assertTrue(staleCopy.isFromCache);
+        assertTrue(staleCopy.isStale);
+
+        // Full sign-out clears snapshot completely
+        repo.clearOnSignOut();
+        assertNull(repo.getCachedSnapshot());
+
+        // Even with null snapshot, a cached Admin EveUserProfile renders Control Center without shimmer stall
+        org.telegram.ui.eve.auth.EveUserProfile adminProfile = new org.telegram.ui.eve.auth.EveUserProfile(
+                "adm-uid", "EV-ADM1", "Owner Admin", "owner@example.com", "", "google.com",
+                true, org.telegram.ui.eve.auth.EveUserProfile.STATUS_ACTIVE, true, true, "owner_tg", "General", "", "", "",
+                1L, 1L, 1L, true);
+        org.telegram.ui.eve.auth.EveAuthManager auth = org.telegram.ui.eve.auth.EveAuthManager.getInstance();
+        java.lang.reflect.Field cachedProfileField = org.telegram.ui.eve.auth.EveAuthManager.class.getDeclaredField("cachedProfile");
+        cachedProfileField.setAccessible(true);
+        org.telegram.ui.eve.auth.EveUserProfile prevProfile = (org.telegram.ui.eve.auth.EveUserProfile) cachedProfileField.get(auth);
+        int prevSelected = org.telegram.messenger.UserConfig.selectedAccount;
+        org.telegram.messenger.UserConfig uc = org.telegram.messenger.UserConfig.getInstance(0);
+        TLRPC.TL_user tgUser = new TLRPC.TL_user();
+        tgUser.id = 880011L;
+        tgUser.first_name = "Owner";
+        try {
+            org.telegram.messenger.UserConfig.selectedAccount = 0;
+            uc.setCurrentUser(tgUser);
+            cachedProfileField.set(auth, adminProfile);
+            EveAdminControlCenterActivity activity = new EveAdminControlCenterActivity();
+            assertTrue(activity.onFragmentCreate());
+            java.lang.reflect.Field loadingField = EveAdminControlCenterActivity.class.getDeclaredField("loading");
+            loadingField.setAccessible(true);
+            java.lang.reflect.Field snapshotField = EveAdminControlCenterActivity.class.getDeclaredField("snapshot");
+            snapshotField.setAccessible(true);
+            snapshotField.set(activity, null);
+            java.lang.reflect.Method refreshMethod = EveAdminControlCenterActivity.class.getDeclaredMethod("refreshDashboard");
+            refreshMethod.setAccessible(true);
+            refreshMethod.invoke(activity);
+            assertFalse("Cached admin profile must suppress full-screen shimmer loading", loadingField.getBoolean(activity));
+            activity.onFragmentDestroy();
+        } finally {
+            cachedProfileField.set(auth, prevProfile);
+            org.telegram.messenger.UserConfig.selectedAccount = prevSelected;
+            uc.clearConfig();
+        }
     }
 }

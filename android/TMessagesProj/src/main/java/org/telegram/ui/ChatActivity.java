@@ -28637,7 +28637,7 @@ public class ChatActivity extends BaseFragment implements
         }
         if (org.telegram.ui.eve.rooms.EveVirtualPeerRegistry.isVirtualDialogId(dialog_id)) {
             // EVE-SHIM: Show native gift button in student Announcements mode to open EVE Premium
-            showGiftButton = isEveStudentAnnouncementsLock();
+            showGiftButton = org.telegram.ui.eve.rooms.EveVirtualUiHelper.shouldShowAnnouncementsGiftButton(dialog_id, isEveStudentAnnouncementsLock());
             showSuggestButton = false;
             showGigaGroupButton = false;
         }
