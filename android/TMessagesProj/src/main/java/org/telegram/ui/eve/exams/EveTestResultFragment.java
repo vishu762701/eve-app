@@ -861,7 +861,7 @@ public class EveTestResultFragment extends BaseFragment {
             cell.heightDp = 46;
             cell.setCheckColor(uncheckedColor, checkedColor);
             cell.setTextAndValue(reasons[i], i == 0);
-            cell.setBackground(Theme.getSelectorDrawable(false));
+            cell.setBackground(Theme.getSelectorDrawable(false, rp));
             cell.setOnClickListener(v -> selectReportReason(reasonGroup, idx, pickedIdx, true));
             reasonGroup.addView(cell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
         }
