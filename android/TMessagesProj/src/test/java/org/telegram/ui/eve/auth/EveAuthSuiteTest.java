@@ -770,8 +770,13 @@ public class EveAuthSuiteTest {
 
             EveBackendClient mockBackend = new EveBackendClient("https://example.workers.dev", (m, url, tok, body) -> {
                 if (url.endsWith("/api/auth/telegram-student-session")) {
-                    JSONObject req = new JSONObject(body);
-                    String tgId = req.getString("telegramUserId");
+                    String tgId;
+                    try {
+                        JSONObject req = new JSONObject(body);
+                        tgId = req.getString("telegramUserId");
+                    } catch (JSONException je) {
+                        throw new IOException(je);
+                    }
                     return new EveBackendClient.HttpResponse(200,
                             "{\"success\":true,\"data\":{\"token\":\"hdr." + tgId + ".sig\",\"uid\":\"tg:" + tgId
                                     + "\",\"telegramUserId\":\"" + tgId + "\",\"displayName\":\"Priya Student\",\"expiresAt\":"
