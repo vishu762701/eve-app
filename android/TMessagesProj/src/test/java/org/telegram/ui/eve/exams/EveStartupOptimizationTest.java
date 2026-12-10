@@ -1,0 +1,493 @@
+package org.telegram.ui.eve.exams;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+import android.app.Application;
+import android.content.Context;
+import android.content.ContextWrapper;
+import android.content.SharedPreferences;
+import android.os.Handler;
+import android.os.Looper;
+
+import androidx.test.core.app.ApplicationProvider;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.Shadows;
+import org.robolectric.annotation.Config;
+import org.telegram.messenger.ApplicationLoader;
+import org.telegram.messenger.ILocationServiceProvider;
+import org.telegram.ui.eve.admin.EveAdminLeaderboardThemeTest;
+import org.telegram.ui.eve.admin.EveAdminModels;
+import org.telegram.ui.eve.auth.EveAuthManager;
+import org.telegram.ui.eve.auth.EveBackendClient;
+import org.telegram.ui.eve.auth.EveLocalDiskCache;
+import org.telegram.ui.eve.auth.EveUserProfile;
+
+import java.lang.reflect.Field;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/**
+ * JVM regression tests for EVE Android startup optimizations:
+ * 1. Single-flight request coalescing & 25s freshness TTL + invalidation for /api/app-config & /api/banners.
+ * 2. Pure in-memory getCachedAnnouncementChannelSummary() before disk hydration completes.
+ * 3. Non-blocking announcement channel summary fan-out reusing deduplicated fetchAppConfig().
+ * 4. Deferred EveAuthManager initialization off the synchronous cold-start path.
+ */
+@RunWith(RobolectricTestRunner.class)
+@Config(
+        sdk = 35,
+        manifest = Config.NONE,
+        application = Application.class,
+        shadows = {
+                EveAdminLeaderboardThemeTest.ShadowConnectionsManager.class,
+                EveAdminLeaderboardThemeTest.ShadowMessagesStorage.class,
+                EveAdminLeaderboardThemeTest.ShadowLocalization.class,
+                EveAdminLeaderboardThemeTest.ShadowLocationController.class
+        }
+)
+public class EveStartupOptimizationTest {
+
+    private Context appContext;
+
+    @Before
+    public void setUp() {
+        appContext = ApplicationProvider.getApplicationContext();
+        ApplicationLoader.applicationContext = appContext;
+        ApplicationLoader.applicationHandler = new Handler(Looper.getMainLooper());
+        if (ApplicationLoader.applicationLoaderInstance == null) {
+            ApplicationLoader.applicationLoaderInstance = new ApplicationLoader() {
+                @Override
+                protected String onGetApplicationId() {
+                    return "com.eve.app";
+                }
+
+                @Override
+                protected ILocationServiceProvider onCreateLocationServiceProvider() {
+                    return new ILocationServiceProvider() {
+                        @Override public void init(Context ctx) {}
+                        @Override public ILocationRequest onCreateLocationRequest() {
+                            return new ILocationRequest() {
+                                @Override public void setPriority(int priority) {}
+                                @Override public void setInterval(long interval) {}
+                                @Override public void setFastestInterval(long interval) {}
+                            };
+                        }
+                        @Override public IMapApiClient onCreateLocationServicesAPI(
+                                Context ctx,
+                                IAPIConnectionCallbacks connectionCallbacks,
+                                IAPIOnConnectionFailedListener failedListener) {
+                            return new IMapApiClient() {
+                                @Override public void connect() {}
+                                @Override public void disconnect() {}
+                            };
+                        }
+                        @Override public boolean checkServices() { return false; }
+                    };
+                }
+            };
+        }
+        EveLocalDiskCache.getInstance().clearAll();
+        appContext.getSharedPreferences("eve_exam_catalog_cache", Context.MODE_PRIVATE).edit().clear().commit();
+        appContext.getSharedPreferences("eve_student_swr_cache", Context.MODE_PRIVATE).edit().clear().commit();
+        appContext.getSharedPreferences("eve_auth_session", Context.MODE_PRIVATE).edit().clear().commit();
+    }
+
+    private static void awaitMainCallbacks(AtomicInteger completedCount, int expectedCount) throws Exception {
+        long deadlineMs = System.currentTimeMillis() + 5_000L;
+        while (completedCount.get() < expectedCount && System.currentTimeMillis() < deadlineMs) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            Thread.sleep(10L);
+        }
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertEquals("Timed out waiting for async repository callbacks", expectedCount, completedCount.get());
+    }
+
+    private static EveBackendClient.AppConfigResult buildConfig(String channelName) throws Exception {
+        JSONObject obj = new JSONObject();
+        obj.put("maintenanceMode", false);
+        obj.put("announcementChannelName", channelName);
+        obj.put("serverTime", 1_760_000_000_000L);
+        return EveBackendClient.AppConfigResult.fromJson(obj);
+    }
+
+    private static JSONObject buildBannersRoot(String title) throws Exception {
+        JSONObject banner = new JSONObject();
+        banner.put("id", "b1");
+        banner.put("title", title);
+        banner.put("imageUrl", "https://example.com/banner.png");
+        banner.put("active", true);
+        JSONArray arr = new JSONArray();
+        arr.put(banner);
+        JSONObject root = new JSONObject();
+        root.put("data", arr);
+        return root;
+    }
+
+    @Test
+    public void concurrentFetchAppConfigAndLoadActiveBanners_coalesceAndRespectTtlAndInvalidation() throws Exception {
+        AtomicInteger appConfigCalls = new AtomicInteger(0);
+        AtomicInteger bannersCalls = new AtomicInteger(0);
+        CountDownLatch appConfigStarted = new CountDownLatch(1);
+        CountDownLatch bannersStarted = new CountDownLatch(1);
+        CountDownLatch releaseAppConfig = new CountDownLatch(1);
+        CountDownLatch releaseBanners = new CountDownLatch(1);
+
+        EveExamRepository.BackendGateway gateway = new EveExamRepository.BackendGateway() {
+            @Override
+            public EveBackendClient.AppConfigResult fetchPublicAppConfig() throws EveBackendClient.BackendException {
+                int count = appConfigCalls.incrementAndGet();
+                appConfigStarted.countDown();
+                if (count == 1) {
+                    try {
+                        releaseAppConfig.await(3, TimeUnit.SECONDS);
+                    } catch (InterruptedException ignored) {
+                    }
+                }
+                try {
+                    return buildConfig("Notice-" + count);
+                } catch (Exception e) {
+                    throw new EveBackendClient.BackendException(e.getMessage(), false, 500, "/api/app-config", "test");
+                }
+            }
+
+            @Override
+            public JSONObject getPublicJsonRoot(String path) throws EveBackendClient.BackendException {
+                int count = bannersCalls.incrementAndGet();
+                bannersStarted.countDown();
+                if (count == 1) {
+                    try {
+                        releaseBanners.await(3, TimeUnit.SECONDS);
+                    } catch (InterruptedException ignored) {
+                    }
+                }
+                try {
+                    return buildBannersRoot("Banner-" + count);
+                } catch (Exception e) {
+                    throw new EveBackendClient.BackendException(e.getMessage(), false, 500, path, "test");
+                }
+            }
+
+            @Override
+            public JSONObject getJsonRoot(String path, String firebaseIdToken) {
+                return new JSONObject();
+            }
+        };
+
+        EveExamRepository repo = new EveExamRepository(new EveBackendClient(), gateway, false, cb -> cb.onComplete(null, ""));
+
+        // 1. Concurrent callers coalesce onto 1 active /api/app-config and 1 active /api/banners request.
+        int callers = 5;
+        AtomicInteger cfgDone = new AtomicInteger(0);
+        List<String> channelNames = Collections.synchronizedList(new ArrayList<>());
+        for (int i = 0; i < callers; i++) {
+            repo.fetchAppConfig((cfg, err) -> {
+                channelNames.add(cfg != null ? cfg.announcementChannelName : "");
+                cfgDone.incrementAndGet();
+            });
+        }
+        assertTrue(appConfigStarted.await(3, TimeUnit.SECONDS));
+        releaseAppConfig.countDown();
+        awaitMainCallbacks(cfgDone, callers);
+        assertEquals(1, appConfigCalls.get());
+        assertEquals(callers, channelNames.size());
+        for (String name : channelNames) {
+            assertEquals("Notice-1", name);
+        }
+
+        AtomicInteger bannerDone = new AtomicInteger(0);
+        List<String> bannerTitles = Collections.synchronizedList(new ArrayList<>());
+        for (int i = 0; i < callers; i++) {
+            repo.loadActiveBanners((banners, err) -> {
+                bannerTitles.add(banners != null && !banners.isEmpty() ? banners.get(0).title : "");
+                bannerDone.incrementAndGet();
+            });
+        }
+        assertTrue(bannersStarted.await(3, TimeUnit.SECONDS));
+        releaseBanners.countDown();
+        awaitMainCallbacks(bannerDone, callers);
+        assertEquals(1, bannersCalls.get());
+        for (String title : bannerTitles) {
+            assertEquals("Banner-1", title);
+        }
+
+        // 2. Freshness TTL prevents duplicate network fetches on non-forced calls.
+        AtomicInteger ttlDone = new AtomicInteger(0);
+        repo.fetchAppConfig((cfg, err) -> ttlDone.incrementAndGet());
+        repo.loadActiveBanners((banners, err) -> ttlDone.incrementAndGet());
+        awaitMainCallbacks(ttlDone, 2);
+        assertEquals(1, appConfigCalls.get());
+        assertEquals(1, bannersCalls.get());
+
+        // 3. forceRefresh = true bypasses TTL.
+        AtomicInteger forceDone = new AtomicInteger(0);
+        repo.fetchAppConfig(true, (cfg, err) -> {
+            assertEquals("Notice-2", cfg.announcementChannelName);
+            forceDone.incrementAndGet();
+        });
+        repo.loadActiveBanners(true, (banners, err) -> {
+            assertEquals("Banner-2", banners.get(0).title);
+            forceDone.incrementAndGet();
+        });
+        awaitMainCallbacks(forceDone, 2);
+        assertEquals(2, appConfigCalls.get());
+        assertEquals(2, bannersCalls.get());
+
+        // 4. Admin mutation invalidations reset TTLs and trigger fresh backend fetches.
+        repo.invalidateMemoryCachesOnAdminMutation(true);
+        repo.invalidateContentCachesOnAdminMutation();
+        AtomicInteger invalidDone = new AtomicInteger(0);
+        repo.fetchAppConfig((cfg, err) -> {
+            assertEquals("Notice-3", cfg.announcementChannelName);
+            invalidDone.incrementAndGet();
+        });
+        repo.loadActiveBanners((banners, err) -> {
+            assertEquals("Banner-3", banners.get(0).title);
+            invalidDone.incrementAndGet();
+        });
+        awaitMainCallbacks(invalidDone, 2);
+        assertEquals(3, appConfigCalls.get());
+        assertEquals(3, bannersCalls.get());
+
+        // 5. Expired TTL triggers fresh backend fetches on non-forced calls.
+        repo.expireStartupTtlsForTest();
+        AtomicInteger expiredDone = new AtomicInteger(0);
+        repo.fetchAppConfig((cfg, err) -> expiredDone.incrementAndGet());
+        repo.loadActiveBanners((banners, err) -> expiredDone.incrementAndGet());
+        awaitMainCallbacks(expiredDone, 2);
+        assertEquals(4, appConfigCalls.get());
+        assertEquals(4, bannersCalls.get());
+    }
+
+    @Test
+    public void coldGetCachedAnnouncementChannelSummary_isPureInMemoryBeforeHydration() throws Exception {
+        long oldSeenMs = 1_000L;
+        appContext.getSharedPreferences("eve_exam_catalog_cache", Context.MODE_PRIVATE)
+                .edit()
+                .putLong("last_seen_announcement_ms", oldSeenMs)
+                .commit();
+
+        JSONArray broadcasts = new JSONArray();
+        JSONObject bc = new JSONObject();
+        bc.put("id", "bc1");
+        bc.put("title", "Mock Schedule");
+        bc.put("message", "Live today");
+        bc.put("sentAt", 5_000L);
+        broadcasts.put(bc);
+
+        JSONArray polls = new JSONArray();
+        JSONObject poll = new JSONObject();
+        poll.put("id", "p1");
+        poll.put("question", "Ready?");
+        JSONArray opts = new JSONArray();
+        opts.put("Yes");
+        opts.put("No");
+        poll.put("options", opts);
+        poll.put("active", true);
+        poll.put("createdAt", 6_000L);
+        polls.put(poll);
+
+        appContext.getSharedPreferences("eve_student_swr_cache", Context.MODE_PRIVATE)
+                .edit()
+                .putString("app_config", buildConfig("EVE Broadcasts").toJson().toString())
+                .putString("broadcasts_all", broadcasts.toString())
+                .putString("polls_active", polls.toString())
+                .commit();
+
+        EveExamRepository.BackendGateway noopGateway = new EveExamRepository.BackendGateway() {
+            @Override public EveBackendClient.AppConfigResult fetchPublicAppConfig() { return null; }
+            @Override public JSONObject getPublicJsonRoot(String path) { return new JSONObject(); }
+            @Override public JSONObject getJsonRoot(String path, String firebaseIdToken) { return new JSONObject(); }
+        };
+
+        EveExamRepository repo = new EveExamRepository(new EveBackendClient(), noopGateway, false, cb -> cb.onComplete(null, ""));
+
+        AtomicInteger prefsLookupCount = new AtomicInteger(0);
+        ApplicationLoader.applicationContext = new ContextWrapper(appContext) {
+            @Override
+            public SharedPreferences getSharedPreferences(String name, int mode) {
+                prefsLookupCount.incrementAndGet();
+                return super.getSharedPreferences(name, mode);
+            }
+        };
+
+        try {
+            // Cold call before background hydration: zero disk/prefs reads, returns null cleanly.
+            assertNull(repo.getCachedAnnouncementChannelSummary());
+            assertEquals(0, prefsLookupCount.get());
+        } finally {
+            ApplicationLoader.applicationContext = appContext;
+        }
+
+        // Background hydration populates cachedChannelSummary in memory.
+        repo.hydrateFromDiskCache();
+        EveExamRepository.AnnouncementChannelSummary hydrated = repo.getCachedAnnouncementChannelSummary();
+        assertNotNull(hydrated);
+        assertEquals("EVE Broadcasts", hydrated.channelName);
+        assertEquals("Poll: Ready?", hydrated.latestPreview);
+        assertEquals(2, hydrated.unreadCount);
+    }
+
+    @Test
+    public void concurrentLoadAnnouncementChannelSummary_reusesFetchAppConfigWithoutDeadlock() throws Exception {
+        AtomicInteger appConfigCalls = new AtomicInteger(0);
+        AtomicInteger broadcastsCalls = new AtomicInteger(0);
+        AtomicInteger pollsCalls = new AtomicInteger(0);
+        CountDownLatch appConfigGate = new CountDownLatch(1);
+        CountDownLatch appConfigEntered = new CountDownLatch(1);
+
+        EveExamRepository.BackendGateway gateway = new EveExamRepository.BackendGateway() {
+            @Override
+            public EveBackendClient.AppConfigResult fetchPublicAppConfig() throws EveBackendClient.BackendException {
+                appConfigCalls.incrementAndGet();
+                appConfigEntered.countDown();
+                try {
+                    appConfigGate.await(3, TimeUnit.SECONDS);
+                } catch (InterruptedException ignored) {
+                }
+                try {
+                    return buildConfig("EVE Notices");
+                } catch (Exception e) {
+                    throw new EveBackendClient.BackendException(e.getMessage(), false, 500, "/api/app-config", "test");
+                }
+            }
+
+            @Override
+            public JSONObject getPublicJsonRoot(String path) {
+                return new JSONObject();
+            }
+
+            @Override
+            public JSONObject getJsonRoot(String path, String firebaseIdToken) throws EveBackendClient.BackendException {
+                try {
+                    if (path.startsWith("/api/broadcasts")) {
+                        broadcastsCalls.incrementAndGet();
+                        JSONObject bc = new JSONObject();
+                        bc.put("id", "b1");
+                        bc.put("title", "Update");
+                        bc.put("message", "Exam live");
+                        bc.put("sentAt", 10_000L);
+                        JSONArray arr = new JSONArray();
+                        arr.put(bc);
+                        JSONObject root = new JSONObject();
+                        root.put("data", arr);
+                        return root;
+                    }
+                    if (path.startsWith("/api/polls")) {
+                        pollsCalls.incrementAndGet();
+                        JSONObject p = new JSONObject();
+                        p.put("id", "poll1");
+                        p.put("question", "Mock difficulty?");
+                        JSONArray opts = new JSONArray();
+                        opts.put("Easy");
+                        opts.put("Moderate");
+                        p.put("options", opts);
+                        p.put("active", true);
+                        p.put("createdAt", 20_000L);
+                        JSONArray arr = new JSONArray();
+                        arr.put(p);
+                        JSONObject root = new JSONObject();
+                        root.put("data", arr);
+                        return root;
+                    }
+                    return new JSONObject();
+                } catch (Exception e) {
+                    throw new EveBackendClient.BackendException(e.getMessage(), false, 500, path, "test");
+                }
+            }
+        };
+
+        EveExamRepository repo = new EveExamRepository(
+                new EveBackendClient(),
+                gateway,
+                false,
+                cb -> cb.onComplete("fake-firebase-token", ""));
+
+        int summaryCallers = 8;
+        AtomicInteger completed = new AtomicInteger(0);
+        List<EveExamRepository.AnnouncementChannelSummary> summaries = Collections.synchronizedList(new ArrayList<>());
+
+        repo.fetchAppConfig((cfg, err) -> {
+            assertNotNull(cfg);
+            assertEquals("EVE Notices", cfg.announcementChannelName);
+            completed.incrementAndGet();
+        });
+        for (int i = 0; i < summaryCallers; i++) {
+            repo.loadAnnouncementChannelSummary((summary, err) -> {
+                summaries.add(summary);
+                completed.incrementAndGet();
+            });
+        }
+
+        assertTrue(appConfigEntered.await(3, TimeUnit.SECONDS));
+        appConfigGate.countDown();
+        awaitMainCallbacks(completed, 1 + summaryCallers);
+
+        assertEquals(1, appConfigCalls.get());
+        assertEquals(1, broadcastsCalls.get());
+        assertEquals(1, pollsCalls.get());
+        assertEquals(summaryCallers, summaries.size());
+        for (EveExamRepository.AnnouncementChannelSummary s : summaries) {
+            assertNotNull(s);
+            assertEquals("EVE Notices", s.channelName);
+            assertEquals("Poll: Mock difficulty?", s.latestPreview);
+            assertEquals(2, s.unreadCount);
+        }
+    }
+
+    @Test
+    public void eveAuthManager_deferredInitDoesNotRunSynchronouslyOnGetEffectiveUiUserId() throws Exception {
+        EveUserProfile profile = new EveUserProfile(
+                "uid-123",
+                "EVE-999",
+                "Test Student",
+                "student@example.com",
+                "",
+                "google",
+                true,
+                EveUserProfile.STATUS_ACTIVE,
+                false,
+                "student99",
+                "SSC",
+                "",
+                1000L,
+                1000L,
+                1000L,
+                true);
+        appContext.getSharedPreferences("eve_auth_session", Context.MODE_PRIVATE)
+                .edit()
+                .putString("cached_profile_json", profile.toJson().toString())
+                .commit();
+
+        Field instanceField = EveAuthManager.class.getDeclaredField("instance");
+        instanceField.setAccessible(true);
+        Field initializedField = EveAuthManager.class.getDeclaredField("initialized");
+        initializedField.setAccessible(true);
+
+        Object previousInstance = instanceField.get(null);
+        try {
+            instanceField.set(null, null);
+            EveAuthManager manager = EveAuthManager.getInstance();
+            assertFalse("Constructor must not eagerly initialize Firebase", initializedField.getBoolean(manager));
+
+            String uiUserId = manager.getEffectiveUiUserId();
+            assertEquals("EVE-999", uiUserId);
+            assertFalse("getEffectiveUiUserId must stay fast and not trigger sync Firebase init", initializedField.getBoolean(manager));
+        } finally {
+            instanceField.set(null, previousInstance);
+        }
+    }
+}
