@@ -137,6 +137,7 @@ public final class EveExamRepository {
     private final AsyncTokenProvider asyncTokenProvider;
 
     private final Object appConfigLock = new Object();
+    private final Object hydrationLock = new Object();
     private boolean appConfigInFlight = false;
     private final List<ApiCallback<EveBackendClient.AppConfigResult>> appConfigWaiters = new ArrayList<>();
     private final List<ApiCallback<EveBackendClient.AppConfigResult>> appConfigWorkerWaiters = new ArrayList<>();
@@ -243,8 +244,9 @@ public final class EveExamRepository {
             if (Looper.myLooper() == Looper.getMainLooper()) {
                 ioExecutor.execute(() -> {
                     hydrateFromDiskCache();
-                    if (currentResult != null) {
-                        notifyListeners(currentResult);
+                    EveExamModels.ExamCatalogResult hydrated = currentResult;
+                    if (hydrated != null && hydrated.state == EveExamModels.LoadState.LOADED) {
+                        notifyListeners(hydrated);
                     }
                 });
             } else {
@@ -414,64 +416,85 @@ public final class EveExamRepository {
         }
     }
 
+    public boolean isDiskHydrated() {
+        return diskHydrated;
+    }
+
     void hydrateFromDiskCache() {
-        long hydrateStartMs = android.os.SystemClock.elapsedRealtime();
-        try {
-            String bannersRaw = getSwrJson("banners_home");
-            if (!bannersRaw.isEmpty()) {
-                List<EveAdminModels.BannerItem> bList = EveAdminModels.BannerItem.parseList(new JSONArray(bannersRaw));
-                List<EveAdminModels.BannerItem> activeBanners = new ArrayList<>();
-                for (EveAdminModels.BannerItem b : bList) {
-                    if (b != null && b.active) activeBanners.add(b);
+        synchronized (hydrationLock) {
+            if (diskHydrated) {
+                return;
+            }
+            long hydrateStartMs = android.os.SystemClock.elapsedRealtime();
+            Future<?> bannersFuture = fanoutExecutor.submit(() -> {
+                try {
+                    String bannersRaw = getSwrJson("banners_home");
+                    if (!bannersRaw.isEmpty()) {
+                        List<EveAdminModels.BannerItem> bList = EveAdminModels.BannerItem.parseList(new JSONArray(bannersRaw));
+                        List<EveAdminModels.BannerItem> activeBanners = new ArrayList<>();
+                        for (EveAdminModels.BannerItem b : bList) {
+                            if (b != null && b.active) activeBanners.add(b);
+                        }
+                        if (!activeBanners.isEmpty()) {
+                            cachedBanners = Collections.unmodifiableList(activeBanners);
+                        }
+                    }
+                } catch (Throwable t) {
+                    EveErrorReporter.report("EveExamRepository", "hydrateFromDiskCache banners failed", t);
                 }
-                if (!activeBanners.isEmpty()) {
-                    cachedBanners = Collections.unmodifiableList(activeBanners);
+            });
+            Future<?> summaryDepsFuture = fanoutExecutor.submit(() -> {
+                try {
+                    String cfgRaw = getSwrJson("app_config");
+                    if (!cfgRaw.isEmpty()) {
+                        cachedAppConfig = EveBackendClient.AppConfigResult.fromJson(new JSONObject(cfgRaw));
+                    }
+                } catch (Throwable t) {
+                    EveErrorReporter.report("EveExamRepository", "hydrateFromDiskCache appConfig failed", t);
                 }
+                long lastSeenMs = 0L;
+                try {
+                    lastSeenMs = getLastSeenAnnouncementMs();
+                } catch (Throwable t) {
+                    EveErrorReporter.report("EveExamRepository", "hydrateFromDiskCache lastSeen failed", t);
+                }
+                try {
+                    List<EveExamModels.BroadcastItem> bcs = getCachedBroadcasts();
+                    if (!bcs.isEmpty()) {
+                        cachedBroadcasts = Collections.unmodifiableList(bcs);
+                    }
+                } catch (Throwable t) {
+                    EveErrorReporter.report("EveExamRepository", "hydrateFromDiskCache broadcasts failed", t);
+                }
+                try {
+                    List<EvePollModel> polls = getCachedActivePolls();
+                    if (!polls.isEmpty()) {
+                        cachedActivePolls = Collections.unmodifiableList(polls);
+                    }
+                } catch (Throwable t) {
+                    EveErrorReporter.report("EveExamRepository", "hydrateFromDiskCache polls failed", t);
+                }
+                if (cachedAppConfig != null || !cachedBroadcasts.isEmpty() || !cachedActivePolls.isEmpty()) {
+                    cachedChannelSummary = buildChannelSummary(cachedAppConfig, cachedBroadcasts, cachedActivePolls, lastSeenMs);
+                }
+            });
+            hydrateExamCatalogFromDisk();
+            try {
+                bannersFuture.get();
+            } catch (Throwable ignored) {
             }
-        } catch (Throwable t) {
-            EveErrorReporter.report("EveExamRepository", "hydrateFromDiskCache banners failed", t);
-        }
-        try {
-            String cfgRaw = getSwrJson("app_config");
-            if (!cfgRaw.isEmpty()) {
-                cachedAppConfig = EveBackendClient.AppConfigResult.fromJson(new JSONObject(cfgRaw));
+            try {
+                summaryDepsFuture.get();
+            } catch (Throwable ignored) {
             }
-        } catch (Throwable t) {
-            EveErrorReporter.report("EveExamRepository", "hydrateFromDiskCache appConfig failed", t);
-        }
-        long lastSeenMs = 0L;
-        try {
-            lastSeenMs = getLastSeenAnnouncementMs();
-        } catch (Throwable t) {
-            EveErrorReporter.report("EveExamRepository", "hydrateFromDiskCache lastSeen failed", t);
-        }
-        try {
-            List<EveExamModels.BroadcastItem> bcs = getCachedBroadcasts();
-            if (!bcs.isEmpty()) {
-                cachedBroadcasts = Collections.unmodifiableList(bcs);
+            diskHydrated = true;
+            long launchStart = EveAuthManager.getInstance().getLaunchCreateStartElapsedMs();
+            if (launchStart > 0L) {
+                long nowElapsed = android.os.SystemClock.elapsedRealtime();
+                long sinceLaunch = Math.max(0L, nowElapsed - launchStart);
+                FileLog.d("[EVE_STARTUP] repo_disk_hydrated_ms=" + sinceLaunch
+                        + " duration_ms=" + Math.max(0L, nowElapsed - hydrateStartMs));
             }
-        } catch (Throwable t) {
-            EveErrorReporter.report("EveExamRepository", "hydrateFromDiskCache broadcasts failed", t);
-        }
-        try {
-            List<EvePollModel> polls = getCachedActivePolls();
-            if (!polls.isEmpty()) {
-                cachedActivePolls = Collections.unmodifiableList(polls);
-            }
-        } catch (Throwable t) {
-            EveErrorReporter.report("EveExamRepository", "hydrateFromDiskCache polls failed", t);
-        }
-        if (cachedAppConfig != null || !cachedBroadcasts.isEmpty() || !cachedActivePolls.isEmpty()) {
-            cachedChannelSummary = buildChannelSummary(cachedAppConfig, cachedBroadcasts, cachedActivePolls, lastSeenMs);
-        }
-        hydrateExamCatalogFromDisk();
-        diskHydrated = true;
-        long launchStart = EveAuthManager.getInstance().getLaunchCreateStartElapsedMs();
-        if (launchStart > 0L) {
-            long nowElapsed = android.os.SystemClock.elapsedRealtime();
-            long sinceLaunch = Math.max(0L, nowElapsed - launchStart);
-            FileLog.d("[EVE_STARTUP] repo_disk_hydrated_ms=" + sinceLaunch
-                    + " duration_ms=" + Math.max(0L, nowElapsed - hydrateStartMs));
         }
     }
 
@@ -601,7 +624,7 @@ public final class EveExamRepository {
         if (!loading.compareAndSet(false, true)) {
             return;
         }
-        if (currentResult.exams.isEmpty()) {
+        if (diskHydrated && currentResult.exams.isEmpty() && currentResult.state != EveExamModels.LoadState.LOADING) {
             publishResult(new EveExamModels.ExamCatalogResult(EveExamModels.LoadState.LOADING, currentResult.exams, ""));
         }
 

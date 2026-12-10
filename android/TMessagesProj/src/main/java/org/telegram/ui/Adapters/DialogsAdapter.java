@@ -698,6 +698,13 @@ public class DialogsAdapter extends RecyclerListView.SelectionAdapter implements
 
     }
 
+    public void applyImmediateUpdate() {
+        updateListPending = false;
+        isCalculatingDiff = false;
+        updateItemList();
+        super.notifyDataSetChanged();
+    }
+
     @Override
     public void notifyDataSetChanged() {
         if (isCalculatingDiff) {

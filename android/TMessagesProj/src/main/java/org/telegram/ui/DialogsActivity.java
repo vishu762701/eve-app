@@ -438,9 +438,14 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             }
             eveHomeBanners = loaded;
             if (viewPages != null) {
+                boolean hasBoundCatalog = lastBoundExamCatalogResult != null && lastBoundExamCatalogResult.state == EveExamModels.LoadState.LOADED;
                 for (ViewPage vp : viewPages) {
                     if (vp != null && vp.dialogsAdapter != null) {
-                        vp.dialogsAdapter.updateList(null);
+                        if (hasBoundCatalog) {
+                            vp.dialogsAdapter.updateList(null);
+                        } else {
+                            vp.dialogsAdapter.applyImmediateUpdate();
+                        }
                     }
                 }
             }
@@ -460,9 +465,14 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             }
             eveAnnouncementChannel = summary;
             if (viewPages != null) {
+                boolean hasBoundCatalog = lastBoundExamCatalogResult != null && lastBoundExamCatalogResult.state == EveExamModels.LoadState.LOADED;
                 for (ViewPage vp : viewPages) {
                     if (vp != null && vp.dialogsAdapter != null) {
-                        vp.dialogsAdapter.updateList(null);
+                        if (hasBoundCatalog) {
+                            vp.dialogsAdapter.updateList(null);
+                        } else {
+                            vp.dialogsAdapter.applyImmediateUpdate();
+                        }
                     }
                 }
             }
@@ -608,6 +618,8 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         if (summaryChanged) {
             eveAnnouncementChannel = cachedSummary;
         }
+        boolean hadBoundLoadedCatalog = lastBoundExamCatalogResult != null
+                && lastBoundExamCatalogResult.state == EveExamModels.LoadState.LOADED;
         boolean catalogChanged = !areExamCatalogResultsEqual(lastBoundExamCatalogResult, result);
         if (!catalogChanged && !bannersChanged && !summaryChanged) {
             return;
@@ -621,6 +633,9 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                 FileLog.d("[EVE_STARTUP] exams_hydrated_ms=" + delta + " count=" + (result.exams != null ? result.exams.size() : 0));
             }
         }
+        boolean isInitialColdHydration = !hadBoundLoadedCatalog
+                && result != null
+                && result.state == EveExamModels.LoadState.LOADED;
         for (ViewPage viewPage : viewPages) {
             if (viewPage == null) {
                 continue;
@@ -629,7 +644,11 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                 viewPage.progressView.setVisibility(View.GONE);
             }
             if (viewPage.dialogsAdapter != null) {
-                viewPage.dialogsAdapter.updateList(null);
+                if (isInitialColdHydration) {
+                    viewPage.dialogsAdapter.applyImmediateUpdate();
+                } else {
+                    viewPage.dialogsAdapter.updateList(null);
+                }
             }
         }
     }
@@ -3165,6 +3184,10 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             repo.addListener(this);
             eveHomeBanners = repo.getCachedBanners();
             eveAnnouncementChannel = repo.getCachedAnnouncementChannelSummary();
+            EveExamModels.ExamCatalogResult initialCatalog = repo.getCurrentResult();
+            if (initialCatalog != null && initialCatalog.state == EveExamModels.LoadState.LOADED) {
+                lastBoundExamCatalogResult = initialCatalog;
+            }
             repo.loadExams(false);
             loadEveHomeBanners(false);
         }
@@ -3669,7 +3692,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                     }
                 }
                 if (viewPages[0] != null) {
-                    viewPages[0].listView.setEmptyView(folderId == 0 ? viewPages[0].progressView : null);
+                    viewPages[0].listView.setEmptyView(folderId == 0 && !isEveExamsMode() ? viewPages[0].progressView : null);
                     showSearch(false, false, true);
                 }
                 updateProxyButton(false, false);
@@ -4374,6 +4397,9 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                     }
                 }
             };
+            if (isEveExamsMode() && viewPage.dialogsItemAnimator != null) {
+                viewPage.dialogsItemAnimator.setSupportsChangeAnimations(false);
+            }
             viewPage.listView.setVerticalScrollBarEnabled(true);
             viewPage.listView.setInstantClick(true);
             viewPage.layoutManager = new LinearLayoutManager(context) {
@@ -4994,9 +5020,24 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                 viewPage.dialogsAdapter.setOpenedDialogId(openedDialogId.dialogId);
             }
             viewPage.dialogsAdapter.setArchivedPullDrawable(viewPage.pullForegroundDrawable);
+            if (isEveExamsMode()) {
+                EveExamRepository repo = EveExamRepository.getInstance();
+                java.util.List<org.telegram.ui.eve.admin.EveAdminModels.BannerItem> cachedBanners = repo.getCachedBanners();
+                if (cachedBanners != null && !cachedBanners.isEmpty()) {
+                    eveHomeBanners = cachedBanners;
+                }
+                EveExamRepository.AnnouncementChannelSummary cachedSummary = repo.getCachedAnnouncementChannelSummary();
+                if (cachedSummary != null) {
+                    eveAnnouncementChannel = cachedSummary;
+                }
+                EveExamModels.ExamCatalogResult currentCatalog = repo.getCurrentResult();
+                if (currentCatalog != null && currentCatalog.state == EveExamModels.LoadState.LOADED) {
+                    lastBoundExamCatalogResult = currentCatalog;
+                }
+            }
             viewPage.listView.setAdapter(viewPage.dialogsAdapter);
 
-            viewPage.listView.setEmptyView(folderId == 0 && communityId == 0 ? viewPage.progressView : null);
+            viewPage.listView.setEmptyView(folderId == 0 && communityId == 0 && !isEveExamsMode() ? viewPage.progressView : null);
             viewPage.scrollHelper = new RecyclerAnimationScrollHelper(viewPage.listView, viewPage.layoutManager);
             viewPage.scrollHelper.forceUseStableId = true;
             viewPage.scrollHelper.isDialogs = true;
@@ -10503,7 +10544,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             }
         }
         try {
-            viewPage.listView.setEmptyView(folderId == 0 && communityId == 0 ? viewPage.progressView : null);
+            viewPage.listView.setEmptyView(folderId == 0 && communityId == 0 && !isEveExamsMode() ? viewPage.progressView : null);
         } catch (Exception e) {
             FileLog.e(e);
         }
