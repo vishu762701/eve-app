@@ -96,6 +96,20 @@ public class EveAdminExamPromptFragment extends BaseFragment {
     private String recentGenResultTitle = "";
     private String recentGenResultStatus = "";
 
+    public static void openPicker(
+            @Nullable BaseFragment fragment,
+            @Nullable List<EveAdminModels.AdminExamItem> exams,
+            @Nullable Runnable onGenerated) {
+        if (fragment == null) return;
+        EveAdminUiChrome.safePresentFragment(fragment, new EveAdminExamPickerFragment(
+                "Generate Mock Test",
+                "Pick exam",
+                EveAdminControlCenterActivity.KEY_LAST_PROMPT_EXAM_ID,
+                exams,
+                (pickerFragment, picked, allExams) -> EveAdminUiChrome.safePresentFragment(pickerFragment,
+                        new EveAdminExamPromptFragment(picked, allExams, onGenerated), true)));
+    }
+
     public EveAdminExamPromptFragment(
             EveAdminModels.AdminExamItem exam,
             @Nullable List<EveAdminModels.AdminExamItem> allExams,

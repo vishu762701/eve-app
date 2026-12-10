@@ -38,9 +38,8 @@ public class EveAdminChromeT7Test {
         ClassLoader cl = EveAdminChromeT7Test.class.getClassLoader();
         String[] requiredClasses = {
                 "org.telegram.ui.eve.admin.EveAdminDialogUi",
-                "org.telegram.ui.eve.admin.EveAdminExamDialogs",
+                "org.telegram.ui.eve.admin.EveAdminExamEditorFragment",
                 "org.telegram.ui.eve.admin.EveAdminQuestionDialogs",
-                "org.telegram.ui.eve.admin.EveAdminOperationsDialogs",
                 "org.telegram.ui.eve.admin.EveAdminAvatarChrome",
                 "org.telegram.ui.eve.admin.EveAdminFormatting",
                 "org.telegram.ui.eve.admin.EveAdminRepoCore",

@@ -308,7 +308,7 @@ public class EveAdminApiUsageFragment extends BaseFragment {
                 BulletinFactory.of(this).createSimpleBulletin(R.raw.info, "No recent generation jobs recorded.").show();
                 return;
             }
-            EveAdminDialogs.showGenerationJobsDialog(this, repo, generationJobs, this::reload);
+            EveAdminDialogUi.showGenerationJobsSheet(this, repo, generationJobs, this::reload);
         }
     }
 }

@@ -513,6 +513,47 @@ public final class EveAdminDialogUi {
         fragment.showDialog(builder.create());
     }
 
+    public static void showGenerationJobsSheet(
+            @Nullable BaseFragment fragment,
+            @Nullable EveAdminRepository repo,
+            @Nullable java.util.List<EveAdminModels.GenerationJobItem> generationJobs,
+            @Nullable Runnable onRetried) {
+        if (fragment == null || repo == null) return;
+        Activity act = fragment.getParentActivity();
+        if (act == null) return;
+        if (generationJobs == null || generationJobs.isEmpty()) {
+            BulletinFactory.of(fragment).createSimpleBulletin(R.raw.info, "No recent generation jobs.").show();
+            return;
+        }
+        CharSequence[] labels = new CharSequence[generationJobs.size()];
+        int[] icons = new int[generationJobs.size()];
+        for (int i = 0; i < generationJobs.size(); i++) {
+            EveAdminModels.GenerationJobItem j = generationJobs.get(i);
+            labels[i] = "[" + j.status + "] " + j.examId + (j.retryable ? " (Tap to Retry)" : "");
+            icons[i] = j.retryable ? R.drawable.msg_retry : R.drawable.msg_info;
+        }
+        showIconActionSheet(
+                fragment,
+                "Generation Jobs",
+                labels,
+                icons,
+                idx -> {
+                    EveAdminModels.GenerationJobItem j = generationJobs.get(idx);
+                    if (!j.retryable) {
+                        showTextDialog(fragment, "Job " + j.id, "Status: " + j.status + "\nCategory: " + j.errorCategory);
+                        return;
+                    }
+                    EveAdminRepository.ResultCallback<Void> cb = callback(fragment, ignored -> {
+                        BulletinFactory.of(fragment).createSimpleBulletin(R.raw.contact_check, "Job retried.").show();
+                        if (onRetried != null) onRetried.run();
+                    });
+                    repo.runWithAdminToken(cb, token -> {
+                        repo.retryGenerationJob(token, j.id);
+                        repo.postSuccess(cb, null);
+                    });
+                });
+    }
+
     static <T> EveAdminRepository.ResultCallback<T> callback(BaseFragment fragment, Consumer<T> onSuccess) {
         return new EveAdminRepository.ResultCallback<T>() {
             @Override

@@ -773,9 +773,9 @@ public class EveAdminControlCenterTest {
         assertEquals("ex-1", filteredPicker.get(0).id);
 
         for (String splitCls : new String[] {
-                "org.telegram.ui.eve.admin.EveAdminExamDialogs",
+                "org.telegram.ui.eve.admin.EveAdminExamEditorFragment",
                 "org.telegram.ui.eve.admin.EveAdminQuestionDialogs",
-                "org.telegram.ui.eve.admin.EveAdminOperationsDialogs",
+                "org.telegram.ui.eve.admin.EveAdminDialogUi",
                 "org.telegram.ui.eve.admin.EveAdminFormatting",
                 "org.telegram.ui.eve.admin.EveAdminAvatarChrome",
                 "org.telegram.ui.eve.admin.EveAdminExamModels",

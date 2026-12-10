@@ -773,8 +773,8 @@ public class EveStudentExamExecutionTest {
 
         String[] cats = new String[] { "General", "OBC", "SC", "ST", "EWS" };
         String[] rawVals = new String[] { "115", "105.5", "", "abc", "108" };
-        assertTrue(org.telegram.ui.eve.admin.EveAdminExamDialogs.buildCutoffOverrideMap(false, cats, rawVals).isEmpty());
-        Map<String, Double> builtManual = org.telegram.ui.eve.admin.EveAdminExamDialogs.buildCutoffOverrideMap(true, cats, rawVals);
+        assertTrue(org.telegram.ui.eve.admin.EveAdminExamEditorFragment.buildCutoffOverrideMap(false, cats, rawVals).isEmpty());
+        Map<String, Double> builtManual = org.telegram.ui.eve.admin.EveAdminExamEditorFragment.buildCutoffOverrideMap(true, cats, rawVals);
         assertEquals(Double.valueOf(115.0), builtManual.get("General"));
         assertEquals(Double.valueOf(105.5), builtManual.get("OBC"));
         assertEquals(Double.valueOf(108.0), builtManual.get("EWS"));

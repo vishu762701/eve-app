@@ -437,7 +437,7 @@ public class EveAdminInsightsAndSystemFragment extends BaseFragment {
                 runAiProbe();
                 break;
             case ID_FAILED_JOBS:
-                EveAdminDialogs.showGenerationJobsDialog(this, repo, generationJobs, this::loadLiveHealth);
+                EveAdminDialogUi.showGenerationJobsSheet(this, repo, generationJobs, this::loadLiveHealth);
                 break;
             default:
                 if (item.id >= BASE_GAP_EXAM_ID && contentGaps != null) {

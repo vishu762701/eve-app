@@ -238,9 +238,8 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
                                 EveAdminUiChrome.safePresentFragment(EveAdminGeneratedTestsFragment.this, new EveAdminExamPromptFragment(
                                         scopedExam, exams, EveAdminGeneratedTestsFragment.this::reload));
                             } else {
-                                EveAdminDialogs.showGenerateTestDialog(
+                                EveAdminExamPromptFragment.openPicker(
                                         EveAdminGeneratedTestsFragment.this,
-                                        repo,
                                         exams,
                                         EveAdminGeneratedTestsFragment.this::reload);
                             }
