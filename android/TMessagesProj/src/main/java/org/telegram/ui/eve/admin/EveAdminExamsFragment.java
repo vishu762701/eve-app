@@ -168,8 +168,9 @@ public class EveAdminExamsFragment extends BaseFragment {
                         } else if (id == MENU_REORDER) {
                             toggleReorderMode(!reorderMode);
                         } else if (id == MENU_ADD) {
-                            EveAdminDialogs.showCreateOrEditExamDialog(
-                                    EveAdminExamsFragment.this, repo, null, EveAdminExamsFragment.this::reload);
+                            EveAdminUiChrome.safePresentFragment(
+                                    EveAdminExamsFragment.this,
+                                    EveAdminExamEditorFragment.forCreateExam(EveAdminExamsFragment.this::reload));
                         }
                     }
                 },
@@ -564,7 +565,7 @@ public class EveAdminExamsFragment extends BaseFragment {
         options.add(R.drawable.msg_list, "Mock Tests", () ->
                 EveAdminUiChrome.safePresentFragment(this, new EveAdminGeneratedTestsFragment(exam)));
         options.add(R.drawable.msg_edit, "Edit Settings", () ->
-                EveAdminDialogs.showCreateOrEditExamDialog(this, repo, exam, this::reload));
+                EveAdminUiChrome.safePresentFragment(this, EveAdminExamEditorFragment.forEditExam(exam, this::reload)));
         options.add(canPublish ? R.drawable.msg_select : R.drawable.msg_block,
                 canPublish ? "Publish Live" : "Pause Exam",
                 () -> quickToggleExamPublish(exam, canPublish ? "live" : "paused"));

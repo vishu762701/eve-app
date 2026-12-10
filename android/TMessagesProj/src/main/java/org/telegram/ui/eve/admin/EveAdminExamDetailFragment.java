@@ -696,7 +696,8 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 showSyllabusActions();
                 break;
             case ID_EDIT_SETTINGS:
-                EveAdminDialogs.showCreateOrEditExamDialog(this, repo, exam, this::notifyParentAndReload);
+                EveAdminUiChrome.safePresentFragment(
+                        this, EveAdminExamEditorFragment.forEditExam(exam, this::notifyParentAndReload));
                 break;
             case ID_AUTO_GEN_SWITCH:
                 if (EveAdminDialogUi.isNotificationsSwitchTap(view, x)) {
@@ -730,7 +731,8 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 EveAdminUiChrome.safePresentFragment(this, new EveAdminLeaderboardThemeFragment(exam, this::notifyParentAndReload));
                 break;
             case ID_ADD_SUB_EXAM:
-                EveAdminDialogs.showCreateSubExamDialog(this, repo, exam, this::notifyParentAndReload);
+                EveAdminUiChrome.safePresentFragment(
+                        this, EveAdminExamEditorFragment.forCreateSubExam(exam, this::notifyParentAndReload));
                 break;
             default:
                 if (item.id >= BASE_SUB_EXAM_ID) {
