@@ -90,6 +90,8 @@ public class AvatarConstructorFragment extends BaseFragment {
 
     boolean forGroup;
     private boolean eveLocalAvatarMode;
+    // EVE-SHIM: hide circular gradient background UI when picking transparent sticker/emoji visuals
+    private boolean eveHideBackgroundPicker;
     private CharSequence buttonText, lockedButtonText;
 
     public void setEveLocalAvatarMode(boolean value) {
@@ -98,6 +100,14 @@ public class AvatarConstructorFragment extends BaseFragment {
 
     public boolean isEveLocalAvatarMode() {
         return eveLocalAvatarMode;
+    }
+
+    public void setEveHideBackgroundPicker(boolean value) {
+        eveHideBackgroundPicker = value;
+    }
+
+    public boolean isEveHideBackgroundPicker() {
+        return eveHideBackgroundPicker;
     }
     private boolean buttonIsLocked;
     private ButtonWithCounterView button;
@@ -167,6 +177,7 @@ public class AvatarConstructorFragment extends BaseFragment {
     boolean isLandscapeMode;
     private TextView chooseEmojiHint;
     private TextView chooseBackgroundHint;
+    private FrameLayout backgroundContainer;
     ImageUpdater imageUpdater;
 
     public AvatarConstructorFragment(ImageUpdater imageUpdater, ImageUpdater.AvatarFor avatarFor) {
@@ -264,14 +275,14 @@ public class AvatarConstructorFragment extends BaseFragment {
                     ((MarginLayoutParams) previewView.getLayoutParams()).rightMargin = contentWidth;
                     ((MarginLayoutParams) button.getLayoutParams()).rightMargin = contentWidth + dp(16);
                     ((MarginLayoutParams) chooseBackgroundHint.getLayoutParams()).topMargin = 0;
-                    ((MarginLayoutParams) chooseEmojiHint.getLayoutParams()).topMargin = dp(10);
+                    ((MarginLayoutParams) chooseEmojiHint.getLayoutParams()).topMargin = dp(eveHideBackgroundPicker ? 4 : 10);
                 } else {
                     ((MarginLayoutParams) linearLayout.getLayoutParams()).bottomMargin = dp(64);
                     ((MarginLayoutParams) linearLayout.getLayoutParams()).leftMargin = 0;
                     ((MarginLayoutParams) previewView.getLayoutParams()).rightMargin = 0;
                     ((MarginLayoutParams) button.getLayoutParams()).rightMargin = dp(16);
                     ((MarginLayoutParams) chooseBackgroundHint.getLayoutParams()).topMargin = dp(10);
-                    ((MarginLayoutParams) chooseEmojiHint.getLayoutParams()).topMargin = dp(18);
+                    ((MarginLayoutParams) chooseEmojiHint.getLayoutParams()).topMargin = dp(eveHideBackgroundPicker ? 4 : 18);
                 }
                 boolean oldKeyboardVisible = keyboardVisible;
                 keyboardVisible = keyboardHeight >= dp(20);
@@ -428,7 +439,7 @@ public class AvatarConstructorFragment extends BaseFragment {
         chooseBackgroundHint.setGravity(Gravity.CENTER);
         linearLayout.addView(chooseBackgroundHint, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 21, 10, 21, 10));
 
-        FrameLayout backgroundContainer = new FrameLayout(getContext()) {
+        backgroundContainer = new FrameLayout(getContext()) {
 
             private Path path = new Path();
             private Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -450,6 +461,14 @@ public class AvatarConstructorFragment extends BaseFragment {
         };
         backgroundContainer.addView(backgroundSelectView = new BackgroundSelectView(getContext()));
         linearLayout.addView(backgroundContainer, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48, 0, 12, 0, 12, 0));
+
+        if (eveHideBackgroundPicker) {
+            chooseBackgroundHint.setVisibility(View.GONE);
+            backgroundContainer.setVisibility(View.GONE);
+            previewView.colorFilter = new PorterDuffColorFilter(
+                    Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, resourceProvider),
+                    PorterDuff.Mode.SRC_IN);
+        }
 
         chooseEmojiHint = new TextView(getContext());
         chooseEmojiHint.setText(getString(R.string.ChooseEmojiOrSticker));
@@ -555,7 +574,7 @@ public class AvatarConstructorFragment extends BaseFragment {
     }
 
     private boolean isLocked() {
-        if (eveLocalAvatarMode) return false;
+        if (eveLocalAvatarMode || eveHideBackgroundPicker) return false;
         if (UserConfig.getInstance(currentAccount).isPremium()) return false;
         if (previewView.backgroundGradient != null && previewView.backgroundGradient.premium || previewView.isCustomGradient) {
             return true;
@@ -931,7 +950,7 @@ public class AvatarConstructorFragment extends BaseFragment {
             canvas.save();
             int additionalH = expandedHeight - collapsedHeight;
             canvas.clipRect(0, -additionalH / 2f, getMeasuredWidth(), getMeasuredHeight() + additionalH / 2f * progressToExpand);
-            if (backgroundGradient != null) {
+            if (backgroundGradient != null && !eveHideBackgroundPicker) {
                 gradientTools.setColors(backgroundGradient.color1, backgroundGradient.color2, backgroundGradient.color3, backgroundGradient.color4);
                 gradientTools.setBounds(cx - size, cy - size, cx + size, cy + size);
                 if (changeBackgroundProgress != 1f) {
@@ -950,22 +969,24 @@ public class AvatarConstructorFragment extends BaseFragment {
                     drawBackround(canvas, cx, cy, radius, size, gradientTools.paint);
                 }
             }
-            int imageHeight = isLandscapeMode ? (int) (radius * 2 * STICKER_DEFAULT_SCALE) : dp(70);
-            int imageHeightExpanded = (int) (getMeasuredWidth() * STICKER_DEFAULT_SCALE);
-            int imageHeightKeyboardVisible = (int) (dp(42) * STICKER_DEFAULT_SCALE);
+            float previewScale = eveHideBackgroundPicker ? 0.94f : STICKER_DEFAULT_SCALE;
+            int imageHeight = isLandscapeMode ? (int) (radius * 2 * previewScale) : dp(eveHideBackgroundPicker ? 96 : 70);
+            int imageHeightExpanded = (int) (getMeasuredWidth() * previewScale);
+            int imageHeightKeyboardVisible = (int) (dp(42) * previewScale);
             float imageSize = lerp(imageHeight, imageHeightExpanded, expandProgress.get());
             imageSize = lerp(imageSize, imageHeightKeyboardVisible, keyboardVisibleProgress);
             imageSize /= 2;
+            int innerRadius = eveHideBackgroundPicker ? 0 : (int) (imageSize * 2 * STICKER_DEFAULT_ROUND_RADIUS);
             if (backupImageView.animatedEmojiDrawable != null) {
                 if (backupImageView.animatedEmojiDrawable.getImageReceiver() != null) {
-                    backupImageView.animatedEmojiDrawable.getImageReceiver().setRoundRadius((int) (imageSize * 2 * STICKER_DEFAULT_ROUND_RADIUS));
+                    backupImageView.animatedEmojiDrawable.getImageReceiver().setRoundRadius(innerRadius);
                 }
                 backupImageView.animatedEmojiDrawable.setBounds((int) (cx - imageSize), (int) (cy - imageSize), (int) (cx + imageSize), (int) (cy + imageSize));
                 backupImageView.animatedEmojiDrawable.setColorFilter(colorFilter);
                 backupImageView.animatedEmojiDrawable.draw(canvas);
             } else {
                 backupImageView.imageReceiver.setImageCoords(cx - imageSize, cy - imageSize, imageSize * 2, imageSize * 2);
-                backupImageView.imageReceiver.setRoundRadius((int) (imageSize * 2 * STICKER_DEFAULT_ROUND_RADIUS));
+                backupImageView.imageReceiver.setRoundRadius(innerRadius);
                 backupImageView.imageReceiver.draw(canvas);
             }
         }
@@ -1558,7 +1579,7 @@ public class AvatarConstructorFragment extends BaseFragment {
     }
 
     public void onPreviewClick() {
-        if (isLandscapeMode) {
+        if (isLandscapeMode || eveHideBackgroundPicker) {
             return;
         }
         if (keyboardVisibleProgress > 0) {
@@ -1583,7 +1604,7 @@ public class AvatarConstructorFragment extends BaseFragment {
 
         @Override
         public boolean onStartNestedScroll(View child, View target, int nestedScrollAxes) {
-            if (keyboardVisibleProgress > 0 || isLandscapeMode) {
+            if (keyboardVisibleProgress > 0 || isLandscapeMode || eveHideBackgroundPicker) {
                 return false;
             }
             return true;

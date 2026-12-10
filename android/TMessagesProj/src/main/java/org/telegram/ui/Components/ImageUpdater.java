@@ -114,6 +114,8 @@ public class ImageUpdater implements NotificationCenter.NotificationCenterDelega
     private boolean showingFromDialog;
     private boolean canceled;
     private boolean eveLocalAvatarMode;
+    // EVE-SHIM: allow Maintenance & Leaderboard icon pickers to hide the circular background selector
+    private boolean eveHideBackgroundPicker;
 
     public void setEveLocalAvatarMode(boolean value) {
         eveLocalAvatarMode = value;
@@ -121,6 +123,14 @@ public class ImageUpdater implements NotificationCenter.NotificationCenterDelega
 
     public boolean isEveLocalAvatarMode() {
         return eveLocalAvatarMode;
+    }
+
+    public void setEveHideBackgroundPicker(boolean value) {
+        eveHideBackgroundPicker = value;
+    }
+
+    public boolean isEveHideBackgroundPicker() {
+        return eveHideBackgroundPicker;
     }
     private boolean forUser;
 

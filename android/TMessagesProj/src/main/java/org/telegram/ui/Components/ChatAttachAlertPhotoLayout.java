@@ -1552,6 +1552,9 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
     public void showAvatarConstructorFragment(AvatarConstructorPreviewCell view, TLRPC.VideoSize emojiMarkupStrat, long docId) {
         AvatarConstructorFragment avatarConstructorFragment = new AvatarConstructorFragment(parentAlert.parentImageUpdater, parentAlert.getAvatarFor());
         avatarConstructorFragment.setEveLocalAvatarMode(parentAlert.parentImageUpdater != null && parentAlert.parentImageUpdater.isEveLocalAvatarMode());
+        // EVE-SHIM: hide background picker for Maintenance and Leaderboard Appearance icon pickers
+        final boolean hideBgPicker = parentAlert.parentImageUpdater != null && parentAlert.parentImageUpdater.isEveHideBackgroundPicker();
+        avatarConstructorFragment.setEveHideBackgroundPicker(hideBgPicker);
         avatarConstructorFragment.finishOnDone = !(parentAlert.getAvatarFor() != null && parentAlert.getAvatarFor().type == ImageUpdater.TYPE_SUGGEST_PHOTO_FOR_USER);
         parentAlert.baseFragment.presentFragment(avatarConstructorFragment);
         if (view != null) {
@@ -1567,14 +1570,16 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
             selectedPhotos.clear();
             Bitmap bitmap = Bitmap.createBitmap(800, 800, Bitmap.Config.ARGB_8888);
             Canvas canvas = new Canvas(bitmap);
-            GradientTools gradientTools = new GradientTools();
-            if (gradient != null) {
-                gradientTools.setColors(gradient.color1, gradient.color2, gradient.color3, gradient.color4);
-            } else {
-                gradientTools.setColors(AvatarConstructorFragment.defaultColors[0][0], AvatarConstructorFragment.defaultColors[0][1],  AvatarConstructorFragment.defaultColors[0][2], AvatarConstructorFragment.defaultColors[0][3]);
+            if (!hideBgPicker) {
+                GradientTools gradientTools = new GradientTools();
+                if (gradient != null) {
+                    gradientTools.setColors(gradient.color1, gradient.color2, gradient.color3, gradient.color4);
+                } else {
+                    gradientTools.setColors(AvatarConstructorFragment.defaultColors[0][0], AvatarConstructorFragment.defaultColors[0][1], AvatarConstructorFragment.defaultColors[0][2], AvatarConstructorFragment.defaultColors[0][3]);
+                }
+                gradientTools.setBounds(0, 0, 800, 800);
+                canvas.drawRect(0, 0, 800, 800, gradientTools.paint);
             }
-            gradientTools.setBounds(0, 0, 800, 800);
-            canvas.drawRect(0, 0, 800, 800, gradientTools.paint);
 
             File file = new File(FileLoader.getDirectory(FileLoader.MEDIA_DIR_CACHE), SharedConfig.getLastLocalId() + "avatar_background.png");
             try {
@@ -1592,10 +1597,11 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
                 e.printStackTrace();
             }
 
-            float scale = AvatarConstructorFragment.STICKER_DEFAULT_SCALE;
+            float scale = hideBgPicker ? 0.94f : AvatarConstructorFragment.STICKER_DEFAULT_SCALE;
             int imageX, imageY;
             imageX = imageY = (int) (800 * (1f - scale) / 2f);
             int imageSize = (int) (800 * scale);
+            int innerRadius = hideBgPicker ? 0 : (int) (imageSize * AvatarConstructorFragment.STICKER_DEFAULT_ROUND_RADIUS);
 
             ImageReceiver imageReceiver = previewView.getImageReceiver();
             if (imageReceiver.getAnimation() != null) {
@@ -1604,7 +1610,7 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
                     ImageReceiver firstFrameReceiver = new ImageReceiver();
                     firstFrameReceiver.setImageBitmap(firstFrame);
                     firstFrameReceiver.setImageCoords(imageX, imageY, imageSize, imageSize);
-                    firstFrameReceiver.setRoundRadius((int) (imageSize * AvatarConstructorFragment.STICKER_DEFAULT_ROUND_RADIUS));
+                    firstFrameReceiver.setRoundRadius(innerRadius);
                     firstFrameReceiver.draw(canvas);
                     firstFrameReceiver.clearImage();
                     firstFrame.recycle();
@@ -1614,7 +1620,7 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
                     imageReceiver.getLottieAnimation().setCurrentFrame(0, false, true);
                 }
                 imageReceiver.setImageCoords(imageX, imageY, imageSize, imageSize);
-                imageReceiver.setRoundRadius((int) (imageSize * AvatarConstructorFragment.STICKER_DEFAULT_ROUND_RADIUS));
+                imageReceiver.setRoundRadius(innerRadius);
                 imageReceiver.draw(canvas);
             }
 

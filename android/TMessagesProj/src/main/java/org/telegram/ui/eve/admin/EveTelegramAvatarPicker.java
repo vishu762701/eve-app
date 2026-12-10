@@ -105,6 +105,10 @@ public final class EveTelegramAvatarPicker {
         });
     }
 
+    public void setHideBackgroundPicker(boolean hideBackgroundPicker) {
+        this.imageUpdater.setEveHideBackgroundPicker(hideBackgroundPicker);
+    }
+
     public void open(boolean hasExistingAvatar) {
         open(hasExistingAvatar, null, 0, null);
     }

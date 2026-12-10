@@ -212,6 +212,7 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
                 applySlotDescriptor(activePickSlot, descriptor);
             }
         });
+        avatarPicker.setHideBackgroundPicker(true);
 
         previewHeader = new LivePodiumPreviewView(context, rp);
 
