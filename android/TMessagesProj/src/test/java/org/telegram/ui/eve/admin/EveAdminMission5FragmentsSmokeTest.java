@@ -1,5 +1,6 @@
 package org.telegram.ui.eve.admin;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
@@ -247,6 +248,23 @@ public class EveAdminMission5FragmentsSmokeTest {
         onClick.setAccessible(true);
         onClick.invoke(fragment, null, null, 0, 0f, 0f);
         onClick.invoke(fragment, new UItem(UniversalAdapter.VIEW_TYPE_TEXT, false), null, 0, 0f, 0f);
+
+        if (fragment instanceof EveAdminRoleEditFragment) {
+            assertTrue("EveAdminRoleEditFragment must declare hasOwnBackground", fragment.hasOwnBackground());
+            assertNotNull("EveAdminRoleEditFragment background must be non-null", root.getBackground());
+            assertTrue("EveAdminRoleEditFragment background must be ColorDrawable",
+                    root.getBackground() instanceof android.graphics.drawable.ColorDrawable);
+            int bgColor = ((android.graphics.drawable.ColorDrawable) root.getBackground()).getColor();
+            assertEquals("EveAdminRoleEditFragment background must be fully opaque", 255,
+                    android.graphics.Color.alpha(bgColor));
+            if (root instanceof android.view.ViewGroup) {
+                assertTrue("EveAdminRoleEditFragment rootView must clip children",
+                        ((android.view.ViewGroup) root).getClipChildren());
+            }
+            assertTrue(fragment.canBeginSlide());
+            fragment.prepareFragmentToSlide(true, true);
+            fragment.onBeginSlide();
+        }
 
         fragment.onResume();
         fragment.onPause();

@@ -1,26 +1,31 @@
 # EVE Project State
 
 ## Current Work Position
-**ADMIN NATIVE PARITY & SMOOTHNESS PASS COMMITTED (AWAITING CI).**
-Upgraded `EveAdminUiChrome` (`DefaultItemAnimator`, animated `StickerEmptyView`, `DoneButtonHandle`),
-added full-screen `EveAdminExamEditorFragment`, retired `EveAdminOperationsDialogs` & `EveAdminExamDialogs`,
-audited `EveAdminControlCenterActivity` (Frame-1 shimmer, dedup config fetch, search), and added tests.
+**STUDENT JWT, MULTI-ACCOUNT ISOLATION & ROLE-EDIT SWIPE FIX COMMITTED (AWAITING CI).**
+Replaced Firebase Anonymous auth with Worker-signed HS256 student JWTs (`/api/auth/telegram-student-session`),
+decoupled per-account student sessions from Admin Google/Portal state, preserved public `app_config`/Announcements
+caches & Exams list continuity on account switch, and enforced opaque clipped transitions in `EveAdminRoleEditFragment`.
 
 ## A. Project Identity
 - Repo: https://github.com/vishu762701/eve-app (`main`). Upstream Telegram: `21f7d109da6ab3506c9e9577f98c6a38771ab335`.
 - Android (`android/`): `com.eve.app`, `:TMessagesProj_App:assembleAfatDebug`, Java 8 (no `.kt`),
   AGP `8.13.2`, Gradle `8.13`, `compileSdk`/`targetSdk` `36`, `minSdk` `23`, NDK `27.2.12479018`.
 - Backend (`backend/`): Cloudflare Worker (`eve-backend`) + D1 (`eve-database`) + `AssetStorage`.
-- Live Worker: https://eve-backend.anyqueairdrop.workers.dev (D1 `0001`–`0050`; deployed `47801340712` on `e0d7fe9a`).
+- Live Worker: https://eve-backend.anyqueairdrop.workers.dev (D1 `0001`–`0050`; needs Deploy Eve Worker run for new JWT endpoint).
 
 ## B. Recent Missions (max 6 lines each; older in docs/archive/EVE_PROJECT_STATE_ARCHIVE.md)
-- **`ADMIN NATIVE PARITY & SMOOTHNESS PASS` COMMITTED**:
+- **`STUDENT JWT, ACCOUNT ISOLATION & SWIPE FIX` COMMITTED**:
+  - Backend: `POST /api/auth/telegram-student-session` & HS256 `verifyStudentSessionToken` (`403` on `/api/admin/*`).
+  - Android Auth: `EveAuthManager` + `EveBackendClient` use per-account student JWTs (`tg:<id>`); Admin Google persists.
+  - Caches & Exams: `clearUserScopedCache()` + `onAccountChanged()` keep `app_config`/Announcements DP & stop flicker.
+  - Admin UI: `EveAdminUiChrome` + `EveAdminRoleEditFragment` enforce opaque bg, child clipping, & slide-back sync.
+  - Verification: added `student_session_auth.test.mjs`, `EveAuthSuiteTest`, & `EveAdminMission5FragmentsSmokeTest` checks.
+- **`ADMIN NATIVE PARITY & SMOOTHNESS PASS` DONE** (CI [48530138134](https://github.com/vishu762701/eve-app/actions/runs/48530138134)):
   - Chrome & States: `EveAdminUiChrome` (`configureSmoothItemAnimator`, animated `StickerEmptyView`, `DoneButtonHandle`) + shimmer/empty states.
   - Full-Screen Editors: `EveAdminExamEditorFragment` & `EveAdminExamPromptFragment` (`OutlineTextContainerView`, `EditTextEmoji`, inline validation).
   - Retired Dead Dialogs: deleted `EveAdminOperationsDialogs` & `EveAdminExamDialogs`; moved `showGenerationJobsSheet` to `EveAdminDialogUi`.
   - Control Center & Tests: fixed Frame-1 shimmer, dedup config fetch, search; updated `EveAdminChromeT7Test` & `EveAdminMission5FragmentsSmokeTest`.
-  - CI fix: [48528065308](https://github.com/vishu762701/eve-app/actions/runs/48528065308) (`e3314ac5`) `EveAdminExamEditorFragment:348` (`SizeNotifierFrameLayout` param) fixed.
-  - CI fix: [48528940205](https://github.com/vishu762701/eve-app/actions/runs/48528940205) (`6bf2f57e`) `EveAdminMission5FragmentsSmokeTest:362` (`lottie_meta.bin` absent in Robolectric) fixed.
+  - CI fixes: [48528065308](https://github.com/vishu762701/eve-app/actions/runs/48528065308) (`e3314ac5`) & [48528940205](https://github.com/vishu762701/eve-app/actions/runs/48528940205) (`6bf2f57e`) fixed; green on `31da2016`.
 - **`UNIFIED TELEGRAM-NATIVE AUTH & ADMIN ISOLATION` COMMITTED**:
   - Onboarding: `IntroActivity` -> `LoginActivity`; deleted `EveSignInFragment` & `EveTelegramChatOnboardingFragment`; `PORT_MANIFEST` `0,7,12`, `0` PB.
   - Silent Student Auth: `EveAuthManager` syncs anonymous token + Telegram ID post-Frame-1 (`EveExamRepository`, `EvePremiumRepository`, `EveNotificationHelper`, `EveVirtualChatTransport`).

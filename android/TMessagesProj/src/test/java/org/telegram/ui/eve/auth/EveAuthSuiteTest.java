@@ -21,6 +21,7 @@ import org.telegram.tgnet.TLRPC;
 
 import android.app.Application;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.view.View;
 import android.widget.TextView;
 
@@ -730,5 +731,168 @@ public class EveAuthSuiteTest {
 
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
         assertTrue("Sticker with unresolvable set must fire onLoadFailed instead of hanging", loadFailed.get());
+    }
+
+    @Test
+    @Config(shadows = {
+            org.telegram.ui.eve.admin.EveAdminLeaderboardThemeTest.ShadowConnectionsManager.class,
+            org.telegram.ui.eve.admin.EveAdminLeaderboardThemeTest.ShadowMessagesStorage.class,
+            org.telegram.ui.eve.admin.EveAdminLeaderboardThemeTest.ShadowLocalization.class,
+            org.telegram.ui.eve.admin.EveAdminLeaderboardThemeTest.ShadowLocationController.class
+    })
+    public void workerStudentSession_authenticatesUpdatesProfileAndPreservesAccountAndPublicCaches() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        ApplicationLoader.applicationContext = context;
+        ApplicationLoader.applicationHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+
+        int prevSelected = org.telegram.messenger.UserConfig.selectedAccount;
+        org.telegram.messenger.UserConfig uc0 = org.telegram.messenger.UserConfig.getInstance(0);
+        org.telegram.messenger.UserConfig uc1 = org.telegram.messenger.UserConfig.getInstance(1);
+        EveAuthManager auth = EveAuthManager.getInstance();
+        java.lang.reflect.Field backendField = EveAuthManager.class.getDeclaredField("backendClient");
+        backendField.setAccessible(true);
+        EveBackendClient originalClient = (EveBackendClient) backendField.get(auth);
+
+        try {
+            org.telegram.tgnet.TLRPC.TL_user adminTgUser = new org.telegram.tgnet.TLRPC.TL_user();
+            adminTgUser.id = 900101L;
+            adminTgUser.first_name = "Admin";
+            adminTgUser.last_name = "One";
+            adminTgUser.username = "admin_one";
+            uc0.setCurrentUser(adminTgUser);
+
+            org.telegram.tgnet.TLRPC.TL_user studentTgUser = new org.telegram.tgnet.TLRPC.TL_user();
+            studentTgUser.id = 900202L;
+            studentTgUser.first_name = "Priya";
+            studentTgUser.last_name = "Student";
+            studentTgUser.username = "priya_stu";
+            uc1.setCurrentUser(studentTgUser);
+
+            EveBackendClient mockBackend = new EveBackendClient("https://example.workers.dev", (m, url, tok, body) -> {
+                if (url.endsWith("/api/auth/telegram-student-session")) {
+                    JSONObject req = new JSONObject(body);
+                    String tgId = req.getString("telegramUserId");
+                    return new EveBackendClient.HttpResponse(200,
+                            "{\"success\":true,\"data\":{\"token\":\"hdr." + tgId + ".sig\",\"uid\":\"tg:" + tgId
+                                    + "\",\"telegramUserId\":\"" + tgId + "\",\"displayName\":\"Priya Student\",\"expiresAt\":"
+                                    + (System.currentTimeMillis() + 3600_000L) + ",\"expiresInSeconds\":3600}}");
+                }
+                if (url.endsWith("/api/users/sync")) {
+                    return new EveBackendClient.HttpResponse(200,
+                            "{\"success\":true,\"data\":{\"eveId\":\"EV-STU202\",\"telegramUserId\":\"900202\",\"telegramUsername\":\"priya_stu\",\"displayName\":\"Priya Student\"}}");
+                }
+                if (url.endsWith("/api/users/profile") && "GET".equals(m)) {
+                    return new EveBackendClient.HttpResponse(200,
+                            "{\"success\":true,\"data\":{\"id\":\"tg:900202\",\"eveId\":\"EV-STU202\",\"displayName\":\"Priya Student\",\"bio\":\"\",\"category\":\"General\"}}");
+                }
+                if (url.endsWith("/api/users/profile") && "PUT".equals(m)) {
+                    assertNotNull("Student Bearer token required", tok);
+                    assertTrue(tok.contains("900202"));
+                    return new EveBackendClient.HttpResponse(200, "{\"success\":true}");
+                }
+                if (url.endsWith("/api/auth/me")) {
+                    return new EveBackendClient.HttpResponse(200,
+                            "{\"success\":true,\"data\":{\"uid\":\"tg:900202\",\"email\":\"\",\"displayName\":\"Priya Student\",\"emailVerified\":false,\"isAdmin\":false,\"isOwner\":false}}");
+                }
+                return new EveBackendClient.HttpResponse(404, "{\"success\":false}");
+            });
+            auth.setBackendClientForTest(mockBackend);
+
+            // Seed public caches (Announcements avatar & home banners) and Admin Account 0 portal unlock
+            EveLocalDiskCache.getInstance().put("student_app_config",
+                    "{\"announcementChannelName\":\"Official Announcements\",\"announcementChannelAvatarUrl\":\"/api/announcement-channel/avatar?k=abc\"}");
+            EveLocalDiskCache.getInstance().put("student_banners_home", "[{\"id\":\"b1\",\"title\":\"Banner\"}]");
+
+            EveTelegramSessionManager.getInstance().bindEmailToAccountIfReal(0, "owner@eve.app");
+            EveUserProfile adminProfile = new EveUserProfile(
+                    "adm_uid", "EV-ADM01", "Admin One", "owner@eve.app", "", "google.com",
+                    true, EveUserProfile.STATUS_ACTIVE, true, true, "admin_one", "General", "", "", "",
+                    1L, 1L, 1L, true);
+            org.telegram.ui.eve.admin.EveAdminConfig.markAdminPortalUnlocked(adminProfile);
+
+            // Switch to Student Account 1 without signing out Firebase or wiping Admin portal / public cache
+            org.telegram.messenger.UserConfig.selectedAccount = 1;
+            auth.onActiveTelegramAccountChanged(1);
+
+            java.util.concurrent.CountDownLatch sessionLatch = new java.util.concurrent.CountDownLatch(1);
+            AtomicReference<EveUserProfile> syncedProfile = new AtomicReference<>();
+            AtomicReference<String> sessionErr = new AtomicReference<>();
+            auth.ensureStudentSessionSilently(1, new EveAuthManager.AuthCallback() {
+                @Override
+                public void onSuccess(EveUserProfile profile, EveAuthCoordinator.SyncOutcome syncOutcome) {
+                    syncedProfile.set(profile);
+                    sessionLatch.countDown();
+                }
+
+                @Override
+                public void onError(String message, boolean accountDisabled) {
+                    sessionErr.set(message);
+                    sessionLatch.countDown();
+                }
+            });
+            long deadline = System.currentTimeMillis() + 5000L;
+            while (sessionLatch.getCount() > 0 && System.currentTimeMillis() < deadline) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+                Thread.sleep(10L);
+            }
+            assertEquals(0L, sessionLatch.getCount());
+            assertNull("Unexpected student session error: " + sessionErr.get(), sessionErr.get());
+            assertNotNull(syncedProfile.get());
+            assertEquals("tg:900202", syncedProfile.get().uid);
+            assertEquals("EV-STU202", syncedProfile.get().eveId);
+            assertFalse(org.telegram.ui.eve.admin.EveAdminConfig.isAdminAvailable());
+            assertFalse(org.telegram.ui.eve.admin.EveAdminConfig.isAdminPortalUnlocked());
+            assertTrue(auth.isSignedInAccount());
+
+            // Saving Student bio/category succeeds via Worker student JWT (no "Authentication failed. Please try again.")
+            java.util.concurrent.CountDownLatch updateLatch = new java.util.concurrent.CountDownLatch(1);
+            AtomicReference<String> updateOk = new AtomicReference<>();
+            AtomicReference<String> updateErr = new AtomicReference<>();
+            auth.updateEveProfileFields(new JSONObject().put("bio", "Target CGL").put("category", "SSC"),
+                    new EveAuthManager.SimpleCallback() {
+                        @Override
+                        public void onSuccess(String message) {
+                            updateOk.set(message);
+                            updateLatch.countDown();
+                        }
+
+                        @Override
+                        public void onError(String message) {
+                            updateErr.set(message);
+                            updateLatch.countDown();
+                        }
+                    });
+            long updateDeadline = System.currentTimeMillis() + 5000L;
+            while (updateLatch.getCount() > 0 && System.currentTimeMillis() < updateDeadline) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+                Thread.sleep(10L);
+            }
+            assertEquals(0L, updateLatch.getCount());
+            assertNull("Unexpected bio save error: " + updateErr.get(), updateErr.get());
+            assertNotNull(updateOk.get());
+
+            // Verify shared public caches survived switching to Student Account 1 & user-scoped cache clear
+            EveLocalDiskCache.getInstance().clearUserScopedCache();
+            assertTrue(EveLocalDiskCache.getInstance().get("student_app_config").contains("Official Announcements"));
+            assertTrue(EveLocalDiskCache.getInstance().get("student_banners_home").contains("b1"));
+
+            // Verify Admin Account 0's portal unlock and email binding remained intact after switching to B & back to A
+            org.telegram.messenger.UserConfig.selectedAccount = 0;
+            SharedPreferences adminPrefs = context.getSharedPreferences("eve_admin_prefs", Context.MODE_PRIVATE);
+            assertTrue("Account 0 Admin portal unlock must persist across student account switch",
+                    org.telegram.ui.eve.admin.EveAdminConfig.isAdminPortalUnlockedForAccount(
+                            adminProfile,
+                            adminPrefs.getBoolean("admin_portal_unlocked", false),
+                            adminPrefs.getString("admin_portal_unlocked_account", "")));
+            assertEquals("owner@eve.app", EveTelegramSessionManager.getInstance().getBoundEmailForAccount(0));
+        } finally {
+            org.telegram.messenger.UserConfig.selectedAccount = prevSelected;
+            auth.setBackendClientForTest(originalClient);
+            org.telegram.ui.eve.admin.EveAdminConfig.clearAdminPortalUnlocked();
+            EveTelegramSessionManager.getInstance().clearTelegramSessionState(0);
+            EveTelegramSessionManager.getInstance().clearTelegramSessionState(1);
+            uc0.clearConfig();
+            uc1.clearConfig();
+        }
     }
 }
