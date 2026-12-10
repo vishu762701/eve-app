@@ -197,7 +197,7 @@ public class VectorAvatarThumbDrawable extends Drawable implements AnimatedEmoji
                     fallbackImageReceiver.setInvalidateAll(true);
                     fallbackImageReceiver.setAllowDecodeSingleFrame(true);
                 }
-                fallbackImageReceiver.setImage(ImageLocation.getForPath(cleanUrl), "100_100", fallbackDrawable, null, 0);
+                fallbackImageReceiver.setImage(ImageLocation.getForPath(cleanUrl), "100_100", fallbackDrawable, null, null, 0);
                 if (!parents.isEmpty() && !fallbackImageReceiver.isAttachedToWindow()) {
                     fallbackImageReceiver.onAttachedToWindow();
                 }
