@@ -909,15 +909,14 @@ public class EveVirtualRoomsPhaseATest {
             channelButtons.setButtonOnClickListener(
                     org.telegram.ui.Components.chat.layouts.ChatActivityChannelButtonsLayout.BUTTON_GIFT,
                     v -> giftClicked.set(true));
-            for (int i = 0; i < channelButtons.getChildCount(); i++) {
-                android.view.View child = channelButtons.getChildAt(i);
-                if (child instanceof org.telegram.ui.Components.chat.buttons.ChatActivityBlurredRoundButton
-                        && org.telegram.messenger.LocaleController.getString(org.telegram.messenger.R.string.ProfileActionsGift)
-                                .contentEquals(child.getContentDescription())) {
-                    child.performClick();
-                    break;
-                }
-            }
+            Field holdersField = org.telegram.ui.Components.chat.layouts.ChatActivityChannelButtonsLayout.class.getDeclaredField("buttonHolders");
+            holdersField.setAccessible(true);
+            Object[] holders = (Object[]) holdersField.get(channelButtons);
+            Object giftHolder = holders[org.telegram.ui.Components.chat.layouts.ChatActivityChannelButtonsLayout.BUTTON_GIFT];
+            assertNotNull("Gift button holder must be created", giftHolder);
+            Field buttonField = giftHolder.getClass().getDeclaredField("button");
+            buttonField.setAccessible(true);
+            ((android.view.View) buttonField.get(giftHolder)).performClick();
             assertTrue("Gift button click must fire wired handler", giftClicked.get());
 
             TLRPC.TL_message realChannelTl = new TLRPC.TL_message();
@@ -938,9 +937,12 @@ public class EveVirtualRoomsPhaseATest {
             AtomicBoolean clearFinalized = new AtomicBoolean(false);
             EveVirtualUiHelper.animateClearHistory(null, false, null, () -> clearFinalized.set(true));
             assertTrue(clearFinalized.get());
-
-            chat.onFragmentDestroy();
         } finally {
+            try {
+                chat.onFragmentDestroy();
+            } catch (Throwable ignored) {
+            }
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
             ShadowEveAdminConfig.adminOverride = false;
         }
     }

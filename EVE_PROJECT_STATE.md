@@ -15,11 +15,11 @@ zero-flicker Exams cold open, and Maintenance polling/admin Switch Account/prelo
 
 ## B. Recent Missions (max 6 lines each; older in docs/archive/EVE_PROJECT_STATE_ARCHIVE.md)
 - **`7 RUNTIME, UX & POLISH FIXES` COMMITTED**:
-  - Admin Dashboard: `EveAdminRepoCore` caches token & keeps stale snapshot; `EveAdminControlCenterActivity` opens without shimmer stall.
-  - Announcements: `EveVirtualUiHelper` + `MessageObject`/`ChatMessageCell`/`ChatActivity`/`SendMessagesHelper` allow non-sticker/emoji forward; `BUTTON_GIFT` opens Premium.
-  - Exams Cold Open: `EveExamRepository` parallel single-flight `hydrateFromDiskCache()`; `DialogsActivity`/`DialogsAdapter` remove bind flicker & `progressView` flash.
-  - Maintenance: removed `"Check Again"`, added 5s `fetchAppConfig(true)` polling, gated `"Switch Account"` to Admin devices, preloaded tap effects on bind.
-  - Tests & CI: Robolectric tests in `EveVirtualRoomsPhaseATest`, `EveAuthSuiteTest`, `EveAdminChromeT7Test`, `EveStartupOptimizationTest`; `35/35` Py OK; CI [48570317024](https://github.com/vishu762701/eve-app/actions/runs/48570317024) (`e8ed0f61`) failed `JAVA_EVE` compile (`EveHiddenAdminPortalFragment:163`, `EveVirtualChatTransport:1658`, `EveAdminSystemModels:174`), fixed.
+  - Admin & Exams: `EveAdminRepoCore` token/stale cache + `EveExamRepository`/`DialogsActivity` eliminate shimmer & cold-open flicker.
+  - Announcements & Maint: `EveVirtualUiHelper`/`ChatActivity` selective fwd + `BUTTON_GIFT`; `EveMaintenanceFragment` 5s poll, Admin switch gate, tap preload.
+  - Tests & Py: `EveVirtualRoomsPhaseATest`, `EveAuthSuiteTest`, `EveAdminChromeT7Test`, `EveStartupOptimizationTest`, `35/35` Py OK.
+  - CI [48570317024](https://github.com/vishu762701/eve-app/actions/runs/48570317024) (`e8ed0f61`): fixed `EveHiddenAdminPortalFragment:163`, `EveVirtualChatTransport:1658`, `EveAdminSystemModels:174`
+  - CI [48572317463](https://github.com/vishu762701/eve-app/actions/runs/48572317463) (`0789d292`): `EveAdminChromeT7Test:343` & `EveVirtualRoomsPhaseATest:921` (+4 cascade) fixed.
 - **`STUDENT JWT, ACCOUNT ISOLATION & SWIPE FIX` COMMITTED**:
   - Backend: `POST /api/auth/telegram-student-session` & HS256 `verifyStudentSessionToken` (`403` on `/api/admin/*`).
   - Android Auth: `EveAuthManager` + `EveBackendClient` use per-account student JWTs (`tg:<id>`); Admin Google persists.
@@ -31,7 +31,7 @@ zero-flicker Exams cold open, and Maintenance polling/admin Switch Account/prelo
   - Full-Screen Editors: `EveAdminExamEditorFragment` & `EveAdminExamPromptFragment` (`OutlineTextContainerView`, `EditTextEmoji`, inline validation).
   - Retired Dead Dialogs: deleted `EveAdminOperationsDialogs` & `EveAdminExamDialogs`; moved `showGenerationJobsSheet` to `EveAdminDialogUi`.
   - Control Center & Tests: fixed Frame-1 shimmer, dedup config fetch, search; updated `EveAdminChromeT7Test` & `EveAdminMission5FragmentsSmokeTest`.
-  - CI fixes: [48528065308](https://github.com/vishu762701/eve-app/actions/runs/48528065308) (`e3314ac5`) & [48528940205](https://github.com/vishu762701/eve-app/actions/runs/48528940205) (`6bf2f57e`) fixed; green on `31da2016`.
+  - CI fixes: runs 48528065308 (`e3314ac5`) & 48528940205 (`6bf2f57e`) fixed; green on `31da2016`.
 - **`UNIFIED TELEGRAM-NATIVE AUTH & ADMIN ISOLATION` COMMITTED**:
   - Onboarding: `IntroActivity` -> `LoginActivity`; deleted `EveSignInFragment` & `EveTelegramChatOnboardingFragment`; `PORT_MANIFEST` `0,7,12`, `0` PB.
   - Silent Student Auth: `EveAuthManager` syncs anonymous token + Telegram ID post-Frame-1 (`EveExamRepository`, `EvePremiumRepository`, `EveNotificationHelper`, `EveVirtualChatTransport`).

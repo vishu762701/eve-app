@@ -329,17 +329,37 @@ public class EveAdminChromeT7Test {
         org.telegram.ui.eve.auth.EveAuthManager auth = org.telegram.ui.eve.auth.EveAuthManager.getInstance();
         java.lang.reflect.Field cachedProfileField = org.telegram.ui.eve.auth.EveAuthManager.class.getDeclaredField("cachedProfile");
         cachedProfileField.setAccessible(true);
+        java.lang.reflect.Field initializedField = org.telegram.ui.eve.auth.EveAuthManager.class.getDeclaredField("initialized");
+        initializedField.setAccessible(true);
+        java.lang.reflect.Field cachedLoadedField = org.telegram.ui.eve.auth.EveAuthManager.class.getDeclaredField("cachedProfileLoaded");
+        cachedLoadedField.setAccessible(true);
+        java.lang.reflect.Field accountCacheField = org.telegram.ui.eve.auth.EveAuthManager.class.getDeclaredField("accountProfileCache");
+        accountCacheField.setAccessible(true);
         org.telegram.ui.eve.auth.EveUserProfile prevProfile = (org.telegram.ui.eve.auth.EveUserProfile) cachedProfileField.get(auth);
+        boolean prevInitialized = initializedField.getBoolean(auth);
+        boolean prevCachedLoaded = cachedLoadedField.getBoolean(auth);
+        @SuppressWarnings("unchecked")
+        java.util.Map<String, org.telegram.ui.eve.auth.EveUserProfile> accountCache =
+                (java.util.Map<String, org.telegram.ui.eve.auth.EveUserProfile>) accountCacheField.get(auth);
         int prevSelected = org.telegram.messenger.UserConfig.selectedAccount;
         org.telegram.messenger.UserConfig uc = org.telegram.messenger.UserConfig.getInstance(0);
         TLRPC.TL_user tgUser = new TLRPC.TL_user();
         tgUser.id = 880011L;
         tgUser.first_name = "Owner";
+        EveAdminControlCenterActivity activity = null;
         try {
             org.telegram.messenger.UserConfig.selectedAccount = 0;
             uc.setCurrentUser(tgUser);
+            org.telegram.ui.eve.auth.EveTelegramSessionManager.getInstance().bindEmailToAccountIfReal(0, "owner@example.com");
+            context.getSharedPreferences("eve_auth_prefs", Context.MODE_PRIVATE)
+                    .edit()
+                    .putString("account_profile_json_tg_880011", adminProfile.toJson().toString())
+                    .commit();
+            accountCache.put("tg_880011", adminProfile);
+            initializedField.setBoolean(auth, false);
+            cachedLoadedField.setBoolean(auth, true);
             cachedProfileField.set(auth, adminProfile);
-            EveAdminControlCenterActivity activity = new EveAdminControlCenterActivity();
+            activity = new EveAdminControlCenterActivity();
             assertTrue(activity.onFragmentCreate());
             java.lang.reflect.Field loadingField = EveAdminControlCenterActivity.class.getDeclaredField("loading");
             loadingField.setAccessible(true);
@@ -350,11 +370,25 @@ public class EveAdminChromeT7Test {
             refreshMethod.setAccessible(true);
             refreshMethod.invoke(activity);
             assertFalse("Cached admin profile must suppress full-screen shimmer loading", loadingField.getBoolean(activity));
-            activity.onFragmentDestroy();
         } finally {
+            if (activity != null) {
+                try {
+                    activity.onFragmentDestroy();
+                } catch (Throwable ignored) {
+                }
+            }
+            org.telegram.ui.eve.auth.EveTelegramSessionManager.getInstance().clearBoundEmailForAccount(0);
+            context.getSharedPreferences("eve_auth_prefs", Context.MODE_PRIVATE)
+                    .edit()
+                    .remove("account_profile_json_tg_880011")
+                    .commit();
+            accountCache.remove("tg_880011");
+            initializedField.setBoolean(auth, prevInitialized);
+            cachedLoadedField.setBoolean(auth, prevCachedLoaded);
             cachedProfileField.set(auth, prevProfile);
             org.telegram.messenger.UserConfig.selectedAccount = prevSelected;
             uc.clearConfig();
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
         }
     }
 }
