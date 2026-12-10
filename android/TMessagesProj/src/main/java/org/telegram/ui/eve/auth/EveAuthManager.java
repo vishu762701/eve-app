@@ -1199,15 +1199,22 @@ public final class EveAuthManager {
         return userId;
     }
 
-    public void updateEveProfileFields(@NonNull JSONObject updates, @NonNull SimpleCallback callback) {
+    private void notifySimpleError(@Nullable SimpleCallback callback, @NonNull String message) {
+        if (callback == null) {
+            return;
+        }
+        mainHandler.post(() -> callback.onError(message));
+    }
+
+    public void updateEveProfileFields(@NonNull JSONObject updates, @Nullable SimpleCallback callback) {
         updateEveProfileFieldsInternal(updates, true, callback);
     }
 
-    private void updateEveProfileFieldsInternal(@NonNull JSONObject updates, boolean allowRetryOn401, @NonNull SimpleCallback callback) {
+    private void updateEveProfileFieldsInternal(@NonNull JSONObject updates, boolean allowRetryOn401, @Nullable SimpleCallback callback) {
         ensureInitialized();
         FirebaseUser user = getCurrentUser();
         if (user == null || user.isAnonymous() || !isSessionMatchedForAccount(UserConfig.selectedAccount)) {
-            mainHandler.post(() -> callback.onError("Sign in to EVE with Google for this account first."));
+            notifySimpleError(callback, "Sign in to EVE with Google for this account first.");
             return;
         }
         user.getIdToken(!allowRetryOn401)
@@ -1218,7 +1225,7 @@ public final class EveAuthManager {
                             updateEveProfileFieldsInternal(updates, false, callback);
                             return;
                         }
-                        mainHandler.post(() -> callback.onError("Authentication token unavailable."));
+                        notifySimpleError(callback, "Authentication token unavailable.");
                         return;
                     }
                     ioExecutor.execute(() -> {
@@ -1243,7 +1250,9 @@ public final class EveAuthManager {
                                 ensureLocalUiUser(UserConfig.selectedAccount);
                                 NotificationCenter.getInstance(UserConfig.selectedAccount).postNotificationName(NotificationCenter.mainUserInfoChanged);
                                 NotificationCenter.getInstance(UserConfig.selectedAccount).postNotificationName(NotificationCenter.updateInterfaces, MessagesController.UPDATE_MASK_NAME);
-                                callback.onSuccess("Profile saved to EVE Cloud.");
+                                if (callback != null) {
+                                    callback.onSuccess("Profile saved to EVE Cloud.");
+                                }
                             });
                         } catch (EveBackendClient.BackendException be) {
                             if (be.unauthorized && allowRetryOn401) {
@@ -1251,41 +1260,45 @@ public final class EveAuthManager {
                                 return;
                             }
                             String msg = be.getMessage() != null ? be.getMessage() : "Could not update EVE profile.";
-                            mainHandler.post(() -> callback.onError(msg));
+                            notifySimpleError(callback, msg);
                         } catch (Throwable t) {
                             String msg = t.getMessage() != null ? t.getMessage() : "Could not update EVE profile.";
-                            mainHandler.post(() -> callback.onError(msg));
+                            notifySimpleError(callback, msg);
                         }
                     });
                 })
-                .addOnFailureListener(e -> mainHandler.post(() -> callback.onError(mapFirebaseError(e))));
+                .addOnFailureListener(e -> notifySimpleError(callback, mapFirebaseError(e)));
     }
 
-    public void deleteEveAccount(@Nullable Activity activity, @NonNull SimpleCallback callback) {
+    public void deleteEveAccount(@Nullable Activity activity, @Nullable SimpleCallback callback) {
         ensureInitialized();
         FirebaseUser user = getCurrentUser();
         if (user == null || user.isAnonymous() || !isSessionMatchedForAccount(UserConfig.selectedAccount)) {
-            mainHandler.post(() -> callback.onError("Please sign in to EVE for this account first."));
+            notifySimpleError(callback, "Please sign in to EVE for this account first.");
             return;
         }
         user.getIdToken(true)
                 .addOnSuccessListener(result -> {
                     String token = result != null ? result.getToken() : null;
                     if (token == null || token.trim().isEmpty()) {
-                        mainHandler.post(() -> callback.onError("Authentication token unavailable."));
+                        notifySimpleError(callback, "Authentication token unavailable.");
                         return;
                     }
                     ioExecutor.execute(() -> {
                         try {
                             backendClient.deleteAccount(token);
-                            signOut(activity, () -> callback.onSuccess("EVE account deleted."));
+                            signOut(activity, () -> {
+                                if (callback != null) {
+                                    callback.onSuccess("EVE account deleted.");
+                                }
+                            });
                         } catch (Throwable t) {
                             String msg = t.getMessage() != null ? t.getMessage() : "Could not delete EVE account.";
-                            mainHandler.post(() -> callback.onError(msg));
+                            notifySimpleError(callback, msg);
                         }
                     });
                 })
-                .addOnFailureListener(e -> mainHandler.post(() -> callback.onError(mapFirebaseError(e))));
+                .addOnFailureListener(e -> notifySimpleError(callback, mapFirebaseError(e)));
     }
 
     private void postSuccess(
