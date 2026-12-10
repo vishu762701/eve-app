@@ -1,10 +1,10 @@
 # EVE Project State
 
 ## Current Work Position
-**STUDENT JWT, MULTI-ACCOUNT ISOLATION & ROLE-EDIT SWIPE FIX COMMITTED (AWAITING CI).**
-Replaced Firebase Anonymous auth with Worker-signed HS256 student JWTs (`/api/auth/telegram-student-session`),
-decoupled per-account student sessions from Admin Google/Portal state, preserved public `app_config`/Announcements
-caches & Exams list continuity on account switch, and enforced opaque clipped transitions in `EveAdminRoleEditFragment`.
+**7 RUNTIME, UX & POLISH FIXES COMMITTED (PUSHING SINGLE BATCH FOR CI).**
+Fast Admin Dashboard (token cache, stale-preserving invalidation, shell render),
+selective Announcements forward/share + `BUTTON_GIFT` -> EVE Premium,
+zero-flicker Exams cold open, and Maintenance polling/admin Switch Account/preload.
 
 ## A. Project Identity
 - Repo: https://github.com/vishu762701/eve-app (`main`). Upstream Telegram: `21f7d109da6ab3506c9e9577f98c6a38771ab335`.
@@ -14,6 +14,12 @@ caches & Exams list continuity on account switch, and enforced opaque clipped tr
 - Live Worker: https://eve-backend.anyqueairdrop.workers.dev (D1 `0001`–`0050`; needs Deploy Eve Worker run for new JWT endpoint).
 
 ## B. Recent Missions (max 6 lines each; older in docs/archive/EVE_PROJECT_STATE_ARCHIVE.md)
+- **`7 RUNTIME, UX & POLISH FIXES` COMMITTED**:
+  - Admin Dashboard: `EveAdminRepoCore` caches token & keeps stale snapshot; `EveAdminControlCenterActivity` opens without shimmer stall.
+  - Announcements: `EveVirtualUiHelper` + `MessageObject`/`ChatMessageCell`/`ChatActivity`/`SendMessagesHelper` allow non-sticker/emoji forward; `BUTTON_GIFT` opens Premium.
+  - Exams Cold Open: `EveExamRepository` parallel single-flight `hydrateFromDiskCache()`; `DialogsActivity`/`DialogsAdapter` remove bind flicker & `progressView` flash.
+  - Maintenance: removed `"Check Again"`, added 5s `fetchAppConfig(true)` polling, gated `"Switch Account"` to Admin devices, preloaded tap effects on bind.
+  - Tests: updated/added Robolectric cases in `EveVirtualRoomsPhaseATest`, `EveAuthSuiteTest`, `EveAdminChromeT7Test`, `EveStartupOptimizationTest`; `35/35` Py OK.
 - **`STUDENT JWT, ACCOUNT ISOLATION & SWIPE FIX` COMMITTED**:
   - Backend: `POST /api/auth/telegram-student-session` & HS256 `verifyStudentSessionToken` (`403` on `/api/admin/*`).
   - Android Auth: `EveAuthManager` + `EveBackendClient` use per-account student JWTs (`tg:<id>`); Admin Google persists.
@@ -64,22 +70,6 @@ caches & Exams list continuity on account switch, and enforced opaque clipped tr
     (`EveAdminControlCenterTest.java:796` missing `org.telegram.ui.eve.admin.` prefix); fixed in `04d42e4c`.
   - CI [47976951074](https://github.com/vishu762701/eve-app/actions/runs/47976951074) (`04d42e4c`) failed `JAVA_EVE`
     (`EveAdminMission5FragmentsSmokeTest.java:267` expected 14->13 rows; `EveAuthSuiteTest.java:503` `lottie_meta.bin` absent in Robolectric); fixed cleanly.
-- **`ADMIN SUITE POLISH`** (`45dbdff9`, CI [48005536980](https://github.com/vishu762701/eve-app/actions/runs/48005536980)):
-  - Control Center & Chrome: `/api/auth/me` `isOwner`, updated icons/subtitles, solid-top fade scrim (`EveAdminUiChrome`), `AvatarRowCell` inline `[tg_emoji:...]` rendering.
-  - Exams & Exam Detail: `"Exams"` header, pinned `ViewPagerFixed.TabsView`, upgraded long-press `ItemOptions`, 5-icon `Publish Mode`; compact `Exam Detail` with top `Sub-Exams`, switch-only `Auto-Generation`, `Question Bank` count badge, top-right `⋮` overflow.
-  - Leaderboard & Stickers: Fixed subtitle/preview overlap, HD `256_256`/`CACHE_TYPE_AVATAR_CONSTRUCTOR_PREVIEW2` icons, `tg_anim_st:` crash guards (`ChatAttachAlertPhotoLayout`, `VectorAvatarThumbDrawable`, `ImageUpdater`, `EveTelegramAvatarPicker`), 3 apply scopes + `CheckBoxCell` multi-select + backend `examIds`.
-- **`DYNAMIC AUTO-CUTOFF, BILINGUAL TESTS & BULK STICKER FIX`**:
-  - Dynamic Auto-Cutoff (`leaderboard.ts`, `EveAdminExamDialogs`, `EveTestResultFragment`, `EveLeaderboardFragment`): auto-computes `General/OBC/EWS/SC/ST` cutoffs from live `leaderboard` + `users.category`; replaces inline manual cutoff inputs with optional override toggle.
-  - Bilingual Exam Experience (`exams.ts`, `telegramMiniApp.ts`, `EveExamTestsFragment`, `EveTestPlayerFragment`, `EveTestResultFragment`): defaults new exams to `"bilingual"`, adds pre-test language selector + persisted pref & instant `EN ↔ HI` pills in Player & Solutions.
-  - Bulk Animated Sticker Fix (`EveAdminExamDetailFragment`, `EveAdminGeneratedTestsFragment`, `EveAdminDialogUi`): handles empty PNG fallback bytes via `bulkSetExamTestsAvatarEmoji` / `setGeneratedTestAvatarEmoji`.
-- **`4-WORKSTREAM UI & MAINTENANCE POLISH PASS`**:
-  - WS1 (`EveTestPlayerFragment`): `key_color_green` selection, `dp(22)` pill footer (`Save & Next`/`Submit`), yellow `Marked` (no purple), clean ActionBar & progressive strip.
-  - WS2 (`EveLeaderboardFragment`, `EveAdminLeaderboardThemeFragment`, `VectorAvatarThumbDrawable`): `128dp` Hero & `56dp`/`46dp` Top-3 transparent icons; 0 student avatars & ripples.
-  - WS3 (`EveMaintenanceFragment`, `EveAdminConfigSubScreens`, `adminConfig.ts`, `appConfig.ts`): `144dp` borderless visual, bold black `tnum` timer, 5 `maintenanceTimerStyle` presets.
-  - WS4 (Audit): `0` files safely deletable (`OBS-25` logs `media/EvePack*.java` covered only by `EveEmojiStickerPackLibraryTest`).
-  - CI [48218983408](https://github.com/vishu762701/eve-app/actions/runs/48218983408) (`b288164a`) & [48219849908](https://github.com/vishu762701/eve-app/actions/runs/48219849908) (`806c965c`)
-    failed `JAVA_EVE` compile; [48220666147](https://github.com/vishu762701/eve-app/actions/runs/48220666147) (`92202f65`) failed
-    `EveStudentExamExecutionTest:809` (149/150); fixed locally.
 
 ## C. Deployment & Archive Policy
 - Secrets required in Cloudflare/Actions: `OWNER_EMAILS`, AI keys, `TELEGRAM_BOT_TOKEN`,
