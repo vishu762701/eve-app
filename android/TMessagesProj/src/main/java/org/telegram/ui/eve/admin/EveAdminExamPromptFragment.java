@@ -30,13 +30,13 @@ import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
-import org.telegram.ui.ActionBar.SimpleActionBarMenuItem;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.EditTextBoldCursor;
 import org.telegram.ui.Components.IconBackgroundColors;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.LineProgressView;
+import org.telegram.ui.Components.OutlineTextContainerView;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
@@ -86,7 +86,7 @@ public class EveAdminExamPromptFragment extends BaseFragment {
     private UniversalRecyclerView listView;
     private PromptSettingsHolder promptForm;
     private GenerateNowHolder generateForm;
-    @Nullable private SimpleActionBarMenuItem saveMenuItem;
+    @Nullable private EveAdminUiChrome.DoneButtonHandle saveMenuItem;
 
     private boolean savingPrompt = false;
     private boolean generatingNow = false;
@@ -192,13 +192,15 @@ public class EveAdminExamPromptFragment extends BaseFragment {
                 () -> {
                     if (promptForm != null) promptForm.updateColors();
                     if (generateForm != null) generateForm.updateColors();
+                    if (saveMenuItem != null) saveMenuItem.updateColors(getResourceProvider());
                 }
         );
         listView = chrome.listView;
 
         if (simpleActionBar != null) {
             SimpleActionBarMenu menu = simpleActionBar.createMenu();
-            saveMenuItem = menu.addItem(MENU_SAVE, R.drawable.ic_ab_done, getResourceProvider());
+            saveMenuItem = EveAdminUiChrome.attachDoneButton(
+                    menu, MENU_SAVE, context, getResourceProvider(), "Save AI Prompt");
             syncSaveIcon();
         }
 
@@ -232,8 +234,8 @@ public class EveAdminExamPromptFragment extends BaseFragment {
 
     private void syncSaveIcon() {
         if (saveMenuItem != null) {
-            boolean dirty = hasUnsavedPromptChanges();
-            saveMenuItem.setAlpha(savingPrompt ? 0.45f : (dirty ? 1.0f : 0.65f));
+            saveMenuItem.setLoading(savingPrompt);
+            saveMenuItem.setReady(hasUnsavedPromptChanges());
         }
     }
 
@@ -603,6 +605,10 @@ public class EveAdminExamPromptFragment extends BaseFragment {
         final String lang = promptForm.getSelectedLanguage();
         final String diff = promptForm.getSelectedDifficulty();
         final String label = generateForm.getTestLabel();
+        if (!generateForm.validateQuestionCount()) {
+            BulletinFactory.of(this).createErrorBulletin("Question count must be between 1 and 200.").show();
+            return;
+        }
         final int count = generateForm.getQuestionCount(exam.questionCount);
 
         generatingNow = true;
@@ -713,6 +719,7 @@ public class EveAdminExamPromptFragment extends BaseFragment {
     private static final class PromptSettingsHolder {
         final LinearLayout view;
         private final Theme.ResourcesProvider rp;
+        private final OutlineTextContainerView promptOutline;
         private final EditTextBoldCursor promptInput;
         private final TextView charCounterView;
         private final TextView[] langChips = new TextView[LANG_VALUES.length];
@@ -745,17 +752,21 @@ public class EveAdminExamPromptFragment extends BaseFragment {
             headerRow.addView(charCounterView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
             view.addView(headerRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 6));
 
+            promptOutline = new OutlineTextContainerView(context, rp);
+            promptOutline.setText("Prompt Instructions");
             promptInput = new EditTextBoldCursor(context);
             promptInput.setHint("Write subject emphasis, question style, exam tier difficulty, or recent pattern focus...");
             promptInput.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14.5f);
-            promptInput.setPadding(dp(12), dp(10), dp(12), dp(10));
+            promptInput.setPadding(dp(16), dp(14), dp(16), dp(12));
             promptInput.setCursorSize(dp(20));
             promptInput.setCursorWidth(1.5f);
             promptInput.setFilters(new InputFilter[] { new InputFilter.LengthFilter(MAX_PROMPT_CHARS) });
             promptInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
             promptInput.setSingleLine(false);
-            promptInput.setMinLines(5);
+            promptInput.setMinLines(4);
             promptInput.setGravity(Gravity.TOP | Gravity.START);
+            promptInput.setBackground(null);
+            promptInput.setOnFocusChangeListener((v, hasFocus) -> promptOutline.animateSelection(hasFocus ? 1f : 0f));
             promptInput.addTextChangedListener(new TextWatcher() {
                 @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
                 @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
@@ -764,7 +775,11 @@ public class EveAdminExamPromptFragment extends BaseFragment {
                     if (!binding && onDirtyChanged != null) onDirtyChanged.run();
                 }
             });
-            view.addView(promptInput, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+            promptOutline.attachEditText(promptInput);
+            promptOutline.addView(promptInput, LayoutHelper.createFrame(
+                    LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP));
+            promptOutline.animateSelection(false, true, false);
+            view.addView(promptOutline, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
             addLabel(context, "Question Language Mode");
             LinearLayout langRow = new LinearLayout(context);
@@ -857,7 +872,7 @@ public class EveAdminExamPromptFragment extends BaseFragment {
             promptInput.setTextColor(text);
             promptInput.setHintTextColor(hint);
             promptInput.setCursorColor(cursor);
-            promptInput.setBackground(Theme.createRoundRectDrawable(dp(10), fieldBg));
+            promptOutline.updateColor();
             updateCounter();
             updateChipStyles();
         }
@@ -904,8 +919,8 @@ public class EveAdminExamPromptFragment extends BaseFragment {
     private static final class GenerateNowHolder {
         final LinearLayout view;
         private final Theme.ResourcesProvider rp;
-        private final TextView nameHeader;
-        private final TextView countHeader;
+        private final OutlineTextContainerView testNameOutline;
+        private final OutlineTextContainerView countOutline;
         private final EditTextBoldCursor testNameInput;
         private final EditTextBoldCursor countInput;
         private final LineProgressView progressView;
@@ -916,44 +931,51 @@ public class EveAdminExamPromptFragment extends BaseFragment {
             view.setOrientation(LinearLayout.VERTICAL);
             view.setPadding(dp(16), dp(12), dp(16), dp(14));
 
-            LinearLayout labels = new LinearLayout(context);
-            labels.setOrientation(LinearLayout.HORIZONTAL);
-            nameHeader = new TextView(context);
-            nameHeader.setText("Test name");
-            nameHeader.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
-            nameHeader.setTypeface(AndroidUtilities.bold());
-
-            countHeader = new TextView(context);
-            countHeader.setText("Number of questions");
-            countHeader.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
-            countHeader.setTypeface(AndroidUtilities.bold());
-
-            labels.addView(nameHeader, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1.8f, 0, 0, 8, 0));
-            labels.addView(countHeader, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1.2f));
-            view.addView(labels, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 6));
-
             LinearLayout genRow = new LinearLayout(context);
             genRow.setOrientation(LinearLayout.HORIZONTAL);
 
+            testNameOutline = new OutlineTextContainerView(context, rp);
+            testNameOutline.setText("Test name");
             testNameInput = new EditTextBoldCursor(context);
-            testNameInput.setHint("Test name (e.g. Test 4)");
-            testNameInput.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14.5f);
-            testNameInput.setPadding(dp(12), dp(10), dp(12), dp(10));
+            testNameInput.setHint("e.g. Test 4");
+            testNameInput.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15f);
+            testNameInput.setPadding(dp(14), dp(14), dp(14), dp(12));
             testNameInput.setCursorSize(dp(20));
             testNameInput.setCursorWidth(1.5f);
             testNameInput.setSingleLine(true);
+            testNameInput.setBackground(null);
+            testNameInput.setOnFocusChangeListener((v, hasFocus) -> testNameOutline.animateSelection(hasFocus ? 1f : 0f));
+            testNameOutline.attachEditText(testNameInput);
+            testNameOutline.addView(testNameInput, LayoutHelper.createFrame(
+                    LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL));
+            testNameOutline.animateSelection(false, true, false);
 
+            countOutline = new OutlineTextContainerView(context, rp);
+            countOutline.setText("Questions (1–200)");
             countInput = new EditTextBoldCursor(context);
-            countInput.setHint("1-200");
-            countInput.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14.5f);
-            countInput.setPadding(dp(12), dp(10), dp(12), dp(10));
+            countInput.setHint("25");
+            countInput.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15f);
+            countInput.setPadding(dp(14), dp(14), dp(14), dp(12));
             countInput.setCursorSize(dp(20));
             countInput.setCursorWidth(1.5f);
             countInput.setSingleLine(true);
+            countInput.setBackground(null);
             countInput.setInputType(InputType.TYPE_CLASS_NUMBER);
+            countInput.setOnFocusChangeListener((v, hasFocus) -> countOutline.animateSelection(hasFocus ? 1f : 0f));
+            countInput.addTextChangedListener(new TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+                @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+                @Override public void afterTextChanged(Editable s) {
+                    countOutline.animateError(0f);
+                }
+            });
+            countOutline.attachEditText(countInput);
+            countOutline.addView(countInput, LayoutHelper.createFrame(
+                    LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL));
+            countOutline.animateSelection(false, true, false);
 
-            genRow.addView(testNameInput, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1.8f, 0, 0, 8, 0));
-            genRow.addView(countInput, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1.2f));
+            genRow.addView(testNameOutline, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1.7f, 0, 0, 8, 0));
+            genRow.addView(countOutline, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1.3f));
             view.addView(genRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
             progressView = new LineProgressView(context);
@@ -961,6 +983,19 @@ public class EveAdminExamPromptFragment extends BaseFragment {
             view.addView(progressView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 4, 0, 12, 0, 0));
 
             updateColors();
+        }
+
+        boolean validateQuestionCount() {
+            String raw = countInput.getText() != null ? countInput.getText().toString().trim() : "";
+            try {
+                int val = Integer.parseInt(raw);
+                boolean ok = val >= 1 && val <= 200;
+                countOutline.animateError(ok ? 0f : 1f);
+                return ok;
+            } catch (Throwable ignored) {
+                countOutline.animateError(1f);
+                return false;
+            }
         }
 
         void bindExam(EveAdminModels.AdminExamItem exam) {
@@ -981,19 +1016,16 @@ public class EveAdminExamPromptFragment extends BaseFragment {
 
         void updateColors() {
             view.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite, rp));
-            int blue = Theme.getColor(Theme.key_windowBackgroundWhiteBlueHeader, rp);
             int text = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
             int hint = Theme.getColor(Theme.key_windowBackgroundWhiteHintText, rp);
             int cursor = Theme.getColor(Theme.key_windowBackgroundWhiteValueText, rp);
-            int fieldBg = Theme.getColor(Theme.key_windowBackgroundGray, rp);
 
-            nameHeader.setTextColor(blue);
-            countHeader.setTextColor(blue);
+            testNameOutline.updateColor();
+            countOutline.updateColor();
             for (EditTextBoldCursor et : new EditTextBoldCursor[] { testNameInput, countInput }) {
                 et.setTextColor(text);
                 et.setHintTextColor(hint);
                 et.setCursorColor(cursor);
-                et.setBackground(Theme.createRoundRectDrawable(dp(10), fieldBg));
             }
             progressView.setProgressColor(Theme.getColor(Theme.key_featuredStickers_addButton, rp));
         }
