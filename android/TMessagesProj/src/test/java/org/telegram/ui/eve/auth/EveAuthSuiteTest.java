@@ -594,6 +594,14 @@ public class EveAuthSuiteTest {
         Context context = ApplicationProvider.getApplicationContext();
         ApplicationLoader.applicationContext = context;
         ApplicationLoader.applicationHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+        if (ApplicationLoader.applicationLoaderInstance == null) {
+            ApplicationLoader.applicationLoaderInstance = new ApplicationLoader() {
+                @Override
+                protected String onGetApplicationId() {
+                    return "com.eve.app";
+                }
+            };
+        }
 
         TLRPC.TL_videoSizeStickerMarkup emptySetMarkup = new TLRPC.TL_videoSizeStickerMarkup();
         emptySetMarkup.sticker_id = 987654321L;
