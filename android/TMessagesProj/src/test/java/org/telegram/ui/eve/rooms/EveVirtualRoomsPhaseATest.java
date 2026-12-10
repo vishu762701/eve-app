@@ -781,6 +781,7 @@ public class EveVirtualRoomsPhaseATest {
 
     @Test
     public void virtualAnnouncements_studentBottomBarFlagsAndShareArrowDisabled() throws Exception {
+        ChatActivity chat = null;
         try {
             ShadowEveAdminConfig.adminOverride = false;
             EveBackendClient.AppConfigResult cfg = new EveBackendClient.AppConfigResult(
@@ -796,7 +797,7 @@ public class EveVirtualRoomsPhaseATest {
                     .put("latestSeq", 20);
             EveLocalDiskCache.getInstance().put("eve_room_hist_v1_announcements", snapshot.toString());
 
-            ChatActivity chat = new ChatActivity(EveVirtualPeerRegistry.buildAnnouncementsVirtualChatArgs(cfg));
+            chat = new ChatActivity(EveVirtualPeerRegistry.buildAnnouncementsVirtualChatArgs(cfg));
             assertTrue(chat.onFragmentCreate());
             Shadows.shadowOf(Looper.getMainLooper()).idle();
 
@@ -938,9 +939,11 @@ public class EveVirtualRoomsPhaseATest {
             EveVirtualUiHelper.animateClearHistory(null, false, null, () -> clearFinalized.set(true));
             assertTrue(clearFinalized.get());
         } finally {
-            try {
-                chat.onFragmentDestroy();
-            } catch (Throwable ignored) {
+            if (chat != null) {
+                try {
+                    chat.onFragmentDestroy();
+                } catch (Throwable ignored) {
+                }
             }
             Shadows.shadowOf(Looper.getMainLooper()).idle();
             ShadowEveAdminConfig.adminOverride = false;

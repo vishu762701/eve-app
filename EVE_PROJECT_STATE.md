@@ -19,7 +19,7 @@ zero-flicker Exams cold open, and Maintenance polling/admin Switch Account/prelo
   - Announcements & Maint: `EveVirtualUiHelper`/`ChatActivity` selective fwd + `BUTTON_GIFT`; `EveMaintenanceFragment` 5s poll, Admin switch gate, tap preload.
   - Tests & Py: `EveVirtualRoomsPhaseATest`, `EveAuthSuiteTest`, `EveAdminChromeT7Test`, `EveStartupOptimizationTest`, `35/35` Py OK.
   - CI [48570317024](https://github.com/vishu762701/eve-app/actions/runs/48570317024) (`e8ed0f61`): fixed `EveHiddenAdminPortalFragment:163`, `EveVirtualChatTransport:1658`, `EveAdminSystemModels:174`
-  - CI [48572317463](https://github.com/vishu762701/eve-app/actions/runs/48572317463) (`0789d292`): `EveAdminChromeT7Test:343` & `EveVirtualRoomsPhaseATest:921` (+4 cascade) fixed.
+  - CI [48572317463](https://github.com/vishu762701/eve-app/actions/runs/48572317463)/48578754062 (`0789d292`/`56e709fa`): `EveAdminChromeT7Test` & `EveVirtualRoomsPhaseATest` fixed.
 - **`STUDENT JWT, ACCOUNT ISOLATION & SWIPE FIX` COMMITTED**:
   - Backend: `POST /api/auth/telegram-student-session` & HS256 `verifyStudentSessionToken` (`403` on `/api/admin/*`).
   - Android Auth: `EveAuthManager` + `EveBackendClient` use per-account student JWTs (`tg:<id>`); Admin Google persists.

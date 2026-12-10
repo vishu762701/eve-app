@@ -388,7 +388,7 @@ public class EveAdminChromeT7Test {
             cachedProfileField.set(auth, prevProfile);
             org.telegram.messenger.UserConfig.selectedAccount = prevSelected;
             uc.clearConfig();
-            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            org.robolectric.Shadows.shadowOf(Looper.getMainLooper()).idle();
         }
     }
 }
