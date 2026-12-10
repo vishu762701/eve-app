@@ -54,10 +54,28 @@ import java.util.Set;
                 EveAdminLeaderboardThemeTest.ShadowConnectionsManager.class,
                 EveAdminLeaderboardThemeTest.ShadowMessagesStorage.class,
                 EveAdminLeaderboardThemeTest.ShadowLocalization.class,
-                EveAdminLeaderboardThemeTest.ShadowLocationController.class
+                EveAdminLeaderboardThemeTest.ShadowLocationController.class,
+                EveAdminMission5FragmentsSmokeTest.ShadowResLottieMeta.class,
+                EveAdminMission5FragmentsSmokeTest.ShadowRLottieDrawable.class
         }
 )
 public class EveAdminMission5FragmentsSmokeTest {
+
+    @org.robolectric.annotation.Implements(org.telegram.messenger.ResLottieMeta.class)
+    public static class ShadowResLottieMeta {
+        @org.robolectric.annotation.Implementation
+        public static long find(int resId) {
+            return (((long) resId) << 32) | (30L << 24) | 1L;
+        }
+    }
+
+    @org.robolectric.annotation.Implements(org.telegram.ui.Components.RLottieDrawable.class)
+    public static class ShadowRLottieDrawable {
+        @org.robolectric.annotation.Implementation
+        public void setAllowDecodeSingleFrame(boolean value) {
+            // Skip background native RLottie decoding in Robolectric unit tests.
+        }
+    }
 
     @Before
     public void setUp() {
