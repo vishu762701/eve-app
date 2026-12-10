@@ -24,6 +24,7 @@ export interface Env {
   TELEGRAM_MEDIA_CHANNEL_ID?: string; // Cloudflare Worker secret: private Telegram storage channel ID
   TELEGRAM_OWNER_ID?: string;        // Comma-separated Telegram numeric user IDs allowed to control Bot/Mini App
   TELEGRAM_WEBHOOK_SECRET?: string;  // X-Telegram-Bot-Api-Secret-Token verification secret
+  STUDENT_JWT_SECRET?: string;       // Optional dedicated secret for Worker-signed HS256 student JWTs
   OWNER_EMAILS?: string;             // Comma-separated Owner email addresses (Worker secret/var)
   FCM_SERVICE_ACCOUNT_JSON?: string; // Optional Firebase Service Account JSON for FCM HTTP v1 push
 }
@@ -34,6 +35,8 @@ export interface AuthUser {
   displayName: string;
   isAdmin: boolean;
   emailVerified?: boolean;
+  tokenType?: "firebase" | "worker_student";
+  telegramUserId?: string;
 }
 
 export interface ApiResponse<T = any> {

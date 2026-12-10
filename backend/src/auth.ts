@@ -76,6 +76,166 @@ function base64UrlDecodeJson<T = any>(str: string): T {
   return JSON.parse(decoded);
 }
 
+function base64UrlEncodeBytes(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function base64UrlEncodeJson(obj: unknown): string {
+  return base64UrlEncodeBytes(new TextEncoder().encode(JSON.stringify(obj)));
+}
+
+export function resolveStudentJwtSecret(env?: Partial<Env> | null): string {
+  const candidates = [
+    env?.STUDENT_JWT_SECRET,
+    env?.TELEGRAM_WEBHOOK_SECRET,
+    env?.TELEGRAM_BOT_TOKEN,
+    env?.DIAGNOSTIC_KEY,
+    env?.PREMIUM_WEBHOOK_SECRET,
+  ];
+  for (const raw of candidates) {
+    if (typeof raw === "string" && raw.trim().length > 0) {
+      return raw.trim();
+    }
+  }
+  throw new Error("Student session signing secret is not configured");
+}
+
+export function hasStudentJwtSecret(env?: Partial<Env> | null): boolean {
+  try {
+    return resolveStudentJwtSecret(env).length > 0;
+  } catch {
+    return false;
+  }
+}
+
+async function importStudentHmacKey(secret: string, usages: ("sign" | "verify")[]): Promise<CryptoKey> {
+  // Domain-separate derived key bytes via SHA-256 so raw Worker secrets are never used directly as HMAC keys.
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(`eve-student-jwt-v1:${secret}`)
+  );
+  return crypto.subtle.importKey(
+    "raw",
+    digest,
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    usages
+  );
+}
+
+export async function signStudentSessionToken(
+  params: { telegramUserId: string; displayName?: string },
+  env?: Partial<Env> | null,
+  ttlSeconds: number = 7 * 24 * 60 * 60
+): Promise<{ token: string; uid: string; expiresAt: number; expiresInSeconds: number }> {
+  const cleanTgId = String(params.telegramUserId || "").trim();
+  if (!/^[a-zA-Z0-9_-]{1,32}$/.test(cleanTgId)) {
+    throw new Error("Valid telegramUserId is required");
+  }
+  const secret = resolveStudentJwtSecret(env);
+  const nowSec = Math.floor(Date.now() / 1000);
+  const safeTtl = Math.max(60, Math.min(Math.floor(ttlSeconds || 604800), 30 * 24 * 60 * 60));
+  const expSec = nowSec + safeTtl;
+  const uid = `tg:${cleanTgId}`;
+  const cleanDisplayName = String(params.displayName || "").trim().slice(0, 100) || "Student";
+
+  const headerB64 = base64UrlEncodeJson({ alg: "HS256", typ: "JWT", ver: 1 });
+  const payloadB64 = base64UrlEncodeJson({
+    iss: "eve-worker-student",
+    aud: "eve-student",
+    sub: uid,
+    uid,
+    tgId: cleanTgId,
+    displayName: cleanDisplayName,
+    iat: nowSec,
+    exp: expSec,
+  });
+  const signingInput = `${headerB64}.${payloadB64}`;
+  const key = await importStudentHmacKey(secret, ["sign"]);
+  const sigBuffer = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(signingInput));
+  const sigB64 = base64UrlEncodeBytes(new Uint8Array(sigBuffer));
+  return {
+    token: `${signingInput}.${sigB64}`,
+    uid,
+    expiresAt: expSec * 1000,
+    expiresInSeconds: safeTtl,
+  };
+}
+
+export async function verifyStudentSessionToken(
+  token: string,
+  env?: Partial<Env> | null
+): Promise<AuthUser> {
+  const parts = String(token || "").split(".");
+  if (parts.length !== 3) {
+    throw new Error("Invalid student token format");
+  }
+  const [headerB64, payloadB64, signatureB64] = parts;
+  const header = base64UrlDecodeJson<{ alg?: string; typ?: string }>(headerB64);
+  if (header?.alg !== "HS256") {
+    throw new Error(`Unsupported student token algorithm: ${header?.alg || "unknown"}`);
+  }
+  const secret = resolveStudentJwtSecret(env);
+  const key = await importStudentHmacKey(secret, ["verify"]);
+  const sigBytes = base64UrlDecode(signatureB64);
+  const dataBytes = new TextEncoder().encode(`${headerB64}.${payloadB64}`);
+  const ok = await crypto.subtle.verify("HMAC", key, sigBytes, dataBytes);
+  if (!ok) {
+    throw new Error("Invalid student token signature");
+  }
+
+  const payload = base64UrlDecodeJson<{
+    iss?: string;
+    aud?: string;
+    sub?: string;
+    uid?: string;
+    tgId?: string;
+    displayName?: string;
+    iat?: number;
+    exp?: number;
+  }>(payloadB64);
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (payload?.iss !== "eve-worker-student" || payload?.aud !== "eve-student") {
+    throw new Error("Invalid student token issuer or audience");
+  }
+  if (!payload.tgId || !/^[a-zA-Z0-9_-]{1,32}$/.test(String(payload.tgId))) {
+    throw new Error("Student token missing valid tgId");
+  }
+  const expectedUid = `tg:${payload.tgId}`;
+  if (payload.sub !== expectedUid || payload.uid !== expectedUid) {
+    throw new Error("Student token uid mismatch");
+  }
+  if (typeof payload.exp !== "number" || !Number.isFinite(payload.exp) || payload.exp <= nowSec) {
+    throw new Error("Student token expired");
+  }
+
+  return {
+    uid: expectedUid,
+    email: "",
+    displayName: String(payload.displayName || "Student").trim().slice(0, 100) || "Student",
+    isAdmin: false,
+    emailVerified: false,
+    tokenType: "worker_student",
+    telegramUserId: String(payload.tgId),
+  };
+}
+
+export function peekJwtAlgorithm(token: string): string {
+  try {
+    const parts = String(token || "").split(".");
+    if (parts.length !== 3) return "";
+    const header = base64UrlDecodeJson<{ alg?: string }>(parts[0]);
+    return typeof header?.alg === "string" ? header.alg : "";
+  } catch {
+    return "";
+  }
+}
+
 export async function verifyFirebaseIdToken(token: string, projectId: string): Promise<AuthUser> {
   const parts = token.split(".");
   if (parts.length !== 3) {

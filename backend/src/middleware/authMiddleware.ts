@@ -3,7 +3,7 @@
 // ============================================================================
 
 import { Context, Next } from "hono";
-import { AdminRight, getAdminPermissions, isUserAdmin, verifyFirebaseIdToken } from "../auth";
+import { AdminRight, getAdminPermissions, isUserAdmin, peekJwtAlgorithm, verifyFirebaseIdToken, verifyStudentSessionToken } from "../auth";
 import { AuthUser, Env } from "../types";
 import { isMaintenanceWindowActive, readAppConfig } from "../util/appConfig";
 
@@ -103,7 +103,8 @@ export async function authMiddleware(c: Context<{ Bindings: Env; Variables: { us
     (path.startsWith("/api/generated-tests/") && path.endsWith("/avatar") && method === "GET") ||
     (path.startsWith("/api/rooms/") && path.endsWith("/media") && !path.includes("/messages/") && method === "GET") ||
     (path === "/api/announcement-channel/avatar" && method === "GET") ||
-    (path === "/api/maintenance/avatar" && method === "GET")
+    (path === "/api/maintenance/avatar" && method === "GET") ||
+    (path === "/api/auth/telegram-student-session" && method === "POST")
   ) {
     return next();
   }
@@ -121,19 +122,35 @@ export async function authMiddleware(c: Context<{ Bindings: Env; Variables: { us
   }
 
   let user: AuthUser;
-  try { user = await verifyFirebaseIdToken(token, c.env.FIREBASE_PROJECT_ID); }
-  catch {
+  const alg = peekJwtAlgorithm(token);
+  try {
+    if (alg === "HS256") {
+      user = await verifyStudentSessionToken(token, c.env);
+    } else {
+      user = await verifyFirebaseIdToken(token, c.env.FIREBASE_PROJECT_ID);
+      user.tokenType = "firebase";
+    }
+  } catch {
     await recordSecurityEvent(c.env.DB, "admin_auth_probe", "AUTHENTICATION", 401, path, "invalid_token");
     return c.json({ success: false, code: "AUTH_REQUIRED", error: "Invalid or expired authentication. Please sign in again." }, 401);
   }
   try {
-    // Double check dynamic admin list from D1
-    const isAdmin = user.emailVerified === true && await isUserAdmin(c.env.DB, user.email);
+    // Double check dynamic admin list from D1 (strictly restricted to verified Google Firebase tokens)
+    const isAdmin =
+      user.tokenType !== "worker_student" &&
+      user.emailVerified === true &&
+      Boolean(user.email && user.email.trim()) &&
+      await isUserAdmin(c.env.DB, user.email);
     user.isAdmin = isAdmin;
 
     const profile = await c.env.DB.prepare("SELECT disabled FROM users WHERE id = ?").bind(user.uid).first<{ disabled?: number }>();
     if (profile?.disabled === 1) return c.json({ success: false, code: "ACCOUNT_DISABLED", error: "This account is disabled. Contact an administrator." }, 403);
     c.set("user", user);
+
+    if ((path === "/api/admin" || path.startsWith("/api/admin/")) && !user.isAdmin) {
+      await recordSecurityEvent(c.env.DB, "admin_access_denied", "AUTHORIZATION", 403, path, user.tokenType === "worker_student" ? "student_jwt" : "not_admin");
+      return c.json({ success: false, code: "ADMIN_REQUIRED", error: "Admin privileges required" }, 403);
+    }
 
     // Server-side Maintenance Mode enforcement for student API endpoints (Admins/Owners always bypass).
     const maintenanceBlocked = await enforceStudentMaintenanceMode(c, user, path);

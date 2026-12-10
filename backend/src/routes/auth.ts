@@ -3,7 +3,7 @@
 // ============================================================================
 
 import { Hono } from "hono";
-import { isOwnerEmail } from "../auth";
+import { hasStudentJwtSecret, isOwnerEmail, signStudentSessionToken } from "../auth";
 import { AuthUser, Env, UserRow } from "../types";
 
 export const authRoutes = new Hono<{ Bindings: Env; Variables: { user: AuthUser } }>();
@@ -135,14 +135,102 @@ function parseOptionalTelegramUsername(
   return { provided: true, valid: true, value: cleaned };
 }
 
+// POST /api/auth/telegram-student-session - Issue a self-contained HS256 student JWT for Telegram users
+authRoutes.post("/telegram-student-session", async (c) => {
+  if (!hasStudentJwtSecret(c.env)) {
+    return c.json(
+      {
+        success: false,
+        code: "SESSION_SIGNING_UNAVAILABLE",
+        error: "Student session service is temporarily unavailable.",
+      },
+      503
+    );
+  }
+
+  const body = await c.req.json().catch(() => null);
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return c.json({ success: false, error: "A JSON body with telegramUserId is required" }, 400);
+  }
+
+  const tgIdParsed = parseOptionalTelegramUserId(body.telegramUserId);
+  if (!tgIdParsed.valid || !tgIdParsed.value) {
+    return c.json(
+      {
+        success: false,
+        error: tgIdParsed.error || "telegramUserId is required",
+      },
+      400
+    );
+  }
+
+  let displayName = "Student";
+  if (body.displayName !== undefined && body.displayName !== null) {
+    if (typeof body.displayName !== "string") {
+      return c.json({ success: false, error: "displayName must be a string" }, 400);
+    }
+    const trimmed = body.displayName.trim();
+    if (trimmed.length > 100) {
+      return c.json({ success: false, error: "displayName must be at most 100 characters" }, 400);
+    }
+    if (trimmed) {
+      displayName = trimmed;
+    }
+  }
+
+  const tgUsernameParsed = parseOptionalTelegramUsername(body.username !== undefined ? body.username : body.telegramUsername);
+  if (!tgUsernameParsed.valid) {
+    return c.json({ success: false, error: tgUsernameParsed.error }, 400);
+  }
+
+  const uid = `tg:${tgIdParsed.value}`;
+  try {
+    const row = await c.env.DB
+      .prepare("SELECT disabled FROM users WHERE id = ?")
+      .bind(uid)
+      .first<{ disabled?: number }>();
+    if (row?.disabled === 1) {
+      return c.json(
+        {
+          success: false,
+          code: "ACCOUNT_DISABLED",
+          error: "This account is disabled. Contact an administrator.",
+        },
+        403
+      );
+    }
+  } catch {
+    // Allow session issuance if minimal test schemas omit disabled column; authMiddleware still enforces it.
+  }
+
+  const signed = await signStudentSessionToken(
+    { telegramUserId: tgIdParsed.value, displayName },
+    c.env
+  );
+
+  return c.json({
+    success: true,
+    data: {
+      token: signed.token,
+      uid: signed.uid,
+      telegramUserId: tgIdParsed.value,
+      displayName,
+      expiresAt: signed.expiresAt,
+      expiresInSeconds: signed.expiresInSeconds,
+    },
+  });
+});
+
 // GET /api/auth/me - Current user auth info
 authRoutes.get("/me", async (c) => {
   const user = c.get("user");
+  const canBeAdmin = user?.tokenType !== "worker_student" && user?.emailVerified === true && Boolean(user?.email);
   return c.json({
     success: true,
     data: {
       ...user,
-      isOwner: isOwnerEmail(user?.email, c.env),
+      isAdmin: canBeAdmin && Boolean(user?.isAdmin),
+      isOwner: canBeAdmin && isOwnerEmail(user?.email, c.env),
     },
   });
 });
