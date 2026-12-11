@@ -900,6 +900,14 @@ public final class EveAdminUiChrome {
             this.labels = labels != null ? labels.clone() : new String[0];
         }
 
+        public int getTabCount() {
+            return labels.length;
+        }
+
+        public String[] getLabels() {
+            return labels.clone();
+        }
+
         public void selectTab(int index, boolean animated) {
             int count = labels.length;
             if (index < 0 || index >= count) {

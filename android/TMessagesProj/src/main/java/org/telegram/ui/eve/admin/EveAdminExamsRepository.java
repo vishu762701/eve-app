@@ -907,12 +907,34 @@ public final class EveAdminExamsRepository {
         return root != null ? root.optJSONObject("data") : null;
     }
 
+    @Nullable
+    public List<EveAdminModels.ExamTopicItem> getCachedExamTopics(@Nullable String examId) {
+        if (examId == null || examId.trim().isEmpty()) return null;
+        String raw = core.getSwrJson("topics_" + examId.trim());
+        if (raw.isEmpty()) return null;
+        try {
+            return EveAdminExamModels.parseExamTopics(new JSONArray(raw));
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAdminExamsRepository", "getCachedExamTopics parse failed", t);
+            return null;
+        }
+    }
+
+    public int getCachedTopicCount(@Nullable String examId) {
+        List<EveAdminModels.ExamTopicItem> cached = getCachedExamTopics(examId);
+        return cached != null ? cached.size() : -1;
+    }
+
     public List<EveAdminModels.ExamTopicItem> fetchExamTopics(String token, String examId) throws EveBackendClient.BackendException {
         JSONObject root = core.client.getJsonRoot(
                 "/api/admin/exams/" + EveAdminRepoCore.encode(examId) + "/topics",
                 token);
         JSONObject data = root != null ? root.optJSONObject("data") : null;
-        return EveAdminExamModels.parseExamTopics(data != null ? data.optJSONArray("topics") : null);
+        JSONArray topicsArr = data != null ? data.optJSONArray("topics") : null;
+        if (topicsArr != null && examId != null && !examId.trim().isEmpty()) {
+            core.putSwrJson("topics_" + examId.trim(), topicsArr.toString());
+        }
+        return EveAdminExamModels.parseExamTopics(topicsArr);
     }
 
     public List<EveAdminModels.ExamTopicItem> autoGenerateExamTopics(String token, String examId) throws EveBackendClient.BackendException {
@@ -922,7 +944,11 @@ public final class EveAdminExamsRepository {
                 new JSONObject());
         core.invalidateExamAndTestCaches(examId);
         JSONObject data = root != null ? root.optJSONObject("data") : null;
-        return EveAdminExamModels.parseExamTopics(data != null ? data.optJSONArray("topics") : null);
+        JSONArray topicsArr = data != null ? data.optJSONArray("topics") : null;
+        if (topicsArr != null && examId != null && !examId.trim().isEmpty()) {
+            core.putSwrJson("topics_" + examId.trim(), topicsArr.toString());
+        }
+        return EveAdminExamModels.parseExamTopics(topicsArr);
     }
 
     public EveAdminModels.ExamTopicItem createExamTopic(
@@ -942,6 +968,7 @@ public final class EveAdminExamsRepository {
                 "/api/admin/exams/" + EveAdminRepoCore.encode(examId) + "/topics",
                 token,
                 payload);
+        core.invalidateSwrKey("topics_" + (examId != null ? examId.trim() : ""));
         JSONObject d = root != null ? root.optJSONObject("data") : null;
         if (d == null) return null;
         return new EveAdminModels.ExamTopicItem(
