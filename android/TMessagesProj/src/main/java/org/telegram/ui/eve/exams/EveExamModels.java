@@ -276,6 +276,10 @@ public final class EveExamModels {
         public final String avatarUrl;
         public final String avatarEmoji;
         public final int avatarColor;
+        public final String testKind;
+        public final String topicId;
+        public final String topicTitle;
+        public final String cycleTag;
 
         public GeneratedTestSummary(
                 String id,
@@ -303,6 +307,27 @@ public final class EveExamModels {
                 String avatarUrl,
                 String avatarEmoji,
                 int avatarColor) {
+            this(id, examId, examName, testNumber, title, generatedAtMs, status, questionCount, availableFromMs,
+                    avatarUrl, avatarEmoji, avatarColor, "full", "", "", "");
+        }
+
+        public GeneratedTestSummary(
+                String id,
+                String examId,
+                String examName,
+                String testNumber,
+                String title,
+                long generatedAtMs,
+                String status,
+                int questionCount,
+                long availableFromMs,
+                String avatarUrl,
+                String avatarEmoji,
+                int avatarColor,
+                String testKind,
+                String topicId,
+                String topicTitle,
+                String cycleTag) {
             this.id = id != null ? id : "";
             this.examId = examId != null ? examId : "";
             this.examName = examName != null ? examName : "";
@@ -315,6 +340,15 @@ public final class EveExamModels {
             this.avatarUrl = avatarUrl != null ? avatarUrl.trim() : "";
             this.avatarEmoji = avatarEmoji != null ? avatarEmoji.trim() : "";
             this.avatarColor = avatarColor;
+            this.topicId = topicId != null ? topicId.trim() : "";
+            this.topicTitle = topicTitle != null ? topicTitle.trim() : "";
+            String k = testKind != null ? testKind.trim().toLowerCase() : "";
+            this.testKind = ("topic".equals(k) || !this.topicId.isEmpty()) ? "topic" : "full";
+            this.cycleTag = cycleTag != null ? cycleTag.trim() : "";
+        }
+
+        public boolean isTopicWise() {
+            return "topic".equalsIgnoreCase(testKind) || !topicId.isEmpty();
         }
 
         public boolean isLive() {

@@ -324,6 +324,64 @@ public final class EveAdminRepository {
         exams.saveExamAiSettings(token, examId, aiPrompt, aiLanguage, aiDifficulty);
     }
 
+    public void saveExamAiSettings(String token, String examId, String aiPrompt, String aiLanguage, String aiDifficulty, Integer easyEveryNTests) throws EveBackendClient.BackendException {
+        exams.saveExamAiSettings(token, examId, aiPrompt, aiLanguage, aiDifficulty, easyEveryNTests);
+    }
+
+    public void updateExamEasyEveryNTests(String token, String examId, int easyEveryNTests) throws EveBackendClient.BackendException {
+        exams.updateExamEasyEveryNTests(token, examId, easyEveryNTests);
+    }
+
+    public JSONObject generateTopicTestNow(
+            String token, String examId, String topicId, int questionCount, String testNumber,
+            String aiLanguage, String aiDifficulty) throws EveBackendClient.BackendException {
+        return exams.generateTopicTestNow(token, examId, topicId, questionCount, testNumber, aiLanguage, aiDifficulty);
+    }
+
+    public List<EveAdminModels.DiscoveredExamBlueprint> discoverIndianExams(
+            String token, String query, String category, int count) throws EveBackendClient.BackendException {
+        return exams.discoverIndianExams(token, query, category, count);
+    }
+
+    public JSONObject importDiscoveredExams(
+            String token, List<EveAdminModels.DiscoveredExamBlueprint> blueprints) throws EveBackendClient.BackendException {
+        return exams.importDiscoveredExams(token, blueprints);
+    }
+
+    public List<EveAdminModels.ExamTopicItem> fetchExamTopics(String token, String examId) throws EveBackendClient.BackendException {
+        return exams.fetchExamTopics(token, examId);
+    }
+
+    public List<EveAdminModels.ExamTopicItem> autoGenerateExamTopics(String token, String examId) throws EveBackendClient.BackendException {
+        return exams.autoGenerateExamTopics(token, examId);
+    }
+
+    public EveAdminModels.ExamTopicItem createExamTopic(
+            String token, String examId, String title, String unitName, int weight) throws EveBackendClient.BackendException {
+        return exams.createExamTopic(token, examId, title, unitName, weight);
+    }
+
+    public void deleteExamTopic(String token, String examId, String topicId) throws EveBackendClient.BackendException {
+        exams.deleteExamTopic(token, examId, topicId);
+    }
+
+    public void reorderExamTopics(String token, String examId, List<String> orderedIds) throws EveBackendClient.BackendException {
+        exams.reorderExamTopics(token, examId, orderedIds);
+    }
+
+    public EveAdminModels.QuestionFreshnessSummary fetchExamFreshness(String token, String examId) throws EveBackendClient.BackendException {
+        return exams.fetchExamFreshness(token, examId);
+    }
+
+    public EveAdminModels.QuestionFreshnessSummary scanExamFreshness(String token, String examId) throws EveBackendClient.BackendException {
+        return exams.scanExamFreshness(token, examId);
+    }
+
+    public EveAdminModels.QuestionFreshnessSummary resolveExamFreshness(
+            String token, String examId, String questionId, String action) throws EveBackendClient.BackendException {
+        return exams.resolveExamFreshness(token, examId, questionId, action);
+    }
+
     public JSONObject uploadGeneratedTestAvatarImage(String token, String testId, byte[] imageBytes, String mimeType) throws EveBackendClient.BackendException {
         return exams.uploadGeneratedTestAvatarImage(token, testId, imageBytes, mimeType, null);
     }

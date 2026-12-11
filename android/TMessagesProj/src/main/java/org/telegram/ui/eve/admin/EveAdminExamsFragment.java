@@ -60,6 +60,7 @@ public class EveAdminExamsFragment extends BaseFragment {
     private static final int SUB_SORT = 41;
     private static final int SUB_REORDER = 42;
     private static final int SUB_MULTI_SELECT = 43;
+    private static final int SUB_FRESHNESS = 44;
 
     private static final int ACTION_BULK_LIVE = 51;
     private static final int ACTION_BULK_PAUSE = 52;
@@ -85,6 +86,7 @@ public class EveAdminExamsFragment extends BaseFragment {
     private EveAdminUiChrome.Chrome chrome;
     @Nullable private EveAdminUiChrome.PinnedTabs pinnedTabs;
     @Nullable private ActionBarMenuItem searchItem;
+    @Nullable private SimpleActionBarMenuItem addMenuItem;
     @Nullable private SimpleActionBarMenuItem moreMenuItem;
     @Nullable private org.telegram.ui.ActionBar.ActionBarMenuSubItem reorderSubItem;
 
@@ -204,15 +206,15 @@ public class EveAdminExamsFragment extends BaseFragment {
                                 toggleReorderMode(false);
                                 return;
                             }
-                            EveAdminUiChrome.safePresentFragment(
-                                    EveAdminExamsFragment.this,
-                                    EveAdminExamEditorFragment.forCreateExam(EveAdminExamsFragment.this::reload));
+                            showAddExamChooser();
                         } else if (id == SUB_SORT) {
                             showSmartSortSheet();
                         } else if (id == SUB_REORDER) {
                             toggleReorderMode(!reorderMode);
                         } else if (id == SUB_MULTI_SELECT) {
                             startMultiSelectMode(null);
+                        } else if (id == SUB_FRESHNESS) {
+                            openFreshnessPicker();
                         } else if (id == ACTION_BULK_LIVE) {
                             applyBulkPublishMode("live");
                         } else if (id == ACTION_BULK_PAUSE) {
@@ -284,12 +286,13 @@ public class EveAdminExamsFragment extends BaseFragment {
                         }
                     });
             searchItem.setSearchFieldHint("Search exams or category");
-            menu.addItem(MENU_ADD, R.drawable.msg_add, getResourceProvider());
+            addMenuItem = menu.addItem(MENU_ADD, R.drawable.msg_add, getResourceProvider());
             moreMenuItem = menu.addItem(MENU_MORE, R.drawable.ic_ab_other, getResourceProvider());
             moreMenuItem.setContentDescription("Directory Options");
             moreMenuItem.addSubItem(SUB_SORT, R.drawable.menu_sort_date, "Smart Sort");
             reorderSubItem = moreMenuItem.addSubItem(SUB_REORDER, R.drawable.msg_list, "Reorder Exams");
             moreMenuItem.addSubItem(SUB_MULTI_SELECT, R.drawable.msg_select, "Select Multiple");
+            moreMenuItem.addSubItem(SUB_FRESHNESS, R.drawable.msg_stats, "Question Freshness");
         }
 
         applyFilter();
@@ -736,6 +739,10 @@ public class EveAdminExamsFragment extends BaseFragment {
         if (!hasSubs) {
             options.add(R.drawable.msg_list, "Mock Tests", () ->
                     EveAdminUiChrome.safePresentFragment(this, new EveAdminGeneratedTestsFragment(exam)));
+            options.add(R.drawable.msg_folders, "Topics & Topic Tests", () ->
+                    EveAdminUiChrome.safePresentFragment(this, new EveAdminExamTopicsFragment(exam, this::reload)));
+            options.add(R.drawable.msg_stats, "Question Freshness", () ->
+                    EveAdminUiChrome.safePresentFragment(this, new EveAdminQuestionFreshnessFragment(exam)));
         }
         options.add(R.drawable.msg_edit, "Edit Settings", () ->
                 EveAdminUiChrome.safePresentFragment(this, EveAdminExamEditorFragment.forEditExam(exam, this::reload)));
@@ -749,6 +756,43 @@ public class EveAdminExamsFragment extends BaseFragment {
         options.add(R.drawable.msg_delete, "Delete Exam", true, () -> confirmDeleteExamWithUndo(exam));
         options.show();
         return true;
+    }
+
+    private void showAddExamChooser() {
+        View anchor = addMenuItem != null ? addMenuItem : listView;
+        if (anchor == null) {
+            EveAdminUiChrome.safePresentFragment(
+                    this, EveAdminExamEditorFragment.forCreateExam(this::reload));
+            return;
+        }
+        ItemOptions options = ItemOptions.makeOptions(this, anchor);
+        options.add(R.drawable.msg_add, "Create Manually", () ->
+                EveAdminUiChrome.safePresentFragment(
+                        this, EveAdminExamEditorFragment.forCreateExam(this::reload)));
+        options.add(R.drawable.msg_bot, "Auto-Discover Indian Exams (AI)", () ->
+                EveAdminUiChrome.safePresentFragment(
+                        this, new EveAdminExamDiscoverFragment(this::reload)));
+        options.show();
+    }
+
+    private void openFreshnessPicker() {
+        List<EveAdminModels.AdminExamItem> leafExams = new ArrayList<>();
+        for (EveAdminModels.AdminExamItem item : exams) {
+            if (item == null) continue;
+            if (item.parentExamId.trim().isEmpty() && countSubExams(item.id) > 0) continue;
+            leafExams.add(item);
+        }
+        if (leafExams.isEmpty()) {
+            BulletinFactory.of(this).createSimpleBulletin(R.raw.info, "Create a leaf exam or sub-exam first.").show();
+            return;
+        }
+        EveAdminUiChrome.safePresentFragment(this, new EveAdminExamPickerFragment(
+                "Question Freshness",
+                "Pick exam to scan",
+                EveAdminControlCenterActivity.KEY_LAST_PROMPT_EXAM_ID,
+                leafExams,
+                (pickerFragment, picked, all) -> EveAdminUiChrome.safePresentFragment(
+                        pickerFragment, new EveAdminQuestionFreshnessFragment(picked), true)));
     }
 
     private void showSmartSortSheet() {

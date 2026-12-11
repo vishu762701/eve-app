@@ -3,7 +3,7 @@
 // ============================================================================
 
 import { runGeneration, GenerationBusyError } from "../services/generation";
-import { getIstTimeAndDate, GeminiProviderError, incrementTestNumber } from "../ai/generator";
+import { getIstTimeAndDate, GeminiProviderError, incrementTestNumber, resolveEffectiveDifficulty } from "../ai/generator";
 import { Env, ExamRow } from "../types";
 import { readAppConfig } from "../util/appConfig";
 import { dispatchRoomMessagePush } from "../util/fcmPush";
@@ -231,7 +231,15 @@ export async function handleScheduledTestGeneration(event: ScheduledEvent, env: 
     for (let i = 0; i < count; i++) {
       const runTestNumber = currentTestNumber;
       const examForRun: ExamRow = { ...exam, test_number: runTestNumber };
+      const cycleInfo = resolveEffectiveDifficulty(
+        examForRun.ai_difficulty,
+        examForRun.easy_every_n_tests,
+        runTestNumber
+      );
       try {
+        console.log(
+          `[Scheduler] Exam '${examName}' (${examId}) generating ${runTestNumber} with difficulty=${cycleInfo.difficulty} (${cycleInfo.cycleTag})`
+        );
         const result = await runGeneration(
           env,
           examForRun,

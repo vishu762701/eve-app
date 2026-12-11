@@ -311,6 +311,9 @@ export async function cascadeDeleteRecord(
   if (existingTables.has('generation_logs')) {
     statements.push(db.prepare(`DELETE FROM generation_logs WHERE ${examIn}`).bind(idsJson));
   }
+  if (existingTables.has('exam_topics')) {
+    statements.push(db.prepare(`DELETE FROM exam_topics WHERE ${examIn}`).bind(idsJson));
+  }
   statements.push(
     db.prepare(`DELETE FROM questions WHERE ${examIn}`).bind(idsJson),
     db.prepare(`DELETE FROM generated_tests WHERE ${examIn}`).bind(idsJson),

@@ -4,6 +4,7 @@
 
 import { Env } from "../types";
 import { trackGeminiCall } from "../util/usageTracker";
+import { normalizeForDedupe, QuestionDepthLevel } from "./dedupe";
 
 export interface GeneratedQuestionItem {
   questionText: string;
@@ -13,6 +14,12 @@ export interface GeneratedQuestionItem {
   optionD: string;
   correctAnswer: string;
   explanation: string;
+  topic?: string;
+  questionFingerprint?: string;
+  conceptKey?: string;
+  depthLevel?: QuestionDepthLevel;
+  duplicateOfId?: string | null;
+  similarityScore?: number;
   questionTextHi?: string;
   optionAHi?: string;
   optionBHi?: string;
@@ -26,6 +33,45 @@ export interface PromptGenerationOptions {
   difficulty?: string;
   preferredModel?: string;
   excludedNormalizedTexts?: Iterable<string>;
+  existingStems?: string[];
+  existingConcepts?: string[];
+  topicFocus?: { title: string; unitName?: string };
+}
+
+export interface EffectiveDifficultyResult {
+  difficulty: "easy" | "medium" | "hard" | "mixed";
+  cycleTag: "easy_booster" | "base";
+}
+
+export function extractNumericTestIndex(nextTestNumber: number | string | undefined | null): number {
+  if (typeof nextTestNumber === "number") {
+    return Number.isFinite(nextTestNumber) && nextTestNumber > 0 ? Math.floor(nextTestNumber) : 0;
+  }
+  const str = String(nextTestNumber || "").trim();
+  if (!str) return 0;
+  const match = str.match(/(\d+)\s*$/);
+  if (!match) return 0;
+  const parsed = parseInt(match[1], 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
+/**
+ * Resolves effective AI generation difficulty for a given test number.
+ * When `easyEveryNTests` is 2..10 and `nextTestNumber` is a positive multiple of it,
+ * returns an `"easy"` booster test tagged `"easy_booster"`.
+ */
+export function resolveEffectiveDifficulty(
+  baseDifficulty: string | undefined | null,
+  easyEveryNTests: number | undefined | null,
+  nextTestNumber: number | string | undefined | null
+): EffectiveDifficultyResult {
+  const normalizedBase = normalizeDifficultyOption(baseDifficulty ?? undefined);
+  const cadence = Number(easyEveryNTests ?? 0);
+  const testNum = extractNumericTestIndex(nextTestNumber);
+  if (Number.isInteger(cadence) && cadence >= 2 && cadence <= 10 && testNum > 0 && testNum % cadence === 0) {
+    return { difficulty: "easy", cycleTag: "easy_booster" };
+  }
+  return { difficulty: normalizedBase, cycleTag: "base" };
 }
 
 /**
@@ -33,12 +79,7 @@ export interface PromptGenerationOptions {
  * Strips whitespace, punctuation noise, and leading question numbers (e.g. "Q1.", "12)").
  */
 export function normalizeQuestionText(text: string): string {
-  return String(text || "")
-    .toLowerCase()
-    .replace(/^\s*(?:q\.?\s*)?\d+\s*[.):-]\s*/i, "")
-    .replace(/[^\p{L}\p{N}\s]/gu, " ")
-    .replace(/\s+/g, " ")
-    .trim();
+  return normalizeForDedupe(text);
 }
 
 export async function hashQuestionText(text: string): Promise<string> {
@@ -215,12 +256,41 @@ export function buildPrompt(
       "Target Difficulty: HARD (analytical, multi-concept, statement/assertion-reason level).";
   }
 
+  const topicDirective = options.topicFocus?.title
+    ? `\nTopic Scope (STRICT): Focus 100% of questions tightly on the syllabus topic "${options.topicFocus.title}"${
+        options.topicFocus.unitName ? ` (Unit: ${options.topicFocus.unitName})` : ""
+      }. Set "topic" on every question to "${options.topicFocus.title}".`
+    : "";
+
+  const stemsList = (options.existingStems || [])
+    .map((s) => String(s || "").trim().slice(0, 140))
+    .filter(Boolean)
+    .slice(0, 25);
+  const conceptsList = (options.existingConcepts || [])
+    .map((c) => String(c || "").trim().slice(0, 60))
+    .filter(Boolean)
+    .slice(0, 25);
+
+  const antiRepetitionDirective = `
+Anti-Repetition & Deep Thinking Directive (Mandatory):
+- NEVER repeat any prior question verbatim or near-verbatim (avoid rewording the same stem with identical answer pattern).
+- You may re-test ~15–20% high-yield concepts ONLY through genuinely twisted/deep analytical angles (assertion-reason, multi-statement I/II/III, reverse exception logic, chronological/application scenarios).${
+    stemsList.length > 0
+      ? `\n- Avoid repeating or closely paraphrasing these prior stems:\n${stemsList.map((s, idx) => `  ${idx + 1}. ${s}`).join("\n")}`
+      : ""
+  }${
+    conceptsList.length > 0
+      ? `\n- Previously tested concept keys (use fresh angles only if re-testing): ${conceptsList.join(", ")}`
+      : ""
+  }`;
+
   return `You are a Senior Paper-Setter & Subject-Matter Expert for ${examName}, a high-stakes Indian competitive/entrance examination (UPSC/SSC/State PSC/Banking/Railway standard).
 Generate exactly ${questionCount} original, non-trivial, factually verified multiple-choice questions strictly aligned with this exam pattern and syllabus:
 Syllabus & Blueprint: ${syllabusText || "General competitive exam topics including General Awareness, Logical Reasoning, Quantitative Aptitude, and English Comprehension."}
 ${languageInstruction}
-${difficultyInstruction}
+${difficultyInstruction}${topicDirective}
 Admin Instructions & Focus Areas: ${customPromptNotes || "Maintain authentic Indian competitive exam rigor, negative-marking trap plausibility, and balanced topic spread."}
+${antiRepetitionDirective}
 
 Paper-Setter Rubric (Mandatory):
 1. Question Quality: Match official ${examName} exam patterns (concept application, multi-statement I/II/III where suited, chronological/matching or numerical elimination—avoid trivial copybook definitions).
@@ -348,6 +418,7 @@ export function parseAndValidateQuestions(rawText: string): GeneratedQuestionIte
     const optionCHi = field(q.optionCHi || q.option_c_hi || "");
     const optionDHi = field(q.optionDHi || q.option_d_hi || "");
     const explanationHi = field(q.explanationHi || q.explanation_hi || "");
+    const topic = typeof q.topic === "string" ? q.topic.trim() : "";
 
     const normalized = questionText.toLowerCase().replace(/\s+/g, " ");
     if (seen.has(normalized)) throw new Error("Duplicate question in AI response");
@@ -360,6 +431,7 @@ export function parseAndValidateQuestions(rawText: string): GeneratedQuestionIte
       optionD,
       correctAnswer,
       explanation: explanation || `Option ${correctAnswer} is the correct answer.`,
+      ...(topic ? { topic } : {}),
       ...(questionTextHi ? { questionTextHi } : {}),
       ...(optionAHi ? { optionAHi } : {}),
       ...(optionBHi ? { optionBHi } : {}),

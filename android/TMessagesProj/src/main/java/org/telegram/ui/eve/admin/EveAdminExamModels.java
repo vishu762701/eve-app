@@ -78,7 +78,9 @@ public final class EveAdminExamModels {
                                     : o.optJSONObject("leaderboard_theme")),
                     o.has("bankQuestionCount")
                             ? Math.max(0, o.optInt("bankQuestionCount", 0))
-                            : (o.has("bank_question_count") ? Math.max(0, o.optInt("bank_question_count", 0)) : -1)
+                            : (o.has("bank_question_count") ? Math.max(0, o.optInt("bank_question_count", 0)) : -1),
+                    o.optInt("easyEveryNTests", o.optInt("easy_every_n_tests", 0)),
+                    EveAdminSystemModels.clean(o, "syllabusOutline", EveAdminSystemModels.clean(o, "syllabus_outline", ""))
             ));
         }
         return out;
@@ -106,7 +108,11 @@ public final class EveAdminExamModels {
                     EveAdminSystemModels.clean(o, "promptUsed", ""),
                     EveAdminSystemModels.clean(o, "syllabusUsed", ""),
                     EveAdminSystemModels.clean(o, "aiProvider", ""),
-                    EveAdminSystemModels.clean(o, "aiModel", "")
+                    EveAdminSystemModels.clean(o, "aiModel", ""),
+                    EveAdminSystemModels.clean(o, "topicId", EveAdminSystemModels.clean(o, "topic_id", "")),
+                    EveAdminSystemModels.clean(o, "topicTitle", ""),
+                    EveAdminSystemModels.clean(o, "testKind", EveAdminSystemModels.clean(o, "test_kind", "full")),
+                    EveAdminSystemModels.clean(o, "cycleTag", EveAdminSystemModels.clean(o, "cycle_tag", ""))
             ));
         }
         return out;
@@ -162,5 +168,132 @@ public final class EveAdminExamModels {
             ));
         }
         return out;
+    }
+
+    private static List<EveAdminModels.DiscoveredTopicItem> parseDiscoveredTopics(JSONArray arr) {
+        List<EveAdminModels.DiscoveredTopicItem> out = new ArrayList<>();
+        if (arr == null) return out;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            String title = EveAdminSystemModels.clean(o, "title", "");
+            if (title.isEmpty()) continue;
+            out.add(new EveAdminModels.DiscoveredTopicItem(
+                    title,
+                    EveAdminSystemModels.clean(o, "unitName", EveAdminSystemModels.clean(o, "unit_name", "")),
+                    o.optInt("weight", o.optInt("syllabusWeight", 0))
+            ));
+        }
+        return out;
+    }
+
+    public static List<EveAdminModels.DiscoveredExamBlueprint> parseDiscoveredBlueprints(JSONArray arr) {
+        List<EveAdminModels.DiscoveredExamBlueprint> out = new ArrayList<>();
+        if (arr == null) return out;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            String name = EveAdminSystemModels.clean(o, "examName", "");
+            if (name.isEmpty()) continue;
+            Map<String, Double> cutoffs = new LinkedHashMap<>();
+            JSONObject cObj = o.optJSONObject("cutoffs");
+            if (cObj != null) {
+                for (String k : new String[] { "General", "OBC", "SC", "ST", "EWS" }) {
+                    if (cObj.has(k) && !cObj.isNull(k)) {
+                        double v = cObj.optDouble(k, Double.NaN);
+                        if (!Double.isNaN(v) && !Double.isInfinite(v) && v >= 0.0) {
+                            cutoffs.put(k, v);
+                        }
+                    }
+                }
+            }
+            List<EveAdminModels.DiscoveredSubExamItem> subExams = new ArrayList<>();
+            JSONArray subArr = o.optJSONArray("subExams");
+            if (subArr != null) {
+                for (int j = 0; j < subArr.length(); j++) {
+                    JSONObject s = subArr.optJSONObject(j);
+                    if (s == null) continue;
+                    String sName = EveAdminSystemModels.clean(s, "examName", "");
+                    if (sName.isEmpty()) continue;
+                    subExams.add(new EveAdminModels.DiscoveredSubExamItem(
+                            sName,
+                            s.optInt("timeLimitMinutes", 120),
+                            s.optInt("questionCount", 100),
+                            EveAdminSystemModels.clean(s, "negativeMarkingText", "1/3"),
+                            EveAdminSystemModels.clean(s, "syllabusOutline", ""),
+                            parseDiscoveredTopics(s.optJSONArray("topics"))
+                    ));
+                }
+            }
+            out.add(new EveAdminModels.DiscoveredExamBlueprint(
+                    name,
+                    EveAdminSystemModels.clean(o, "category", "Competitive"),
+                    o.optInt("timeLimitMinutes", 120),
+                    o.optInt("questionCount", 100),
+                    EveAdminSystemModels.clean(o, "negativeMarkingText", "1/3"),
+                    "bilingual",
+                    "",
+                    cutoffs,
+                    EveAdminSystemModels.clean(o, "syllabusOutline", ""),
+                    subExams,
+                    parseDiscoveredTopics(o.optJSONArray("topics"))
+            ));
+        }
+        return out;
+    }
+
+    public static List<EveAdminModels.ExamTopicItem> parseExamTopics(JSONArray arr) {
+        List<EveAdminModels.ExamTopicItem> out = new ArrayList<>();
+        if (arr == null) return out;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            out.add(new EveAdminModels.ExamTopicItem(
+                    EveAdminSystemModels.clean(o, "id", ""),
+                    EveAdminSystemModels.clean(o, "examId", EveAdminSystemModels.clean(o, "exam_id", "")),
+                    EveAdminSystemModels.clean(o, "title", ""),
+                    EveAdminSystemModels.clean(o, "unitName", EveAdminSystemModels.clean(o, "unit_name", "")),
+                    o.optInt("syllabusWeight", o.optInt("syllabus_weight", 0)),
+                    o.optInt("sortOrder", o.optInt("sort_order", i)),
+                    o.optBoolean("isActive", o.optInt("is_active", 1) != 0),
+                    o.optInt("testCount", 0),
+                    o.optInt("questionCount", 0)
+            ));
+        }
+        return out;
+    }
+
+    public static EveAdminModels.QuestionFreshnessSummary parseFreshnessSummary(JSONObject o) {
+        if (o == null) {
+            return new EveAdminModels.QuestionFreshnessSummary("", 0, 0, 100.0, 0, 0, 0, null);
+        }
+        List<EveAdminModels.DuplicatePairItem> pairs = new ArrayList<>();
+        JSONArray arr = o.optJSONArray("duplicatePairs");
+        if (arr != null) {
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject p = arr.optJSONObject(i);
+                if (p == null) continue;
+                pairs.add(new EveAdminModels.DuplicatePairItem(
+                        EveAdminSystemModels.clean(p, "questionId", ""),
+                        EveAdminSystemModels.clean(p, "duplicateOfId", ""),
+                        p.optDouble("similarityScore", 0.0),
+                        EveAdminSystemModels.clean(p, "sourceType", "bank"),
+                        EveAdminSystemModels.clean(p, "questionText", ""),
+                        EveAdminSystemModels.clean(p, "matchedQuestionText", ""),
+                        EveAdminSystemModels.clean(p, "topic", ""),
+                        EveAdminSystemModels.clean(p, "depthLevel", "standard")
+                ));
+            }
+        }
+        return new EveAdminModels.QuestionFreshnessSummary(
+                EveAdminSystemModels.clean(o, "examId", ""),
+                o.optInt("totalQuestions", 0),
+                o.optInt("uniqueCount", 0),
+                o.optDouble("uniquenessPct", 100.0),
+                o.optInt("duplicateCount", 0),
+                o.optInt("twistedCount", 0),
+                o.optInt("deepCount", 0),
+                pairs
+        );
     }
 }

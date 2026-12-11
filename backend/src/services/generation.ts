@@ -6,11 +6,14 @@ import {
   hashQuestionText,
   incrementTestNumber,
   normalizeQuestionText,
+  resolveEffectiveDifficulty,
 } from "../ai/generator";
+import { classifyQuestionMatch, ExistingQuestionDedupeEntry } from "../ai/dedupe";
 import { generateQuestionsWithRouter } from "./aiProviderRouter";
 import { resolvePublishStatus } from "../util/publishMode";
 import { AuthUser, Env, ExamRow, QuestionRow } from "../types";
 import { prepareAdminAuditLog } from "../util/auditLog";
+import { getTableColumns } from "../util/avatarMedia";
 
 export class GenerationBusyError extends Error {}
 
@@ -28,6 +31,11 @@ export interface RunGenerationOptions {
   forceStatus?: "draft" | "paused" | "live";
   aiProvider?: string;
   aiModel?: string;
+  topicId?: string;
+  topicTitle?: string;
+  topicUnitName?: string;
+  testKind?: "full" | "topic";
+  overrideDifficulty?: boolean;
 }
 
 export interface AssembleFromBankOptions {
@@ -38,54 +46,81 @@ export interface AssembleFromBankOptions {
   source?: string;
 }
 
-async function loadExistingExamQuestionFingerprints(
+async function loadExistingExamQuestionContext(
   db: D1Database,
   examId: string,
   includeRecentGeneratedTests: boolean = true
-): Promise<{ normalized: Set<string>; hashes: Set<string> }> {
+): Promise<{
+  normalized: Set<string>;
+  hashes: Set<string>;
+  stems: string[];
+  concepts: string[];
+  dedupeEntries: ExistingQuestionDedupeEntry[];
+}> {
   const normalized = new Set<string>();
   const hashes = new Set<string>();
+  const stems: string[] = [];
+  const concepts: string[] = [];
+  const conceptSet = new Set<string>();
+  const dedupeEntries: ExistingQuestionDedupeEntry[] = [];
 
   const [bankRes, recentTestsRes] = await Promise.all([
     db
-      .prepare("SELECT question_text FROM questions WHERE exam_id = ? LIMIT 500")
+      .prepare("SELECT id, question_text, topic FROM questions WHERE exam_id = ? LIMIT 500")
       .bind(examId)
-      .all<{ question_text: string }>(),
+      .all<{ id: string; question_text: string; topic?: string }>(),
     includeRecentGeneratedTests
       ? db
-          .prepare("SELECT questions_json FROM generated_tests WHERE exam_id = ? ORDER BY generated_at DESC LIMIT 10")
+          .prepare("SELECT id, questions_json FROM generated_tests WHERE exam_id = ? ORDER BY generated_at DESC LIMIT 10")
           .bind(examId)
-          .all<{ questions_json: string }>()
-      : Promise.resolve({ results: [] as Array<{ questions_json: string }> }),
+          .all<{ id: string; questions_json: string }>()
+      : Promise.resolve({ results: [] as Array<{ id: string; questions_json: string }> }),
   ]);
 
-  const rawTexts: string[] = [];
+  const rawEntries: Array<{ id: string; text: string; topic?: string }> = [];
   for (const row of bankRes.results || []) {
-    if (row.question_text) rawTexts.push(row.question_text);
+    if (row.question_text) {
+      rawEntries.push({ id: row.id, text: row.question_text, topic: row.topic || "" });
+    }
   }
   for (const testRow of recentTestsRes.results || []) {
     if (!testRow.questions_json) continue;
     try {
       const items = JSON.parse(testRow.questions_json);
       if (Array.isArray(items)) {
-        for (const q of items) {
+        for (let idx = 0; idx < items.length; idx++) {
+          const q = items[idx];
           if (q && typeof q.questionText === "string" && q.questionText.trim()) {
-            rawTexts.push(q.questionText);
+            rawEntries.push({
+              id: `${testRow.id}_${idx}`,
+              text: q.questionText,
+              topic: typeof q.topic === "string" ? q.topic : "",
+            });
+            if (typeof q.conceptKey === "string" && q.conceptKey && !conceptSet.has(q.conceptKey)) {
+              conceptSet.add(q.conceptKey);
+              concepts.push(q.conceptKey);
+            }
           }
         }
       }
     } catch {}
   }
 
-  for (const text of rawTexts) {
-    const norm = normalizeQuestionText(text);
+  for (const entry of rawEntries) {
+    const norm = normalizeQuestionText(entry.text);
     if (norm && !normalized.has(norm)) {
       normalized.add(norm);
-      hashes.add(await hashQuestionText(text));
+      hashes.add(await hashQuestionText(entry.text));
+      stems.push(entry.text.trim());
+      dedupeEntries.push({
+        id: entry.id,
+        questionText: entry.text,
+        topic: entry.topic || "",
+      });
     }
   }
 
-  return { normalized, hashes };
+  return { normalized, hashes, stems, concepts, dedupeEntries };
 }
 
 /** Manual and scheduled generation share one database lease and an atomic publish. */
@@ -151,65 +186,135 @@ export async function runGeneration(
       .run();
 
     const effectivePrompt = (prompt || exam.ai_prompt || exam.generation_prompt || exam.custom_prompt_notes || "").trim();
-    const { normalized: existingNormalized, hashes: existingHashes } = await loadExistingExamQuestionFingerprints(
+    const {
+      normalized: existingNormalized,
+      hashes: existingHashes,
+      stems: existingStems,
+      concepts: existingConcepts,
+      dedupeEntries,
+    } = await loadExistingExamQuestionContext(
       db,
       exam.id,
       source !== "retry"
     );
 
+    const effectiveTestKind: "full" | "topic" =
+      options.testKind === "topic" || Boolean(options.topicId) ? "topic" : "full";
+    const resolvedDiff = options.overrideDifficulty
+      ? { difficulty: (exam.ai_difficulty || "mixed") as any, cycleTag: "override" as const }
+      : resolveEffectiveDifficulty(exam.ai_difficulty, exam.easy_every_n_tests, testNumber);
+    const syllabusContext = [exam.syllabus_outline, exam.syllabus]
+      .map((s) => String(s || "").trim())
+      .filter(Boolean)
+      .join("\n");
+
     const aiResult = await generateQuestionsWithRouter(
       env,
       exam.exam_name,
-      exam.syllabus || "",
+      syllabusContext,
       count,
       effectivePrompt,
       fetch,
       {
         language: exam.ai_language || "bilingual",
-        difficulty: exam.ai_difficulty || "mixed",
+        difficulty: resolvedDiff.difficulty,
         aiProvider: options.aiProvider,
         aiModel: options.aiModel,
         excludedNormalizedTexts: existingNormalized,
+        existingStems,
+        existingConcepts,
+        topicFocus: options.topicTitle
+          ? { title: options.topicTitle, unitName: options.topicUnitName }
+          : undefined,
       }
     );
 
-    const { unique: dedupedQuestions } = await filterDuplicateQuestions(
+    const { unique: exactDeduped } = await filterDuplicateQuestions(
       aiResult.questions,
       existingNormalized,
       existingHashes
     );
-    if (dedupedQuestions.length !== count) {
+    const runningEntries: ExistingQuestionDedupeEntry[] = [...dedupeEntries];
+    const dedupedQuestions: GeneratedQuestionItem[] = [];
+    for (let idx = 0; idx < exactDeduped.length; idx++) {
+      const q = exactDeduped[idx];
+      const topicName = options.topicTitle || q.topic || "";
+      const match = classifyQuestionMatch(q.questionText, topicName, runningEntries, 0.72);
+      if (match.isDuplicate) {
+        continue;
+      }
+      const annotated: GeneratedQuestionItem = {
+        ...q,
+        ...(topicName ? { topic: topicName } : {}),
+        questionFingerprint: match.fingerprint,
+        conceptKey: match.conceptKey,
+        depthLevel: match.depthLevel,
+        similarityScore: match.similarityScore,
+      };
+      dedupedQuestions.push(annotated);
+      runningEntries.push({
+        id: `batch_${idx}`,
+        questionText: q.questionText,
+        topic: topicName,
+        fingerprint: match.fingerprint,
+        conceptKey: match.conceptKey,
+      });
+    }
+    if (dedupedQuestions.length === 0) {
       throw new Error("Generated question count was incomplete after deduplication");
     }
 
+    const finalQuestionCount = dedupedQuestions.length;
     const testId = crypto.randomUUID();
     const finish = Date.now();
     const nextTestNumber = incrementTestNumber(testNumber);
     const status = options.forceStatus || (await resolvePublishStatus(db, exam));
+    const generatedTitle = options.topicTitle
+      ? `${exam.exam_name} - ${options.topicTitle} (${testNumber})`
+      : `${exam.exam_name} - ${testNumber}`;
+
+    const gtCols = await getTableColumns(db, "generated_tests");
+    const hasTopicIdCol = gtCols.has("topic_id");
+    const hasTestKindCol = gtCols.has("test_kind");
+    const hasCycleTagCol = gtCols.has("cycle_tag");
+
+    const insertCols = [
+      "id", "exam_id", "exam_name", "test_number", "title", "generated_at", "status",
+      "question_count", "syllabus_used", "prompt_used", "questions_json", "ai_provider", "ai_model",
+      ...(hasTopicIdCol ? ["topic_id"] : []),
+      ...(hasTestKindCol ? ["test_kind"] : []),
+      ...(hasCycleTagCol ? ["cycle_tag"] : []),
+    ];
+    const insertBinds: Array<string | number | null> = [
+      testId,
+      exam.id,
+      exam.exam_name,
+      testNumber,
+      generatedTitle,
+      finish,
+      status,
+      finalQuestionCount,
+      syllabusContext,
+      prompt,
+      JSON.stringify(dedupedQuestions),
+      aiResult.provider,
+      aiResult.model,
+      ...(hasTopicIdCol ? [options.topicId || null] : []),
+      ...(hasTestKindCol ? [effectiveTestKind] : []),
+      ...(hasCycleTagCol ? [resolvedDiff.cycleTag] : []),
+    ];
 
     const statements = [
       db
         .prepare(
           `INSERT INTO generated_tests
-        (id, exam_id, exam_name, test_number, title, generated_at, status, question_count, syllabus_used, prompt_used, questions_json, ai_provider, ai_model)
-        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        (${insertCols.join(", ")})
+        SELECT ${insertCols.map(() => "?").join(", ")}
         WHERE EXISTS (SELECT 1 FROM exams WHERE id = ? AND generating_lock_until = ?)
           AND EXISTS (SELECT 1 FROM generation_jobs WHERE id = ? AND exam_id = ? AND status = 'running')`
         )
         .bind(
-          testId,
-          exam.id,
-          exam.exam_name,
-          testNumber,
-          `${exam.exam_name} - ${testNumber}`,
-          finish,
-          status,
-          count,
-          exam.syllabus || "",
-          prompt,
-          JSON.stringify(dedupedQuestions),
-          aiResult.provider,
-          aiResult.model,
+          ...insertBinds,
           exam.id,
           now + 180_000,
           id,
@@ -231,7 +336,7 @@ export async function runGeneration(
         WHERE id = ? AND exam_id = ? AND status = 'running'
           AND EXISTS (SELECT 1 FROM generated_tests WHERE id = ? AND exam_id = ?)`
         )
-        .bind(count, finish, testId, id, exam.id, testId, exam.id),
+        .bind(finalQuestionCount, finish, testId, id, exam.id, testId, exam.id),
       db
         .prepare(
           `INSERT INTO generation_logs (id, exam_id, exam_name, status, message, timestamp)
@@ -242,7 +347,7 @@ export async function runGeneration(
           id,
           exam.id,
           exam.exam_name,
-          `Generated ${count} questions via ${aiResult.provider}:${aiResult.model}`,
+          `Generated ${finalQuestionCount} questions via ${aiResult.provider}:${aiResult.model} (${resolvedDiff.difficulty}/${resolvedDiff.cycleTag})`,
           finish,
           id,
           testId
@@ -258,10 +363,14 @@ export async function runGeneration(
         metadata: {
           examId: exam.id,
           examName: exam.exam_name,
-          questionCount: count,
+          questionCount: finalQuestionCount,
           testNumber,
           provider: aiResult.provider,
           model: aiResult.model,
+          testKind: effectiveTestKind,
+          topicId: options.topicId || "",
+          cycleTag: resolvedDiff.cycleTag,
+          effectiveDifficulty: resolvedDiff.difficulty,
         },
         condition: {
           sql: `EXISTS (SELECT 1 FROM generated_tests WHERE id = ? AND exam_id = ?)
@@ -290,6 +399,10 @@ export async function runGeneration(
       status,
       provider: aiResult.provider,
       model: aiResult.model,
+      testKind: effectiveTestKind,
+      topicId: options.topicId || "",
+      cycleTag: resolvedDiff.cycleTag,
+      effectiveDifficulty: resolvedDiff.difficulty,
     };
   } catch (err) {
     const category = err instanceof GeminiProviderError ? err.code : "GENERATION_FAILED";

@@ -23,9 +23,24 @@ import { matchStudentEdgeCache, purgeEdgeCache, storeStudentEdgeCache } from "..
 import { getReadDb } from "../util/d1Session";
 import { getActiveEmojiPlacements } from "./emoji";
 import { hasCustomLeaderboardTheme, normalizeLeaderboardTheme, serializeLeaderboardTheme } from "../util/appConfig";
+import { normalizeDiscoveredTopics, scheduleBackgroundTopicAutoGeneration } from "../services/examDiscoveryAndTopics";
+import { getAdminPermissions } from "../auth";
+import { parseAndValidateQuestions } from "../ai/generator";
+import { GeneratedTestRow } from "../types";
 
 const VALID_AI_LANGUAGES = new Set(["english", "hindi", "bilingual"]);
 const VALID_AI_DIFFICULTIES = new Set(["easy", "medium", "hard", "mixed"]);
+
+export function parseEasyEveryNTests(raw: unknown): { provided: boolean; value: number; valid: boolean } {
+  if (raw === undefined || raw === null || raw === "") {
+    return { provided: false, value: 0, valid: true };
+  }
+  const num = Number(raw);
+  if (!Number.isInteger(num) || (num !== 0 && (num < 2 || num > 10))) {
+    return { provided: true, value: 0, valid: false };
+  }
+  return { provided: true, value: num, valid: true };
+}
 
 function normalizeAiLanguage(raw: unknown): string {
   const value = String(raw ?? "bilingual").trim().toLowerCase();
@@ -186,6 +201,8 @@ function mapExamRow(row: ExamRow, emojiPlacement?: EmojiPlacementPublic, bankQue
     parentExamId: row.parent_exam_id || "",
     publishMode: row.publish_mode || "inherit",
     displayOrder: Number(row.display_order || 0),
+    easyEveryNTests: Number(row.easy_every_n_tests || 0),
+    syllabusOutline: String(row.syllabus_outline || ""),
     leaderboardTheme: normalizeLeaderboardTheme(row.leaderboard_theme),
     ...(emojiPlacement ? { emoji: emojiPlacement } : {}),
   };
@@ -249,6 +266,70 @@ examRoutes.get("/:id", async (c) => {
   return c.json({ success: true, data: mapExamRow(row, emojiPlacement, bankQuestionCount) });
 });
 
+// GET /api/exams/:id/tests - Student-safe tests list for a single exam (includes testKind & topicId/topicTitle)
+examRoutes.get("/:id/tests", async (c) => {
+  const id = c.req.param("id") || "";
+  const user = c.get("user");
+  const db = getReadDb(c.env.DB);
+  const canManage = user?.isAdmin && (await getAdminPermissions(db, user.email, c.env))?.rights.includes("manage_generated_tests") === true;
+
+  let query = "SELECT * FROM generated_tests WHERE exam_id = ?";
+  if (!canManage) {
+    query += " AND status IN ('live', 'published')";
+  }
+  query += " ORDER BY generated_at ASC";
+
+  const { results } = await db.prepare(query).bind(id).all<GeneratedTestRow>();
+  const topicTitleMap = new Map<string, string>();
+  try {
+    const { results: topicRows } = await db
+      .prepare("SELECT id, title FROM exam_topics WHERE exam_id = ?")
+      .bind(id)
+      .all<{ id: string; title: string }>();
+    for (const tr of topicRows || []) {
+      if (tr?.id) topicTitleMap.set(tr.id, String(tr.title || ""));
+    }
+  } catch {}
+
+  const list = (results || []).map((r) => {
+    let questionCount = r.question_count;
+    if (!questionCount && r.questions_json) {
+      try {
+        questionCount = JSON.parse(r.questions_json).length;
+      } catch {}
+    }
+    let validationError = "";
+    if (canManage) {
+      try { if (parseAndValidateQuestions(r.questions_json).length !== questionCount) throw new Error(); }
+      catch { validationError = "Invalid questions, duplicate options, answer keys or question count"; }
+    }
+    const topicId = String(r.topic_id || "").trim();
+    const testKind = String(r.test_kind || (topicId ? "topic" : "full")).trim() || "full";
+    return {
+      validationError,
+      id: r.id,
+      examId: r.exam_id,
+      examName: r.exam_name,
+      testNumber: r.test_number,
+      title: r.title,
+      generatedAt: r.generated_at,
+      status: r.status,
+      questionCount: questionCount || 0,
+      availableFrom: r.available_from || 0,
+      avatarUrl: String(r.avatar_url || "").trim(),
+      avatarEmoji: String(r.avatar_emoji || "").trim(),
+      avatarColor: typeof r.avatar_color === "number" ? r.avatar_color : null,
+      testKind,
+      topicId,
+      topicTitle: topicId ? (topicTitleMap.get(topicId) || "") : "",
+      cycleTag: String(r.cycle_tag || ""),
+      questions: [],
+    };
+  });
+
+  return c.json({ success: true, serverNow: Date.now(), data: list });
+});
+
 // POST /api/exams - Create exam (Admin)
 examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
   const body = await c.req.json().catch(() => ({}));
@@ -264,6 +345,15 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
     return c.json({ success: false, error: "autoGenCount must be an integer between 1 and 10" }, 400);
   }
   const autoGenCount = parsedAutoGenCount.value;
+  const parsedEasyCycle = parseEasyEveryNTests(body.easyEveryNTests ?? body.easy_every_n_tests);
+  if (!parsedEasyCycle.valid) {
+    return c.json({ success: false, error: "easyEveryNTests must be 0 or an integer between 2 and 10" }, 400);
+  }
+  const easyEveryNTests = parsedEasyCycle.value;
+  const syllabusOutline = String(body.syllabusOutline ?? body.syllabus_outline ?? "").trim();
+  if (syllabusOutline.length > 4000) {
+    return c.json({ success: false, error: "syllabusOutline cannot exceed 4000 characters" }, 400);
+  }
   const timezone = String(body.timezone || "Asia/Kolkata").trim();
   const rawAiPrompt = body.aiPrompt !== undefined ? String(body.aiPrompt).trim() : "";
   const rawGenPrompt = body.generationPrompt !== undefined ? String(body.generationPrompt).trim() : "";
@@ -348,6 +438,9 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
 
   const id = crypto.randomUUID();
   const maxOrder = await db.prepare("SELECT MAX(display_order) as m FROM exams").first<{ m: number | null }>();
+  const examCols = await getTableColumns(db, "exams");
+  const hasEasyCycleCol = examCols.has("easy_every_n_tests");
+  const hasSyllabusOutlineCol = examCols.has("syllabus_outline");
   const insertCols = [
     "id",
     "exam_name",
@@ -370,6 +463,8 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
     "cutoffs_json",
     "auto_gen_count",
     "display_order",
+    ...(hasEasyCycleCol ? ["easy_every_n_tests"] : []),
+    ...(hasSyllabusOutlineCol ? ["syllabus_outline"] : []),
   ];
   const insertVals: Array<string | number> = [
     id,
@@ -393,6 +488,8 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
     cutoffsJson,
     autoGenCount,
     (maxOrder?.m ?? -1) + 1,
+    ...(hasEasyCycleCol ? [easyEveryNTests] : []),
+    ...(hasSyllabusOutlineCol ? [syllabusOutline] : []),
   ];
 
   const insertStmt = db
@@ -410,8 +507,43 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
     metadata: { examName: name, category, parentExamId },
   });
 
-  await db.batch([insertStmt, auditStmt]);
+  const suppliedTopics = normalizeDiscoveredTopics(body.topics, 30);
+  const topicStmts: D1PreparedStatement[] = [];
+  if (suppliedTopics.length > 0) {
+    try {
+      const hasTopicsTable = await db
+        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'exam_topics' LIMIT 1")
+        .first();
+      if (hasTopicsTable) {
+        const nowIso = new Date().toISOString();
+        suppliedTopics.forEach((t, idx) => {
+          topicStmts.push(
+            db
+              .prepare(
+                `INSERT INTO exam_topics (id, exam_id, title, unit_name, syllabus_weight, sort_order, is_active, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)`
+              )
+              .bind(crypto.randomUUID(), id, t.title, t.unitName, t.weight, idx, nowIso, nowIso)
+          );
+        });
+      }
+    } catch {}
+  }
+
+  await db.batch([insertStmt, auditStmt, ...topicStmts]);
   await purgeEdgeCache(c, ["/api/exams"]);
+
+  let topicAutoGenScheduled = false;
+  const isParentContainer = body.isParentContainer === true;
+  if (suppliedTopics.length === 0 && !isParentContainer) {
+    topicAutoGenScheduled = scheduleBackgroundTopicAutoGeneration(c, {
+      id,
+      exam_name: name,
+      category,
+      syllabus: "",
+      syllabus_outline: syllabusOutline,
+    });
+  }
 
   return c.json(
     {
@@ -424,6 +556,9 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
         autoGenerationEnabled: autoGenEnabled === 1,
         autoGenTime,
         autoGenCount,
+        easyEveryNTests,
+        syllabusOutline,
+        topicAutoGenScheduled,
       },
     },
     201
@@ -524,6 +659,20 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
   const autoGenCount = parsedAutoGenCount.provided
     ? parsedAutoGenCount.value
     : Math.max(1, Math.min(10, Number(existing.auto_gen_count ?? 1) || 1));
+  const parsedEasyCycle = parseEasyEveryNTests(body.easyEveryNTests ?? body.easy_every_n_tests);
+  if (!parsedEasyCycle.valid) {
+    return c.json({ success: false, error: "easyEveryNTests must be 0 or an integer between 2 and 10" }, 400);
+  }
+  const easyEveryNTests = parsedEasyCycle.provided
+    ? parsedEasyCycle.value
+    : Number(existing.easy_every_n_tests || 0);
+  const hasSyllabusOutlineUpdate = body.syllabusOutline !== undefined || body.syllabus_outline !== undefined;
+  const syllabusOutline = hasSyllabusOutlineUpdate
+    ? String(body.syllabusOutline ?? body.syllabus_outline ?? "").trim()
+    : String(existing.syllabus_outline || "");
+  if (syllabusOutline.length > 4000) {
+    return c.json({ success: false, error: "syllabusOutline cannot exceed 4000 characters" }, 400);
+  }
   const syllabusUrl = body.syllabusUrl !== undefined ? String(body.syllabusUrl).trim() : (existing.syllabus_url || "");
   const syllabusFileName = body.syllabusFileName !== undefined ? String(body.syllabusFileName).trim() : (existing.syllabus_file_name || "");
   const hasPromptUpdate = body.generationPrompt !== undefined || body.aiPrompt !== undefined;
@@ -611,6 +760,8 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
   add("auto_generation_enabled", autoGenEnabled, body.autoGenEnabled !== undefined || body.autoGenerationEnabled !== undefined);
   add("auto_gen_time", autoGenTime, body.autoGenTime !== undefined);
   add("auto_gen_count", autoGenCount, parsedAutoGenCount.provided);
+  add("easy_every_n_tests", easyEveryNTests, parsedEasyCycle.provided && examCols.has("easy_every_n_tests"));
+  add("syllabus_outline", syllabusOutline, hasSyllabusOutlineUpdate && examCols.has("syllabus_outline"));
   add("syllabus_url", syllabusUrl, body.syllabusUrl !== undefined);
   add("syllabus_file_name", syllabusFileName, body.syllabusFileName !== undefined);
   add("generation_prompt", generationPrompt, hasPromptUpdate);

@@ -83,6 +83,20 @@ export interface ExamRow {
   display_order?: number;
   syllabus_size_bytes?: number;
   syllabus_uploaded_at?: number;
+  easy_every_n_tests?: number;
+  syllabus_outline?: string;
+}
+
+export interface ExamTopicRow {
+  id: string;
+  exam_id: string;
+  title: string;
+  unit_name?: string;
+  syllabus_weight?: number;
+  sort_order?: number;
+  is_active?: number;
+  created_at?: string;
+  updated_at?: string;
 }
 
 export interface QuestionRow {
@@ -105,6 +119,12 @@ export interface QuestionRow {
   option_c_hi: string;
   option_d_hi: string;
   explanation_hi: string;
+  topic_id?: string | null;
+  question_fingerprint?: string;
+  concept_key?: string;
+  depth_level?: string;
+  duplicate_of_id?: string | null;
+  similarity_score?: number;
 }
 
 export interface AttemptRow {
@@ -266,6 +286,9 @@ export interface GeneratedTestRow {
   avatar_color?: number | null;
   ai_provider?: string;
   ai_model?: string;
+  topic_id?: string | null;
+  test_kind?: string;
+  cycle_tag?: string;
 }
 
 export interface AttemptSessionRow {

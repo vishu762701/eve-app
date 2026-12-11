@@ -275,6 +275,16 @@ public final class EveAdminExamsRepository {
             String aiPrompt,
             String aiLanguage,
             String aiDifficulty) throws EveBackendClient.BackendException {
+        saveExamAiSettings(token, examId, aiPrompt, aiLanguage, aiDifficulty, null);
+    }
+
+    public void saveExamAiSettings(
+            String token,
+            String examId,
+            String aiPrompt,
+            String aiLanguage,
+            String aiDifficulty,
+            @Nullable Integer easyEveryNTests) throws EveBackendClient.BackendException {
         JSONObject payload = new JSONObject();
         try {
             String cleanPrompt = aiPrompt != null ? aiPrompt.trim() : "";
@@ -286,11 +296,56 @@ public final class EveAdminExamsRepository {
             if (aiDifficulty != null && !aiDifficulty.trim().isEmpty()) {
                 payload.put("aiDifficulty", aiDifficulty.trim().toLowerCase(Locale.US));
             }
+            if (easyEveryNTests != null) {
+                int val = easyEveryNTests.intValue();
+                payload.put("easyEveryNTests", (val >= 2 && val <= 10) ? val : 0);
+            }
         } catch (JSONException ignored) {
             // Literal JSON keys with primitive/String values cannot throw JSONException.
         }
         core.client.putJsonRoot("/api/exams/" + EveAdminRepoCore.encode(examId), token, payload);
         core.invalidateExamAndTestCaches(examId);
+    }
+
+    public void updateExamEasyEveryNTests(String token, String examId, int easyEveryNTests) throws EveBackendClient.BackendException {
+        int val = (easyEveryNTests >= 2 && easyEveryNTests <= 10) ? easyEveryNTests : 0;
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("easyEveryNTests", val);
+        } catch (JSONException ignored) {
+        }
+        core.client.putJsonRoot("/api/exams/" + EveAdminRepoCore.encode(examId), token, payload);
+        core.invalidateExamAndTestCaches(examId);
+    }
+
+    public JSONObject generateTopicTestNow(
+            String token,
+            String examId,
+            String topicId,
+            int questionCount,
+            String testNumber,
+            @Nullable String aiLanguage,
+            @Nullable String aiDifficulty) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("examId", examId);
+            payload.put("topicId", topicId);
+            payload.put("testKind", "topic");
+            payload.put("questionCount", Math.max(1, questionCount));
+            if (testNumber != null && !testNumber.trim().isEmpty()) {
+                payload.put("testNumber", testNumber.trim());
+            }
+            if (aiLanguage != null && !aiLanguage.trim().isEmpty()) {
+                payload.put("aiLanguage", aiLanguage.trim().toLowerCase(Locale.US));
+            }
+            if (aiDifficulty != null && !aiDifficulty.trim().isEmpty()) {
+                payload.put("aiDifficulty", aiDifficulty.trim().toLowerCase(Locale.US));
+            }
+        } catch (JSONException ignored) {
+        }
+        JSONObject res = core.client.postJsonRoot("/api/generated-tests/generate-now", token, payload);
+        core.invalidateExamAndTestCaches(examId);
+        return res;
     }
 
     public void updateExamAutoGenCount(String token, String examId, int autoGenCount) throws EveBackendClient.BackendException {
@@ -814,5 +869,147 @@ public final class EveAdminExamsRepository {
                 new JSONObject());
         core.invalidateExamAndTestCaches(null);
         return root != null ? root.optJSONObject("data") : null;
+    }
+
+    public List<EveAdminModels.DiscoveredExamBlueprint> discoverIndianExams(
+            String token,
+            String query,
+            String category,
+            int count) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            if (query != null && !query.trim().isEmpty()) payload.put("query", query.trim());
+            if (category != null && !category.trim().isEmpty()) payload.put("category", category.trim());
+            payload.put("count", Math.max(1, Math.min(8, count)));
+        } catch (JSONException ignored) {
+        }
+        JSONObject root = core.client.postJsonRoot("/api/admin/exams/ai-discover", token, payload);
+        JSONObject data = root != null ? root.optJSONObject("data") : null;
+        return EveAdminExamModels.parseDiscoveredBlueprints(data != null ? data.optJSONArray("blueprints") : null);
+    }
+
+    public JSONObject importDiscoveredExams(
+            String token,
+            List<EveAdminModels.DiscoveredExamBlueprint> blueprints) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            JSONArray arr = new JSONArray();
+            if (blueprints != null) {
+                for (EveAdminModels.DiscoveredExamBlueprint bp : blueprints) {
+                    if (bp != null) arr.put(bp.toJson());
+                }
+            }
+            payload.put("blueprints", arr);
+        } catch (JSONException ignored) {
+        }
+        JSONObject root = core.client.postJsonRoot("/api/admin/exams/ai-import", token, payload);
+        core.invalidateExamAndTestCaches(null);
+        return root != null ? root.optJSONObject("data") : null;
+    }
+
+    public List<EveAdminModels.ExamTopicItem> fetchExamTopics(String token, String examId) throws EveBackendClient.BackendException {
+        JSONObject root = core.client.getJsonRoot(
+                "/api/admin/exams/" + EveAdminRepoCore.encode(examId) + "/topics",
+                token);
+        JSONObject data = root != null ? root.optJSONObject("data") : null;
+        return EveAdminExamModels.parseExamTopics(data != null ? data.optJSONArray("topics") : null);
+    }
+
+    public List<EveAdminModels.ExamTopicItem> autoGenerateExamTopics(String token, String examId) throws EveBackendClient.BackendException {
+        JSONObject root = core.client.postJsonRoot(
+                "/api/admin/exams/" + EveAdminRepoCore.encode(examId) + "/topics/auto-generate",
+                token,
+                new JSONObject());
+        core.invalidateExamAndTestCaches(examId);
+        JSONObject data = root != null ? root.optJSONObject("data") : null;
+        return EveAdminExamModels.parseExamTopics(data != null ? data.optJSONArray("topics") : null);
+    }
+
+    public EveAdminModels.ExamTopicItem createExamTopic(
+            String token,
+            String examId,
+            String title,
+            String unitName,
+            int weight) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("title", title != null ? title.trim() : "");
+            payload.put("unitName", unitName != null ? unitName.trim() : "");
+            payload.put("syllabusWeight", Math.max(0, Math.min(100, weight)));
+        } catch (JSONException ignored) {
+        }
+        JSONObject root = core.client.postJsonRoot(
+                "/api/admin/exams/" + EveAdminRepoCore.encode(examId) + "/topics",
+                token,
+                payload);
+        JSONObject d = root != null ? root.optJSONObject("data") : null;
+        if (d == null) return null;
+        return new EveAdminModels.ExamTopicItem(
+                EveAdminSystemModels.clean(d, "id", ""),
+                EveAdminSystemModels.clean(d, "examId", examId),
+                EveAdminSystemModels.clean(d, "title", title),
+                EveAdminSystemModels.clean(d, "unitName", unitName),
+                d.optInt("syllabusWeight", weight),
+                d.optInt("sortOrder", 0),
+                d.optBoolean("isActive", true),
+                d.optInt("testCount", 0),
+                d.optInt("questionCount", 0));
+    }
+
+    public void deleteExamTopic(String token, String examId, String topicId) throws EveBackendClient.BackendException {
+        core.client.deleteJsonRoot(
+                "/api/admin/exams/" + EveAdminRepoCore.encode(examId) + "/topics/" + EveAdminRepoCore.encode(topicId),
+                token);
+        core.invalidateExamAndTestCaches(examId);
+    }
+
+    public void reorderExamTopics(String token, String examId, List<String> orderedIds) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            JSONArray arr = new JSONArray();
+            if (orderedIds != null) {
+                for (String id : orderedIds) arr.put(id);
+            }
+            payload.put("orderedIds", arr);
+        } catch (JSONException ignored) {
+        }
+        core.client.postJsonRoot(
+                "/api/admin/exams/" + EveAdminRepoCore.encode(examId) + "/topics/reorder",
+                token,
+                payload);
+    }
+
+    public EveAdminModels.QuestionFreshnessSummary fetchExamFreshness(String token, String examId) throws EveBackendClient.BackendException {
+        JSONObject root = core.client.getJsonRoot(
+                "/api/admin/exams/" + EveAdminRepoCore.encode(examId) + "/freshness",
+                token);
+        return EveAdminExamModels.parseFreshnessSummary(root != null ? root.optJSONObject("data") : null);
+    }
+
+    public EveAdminModels.QuestionFreshnessSummary scanExamFreshness(String token, String examId) throws EveBackendClient.BackendException {
+        JSONObject root = core.client.postJsonRoot(
+                "/api/admin/exams/" + EveAdminRepoCore.encode(examId) + "/freshness/scan",
+                token,
+                new JSONObject());
+        return EveAdminExamModels.parseFreshnessSummary(root != null ? root.optJSONObject("data") : null);
+    }
+
+    public EveAdminModels.QuestionFreshnessSummary resolveExamFreshness(
+            String token,
+            String examId,
+            String questionId,
+            String action) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("questionId", questionId);
+            payload.put("action", action);
+        } catch (JSONException ignored) {
+        }
+        JSONObject root = core.client.postJsonRoot(
+                "/api/admin/exams/" + EveAdminRepoCore.encode(examId) + "/freshness/resolve",
+                token,
+                payload);
+        core.invalidateExamAndTestCaches(examId);
+        return EveAdminExamModels.parseFreshnessSummary(root != null ? root.optJSONObject("data") : null);
     }
 }

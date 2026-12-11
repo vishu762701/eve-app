@@ -74,6 +74,7 @@ public class EveExamTestsFragment extends BaseFragment {
     private static final int MENU_SEARCH = 1;
     private static final int MENU_MORE = 2;
     private static final int MENU_ADMIN_ADD = 3;
+    private static final int MENU_KIND_FILTER = 4;
     private static final int SUB_LEADERBOARD = 101;
     private static final int SUB_HISTORY = 102;
     private static final int SUB_EXAM_INFO = 104;
@@ -81,6 +82,10 @@ public class EveExamTestsFragment extends BaseFragment {
     private static final int SUB_MANAGE_EXAM = 106;
     private static final int SUB_GENERATE_AI_TEST = 107;
     private static final int SUB_ASSEMBLE_BANK = 108;
+
+    public static final int TEST_FILTER_ALL = 0;
+    public static final int TEST_FILTER_FULL = 1;
+    public static final int TEST_FILTER_TOPIC = 2;
 
     private static final int ID_RETRY = 200;
     private static final int BASE_TEST_ID = 100_000;
@@ -92,6 +97,8 @@ public class EveExamTestsFragment extends BaseFragment {
     private SimpleActionBarMenuItem searchItem;
     private SimpleActionBarMenuItem adminAddItem;
     @Nullable
+    private SimpleActionBarMenuItem kindFilterItem;
+    @Nullable
     private EveAdminUiChrome.AvatarHeaderHandle avatarHeader;
     private List<EveExamModels.GeneratedTestSummary> tests = Collections.emptyList();
     private final List<EveExamModels.GeneratedTestSummary> liveTests = new ArrayList<>();
@@ -101,7 +108,48 @@ public class EveExamTestsFragment extends BaseFragment {
     private boolean destroyed = false;
     private String errorMessage = "";
     private String searchQuery = "";
+    private int testKindFilter = TEST_FILTER_ALL;
     private final EveAdminUiChrome.AutoSyncController autoSync = new EveAdminUiChrome.AutoSyncController(this::loadAll);
+
+    public static boolean hasTopicTests(@Nullable List<EveExamModels.GeneratedTestSummary> source) {
+        if (source == null) return false;
+        for (EveExamModels.GeneratedTestSummary t : source) {
+            if (t != null && t.isTopicWise()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    @NonNull
+    public static String getTestKindFilterLabel(int filterMode) {
+        if (filterMode == TEST_FILTER_FULL) return "Full Mocks";
+        if (filterMode == TEST_FILTER_TOPIC) return "Topic-Wise";
+        return "All Tests";
+    }
+
+    @NonNull
+    public static List<EveExamModels.GeneratedTestSummary> filterTestsByKindAndQuery(
+            @Nullable List<EveExamModels.GeneratedTestSummary> source,
+            int filterMode,
+            @Nullable String query) {
+        List<EveExamModels.GeneratedTestSummary> out = new ArrayList<>();
+        if (source == null) return out;
+        String q = query != null ? query.trim().toLowerCase(Locale.US) : "";
+        for (EveExamModels.GeneratedTestSummary t : source) {
+            if (t == null) continue;
+            if (filterMode == TEST_FILTER_FULL && t.isTopicWise()) continue;
+            if (filterMode == TEST_FILTER_TOPIC && !t.isTopicWise()) continue;
+            if (q.isEmpty()
+                    || t.getDisplayTitle().toLowerCase(Locale.US).contains(q)
+                    || t.testNumber.toLowerCase(Locale.US).contains(q)
+                    || t.topicTitle.toLowerCase(Locale.US).contains(q)) {
+                out.add(t);
+            }
+        }
+        Collections.sort(out, NATURAL_TEST_COMPARATOR);
+        return out;
+    }
 
     public static final class SmartTestRowMeta {
         public final String subtitle;
@@ -245,6 +293,8 @@ public class EveExamTestsFragment extends BaseFragment {
                             openGenerateAiMockTest();
                         } else if (id == SUB_ASSEMBLE_BANK) {
                             assembleTestFromBankNow();
+                        } else if (id == MENU_KIND_FILTER) {
+                            showCornerKindSwitcher();
                         }
                     }
                 },
@@ -305,6 +355,10 @@ public class EveExamTestsFragment extends BaseFragment {
                         }
                     });
             searchItem.setSearchFieldHint("Search mock tests");
+
+            kindFilterItem = menu.addItem(MENU_KIND_FILTER, R.drawable.msg_folders, getResourceProvider());
+            kindFilterItem.setContentDescription("Switch Full Mocks or Topic-Wise");
+            kindFilterItem.setVisibility(View.GONE);
 
             SimpleActionBarMenuItem moreItem = menu.addItem(MENU_MORE, R.drawable.ic_ab_other, getResourceProvider());
             moreItem.addSubItem(SUB_LEADERBOARD, R.drawable.msg_stats, LocaleController.getString(R.string.EveLeaderboard));
@@ -552,20 +606,58 @@ public class EveExamTestsFragment extends BaseFragment {
         return a.id.compareTo(b.id);
     }
 
+    private void showCornerKindSwitcher() {
+        if (kindFilterItem == null || !hasTopicTests(liveTests)) return;
+        int fullCount = 0;
+        int topicCount = 0;
+        for (EveExamModels.GeneratedTestSummary t : liveTests) {
+            if (t == null) continue;
+            if (t.isTopicWise()) topicCount++;
+            else fullCount++;
+        }
+        ItemOptions options = ItemOptions.makeOptions(this, kindFilterItem);
+        options.addChecked(testKindFilter == TEST_FILTER_ALL,
+                "All Tests (" + liveTests.size() + ")",
+                () -> {
+                    testKindFilter = TEST_FILTER_ALL;
+                    applyFilter(searchQuery);
+                });
+        options.addChecked(testKindFilter == TEST_FILTER_FULL,
+                "Full Mocks (" + fullCount + ")",
+                () -> {
+                    testKindFilter = TEST_FILTER_FULL;
+                    applyFilter(searchQuery);
+                });
+        options.addChecked(testKindFilter == TEST_FILTER_TOPIC,
+                "Topic-Wise (" + topicCount + ")",
+                () -> {
+                    testKindFilter = TEST_FILTER_TOPIC;
+                    applyFilter(searchQuery);
+                });
+        options.show();
+    }
+
     private void applyFilter(String query) {
         searchQuery = query != null ? query.trim() : "";
-        filteredTests.clear();
-        String q = searchQuery.toLowerCase(Locale.US);
-        for (EveExamModels.GeneratedTestSummary t : liveTests) {
-            if (q.isEmpty()
-                    || t.getDisplayTitle().toLowerCase(Locale.US).contains(q)
-                    || t.testNumber.toLowerCase(Locale.US).contains(q)) {
-                filteredTests.add(t);
-            }
+        boolean hasTopics = hasTopicTests(liveTests);
+        if (!hasTopics) {
+            testKindFilter = TEST_FILTER_ALL;
         }
-        Collections.sort(filteredTests, NATURAL_TEST_COMPARATOR);
+        if (kindFilterItem != null) {
+            kindFilterItem.setVisibility(hasTopics ? View.VISIBLE : View.GONE);
+        }
+        filteredTests.clear();
+        filteredTests.addAll(filterTestsByKindAndQuery(liveTests, testKindFilter, searchQuery));
         if (avatarHeader != null && exam != null) {
-            String sub = q.isEmpty() ? buildHeaderMetadataSubtitle() : (filteredTests.size() + " matching");
+            String baseSub = buildHeaderMetadataSubtitle();
+            String sub;
+            if (!searchQuery.isEmpty()) {
+                sub = filteredTests.size() + " matching";
+            } else if (hasTopics && testKindFilter != TEST_FILTER_ALL) {
+                sub = getTestKindFilterLabel(testKindFilter) + " \u2022 " + filteredTests.size() + " tests";
+            } else {
+                sub = baseSub;
+            }
             avatarHeader.update(
                     exam.id,
                     !TextUtils.isEmpty(exam.examName) ? exam.examName : "Exam",
@@ -621,6 +713,11 @@ public class EveExamTestsFragment extends BaseFragment {
             String attemptKey = EveExamModels.buildAttemptKey(exam.id, test.id);
             EveExamModels.AttemptResult attempt = latestAttemptsByKey.get(attemptKey);
             SmartTestRowMeta meta = buildSmartTestRowMeta(test, exam, attempt, nowMs);
+            String rowSubtitle = meta.subtitle;
+            if (test.isTopicWise()) {
+                String topicLabel = !test.topicTitle.isEmpty() ? ("Topic: " + test.topicTitle) : "Topic-Wise";
+                rowSubtitle = rowSubtitle.isEmpty() ? topicLabel : (topicLabel + " \u2022 " + rowSubtitle);
+            }
             String rowAvatarUrl = !TextUtils.isEmpty(test.avatarUrl) ? test.avatarUrl : exam.avatarUrl;
             String rowAvatarEmoji = !TextUtils.isEmpty(test.avatarEmoji) ? test.avatarEmoji : exam.avatarEmoji;
             int rowAvatarColor = test.avatarColor >= 0 ? test.avatarColor : exam.avatarColor;
@@ -630,7 +727,7 @@ public class EveExamTestsFragment extends BaseFragment {
                     new EveExamChatRowCell.Payload(
                             test.id,
                             test.getDisplayTitle(),
-                            meta.subtitle,
+                            rowSubtitle,
                             rowAvatarUrl,
                             rowAvatarEmoji,
                             rowAvatarColor,

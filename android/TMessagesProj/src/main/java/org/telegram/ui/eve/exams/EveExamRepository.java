@@ -2418,7 +2418,11 @@ public final class EveExamRepository {
                     obj.optLong("availableFrom", 0L),
                     firstNonEmpty(obj, "avatarUrl", ""),
                     firstNonEmpty(obj, "avatarEmoji", ""),
-                    obj.isNull("avatarColor") ? -1 : obj.optInt("avatarColor", -1)
+                    obj.isNull("avatarColor") ? -1 : obj.optInt("avatarColor", -1),
+                    firstNonEmpty(obj, "testKind", "full"),
+                    firstNonEmpty(obj, "topicId", ""),
+                    firstNonEmpty(obj, "topicTitle", ""),
+                    firstNonEmpty(obj, "cycleTag", "")
             ));
         }
         return list;

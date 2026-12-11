@@ -169,7 +169,7 @@ public class EveAdminExamPromptFragment extends BaseFragment {
         destroyed = false;
         setHasOwnBackground(true);
 
-        promptForm = new PromptSettingsHolder(context, getResourceProvider(), this::syncSaveIcon);
+        promptForm = new PromptSettingsHolder(context, getResourceProvider(), this::syncSaveIcon, () -> openCustomCycleDialog());
         promptForm.bindExam(exam);
         generateForm = new GenerateNowHolder(context, getResourceProvider());
         generateForm.bindExam(exam);
@@ -243,7 +243,8 @@ public class EveAdminExamPromptFragment extends BaseFragment {
         String curPrompt = promptForm.getPromptText().trim();
         return !TextUtils.equals(savedPrompt, curPrompt)
                 || !TextUtils.equals(exam.aiLanguage, promptForm.getSelectedLanguage())
-                || !TextUtils.equals(exam.aiDifficulty, promptForm.getSelectedDifficulty());
+                || !TextUtils.equals(exam.aiDifficulty, promptForm.getSelectedDifficulty())
+                || exam.easyEveryNTests != promptForm.getSelectedEasyCycle();
     }
 
     private void syncSaveIcon() {
@@ -565,10 +566,14 @@ public class EveAdminExamPromptFragment extends BaseFragment {
         }
         final String lang = promptForm.getSelectedLanguage();
         final String diff = promptForm.getSelectedDifficulty();
+        final int easyCycle = promptForm.getSelectedEasyCycle();
         String prevPrompt = !TextUtils.isEmpty(exam.aiPrompt) ? exam.aiPrompt : exam.generationPrompt;
         StringBuilder diffSummary = new StringBuilder();
         EveAdminUiChrome.appendConfigDiffLine(diffSummary, "AI Language", exam.aiLanguage, lang);
         EveAdminUiChrome.appendConfigDiffLine(diffSummary, "AI Difficulty", exam.aiDifficulty, diff);
+        EveAdminUiChrome.appendConfigDiffLine(diffSummary, "Easy Booster Cycle",
+                EveAdminExamDetailFragment.formatEasyBoosterCycleLabel(exam.easyEveryNTests),
+                EveAdminExamDetailFragment.formatEasyBoosterCycleLabel(easyCycle));
         EveAdminUiChrome.appendConfigDiffLine(diffSummary, "Master AI Prompt", prevPrompt, prompt);
 
         EveAdminUiChrome.showConfigSafetyConfirmDialog(
@@ -584,7 +589,7 @@ public class EveAdminExamPromptFragment extends BaseFragment {
                         public void onSuccess(Void data) {
                             if (destroyed) return;
                             savingPrompt = false;
-                            replaceCurrentExam(exam.withAiSettings(prompt, lang, diff));
+                            replaceCurrentExam(exam.withAiSettings(prompt, lang, diff, easyCycle));
                             repo.invalidateCache();
                             BulletinFactory.of(EveAdminExamPromptFragment.this)
                                     .createSimpleBulletin(R.raw.contact_check, "AI prompt settings saved").show();
@@ -602,7 +607,7 @@ public class EveAdminExamPromptFragment extends BaseFragment {
                         }
                     };
                     repo.runWithAdminToken(cb, token -> {
-                        repo.saveExamAiSettings(token, exam.id, prompt, lang, diff);
+                        repo.saveExamAiSettings(token, exam.id, prompt, lang, diff, easyCycle);
                         repo.postSuccess(cb, null);
                     });
                 });
@@ -644,7 +649,7 @@ public class EveAdminExamPromptFragment extends BaseFragment {
                 recentGenResultTitle = title;
                 recentGenResultStatus = status;
                 if (hasUnsavedPromptChanges()) {
-                    replaceCurrentExam(exam.withAiSettings(prompt, lang, diff));
+                    replaceCurrentExam(exam.withAiSettings(prompt, lang, diff, promptForm.getSelectedEasyCycle()));
                 }
                 repo.invalidateCache();
                 BulletinFactory.of(EveAdminExamPromptFragment.this)
@@ -731,6 +736,41 @@ public class EveAdminExamPromptFragment extends BaseFragment {
         return name;
     }
 
+    private void openCustomCycleDialog() {
+        Activity act = getParentActivity();
+        if (act == null || promptForm == null) return;
+        Theme.ResourcesProvider rp = getResourceProvider();
+        LinearLayout container = new LinearLayout(act);
+        container.setOrientation(LinearLayout.VERTICAL);
+        container.setPadding(dp(24), dp(8), dp(24), dp(4));
+        EditTextBoldCursor input = new EditTextBoldCursor(act);
+        input.setInputType(InputType.TYPE_CLASS_NUMBER);
+        int current = promptForm.getSelectedEasyCycle();
+        input.setText(current >= 2 ? String.valueOf(current) : "3");
+        input.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
+        input.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, rp));
+        input.setHintTextColor(Theme.getColor(Theme.key_dialogTextHint, rp));
+        input.setHint("Enter 2 to 10");
+        container.addView(input, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        showDialog(new AlertDialog.Builder(act, rp)
+                .setTitle("Custom Easy Booster Cycle (2–10)")
+                .setView(container)
+                .setPositiveButton("Apply", (d, w) -> {
+                    String raw = input.getText() != null ? input.getText().toString().trim() : "";
+                    try {
+                        int val = Integer.parseInt(raw);
+                        if (val >= 2 && val <= 10) {
+                            promptForm.setSelectedEasyCycle(val);
+                            return;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    BulletinFactory.of(this).createErrorBulletin("Enter a number between 2 and 10.").show();
+                })
+                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
+                .create());
+    }
+
     private static final class PromptSettingsHolder {
         final LinearLayout view;
         private final Theme.ResourcesProvider rp;
@@ -739,14 +779,20 @@ public class EveAdminExamPromptFragment extends BaseFragment {
         private final TextView charCounterView;
         private final TextView[] langChips = new TextView[LANG_VALUES.length];
         private final TextView[] diffChips = new TextView[DIFF_VALUES.length];
+        private static final int[] CYCLE_PRESET_VALUES = new int[] { 0, 3, 4, 5, -1 };
+        private static final String[] CYCLE_PRESET_LABELS = new String[] { "Off", "3rd", "4th", "5th", "Custom" };
+        private final TextView[] cycleChips = new TextView[CYCLE_PRESET_VALUES.length];
+        private final TextView cyclePreviewView;
         private final ArrayList<TextView> sectionHeaders = new ArrayList<>();
         private final Runnable onDirtyChanged;
 
         private String selectedLang = "bilingual";
         private String selectedDiff = "mixed";
+        private int selectedEasyCycle = 0;
+        private String currentTestNumber = "Test 1";
         private boolean binding = false;
 
-        PromptSettingsHolder(Context context, Theme.ResourcesProvider rp, Runnable onDirtyChanged) {
+        PromptSettingsHolder(Context context, Theme.ResourcesProvider rp, Runnable onDirtyChanged, @Nullable Runnable onCustomCycleTap) {
             this.rp = rp;
             this.onDirtyChanged = onDirtyChanged;
             view = new LinearLayout(context);
@@ -838,6 +884,33 @@ public class EveAdminExamPromptFragment extends BaseFragment {
             }
             view.addView(diffRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
+            addLabel(context, "Easy Booster Cycle");
+            LinearLayout cycleRow = new LinearLayout(context);
+            cycleRow.setOrientation(LinearLayout.HORIZONTAL);
+            for (int i = 0; i < CYCLE_PRESET_VALUES.length; i++) {
+                final int presetVal = CYCLE_PRESET_VALUES[i];
+                TextView chip = new TextView(context);
+                chip.setText(CYCLE_PRESET_LABELS[i]);
+                chip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+                chip.setTypeface(AndroidUtilities.bold());
+                chip.setGravity(Gravity.CENTER);
+                chip.setPadding(dp(4), dp(8), dp(4), dp(8));
+                chip.setOnClickListener(v -> {
+                    if (presetVal == -1) {
+                        if (onCustomCycleTap != null) onCustomCycleTap.run();
+                    } else {
+                        setSelectedEasyCycle(presetVal);
+                    }
+                });
+                cycleChips[i] = chip;
+                cycleRow.addView(chip, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, i == 0 ? 0 : 3, 0, i == CYCLE_PRESET_VALUES.length - 1 ? 0 : 3, 0));
+            }
+            view.addView(cycleRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+            cyclePreviewView = new TextView(context);
+            cyclePreviewView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
+            view.addView(cyclePreviewView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 6, 0, 0));
+
             updateCounter();
             updateColors();
         }
@@ -859,9 +932,17 @@ public class EveAdminExamPromptFragment extends BaseFragment {
             promptInput.setText(bestPrompt != null ? bestPrompt : "");
             selectedLang = normalize(exam.aiLanguage, LANG_VALUES, "bilingual");
             selectedDiff = normalize(exam.aiDifficulty, DIFF_VALUES, "mixed");
+            selectedEasyCycle = (exam.easyEveryNTests >= 2 && exam.easyEveryNTests <= 10) ? exam.easyEveryNTests : 0;
+            currentTestNumber = exam.testNumber;
             binding = false;
             updateCounter();
             updateChipStyles();
+        }
+
+        void setSelectedEasyCycle(int val) {
+            selectedEasyCycle = (val >= 2 && val <= 10) ? val : 0;
+            updateChipStyles();
+            if (!binding && onDirtyChanged != null) onDirtyChanged.run();
         }
 
         private void updateCounter() {
@@ -908,6 +989,28 @@ public class EveAdminExamPromptFragment extends BaseFragment {
                 diffChips[i].setBackground(Theme.createRoundRectDrawable(
                         dp(8), active ? Theme.multAlpha(blue, 0.16f) : gray));
             }
+            boolean isCustomCycle = selectedEasyCycle >= 2 && selectedEasyCycle != 3 && selectedEasyCycle != 4 && selectedEasyCycle != 5;
+            for (int i = 0; i < CYCLE_PRESET_VALUES.length; i++) {
+                int pv = CYCLE_PRESET_VALUES[i];
+                boolean active = (pv == -1 && isCustomCycle) || (pv >= 0 && pv == selectedEasyCycle);
+                if (pv == -1) {
+                    cycleChips[i].setText(isCustomCycle ? ("Every " + selectedEasyCycle) : "Custom");
+                }
+                cycleChips[i].setTextColor(active ? blue : text);
+                cycleChips[i].setBackground(Theme.createRoundRectDrawable(
+                        dp(8), active ? Theme.multAlpha(blue, 0.16f) : gray));
+            }
+            if (cyclePreviewView != null) {
+                cyclePreviewView.setText(EveAdminExamDetailFragment.formatNextTestDifficultyPreview(
+                        selectedDiff, selectedEasyCycle, currentTestNumber));
+                cyclePreviewView.setTextColor(Theme.getColor(
+                        selectedEasyCycle >= 2 ? Theme.key_windowBackgroundWhiteGreenText : Theme.key_windowBackgroundWhiteGrayText,
+                        rp));
+            }
+        }
+
+        int getSelectedEasyCycle() {
+            return selectedEasyCycle;
         }
 
         String getPromptText() {

@@ -84,6 +84,8 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     private static final int ID_QUESTION_BANK = 102;
     private static final int ID_SYLLABUS = 103;
     private static final int ID_LEGACY_DIRECT_TESTS = 104;
+    private static final int ID_TOPICS_HUB = 105;
+    private static final int ID_QUESTION_FRESHNESS = 106;
     private static final int ID_EDIT_SETTINGS = 201;
     private static final int ID_LEADERBOARD_APPEARANCE = 213;
     private static final int ID_EXAM_INSIGHTS = 214;
@@ -91,6 +93,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     private static final int ID_AUTO_GEN_SWITCH = 208;
     private static final int ID_PICK_DAILY_TIME = 209;
     private static final int ID_AUTO_GEN_COUNT = 212;
+    private static final int ID_EASY_BOOSTER_CYCLE = 216;
     private static final int ID_LAST_RUN_STATUS = 210;
     private static final int ID_VIEW_JOBS = 215;
     private static final int ID_GENERATE_TEST = 202;
@@ -826,6 +829,20 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                     "Question Bank",
                     "Add, edit & bulk import questions",
                     exam.bankQuestionCount >= 0 ? String.valueOf(exam.bankQuestionCount) : null));
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_TOPICS_HUB,
+                    IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
+                    R.drawable.msg_folders,
+                    "Topics & Topic-Wise Tests",
+                    "Auto-generate syllabus topics & 1-tap topic tests",
+                    null));
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_QUESTION_FRESHNESS,
+                    IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
+                    R.drawable.msg_stats,
+                    "Question Freshness",
+                    "Uniqueness % & near-duplicate scanner",
+                    "Scan"));
         } else if (testSummary.directTests > 0) {
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_LEGACY_DIRECT_TESTS,
@@ -896,6 +913,13 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                     "Back-to-back daily tests",
                     formatAutoGenCountLabel(exam.autoGenCount)));
         }
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_EASY_BOOSTER_CYCLE,
+                IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
+                R.drawable.msg_retry,
+                "Easy Booster Cycle",
+                formatNextTestDifficultyPreview(exam),
+                formatEasyBoosterCycleLabel(exam.easyEveryNTests)));
         String lastRunLabel = !TextUtils.isEmpty(exam.lastGenerationStatus) ? exam.lastGenerationStatus : "idle";
         String lastRunTime = exam.lastGenerationTimeMs > 0L
                 ? EveAdminUiChrome.formatDateTime(exam.lastGenerationTimeMs)
@@ -953,6 +977,17 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 break;
             case ID_QUESTION_BANK:
                 EveAdminUiChrome.safePresentFragment(this, new EveAdminQuestionsFragment(exam));
+                break;
+            case ID_TOPICS_HUB:
+                EveAdminUiChrome.safePresentFragment(
+                        this, new EveAdminExamTopicsFragment(exam, this::notifyParentAndReload));
+                break;
+            case ID_QUESTION_FRESHNESS:
+                EveAdminUiChrome.safePresentFragment(
+                        this, new EveAdminQuestionFreshnessFragment(exam));
+                break;
+            case ID_EASY_BOOSTER_CYCLE:
+                openEasyBoosterCyclePicker();
                 break;
             case ID_SYLLABUS:
                 showSyllabusActions();
@@ -1233,6 +1268,157 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     public static String formatAutoGenCountLabel(int count) {
         int clamped = Math.max(1, Math.min(10, count));
         return clamped + " / day";
+    }
+
+    @NonNull
+    public static String formatEasyBoosterCycleLabel(int easyEveryNTests) {
+        if (easyEveryNTests < 2 || easyEveryNTests > 10) {
+            return "Off";
+        }
+        if (easyEveryNTests == 2) return "Every 2nd";
+        if (easyEveryNTests == 3) return "Every 3rd";
+        return "Every " + easyEveryNTests + "th";
+    }
+
+    public static int parseNextTestNumberIndex(@Nullable String testNumber) {
+        if (TextUtils.isEmpty(testNumber)) return 1;
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("(\\d+)\\s*$").matcher(testNumber.trim());
+        if (m.find()) {
+            try {
+                int v = Integer.parseInt(m.group(1));
+                return Math.max(1, v);
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return 1;
+    }
+
+    @NonNull
+    public static String formatDifficultyDisplayLabel(@Nullable String rawDifficulty) {
+        String d = rawDifficulty != null ? rawDifficulty.trim().toLowerCase(Locale.US) : "";
+        if ("easy".equals(d)) return "Easy";
+        if ("medium".equals(d)) return "Medium";
+        if ("hard".equals(d)) return "Hard";
+        return "Mixed";
+    }
+
+    @NonNull
+    public static String formatNextTestDifficultyPreview(@Nullable EveAdminModels.AdminExamItem exam) {
+        if (exam == null) return "Next Test (#1): Mixed";
+        return formatNextTestDifficultyPreview(exam.aiDifficulty, exam.easyEveryNTests, exam.testNumber);
+    }
+
+    @NonNull
+    public static String formatNextTestDifficultyPreview(
+            @Nullable String baseDifficulty,
+            int easyEveryNTests,
+            @Nullable String testNumber) {
+        int nextNum = parseNextTestNumberIndex(testNumber);
+        String baseLabel = formatDifficultyDisplayLabel(baseDifficulty);
+        if (easyEveryNTests >= 2 && easyEveryNTests <= 10) {
+            int rem = nextNum % easyEveryNTests;
+            if (rem == 0) {
+                return "Next Test (#" + nextNum + "): Easy Booster";
+            }
+            int remaining = easyEveryNTests - rem;
+            return "Next Test (#" + nextNum + "): " + baseLabel + " \u2022 Easy in " + remaining;
+        }
+        return "Next Test (#" + nextNum + "): " + baseLabel;
+    }
+
+    private void openEasyBoosterCyclePicker() {
+        Activity act = getParentActivity();
+        if (act == null || exam == null) return;
+        final CharSequence[] options = new CharSequence[] {
+                "Off (always base difficulty)",
+                "Every 3rd test",
+                "Every 4th test",
+                "Every 5th test",
+                "Custom (2–10)..."
+        };
+        int[] icons = new int[] {
+                R.drawable.msg_block, R.drawable.msg_retry, R.drawable.msg_retry,
+                R.drawable.msg_retry, R.drawable.msg_edit
+        };
+        EveAdminDialogUi.showIconActionSheet(
+                this,
+                "Easy Booster Cycle",
+                options,
+                icons,
+                which -> {
+                    if (which == 0) saveEasyEveryNTests(0);
+                    else if (which == 1) saveEasyEveryNTests(3);
+                    else if (which == 2) saveEasyEveryNTests(4);
+                    else if (which == 3) saveEasyEveryNTests(5);
+                    else if (which == 4) openCustomEasyCycleDialog();
+                });
+    }
+
+    private void openCustomEasyCycleDialog() {
+        Activity act = getParentActivity();
+        if (act == null || exam == null) return;
+        Theme.ResourcesProvider rp = getResourceProvider();
+        LinearLayout container = new LinearLayout(act);
+        container.setOrientation(LinearLayout.VERTICAL);
+        container.setPadding(dp(24), dp(8), dp(24), dp(4));
+
+        EditTextBoldCursor input = new EditTextBoldCursor(act);
+        input.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        input.setText(exam.easyEveryNTests >= 2 ? String.valueOf(exam.easyEveryNTests) : "3");
+        input.setSelection(input.getText() != null ? input.getText().length() : 0);
+        input.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
+        input.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, rp));
+        input.setHintTextColor(Theme.getColor(Theme.key_dialogTextHint, rp));
+        input.setHint("Enter 2 to 10");
+        container.addView(input, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        showDialog(new AlertDialog.Builder(act, rp)
+                .setTitle("Custom Easy Booster Cycle (2–10)")
+                .setView(container)
+                .setPositiveButton("Save", (d, w) -> {
+                    String raw = input.getText() != null ? input.getText().toString().trim() : "";
+                    int parsed;
+                    try {
+                        parsed = Integer.parseInt(raw);
+                    } catch (Throwable ignored) {
+                        BulletinFactory.of(this).createErrorBulletin("Enter a number between 2 and 10.").show();
+                        return;
+                    }
+                    if (parsed < 2 || parsed > 10) {
+                        BulletinFactory.of(this).createErrorBulletin("Enter a number between 2 and 10.").show();
+                        return;
+                    }
+                    saveEasyEveryNTests(parsed);
+                })
+                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
+                .create());
+    }
+
+    private void saveEasyEveryNTests(int nextCycle) {
+        if (destroyed || exam == null) return;
+        int normalized = (nextCycle >= 2 && nextCycle <= 10) ? nextCycle : 0;
+        EveAdminRepository.ResultCallback<String> cb = new EveAdminRepository.ResultCallback<String>() {
+            @Override
+            public void onSuccess(String msg) {
+                if (destroyed) return;
+                exam = exam.withEasyEveryNTests(normalized);
+                updateList();
+                BulletinFactory.of(EveAdminExamDetailFragment.this)
+                        .createSimpleBulletin(R.raw.contact_check, msg).show();
+                notifyParentAndReload();
+            }
+
+            @Override
+            public void onError(String message, int httpStatus) {
+                if (destroyed) return;
+                BulletinFactory.of(EveAdminExamDetailFragment.this)
+                        .createErrorBulletin(!TextUtils.isEmpty(message) ? message : "Failed to save Easy Booster Cycle.").show();
+            }
+        };
+        repo.runWithAdminToken(cb, token -> {
+            repo.updateExamEasyEveryNTests(token, exam.id, normalized);
+            repo.postSuccess(cb, "Easy Booster Cycle: " + formatEasyBoosterCycleLabel(normalized));
+        });
     }
 
     private void openTestsPerRunPicker() {

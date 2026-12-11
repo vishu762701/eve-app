@@ -1,9 +1,9 @@
 # EVE Project State
 
 ## Current Work Position
-**ADMIN EXAMS & SYLLABUS PART 1 OVERHAUL COMMITTED (PUSHING SINGLE BATCH FOR CI).**
-Parent-vs-Leaf Exam architecture, Telegram visual purity fixes, Bilingual/Student-Hindi defaults,
-Smart Directory (0ms SWR, Sort, Bulk, Clone), Syllabus Sheet, Indian Exam Presets & JVM tests.
+**ADMIN EXAMS & SYLLABUS PART 2 (FINAL) OVERHAUL COMMITTED (PUSHING SINGLE BATCH FOR CI).**
+D1 `0051` (`exam_topics`, `easy_every_n_tests`, dedupe/freshness), India AI Discover/Import (`""` prompt),
+Topics Hub + Student Corner Switcher, Smart Difficulty Rotation, & Question Freshness Engine.
 
 ## A. Project Identity
 - Repo: https://github.com/vishu762701/eve-app (`main`). Upstream Telegram: `21f7d109da6ab3506c9e9577f98c6a38771ab335`.
@@ -13,6 +13,12 @@ Smart Directory (0ms SWR, Sort, Bulk, Clone), Syllabus Sheet, Indian Exam Preset
 - Live Worker: https://eve-backend.anyqueairdrop.workers.dev (D1 `0001`–`0050`; needs Deploy Eve Worker run for new JWT endpoint).
 
 ## B. Recent Missions (max 6 lines each; older in docs/archive/EVE_PROJECT_STATE_ARCHIVE.md)
+- **`ADMIN EXAMS & SYLLABUS PART 2 (FINAL) OVERHAUL` COMMITTED**:
+  - D1 `0051` + Cycle: `exam_topics`, `easy_every_n_tests` + `resolveEffectiveDifficulty` in `generatedTests.ts` & `scheduledTestGeneration.ts`, non-blocking `POST /api/exams` topic `waitUntil`.
+  - AI Discovery & Topics: `ai-discover`/`ai-import` (`aiLanguage="bilingual"`, `customPrompt=""`), `topics` CRUD/auto-gen/reorder, topic-focused `generate-now`, student `GET /api/exams/:id/tests`.
+  - Freshness & Dedupe: `dedupe.ts` Jaccard/fingerprint/concept engine, `generator.ts` anti-repetition directive, `/freshness` scan/resolve (`delete_duplicate` / `keep_twisted`).
+  - Android UI: `EveAdminExamDiscoverFragment`, `EveAdminExamTopicsFragment`, `EveAdminQuestionFreshnessFragment`, Easy Booster controls, & `EveExamTestsFragment` corner switcher.
+  - Tests & Purity: `backend` `479/479` pass, `verify_telegram_port.py` `35/35` Py OK (`PURITY_ERRORS: []`), `EveAdminPart2OverhaulTest` (CI pending).
 - **`ADMIN EXAMS & SYLLABUS PART 1 OVERHAUL` COMMITTED**:
   - Purity & Chrome: `PinnedTabs` 0 divider, `UniversalAdapter`/`EveAdminDialogUi` clean switches/radios, `SimpleActionBar` emoji color, `"Tests"` title, jargon-free Prompt.
   - Parent vs Leaf: `EveAdminExamDetailFragment` hides direct Tests/QBank/AutoGen/Prompt on containers (keeps `Legacy Direct Tests` guard); adds Readiness, Drag-Reorder & Insights.

@@ -263,19 +263,59 @@ async function generateWithOpenAiCompatible(
   return collected;
 }
 
-/**
- * Generates questions using the configured AI provider (`openrouter`, `groq`,
- * `openai`, `gemini`) or `auto` priority failover across configured providers.
- */
-export async function generateQuestionsWithRouter(
+export interface AiRouterTextResult<T = unknown> {
+  data: T;
+  rawText: string;
+  provider: AiConcreteProvider;
+  model: string;
+}
+
+function extractJsonTextFromAiOutput(rawText: string): unknown {
+  let text = String(rawText || "").trim();
+  if (!text) throw new Error("Empty text from AI provider");
+  const fenceMatch = text.match(/```(?:json)?\s*([\s\S]*?)\s*```/);
+  if (fenceMatch) {
+    text = fenceMatch[1].trim();
+  }
+  try {
+    return JSON.parse(text);
+  } catch {
+    const firstBracket = text.indexOf("[");
+    const lastBracket = text.lastIndexOf("]");
+    const firstBrace = text.indexOf("{");
+    const lastBrace = text.lastIndexOf("}");
+    const trySlice = (start: number, end: number) => {
+      if (start !== -1 && end > start) {
+        try {
+          return JSON.parse(text.substring(start, end + 1));
+        } catch {}
+      }
+      return undefined;
+    };
+    if (firstBrace !== -1 && (firstBracket === -1 || firstBrace < firstBracket)) {
+      const obj = trySlice(firstBrace, lastBrace);
+      if (obj !== undefined) return obj;
+      const arr = trySlice(firstBracket, lastBracket);
+      if (arr !== undefined) return arr;
+    } else {
+      const arr = trySlice(firstBracket, lastBracket);
+      if (arr !== undefined) return arr;
+      const obj = trySlice(firstBrace, lastBrace);
+      if (obj !== undefined) return obj;
+    }
+    throw new Error("Failed to parse JSON from AI provider response");
+  }
+}
+
+async function resolveRouterCandidates(
   env: Env,
-  examName: string,
-  syllabus: string,
-  targetCount: number,
-  customPrompt: string,
-  fetchFn: typeof fetch = fetch,
-  options: AiRouterOptions = {}
-): Promise<AiRouterResult> {
+  options: { aiProvider?: string; aiModel?: string; aiTimeoutMs?: number } = {}
+): Promise<{
+  mode: AiProviderMode;
+  explicitModel: string;
+  candidateProviders: AiConcreteProvider[];
+  timeoutMs: number;
+}> {
   let configProvider = options.aiProvider;
   let configModel = options.aiModel;
   let enabledMap: Record<AiConcreteProvider, boolean> | null = null;
@@ -327,7 +367,137 @@ export async function generateQuestionsWithRouter(
     }
     candidateProviders = [mode];
   }
-  void timeoutMs;
+
+  return { mode, explicitModel, candidateProviders, timeoutMs };
+}
+
+/**
+ * Runs a single structured JSON completion using the Admin-configured AI Test Factory
+ * provider/failover chain (OpenRouter, Groq, OpenAI, Gemini).
+ */
+export async function completeJsonWithRouter<T = unknown>(
+  env: Env,
+  systemPrompt: string,
+  userPrompt: string,
+  fetchFn: typeof fetch = fetch,
+  options: { aiProvider?: string; aiModel?: string; aiTimeoutMs?: number } = {}
+): Promise<AiRouterTextResult<T>> {
+  const { mode, explicitModel, candidateProviders, timeoutMs } = await resolveRouterCandidates(env, options);
+  let lastError: unknown = null;
+
+  for (const provider of candidateProviders) {
+    const modelForProvider =
+      mode === "auto"
+        ? explicitModel && candidateProviders.length === 1
+          ? explicitModel
+          : DEFAULT_MODELS_BY_PROVIDER[provider]
+        : explicitModel || DEFAULT_MODELS_BY_PROVIDER[provider];
+
+    try {
+      if (provider === "gemini") {
+        const candidateKeys = getGeminiApiKeys(env);
+        const preferredGeminiModel =
+          explicitModel && (mode === "gemini" || !explicitModel.includes("/"))
+            ? explicitModel
+            : getModelChain(env)[0] || DEFAULT_MODELS_BY_PROVIDER.gemini;
+        let lastGemErr: GeminiProviderError | null = null;
+        for (let i = 0; i < Math.max(1, candidateKeys.length); i++) {
+          const apiKey = candidateKeys[i % candidateKeys.length];
+          const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(preferredGeminiModel)}:generateContent`;
+          const res = await fetchFn(endpoint, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "x-goog-api-key": apiKey,
+            },
+            body: JSON.stringify({
+              contents: [{ parts: [{ text: `${systemPrompt}\n\n${userPrompt}` }] }],
+              generationConfig: { responseMimeType: "application/json" },
+            }),
+            signal: AbortSignal.timeout(timeoutMs),
+          });
+          if (!res.ok) {
+            if (env.DB) await trackGeminiCall(env.DB, false).catch(() => {});
+            const errBody = await res.text().catch(() => "");
+            lastGemErr = classifyHttpFailure("gemini", preferredGeminiModel, res.status, errBody, apiKey);
+            if ((res.status === 401 || res.status === 403) && i + 1 < candidateKeys.length) {
+              continue;
+            }
+            throw lastGemErr;
+          }
+          const payload = (await res.json()) as any;
+          const rawText = String(payload?.candidates?.[0]?.content?.parts?.map((p: any) => p.text || "").join("") || "").trim();
+          const data = extractJsonTextFromAiOutput(rawText) as T;
+          if (env.DB) await trackGeminiCall(env.DB, true).catch(() => {});
+          return { data, rawText, provider: "gemini", model: preferredGeminiModel };
+        }
+        throw lastGemErr || new GeminiProviderError(GeminiErrorCode.TEMPORARY_PROVIDER_ERROR, 502, "Gemini JSON request failed.");
+      }
+
+      const apiKey = getApiKeyForProvider(env, provider);
+      const endpoint = OPENAI_COMPAT_ENDPOINTS[provider];
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+      };
+      if (provider === "openrouter") {
+        headers["HTTP-Referer"] = "https://eve-mock-test.app";
+        headers["X-Title"] = "Eve Mock Test Factory";
+      }
+      const res = await fetchFn(endpoint, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          model: modelForProvider,
+          messages: [
+            { role: "system", content: systemPrompt },
+            { role: "user", content: userPrompt },
+          ],
+          temperature: 0.3,
+        }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (!res.ok) {
+        if (env.DB) await trackGeminiCall(env.DB, false).catch(() => {});
+        const errBody = await res.text().catch(() => "");
+        throw classifyHttpFailure(provider, modelForProvider, res.status, errBody, apiKey);
+      }
+      const payload = (await res.json()) as any;
+      const rawText = String(payload?.choices?.[0]?.message?.content || "").trim();
+      const data = extractJsonTextFromAiOutput(rawText) as T;
+      if (env.DB) await trackGeminiCall(env.DB, true).catch(() => {});
+      return { data, rawText, provider, model: modelForProvider };
+    } catch (err) {
+      lastError = err;
+      if (mode !== "auto") throw err;
+    }
+  }
+
+  throw (
+    lastError ||
+    new GeminiProviderError(
+      GeminiErrorCode.TEMPORARY_PROVIDER_ERROR,
+      503,
+      "All configured AI providers failed. Please retry shortly.",
+      { isTransient: true }
+    )
+  );
+}
+
+/**
+ * Generates questions using the configured AI provider (`openrouter`, `groq`,
+ * `openai`, `gemini`) or `auto` priority failover across configured providers.
+ */
+export async function generateQuestionsWithRouter(
+  env: Env,
+  examName: string,
+  syllabus: string,
+  targetCount: number,
+  customPrompt: string,
+  fetchFn: typeof fetch = fetch,
+  options: AiRouterOptions = {}
+): Promise<AiRouterResult> {
+  const { mode, explicitModel, candidateProviders, timeoutMs } = await resolveRouterCandidates(env, options);
 
   let lastError: unknown = null;
 

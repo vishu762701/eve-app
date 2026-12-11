@@ -12,7 +12,7 @@ import {
 import { parseAndValidateQuestions } from "../ai/generator";
 import { hideAnswers } from "../util/clientProtocol";
 import { getAdminPermissions } from "../auth";
-import { Hono } from "hono";
+import { Context, Hono } from "hono";
 import { GeminiProviderError } from "../ai/generator";
 import { requireAdmin, requirePermission } from "../middleware/authMiddleware";
 import { AuthUser, Env, ExamRow, GeneratedTestRow } from "../types";
@@ -66,6 +66,13 @@ generatedTestRoutes.get("/", async (c) => {
 
   const { results } = await db.prepare(query).bind(...params).all<GeneratedTestRow>();
   const serverNow = Date.now();
+  const topicTitleMap = new Map<string, string>();
+  try {
+    const { results: topicRows } = await db.prepare("SELECT id, title FROM exam_topics").all<{ id: string; title: string }>();
+    for (const tr of topicRows || []) {
+      if (tr?.id) topicTitleMap.set(tr.id, String(tr.title || ""));
+    }
+  } catch {}
 
   const list = (results || []).map((r) => {
     let questionCount = r.question_count;
@@ -80,6 +87,8 @@ generatedTestRoutes.get("/", async (c) => {
       try { if (parseAndValidateQuestions(r.questions_json).length !== questionCount) throw new Error(); }
       catch { validationError = "Invalid questions, duplicate options, answer keys or question count"; }
     }
+    const topicId = String(r.topic_id || "").trim();
+    const testKind = String(r.test_kind || (topicId ? "topic" : "full")).trim() || "full";
     return {
       validationError,
       id: r.id,
@@ -94,6 +103,10 @@ generatedTestRoutes.get("/", async (c) => {
       avatarUrl: String(r.avatar_url || "").trim(),
       avatarEmoji: String(r.avatar_emoji || "").trim(),
       avatarColor: typeof r.avatar_color === "number" ? r.avatar_color : null,
+      testKind,
+      topicId,
+      topicTitle: topicId ? (topicTitleMap.get(topicId) || "") : "",
+      cycleTag: String(r.cycle_tag || ""),
       ...(canManage ? {
         promptUsed: String(r.prompt_used || ""),
         syllabusUsed: String(r.syllabus_used || ""),
@@ -280,6 +293,16 @@ generatedTestRoutes.get("/:id", async (c) => {
   if (!Array.isArray(questions)) questions = [];
   if (!canManage && validationError) return c.json({ success: false, error: "This test needs administrator repair before it can be attempted" }, 409);
 
+  let topicTitle = "";
+  const topicId = String(row.topic_id || "").trim();
+  if (topicId) {
+    try {
+      const tr = await db.prepare("SELECT title FROM exam_topics WHERE id = ?").bind(topicId).first<{ title?: string }>();
+      topicTitle = String(tr?.title || "");
+    } catch {}
+  }
+  const testKind = String(row.test_kind || (topicId ? "topic" : "full")).trim() || "full";
+
   return c.json({
     success: true,
     serverNow,
@@ -297,6 +320,10 @@ generatedTestRoutes.get("/:id", async (c) => {
       avatarUrl: String(row.avatar_url || "").trim(),
       avatarEmoji: String(row.avatar_emoji || "").trim(),
       avatarColor: typeof row.avatar_color === "number" ? row.avatar_color : null,
+      testKind,
+      topicId,
+      topicTitle,
+      cycleTag: String(row.cycle_tag || ""),
       ...(canManage ? {
         promptUsed: String(row.prompt_used || ""),
         syllabusUsed: String(row.syllabus_used || ""),
@@ -610,8 +637,8 @@ generatedTestRoutes.post("/assemble-from-bank", requirePermission("manage_genera
   }
 });
 
-// POST /api/generated-tests/generate-now - On-demand AI test generation (Admin)
-generatedTestRoutes.post("/generate-now", requirePermission("manage_generated_tests"), async (c) => {
+// POST /api/generated-tests/generate-now (and alias /generate) - On-demand AI test generation (Admin)
+async function handleGenerateNow(c: Context<{ Bindings: Env; Variables: { user: AuthUser } }>) {
   const user = c.get("user");
   const body = await c.req.json().catch(() => ({}));
   const examId = String(body.examId || "").trim();
@@ -626,13 +653,32 @@ generatedTestRoutes.post("/generate-now", requirePermission("manage_generated_te
     return c.json({ success: false, error: "Exam not found" }, 404);
   }
 
-  const examName = exam.exam_name || "Mock Test";
   const targetCount = Number(body.questionCount ?? exam.question_count ?? 20);
   if (!Number.isInteger(targetCount) || targetCount < 1 || targetCount > 200) return c.json({ success: false, error: "questionCount must be an integer between 1 and 200" }, 400);
   const testNumber = String(body.testNumber || exam.test_number || "Test 1").trim();
   const customPrompt = String(
     body.aiPrompt || body.customPromptNotes || exam.ai_prompt || exam.generation_prompt || exam.custom_prompt_notes || ""
   ).trim();
+
+  const rawTopicId = typeof body.topicId === "string" ? body.topicId.trim() : "";
+  const rawTestKind = typeof body.testKind === "string" ? body.testKind.trim().toLowerCase() : "";
+  if (rawTestKind && rawTestKind !== "full" && rawTestKind !== "topic") {
+    return c.json({ success: false, error: "testKind must be 'full' or 'topic'" }, 400);
+  }
+  let topicTitle = "";
+  let topicUnitName = "";
+  if (rawTopicId) {
+    const topicRow = await db
+      .prepare("SELECT id, title, unit_name FROM exam_topics WHERE id = ? AND exam_id = ?")
+      .bind(rawTopicId, examId)
+      .first<{ id: string; title: string; unit_name?: string }>();
+    if (!topicRow) {
+      return c.json({ success: false, error: "Topic not found for this exam" }, 404);
+    }
+    topicTitle = String(topicRow.title || "").trim();
+    topicUnitName = String(topicRow.unit_name || "").trim();
+  }
+  const testKind: "full" | "topic" = rawTopicId || rawTestKind === "topic" ? "topic" : "full";
 
   let effectiveExam = exam;
   if (body.aiLanguage !== undefined && body.aiLanguage !== null && String(body.aiLanguage).trim() !== "") {
@@ -642,10 +688,14 @@ generatedTestRoutes.post("/generate-now", requirePermission("manage_generated_te
     }
     effectiveExam = { ...effectiveExam, ai_language: lang };
   }
+  let overrideDifficulty = false;
   if (body.aiDifficulty !== undefined && body.aiDifficulty !== null && String(body.aiDifficulty).trim() !== "") {
     const diff = String(body.aiDifficulty).trim().toLowerCase();
     if (diff !== "easy" && diff !== "medium" && diff !== "hard" && diff !== "mixed") {
       return c.json({ success: false, error: "aiDifficulty must be 'easy', 'medium', 'hard', or 'mixed'" }, 400);
+    }
+    if (body.overrideDifficulty === true || diff !== String(exam.ai_difficulty || "mixed").trim().toLowerCase()) {
+      overrideDifficulty = true;
     }
     effectiveExam = { ...effectiveExam, ai_difficulty: diff };
   }
@@ -653,7 +703,13 @@ generatedTestRoutes.post("/generate-now", requirePermission("manage_generated_te
   try {
     // Generation and its admin audit commit together before acknowledgment.
     const data = await runGeneration(c.env, effectiveExam, targetCount, testNumber, customPrompt,
-      "manual", body.requestId ? String(body.requestId).slice(0, 100) : undefined, user);
+      "manual", body.requestId ? String(body.requestId).slice(0, 100) : undefined, user, {
+        topicId: rawTopicId || undefined,
+        topicTitle: topicTitle || undefined,
+        topicUnitName: topicUnitName || undefined,
+        testKind,
+        overrideDifficulty,
+      });
     await purgeEdgeCache(c, ["/api/generated-tests", "/api/exams"]);
     return c.json({ success: true, data });
   } catch (err: any) {
@@ -661,7 +717,10 @@ generatedTestRoutes.post("/generate-now", requirePermission("manage_generated_te
     const provider = err instanceof GeminiProviderError;
     return c.json({ success: false, error: provider ? err.userFacingMessage : "Generation could not be completed. Check the system monitor and retry.", code: provider ? err.code : "GENERATION_FAILED" }, provider ? 502 : 500);
   }
-});
+}
+
+generatedTestRoutes.post("/generate-now", requirePermission("manage_generated_tests"), handleGenerateNow);
+generatedTestRoutes.post("/generate", requirePermission("manage_generated_tests"), handleGenerateNow);
 
 // POST /api/generated-tests/:id/regenerate - Regenerate a generated test using its exam's prompt/settings (Admin)
 generatedTestRoutes.post("/:id/regenerate", requirePermission("manage_generated_tests"), async (c) => {
