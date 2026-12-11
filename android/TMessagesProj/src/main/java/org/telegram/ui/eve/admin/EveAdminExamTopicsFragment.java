@@ -5,7 +5,10 @@ import static org.telegram.messenger.AndroidUtilities.dp;
 import android.app.Activity;
 import android.content.Context;
 import android.text.InputType;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
 import android.text.TextUtils;
+import android.text.style.ForegroundColorSpan;
 import android.util.TypedValue;
 import android.view.View;
 import android.widget.EditText;
@@ -402,11 +405,9 @@ public class EveAdminExamTopicsFragment extends BaseFragment {
             for (EveAdminModels.AdminGeneratedTestItem t : matchingTests) {
                 BottomSheet.BottomSheetCell tCell = new BottomSheet.BottomSheetCell(act, 0, rp);
                 String statusTag = t.isLive() ? "Live" : (t.needsReview() ? "Needs Review" : "Draft");
-                tCell.setTextAndValueAndIcon(
-                        t.title,
-                        t.questionCount + " Qs \u2022 " + statusTag,
-                        R.drawable.msg_list,
-                        false);
+                tCell.setTextAndIcon(
+                        formatSheetTitleWithValue(t.title, t.questionCount + " Qs \u2022 " + statusTag, rp),
+                        R.drawable.msg_list);
                 tCell.setOnClickListener(v -> {
                     sheet.dismiss();
                     EveAdminUiChrome.safePresentFragment(
@@ -449,7 +450,7 @@ public class EveAdminExamTopicsFragment extends BaseFragment {
             Runnable action) {
         BottomSheet.BottomSheetCell cell = new BottomSheet.BottomSheetCell(ctx, 0, rp);
         if (!TextUtils.isEmpty(value)) {
-            cell.setTextAndValueAndIcon(title, value, iconRes, false);
+            cell.setTextAndIcon(formatSheetTitleWithValue(title, value, rp), iconRes);
         } else {
             cell.setTextAndIcon(title, iconRes);
         }
@@ -463,6 +464,19 @@ public class EveAdminExamTopicsFragment extends BaseFragment {
             if (action != null) action.run();
         });
         container.addView(cell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48));
+    }
+
+    private static CharSequence formatSheetTitleWithValue(
+            @NonNull String title, @NonNull String value, Theme.ResourcesProvider rp) {
+        SpannableStringBuilder sb = new SpannableStringBuilder(title);
+        int start = sb.length();
+        sb.append("  \u2022  ").append(value);
+        sb.setSpan(
+                new ForegroundColorSpan(Theme.getColor(Theme.key_dialogTextGray3, rp)),
+                start,
+                sb.length(),
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return sb;
     }
 
     private void showTopicDifficultyPicker(@NonNull EveAdminModels.ExamTopicItem topic) {

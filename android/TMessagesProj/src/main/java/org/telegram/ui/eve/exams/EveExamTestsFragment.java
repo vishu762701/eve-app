@@ -984,7 +984,15 @@ public class EveExamTestsFragment extends BaseFragment {
                 valueText = qs + " Qs \u2022 " + mins + " min";
             }
             BottomSheet.BottomSheetCell cell = new BottomSheet.BottomSheetCell(activity, 0, rp);
-            cell.setTextAndValueAndIcon(partLabel, valueText, R.drawable.ic_play, false);
+            SpannableStringBuilder labelBuilder = new SpannableStringBuilder(partLabel);
+            int valStart = labelBuilder.length();
+            labelBuilder.append("  \u2022  ").append(valueText);
+            labelBuilder.setSpan(
+                    new ForegroundColorSpan(Theme.getColor(Theme.key_dialogTextGray3, rp)),
+                    valStart,
+                    labelBuilder.length(),
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            cell.setTextAndIcon(labelBuilder, R.drawable.ic_play);
             cell.setOnClickListener(v -> {
                 sheet.dismiss();
                 openTestLaunchDialog(part);
