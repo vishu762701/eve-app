@@ -498,11 +498,11 @@ public class EveAdminExamPromptFragment extends BaseFragment {
             try {
                 bytes = readUriBytes(activity, uri, MAX_SYLLABUS_BYTES);
             } catch (Exception ex) {
-                repo.postError(cb, ex.getMessage() != null ? ex.getMessage() : "Could not read selected PDF.", 0);
+                repo.postError(cb, ex.getMessage() != null ? ex.getMessage() : "Could not read selected PDF.", 0, "readSyllabusPdf");
                 return;
             }
             if (bytes == null || bytes.length == 0) {
-                repo.postError(cb, "Could not read selected PDF or file exceeds 18MB.", 0);
+                repo.postError(cb, "Could not read selected PDF or file exceeds 18MB.", 0, "readSyllabusPdf");
                 return;
             }
             String fileName = resolveFileName(activity, uri);

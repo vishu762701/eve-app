@@ -131,9 +131,11 @@ final class EveAdminRepoCore {
         invalidateSwrKey("audit_log");
         if (examId != null && !examId.trim().isEmpty()) {
             invalidateSwrKey("tests_" + examId.trim());
+            invalidateSwrKey("topics_" + examId.trim());
             EveLocalDiskCache.getInstance().invalidate("student_exam_tests_" + examId.trim());
         } else {
             invalidateSwrPrefix("tests_");
+            invalidateSwrPrefix("topics_");
             EveLocalDiskCache.getInstance().invalidatePrefix("student_exam_tests_");
         }
         EveLocalDiskCache.getInstance().invalidate("student_catalog_v1");
@@ -275,7 +277,7 @@ final class EveAdminRepoCore {
             FirebaseUser user = resolveFirebaseUser();
             if (user == null || user.isAnonymous()) {
                 clearTokenCache();
-                postError(callback, "Sign in with a verified EVE administrator account to access the Admin Control Center.", 401);
+                postError(callback, "Sign in with a verified EVE administrator account to access the Admin Control Center.", 401, "authUnauthenticated");
                 return;
             }
             String uid = user.getUid();
@@ -294,7 +296,7 @@ final class EveAdminRepoCore {
                         withAdminTokenInternal(callback, work, false);
                         return;
                     }
-                    postError(callback, e.getMessage() != null ? e.getMessage() : "Admin operation failed.", e.httpStatus);
+                    postError(callback, e.getMessage() != null ? e.getMessage() : "Admin operation failed.", e.httpStatus, formatBackendErrorContext(e));
                     return;
                 }
             }
@@ -308,7 +310,7 @@ final class EveAdminRepoCore {
                         return;
                     }
                     clearTokenCache();
-                    postError(callback, "Unable to refresh Firebase admin credentials. Sign in again.", 401);
+                    postError(callback, "Unable to refresh Firebase admin credentials. Sign in again.", 401, "authTokenRefresh");
                     return;
                 }
                 final String token = task.getResult().getToken();
@@ -326,7 +328,7 @@ final class EveAdminRepoCore {
                         withAdminTokenInternal(callback, work, false);
                         return;
                     }
-                    postError(callback, e.getMessage() != null ? e.getMessage() : "Admin operation failed.", e.httpStatus);
+                    postError(callback, e.getMessage() != null ? e.getMessage() : "Admin operation failed.", e.httpStatus, formatBackendErrorContext(e));
                 }
             });
         });
@@ -339,11 +341,40 @@ final class EveAdminRepoCore {
     }
 
     void postError(EveAdminRepository.ResultCallback<?> callback, String message, int httpStatus) {
+        postError(callback, message, httpStatus, null);
+    }
+
+    void postError(EveAdminRepository.ResultCallback<?> callback, String message, int httpStatus, String operationContext) {
         String safeMessage = message != null ? message : "Admin error";
-        EveErrorReporter.reportAsyncFailure("EveAdminRepository", "repoRequest", safeMessage, httpStatus);
+        String opTag = operationContext != null && !operationContext.trim().isEmpty()
+                ? operationContext.trim()
+                : "adminApi";
+        EveErrorReporter.reportAsyncFailure("EveAdminRepository", opTag, safeMessage, httpStatus);
         if (callback != null) {
             mainHandler.post(() -> callback.onError(safeMessage, httpStatus));
         }
+    }
+
+    static String formatBackendErrorContext(EveBackendClient.BackendException e) {
+        if (e == null) {
+            return "adminApi";
+        }
+        String endpoint = e.endpoint != null ? e.endpoint.trim() : "";
+        int queryIdx = endpoint.indexOf('?');
+        if (queryIdx >= 0) {
+            endpoint = endpoint.substring(0, queryIdx);
+        }
+        String serverCode = e.serverCode != null ? e.serverCode.trim() : "";
+        if (!endpoint.isEmpty() && !serverCode.isEmpty()) {
+            return endpoint + " (" + serverCode + ")";
+        }
+        if (!endpoint.isEmpty()) {
+            return endpoint;
+        }
+        if (!serverCode.isEmpty()) {
+            return serverCode;
+        }
+        return e.kind != null ? e.kind.name() : "adminApi";
     }
 
     private static FirebaseUser resolveFirebaseUser() {

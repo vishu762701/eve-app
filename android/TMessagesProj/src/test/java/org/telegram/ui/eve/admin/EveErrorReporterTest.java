@@ -92,14 +92,35 @@ public class EveErrorReporterTest {
         EveErrorReporter.reportAsyncFailure("EveAdminIncidentsBoardFragment", "reload", "Unauthorized", 401);
         EveErrorReporter.reportAsyncFailure("EveAdminModerationInboxFragment", "reload", "Offline", 0);
         EveErrorReporter.reportAsyncFailure("EveAdminRepository", "repoRequest", "Forbidden", 403);
-        assertEquals("Expected 404/401/403/0 failures must stay local without remote NonFatalError spam",
+        EveErrorReporter.reportAsyncFailure("EveAdminRepository", "/api/exams", "Bad gateway", 502);
+        EveErrorReporter.reportAsyncFailure("EveAdminRepository", "/api/exams", "Service unavailable", 503);
+        EveErrorReporter.reportAsyncFailure("EveAdminRepository", "/api/exams", "Gateway timeout", 504);
+        assertTrue(EveErrorReporter.shouldSuppressRemoteReportForStatus(502));
+        assertTrue(EveErrorReporter.shouldSuppressRemoteReportForStatus(503));
+        assertTrue(EveErrorReporter.shouldSuppressRemoteReportForStatus(504));
+        assertFalse(EveErrorReporter.shouldSuppressRemoteReportForStatus(500));
+        assertEquals("Expected 4xx/0 and transient 502/503/504 failures must stay local without remote NonFatalError spam",
                 0, EveErrorReporter.getReportedCountForTest());
 
         EveErrorReporter.reportAsyncFailure("EveAdminIncidentsBoardFragment", "reload", "D1 failure", 500);
-        assertTrue("5xx server errors must still escalate to remote crash reporter",
+        assertTrue("500 server errors must still escalate to remote crash reporter",
                 latch5xx.await(3, TimeUnit.SECONDS));
         assertEquals(1, EveErrorReporter.getReportedCountForTest());
         assertTrue(sentPayload.get().contains("http=500"));
+    }
+
+    @Test
+    public void adminRepoCore_formatsActionableOperationContextInsteadOfGenericRepoRequest() {
+        EveBackendClient.BackendException be = new EveBackendClient.BackendException(
+                500,
+                "/api/admin/exams/ex1/topics?limit=50",
+                "D1_QUERY_FAILED",
+                EveBackendClient.ErrorKind.D1_OR_SERVER_ERROR,
+                "D1 timeout");
+        String ctx = EveAdminRepoCore.formatBackendErrorContext(be);
+        assertEquals("/api/admin/exams/ex1/topics (D1_QUERY_FAILED)", ctx);
+        assertFalse(ctx.contains("limit=50"));
+        assertEquals("adminApi", EveAdminRepoCore.formatBackendErrorContext(null));
     }
 
     @Test

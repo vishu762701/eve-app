@@ -127,7 +127,11 @@ public final class EveErrorReporter {
     }
 
     public static boolean shouldSuppressRemoteReportForStatus(int httpStatus) {
-        return httpStatus <= 0 || (httpStatus >= 400 && httpStatus < 500);
+        return httpStatus <= 0
+                || (httpStatus >= 400 && httpStatus < 500)
+                || httpStatus == 502
+                || httpStatus == 503
+                || httpStatus == 504;
     }
 
     private static boolean isMaintenanceAsyncFailure(int httpStatus, @Nullable String errorMessage) {

@@ -1100,4 +1100,8 @@ public final class EveAdminRepository {
     public void postError(ResultCallback<?> callback, String message, int httpStatus) {
         core.postError(callback, message, httpStatus);
     }
+
+    public void postError(ResultCallback<?> callback, String message, int httpStatus, String operationContext) {
+        core.postError(callback, message, httpStatus, operationContext);
+    }
 }
