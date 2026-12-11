@@ -59,7 +59,7 @@ public final class EveAdminExamModels {
                     avEmoji,
                     avColor,
                     aiPromptVal,
-                    EveAdminSystemModels.clean(o, "aiLanguage", "english"),
+                    EveAdminSystemModels.clean(o, "aiLanguage", "bilingual"),
                     EveAdminSystemModels.clean(o, "aiDifficulty", "mixed"),
                     parsedCutoffs,
                     o.optBoolean("autoGenerationEnabled", false),

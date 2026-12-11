@@ -976,6 +976,7 @@ public final class EveAdminUiChrome {
 
         View tabsDividerView = new View(context);
         tabsDividerView.setBackgroundColor(Theme.getColor(Theme.key_divider, rp));
+        tabsDividerView.setVisibility(View.GONE);
         tabsContainer.addView(tabsDividerView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 1, Gravity.BOTTOM));
 
         FrameLayout.LayoutParams lp = LayoutHelper.createFrame(

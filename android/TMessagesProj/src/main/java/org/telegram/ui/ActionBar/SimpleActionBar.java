@@ -1660,6 +1660,8 @@ public class SimpleActionBar extends FrameLayout implements FactorAnimator.Targe
             view.setGravity(Gravity.CENTER);
             view.setTextSize(14);
             view.setTextColor(subtitleColor);
+            // EVE-SHIM: tint animated/vector emoji spans in ActionBar subtitle consistently
+            view.setEmojiColor(subtitleColor);
             addView(view, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.LEFT | Gravity.TOP));
             return view;
         }
@@ -1725,9 +1727,13 @@ public class SimpleActionBar extends FrameLayout implements FactorAnimator.Targe
             }
             if (subtitleView != null) {
                 subtitleView.setTextColor(subtitleColor);
+                // EVE-SHIM: keep subtitle emoji tint synced with subtitleColor
+                subtitleView.setEmojiColor(subtitleColor);
             }
             if (subtitleOutView != null) {
                 subtitleOutView.setTextColor(subtitleColor);
+                // EVE-SHIM: keep outgoing subtitle emoji tint synced with subtitleColor
+                subtitleOutView.setEmojiColor(subtitleColor);
             }
         }
 

@@ -223,8 +223,8 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
                 getBaseSimpleGlass(),
                 glassEngine,
                 getResourceProvider(),
-                "Mock Tests",
-                EveAnimatedEmojiHelper.decode(scopedExam != null ? scopedExam.examName : "All exams", null),
+                "Tests",
+                EveAnimatedEmojiHelper.stripMarkupToPlainText(scopedExam != null ? scopedExam.examName : "All exams"),
                 false,
                 this::fillItems,
                 this::onClick,
@@ -413,8 +413,8 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
         }
         EveAdminUiChrome.setHeaderTitleAndSubtitle(
                 simpleActionBar,
-                "Mock Tests",
-                scopedExam.examName + " \u2022 " + filteredTests.size() + " tests");
+                "Tests",
+                EveAnimatedEmojiHelper.stripMarkupToPlainText(scopedExam.examName) + " \u2022 " + filteredTests.size());
         updateList();
     }
 

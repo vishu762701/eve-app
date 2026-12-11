@@ -167,6 +167,92 @@ public final class EveExamRepository {
     private volatile boolean diskHydrated = false;
 
     private volatile String preferredTestLanguageCache;
+    private final java.util.Map<String, String> attemptLanguageOverrides = new java.util.concurrent.ConcurrentHashMap<>();
+
+    public void setAttemptLanguage(@Nullable String attemptKey, @Nullable String lang) {
+        if (attemptKey == null || attemptKey.trim().isEmpty()) {
+            return;
+        }
+        String cleanKey = attemptKey.trim();
+        String normalized = "english".equalsIgnoreCase(lang) ? "english" : "hindi";
+        attemptLanguageOverrides.put(cleanKey, normalized);
+        try {
+            Context ctx = ApplicationLoader.applicationContext;
+            if (ctx != null) {
+                ctx.getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE)
+                        .edit()
+                        .putString("attempt_lang_" + cleanKey, normalized)
+                        .apply();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @Nullable
+    public String getAttemptLanguage(@Nullable String attemptKey) {
+        if (attemptKey == null || attemptKey.trim().isEmpty()) {
+            return null;
+        }
+        String cleanKey = attemptKey.trim();
+        String cached = attemptLanguageOverrides.get(cleanKey);
+        if ("hindi".equals(cached) || "english".equals(cached)) {
+            return cached;
+        }
+        try {
+            Context ctx = ApplicationLoader.applicationContext;
+            if (ctx != null) {
+                String saved = ctx.getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE)
+                        .getString("attempt_lang_" + cleanKey, "");
+                if ("hindi".equalsIgnoreCase(saved) || "english".equalsIgnoreCase(saved)) {
+                    String norm = saved.toLowerCase(java.util.Locale.US);
+                    attemptLanguageOverrides.put(cleanKey, norm);
+                    return norm;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    public void clearAttemptLanguage(@Nullable String attemptKey) {
+        if (attemptKey == null || attemptKey.trim().isEmpty()) {
+            return;
+        }
+        String cleanKey = attemptKey.trim();
+        attemptLanguageOverrides.remove(cleanKey);
+        try {
+            Context ctx = ApplicationLoader.applicationContext;
+            if (ctx != null) {
+                ctx.getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE)
+                        .edit()
+                        .remove("attempt_lang_" + cleanKey)
+                        .apply();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * Resolves initial display language for an exam attempt:
+     * Hindi-only exams -> "hindi"; explicit per-attempt choice -> that choice;
+     * Bilingual (or unset) exams -> "hindi" default with 1-tap English toggle;
+     * English-only exams -> "english".
+     */
+    public String resolveInitialLanguageForExam(
+            @Nullable EveExamModels.ExamSummary exam,
+            @Nullable String attemptKey) {
+        if (exam != null && exam.isHindiOnly()) {
+            return "hindi";
+        }
+        String explicitForAttempt = getAttemptLanguage(attemptKey);
+        if (explicitForAttempt != null) {
+            return explicitForAttempt;
+        }
+        if (exam == null || exam.isBilingual()) {
+            return "hindi";
+        }
+        return "english";
+    }
 
     public String getPreferredTestLanguage() {
         String cached = preferredTestLanguageCache;

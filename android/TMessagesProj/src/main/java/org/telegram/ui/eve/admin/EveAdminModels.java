@@ -115,7 +115,7 @@ public final class EveAdminModels {
                 String generationPrompt) {
             this(id, examName, category, timeLimitMinutes, questionCount, testNumber,
                     negativeMarkingText, publishMode, generationPrompt, "", "", "", "", "", "", -1,
-                    generationPrompt, "english", "mixed", null, false, "00:00", "", "idle", "", 0L);
+                    generationPrompt, "bilingual", "mixed", null, false, "00:00", "", "idle", "", 0L);
         }
 
         public AdminExamItem(
@@ -135,7 +135,7 @@ public final class EveAdminModels {
             this(id, examName, category, timeLimitMinutes, questionCount, testNumber,
                     negativeMarkingText, publishMode, generationPrompt, parentExamId,
                     syllabusFileName, syllabusUrl, imageUrl, imageUrl, "", -1,
-                    generationPrompt, "english", "mixed", null, false, "00:00", "", "idle", "", 0L);
+                    generationPrompt, "bilingual", "mixed", null, false, "00:00", "", "idle", "", 0L);
         }
 
         public AdminExamItem(
@@ -158,7 +158,7 @@ public final class EveAdminModels {
             this(id, examName, category, timeLimitMinutes, questionCount, testNumber,
                     negativeMarkingText, publishMode, generationPrompt, parentExamId,
                     syllabusFileName, syllabusUrl, imageUrl, avatarUrl, avatarEmoji, avatarColor,
-                    generationPrompt, "english", "mixed", null, false, "00:00", "", "idle", "", 0L);
+                    generationPrompt, "bilingual", "mixed", null, false, "00:00", "", "idle", "", 0L);
         }
 
         public AdminExamItem(
@@ -418,8 +418,8 @@ public final class EveAdminModels {
 
         private static String normalizeLanguage(String raw) {
             String val = raw != null ? raw.trim().toLowerCase(Locale.US) : "";
-            if ("hindi".equals(val) || "bilingual".equals(val)) return val;
-            return "english";
+            if ("english".equals(val) || "hindi".equals(val) || "bilingual".equals(val)) return val;
+            return "bilingual";
         }
 
         private static String normalizeDifficulty(String raw) {

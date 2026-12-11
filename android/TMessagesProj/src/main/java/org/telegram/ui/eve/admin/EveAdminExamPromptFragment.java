@@ -72,8 +72,8 @@ public class EveAdminExamPromptFragment extends BaseFragment {
     private static final int ID_CANCEL_GENERATE = 303;
     private static final int ID_OPEN_REVIEW_QUEUE = 304;
 
-    private static final String[] LANG_VALUES = new String[] { "english", "hindi", "bilingual" };
-    private static final String[] LANG_LABELS = new String[] { "English", "Hindi", "Bilingual" };
+    private static final String[] LANG_VALUES = new String[] { "bilingual", "hindi", "english" };
+    private static final String[] LANG_LABELS = new String[] { "Bilingual", "Hindi", "English" };
     private static final String[] DIFF_VALUES = new String[] { "mixed", "easy", "medium", "hard" };
     private static final String[] DIFF_LABELS = new String[] { "Mixed", "Easy", "Medium", "Hard" };
 
@@ -182,7 +182,7 @@ public class EveAdminExamPromptFragment extends BaseFragment {
                 glassEngine,
                 getResourceProvider(),
                 "AI Prompt Studio",
-                exam.examName + " \u2022 " + exam.questionCount + " Qs",
+                EveAnimatedEmojiHelper.stripMarkupToPlainText(exam.examName) + " \u2022 " + exam.questionCount + " Qs",
                 true,
                 true,
                 this::fillItems,
@@ -258,7 +258,7 @@ public class EveAdminExamPromptFragment extends BaseFragment {
             EveAdminUiChrome.setHeaderTitleAndSubtitle(
                     simpleActionBar,
                     "AI Prompt Studio",
-                    exam.examName + " \u2022 " + exam.questionCount + " Qs");
+                    EveAnimatedEmojiHelper.stripMarkupToPlainText(exam.examName) + " \u2022 " + exam.questionCount + " Qs");
         }
         if (generateForm != null) {
             generateForm.setProgressVisible(generatingNow);
@@ -294,9 +294,7 @@ public class EveAdminExamPromptFragment extends BaseFragment {
             items.add(UItem.asCustom(promptForm.view));
         }
         items.add(UItem.asShadow(
-                "Tap the top checkmark to save prompt settings. "
-                        + "Prompt fields passed to generator.ts: exam name, syllabus text/PDF, question count, "
-                        + "language, difficulty, and your plain-English instructions (no {{variable}} syntax needed)."));
+                "Tap the top checkmark to save your prompt, language, and difficulty settings."));
 
         items.add(UItem.asHeader("Syllabus PDF Context"));
         String syllabusSub = buildSyllabusSubtitle(exam);
@@ -744,7 +742,7 @@ public class EveAdminExamPromptFragment extends BaseFragment {
         private final ArrayList<TextView> sectionHeaders = new ArrayList<>();
         private final Runnable onDirtyChanged;
 
-        private String selectedLang = "english";
+        private String selectedLang = "bilingual";
         private String selectedDiff = "mixed";
         private boolean binding = false;
 
@@ -859,7 +857,7 @@ public class EveAdminExamPromptFragment extends BaseFragment {
             binding = true;
             String bestPrompt = !TextUtils.isEmpty(exam.aiPrompt) ? exam.aiPrompt : exam.generationPrompt;
             promptInput.setText(bestPrompt != null ? bestPrompt : "");
-            selectedLang = normalize(exam.aiLanguage, LANG_VALUES, "english");
+            selectedLang = normalize(exam.aiLanguage, LANG_VALUES, "bilingual");
             selectedDiff = normalize(exam.aiDifficulty, DIFF_VALUES, "mixed");
             binding = false;
             updateCounter();

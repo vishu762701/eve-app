@@ -204,13 +204,15 @@ public class EveTestPlayerFragment extends BaseFragment {
     private int remainingSeconds = 0;
     private long timerAnchorElapsedMs = 0L;
     private long questionShownElapsedMs = 0L;
-    private boolean preferHindi = safeIsHindiSelected();
+    private boolean preferHindi = true;
 
-    private static boolean safeIsHindiSelected() {
+    public static boolean resolveDefaultPreferHindi(
+            @Nullable EveExamModels.ExamSummary exam,
+            @Nullable String attemptKey) {
         try {
-            return EveExamRepository.getInstance().isHindiPreferred();
+            return "hindi".equals(EveExamRepository.getInstance().resolveInitialLanguageForExam(exam, attemptKey));
         } catch (Throwable ignored) {
-            return false;
+            return exam == null || exam.isHindiOnly() || exam.isBilingual();
         }
     }
 
@@ -285,10 +287,15 @@ public class EveTestPlayerFragment extends BaseFragment {
         String argExamId = args != null ? args.getString("examId", "") : "";
         String argTestId = args != null ? args.getString("testId", "") : "";
         this.attemptKey = EveExamModels.buildAttemptKey(argExamId, argTestId);
+        this.preferHindi = resolveDefaultPreferHindi(null, this.attemptKey);
     }
 
     public EveTestPlayerFragment(@Nullable EveExamModels.ExamSummary exam, @Nullable EveExamModels.GeneratedTestSummary test) {
-        this(exam, test, safeIsHindiSelected());
+        this(exam, test, resolveDefaultPreferHindi(
+                exam,
+                EveExamModels.buildAttemptKey(
+                        exam != null ? exam.id : (test != null ? test.examId : ""),
+                        test != null ? test.id : "")));
     }
 
     public EveTestPlayerFragment(
@@ -911,6 +918,14 @@ public class EveTestPlayerFragment extends BaseFragment {
                     }
                 }
                 boolean showBilingualToggle = anyHindi || (exam != null && exam.isBilingual());
+                if (anyHindi && exam == null) {
+                    try {
+                        if (EveExamRepository.getInstance().getAttemptLanguage(attemptKey) == null) {
+                            preferHindi = true;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
                 if (langMenuItem != null) {
                     langMenuItem.setVisibility(showBilingualToggle ? View.VISIBLE : View.GONE);
                     langMenuItem.setText(preferHindi ? "HI" : "EN");
@@ -1267,7 +1282,9 @@ public class EveTestPlayerFragment extends BaseFragment {
     private void toggleQuestionLanguage() {
         preferHindi = !preferHindi;
         try {
-            EveExamRepository.getInstance().setPreferredTestLanguage(preferHindi ? "hindi" : "english");
+            String nextLang = preferHindi ? "hindi" : "english";
+            EveExamRepository.getInstance().setAttemptLanguage(attemptKey, nextLang);
+            EveExamRepository.getInstance().setPreferredTestLanguage(nextLang);
         } catch (Throwable ignored) {
         }
         if (langMenuItem != null) {
@@ -1728,6 +1745,10 @@ public class EveTestPlayerFragment extends BaseFragment {
     }
 
     private void clearSavedDraft() {
+        try {
+            EveExamRepository.getInstance().clearAttemptLanguage(attemptKey);
+        } catch (Throwable ignored) {
+        }
         try {
             if (ApplicationLoader.applicationContext == null) return;
             ApplicationLoader.applicationContext.getSharedPreferences(PREFS_DRAFTS, Context.MODE_PRIVATE)

@@ -220,7 +220,7 @@ public final class EveAdminDialogUi {
             final String mode = modes[i];
             DialogRadioCell cell = new DialogRadioCell(activity, true);
             cell.setBackground(Theme.getSelectorDrawable(false));
-            cell.setText(labels[i], mode.equals(selectedMode), i < modes.length - 1);
+            cell.setText(labels[i], mode.equals(selectedMode), false);
             cell.setOnClickListener(v -> {
                 if (holder[0] != null) {
                     holder[0].dismiss();

@@ -89,6 +89,25 @@ public final class EvePdfHelper {
             String examName,
             String syllabusUrl,
             String syllabusFileName) {
+        downloadSyllabusPdfInternal(fragment, examId, examName, syllabusUrl, syllabusFileName, false);
+    }
+
+    public static void openSyllabusPdfDirectly(
+            BaseFragment fragment,
+            String examId,
+            String examName,
+            String syllabusUrl,
+            String syllabusFileName) {
+        downloadSyllabusPdfInternal(fragment, examId, examName, syllabusUrl, syllabusFileName, true);
+    }
+
+    private static void downloadSyllabusPdfInternal(
+            BaseFragment fragment,
+            String examId,
+            String examName,
+            String syllabusUrl,
+            String syllabusFileName,
+            boolean openDirectly) {
         if (fragment == null || fragment.getParentActivity() == null) {
             return;
         }
@@ -158,8 +177,12 @@ public final class EvePdfHelper {
                             finalError != null ? finalError : "Failed to download syllabus PDF.").show();
                     return;
                 }
-                BulletinFactory.of(fragment).createSuccessBulletin("Syllabus PDF saved").show();
-                showPdfActionsDialog(fragment, finalFile, "Syllabus PDF Ready");
+                if (openDirectly) {
+                    launchPdfViewIntent(fragment, finalFile, "Syllabus PDF Ready");
+                } else {
+                    BulletinFactory.of(fragment).createSuccessBulletin("Syllabus PDF saved").show();
+                    showPdfActionsDialog(fragment, finalFile, "Syllabus PDF Ready");
+                }
             });
         });
     }
@@ -411,14 +434,7 @@ public final class EvePdfHelper {
         };
         builder.setItems(items, icons, (d, which) -> {
             if (which == 0) {
-                try {
-                    Intent viewIntent = new Intent(Intent.ACTION_VIEW);
-                    viewIntent.setDataAndType(uri, "application/pdf");
-                    viewIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-                    context.startActivity(viewIntent);
-                } catch (Throwable e) {
-                    BulletinFactory.of(fragment).createErrorBulletin("No PDF viewer installed. Try Share instead.").show();
-                }
+                launchPdfViewIntent(fragment, file, title);
             } else if (which == 1) {
                 try {
                     Intent shareIntent = new Intent(Intent.ACTION_SEND);
@@ -431,6 +447,36 @@ public final class EvePdfHelper {
             }
         });
         fragment.showDialog(builder.create());
+    }
+
+    public static void launchPdfViewIntent(BaseFragment fragment, File file, String chooserTitle) {
+        if (fragment == null || fragment.getParentActivity() == null || file == null || !file.exists()) {
+            return;
+        }
+        Context context = fragment.getParentActivity();
+        Uri uri;
+        try {
+            uri = FileProvider.getUriForFile(context, ApplicationLoader.getApplicationId() + ".provider", file);
+        } catch (Throwable t) {
+            BulletinFactory.of(fragment).createErrorBulletin("Saved to app storage: " + file.getName()).show();
+            return;
+        }
+        try {
+            Intent viewIntent = new Intent(Intent.ACTION_VIEW);
+            viewIntent.setDataAndType(uri, "application/pdf");
+            viewIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            context.startActivity(viewIntent);
+        } catch (Throwable e) {
+            BulletinFactory.of(fragment).createErrorBulletin("No PDF viewer installed. Choose an app to share or open.").show();
+            try {
+                Intent shareIntent = new Intent(Intent.ACTION_SEND);
+                shareIntent.setType("application/pdf");
+                shareIntent.putExtra(Intent.EXTRA_STREAM, uri);
+                shareIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                context.startActivity(Intent.createChooser(shareIntent, chooserTitle));
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     private static String formatScore(double score) {

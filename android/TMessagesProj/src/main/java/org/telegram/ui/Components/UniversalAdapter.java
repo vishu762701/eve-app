@@ -752,10 +752,14 @@ public class UniversalAdapter extends AdapterWithDiffUtils {
             case VIEW_TYPE_TEXT_CHECK:
                 NotificationsCheckCell checkCell1 = (NotificationsCheckCell) holder.itemView;
                 final boolean multiline = item.subtext != null && item.subtext.toString().contains("\n");
+                // EVE-SHIM: hide vertical switch hairline inside zero-divider Admin cards
+                checkCell1.setDrawLine(!hideAllDividers);
                 checkCell1.setTextAndValueAndCheck(item.text, item.subtext, item.checked, 0, multiline, divider);
                 break;
             case VIEW_TYPE_ICON_TEXT_CHECK:
                 // TODO: image
+                // EVE-SHIM: hide vertical switch hairline inside zero-divider Admin cards
+                ((NotificationsCheckCell) holder.itemView).setDrawLine(!hideAllDividers);
                 ((NotificationsCheckCell) holder.itemView).setTextAndValueAndCheck(item.text, item.subtext, item.checked, divider);
                 break;
             case VIEW_TYPE_SHADOW_COLLAPSE_BUTTON:

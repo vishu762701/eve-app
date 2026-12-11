@@ -877,7 +877,7 @@ public class EveExamTestsFragment extends BaseFragment {
 
         final EveExamRepository repo = EveExamRepository.getInstance();
         final String[] pickedLang = new String[] {
-                (exam != null && exam.isHindiOnly()) ? "hindi" : repo.getPreferredTestLanguage()
+                repo.resolveInitialLanguageForExam(exam, attemptKey)
         };
         if (exam == null || !exam.isHindiOnly()) {
             LinearLayout langRow = new LinearLayout(activity);
@@ -920,11 +920,13 @@ public class EveExamTestsFragment extends BaseFragment {
 
             enChip.setOnClickListener(v -> {
                 pickedLang[0] = "english";
+                repo.setAttemptLanguage(attemptKey, "english");
                 repo.setPreferredTestLanguage("english");
                 syncLangChips.run();
             });
             hiChip.setOnClickListener(v -> {
                 pickedLang[0] = "hindi";
+                repo.setAttemptLanguage(attemptKey, "hindi");
                 repo.setPreferredTestLanguage("hindi");
                 syncLangChips.run();
             });
