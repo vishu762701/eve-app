@@ -795,11 +795,18 @@ public class EveAdminChromeT7Test {
         // 6. Directory Health Signals & Smart Sort
         assertEquals("Folder \u2022 3 sub-exams \u2022 14 tests",
                 EveAdminExamsFragment.buildExamRowSubtitle(parentExam, 3, 14));
-        assertEquals("14 tests \u2022 Syllabus \u2713 \u2022 Auto \u26A1",
+        assertEquals("Sub-exam \u2022 14 tests \u2022 Syllabus \u2713 \u2022 Auto \u26A1",
                 EveAdminExamsFragment.buildExamRowSubtitle(
                         subExam.withExtendedSettings("English", "Teaching", 180, 150, "1/3", "live",
                                 java.util.Collections.emptyMap(), true, "00:00", "bilingual"),
                         0, 14));
+        EveAdminModels.AdminExamItem leafWithSyllabusAndAuto = new EveAdminModels.AdminExamItem(
+                "leaf-1", "2nd Grade Paper 1", "Teaching", 180, 150, "Test 1", "1/3", "live", "", "",
+                "paper1.pdf", "/api/exams/leaf-1/syllabus", "")
+                .withExtendedSettings("2nd Grade Paper 1", "Teaching", 180, 150, "1/3", "live",
+                        java.util.Collections.emptyMap(), true, "00:00", "bilingual");
+        assertEquals("14 tests \u2022 Syllabus \u2713 \u2022 Auto \u26A1",
+                EveAdminExamsFragment.buildExamRowSubtitle(leafWithSyllabusAndAuto, 0, 14));
         assertEquals("0 tests \u2022 No Syllabus",
                 EveAdminExamsFragment.buildExamRowSubtitle(defaultExam, 0, 0));
 
