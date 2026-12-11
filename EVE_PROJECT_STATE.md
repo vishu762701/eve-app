@@ -1,9 +1,9 @@
 # EVE Project State
 
 ## Current Work Position
-**PAGE 1 OF EVE ADMIN DASHBOARD MASTERPIECE OVERHAUL COMMITTED (PUSHING SINGLE BATCH FOR CI).**
-Global Admin zero-divider policy (preserving Mock Tests lists), `503 MAINTENANCE_MODE` & CSV `FileProvider`
-crash fixes, 0ms Maintenance Hub + unified state + student preview, compact 8-row AI Factory, & Audit Diff sheet.
+**ADMIN EXAMS & SYLLABUS PART 1 OVERHAUL COMMITTED (PUSHING SINGLE BATCH FOR CI).**
+Parent-vs-Leaf Exam architecture, Telegram visual purity fixes, Bilingual/Student-Hindi defaults,
+Smart Directory (0ms SWR, Sort, Bulk, Clone), Syllabus Sheet, Indian Exam Presets & JVM tests.
 
 ## A. Project Identity
 - Repo: https://github.com/vishu762701/eve-app (`main`). Upstream Telegram: `21f7d109da6ab3506c9e9577f98c6a38771ab335`.
@@ -13,6 +13,12 @@ crash fixes, 0ms Maintenance Hub + unified state + student preview, compact 8-ro
 - Live Worker: https://eve-backend.anyqueairdrop.workers.dev (D1 `0001`–`0050`; needs Deploy Eve Worker run for new JWT endpoint).
 
 ## B. Recent Missions (max 6 lines each; older in docs/archive/EVE_PROJECT_STATE_ARCHIVE.md)
+- **`ADMIN EXAMS & SYLLABUS PART 1 OVERHAUL` COMMITTED**:
+  - Purity & Chrome: `PinnedTabs` 0 divider, `UniversalAdapter`/`EveAdminDialogUi` clean switches/radios, `SimpleActionBar` emoji color, `"Tests"` title, jargon-free Prompt.
+  - Parent vs Leaf: `EveAdminExamDetailFragment` hides direct Tests/QBank/AutoGen/Prompt on containers (keeps `Legacy Direct Tests` guard); adds Readiness, Drag-Reorder & Insights.
+  - Bilingual & Student Hindi: `generator.ts`, `exams.ts`, Editor & Prompt default `"bilingual"`; `EveExamRepository`/`EveTestPlayerFragment` default bilingual attempts to `"hindi"`.
+  - Directory & Editor: 0ms SWR, health badges, Smart Sort, Bulk ActionMode, `forCloneExam`, single-line `Custom` chip, Indian presets (`""` prompt), cutoff hints, `<=18MB` PDF sheet.
+  - Tests & CI: `backend` `473/473` pass, `verify_telegram_port.py` `35/35` Py OK (`PURITY_ERRORS: []`); updated `EveAdminChromeT7Test` & `EveStudentExamExecutionTest` (CI pending).
 - **`EVE ADMIN DASHBOARD PAGE 1 OVERHAUL` COMMITTED**:
   - Dividers & Crashes: `UniversalAdapter`/`EveAdminUiChrome` hide Admin dividers (Mock Tests intact); `AndroidManifest.xml` adds `FileProvider`; `EveErrorReporter` skips 503 maintenance.
   - Maint Hub & Sub-Screens: `EveAdminMaintenanceConfigFragment` 0ms SWR + `isMaintenanceEffectivelyActive` + `Exam Publishing` sheet; `MaintenanceSubFragment` templates, sheets, `forAdminPreview`.
@@ -57,24 +63,6 @@ crash fixes, 0ms Maintenance Hub + unified state + student preview, compact 8-ro
   - `955928de`: `ChatActivity` settles `endReached` on virtual `isEnd`, renames `Theme`/`Stamps`, shows native `Clear history` + `AlertsCreator`, adds student `dp(18)` bottom pad & hides `✓✓`.
   - `f82622f1`+`d95a6066`: Added Robolectric & backend (`461/461`) tests; CI [47850822833](https://github.com/vishu762701/eve-app/actions/runs/47850822833) failed `JAVA_EVE`
     (`EveVirtualRoomsPhaseATest.java:767` `sun.misc` absent); fixed via `createStatusDrawableParams(MessageObject)`.
-- **`ANNOUNCEMENTS CHANNEL NATIVE PARITY` COMMITTED** (`f4411394`..`f810a78c`):
-  - `f4411394`: Restored student `bottomChannelButtonsLayout` (`Search` + `Mute/Unmute`, no Gift/Direct) + channel bottom padding; guarded virtual `NotificationsController` sync.
-  - `9c37d63f`: Hid side share arrow (`MessageObject.needDrawShareButton` / `ChatMessageCell`), disabled MTProto forward, and guarded `didPressSideButton` / `ShareAlert`.
-  - `ea5d0a3d`: Wired `wasJustSent` + `SendAnimationData` on optimistic send, added `EveVirtualUiHelper.animateClearHistory` (`ThanosEffect` vanish), and in-place ack update.
-  - `f810a78c`+`66815440`: Fixed multi-user reaction diff (`haveReactionsChanged` + `reactionsChanged`/`forceUpdate`), serialized `add`/`remove` with `401` retry, updated docs/tests.
-  - CI [47969086354](https://github.com/vishu762701/eve-app/actions/runs/47969086354) (`66815440`) failed `JAVA_EVE`: `EveVirtualRoomsPhaseATest.java:544`
-    (`channel.creator` stale cache via `putChat(ch, true)`); fixed in `16527faa` (`EveVirtualPeerRegistry.java:688`),
-    green CI [47970215651](https://github.com/vishu762701/eve-app/actions/runs/47970215651).
-- **`ADMIN CONTROL CENTER & CONFIG SUITE POLISH`**:
-  - `EveAdminUiChrome`: replaced opaque header backdrop with `simpleGlass.createActionBarFadeDrawable` so Admin screens scroll cleanly under frosted glass.
-  - Decluttered `EveAdminControlCenterActivity` (`Maintenance`, `Premium`, `Reported Questions`, removed duplicate `App & AI Settings` & verbose footers/shadows) & sub-screens.
-  - Live ETA: `backend/src/util/appConfig.ts` (`now >= maintenanceEndAt`, `serverTime`) + Date/Time/preset ETA picker & `AnimatedTextView` `HH:MM:SS`/`MM:SS` countdown auto-reopen.
-  - Fixed `TelegramLinksSubFragment` dual-case save + removed `Channel Username` & `External Link Test`; renamed `About` & removed `Floating Community Link`; upgraded `App Updates`.
-  - CI [47976181929](https://github.com/vishu762701/eve-app/actions/runs/47976181929) (`9069c227`) failed `JAVA_EVE`
-    (`EveAdminControlCenterTest.java:796` missing `org.telegram.ui.eve.admin.` prefix); fixed in `04d42e4c`.
-  - CI [47976951074](https://github.com/vishu762701/eve-app/actions/runs/47976951074) (`04d42e4c`) failed `JAVA_EVE`
-    (`EveAdminMission5FragmentsSmokeTest.java:267` expected 14->13 rows; `EveAuthSuiteTest.java:503` `lottie_meta.bin` absent in Robolectric); fixed cleanly.
-
 ## C. Deployment & Archive Policy
 - Secrets required in Cloudflare/Actions: `OWNER_EMAILS`, AI keys, `TELEGRAM_BOT_TOKEN`,
   `TELEGRAM_MEDIA_CHANNEL_ID`, `TELEGRAM_OWNER_ID`, webhook secrets, `DIAGNOSTIC_KEY`.

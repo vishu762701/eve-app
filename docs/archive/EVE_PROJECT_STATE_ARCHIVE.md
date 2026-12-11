@@ -3,6 +3,10 @@
 > **Archive Notice:** Historical ledger prior to Mission R1 (plus archived post-R1 missions). Live project state lives in [`EVE_PROJECT_STATE.md`](../../EVE_PROJECT_STATE.md). Legacy root `app/`, `functions/`, and Firestore were retired in `2ce9dc94`; the authoritative stack is `android/` + Firebase Auth/FCM + `backend/` (Cloudflare Worker + D1).
 
 ## Archived Post-R1 Missions
+- **`ANNOUNCEMENTS CHANNEL NATIVE PARITY`** (`f4411394`..`16527faa`, CI [47970215651](https://github.com/vishu762701/eve-app/actions/runs/47970215651)):
+  - Channel bottom bar (`Search`+`Mute/Unmute`), hidden share arrow/MTProto forward guard, `ThanosEffect` clear history, multi-user reaction diff & optimistic `wasJustSent`.
+- **`ADMIN CONTROL CENTER & CONFIG SUITE POLISH`** (`9069c227`..`04d42e4c`):
+  - `simpleGlass` frosted scroll chrome, decluttered Control Center, live `HH:MM:SS` ETA picker & auto-reopen, `TelegramLinks`/`About`/`App Updates` polish.
 - **`MISSION R3: LEFTOVER & STALE DOCS CLEANUP` DONE** (`bfd77527`..`ace2f188`):
   - R3a (`bfd77527`, CI [47770766388](https://github.com/vishu762701/eve-app/actions/runs/47770766388), `72,920,480` B, 16m56s): removed dead `buildSrc` TL codegen & unused deps.
   - R3b (`136af4fd`, CI [47773267247](https://github.com/vishu762701/eve-app/actions/runs/47773267247), `72,920,480` B, 18m46s): removed `HA_*`/`standalone` branches, `AndroidManifest_standalone.xml`, `proguard-rules.pro:15`.
