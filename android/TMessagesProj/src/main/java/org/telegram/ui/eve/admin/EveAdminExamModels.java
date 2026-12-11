@@ -80,7 +80,19 @@ public final class EveAdminExamModels {
                             ? Math.max(0, o.optInt("bankQuestionCount", 0))
                             : (o.has("bank_question_count") ? Math.max(0, o.optInt("bank_question_count", 0)) : -1),
                     o.optInt("easyEveryNTests", o.optInt("easy_every_n_tests", 0)),
-                    EveAdminSystemModels.clean(o, "syllabusOutline", EveAdminSystemModels.clean(o, "syllabus_outline", ""))
+                    EveAdminSystemModels.clean(o, "syllabusOutline", EveAdminSystemModels.clean(o, "syllabus_outline", "")),
+                    o.has("topicCount")
+                            ? Math.max(0, o.optInt("topicCount", 0))
+                            : (o.has("topic_count") ? Math.max(0, o.optInt("topic_count", 0)) : -1),
+                    o.optBoolean("topicAutoGenEnabled", o.optInt("topic_auto_gen_enabled", 0) != 0),
+                    o.optInt("topicQuestionsPerTest", o.optInt("topic_questions_per_test", 20)),
+                    o.optInt("topicTargetSetsPerTopic", o.optInt("topic_target_sets_per_topic", 3)),
+                    o.optInt("topicDailyCount", o.optInt("topic_daily_count", 1)),
+                    o.optInt("consecutiveGenFailures", o.optInt("consecutive_gen_failures", 0)),
+                    o.optInt("topicConsecutiveGenFailures", o.optInt("topic_consecutive_gen_failures", 0)),
+                    EveAdminSystemModels.clean(o, "lastFullGeneratedDate", EveAdminSystemModels.clean(o, "last_full_generated_date", "")),
+                    EveAdminSystemModels.clean(o, "lastTopicGeneratedDate", EveAdminSystemModels.clean(o, "last_topic_generated_date", "")),
+                    o.optLong("lastManualGeneratedAt", o.optLong("last_manual_generated_at", 0L))
             ));
         }
         return out;
@@ -112,7 +124,10 @@ public final class EveAdminExamModels {
                     EveAdminSystemModels.clean(o, "topicId", EveAdminSystemModels.clean(o, "topic_id", "")),
                     EveAdminSystemModels.clean(o, "topicTitle", ""),
                     EveAdminSystemModels.clean(o, "testKind", EveAdminSystemModels.clean(o, "test_kind", "full")),
-                    EveAdminSystemModels.clean(o, "cycleTag", EveAdminSystemModels.clean(o, "cycle_tag", ""))
+                    EveAdminSystemModels.clean(o, "cycleTag", EveAdminSystemModels.clean(o, "cycle_tag", "")),
+                    EveAdminSystemModels.clean(o, "reviewStatus", EveAdminSystemModels.clean(o, "review_status", "")),
+                    EveAdminSystemModels.clean(o, "reviewNote", EveAdminSystemModels.clean(o, "review_note", "")),
+                    o.optInt("timeLimitMinutes", o.optInt("time_limit_minutes", 0))
             ));
         }
         return out;
@@ -257,7 +272,9 @@ public final class EveAdminExamModels {
                     o.optInt("sortOrder", o.optInt("sort_order", i)),
                     o.optBoolean("isActive", o.optInt("is_active", 1) != 0),
                     o.optInt("testCount", 0),
-                    o.optInt("questionCount", 0)
+                    o.optInt("questionCount", 0),
+                    EveAdminSystemModels.clean(o, "difficultyOverride", EveAdminSystemModels.clean(o, "difficulty_override", "")),
+                    o.optLong("lastGeneratedAt", o.optLong("last_generated_at", 0L))
             ));
         }
         return out;
@@ -294,6 +311,34 @@ public final class EveAdminExamModels {
                 o.optInt("twistedCount", 0),
                 o.optInt("deepCount", 0),
                 pairs
+        );
+    }
+
+    public static EveAdminModels.ExamHealthSummary parseExamHealthSummary(JSONObject o) {
+        if (o == null) {
+            return new EveAdminModels.ExamHealthSummary("", 0, 0, 0, 0, "", "", 0.0, 0, 0L, 0L, 0, 0, false, false);
+        }
+        JSONObject weak = o.optJSONObject("weakestTopic");
+        String weakId = weak != null ? EveAdminSystemModels.clean(weak, "topicId", "") : "";
+        String weakTitle = weak != null ? EveAdminSystemModels.clean(weak, "title", "") : "";
+        double weakPct = weak != null ? weak.optDouble("avgScorePct", 0.0) : 0.0;
+        int weakAttempts = weak != null ? weak.optInt("attempts", 0) : 0;
+        return new EveAdminModels.ExamHealthSummary(
+                EveAdminSystemModels.clean(o, "examId", ""),
+                o.optInt("bankSize", 0),
+                o.optInt("totalTopics", 0),
+                o.optInt("coveredTopics", 0),
+                o.optInt("topicCoveragePct", 0),
+                weakId,
+                weakTitle,
+                weakPct,
+                weakAttempts,
+                o.optLong("nextFullRunAt", 0L),
+                o.optLong("nextTopicRunAt", 0L),
+                o.optInt("consecutiveFailures", 0),
+                o.optInt("topicConsecutiveFailures", 0),
+                o.optBoolean("autoPaused", false),
+                o.optBoolean("topicAutoPaused", false)
         );
     }
 }

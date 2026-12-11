@@ -74,8 +74,8 @@ public class EveAdminExamPromptFragment extends BaseFragment {
 
     private static final String[] LANG_VALUES = new String[] { "bilingual", "hindi", "english" };
     private static final String[] LANG_LABELS = new String[] { "Bilingual", "Hindi", "English" };
-    private static final String[] DIFF_VALUES = new String[] { "mixed", "easy", "medium", "hard" };
-    private static final String[] DIFF_LABELS = new String[] { "Mixed", "Easy", "Medium", "Hard" };
+    private static final String[] DIFF_VALUES = new String[] { "mixed", "easy", "medium", "hard", "adaptive" };
+    private static final String[] DIFF_LABELS = new String[] { "Mixed", "Easy", "Medium", "Hard", "Adaptive" };
 
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
     private final List<EveAdminModels.AdminExamItem> availableExams;

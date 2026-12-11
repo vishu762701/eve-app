@@ -27,9 +27,10 @@ import { normalizeDiscoveredTopics, scheduleBackgroundTopicAutoGeneration } from
 import { getAdminPermissions } from "../auth";
 import { parseAndValidateQuestions } from "../ai/generator";
 import { GeneratedTestRow } from "../types";
+import { extractTextFromPdfBytes } from "../services/pdfSyllabusIngest";
 
 const VALID_AI_LANGUAGES = new Set(["english", "hindi", "bilingual"]);
-const VALID_AI_DIFFICULTIES = new Set(["easy", "medium", "hard", "mixed"]);
+const VALID_AI_DIFFICULTIES = new Set(["easy", "medium", "hard", "mixed", "adaptive"]);
 
 export function parseEasyEveryNTests(raw: unknown): { provided: boolean; value: number; valid: boolean } {
   if (raw === undefined || raw === null || raw === "") {
@@ -164,7 +165,12 @@ function resolveSyllabusUploadedAt(row: ExamRow): number {
   return 0;
 }
 
-function mapExamRow(row: ExamRow, emojiPlacement?: EmojiPlacementPublic, bankQuestionCount?: number) {
+function mapExamRow(
+  row: ExamRow,
+  emojiPlacement?: EmojiPlacementPublic,
+  bankQuestionCount?: number,
+  topicCount?: number
+) {
   return {
     id: row.id,
     examName: row.exam_name,
@@ -173,6 +179,7 @@ function mapExamRow(row: ExamRow, emojiPlacement?: EmojiPlacementPublic, bankQue
     syllabus: row.syllabus || "",
     questionCount: row.question_count,
     ...(typeof bankQuestionCount === "number" ? { bankQuestionCount } : {}),
+    ...(typeof topicCount === "number" ? { topicCount } : {}),
     cutoffs: storedCutoffs(row.cutoffs_json),
     customPromptNotes: row.custom_prompt_notes || "",
     autoGenerationEnabled: Boolean(row.auto_generation_enabled),
@@ -193,6 +200,18 @@ function mapExamRow(row: ExamRow, emojiPlacement?: EmojiPlacementPublic, bankQue
     avatarEmoji: String(row.avatar_emoji || "").trim(),
     avatarColor: typeof row.avatar_color === "number" ? row.avatar_color : null,
     lastGeneratedDate: row.last_generated_date || "",
+    lastFullGeneratedDate: row.last_full_generated_date || "",
+    lastTopicGeneratedDate: row.last_topic_generated_date || "",
+    lastManualGeneratedAt: Number(row.last_manual_generated_at || 0),
+    topicTestCounter: Number(row.topic_test_counter || 0),
+    consecutiveGenFailures: Number(row.consecutive_gen_failures || 0),
+    nextRetryAfter: Number(row.next_retry_after || 0),
+    topicConsecutiveGenFailures: Number(row.topic_consecutive_gen_failures || 0),
+    topicNextRetryAfter: Number(row.topic_next_retry_after || 0),
+    topicAutoGenEnabled: Boolean(row.topic_auto_gen_enabled),
+    topicQuestionsPerTest: Math.max(5, Math.min(50, Number(row.topic_questions_per_test ?? 20) || 20)),
+    topicTargetSetsPerTopic: Math.max(1, Math.min(10, Number(row.topic_target_sets_per_topic ?? 3) || 3)),
+    topicDailyCount: Math.max(1, Math.min(5, Number(row.topic_daily_count ?? 1) || 1)),
     lastGenerationStatus: row.last_generation_status || "",
     lastGenerationError: row.last_generation_error || "",
     lastGenerationTime: row.last_generation_time || 0,
@@ -226,18 +245,35 @@ examRoutes.get("/", async (c) => {
   } catch {}
 
   const bankCountMap = new Map<string, number>();
-  try {
-    const { results: qCounts } = await db
+  const topicCountMap = new Map<string, number>();
+  await Promise.all([
+    db
       .prepare("SELECT exam_id, COUNT(*) AS cnt FROM questions GROUP BY exam_id")
-      .all<{ exam_id: string; cnt: number }>();
-    for (const qRow of qCounts || []) {
-      if (qRow?.exam_id) {
-        bankCountMap.set(qRow.exam_id, Number(qRow.cnt || 0));
-      }
-    }
-  } catch {}
+      .all<{ exam_id: string; cnt: number }>()
+      .then(({ results: qCounts }) => {
+        for (const qRow of qCounts || []) {
+          if (qRow?.exam_id) {
+            bankCountMap.set(qRow.exam_id, Number(qRow.cnt || 0));
+          }
+        }
+      })
+      .catch(() => {}),
+    db
+      .prepare("SELECT exam_id, COUNT(*) AS cnt FROM exam_topics GROUP BY exam_id")
+      .all<{ exam_id: string; cnt: number }>()
+      .then(({ results: tCounts }) => {
+        for (const tRow of tCounts || []) {
+          if (tRow?.exam_id) {
+            topicCountMap.set(tRow.exam_id, Number(tRow.cnt || 0));
+          }
+        }
+      })
+      .catch(() => {}),
+  ]);
 
-  const list = (results || []).map((r) => mapExamRow(r, examPlacements.get(r.id), bankCountMap.get(r.id) ?? 0));
+  const list = (results || []).map((r) =>
+    mapExamRow(r, examPlacements.get(r.id), bankCountMap.get(r.id) ?? 0, topicCountMap.get(r.id) ?? 0)
+  );
   return storeStudentEdgeCache(c, c.json({ success: true, data: list, categoryEmoji: categoryPlacements }));
 });
 
@@ -258,12 +294,27 @@ examRoutes.get("/:id", async (c) => {
   } catch {}
 
   let bankQuestionCount = 0;
-  try {
-    const cntRow = await db.prepare("SELECT COUNT(*) AS cnt FROM questions WHERE exam_id = ?").bind(id).first<{ cnt: number }>();
-    bankQuestionCount = Number(cntRow?.cnt || 0);
-  } catch {}
+  let topicCount = 0;
+  await Promise.all([
+    db
+      .prepare("SELECT COUNT(*) AS cnt FROM questions WHERE exam_id = ?")
+      .bind(id)
+      .first<{ cnt: number }>()
+      .then((cntRow) => {
+        bankQuestionCount = Number(cntRow?.cnt || 0);
+      })
+      .catch(() => {}),
+    db
+      .prepare("SELECT COUNT(*) AS cnt FROM exam_topics WHERE exam_id = ?")
+      .bind(id)
+      .first<{ cnt: number }>()
+      .then((tRow) => {
+        topicCount = Number(tRow?.cnt || 0);
+      })
+      .catch(() => {}),
+  ]);
 
-  return c.json({ success: true, data: mapExamRow(row, emojiPlacement, bankQuestionCount) });
+  return c.json({ success: true, data: mapExamRow(row, emojiPlacement, bankQuestionCount, topicCount) });
 });
 
 // GET /api/exams/:id/tests - Student-safe tests list for a single exam (includes testKind & topicId/topicTitle)
@@ -323,6 +374,9 @@ examRoutes.get("/:id/tests", async (c) => {
       topicId,
       topicTitle: topicId ? (topicTitleMap.get(topicId) || "") : "",
       cycleTag: String(r.cycle_tag || ""),
+      reviewStatus: String(r.review_status || ""),
+      reviewNote: String(r.review_note || ""),
+      timeLimitMinutes: Number(r.time_limit_minutes || 0),
       questions: [],
     };
   });
@@ -373,7 +427,7 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
   if (body.aiDifficulty !== undefined && body.aiDifficulty !== null && String(body.aiDifficulty).trim() !== "") {
     const diff = String(body.aiDifficulty).trim().toLowerCase();
     if (!VALID_AI_DIFFICULTIES.has(diff)) {
-      return c.json({ success: false, error: "aiDifficulty must be 'easy', 'medium', 'hard', or 'mixed'" }, 400);
+      return c.json({ success: false, error: "aiDifficulty must be 'easy', 'medium', 'hard', 'mixed', or 'adaptive'" }, 400);
     }
     aiDifficulty = diff;
   }
@@ -700,9 +754,43 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
   let aiDifficulty = normalizeAiDifficulty(existing.ai_difficulty);
   if (body.aiDifficulty !== undefined && body.aiDifficulty !== null) {
     if (typeof body.aiDifficulty !== "string" || !VALID_AI_DIFFICULTIES.has(body.aiDifficulty.trim().toLowerCase())) {
-      return c.json({ success: false, error: "aiDifficulty must be 'easy', 'medium', 'hard', or 'mixed'" }, 400);
+      return c.json({ success: false, error: "aiDifficulty must be 'easy', 'medium', 'hard', 'mixed', or 'adaptive'" }, 400);
     }
     aiDifficulty = body.aiDifficulty.trim().toLowerCase();
+  }
+  const hasTopicAutoGenUpdate = body.topicAutoGenEnabled !== undefined || body.topic_auto_gen_enabled !== undefined;
+  const topicAutoGenEnabled = hasTopicAutoGenUpdate
+    ? ((body.topicAutoGenEnabled ?? body.topic_auto_gen_enabled) ? 1 : 0)
+    : Number(existing.topic_auto_gen_enabled || 0);
+  const rawTopicQs = body.topicQuestionsPerTest ?? body.topic_questions_per_test;
+  const hasTopicQsUpdate = rawTopicQs !== undefined && rawTopicQs !== null && rawTopicQs !== "";
+  let topicQuestionsPerTest = Math.max(5, Math.min(50, Number(existing.topic_questions_per_test ?? 20) || 20));
+  if (hasTopicQsUpdate) {
+    const n = Number(rawTopicQs);
+    if (!Number.isInteger(n) || n < 5 || n > 50) {
+      return c.json({ success: false, error: "topicQuestionsPerTest must be an integer between 5 and 50" }, 400);
+    }
+    topicQuestionsPerTest = n;
+  }
+  const rawTopicSets = body.topicTargetSetsPerTopic ?? body.topic_target_sets_per_topic;
+  const hasTopicSetsUpdate = rawTopicSets !== undefined && rawTopicSets !== null && rawTopicSets !== "";
+  let topicTargetSetsPerTopic = Math.max(1, Math.min(10, Number(existing.topic_target_sets_per_topic ?? 3) || 3));
+  if (hasTopicSetsUpdate) {
+    const n = Number(rawTopicSets);
+    if (!Number.isInteger(n) || n < 1 || n > 10) {
+      return c.json({ success: false, error: "topicTargetSetsPerTopic must be an integer between 1 and 10" }, 400);
+    }
+    topicTargetSetsPerTopic = n;
+  }
+  const rawTopicDaily = body.topicDailyCount ?? body.topic_daily_count;
+  const hasTopicDailyUpdate = rawTopicDaily !== undefined && rawTopicDaily !== null && rawTopicDaily !== "";
+  let topicDailyCount = Math.max(1, Math.min(5, Number(existing.topic_daily_count ?? 1) || 1));
+  if (hasTopicDailyUpdate) {
+    const n = Number(rawTopicDaily);
+    if (!Number.isInteger(n) || n < 1 || n > 5) {
+      return c.json({ success: false, error: "topicDailyCount must be an integer between 1 and 5" }, 400);
+    }
+    topicDailyCount = n;
   }
   const category = body.category !== undefined ? String(body.category).trim() : existing.category;
   const parentExamId = body.parentExamId !== undefined ? String(body.parentExamId).trim() : (existing.parent_exam_id || "");
@@ -758,6 +846,16 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
   add("test_number", testNumber, body.testNumber !== undefined);
   add("question_count", questionCount, body.questionCount !== undefined);
   add("auto_generation_enabled", autoGenEnabled, body.autoGenEnabled !== undefined || body.autoGenerationEnabled !== undefined);
+  const autoGenReenabled = (body.autoGenEnabled !== undefined || body.autoGenerationEnabled !== undefined) && autoGenEnabled === 1;
+  add("consecutive_gen_failures", 0, autoGenReenabled && examCols.has("consecutive_gen_failures"));
+  add("next_retry_after", 0, autoGenReenabled && examCols.has("next_retry_after"));
+  add("topic_auto_gen_enabled", topicAutoGenEnabled, hasTopicAutoGenUpdate && examCols.has("topic_auto_gen_enabled"));
+  const topicAutoReenabled = hasTopicAutoGenUpdate && topicAutoGenEnabled === 1;
+  add("topic_consecutive_gen_failures", 0, topicAutoReenabled && examCols.has("topic_consecutive_gen_failures"));
+  add("topic_next_retry_after", 0, topicAutoReenabled && examCols.has("topic_next_retry_after"));
+  add("topic_questions_per_test", topicQuestionsPerTest, hasTopicQsUpdate && examCols.has("topic_questions_per_test"));
+  add("topic_target_sets_per_topic", topicTargetSetsPerTopic, hasTopicSetsUpdate && examCols.has("topic_target_sets_per_topic"));
+  add("topic_daily_count", topicDailyCount, hasTopicDailyUpdate && examCols.has("topic_daily_count"));
   add("auto_gen_time", autoGenTime, body.autoGenTime !== undefined);
   add("auto_gen_count", autoGenCount, parsedAutoGenCount.provided);
   add("easy_every_n_tests", easyEveryNTests, parsedEasyCycle.provided && examCols.has("easy_every_n_tests"));
@@ -1175,7 +1273,11 @@ examRoutes.post("/:id/syllabus", requirePermission("manage_syllabus"), async (c)
   const id = c.req.param("id") || "";
   const contentType = c.req.header("content-type") || "";
   const db = c.env.DB;
-  if (!id || !await db.prepare("SELECT id FROM exams WHERE id = ?").bind(id).first()) {
+  const existingExam = await db
+    .prepare("SELECT id, exam_name, syllabus_outline FROM exams WHERE id = ?")
+    .bind(id)
+    .first<ExamRow>();
+  if (!id || !existingExam) {
     return c.json({ success: false, error: "Exam not found" }, 404);
   }
 
@@ -1227,9 +1329,25 @@ examRoutes.post("/:id/syllabus", requirePermission("manage_syllabus"), async (c)
   const refForUrl = storedLocation.startsWith("tg:") ? storedLocation : path;
   const downloadUrl = `/api/exams/${encodeURIComponent(id)}/syllabus?k=${encodeURIComponent(refForUrl)}&v=${uploadedAt}`;
 
-  const updateStmt = db
-    .prepare("UPDATE exams SET syllabus_url = ?, syllabus_file_name = ?, syllabus_size_bytes = ?, syllabus_uploaded_at = ? WHERE id = ?")
-    .bind(downloadUrl, fileName, syllabusSizeBytes, uploadedAt, id);
+  const examCols = await getTableColumns(db, "exams");
+  const ingestResult = await extractTextFromPdfBytes(new Uint8Array(pdfBytes))
+    .catch(() => ({ text: "", method: "sparse" as const, extractedChars: 0 }));
+  const shouldWriteOutline = ingestResult.extractedChars >= 40 && examCols.has("syllabus_outline");
+  const nextSyllabusOutline = shouldWriteOutline
+    ? ingestResult.text
+    : String(existingExam.syllabus_outline || "");
+
+  const updateStmt = shouldWriteOutline
+    ? db
+        .prepare(
+          "UPDATE exams SET syllabus_url = ?, syllabus_file_name = ?, syllabus_size_bytes = ?, syllabus_uploaded_at = ?, syllabus_outline = ? WHERE id = ?"
+        )
+        .bind(downloadUrl, fileName, syllabusSizeBytes, uploadedAt, nextSyllabusOutline, id)
+    : db
+        .prepare(
+          "UPDATE exams SET syllabus_url = ?, syllabus_file_name = ?, syllabus_size_bytes = ?, syllabus_uploaded_at = ? WHERE id = ?"
+        )
+        .bind(downloadUrl, fileName, syllabusSizeBytes, uploadedAt, id);
 
   const user = c.get("user");
   const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
@@ -1237,7 +1355,13 @@ examRoutes.post("/:id/syllabus", requirePermission("manage_syllabus"), async (c)
     description: `Uploaded syllabus '${fileName}' for exam '${id}'`,
     targetType: "exam",
     targetId: id,
-    metadata: { fileName, syllabusSizeBytes, uploadedAt },
+    metadata: {
+      fileName,
+      syllabusSizeBytes,
+      uploadedAt,
+      extractedChars: ingestResult.extractedChars,
+      ingestMethod: ingestResult.method,
+    },
   });
 
   try {
@@ -1253,7 +1377,18 @@ examRoutes.post("/:id/syllabus", requirePermission("manage_syllabus"), async (c)
   }
 
   await purgeEdgeCache(c, ["/api/exams"]);
-  return c.json({ success: true, data: { syllabusUrl: downloadUrl, syllabusFileName: fileName, syllabusSizeBytes, syllabusUploadedAt: uploadedAt } });
+  return c.json({
+    success: true,
+    data: {
+      syllabusUrl: downloadUrl,
+      syllabusFileName: fileName,
+      syllabusSizeBytes,
+      syllabusUploadedAt: uploadedAt,
+      syllabusOutline: nextSyllabusOutline,
+      extractedChars: ingestResult.extractedChars,
+      ingestMethod: ingestResult.method,
+    },
+  });
 });
 
 // DELETE /api/exams/:id/syllabus - Remove syllabus PDF (Admin)

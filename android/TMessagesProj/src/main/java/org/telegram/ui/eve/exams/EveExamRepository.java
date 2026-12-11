@@ -2422,7 +2422,9 @@ public final class EveExamRepository {
                     firstNonEmpty(obj, "testKind", "full"),
                     firstNonEmpty(obj, "topicId", ""),
                     firstNonEmpty(obj, "topicTitle", ""),
-                    firstNonEmpty(obj, "cycleTag", "")
+                    firstNonEmpty(obj, "cycleTag", ""),
+                    obj.optInt("timeLimitMinutes", obj.optInt("time_limit_minutes", 0)),
+                    firstNonEmpty(obj, "reviewStatus", "")
             ));
         }
         return list;

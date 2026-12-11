@@ -87,7 +87,7 @@ adminDashboardRoutes.get("/dashboard", async (c) => {
   const ONLINE_WINDOW_MS = 5 * 60 * 1000;
   const cutoff = startedAt - ONLINE_WINDOW_MS;
 
-  const [examsAgg, examsResult, testsAgg, usersAgg, attemptsAgg, auditRows, ordersAgg, premiumAgg, reportsAgg, questionCounts] = await Promise.all([
+  const [examsAgg, examsResult, testsAgg, usersAgg, attemptsAgg, auditRows, ordersAgg, premiumAgg, reportsAgg, questionCounts, topicCounts] = await Promise.all([
     runSafely("EXAMS_STATS_QUERY_FAILED", { total: 0, draft_count: 0 }, async () => {
       const row = await db
         .prepare(
@@ -200,6 +200,16 @@ adminDashboardRoutes.get("/dashboard", async (c) => {
       }
       return map;
     }),
+    runSafely("TOPIC_COUNTS_QUERY_FAILED", new Map<string, number>(), async () => {
+      const { results } = await db
+        .prepare("SELECT exam_id, COUNT(*) AS cnt FROM exam_topics GROUP BY exam_id")
+        .all<{ exam_id: string; cnt: number }>();
+      const map = new Map<string, number>();
+      for (const row of results || []) {
+        if (row?.exam_id) map.set(row.exam_id, Number(row.cnt || 0));
+      }
+      return map;
+    }),
   ]);
 
   const exams = examsResult.map((r) => {
@@ -218,6 +228,7 @@ adminDashboardRoutes.get("/dashboard", async (c) => {
       timeLimitMinutes: r.time_limit_minutes ?? 30,
       questionCount: r.question_count ?? 20,
       bankQuestionCount: questionCounts.get(r.id) ?? 0,
+      topicCount: topicCounts.get(r.id) ?? 0,
       testNumber: r.test_number || "Test 1",
       negativeMarkingText: r.negative_marking_text || "0",
       publishMode: mode,
@@ -239,6 +250,18 @@ adminDashboardRoutes.get("/dashboard", async (c) => {
       autoGenCount: Math.max(1, Math.min(10, Number(r.auto_gen_count ?? 1) || 1)),
       easyEveryNTests: Number(r.easy_every_n_tests || 0),
       syllabusOutline: String(r.syllabus_outline || ""),
+      topicAutoGenEnabled: Boolean(r.topic_auto_gen_enabled),
+      topicQuestionsPerTest: Math.max(5, Math.min(50, Number(r.topic_questions_per_test ?? 20) || 20)),
+      topicTargetSetsPerTopic: Math.max(1, Math.min(10, Number(r.topic_target_sets_per_topic ?? 3) || 3)),
+      topicDailyCount: Math.max(1, Math.min(5, Number(r.topic_daily_count ?? 1) || 1)),
+      lastFullGeneratedDate: String(r.last_full_generated_date || ""),
+      lastTopicGeneratedDate: String(r.last_topic_generated_date || ""),
+      lastManualGeneratedAt: Number(r.last_manual_generated_at || 0),
+      topicTestCounter: Number(r.topic_test_counter || 0),
+      consecutiveGenFailures: Number(r.consecutive_gen_failures || 0),
+      nextRetryAfter: Number(r.next_retry_after || 0),
+      topicConsecutiveGenFailures: Number(r.topic_consecutive_gen_failures || 0),
+      topicNextRetryAfter: Number(r.topic_next_retry_after || 0),
       lastGeneratedDate: String(r.last_generated_date || ""),
       lastGenerationStatus: String(r.last_generation_status || ""),
       lastGenerationError: String(r.last_generation_error || ""),

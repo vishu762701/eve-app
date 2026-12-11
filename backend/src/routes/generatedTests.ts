@@ -107,6 +107,9 @@ generatedTestRoutes.get("/", async (c) => {
       topicId,
       topicTitle: topicId ? (topicTitleMap.get(topicId) || "") : "",
       cycleTag: String(r.cycle_tag || ""),
+      reviewStatus: String(r.review_status || ""),
+      reviewNote: String(r.review_note || ""),
+      timeLimitMinutes: Number(r.time_limit_minutes || 0),
       ...(canManage ? {
         promptUsed: String(r.prompt_used || ""),
         syllabusUsed: String(r.syllabus_used || ""),
@@ -324,6 +327,9 @@ generatedTestRoutes.get("/:id", async (c) => {
       topicId,
       topicTitle,
       cycleTag: String(row.cycle_tag || ""),
+      reviewStatus: String(row.review_status || ""),
+      reviewNote: String(row.review_note || ""),
+      timeLimitMinutes: Number(row.time_limit_minutes || 0),
       ...(canManage ? {
         promptUsed: String(row.prompt_used || ""),
         syllabusUsed: String(row.syllabus_used || ""),
@@ -667,16 +673,24 @@ async function handleGenerateNow(c: Context<{ Bindings: Env; Variables: { user: 
   }
   let topicTitle = "";
   let topicUnitName = "";
+  let topicDifficultyOverride = "";
   if (rawTopicId) {
     const topicRow = await db
-      .prepare("SELECT id, title, unit_name FROM exam_topics WHERE id = ? AND exam_id = ?")
+      .prepare("SELECT id, title, unit_name, difficulty_override FROM exam_topics WHERE id = ? AND exam_id = ?")
       .bind(rawTopicId, examId)
-      .first<{ id: string; title: string; unit_name?: string }>();
+      .first<{ id: string; title: string; unit_name?: string; difficulty_override?: string }>()
+      .catch(async () =>
+        db
+          .prepare("SELECT id, title, unit_name FROM exam_topics WHERE id = ? AND exam_id = ?")
+          .bind(rawTopicId, examId)
+          .first<{ id: string; title: string; unit_name?: string }>()
+      );
     if (!topicRow) {
       return c.json({ success: false, error: "Topic not found for this exam" }, 404);
     }
     topicTitle = String(topicRow.title || "").trim();
     topicUnitName = String(topicRow.unit_name || "").trim();
+    topicDifficultyOverride = String((topicRow as any).difficulty_override || "").trim().toLowerCase();
   }
   const testKind: "full" | "topic" = rawTopicId || rawTestKind === "topic" ? "topic" : "full";
 
@@ -691,10 +705,10 @@ async function handleGenerateNow(c: Context<{ Bindings: Env; Variables: { user: 
   let overrideDifficulty = false;
   if (body.aiDifficulty !== undefined && body.aiDifficulty !== null && String(body.aiDifficulty).trim() !== "") {
     const diff = String(body.aiDifficulty).trim().toLowerCase();
-    if (diff !== "easy" && diff !== "medium" && diff !== "hard" && diff !== "mixed") {
-      return c.json({ success: false, error: "aiDifficulty must be 'easy', 'medium', 'hard', or 'mixed'" }, 400);
+    if (diff !== "easy" && diff !== "medium" && diff !== "hard" && diff !== "mixed" && diff !== "adaptive") {
+      return c.json({ success: false, error: "aiDifficulty must be 'easy', 'medium', 'hard', 'mixed', or 'adaptive'" }, 400);
     }
-    if (body.overrideDifficulty === true || diff !== String(exam.ai_difficulty || "mixed").trim().toLowerCase()) {
+    if (body.overrideDifficulty === true || (testKind === "full" && diff !== String(exam.ai_difficulty || "mixed").trim().toLowerCase())) {
       overrideDifficulty = true;
     }
     effectiveExam = { ...effectiveExam, ai_difficulty: diff };
@@ -707,6 +721,7 @@ async function handleGenerateNow(c: Context<{ Bindings: Env; Variables: { user: 
         topicId: rawTopicId || undefined,
         topicTitle: topicTitle || undefined,
         topicUnitName: topicUnitName || undefined,
+        topicDifficultyOverride: topicDifficultyOverride || undefined,
         testKind,
         overrideDifficulty,
       });

@@ -4,9 +4,78 @@
 
 import { runGeneration, GenerationBusyError } from "../services/generation";
 import { getIstTimeAndDate, GeminiProviderError, incrementTestNumber, resolveEffectiveDifficulty } from "../ai/generator";
-import { Env, ExamRow } from "../types";
+import { Env, ExamRow, ExamTopicRow } from "../types";
 import { readAppConfig } from "../util/appConfig";
 import { dispatchRoomMessagePush } from "../util/fcmPush";
+import { escapeTelegramHtml, notifyOwnersTelegram } from "../services/telegramAdminAlerts";
+import { getTableColumns } from "../util/avatarMedia";
+
+export interface RetryBackoffDecision {
+  nextFailures: number;
+  delayMs: number;
+  nextRetryAfter: number;
+  autoPause: boolean;
+}
+
+/**
+ * 3-attempt exponential backoff:
+ * Fail #1 -> retry after 15m; Fail #2 -> retry after 60m; Fail #3+ -> auto-pause.
+ */
+export function computeRetryBackoffDecision(currentFailures: number, nowMs: number = Date.now()): RetryBackoffDecision {
+  const safeCurrent = Math.max(0, Math.floor(Number(currentFailures) || 0));
+  const nextFailures = safeCurrent + 1;
+  if (nextFailures === 1) {
+    const delayMs = 15 * 60_000;
+    return { nextFailures, delayMs, nextRetryAfter: nowMs + delayMs, autoPause: false };
+  }
+  if (nextFailures === 2) {
+    const delayMs = 60 * 60_000;
+    return { nextFailures, delayMs, nextRetryAfter: nowMs + delayMs, autoPause: false };
+  }
+  return { nextFailures, delayMs: 0, nextRetryAfter: 0, autoPause: true };
+}
+
+/**
+ * Weighted Round-Robin topic selector for Topic Autopilot:
+ * 1. Active topics with existingSetCount < targetSetsPerTopic
+ * 2. Lowest existingSetCount ASC (every topic gets Set 1 before any gets Set 2)
+ * 3. Highest syllabus_weight DESC
+ * 4. Oldest last_generated_at ASC
+ * 5. Lowest sort_order ASC
+ */
+export function selectNextTopicForAutopilot(
+  topics: ExamTopicRow[],
+  existingSetCounts: Map<string, number>,
+  targetSetsPerTopic: number = 3
+): ExamTopicRow | null {
+  const target = Math.max(1, Math.min(10, Math.floor(Number(targetSetsPerTopic) || 3)));
+  const candidates = (topics || []).filter((t) => {
+    if (!t || !t.id) return false;
+    const isActive = t.is_active === undefined || t.is_active === null ? true : Number(t.is_active) !== 0;
+    if (!isActive) return false;
+    const count = existingSetCounts.get(t.id) || 0;
+    return count < target;
+  });
+  if (candidates.length === 0) return null;
+
+  candidates.sort((a, b) => {
+    const countA = existingSetCounts.get(a.id) || 0;
+    const countB = existingSetCounts.get(b.id) || 0;
+    if (countA !== countB) return countA - countB;
+
+    const weightA = Number(a.syllabus_weight || 0);
+    const weightB = Number(b.syllabus_weight || 0);
+    if (weightA !== weightB) return weightB - weightA;
+
+    const lastA = Number(a.last_generated_at || 0);
+    const lastB = Number(b.last_generated_at || 0);
+    if (lastA !== lastB) return lastA - lastB;
+
+    return Number(a.sort_order || 0) - Number(b.sort_order || 0);
+  });
+
+  return candidates[0];
+}
 
 async function resolveInitialScheduledTestNumber(db: D1Database, exam: ExamRow): Promise<string> {
   const configured = String(exam.test_number || "Test 1").trim() || "Test 1";
@@ -18,9 +87,14 @@ async function resolveInitialScheduledTestNumber(db: D1Database, exam: ExamRow):
   let nextNum = parseInt(match[2], 10);
   try {
     const { results } = await db
-      .prepare("SELECT test_number FROM generated_tests WHERE exam_id = ?")
+      .prepare(
+        "SELECT test_number FROM generated_tests WHERE exam_id = ? AND COALESCE(test_kind, 'full') != 'topic' AND (topic_id IS NULL OR topic_id = '')"
+      )
       .bind(exam.id)
-      .all<{ test_number?: string }>();
+      .all<{ test_number?: string }>()
+      .catch(async () =>
+        db.prepare("SELECT test_number FROM generated_tests WHERE exam_id = ?").bind(exam.id).all<{ test_number?: string }>()
+      );
     for (const row of results || []) {
       const m = String(row?.test_number || "").trim().match(/(\d+)$/);
       if (m) {
@@ -168,9 +242,19 @@ export async function handleScheduledTestGeneration(event: ScheduledEvent, env: 
   await promoteDueScheduledRoomMessages(env, now, ctx);
 
   const model = env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+  const examCols = await getTableColumns(db, "exams");
+  const hasTopicAutoGenCol = examCols.has("topic_auto_gen_enabled");
+  const hasLastFullCol = examCols.has("last_full_generated_date");
+  const hasLastTopicCol = examCols.has("last_topic_generated_date");
+  const hasFailureCols = examCols.has("consecutive_gen_failures") && examCols.has("next_retry_after");
+  const hasTopicFailureCols = examCols.has("topic_consecutive_gen_failures") && examCols.has("topic_next_retry_after");
+
+  const whereClause = hasTopicAutoGenCol
+    ? "WHERE auto_generation_enabled IS NULL OR auto_generation_enabled != 0 OR topic_auto_gen_enabled = 1"
+    : "WHERE auto_generation_enabled IS NULL OR auto_generation_enabled != 0";
 
   const { results: exams } = await db
-    .prepare("SELECT * FROM exams WHERE auto_generation_enabled IS NULL OR auto_generation_enabled != 0")
+    .prepare(`SELECT * FROM exams ${whereClause}`)
     .bind()
     .all<ExamRow>();
 
@@ -182,8 +266,13 @@ export async function handleScheduledTestGeneration(event: ScheduledEvent, env: 
 
   const eligibleExams = exams.filter((e) => {
     const autoGenTime = String(e.auto_gen_time || "00:00").trim();
-    const lastGenDate = String(e.last_generated_date || "").trim();
-    return currentTime >= autoGenTime && lastGenDate !== todayDate;
+    const fullEnabled = e.auto_generation_enabled === undefined || e.auto_generation_enabled === null || Number(e.auto_generation_enabled) !== 0;
+    const topicEnabled = Number(e.topic_auto_gen_enabled || 0) === 1;
+    const lastFullDate = String((hasLastFullCol ? e.last_full_generated_date : "") || e.last_generated_date || "").trim();
+    const lastTopicDate = String(e.last_topic_generated_date || "").trim();
+    const fullDue = fullEnabled && currentTime >= autoGenTime && lastFullDate !== todayDate && now >= Number(e.next_retry_after || 0);
+    const topicDue = topicEnabled && currentTime >= autoGenTime && lastTopicDate !== todayDate && now >= Number(e.topic_next_retry_after || 0);
+    return fullDue || topicDue;
   });
 
   console.log(
@@ -194,7 +283,6 @@ export async function handleScheduledTestGeneration(event: ScheduledEvent, env: 
     const examId = exam.id;
     const examName = exam.exam_name || "Mock Test";
     const autoGenTime = String(exam.auto_gen_time || "00:00").trim();
-    const lastGenDate = String(exam.last_generated_date || "").trim();
 
     // Skip auto-generation for any exam that has sub-exams
     const hasSubExams = await db
@@ -212,50 +300,200 @@ export async function handleScheduledTestGeneration(event: ScheduledEvent, env: 
       continue;
     }
 
-    // Condition 2: Must not have already generated today
-    if (lastGenDate === todayDate) {
-      console.log(`[Scheduler] Exam '${examName}' (${examId}) skipped: already generated today (${todayDate})`);
-      continue;
-    }
-
-    // Condition 3: Lock check for idempotency (10 minute lock)
+    // Condition 2: Lock check for idempotency
     if (exam.generating_lock_until && now < exam.generating_lock_until) {
       console.log(`[Scheduler] Exam '${examName}' (${examId}) skipped: locked (generatingLockUntil: ${exam.generating_lock_until})`);
       continue;
     }
 
-    const count = Math.max(1, Math.min(10, Number((exam as any).auto_gen_count || 1)));
-    let currentTestNumber = await resolveInitialScheduledTestNumber(db, exam);
     const prompt = exam.ai_prompt || exam.generation_prompt || exam.custom_prompt_notes || "";
 
-    for (let i = 0; i < count; i++) {
-      const runTestNumber = currentTestNumber;
-      const examForRun: ExamRow = { ...exam, test_number: runTestNumber };
-      const cycleInfo = resolveEffectiveDifficulty(
-        examForRun.ai_difficulty,
-        examForRun.easy_every_n_tests,
-        runTestNumber
-      );
+    // --- Track A: Full-Mock Nightly Autopilot ---
+    const fullEnabled =
+      exam.auto_generation_enabled === undefined ||
+      exam.auto_generation_enabled === null ||
+      Number(exam.auto_generation_enabled) !== 0;
+    const lastFullDate = String((hasLastFullCol ? exam.last_full_generated_date : "") || exam.last_generated_date || "").trim();
+    const fullNextRetry = Number(exam.next_retry_after || 0);
+
+    if (fullEnabled && lastFullDate !== todayDate && now >= fullNextRetry) {
+      const count = Math.max(1, Math.min(10, Number((exam as any).auto_gen_count || 1)));
+      let currentTestNumber = await resolveInitialScheduledTestNumber(db, exam);
+
+      for (let i = 0; i < count; i++) {
+        const runTestNumber = currentTestNumber;
+        const examForRun: ExamRow = { ...exam, test_number: runTestNumber };
+        const cycleInfo = resolveEffectiveDifficulty(
+          examForRun.ai_difficulty,
+          examForRun.easy_every_n_tests,
+          runTestNumber
+        );
+        try {
+          console.log(
+            `[Scheduler] Exam '${examName}' (${examId}) generating ${runTestNumber} with difficulty=${cycleInfo.difficulty} (${cycleInfo.cycleTag})`
+          );
+          const retryAttempt = Math.max(1, Number(exam.consecutive_gen_failures || 0) + 1);
+          const requestKey =
+            retryAttempt > 1
+              ? `scheduled:${exam.id}:${todayDate}:${i + 1}:try${retryAttempt}`
+              : `scheduled:${exam.id}:${todayDate}:${i + 1}`;
+          const result = await runGeneration(
+            env,
+            examForRun,
+            Number(exam.question_count || 20),
+            runTestNumber,
+            prompt,
+            "scheduled",
+            requestKey
+          );
+          currentTestNumber = result?.nextTestNumber || incrementTestNumber(runTestNumber);
+        } catch (err) {
+          const category =
+            err instanceof GenerationBusyError
+              ? "BUSY"
+              : err instanceof GeminiProviderError
+              ? err.code
+              : "GENERATION_FAILED";
+          console.warn(`Scheduled generation (${i + 1}/${count}) for ${examId}: ${category}`);
+          if (err instanceof GenerationBusyError) {
+            break;
+          }
+          if (hasFailureCols) {
+            const decision = computeRetryBackoffDecision(Number(exam.consecutive_gen_failures || 0), Date.now());
+            const errNote = decision.autoPause ? `AUTO_PAUSED_3_FAILURES: ${category}` : category;
+            await db
+              .prepare(
+                `UPDATE exams
+                 SET consecutive_gen_failures = ?, next_retry_after = ?, last_generation_error = ?,
+                     auto_generation_enabled = CASE WHEN ? = 1 THEN 0 ELSE auto_generation_enabled END
+                 WHERE id = ?`
+              )
+              .bind(decision.nextFailures, decision.nextRetryAfter, errNote, decision.autoPause ? 1 : 0, examId)
+              .run()
+              .catch(() => {});
+            if (decision.autoPause) {
+              await notifyOwnersTelegram(
+                env,
+                `⚠️ <b>Auto-Generation Paused</b>\n` +
+                  `📚 <b>Exam:</b> ${escapeTelegramHtml(examName)}\n` +
+                  `🤖 <b>Mode:</b> Nightly Full Mock\n` +
+                  `❌ <b>Reason:</b> 3 consecutive failures (<code>${escapeTelegramHtml(category)}</code>)\n` +
+                  `🛠 Open Exam → Autopilot to review & re-enable.`
+              ).catch(() => {});
+            }
+          }
+          break;
+        }
+      }
+    }
+
+    // --- Track B: Weighted Round-Robin Topic Autopilot ---
+    const topicEnabled = Number(exam.topic_auto_gen_enabled || 0) === 1;
+    const lastTopicDate = String((hasLastTopicCol ? exam.last_topic_generated_date : "") || "").trim();
+    const topicNextRetry = Number(exam.topic_next_retry_after || 0);
+
+    if (topicEnabled && lastTopicDate !== todayDate && now >= topicNextRetry) {
       try {
-        console.log(
-          `[Scheduler] Exam '${examName}' (${examId}) generating ${runTestNumber} with difficulty=${cycleInfo.difficulty} (${cycleInfo.cycleTag})`
-        );
-        const result = await runGeneration(
-          env,
-          examForRun,
-          Number(exam.question_count || 20),
-          runTestNumber,
-          prompt,
-          "scheduled",
-          `scheduled:${exam.id}:${todayDate}:${i + 1}`
-        );
-        currentTestNumber = result?.nextTestNumber || incrementTestNumber(runTestNumber);
-      } catch (err) {
-        console.warn(
-          `Scheduled generation (${i + 1}/${count}) for ${examId}:`,
-          err instanceof GenerationBusyError ? "BUSY" : err instanceof GeminiProviderError ? err.code : "GENERATION_FAILED"
-        );
-        currentTestNumber = incrementTestNumber(runTestNumber);
+        const [{ results: topicRows }, { results: existingCounts }] = await Promise.all([
+          db
+            .prepare("SELECT * FROM exam_topics WHERE exam_id = ? ORDER BY sort_order ASC, created_at ASC")
+            .bind(examId)
+            .all<ExamTopicRow>(),
+          db
+            .prepare(
+              "SELECT topic_id, COUNT(*) AS cnt FROM generated_tests WHERE exam_id = ? AND topic_id IS NOT NULL AND topic_id != '' GROUP BY topic_id"
+            )
+            .bind(examId)
+            .all<{ topic_id: string; cnt: number }>(),
+        ]);
+
+        const countMap = new Map<string, number>();
+        for (const row of existingCounts || []) {
+          if (row?.topic_id) {
+            countMap.set(row.topic_id, Number(row.cnt || 0));
+          }
+        }
+
+        const topics = topicRows || [];
+        const topicDailyCount = Math.max(1, Math.min(5, Number(exam.topic_daily_count ?? 1) || 1));
+        const targetSets = Math.max(1, Math.min(10, Number(exam.topic_target_sets_per_topic ?? 3) || 3));
+        const topicQs = Math.max(5, Math.min(50, Number(exam.topic_questions_per_test ?? 20) || 20));
+
+        for (let tRun = 0; tRun < topicDailyCount; tRun++) {
+          const picked = selectNextTopicForAutopilot(topics, countMap, targetSets);
+          if (!picked) {
+            console.log(`[Scheduler] Topic Autopilot for '${examName}' (${examId}): all active topics reached ${targetSets} sets`);
+            break;
+          }
+          const currentSetCount = countMap.get(picked.id) || 0;
+          try {
+            console.log(
+              `[Scheduler] Topic Autopilot '${examName}' (${examId}) generating '${picked.title}' (Part ${currentSetCount + 1}, ${topicQs} Qs)`
+            );
+            const topicRetryAttempt = Math.max(1, Number(exam.topic_consecutive_gen_failures || 0) + 1);
+            const topicRequestKey =
+              topicRetryAttempt > 1
+                ? `scheduled_topic:${examId}:${todayDate}:${picked.id}:${tRun + 1}:try${topicRetryAttempt}`
+                : `scheduled_topic:${examId}:${todayDate}:${picked.id}:${tRun + 1}`;
+            await runGeneration(
+              env,
+              exam,
+              topicQs,
+              `Part ${currentSetCount + 1}`,
+              prompt,
+              "scheduled_topic",
+              topicRequestKey,
+              undefined,
+              {
+                topicId: picked.id,
+                topicTitle: picked.title,
+                topicUnitName: picked.unit_name || "",
+                topicDifficultyOverride: picked.difficulty_override || "",
+                testKind: "topic",
+              }
+            );
+            countMap.set(picked.id, currentSetCount + 1);
+            picked.last_generated_at = Date.now();
+          } catch (err) {
+            const category =
+              err instanceof GenerationBusyError
+                ? "BUSY"
+                : err instanceof GeminiProviderError
+                ? err.code
+                : "GENERATION_FAILED";
+            console.warn(`Scheduled topic generation (${tRun + 1}/${topicDailyCount}) for ${examId}: ${category}`);
+            if (err instanceof GenerationBusyError) {
+              break;
+            }
+            if (hasTopicFailureCols) {
+              const decision = computeRetryBackoffDecision(Number(exam.topic_consecutive_gen_failures || 0), Date.now());
+              const errNote = decision.autoPause ? `TOPIC_AUTO_PAUSED_3_FAILURES: ${category}` : category;
+              await db
+                .prepare(
+                  `UPDATE exams
+                   SET topic_consecutive_gen_failures = ?, topic_next_retry_after = ?, last_generation_error = ?,
+                       topic_auto_gen_enabled = CASE WHEN ? = 1 THEN 0 ELSE topic_auto_gen_enabled END
+                   WHERE id = ?`
+                )
+                .bind(decision.nextFailures, decision.nextRetryAfter, errNote, decision.autoPause ? 1 : 0, examId)
+                .run()
+                .catch(() => {});
+              if (decision.autoPause) {
+                await notifyOwnersTelegram(
+                  env,
+                  `⚠️ <b>Topic Autopilot Paused</b>\n` +
+                    `📚 <b>Exam:</b> ${escapeTelegramHtml(examName)}\n` +
+                    `🎯 <b>Topic:</b> ${escapeTelegramHtml(picked.title)}\n` +
+                    `❌ <b>Reason:</b> 3 consecutive failures (<code>${escapeTelegramHtml(category)}</code>)\n` +
+                    `🛠 Open Exam → Topics → Topic Autopilot to resume.`
+                ).catch(() => {});
+              }
+            }
+            break;
+          }
+        }
+      } catch (topicErr: any) {
+        console.warn(`[Scheduler] Topic Autopilot load failed for ${examId}:`, topicErr?.message || topicErr);
       }
     }
   }

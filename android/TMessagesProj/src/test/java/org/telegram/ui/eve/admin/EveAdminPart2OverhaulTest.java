@@ -15,10 +15,14 @@ import org.robolectric.annotation.Config;
 import org.telegram.ui.eve.exams.EveExamModels;
 import org.telegram.ui.eve.exams.EveExamRepository;
 import org.telegram.ui.eve.exams.EveExamTestsFragment;
+import org.telegram.ui.eve.exams.EveTestResultFragment;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * JVM unit tests for Part 2 Overhaul: Easy Booster Cycle preview formatting,
@@ -190,5 +194,140 @@ public class EveAdminPart2OverhaulTest {
                 EveAdminExamDetailFragment.buildAutopilotExamRulesSummary(
                         new EveAdminModels.AdminExamItem(
                                 "ex-r", "Quick", "SSC", 5, 10, "Test 1", "0.25", "live", "")));
+    }
+
+    @Test
+    public void studentPillTabs_groupTopicNamedRowsAndCleanHeaderSubtitle() throws Exception {
+        JSONArray arr = new JSONArray();
+        arr.put(new JSONObject()
+                .put("id", "t-part1")
+                .put("examId", "ex1")
+                .put("examName", "SSC")
+                .put("testNumber", "Part 1")
+                .put("title", "Tenses & Verb Forms")
+                .put("status", "live")
+                .put("questionCount", 20)
+                .put("timeLimitMinutes", 15)
+                .put("testKind", "topic")
+                .put("topicId", "top-tenses")
+                .put("topicTitle", "Tenses & Verb Forms"));
+        arr.put(new JSONObject()
+                .put("id", "t-part2")
+                .put("examId", "ex1")
+                .put("examName", "SSC")
+                .put("testNumber", "Part 2")
+                .put("title", "Tenses & Verb Forms \u2014 Part 2")
+                .put("status", "live")
+                .put("questionCount", 20)
+                .put("timeLimitMinutes", 15)
+                .put("testKind", "topic")
+                .put("topicId", "top-tenses")
+                .put("topicTitle", "Tenses & Verb Forms"));
+        arr.put(new JSONObject()
+                .put("id", "t-voice")
+                .put("examId", "ex1")
+                .put("examName", "SSC")
+                .put("testNumber", "Part 1")
+                .put("title", "Active & Passive Voice")
+                .put("status", "live")
+                .put("questionCount", 20)
+                .put("timeLimitMinutes", 15)
+                .put("testKind", "topic")
+                .put("topicId", "top-voice")
+                .put("topicTitle", "Active & Passive Voice"));
+
+        List<EveExamModels.GeneratedTestSummary> topicTests = EveExamRepository.parseGeneratedTests(arr);
+        assertEquals(15, topicTests.get(0).timeLimitMinutes);
+
+        Map<String, EveExamModels.AttemptResult> attempts = new HashMap<>();
+        attempts.put(EveExamModels.buildAttemptKey("ex1", "t-part1"),
+                new EveExamModels.AttemptResult("a1", "ex1__t-part1", "Tenses", 16, 20, 16, 4, 0, 100L, 400, Collections.emptyList()));
+
+        List<EveExamTestsFragment.TopicTestGroup> groups = EveExamTestsFragment.groupTopicTests(topicTests, attempts, "ex1");
+        assertEquals(2, groups.size());
+        assertEquals("Tenses & Verb Forms", groups.get(0).topicTitle);
+        assertTrue(groups.get(0).isMultiPart());
+        assertEquals(1, groups.get(0).doneCount);
+        assertEquals("2 Parts \u2022 1/2 Done", EveExamTestsFragment.buildTopicGroupSubtitle(groups.get(0), null, attempts));
+
+        assertEquals("Active & Passive Voice", groups.get(1).topicTitle);
+        assertFalse(groups.get(1).isMultiPart());
+        assertEquals("20 Qs \u2022 15 min \u2022 Foundation",
+                EveExamTestsFragment.buildTopicGroupSubtitle(groups.get(1), null, attempts));
+        assertEquals("5 tests", EveExamTestsFragment.formatHeaderTestCountSubtitle(5));
+        assertEquals("1 test", EveExamTestsFragment.formatHeaderTestCountSubtitle(1));
+    }
+
+    @Test
+    public void topicAutopilot_adaptiveDifficulty_andHealthModelParsingWork() throws Exception {
+        JSONArray examArr = new JSONArray().put(new JSONObject()
+                .put("id", "ex-ap")
+                .put("examName", "RAS")
+                .put("aiDifficulty", "adaptive")
+                .put("topicCount", 12)
+                .put("topicAutoGenEnabled", true)
+                .put("topicQuestionsPerTest", 25)
+                .put("topicTargetSetsPerTopic", 4)
+                .put("topicDailyCount", 2));
+        List<EveAdminModels.AdminExamItem> parsed = EveAdminExamModels.parseExamList(examArr);
+        assertEquals(1, parsed.size());
+        EveAdminModels.AdminExamItem exam = parsed.get(0);
+        assertEquals("adaptive", exam.aiDifficulty);
+        assertEquals("Adaptive", EveAdminExamDetailFragment.formatDifficultyDisplayLabel(exam.aiDifficulty));
+        assertEquals(12, exam.topicCount);
+        assertTrue(exam.topicAutoGenEnabled);
+        assertEquals(25, exam.topicQuestionsPerTest);
+        assertEquals(4, exam.topicTargetSetsPerTopic);
+        assertEquals(2, exam.topicDailyCount);
+        assertEquals("ON \u2022 25 Qs \u2022 4 sets/topic \u2022 2/day",
+                EveAdminExamDetailFragment.formatTopicAutopilotSummary(exam));
+
+        EveAdminModels.ExamHealthSummary health = EveAdminExamModels.parseExamHealthSummary(new JSONObject()
+                .put("examId", "ex-ap")
+                .put("bankSize", 140)
+                .put("totalTopics", 12)
+                .put("coveredTopics", 9)
+                .put("topicCoveragePct", 75)
+                .put("autoPaused", true)
+                .put("weakestTopic", new JSONObject()
+                        .put("topicId", "top-1")
+                        .put("title", "Polity")
+                        .put("avgScorePct", 38.0)
+                        .put("attempts", 6)));
+        assertEquals(140, health.bankSize);
+        assertEquals("Polity", health.weakestTopicTitle);
+        assertTrue(health.autoPaused);
+        assertTrue(EveAdminExamDetailFragment.formatHealthCardLine(exam, health, 1000L)
+                .contains("Bank: 140 Qs \u2022 Topics: 9/12 \u2022 Weakest: Polity (38%)"));
+    }
+
+    @Test
+    public void weakTopicPracticeTarget_resolvesWeakestBelow75PercentWithMatchingTopicTest() {
+        List<EveExamModels.AttemptAnswerReview> answers = new ArrayList<>();
+        answers.add(new EveExamModels.AttemptAnswerReview("q1", 1, "Q1", "A", "A", "A", "A", "", false, "Polity"));
+        answers.add(new EveExamModels.AttemptAnswerReview("q2", 2, "Q2", "B", "B", "A", "A", "", false, "Economy"));
+        answers.add(new EveExamModels.AttemptAnswerReview("q3", 3, "Q3", "C", "C", "A", "A", "", false, "Economy"));
+
+        EveExamModels.AttemptResult result = new EveExamModels.AttemptResult(
+                "att-1", "ex1__full1", "RAS", 1, 3, 1, 2, 0, 100L, 120, answers);
+
+        List<EveExamModels.GeneratedTestSummary> tests = Arrays.asList(
+                new EveExamModels.GeneratedTestSummary("t-full", "ex1", "RAS", "Test 1", "RAS - Test 1", 100L, "live", 100, 0L),
+                new EveExamModels.GeneratedTestSummary("t-econ", "ex1", "RAS", "Part 1", "Economy", 200L, "live", 20, 0L, "", "", -1, "topic", "top-econ", "Economy", "progressive")
+        );
+
+        EveTestResultFragment.WeakTopicPracticeTarget target =
+                EveTestResultFragment.findWeakestPracticeTarget(result, tests);
+        assertTrue(target != null);
+        assertEquals("Economy", target.topicName);
+        assertEquals(0, target.accuracyPercent);
+        assertEquals("t-econ", target.test.id);
+
+        // When weakest topic is >= 75%, returns null
+        List<EveExamModels.AttemptAnswerReview> strongAnswers = Collections.singletonList(
+                new EveExamModels.AttemptAnswerReview("q1", 1, "Q1", "A", "A", "A", "A", "", false, "Economy"));
+        EveExamModels.AttemptResult strongResult = new EveExamModels.AttemptResult(
+                "att-2", "ex1__full1", "RAS", 1, 1, 1, 0, 0, 100L, 60, strongAnswers);
+        assertEquals(null, EveTestResultFragment.findWeakestPracticeTarget(strongResult, tests));
     }
 }

@@ -170,6 +170,14 @@ attemptRoutes.post("/start", async (c) => {
     }
   }
 
+  const effectiveMinutes =
+    generatedTestRow && Number(generatedTestRow.time_limit_minutes || 0) > 0
+      ? Number(generatedTestRow.time_limit_minutes)
+      : examRow && typeof examRow.time_limit_minutes === "number"
+      ? examRow.time_limit_minutes
+      : 0;
+  const effectiveLimitSeconds = effectiveMinutes * 60;
+
   let snapshotQuestions: any[];
   if (activeSession?.questions_json && activeSession.questions_json !== '[]') {
     try {
@@ -198,7 +206,7 @@ attemptRoutes.post("/start", async (c) => {
          id, user_id, exam_key, started_at, time_limit_seconds, accumulated_active_seconds, status, last_resumed_at, questions_json, negative_marking_value, session_instance_id
        ) SELECT ?, ?, ?, ?, ?, 0, 'RUNNING', ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM exams WHERE id = ?) AND (? = '' OR EXISTS (SELECT 1 FROM generated_tests WHERE id = ? AND exam_id = ?))`
     )
-    .bind(sessionId, uid, examId, now, limitSeconds, now, JSON.stringify(snapshotQuestions), examRow.negative_marking_value ?? 0, crypto.randomUUID(), sourceExamId, generatedTestId || '', generatedTestId || '', sourceExamId)
+    .bind(sessionId, uid, examId, now, effectiveLimitSeconds, now, JSON.stringify(snapshotQuestions), examRow.negative_marking_value ?? 0, crypto.randomUUID(), sourceExamId, generatedTestId || '', generatedTestId || '', sourceExamId)
     .run();
 
   await db.prepare("UPDATE attempt_sessions SET session_instance_id = ? WHERE id = ? AND session_instance_id = ''").bind(crypto.randomUUID(), sessionId).run();

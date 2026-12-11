@@ -88,6 +88,7 @@ public class EveTestResultFragment extends BaseFragment {
     private static final int ID_STANDING_SECTION = 120;
     private static final int ID_CUTOFF_VERDICT = 130;
     private static final int ID_ANALYTICS_SECTION = 140;
+    private static final int ID_WEAK_TOPIC_PRACTICE = 145;
 
     private static final int ID_REVIEW_PALETTE = 200;
     private static final int ID_REVIEW_FILTERS = 210;
@@ -184,6 +185,7 @@ public class EveTestResultFragment extends BaseFragment {
     private String rankText = "";
     private EveExamModels.LeaderboardStats leaderboardStats;
     private List<EveExamModels.AttemptResult> historyList = Collections.emptyList();
+    private List<EveExamModels.GeneratedTestSummary> examTests = Collections.emptyList();
     private boolean destroyed = false;
     private final Set<String> expandedExplanations = new HashSet<>();
 
@@ -322,6 +324,16 @@ public class EveTestResultFragment extends BaseFragment {
             historyList = EveExamRepository.getInstance().getCachedAttemptHistory();
         } catch (Throwable ignored) {
         }
+        String srcExamId = resolveSourceExamId();
+        if (!TextUtils.isEmpty(srcExamId)) {
+            try {
+                List<EveExamModels.GeneratedTestSummary> cachedTests = EveExamRepository.getInstance().getCachedTestsForExam(srcExamId);
+                if (cachedTests != null && !cachedTests.isEmpty()) {
+                    examTests = cachedTests;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
 
         fragmentView = chrome.rootView;
         loadRankBanner();
@@ -374,6 +386,83 @@ public class EveTestResultFragment extends BaseFragment {
                 }
             });
         }
+        String srcExamId = resolveSourceExamId();
+        if (!TextUtils.isEmpty(srcExamId) && examTests.isEmpty()) {
+            EveExamRepository.getInstance().loadTestsForExam(srcExamId, (loaded, err) -> {
+                if (destroyed) return;
+                if (loaded != null && !loaded.isEmpty()) {
+                    examTests = loaded;
+                    updateList();
+                }
+            });
+        }
+    }
+
+    @NonNull
+    private String resolveSourceExamId() {
+        if (exam != null && !TextUtils.isEmpty(exam.id)) {
+            return exam.id.trim();
+        }
+        if (!TextUtils.isEmpty(attemptKey)) {
+            int sep = attemptKey.indexOf("__");
+            return sep > 0 ? attemptKey.substring(0, sep).trim() : attemptKey.trim();
+        }
+        if (result != null && !TextUtils.isEmpty(result.examId)) {
+            int sep = result.examId.indexOf("__");
+            return sep > 0 ? result.examId.substring(0, sep).trim() : result.examId.trim();
+        }
+        return "";
+    }
+
+    public static final class WeakTopicPracticeTarget {
+        public final String topicName;
+        public final int accuracyPercent;
+        public final EveExamModels.GeneratedTestSummary test;
+
+        public WeakTopicPracticeTarget(
+                String topicName,
+                int accuracyPercent,
+                EveExamModels.GeneratedTestSummary test) {
+            this.topicName = topicName != null ? topicName : "";
+            this.accuracyPercent = Math.max(0, accuracyPercent);
+            this.test = test;
+        }
+    }
+
+    @Nullable
+    public static WeakTopicPracticeTarget findWeakestPracticeTarget(
+            @Nullable EveExamModels.AttemptResult result,
+            @Nullable List<EveExamModels.GeneratedTestSummary> examTests) {
+        if (result == null || result.answers == null || result.answers.isEmpty()
+                || examTests == null || examTests.isEmpty()) {
+            return null;
+        }
+        List<EveResultDetailFragment.TopicBreakdown> breakdowns =
+                EveResultDetailFragment.buildTopicBreakdowns(result.answers);
+        if (breakdowns.isEmpty()) {
+            return null;
+        }
+        List<EveResultDetailFragment.TopicBreakdown> sorted = new ArrayList<>(breakdowns);
+        Collections.sort(sorted, (a, b) -> {
+            int accCmp = Integer.compare(a.accuracyPercent, b.accuracyPercent);
+            if (accCmp != 0) return accCmp;
+            return Integer.compare(b.wrongCount, a.wrongCount);
+        });
+        for (EveResultDetailFragment.TopicBreakdown tb : sorted) {
+            if (tb == null || tb.accuracyPercent >= 75 || TextUtils.isEmpty(tb.topic)) {
+                continue;
+            }
+            String weakLower = tb.topic.trim().toLowerCase(Locale.US);
+            for (EveExamModels.GeneratedTestSummary t : examTests) {
+                if (t == null || !t.isLive() || !t.isTopicWise()) continue;
+                String tTopic = EveExamTestsFragment.resolveCleanTopicName(t).toLowerCase(Locale.US);
+                String tTitle = t.getDisplayTitle().toLowerCase(Locale.US);
+                if (tTopic.equals(weakLower) || tTitle.equals(weakLower) || tTitle.contains(weakLower) || weakLower.contains(tTopic)) {
+                    return new WeakTopicPracticeTarget(tb.topic.trim(), tb.accuracyPercent, t);
+                }
+            }
+        }
+        return null;
     }
 
     @Nullable
@@ -629,6 +718,78 @@ public class EveTestResultFragment extends BaseFragment {
                 return "ov_ana_" + result.correct + "_" + result.wrong + "_" + result.total + "_" + result.timeTakenSeconds;
             }
         }));
+
+        // 6. 1-Tap Weak-Topic Practice Loop
+        final WeakTopicPracticeTarget weakTarget = findWeakestPracticeTarget(result, examTests);
+        if (weakTarget != null && weakTarget.test != null) {
+            items.add(UItem.asShadow(null));
+            items.add(ResultCardFactory.of(ID_WEAK_TOPIC_PRACTICE, new CardBinder() {
+                @Override
+                public void bind(LinearLayout root, Theme.ResourcesProvider rp) {
+                    bindWeakTopicPracticeCard(root, rp, weakTarget, v -> startWeakTopicPractice(weakTarget));
+                }
+
+                @Override
+                public String key() {
+                    return "ov_weak_" + weakTarget.topicName + "_" + weakTarget.test.id + "_" + weakTarget.accuracyPercent;
+                }
+            }));
+        }
+    }
+
+    private void startWeakTopicPractice(@NonNull WeakTopicPracticeTarget target) {
+        if (destroyed || target.test == null) return;
+        EveExamModels.ExamSummary resolvedExam = resolveExamSummary();
+        String aKey = EveExamModels.buildAttemptKey(
+                resolvedExam != null ? resolvedExam.id : target.test.examId,
+                target.test.id);
+        String lang = EveExamRepository.getInstance().resolveInitialLanguageForExam(resolvedExam, aKey);
+        presentFragment(new EveTestPlayerFragment(resolvedExam, target.test, "hindi".equals(lang)));
+    }
+
+    private static void bindWeakTopicPracticeCard(
+            LinearLayout root,
+            Theme.ResourcesProvider rp,
+            WeakTopicPracticeTarget target,
+            View.OnClickListener onPractice) {
+        Context ctx = root.getContext();
+        root.setPadding(dp(16), dp(14), dp(16), dp(16));
+        int orange = Theme.getColor(Theme.key_color_orange, rp);
+        int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
+        int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
+        int accent = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
+        int btnText = Theme.getColor(Theme.key_featuredStickers_buttonText, rp);
+
+        TextView hdr = new TextView(ctx);
+        hdr.setText("Focus Area \u2022 " + target.accuracyPercent + "% accuracy");
+        hdr.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+        hdr.setTypeface(AndroidUtilities.bold());
+        hdr.setTextColor(orange);
+        root.addView(hdr, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 4));
+
+        TextView titleTv = new TextView(ctx);
+        titleTv.setText("Weakest Topic: " + target.topicName);
+        titleTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15.5f);
+        titleTv.setTypeface(AndroidUtilities.bold());
+        titleTv.setTextColor(black);
+        root.addView(titleTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 4));
+
+        TextView subTv = new TextView(ctx);
+        subTv.setText("Recommended set: " + target.test.getDisplayTitle() + " (" + target.test.questionCount + " Qs)");
+        subTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+        subTv.setTextColor(gray);
+        root.addView(subTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 12));
+
+        TextView btn = new TextView(ctx);
+        btn.setText("Practice Weak Topic: " + target.topicName);
+        btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f);
+        btn.setTypeface(AndroidUtilities.bold());
+        btn.setGravity(Gravity.CENTER);
+        btn.setTextColor(btnText);
+        btn.setPadding(dp(14), dp(11), dp(14), dp(11));
+        btn.setBackground(Theme.createRoundRectDrawable(dp(10), accent));
+        btn.setOnClickListener(onPractice);
+        root.addView(btn, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
     }
 
     private void fillReviewTab(ArrayList<UItem> items) {

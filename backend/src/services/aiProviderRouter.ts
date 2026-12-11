@@ -251,7 +251,7 @@ async function generateWithOpenAiCompatible(
     }
   }
 
-  if (collected.length !== targetCount) {
+  if (collected.length !== targetCount && !(options.allowPartial && collected.length > 0)) {
     throw new GeminiProviderError(
       GeminiErrorCode.INVALID_GENERATED_QUESTIONS,
       502,

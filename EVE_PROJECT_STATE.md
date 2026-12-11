@@ -1,10 +1,9 @@
 # EVE Project State
 
 ## Current Work Position
-**EXAMS ARCHITECTURE SIMPLIFICATION & 3-TAB WORKSPACE PART 1 COMMITTED (PUSHING FOR CI).**
-Consolidated Control Center (`Exams` + `Pending Review`), 2-tab `EveAdminExamsFragment` (`Active` |
-`Drafts & Archived`), Parent folder vs 3-tab Leaf workspace (`Tests` | `Topics` | `Autopilot`), &
-`EveErrorReporter` 502/503/504 suppression.
+**EXAMS & TOPIC-WISE AUTOPILOT OVERHAUL PART 2 (FINAL) READY (PUSHING FOR CI).**
+D1 `0052` counters/markers, Weighted Topic Autopilot, Adaptive/progressive difficulty, PDF ingest,
+exact-count top-up, 3-fail backoff+alert, Exam Health, Admin 3-tab polish, & Student pill tabs.
 
 ## A. Project Identity
 - Repo: https://github.com/vishu762701/eve-app (`main`). Upstream Telegram: `21f7d109da6ab3506c9e9577f98c6a38771ab335`.
@@ -14,6 +13,11 @@ Consolidated Control Center (`Exams` + `Pending Review`), 2-tab `EveAdminExamsFr
 - Live Worker: https://eve-backend.anyqueairdrop.workers.dev (D1 `0001`–`0050`; needs Deploy Eve Worker run for new JWT endpoint).
 
 ## B. Recent Missions (max 6 lines each; older in docs/archive/EVE_PROJECT_STATE_ARCHIVE.md)
+- **`EXAMS & TOPIC-WISE AUTOPILOT OVERHAUL PART 2 (FINAL)`**:
+  - D1 `0052` + Engine: separate Full/Topic/Manual counters & markers, `ORDER BY rowid DESC LIMIT 1000` dedupe + 2x top-up/`needs_review`, `adaptive` & progressive difficulty, PDF text ingest.
+  - Cron & Health: Weighted Round-Robin Topic Autopilot (`fill-missing`), 3-fail backoff (15m/60m/pause + Telegram alert), `/health` & `topicCount` in `/api/exams` & `/dashboard`.
+  - Admin UI: Exam Health Card, auto-pause banner, Topic Autopilot sheet, Edit/Ingest Syllabus Outline, Per-Topic Difficulty sheet, & `EveAdminGeneratedTestsFragment` `setDrawLine(false)`.
+  - Student UI: removed corner folder icon; added `Full Mocks | Topic-Wise` pill tabs, clean `<N> tests` subtitle, topic-named grouped rows/Parts sheet, & `Practice Weak Topic` CTA.
 - **`EXAMS ARCHITECTURE SIMPLIFICATION & 3-TAB WORKSPACE PART 1` COMMITTED**:
   - Control Center (`EveAdminControlCenterActivity`): merged 4 exam entries into `Exams` + conditional `Pending Review`; updated `getOrderedModuleTitles()` (11 items).
   - Exams Directory (`EveAdminExamsFragment`): 5 tabs -> 2 `PinnedTabs` (`Active` | `Drafts & Archived`); scannable 1-line subtitles + `topics_<id>` SWR cache.

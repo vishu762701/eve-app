@@ -18,6 +18,31 @@ import { prepareAdminAuditLog } from "../../util/auditLog";
 import { getTableColumns } from "../../util/avatarMedia";
 import { purgeEdgeCache } from "../../util/edgeCache";
 import { AdminAppEnv, adminError } from "./common";
+import { runGeneration, GenerationBusyError } from "../../services/generation";
+import { ingestStoredSyllabusPdfForExam } from "../../services/pdfSyllabusIngest";
+import { getIstTimeAndDate } from "../../ai/generator";
+
+const VALID_TOPIC_DIFFICULTY_OVERRIDES = new Set(["", "easy", "medium", "hard", "mixed", "adaptive"]);
+
+function computeNextRunTimestampMs(autoGenTime: string, alreadyRanToday: boolean, nextRetryAfter: number): number {
+  const now = Date.now();
+  if (nextRetryAfter > now) {
+    return nextRetryAfter;
+  }
+  const cleanTime = String(autoGenTime || "00:00").trim();
+  const [hStr, mStr] = cleanTime.split(":");
+  const hour = Math.max(0, Math.min(23, Number.parseInt(hStr || "0", 10) || 0));
+  const minute = Math.max(0, Math.min(59, Number.parseInt(mStr || "0", 10) || 0));
+  const { todayDate } = getIstTimeAndDate();
+  const [y, mo, d] = todayDate.split("-").map((v) => Number(v));
+  // IST is UTC+05:30 -> UTC ms for today's HH:mm IST
+  const istOffsetMs = (5 * 60 + 30) * 60_000;
+  let targetUtcMs = Date.UTC(y, mo - 1, d, hour, minute, 0, 0) - istOffsetMs;
+  if (alreadyRanToday || targetUtcMs <= now) {
+    targetUtcMs += 86_400_000;
+  }
+  return targetUtcMs;
+}
 
 export const adminExamsOverhaulRoutes = new Hono<AdminAppEnv>();
 
@@ -393,6 +418,8 @@ adminExamsOverhaulRoutes.get("/exams/:id/topics", requirePermission("manage_exam
       syllabusWeight: Number(row.syllabus_weight || 0),
       sortOrder: Number(row.sort_order || 0),
       isActive: Boolean(row.is_active ?? 1),
+      difficultyOverride: String(row.difficulty_override || "").trim().toLowerCase(),
+      lastGeneratedAt: Number(row.last_generated_at || 0),
       testCount: testCountByTopic.get(row.id) || 0,
       questionCount: (qCountByTopicId.get(row.id) || 0) + (qCountByTopicTitle.get(titleKey) || 0),
       createdAt: String(row.created_at || ""),
@@ -511,14 +538,266 @@ adminExamsOverhaulRoutes.put("/exams/:id/topics/:topicId", requirePermission("ma
     ? Math.max(0, Math.min(100, Math.round(Number(weightRaw) || 0)))
     : Number(existing.syllabus_weight || 0);
   const isActive = body?.isActive !== undefined ? (body.isActive ? 1 : 0) : Number(existing.is_active ?? 1);
+  let difficultyOverride = String(existing.difficulty_override || "").trim().toLowerCase();
+  const hasDiffOverride = body?.difficultyOverride !== undefined || body?.difficulty_override !== undefined;
+  if (hasDiffOverride) {
+    const rawDiff = String(body.difficultyOverride ?? body.difficulty_override ?? "").trim().toLowerCase();
+    const normDiff = rawDiff === "inherit" ? "" : rawDiff;
+    if (!VALID_TOPIC_DIFFICULTY_OVERRIDES.has(normDiff)) {
+      return adminError(
+        c,
+        400,
+        "INVALID_DIFFICULTY",
+        "difficultyOverride must be '', 'easy', 'medium', 'hard', 'mixed', or 'adaptive'"
+      );
+    }
+    difficultyOverride = normDiff;
+  }
   const nowIso = new Date().toISOString();
 
-  await db
-    .prepare("UPDATE exam_topics SET title = ?, unit_name = ?, syllabus_weight = ?, is_active = ?, updated_at = ? WHERE id = ? AND exam_id = ?")
-    .bind(title, unitName, syllabusWeight, isActive, nowIso, topicId, examId)
-    .run();
+  const topicCols = await getTableColumns(db, "exam_topics");
+  if (hasDiffOverride && topicCols.has("difficulty_override")) {
+    await db
+      .prepare(
+        "UPDATE exam_topics SET title = ?, unit_name = ?, syllabus_weight = ?, is_active = ?, difficulty_override = ?, updated_at = ? WHERE id = ? AND exam_id = ?"
+      )
+      .bind(title, unitName, syllabusWeight, isActive, difficultyOverride, nowIso, topicId, examId)
+      .run();
+  } else {
+    await db
+      .prepare("UPDATE exam_topics SET title = ?, unit_name = ?, syllabus_weight = ?, is_active = ?, updated_at = ? WHERE id = ? AND exam_id = ?")
+      .bind(title, unitName, syllabusWeight, isActive, nowIso, topicId, examId)
+      .run();
+  }
 
-  return c.json({ success: true });
+  return c.json({ success: true, data: { id: topicId, difficultyOverride } });
+});
+
+// POST /api/admin/exams/:id/syllabus/ingest - Extract syllabus PDF text into editable syllabus_outline
+adminExamsOverhaulRoutes.post("/exams/:id/syllabus/ingest", requirePermission("manage_exams"), async (c) => {
+  const examId = c.req.param("id") || "";
+  const db = c.env.DB;
+  const exam = await db.prepare("SELECT * FROM exams WHERE id = ?").bind(examId).first<ExamRow>();
+  if (!exam) return adminError(c, 404, "EXAM_NOT_FOUND", "Exam not found");
+
+  const result = await ingestStoredSyllabusPdfForExam(c.env, exam);
+  if (result.updated) {
+    await purgeEdgeCache(c, ["/api/exams"]);
+  }
+  return c.json({
+    success: true,
+    data: {
+      examId,
+      syllabusOutline: result.syllabusOutline,
+      extractedChars: result.extractedChars,
+      method: result.method,
+      updated: result.updated,
+      message: result.message,
+    },
+  });
+});
+
+// POST /api/admin/exams/:id/topics/fill-missing - Generate Set 1 for up to 3 uncovered topics
+adminExamsOverhaulRoutes.post("/exams/:id/topics/fill-missing", requirePermission("manage_exams"), async (c) => {
+  const user = c.get("user");
+  const examId = c.req.param("id") || "";
+  const db = c.env.DB;
+  const exam = await db.prepare("SELECT * FROM exams WHERE id = ?").bind(examId).first<ExamRow>();
+  if (!exam) return adminError(c, 404, "EXAM_NOT_FOUND", "Exam not found");
+
+  const [{ results: topicRows }, { results: topicTests }] = await Promise.all([
+    db
+      .prepare("SELECT * FROM exam_topics WHERE exam_id = ? ORDER BY syllabus_weight DESC, sort_order ASC")
+      .bind(examId)
+      .all<ExamTopicRow>(),
+    db
+      .prepare("SELECT topic_id FROM generated_tests WHERE exam_id = ? AND topic_id IS NOT NULL AND topic_id != ''")
+      .bind(examId)
+      .all<{ topic_id: string }>(),
+  ]);
+
+  const coveredSet = new Set((topicTests || []).map((r) => String(r?.topic_id || "").trim()).filter(Boolean));
+  const missingTopics = (topicRows || []).filter((t) => {
+    const active = t.is_active === undefined || t.is_active === null ? true : Number(t.is_active) !== 0;
+    return active && !coveredSet.has(t.id);
+  });
+
+  if (missingTopics.length === 0) {
+    return c.json({
+      success: true,
+      data: {
+        generatedCount: 0,
+        generated: [],
+        remainingMissing: 0,
+        totalMissingBefore: 0,
+      },
+    });
+  }
+
+  const batch = missingTopics.slice(0, 3);
+  const qsPerTest = Math.max(5, Math.min(50, Number(exam.topic_questions_per_test ?? 20) || 20));
+  const prompt = exam.ai_prompt || exam.generation_prompt || exam.custom_prompt_notes || "";
+  const generated: Array<{ topicId: string; title: string; testId: string; testTitle: string; questionCount: number }> = [];
+  const errors: Array<{ topicId: string; title: string; code: string }> = [];
+
+  for (const topic of batch) {
+    try {
+      const res = await runGeneration(
+        c.env,
+        exam,
+        qsPerTest,
+        "Part 1",
+        prompt,
+        "manual",
+        undefined,
+        user,
+        {
+          topicId: topic.id,
+          topicTitle: topic.title,
+          topicUnitName: topic.unit_name || "",
+          topicDifficultyOverride: topic.difficulty_override || "",
+          testKind: "topic",
+        }
+      );
+      generated.push({
+        topicId: topic.id,
+        title: topic.title,
+        testId: res.testId,
+        testTitle: res.title || topic.title,
+        questionCount: res.questionCount,
+      });
+    } catch (err: any) {
+      const code =
+        err instanceof GenerationBusyError
+          ? "GENERATION_BUSY"
+          : err instanceof GeminiProviderError
+          ? err.code
+          : "GENERATION_FAILED";
+      errors.push({ topicId: topic.id, title: topic.title, code });
+      if (err instanceof GenerationBusyError) break;
+    }
+  }
+
+  await purgeEdgeCache(c, ["/api/generated-tests", "/api/exams"]);
+  const remainingMissing = Math.max(0, missingTopics.length - generated.length);
+  return c.json({
+    success: true,
+    data: {
+      generatedCount: generated.length,
+      generated,
+      remainingMissing,
+      totalMissingBefore: missingTopics.length,
+      errors,
+    },
+  });
+});
+
+// GET /api/admin/exams/:id/health - Per-Exam Health Summary
+adminExamsOverhaulRoutes.get("/exams/:id/health", requirePermission("manage_exams"), async (c) => {
+  const examId = c.req.param("id") || "";
+  const db = c.env.DB;
+  const exam = await db.prepare("SELECT * FROM exams WHERE id = ?").bind(examId).first<ExamRow>();
+  if (!exam) return adminError(c, 404, "EXAM_NOT_FOUND", "Exam not found");
+
+  const [{ results: topicRows }, bankCntRow, { results: topicTestRows }, { results: attemptTopicStats }] =
+    await Promise.all([
+      db
+        .prepare("SELECT id, title, is_active FROM exam_topics WHERE exam_id = ?")
+        .bind(examId)
+        .all<{ id: string; title: string; is_active?: number }>(),
+      db
+        .prepare("SELECT COUNT(*) AS cnt FROM questions WHERE exam_id = ?")
+        .bind(examId)
+        .first<{ cnt: number }>()
+        .catch(() => ({ cnt: 0 })),
+      db
+        .prepare("SELECT DISTINCT topic_id FROM generated_tests WHERE exam_id = ? AND topic_id IS NOT NULL AND topic_id != ''")
+        .bind(examId)
+        .all<{ topic_id: string }>(),
+      db
+        .prepare(
+          `SELECT TRIM(aa.topic) AS topic_name,
+                  COUNT(*) AS total_answers,
+                  SUM(CASE WHEN UPPER(TRIM(aa.selected)) = UPPER(TRIM(aa.correct)) THEN 1 ELSE 0 END) AS correct_answers,
+                  COUNT(DISTINCT a.id) AS attempt_count
+           FROM attempt_answers aa
+           JOIN attempts a ON a.id = aa.attempt_id
+           WHERE (a.exam_id = ? OR a.exam_id LIKE ?)
+             AND TRIM(COALESCE(aa.topic, '')) != ''
+           GROUP BY LOWER(TRIM(aa.topic))`
+        )
+        .bind(examId, `${examId}__%`)
+        .all<{ topic_name: string; total_answers: number; correct_answers: number; attempt_count: number }>()
+        .catch(() => ({ results: [] as Array<{ topic_name: string; total_answers: number; correct_answers: number; attempt_count: number }> })),
+    ]);
+
+  const activeTopics = (topicRows || []).filter(
+    (t) => t.is_active === undefined || t.is_active === null || Number(t.is_active) !== 0
+  );
+  const coveredSet = new Set((topicTestRows || []).map((r) => String(r?.topic_id || "").trim()).filter(Boolean));
+  const coveredTopics = activeTopics.filter((t) => coveredSet.has(t.id)).length;
+  const totalTopics = activeTopics.length;
+  const topicCoveragePct = totalTopics > 0 ? Math.round((coveredTopics / totalTopics) * 100) : 0;
+
+  const topicByLowerTitle = new Map<string, { id: string; title: string }>();
+  for (const t of topicRows || []) {
+    if (t?.title) topicByLowerTitle.set(String(t.title).trim().toLowerCase(), { id: t.id, title: t.title });
+  }
+
+  let weakestTopic: { topicId: string; title: string; avgScorePct: number; attempts: number } | null = null;
+  for (const row of attemptTopicStats || []) {
+    const totalAns = Number(row?.total_answers || 0);
+    if (totalAns <= 0) continue;
+    const avgPct = Math.round((Number(row.correct_answers || 0) * 1000) / totalAns) / 10;
+    const matched = topicByLowerTitle.get(String(row.topic_name || "").trim().toLowerCase());
+    if (!weakestTopic || avgPct < weakestTopic.avgScorePct) {
+      weakestTopic = {
+        topicId: matched?.id || "",
+        title: matched?.title || String(row.topic_name || "").trim(),
+        avgScorePct: avgPct,
+        attempts: Number(row.attempt_count || 0),
+      };
+    }
+  }
+
+  const { todayDate } = getIstTimeAndDate();
+  const fullEnabled =
+    exam.auto_generation_enabled === undefined ||
+    exam.auto_generation_enabled === null ||
+    Number(exam.auto_generation_enabled) !== 0;
+  const topicEnabled = Number(exam.topic_auto_gen_enabled || 0) === 1;
+  const lastFullDate = String(exam.last_full_generated_date || exam.last_generated_date || "").trim();
+  const lastTopicDate = String(exam.last_topic_generated_date || "").trim();
+  const consecutiveFailures = Number(exam.consecutive_gen_failures || 0);
+  const topicConsecutiveFailures = Number(exam.topic_consecutive_gen_failures || 0);
+  const autoPaused =
+    !fullEnabled &&
+    (consecutiveFailures >= 3 || String(exam.last_generation_error || "").includes("AUTO_PAUSED_3_FAILURES"));
+  const topicAutoPaused =
+    !topicEnabled &&
+    (topicConsecutiveFailures >= 3 || String(exam.last_generation_error || "").includes("TOPIC_AUTO_PAUSED_3_FAILURES"));
+
+  return c.json({
+    success: true,
+    data: {
+      examId,
+      bankSize: Number(bankCntRow?.cnt || 0),
+      totalTopics,
+      coveredTopics,
+      topicCoveragePct,
+      weakestTopic,
+      nextFullRunAt: fullEnabled
+        ? computeNextRunTimestampMs(String(exam.auto_gen_time || "00:00"), lastFullDate === todayDate, Number(exam.next_retry_after || 0))
+        : 0,
+      nextTopicRunAt: topicEnabled
+        ? computeNextRunTimestampMs(String(exam.auto_gen_time || "00:00"), lastTopicDate === todayDate, Number(exam.topic_next_retry_after || 0))
+        : 0,
+      consecutiveFailures,
+      topicConsecutiveFailures,
+      autoPaused,
+      topicAutoPaused,
+    },
+  });
 });
 
 // DELETE /api/admin/exams/:id/topics/:topicId

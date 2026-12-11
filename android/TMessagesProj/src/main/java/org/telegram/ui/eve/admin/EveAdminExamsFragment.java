@@ -633,7 +633,7 @@ public class EveAdminExamsFragment extends BaseFragment {
             }
             int subCount = exam.parentExamId.trim().isEmpty() ? countSubExams(exam.id) : 0;
             int testCount = countTestsForExamTree(exam.id);
-            int topicCount = subCount > 0 ? -1 : repo.exams.getCachedTopicCount(exam.id);
+            int topicCount = subCount > 0 ? -1 : (exam.topicCount >= 0 ? exam.topicCount : repo.exams.getCachedTopicCount(exam.id));
             boolean isSelected = selectionMode && selectedIds.contains(exam.id);
             if (isSelected) {
                 statusLabel = "\u2713 Selected";

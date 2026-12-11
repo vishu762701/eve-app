@@ -85,6 +85,18 @@ export interface ExamRow {
   syllabus_uploaded_at?: number;
   easy_every_n_tests?: number;
   syllabus_outline?: string;
+  topic_auto_gen_enabled?: number;
+  topic_questions_per_test?: number;
+  topic_target_sets_per_topic?: number;
+  topic_daily_count?: number;
+  last_full_generated_date?: string;
+  last_topic_generated_date?: string;
+  last_manual_generated_at?: number;
+  topic_test_counter?: number;
+  consecutive_gen_failures?: number;
+  next_retry_after?: number;
+  topic_consecutive_gen_failures?: number;
+  topic_next_retry_after?: number;
 }
 
 export interface ExamTopicRow {
@@ -95,6 +107,8 @@ export interface ExamTopicRow {
   syllabus_weight?: number;
   sort_order?: number;
   is_active?: number;
+  difficulty_override?: string;
+  last_generated_at?: number;
   created_at?: string;
   updated_at?: string;
 }
@@ -289,6 +303,9 @@ export interface GeneratedTestRow {
   topic_id?: string | null;
   test_kind?: string;
   cycle_tag?: string;
+  review_status?: string;
+  review_note?: string;
+  time_limit_minutes?: number;
 }
 
 export interface AttemptSessionRow {

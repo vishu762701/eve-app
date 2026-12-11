@@ -280,6 +280,8 @@ public final class EveExamModels {
         public final String topicId;
         public final String topicTitle;
         public final String cycleTag;
+        public final int timeLimitMinutes;
+        public final String reviewStatus;
 
         public GeneratedTestSummary(
                 String id,
@@ -328,6 +330,29 @@ public final class EveExamModels {
                 String topicId,
                 String topicTitle,
                 String cycleTag) {
+            this(id, examId, examName, testNumber, title, generatedAtMs, status, questionCount, availableFromMs,
+                    avatarUrl, avatarEmoji, avatarColor, testKind, topicId, topicTitle, cycleTag, 0, "");
+        }
+
+        public GeneratedTestSummary(
+                String id,
+                String examId,
+                String examName,
+                String testNumber,
+                String title,
+                long generatedAtMs,
+                String status,
+                int questionCount,
+                long availableFromMs,
+                String avatarUrl,
+                String avatarEmoji,
+                int avatarColor,
+                String testKind,
+                String topicId,
+                String topicTitle,
+                String cycleTag,
+                int timeLimitMinutes,
+                String reviewStatus) {
             this.id = id != null ? id : "";
             this.examId = examId != null ? examId : "";
             this.examName = examName != null ? examName : "";
@@ -345,6 +370,8 @@ public final class EveExamModels {
             String k = testKind != null ? testKind.trim().toLowerCase() : "";
             this.testKind = ("topic".equals(k) || !this.topicId.isEmpty()) ? "topic" : "full";
             this.cycleTag = cycleTag != null ? cycleTag.trim() : "";
+            this.timeLimitMinutes = Math.max(0, timeLimitMinutes);
+            this.reviewStatus = reviewStatus != null ? reviewStatus.trim() : "";
         }
 
         public boolean isTopicWise() {

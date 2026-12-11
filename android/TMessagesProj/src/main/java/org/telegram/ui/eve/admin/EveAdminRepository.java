@@ -288,6 +288,44 @@ public final class EveAdminRepository {
         exams.updateExamAutoGenCount(token, examId, autoGenCount);
     }
 
+    public EveAdminModels.ExamHealthSummary fetchExamHealth(String token, String examId) throws EveBackendClient.BackendException {
+        return exams.fetchExamHealth(token, examId);
+    }
+
+    public void updateTopicAutopilotSettings(
+            String token, String examId, boolean enabled, int questionsPerTest, int targetSetsPerTopic, int dailyCount)
+            throws EveBackendClient.BackendException {
+        exams.updateTopicAutopilotSettings(token, examId, enabled, questionsPerTest, targetSetsPerTopic, dailyCount);
+    }
+
+    public void resumeExamAutoGeneration(String token, String examId, boolean resumeFull, boolean resumeTopic)
+            throws EveBackendClient.BackendException {
+        exams.resumeExamAutoGeneration(token, examId, resumeFull, resumeTopic);
+    }
+
+    public void updateExamSyllabusOutline(String token, String examId, String syllabusOutline) throws EveBackendClient.BackendException {
+        exams.updateExamSyllabusOutline(token, examId, syllabusOutline);
+    }
+
+    public void updateExamDifficulty(String token, String examId, String aiDifficulty) throws EveBackendClient.BackendException {
+        exams.updateExamDifficulty(token, examId, aiDifficulty);
+    }
+
+    public JSONObject ingestExamSyllabusPdf(String token, String examId) throws EveBackendClient.BackendException {
+        return exams.ingestExamSyllabusPdf(token, examId);
+    }
+
+    public JSONObject fillMissingExamTopics(String token, String examId) throws EveBackendClient.BackendException {
+        return exams.fillMissingExamTopics(token, examId);
+    }
+
+    public void updateExamTopic(
+            String token, String examId, String topicId, @Nullable String title, @Nullable String unitName,
+            @Nullable Integer syllabusWeight, @Nullable Boolean isActive, @Nullable String difficultyOverride)
+            throws EveBackendClient.BackendException {
+        exams.updateExamTopic(token, examId, topicId, title, unitName, syllabusWeight, isActive, difficultyOverride);
+    }
+
     public org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme saveExamLeaderboardTheme(
             String token,
             String examId,

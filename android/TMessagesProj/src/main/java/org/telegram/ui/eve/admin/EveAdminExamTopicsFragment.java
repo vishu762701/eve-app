@@ -1,29 +1,36 @@
 package org.telegram.ui.eve.admin;
 
+import static org.telegram.messenger.AndroidUtilities.dp;
+
 import android.app.Activity;
 import android.content.Context;
 import android.text.InputType;
 import android.text.TextUtils;
+import android.util.TypedValue;
 import android.view.View;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import org.json.JSONObject;
+import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
+import org.telegram.ui.ActionBar.BottomSheet;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
 import org.telegram.ui.ActionBar.SimpleActionBarMenuItem;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.IconBackgroundColors;
-import org.telegram.ui.Components.ItemOptions;
+import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
@@ -58,6 +65,7 @@ public class EveAdminExamTopicsFragment extends BaseFragment {
     private UniversalRecyclerView listView;
     @Nullable private SimpleActionBarMenuItem moreItem;
     private List<EveAdminModels.ExamTopicItem> topics = Collections.emptyList();
+    private List<EveAdminModels.AdminGeneratedTestItem> examTests = Collections.emptyList();
     private boolean loading = true;
     private boolean busy = false;
     private boolean reorderMode = false;
@@ -67,13 +75,24 @@ public class EveAdminExamTopicsFragment extends BaseFragment {
     public EveAdminExamTopicsFragment(
             @NonNull EveAdminModels.AdminExamItem exam,
             @Nullable Runnable onChanged) {
+        this(exam, null, onChanged);
+    }
+
+    public EveAdminExamTopicsFragment(
+            @NonNull EveAdminModels.AdminExamItem exam,
+            @Nullable List<EveAdminModels.AdminGeneratedTestItem> initialTests,
+            @Nullable Runnable onChanged) {
         this.exam = exam;
+        this.examTests = initialTests != null ? new ArrayList<>(initialTests) : Collections.emptyList();
         this.onChanged = onChanged;
     }
 
     @NonNull
     public static String formatTopicSubtitle(@NonNull EveAdminModels.ExamTopicItem topic) {
         StringBuilder sb = new StringBuilder();
+        if (!topic.isActive) {
+            sb.append("Paused \u2022 ");
+        }
         if (!topic.unitName.isEmpty()) {
             sb.append(topic.unitName).append(" \u2022 ");
         }
@@ -83,6 +102,9 @@ public class EveAdminExamTopicsFragment extends BaseFragment {
         sb.append(topic.testCount).append(topic.testCount == 1 ? " test" : " tests");
         if (topic.questionCount > 0) {
             sb.append(" \u2022 ").append(topic.questionCount).append(" Qs");
+        }
+        if (!topic.difficultyOverride.isEmpty()) {
+            sb.append(" \u2022 ").append(topic.getDifficultyDisplayLabel());
         }
         return sb.toString();
     }
@@ -183,6 +205,12 @@ public class EveAdminExamTopicsFragment extends BaseFragment {
     private void loadTopics() {
         loading = topics.isEmpty();
         errorMessage = "";
+        if (examTests.isEmpty()) {
+            List<EveAdminModels.AdminGeneratedTestItem> cachedTests = repo.getCachedGeneratedTests(exam.id);
+            if (cachedTests != null && !cachedTests.isEmpty()) {
+                examTests = cachedTests;
+            }
+        }
         updateList();
         EveAdminRepository.ResultCallback<List<EveAdminModels.ExamTopicItem>> cb =
                 new EveAdminRepository.ResultCallback<List<EveAdminModels.ExamTopicItem>>() {
@@ -202,7 +230,17 @@ public class EveAdminExamTopicsFragment extends BaseFragment {
                         updateList();
                     }
                 };
-        repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.fetchExamTopics(token, exam.id)));
+        repo.runWithAdminToken(cb, token -> {
+            List<EveAdminModels.ExamTopicItem> loadedTopics = repo.fetchExamTopics(token, exam.id);
+            try {
+                List<EveAdminModels.AdminGeneratedTestItem> loadedTests = repo.fetchGeneratedTests(token, exam.id);
+                if (loadedTests != null) {
+                    examTests = loadedTests;
+                }
+            } catch (Throwable ignored) {
+            }
+            repo.postSuccess(cb, loadedTopics);
+        });
     }
 
     private void updateList() {
@@ -270,18 +308,19 @@ public class EveAdminExamTopicsFragment extends BaseFragment {
             EveAdminModels.ExamTopicItem topic = topics.get(i);
             UItem topicCell = SettingsActivity.SettingCell.Factory.of(
                     BASE_TOPIC_ID + i,
-                    IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
+                    topic.isActive ? IconBackgroundColors.BLUE.top : IconBackgroundColors.GRAY.top,
+                    topic.isActive ? IconBackgroundColors.BLUE.bottom : IconBackgroundColors.GRAY.bottom,
                     R.drawable.msg_folders,
                     topic.title,
                     formatTopicSubtitle(topic),
-                    "Generate");
+                    topic.isActive ? (topic.difficultyOverride.isEmpty() ? "Manage" : topic.getDifficultyDisplayLabel()) : "Paused");
             topicCell.object = topic;
             items.add(topicCell);
         }
         if (reorderMode && adapter != null) {
             adapter.reorderSectionEnd();
         }
-        items.add(UItem.asShadow("Tap any topic for 1-tap Topic Test generation or to delete it."));
+        items.add(UItem.asShadow("Tap any topic to view its tests, set difficulty, or generate the next part."));
     }
 
     private void onClick(UItem item, View view, int position, float x, float y) {
@@ -313,10 +352,249 @@ public class EveAdminExamTopicsFragment extends BaseFragment {
     }
 
     private void showTopicOptions(@NonNull EveAdminModels.ExamTopicItem topic, @NonNull View anchor) {
-        ItemOptions options = ItemOptions.makeOptions(this, anchor);
-        options.add(R.drawable.msg_bot, "Generate Topic Test", () -> generateTopicTest(topic));
-        options.add(R.drawable.msg_delete, "Delete Topic", true, () -> confirmDeleteTopic(topic));
-        options.show();
+        Activity act = getParentActivity();
+        if (act == null) return;
+        Theme.ResourcesProvider rp = getResourceProvider();
+
+        List<EveAdminModels.AdminGeneratedTestItem> matchingTests = new ArrayList<>();
+        for (EveAdminModels.AdminGeneratedTestItem t : examTests) {
+            if (t != null && exam.id.equals(t.examId) && topic.id.equals(t.topicId)) {
+                matchingTests.add(t);
+            }
+        }
+
+        LinearLayout container = new LinearLayout(act);
+        container.setOrientation(LinearLayout.VERTICAL);
+        container.setPadding(0, dp(14), 0, dp(8));
+
+        TextView titleTv = new TextView(act);
+        titleTv.setText(topic.title);
+        titleTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18);
+        titleTv.setTypeface(AndroidUtilities.bold());
+        titleTv.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, rp));
+        titleTv.setPadding(dp(20), 0, dp(20), dp(4));
+        container.addView(titleTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        TextView subTv = new TextView(act);
+        subTv.setText(formatTopicSubtitle(topic));
+        subTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+        subTv.setTextColor(Theme.getColor(Theme.key_dialogTextGray3, rp));
+        subTv.setPadding(dp(20), 0, dp(20), dp(10));
+        container.addView(subTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        ScrollView scroll = new ScrollView(act);
+        scroll.addView(container);
+
+        BottomSheet sheet = new BottomSheet.Builder(act, false, rp)
+                .setApplyTopPadding(false)
+                .setCustomView(scroll)
+                .create();
+
+        if (!matchingTests.isEmpty()) {
+            TextView testsHdr = new TextView(act);
+            testsHdr.setText("Topic Tests (" + matchingTests.size() + ")");
+            testsHdr.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+            testsHdr.setTypeface(AndroidUtilities.bold());
+            testsHdr.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueHeader, rp));
+            testsHdr.setPadding(dp(20), dp(4), dp(20), dp(4));
+            container.addView(testsHdr, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+            for (EveAdminModels.AdminGeneratedTestItem t : matchingTests) {
+                BottomSheet.BottomSheetCell tCell = new BottomSheet.BottomSheetCell(act, 0, rp);
+                String statusTag = t.isLive() ? "Live" : (t.needsReview() ? "Needs Review" : "Draft");
+                tCell.setTextAndValueAndIcon(
+                        t.title,
+                        t.questionCount + " Qs \u2022 " + statusTag,
+                        R.drawable.msg_list,
+                        false);
+                tCell.setOnClickListener(v -> {
+                    sheet.dismiss();
+                    EveAdminUiChrome.safePresentFragment(
+                            this,
+                            new EveAdminGeneratedTestDetailFragment(t, exam, () -> {
+                                if (onChanged != null) onChanged.run();
+                                loadTopics();
+                            }));
+                });
+                container.addView(tCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48));
+            }
+        }
+
+        int nextPart = Math.max(matchingTests.size(), topic.testCount) + 1;
+        String nextPartLabel = nextPart <= 1 ? "+ Generate Set 1" : ("+ Generate Next Part (Part " + nextPart + ")");
+        addTopicSheetRow(act, rp, container, sheet, nextPartLabel, null, R.drawable.msg_bot, false,
+                () -> generateTopicTest(topic));
+        addTopicSheetRow(act, rp, container, sheet, "Per-Topic Difficulty", topic.getDifficultyDisplayLabel(),
+                R.drawable.msg_settings, false, () -> showTopicDifficultyPicker(topic));
+        addTopicSheetRow(act, rp, container, sheet, "Rename & Edit Topic", null,
+                R.drawable.msg_edit, false, () -> showEditTopicDialog(topic));
+        addTopicSheetRow(act, rp, container, sheet, topic.isActive ? "Pause Topic" : "Resume Topic", null,
+                topic.isActive ? R.drawable.msg_block : R.drawable.msg_select, false,
+                () -> toggleTopicActive(topic));
+        addTopicSheetRow(act, rp, container, sheet, "Delete Topic", null,
+                R.drawable.msg_delete, true, () -> confirmDeleteTopic(topic));
+
+        showDialog(sheet);
+    }
+
+    private void addTopicSheetRow(
+            Context ctx,
+            Theme.ResourcesProvider rp,
+            LinearLayout container,
+            BottomSheet sheet,
+            String title,
+            @Nullable String value,
+            int iconRes,
+            boolean destructive,
+            Runnable action) {
+        BottomSheet.BottomSheetCell cell = new BottomSheet.BottomSheetCell(ctx, 0, rp);
+        if (!TextUtils.isEmpty(value)) {
+            cell.setTextAndValueAndIcon(title, value, iconRes, false);
+        } else {
+            cell.setTextAndIcon(title, iconRes);
+        }
+        if (destructive) {
+            int red = Theme.getColor(Theme.key_text_RedRegular, rp);
+            cell.setTextColor(red);
+            cell.setIconColor(red);
+        }
+        cell.setOnClickListener(v -> {
+            sheet.dismiss();
+            if (action != null) action.run();
+        });
+        container.addView(cell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48));
+    }
+
+    private void showTopicDifficultyPicker(@NonNull EveAdminModels.ExamTopicItem topic) {
+        Activity act = getParentActivity();
+        if (act == null) return;
+        final String[] labels = new String[] {
+                "Inherit (Progressive: Part 1 Easy \u2192 Medium \u2192 Hard)",
+                "Easy",
+                "Medium",
+                "Hard",
+                "Mixed",
+                "Adaptive (from Student Scores)"
+        };
+        final String[] values = new String[] { "", "easy", "medium", "hard", "mixed", "adaptive" };
+        int[] icons = new int[] {
+                R.drawable.msg_retry, R.drawable.msg_select, R.drawable.msg_list,
+                R.drawable.msg_warning, R.drawable.msg_settings, R.drawable.msg_bot
+        };
+        EveAdminDialogUi.showIconActionSheet(this, "Difficulty: " + topic.title, labels, icons, which -> {
+            if (which < 0 || which >= values.length) return;
+            String nextDiff = values[which];
+            busy = true;
+            updateList();
+            EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
+                @Override
+                public void onSuccess(Void data) {
+                    if (destroyed) return;
+                    busy = false;
+                    BulletinFactory.of(EveAdminExamTopicsFragment.this)
+                            .createSimpleBulletin(R.raw.contact_check, "Topic difficulty updated").show();
+                    if (onChanged != null) onChanged.run();
+                    loadTopics();
+                }
+
+                @Override
+                public void onError(String message, int httpStatus) {
+                    if (destroyed) return;
+                    busy = false;
+                    BulletinFactory.of(EveAdminExamTopicsFragment.this)
+                            .createErrorBulletin(message != null ? message : "Failed to update difficulty.").show();
+                    updateList();
+                }
+            };
+            repo.runWithAdminToken(cb, token -> {
+                repo.updateExamTopic(token, exam.id, topic.id, null, null, null, null, nextDiff);
+                repo.postSuccess(cb, null);
+            });
+        });
+    }
+
+    private void showEditTopicDialog(@NonNull EveAdminModels.ExamTopicItem topic) {
+        Activity act = getParentActivity();
+        if (act == null) return;
+        Theme.ResourcesProvider rp = getResourceProvider();
+        LinearLayout form = EveAdminDialogUi.makeFormContainer(act);
+        EditText titleEt = EveAdminDialogUi.addField(act, form, "Topic Title", topic.title,
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS, rp);
+        EditText unitEt = EveAdminDialogUi.addField(act, form, "Unit / Subject (optional)", topic.unitName,
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS, rp);
+        EditText weightEt = EveAdminDialogUi.addField(act, form, "Syllabus Weight % (0\u2013100)",
+                String.valueOf(topic.syllabusWeight), InputType.TYPE_CLASS_NUMBER, rp);
+
+        showDialog(new AlertDialog.Builder(act, rp)
+                .setTitle("Edit Topic")
+                .setView(EveAdminDialogUi.wrapScroll(act, form))
+                .setPositiveButton("Save", (d, w) -> {
+                    String nextTitle = EveAdminDialogUi.text(titleEt);
+                    if (TextUtils.isEmpty(nextTitle)) {
+                        BulletinFactory.of(this).createErrorBulletin("Topic title cannot be empty.").show();
+                        return;
+                    }
+                    String nextUnit = EveAdminDialogUi.text(unitEt);
+                    int nextWeight = EveAdminDialogUi.parseIntBounded(weightEt, topic.syllabusWeight, 0, 100);
+                    busy = true;
+                    updateList();
+                    EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
+                        @Override
+                        public void onSuccess(Void data) {
+                            if (destroyed) return;
+                            busy = false;
+                            BulletinFactory.of(EveAdminExamTopicsFragment.this)
+                                    .createSimpleBulletin(R.raw.contact_check, "Topic updated").show();
+                            if (onChanged != null) onChanged.run();
+                            loadTopics();
+                        }
+
+                        @Override
+                        public void onError(String message, int httpStatus) {
+                            if (destroyed) return;
+                            busy = false;
+                            BulletinFactory.of(EveAdminExamTopicsFragment.this)
+                                    .createErrorBulletin(message != null ? message : "Update failed.").show();
+                            updateList();
+                        }
+                    };
+                    repo.runWithAdminToken(cb, token -> {
+                        repo.updateExamTopic(token, exam.id, topic.id, nextTitle, nextUnit, nextWeight, null, null);
+                        repo.postSuccess(cb, null);
+                    });
+                })
+                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
+                .create());
+    }
+
+    private void toggleTopicActive(@NonNull EveAdminModels.ExamTopicItem topic) {
+        boolean nextActive = !topic.isActive;
+        busy = true;
+        updateList();
+        EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
+            @Override
+            public void onSuccess(Void data) {
+                if (destroyed) return;
+                busy = false;
+                BulletinFactory.of(EveAdminExamTopicsFragment.this)
+                        .createSimpleBulletin(R.raw.contact_check, nextActive ? "Topic resumed" : "Topic paused").show();
+                if (onChanged != null) onChanged.run();
+                loadTopics();
+            }
+
+            @Override
+            public void onError(String message, int httpStatus) {
+                if (destroyed) return;
+                busy = false;
+                BulletinFactory.of(EveAdminExamTopicsFragment.this)
+                        .createErrorBulletin(message != null ? message : "Failed to update topic.").show();
+                updateList();
+            }
+        };
+        repo.runWithAdminToken(cb, token -> {
+            repo.updateExamTopic(token, exam.id, topic.id, null, null, null, nextActive, null);
+            repo.postSuccess(cb, null);
+        });
     }
 
     private void generateTopicTest(@NonNull EveAdminModels.ExamTopicItem topic) {
@@ -326,7 +604,8 @@ public class EveAdminExamTopicsFragment extends BaseFragment {
         BulletinFactory.of(this).createSimpleBulletin(
                 R.raw.info, "Generating topic test for \"" + topic.title + "\"...").show();
 
-        final int qCount = Math.max(5, Math.min(50, exam.questionCount > 0 ? Math.min(exam.questionCount, 25) : 20));
+        final int qCount = Math.max(5, Math.min(50, exam.topicQuestionsPerTest > 0 ? exam.topicQuestionsPerTest : 20));
+        final String effectiveDiff = !topic.difficultyOverride.isEmpty() ? topic.difficultyOverride : null;
         EveAdminRepository.ResultCallback<JSONObject> cb = new EveAdminRepository.ResultCallback<JSONObject>() {
             @Override
             public void onSuccess(JSONObject res) {
@@ -349,7 +628,7 @@ public class EveAdminExamTopicsFragment extends BaseFragment {
             }
         };
         repo.runWithAdminToken(cb, token -> repo.postSuccess(cb,
-                repo.generateTopicTestNow(token, exam.id, topic.id, qCount, exam.testNumber, exam.aiLanguage, exam.aiDifficulty)));
+                repo.generateTopicTestNow(token, exam.id, topic.id, qCount, exam.testNumber, exam.aiLanguage, effectiveDiff)));
     }
 
     private void triggerAutoGenerateTopics() {

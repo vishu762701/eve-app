@@ -449,9 +449,12 @@ test("exam_topics CRUD, topic-wise test generation, difficulty rotation in manua
     assert.equal(studentTestsJson.data[0].topicId, trigId);
     assert.equal(studentTestsJson.data[0].topicTitle, "Trigonometry");
 
-    // Scheduled cron runs Test 3 (Base HARD)
+    // Scheduled cron runs Test 3 (Base HARD) — topic generation never consumed full-mock test_number
     activeUser.current = { uid: "owner-1", email: OWNER_EMAIL, isAdmin: true };
-    await d1.prepare("UPDATE exams SET last_generated_date = '' WHERE id = ?").bind(examId).run();
+    await d1
+      .prepare("UPDATE exams SET last_generated_date = '', last_full_generated_date = '', test_number = 'Test 3' WHERE id = ?")
+      .bind(examId)
+      .run();
     await handleScheduledTestGeneration({ scheduledTime: Date.now(), cron: "*/5 * * * *" }, env, { waitUntil: () => {} });
     assert.ok(seenPrompts[1].includes("Target Difficulty: HARD"));
 

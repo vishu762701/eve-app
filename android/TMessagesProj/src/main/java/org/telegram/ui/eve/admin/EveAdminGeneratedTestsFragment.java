@@ -668,7 +668,7 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
         container.setOrientation(LinearLayout.VERTICAL);
 
         NotificationsCheckCell animateCheck = new NotificationsCheckCell(activity, 21, 64, false, rp);
-        animateCheck.setDrawLine(true);
+        animateCheck.setDrawLine(false);
         animateCheck.setAnimationsEnabled(true);
         TextSettingsCell playbackCell = new TextSettingsCell(activity, rp);
 

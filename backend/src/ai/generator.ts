@@ -36,11 +36,69 @@ export interface PromptGenerationOptions {
   existingStems?: string[];
   existingConcepts?: string[];
   topicFocus?: { title: string; unitName?: string };
+  allowPartial?: boolean;
 }
 
 export interface EffectiveDifficultyResult {
   difficulty: "easy" | "medium" | "hard" | "mixed";
-  cycleTag: "easy_booster" | "base";
+  cycleTag: "easy_booster" | "base" | "adaptive";
+}
+
+/**
+ * Resolves concrete AI difficulty from recent student average score percentage.
+ * Falls back to `"mixed"` when `< 3` recent attempts exist or score is unavailable.
+ */
+export function resolveAdaptiveDifficulty(
+  avgScorePct: number | null | undefined,
+  attemptCount?: number | null
+): "easy" | "medium" | "hard" | "mixed" {
+  if (typeof attemptCount === "number" && attemptCount < 3) {
+    return "mixed";
+  }
+  if (typeof avgScorePct !== "number" || !Number.isFinite(avgScorePct)) {
+    return "mixed";
+  }
+  if (avgScorePct < 45) {
+    return "easy";
+  }
+  if (avgScorePct <= 72) {
+    return "medium";
+  }
+  return "hard";
+}
+
+/**
+ * Resolves topic-wise test difficulty:
+ * - Explicit `difficultyOverride` (`easy` | `medium` | `hard` | `mixed` | `adaptive`) wins.
+ * - Otherwise progressive default by set number: Part 1 = easy, Part 2 = medium, Part 3+ = hard.
+ */
+export function resolveTopicProgressiveDifficulty(
+  partNumber: number,
+  difficultyOverride?: string | null
+): "easy" | "medium" | "hard" | "mixed" | "adaptive" {
+  const override = String(difficultyOverride || "").trim().toLowerCase();
+  if (
+    override === "easy" ||
+    override === "medium" ||
+    override === "hard" ||
+    override === "mixed" ||
+    override === "adaptive"
+  ) {
+    return override;
+  }
+  if (partNumber <= 1) return "easy";
+  if (partNumber === 2) return "medium";
+  return "hard";
+}
+
+/**
+ * Computes topic-named test title:
+ * Part 1 -> `<Topic Title>`, Part 2+ -> `<Topic Title> — Part N`.
+ */
+export function formatTopicTestTitle(topicTitle: string, partNumber: number): string {
+  const cleanTitle = String(topicTitle || "").trim() || "Topic Practice";
+  const part = Math.max(1, Math.floor(Number(partNumber) || 1));
+  return part <= 1 ? cleanTitle : `${cleanTitle} — Part ${part}`;
 }
 
 export function extractNumericTestIndex(nextTestNumber: number | string | undefined | null): number {
@@ -63,14 +121,22 @@ export function extractNumericTestIndex(nextTestNumber: number | string | undefi
 export function resolveEffectiveDifficulty(
   baseDifficulty: string | undefined | null,
   easyEveryNTests: number | undefined | null,
-  nextTestNumber: number | string | undefined | null
+  nextTestNumber: number | string | undefined | null,
+  adaptiveFallback?: { avgScorePct: number | null; attemptCount: number }
 ): EffectiveDifficultyResult {
-  const normalizedBase = normalizeDifficultyOption(baseDifficulty ?? undefined);
+  const rawBase = String(baseDifficulty || "mixed").trim().toLowerCase();
   const cadence = Number(easyEveryNTests ?? 0);
   const testNum = extractNumericTestIndex(nextTestNumber);
   if (Number.isInteger(cadence) && cadence >= 2 && cadence <= 10 && testNum > 0 && testNum % cadence === 0) {
     return { difficulty: "easy", cycleTag: "easy_booster" };
   }
+  if (rawBase === "adaptive") {
+    const resolved = adaptiveFallback
+      ? resolveAdaptiveDifficulty(adaptiveFallback.avgScorePct, adaptiveFallback.attemptCount)
+      : "mixed";
+    return { difficulty: resolved, cycleTag: "adaptive" };
+  }
+  const normalizedBase = normalizeDifficultyOption(baseDifficulty ?? undefined);
   return { difficulty: normalizedBase, cycleTag: "base" };
 }
 
@@ -1075,7 +1141,7 @@ export async function generateQuestions(
     }
   }
 
-  if (collected.length !== targetCount) {
+  if (collected.length !== targetCount && !(options.allowPartial && collected.length > 0)) {
     throw new GeminiProviderError(
       GeminiErrorCode.INVALID_GENERATED_QUESTIONS,
       500,
