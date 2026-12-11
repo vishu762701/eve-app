@@ -516,7 +516,7 @@ public class EveAdminChromeT7Test {
         assertTrue("Admin preview must allow back navigation", preview.onBackPressed(true));
         assertTrue("Admin preview must allow swipe-back", preview.isSwipeBackEnabled(null));
 
-        // 6. AI Test Factory compact layout (8 rows: Primary, Model, Timeout, 4 Providers, Test All Active)
+        // 6. AI Test Factory Gemini-only compact layout (5 rows: Gemini Model, Thinking Level, Fallback Chain, Timeout, Test Connection)
         EveAdminConfigSubScreens.AiFactorySubFragment aiSub =
                 new EveAdminConfigSubScreens.AiFactorySubFragment(expiredMaint, null);
         try {
@@ -528,20 +528,36 @@ public class EveAdminChromeT7Test {
             fillAi.setAccessible(true);
             fillAi.invoke(aiSub, aiItems, null);
             int contentRows = 0;
-            boolean hasTestAllRow = false;
-            boolean hasRankedProvider = false;
+            boolean hasModelRow = false;
+            boolean hasThinkingRow = false;
+            boolean hasFallbackRow = false;
+            boolean hasTestGeminiRow = false;
+            boolean hasLegacyProvider = false;
             for (org.telegram.ui.Components.UItem item : aiItems) {
                 if (item.id > 0) contentRows++;
-                if (item.id == 450 && item.text != null && item.text.toString().contains("Test All Active Providers")) {
-                    hasTestAllRow = true;
+                String title = item.text != null ? item.text.toString() : "";
+                if (item.id == 401 && title.contains("Gemini Model")) {
+                    hasModelRow = true;
                 }
-                if (item.id == 420 && item.text != null && item.text.toString().startsWith("#1 ")) {
-                    hasRankedProvider = true;
+                if (item.id == 402 && title.contains("Thinking Level")) {
+                    hasThinkingRow = true;
+                }
+                if (item.id == 403 && title.contains("Automatic Fallback Chain")) {
+                    hasFallbackRow = true;
+                }
+                if (item.id == 450 && title.contains("Test Gemini Connection")) {
+                    hasTestGeminiRow = true;
+                }
+                if (title.contains("OpenRouter") || title.contains("Groq") || title.contains("OpenAI") || title.startsWith("#1 ")) {
+                    hasLegacyProvider = true;
                 }
             }
-            assertEquals("AI Test Factory must render 8 compact rows", 8, contentRows);
-            assertTrue("AI Test Factory must include ranked provider cards (#1 ...)", hasRankedProvider);
-            assertTrue("AI Test Factory must include Test All Active Providers row", hasTestAllRow);
+            assertEquals("AI Test Factory must render 5 Gemini-only compact rows", 5, contentRows);
+            assertTrue("AI Test Factory must include Gemini Model row", hasModelRow);
+            assertTrue("AI Test Factory must include Thinking Level row", hasThinkingRow);
+            assertTrue("AI Test Factory must include Automatic Fallback Chain row", hasFallbackRow);
+            assertTrue("AI Test Factory must include Test Gemini Connection row", hasTestGeminiRow);
+            assertFalse("AI Test Factory must not render legacy non-Gemini providers", hasLegacyProvider);
         } finally {
             aiSub.onFragmentDestroy();
         }
