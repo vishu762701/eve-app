@@ -268,7 +268,7 @@ public class EveAdminExamDiscoverFragment extends BaseFragment {
         for (int i = 0; i < blueprints.size(); i++) {
             EveAdminModels.DiscoveredExamBlueprint bp = blueprints.get(i);
             boolean checked = selectedIndices.contains(i);
-            items.add(UItem.asCheck(
+            items.add(UItem.asButtonCheck(
                     BASE_BLUEPRINT_ID + i,
                     bp.examName,
                     formatBlueprintCardSubtitle(bp) + "\n" + formatCutoffsLine(bp.cutoffs))

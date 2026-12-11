@@ -268,14 +268,15 @@ public class EveAdminExamTopicsFragment extends BaseFragment {
         }
         for (int i = 0; i < topics.size(); i++) {
             EveAdminModels.ExamTopicItem topic = topics.get(i);
-            items.add(SettingsActivity.SettingCell.Factory.of(
+            UItem topicCell = SettingsActivity.SettingCell.Factory.of(
                     BASE_TOPIC_ID + i,
                     IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
                     R.drawable.msg_folders,
                     topic.title,
                     formatTopicSubtitle(topic),
-                    "Generate")
-                    .setObject(topic));
+                    "Generate");
+            topicCell.object = topic;
+            items.add(topicCell);
         }
         if (reorderMode && adapter != null) {
             adapter.reorderSectionEnd();

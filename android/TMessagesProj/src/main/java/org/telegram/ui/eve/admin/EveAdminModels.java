@@ -2163,10 +2163,6 @@ public final class EveAdminModels {
         public final String officialTelegramSupportUsername;
         public final String aiProvider;
         public final String aiModel;
-        public final String topicId;
-        public final String topicTitle;
-        public final String testKind;
-        public final String cycleTag;
         public final Map<String, Boolean> aiEnabledProviders;
         public final List<String> aiFailoverOrder;
         public final int aiTimeoutMs;

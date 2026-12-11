@@ -18,7 +18,7 @@ Topics Hub + Student Corner Switcher, Smart Difficulty Rotation, & Question Fres
   - AI Discovery & Topics: `ai-discover`/`ai-import` (`aiLanguage="bilingual"`, `customPrompt=""`), `topics` CRUD/auto-gen/reorder, topic-focused `generate-now`, student `GET /api/exams/:id/tests`.
   - Freshness & Dedupe: `dedupe.ts` Jaccard/fingerprint/concept engine, `generator.ts` anti-repetition directive, `/freshness` scan/resolve (`delete_duplicate` / `keep_twisted`).
   - Android UI: `EveAdminExamDiscoverFragment`, `EveAdminExamTopicsFragment`, `EveAdminQuestionFreshnessFragment`, Easy Booster controls, & `EveExamTestsFragment` corner switcher.
-  - Tests & Purity: `backend` `479/479` pass, `verify_telegram_port.py` `35/35` Py OK (`PURITY_ERRORS: []`), `EveAdminPart2OverhaulTest` (CI pending).
+  - Tests & Purity: `backend` `479/479` pass, `verify_telegram_port.py` `35/35` Py OK (`PURITY_ERRORS: []`); CI [48725782948](https://github.com/vishu762701/eve-app/actions/runs/48725782948) (`fb428c50`) fixed `EveAdminModels:2166`, `EveAdminExamTopicsFragment:278`, `EveAdminExamDiscoverFragment:271`.
 - **`ADMIN EXAMS & SYLLABUS PART 1 OVERHAUL` COMMITTED**:
   - Purity & Chrome: `PinnedTabs` 0 divider, `UniversalAdapter`/`EveAdminDialogUi` clean switches/radios, `SimpleActionBar` emoji color, `"Tests"` title, jargon-free Prompt.
   - Parent vs Leaf: `EveAdminExamDetailFragment` hides direct Tests/QBank/AutoGen/Prompt on containers (keeps `Legacy Direct Tests` guard); adds Readiness, Drag-Reorder & Insights.
