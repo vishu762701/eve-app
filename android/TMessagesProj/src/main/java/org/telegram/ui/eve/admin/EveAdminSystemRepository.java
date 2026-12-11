@@ -511,7 +511,7 @@ public final class EveAdminSystemRepository {
                 payload.put("officialTelegramSupportUsername", officialTelegramSupportUsername.trim());
             }
             if (aiProvider != null) {
-                payload.put("aiProvider", aiProvider.trim());
+                payload.put("aiProvider", "gemini");
             }
             if (aiModel != null) {
                 payload.put("aiModel", aiModel.trim());
@@ -684,17 +684,22 @@ public final class EveAdminSystemRepository {
     }
 
     public JSONObject checkAiHealth(String token) throws EveBackendClient.BackendException {
-        return checkAiHealth(token, null, null);
+        return checkAiHealth(token, "gemini", null, null);
     }
 
     public JSONObject checkAiHealth(String token, String provider, String model) throws EveBackendClient.BackendException {
+        return checkAiHealth(token, provider, model, null);
+    }
+
+    public JSONObject checkAiHealth(String token, String provider, String model, String thinkingLevel) throws EveBackendClient.BackendException {
         JSONObject payload = new JSONObject();
         try {
-            if (provider != null && !provider.trim().isEmpty()) {
-                payload.put("provider", provider.trim());
-            }
+            payload.put("provider", "gemini");
             if (model != null && !model.trim().isEmpty()) {
                 payload.put("model", model.trim());
+            }
+            if (thinkingLevel != null && !thinkingLevel.trim().isEmpty()) {
+                payload.put("thinkingLevel", thinkingLevel.trim().toLowerCase(Locale.US));
             }
         } catch (JSONException ignored) {
         }

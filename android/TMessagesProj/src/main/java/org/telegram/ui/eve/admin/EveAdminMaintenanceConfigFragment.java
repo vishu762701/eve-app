@@ -315,17 +315,15 @@ public class EveAdminMaintenanceConfigFragment extends BaseFragment {
         items.add(UItem.asShadow(null));
 
         items.add(UItem.asHeader("Services & Integrations"));
-        int enabledCount = 0;
-        for (Boolean v : config.aiEnabledProviders.values()) {
-            if (Boolean.TRUE.equals(v)) enabledCount++;
-        }
+        String activeModelLabel = !TextUtils.isEmpty(config.aiModel) ? config.aiModel : "gemini-3.8-flash";
+        String thinkingLabel = formatThinkingLevelLabel(config.aiThinkingLevel);
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_HUB_AI_FACTORY,
                 IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
                 R.drawable.msg_bot,
                 "AI Test Factory",
-                providerLabel(config.aiProvider) + " • " + (config.aiTimeoutMs / 1000) + "s • " + enabledCount + " enabled",
-                providerLabel(config.aiProvider)));
+                activeModelLabel + " • " + thinkingLabel + " • " + (config.aiTimeoutMs / 1000) + "s",
+                "Gemini"));
         String cleanSup = EveAdminConfigSubScreens.normalizeTelegramUsername(config.officialTelegramSupportUsername);
         String supSummary = !TextUtils.isEmpty(cleanSup) ? ("Support @" + cleanSup) : "Official support username";
         items.add(SettingsActivity.SettingCell.Factory.of(
@@ -476,11 +474,10 @@ public class EveAdminMaintenanceConfigFragment extends BaseFragment {
         repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.updateAppConfigPatch(token, patch)));
     }
 
-    private static String providerLabel(String provider) {
-        if ("openrouter".equalsIgnoreCase(provider)) return "OpenRouter";
-        if ("groq".equalsIgnoreCase(provider)) return "Groq";
-        if ("openai".equalsIgnoreCase(provider)) return "OpenAI";
-        if ("gemini".equalsIgnoreCase(provider)) return "Gemini";
-        return "Auto Failover";
+    private static String formatThinkingLevelLabel(String level) {
+        if ("minimal".equalsIgnoreCase(level)) return "Minimal";
+        if ("low".equalsIgnoreCase(level)) return "Low";
+        if ("high".equalsIgnoreCase(level)) return "High";
+        return "Medium";
     }
 }

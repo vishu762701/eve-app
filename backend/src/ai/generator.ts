@@ -3,6 +3,15 @@
 // ============================================================================
 
 import { Env } from "../types";
+import {
+  AiThinkingLevel,
+  DEFAULT_AI_TIMEOUT_MS,
+  DEFAULT_GEMINI_MODEL,
+  isMinimalThinkingUnsupportedModel,
+  MAX_AI_TIMEOUT_MS,
+  MIN_AI_TIMEOUT_MS,
+  normalizeAiThinkingLevel,
+} from "../util/appConfig";
 import { trackGeminiCall } from "../util/usageTracker";
 import { normalizeForDedupe, QuestionDepthLevel } from "./dedupe";
 
@@ -32,6 +41,8 @@ export interface PromptGenerationOptions {
   language?: string;
   difficulty?: string;
   preferredModel?: string;
+  thinkingLevel?: AiThinkingLevel | string;
+  timeoutMs?: number;
   excludedNormalizedTexts?: Iterable<string>;
   existingStems?: string[];
   existingConcepts?: string[];
@@ -598,13 +609,13 @@ export function getGeminiApiKeys(env: Env): string[] {
 
 /**
  * Resolves the candidate model fallback chain:
- * Primary: env.GEMINI_MODEL (default: gemini-3.5-flash-lite)
- * Fallbacks: env.GEMINI_FALLBACK_MODELS (default: "gemini-3.1-flash-lite,gemini-3.5-flash")
+ * Primary: env.GEMINI_MODEL (default: gemini-3.8-flash)
+ * Fallbacks: env.GEMINI_FALLBACK_MODELS (default: "gemini-3.6-flash,gemini-3.5-flash-lite")
  * Explicitly excludes 2.0 / 2.5 models as instructed.
  */
 export function getModelChain(env: Env): string[] {
-  const primary = (env.GEMINI_MODEL || "gemini-3.5-flash-lite").trim();
-  const fallbacksStr = env.GEMINI_FALLBACK_MODELS || "gemini-3.1-flash-lite,gemini-3.5-flash";
+  const primary = (env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL).trim();
+  const fallbacksStr = env.GEMINI_FALLBACK_MODELS || "gemini-3.6-flash,gemini-3.5-flash-lite";
   const fallbacks = fallbacksStr.split(/[,;\s]+/).map((m) => m.trim()).filter(Boolean);
 
   const rawList = [primary, ...fallbacks];
@@ -614,7 +625,28 @@ export function getModelChain(env: Env): string[] {
   const filtered = rawList.filter((m) => m.length > 0 && !isExcluded(m));
   const unique = Array.from(new Set(filtered));
 
-  return unique.length > 0 ? unique : ["gemini-3.5-flash-lite"];
+  return unique.length > 0 ? unique : [DEFAULT_GEMINI_MODEL];
+}
+
+export function resolveEffectiveThinkingLevel(
+  model: string,
+  requested?: string
+): AiThinkingLevel {
+  const normalized = normalizeAiThinkingLevel(requested);
+  if (normalized === "minimal" && isMinimalThinkingUnsupportedModel(model)) {
+    return "low";
+  }
+  return normalized;
+}
+
+export function buildGeminiThinkingConfig(
+  model: string,
+  thinkingLevel?: string
+): { thinkingLevel: "MINIMAL" | "LOW" | "MEDIUM" | "HIGH" } {
+  const resolved = resolveEffectiveThinkingLevel(model, thinkingLevel);
+  return {
+    thinkingLevel: resolved.toUpperCase() as "MINIMAL" | "LOW" | "MEDIUM" | "HIGH",
+  };
 }
 
 /**
@@ -882,6 +914,11 @@ export async function generateQuestions(
 
   const startTime = Date.now();
   const TIME_BUDGET_MS = 120_000; // 120 seconds
+  const rawTimeout = Number(options.timeoutMs ?? DEFAULT_AI_TIMEOUT_MS);
+  const perCallTimeoutMs =
+    Number.isFinite(rawTimeout) && rawTimeout >= MIN_AI_TIMEOUT_MS && rawTimeout <= MAX_AI_TIMEOUT_MS
+      ? Math.floor(rawTimeout)
+      : DEFAULT_AI_TIMEOUT_MS;
   const correlationId = crypto.randomUUID();
 
   let keyIndex = 0;
@@ -908,7 +945,9 @@ export async function generateQuestions(
     modelLoop: for (let mIdx = 0; mIdx < modelChain.length; mIdx++) {
       const currentModel = modelChain[mIdx];
       let useResponseMimeType = true;
+      let useThinkingConfig = true;
       let didRetryWithoutMimeType = false;
+      let didRetryWithoutThinking = false;
       let currentChunkRequestCount = neededCount;
 
       attemptLoop: for (let attempt = 1; attempt <= 3; attempt++) {
@@ -928,10 +967,15 @@ export async function generateQuestions(
         const body: any = {
           contents: [{ parts: [{ text: prompt }] }],
         };
+        const genConfig: Record<string, any> = {};
         if (useResponseMimeType) {
-          body.generationConfig = {
-            responseMimeType: "application/json",
-          };
+          genConfig.responseMimeType = "application/json";
+        }
+        if (useThinkingConfig) {
+          genConfig.thinkingConfig = buildGeminiThinkingConfig(currentModel, options.thinkingLevel);
+        }
+        if (Object.keys(genConfig).length > 0) {
+          body.generationConfig = genConfig;
         }
 
         try {
@@ -942,7 +986,7 @@ export async function generateQuestions(
               "x-goog-api-key": apiKey,
             },
             body: JSON.stringify(body),
-            signal: AbortSignal.timeout(Math.max(1, Math.min(30_000, TIME_BUDGET_MS - (Date.now() - startTime)))),
+            signal: AbortSignal.timeout(Math.max(1, Math.min(perCallTimeoutMs, TIME_BUDGET_MS - (Date.now() - startTime)))),
           });
 
           if (!res.ok) {
@@ -979,14 +1023,20 @@ export async function generateQuestions(
               }
             }
 
-            // 3. 400 INVALID_ARGUMENT or 404: retry once without responseMimeType, then try next model
+            // 3. 400 INVALID_ARGUMENT or 404: retry once without thinkingConfig, then without responseMimeType, then try next model
             if (res.status === 400 || res.status === 404) {
+              if (res.status === 400 && useThinkingConfig && !didRetryWithoutThinking) {
+                useThinkingConfig = false;
+                didRetryWithoutThinking = true;
+                continue attemptLoop;
+              }
               if (useResponseMimeType && !didRetryWithoutMimeType) {
                 useResponseMimeType = false;
+                useThinkingConfig = false;
                 didRetryWithoutMimeType = true;
                 continue attemptLoop;
               }
-              // Already tried without responseMimeType or other 400/404 -> switch to next model
+              // Already tried without thinkingConfig/responseMimeType or other 400/404 -> switch to next model
               break attemptLoop;
             }
 

@@ -177,7 +177,7 @@ test("POST /api/exams handles easyEveryNTests, supplied topics, waitUntil auto-g
         topics: [{ title: "Hindi Grammar", unitName: "Language", weight: 30 }],
       }),
     }),
-    { DB: d1, OWNER_EMAILS: OWNER_EMAIL, GROQ_API_KEY: "test-groq" },
+    { DB: d1, OWNER_EMAILS: OWNER_EMAIL, GEMINI_API_KEY: "test-gemini" },
     fakeCtx
   );
   assert.equal(resSupplied.status, 201);
@@ -191,15 +191,19 @@ test("POST /api/exams handles easyEveryNTests, supplied topics, waitUntil auto-g
   globalThis.fetch = async () =>
     new Response(
       JSON.stringify({
-        choices: [
+        candidates: [
           {
-            message: {
-              content: JSON.stringify({
-                topics: [
-                  { title: "Indian Constitution", unitName: "Polity", weight: 25 },
-                  { title: "Rajasthan History", unitName: "GK", weight: 35 },
-                ],
-              }),
+            content: {
+              parts: [
+                {
+                  text: JSON.stringify({
+                    topics: [
+                      { title: "Indian Constitution", unitName: "Polity", weight: 25 },
+                      { title: "Rajasthan History", unitName: "GK", weight: 35 },
+                    ],
+                  }),
+                },
+              ],
             },
           },
         ],
@@ -218,7 +222,7 @@ test("POST /api/exams handles easyEveryNTests, supplied topics, waitUntil auto-g
           questionCount: 150,
         }),
       }),
-      { DB: d1, OWNER_EMAILS: OWNER_EMAIL, GROQ_API_KEY: "test-groq" },
+      { DB: d1, OWNER_EMAILS: OWNER_EMAIL, GEMINI_API_KEY: "test-gemini" },
       fakeCtx
     );
     assert.equal(resAuto.status, 201);
@@ -240,41 +244,45 @@ test("ai-discover & ai-import create exam, sub-exams, bilingual default, cutoffs
   await seedOwner(d1);
   const activeUser = { current: { uid: "owner-1", email: OWNER_EMAIL, isAdmin: true } };
   const app = buildTestApp(activeUser);
-  const env = { DB: d1, OWNER_EMAILS: OWNER_EMAIL, GROQ_API_KEY: "test-groq" };
+  const env = { DB: d1, OWNER_EMAILS: OWNER_EMAIL, GEMINI_API_KEY: "test-gemini" };
 
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () =>
     new Response(
       JSON.stringify({
-        choices: [
+        candidates: [
           {
-            message: {
-              content: JSON.stringify({
-                exams: [
-                  {
-                    examName: "RAS Combined Competitive Exam",
-                    category: "RPSC",
-                    timeLimitMinutes: 180,
-                    questionCount: 150,
-                    negativeMarkingText: "1/3",
-                    aiLanguage: "english",
-                    customPrompt: "SHOULD BE STRIPPED",
-                    cutoffs: { General: 68, OBC: 64, SC: 55, ST: 52, EWS: 63 },
-                    syllabusOutline: "Rajasthan History, Polity, Economy, Geography",
-                    subExams: [
+            content: {
+              parts: [
+                {
+                  text: JSON.stringify({
+                    exams: [
                       {
-                        examName: "RAS Prelims",
+                        examName: "RAS Combined Competitive Exam",
+                        category: "RPSC",
                         timeLimitMinutes: 180,
                         questionCount: 150,
                         negativeMarkingText: "1/3",
-                        syllabusOutline: "Prelims GS",
-                        topics: [{ title: "Rajasthan Polity", unitName: "Polity", weight: 25 }],
+                        aiLanguage: "english",
+                        customPrompt: "SHOULD BE STRIPPED",
+                        cutoffs: { General: 68, OBC: 64, SC: 55, ST: 52, EWS: 63 },
+                        syllabusOutline: "Rajasthan History, Polity, Economy, Geography",
+                        subExams: [
+                          {
+                            examName: "RAS Prelims",
+                            timeLimitMinutes: 180,
+                            questionCount: 150,
+                            negativeMarkingText: "1/3",
+                            syllabusOutline: "Prelims GS",
+                            topics: [{ title: "Rajasthan Polity", unitName: "Polity", weight: 25 }],
+                          },
+                        ],
+                        topics: [{ title: "General Studies", unitName: "GS", weight: 50 }],
                       },
                     ],
-                    topics: [{ title: "General Studies", unitName: "GS", weight: 50 }],
-                  },
-                ],
-              }),
+                  }),
+                },
+              ],
             },
           },
         ],
@@ -336,7 +344,7 @@ test("exam_topics CRUD, topic-wise test generation, difficulty rotation in manua
   await seedOwner(d1);
   const activeUser = { current: { uid: "owner-1", email: OWNER_EMAIL, isAdmin: true } };
   const app = buildTestApp(activeUser);
-  const env = { DB: d1, OWNER_EMAILS: OWNER_EMAIL, GROQ_API_KEY: "test-groq" };
+  const env = { DB: d1, OWNER_EMAILS: OWNER_EMAIL, GEMINI_API_KEY: "test-gemini" };
 
   // Create exam with hard base difficulty and Easy Booster every 2nd test
   const createRes = await app.fetch(
@@ -396,7 +404,7 @@ test("exam_topics CRUD, topic-wise test generation, difficulty rotation in manua
   let callCounter = 0;
   globalThis.fetch = async (_url, init) => {
     const parsedBody = JSON.parse(init.body);
-    seenPrompts.push(parsedBody.messages[1].content);
+    seenPrompts.push(parsedBody.contents[0].parts[0].text);
     callCounter++;
     const items =
       callCounter === 1
@@ -408,7 +416,7 @@ test("exam_topics CRUD, topic-wise test generation, difficulty rotation in manua
             makeSampleQuestion("Who administers the oath of office to the President of India?", "Polity", "3"),
             makeSampleQuestion("Which Schedule of the Constitution allocates seats in Rajya Sabha?", "Polity", "4"),
           ];
-    return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(items) } }] }), {
+    return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(items) }] } }] }), {
       status: 200,
       headers: { "Content-Type": "application/json" },
     });

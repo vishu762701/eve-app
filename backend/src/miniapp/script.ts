@@ -424,7 +424,7 @@ export const MINIAPP_SCRIPT = `
   function renderHub(data) {
     var k = (data && data.kpis) || {};
     var cfg = (data && data.config) || {};
-    var maintBadge = cfg.maintenanceMode ? 'Maintenance ON' : ('AI: ' + (cfg.aiProvider || 'auto'));
+    var maintBadge = cfg.maintenanceMode ? 'Maintenance ON' : ('Gemini: ' + (cfg.aiModel || 'gemini-3.8-flash'));
     setHeader('EVE Admin Control Center', maintBadge + ' · Owner Mode');
 
     var html = '';
@@ -445,7 +445,7 @@ export const MINIAPP_SCRIPT = `
     html += '<div class="tg-section-label">System &amp; Access</div>';
     html += '<div class="tg-card">';
     html += hubRow('ic-indigo', ICONS.analytics, 'Analytics &amp; Health', (k.totalAttempts || 0) + ' attempts · Avg ' + (k.avgScore || 0) + ' · ' + (k.openCrashes || 0) + ' crashes', (k.openCrashes || 0), 'nav-analytics');
-    html += hubRow('ic-slate', ICONS.config, 'Maintenance &amp; AI Config', (cfg.maintenanceMode ? '🔴 Maintenance ON' : '🟢 App Live') + ' · Router: ' + esc(cfg.aiProvider || 'auto'), esc(cfg.aiProvider || 'auto'), 'nav-config');
+    html += hubRow('ic-slate', ICONS.config, 'Maintenance &amp; AI Config', (cfg.maintenanceMode ? '🔴 Maintenance ON' : '🟢 App Live') + ' · Gemini (' + esc(cfg.aiModel || 'gemini-3.8-flash') + ')', esc(cfg.aiThinkingLevel || 'medium'), 'nav-config');
     html += hubRow('ic-red', ICONS.roles, 'Admin Roles', 'Manage team &amp; permissions', (k.adminsCount || 1), 'nav-roles');
     html += hubRow('ic-blue', ICONS.audit, 'Audit Log', 'Categorized admin action history', 'History', 'nav-audit');
     html += '</div>';
@@ -1082,14 +1082,20 @@ export const MINIAPP_SCRIPT = `
         '<option value="live"' + (cfg.defaultPublishMode === 'live' ? ' selected' : '') + '>Live Immediately</option>' +
         '<option value="draft"' + (cfg.defaultPublishMode === 'draft' ? ' selected' : '') + '>Draft</option>' +
       '</select></div></div>' +
-      '<div class="tg-field"><label>AI Provider Router</label><select id="cfgAiProvider" class="tg-select">' +
-        '<option value="auto"' + ((cfg.aiProvider || 'auto') === 'auto' ? ' selected' : '') + '>auto (OpenRouter -> Groq -> OpenAI -> Gemini)</option>' +
-        '<option value="openrouter"' + (cfg.aiProvider === 'openrouter' ? ' selected' : '') + '>openrouter</option>' +
-        '<option value="groq"' + (cfg.aiProvider === 'groq' ? ' selected' : '') + '>groq</option>' +
-        '<option value="openai"' + (cfg.aiProvider === 'openai' ? ' selected' : '') + '>openai</option>' +
-        '<option value="gemini"' + (cfg.aiProvider === 'gemini' ? ' selected' : '') + '>gemini</option>' +
+      '<div class="tg-field"><label>Google Gemini Model</label><select id="cfgAiModelPreset" class="tg-select">' +
+        '<option value="gemini-3.8-flash"' + ((!cfg.aiModel || cfg.aiModel === 'gemini-3.8-flash') ? ' selected' : '') + '>gemini-3.8-flash (Recommended)</option>' +
+        '<option value="gemini-3.6-flash"' + (cfg.aiModel === 'gemini-3.6-flash' ? ' selected' : '') + '>gemini-3.6-flash</option>' +
+        '<option value="gemini-3.5-flash-lite"' + (cfg.aiModel === 'gemini-3.5-flash-lite' ? ' selected' : '') + '>gemini-3.5-flash-lite</option>' +
+        '<option value="gemini-3.1-flash-lite"' + (cfg.aiModel === 'gemini-3.1-flash-lite' ? ' selected' : '') + '>gemini-3.1-flash-lite</option>' +
+        '<option value="__custom__"' + (cfg.aiModel && ['gemini-3.8-flash','gemini-3.6-flash','gemini-3.5-flash-lite','gemini-3.1-flash-lite'].indexOf(cfg.aiModel) === -1 ? ' selected' : '') + '>Custom gemini-* model</option>' +
       '</select></div>' +
-      '<div class="tg-field"><label>AI Model ID Override (optional)</label><input id="cfgAiModel" class="tg-input" value="' + esc(cfg.aiModel || '') + '" placeholder="e.g. llama-3.3-70b-versatile or google/gemini-2.5-pro" /></div>' +
+      '<div class="tg-field"><label>Custom Gemini Model ID (optional)</label><input id="cfgAiModel" class="tg-input" value="' + esc(cfg.aiModel || '') + '" placeholder="e.g. gemini-3.8-flash" /></div>' +
+      '<div class="tg-field"><label>Gemini Thinking Level</label><select id="cfgAiThinkingLevel" class="tg-select">' +
+        '<option value="minimal"' + (cfg.aiThinkingLevel === 'minimal' ? ' selected' : '') + '>minimal (not for 3.8-flash)</option>' +
+        '<option value="low"' + (cfg.aiThinkingLevel === 'low' ? ' selected' : '') + '>low</option>' +
+        '<option value="medium"' + ((!cfg.aiThinkingLevel || cfg.aiThinkingLevel === 'medium') ? ' selected' : '') + '>medium (Default)</option>' +
+        '<option value="high"' + (cfg.aiThinkingLevel === 'high' ? ' selected' : '') + '>high</option>' +
+      '</select></div>' +
       '<div class="tg-field"><label>Official Telegram Channel (@username)</label><input id="cfgTgCh" class="tg-input" value="' + esc(cfg.officialTelegramChannelUsername || '') + '" placeholder="@eve_channel" /></div>' +
       '<div class="tg-field"><label>Official Support (@username)</label><input id="cfgTgSup" class="tg-input" value="' + esc(cfg.officialTelegramSupportUsername || '') + '" placeholder="@eve_support" /></div>' +
       '<button class="tg-btn full" data-act="save-system-config">Save Maintenance &amp; AI Settings</button>' +
@@ -1797,6 +1803,10 @@ export const MINIAPP_SCRIPT = `
     }
     if (act === 'save-system-config') {
       var mBtn = document.querySelector('[data-id="cfgMaint"]');
+      var presetEl = document.getElementById('cfgAiModelPreset');
+      var customEl = document.getElementById('cfgAiModel');
+      var chosenModel = (customEl && customEl.value.trim()) ? customEl.value.trim() : (presetEl && presetEl.value !== '__custom__' ? presetEl.value : '');
+      var thinkEl = document.getElementById('cfgAiThinkingLevel');
       api('/config', {
         method: 'POST',
         body: JSON.stringify({
@@ -1804,8 +1814,9 @@ export const MINIAPP_SCRIPT = `
           maintenanceMessage: document.getElementById('cfgMaintMsg').value,
           minimumSupportedVersionCode: Number(document.getElementById('cfgMinVer').value),
           defaultPublishMode: document.getElementById('cfgPubMode').value,
-          aiProvider: document.getElementById('cfgAiProvider').value,
-          aiModel: document.getElementById('cfgAiModel').value,
+          aiProvider: 'gemini',
+          aiModel: chosenModel,
+          aiThinkingLevel: thinkEl ? thinkEl.value : 'medium',
           officialTelegramChannelUsername: document.getElementById('cfgTgCh').value,
           officialTelegramSupportUsername: document.getElementById('cfgTgSup').value
         })

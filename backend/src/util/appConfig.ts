@@ -7,8 +7,16 @@ export const DEFAULT_MAINTENANCE_MESSAGE =
 export const MAX_MAINTENANCE_MESSAGE_CHARS = 200;
 export const DEFAULT_ANNOUNCEMENT_CHANNEL_NAME = "Announcements";
 
-export const VALID_AI_PROVIDERS = ["auto", "openrouter", "groq", "openai", "gemini"] as const;
-export const CONCRETE_AI_PROVIDERS = ["openrouter", "groq", "openai", "gemini"] as const;
+export const VALID_AI_PROVIDERS = ["gemini"] as const;
+export const GEMINI_MODEL_PRESETS = [
+  "gemini-3.8-flash",
+  "gemini-3.6-flash",
+  "gemini-3.5-flash-lite",
+  "gemini-3.1-flash-lite",
+] as const;
+export const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
+export const VALID_AI_THINKING_LEVELS = ["minimal", "low", "medium", "high"] as const;
+export const DEFAULT_AI_THINKING_LEVEL = "medium" as const;
 export const VALID_MAINTENANCE_TIMER_STYLES = [
   "minimal_bold",
   "digital_units",
@@ -17,20 +25,44 @@ export const VALID_MAINTENANCE_TIMER_STYLES = [
   "soft_pill",
 ] as const;
 export type AiProviderName = (typeof VALID_AI_PROVIDERS)[number];
-export type AiConcreteProviderName = (typeof CONCRETE_AI_PROVIDERS)[number];
+export type AiThinkingLevel = (typeof VALID_AI_THINKING_LEVELS)[number];
 export type MaintenanceBannerType = "info" | "warning";
 export type MaintenanceTimerStyle = (typeof VALID_MAINTENANCE_TIMER_STYLES)[number];
 
-export const DEFAULT_AI_TIMEOUT_MS = 30_000;
+export const DEFAULT_AI_TIMEOUT_MS = 45_000;
 export const MIN_AI_TIMEOUT_MS = 5_000;
 export const MAX_AI_TIMEOUT_MS = 90_000;
 
-export function normalizeAiProvider(raw: unknown): AiProviderName {
-  const val = typeof raw === "string" ? raw.trim().toLowerCase() : "";
-  if ((VALID_AI_PROVIDERS as readonly string[]).includes(val)) {
-    return val as AiProviderName;
+export function isMinimalThinkingUnsupportedModel(model: string | null | undefined): boolean {
+  const clean = typeof model === "string" ? model.trim().toLowerCase() : "";
+  return /^(?:gemini-3\.[78]-flash(?:$|-)|gemini-4(?:$|[.-]))/.test(clean);
+}
+
+export function normalizeAiProvider(_raw: unknown): AiProviderName {
+  return "gemini";
+}
+
+export function normalizeAiModel(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim().slice(0, 160);
+  if (!trimmed || trimmed.includes("/") || /\s/.test(trimmed)) {
+    return "";
   }
-  return "auto";
+  if (!/^gemini-[a-zA-Z0-9._-]+$/.test(trimmed)) {
+    return "";
+  }
+  if (/gemini-2\.[05]/i.test(trimmed)) {
+    return "";
+  }
+  return trimmed;
+}
+
+export function normalizeAiThinkingLevel(raw: unknown): AiThinkingLevel {
+  const val = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if ((VALID_AI_THINKING_LEVELS as readonly string[]).includes(val)) {
+    return val as AiThinkingLevel;
+  }
+  return DEFAULT_AI_THINKING_LEVEL;
 }
 
 export function normalizeMaintenanceBannerType(raw: unknown): MaintenanceBannerType {
@@ -46,49 +78,7 @@ export function normalizeMaintenanceTimerStyle(raw: unknown): MaintenanceTimerSt
   return "minimal_bold";
 }
 
-export function normalizeEnabledProviders(raw: unknown): Record<AiConcreteProviderName, boolean> {
-  const defaults: Record<AiConcreteProviderName, boolean> = {
-    openrouter: true,
-    groq: true,
-    openai: true,
-    gemini: true,
-  };
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    return defaults;
-  }
-  const src = raw as Record<string, unknown>;
-  return {
-    openrouter: src.openrouter !== undefined ? Boolean(src.openrouter) : true,
-    groq: src.groq !== undefined ? Boolean(src.groq) : true,
-    openai: src.openai !== undefined ? Boolean(src.openai) : true,
-    gemini: src.gemini !== undefined ? Boolean(src.gemini) : true,
-  };
-}
-
-export function normalizeFailoverOrder(raw: unknown): AiConcreteProviderName[] {
-  const defaults: AiConcreteProviderName[] = [...CONCRETE_AI_PROVIDERS];
-  if (!Array.isArray(raw)) {
-    return defaults;
-  }
-  const out: AiConcreteProviderName[] = [];
-  const seen = new Set<string>();
-  for (const item of raw) {
-    const val = typeof item === "string" ? item.trim().toLowerCase() : "";
-    if ((CONCRETE_AI_PROVIDERS as readonly string[]).includes(val) && !seen.has(val)) {
-      seen.add(val);
-      out.push(val as AiConcreteProviderName);
-    }
-  }
-  for (const d of defaults) {
-    if (!seen.has(d)) {
-      out.push(d);
-    }
-  }
-  return out;
-}
-
-export function validateAiModelForProvider(
-  provider: AiProviderName,
+export function validateGeminiModel(
   rawModel: unknown
 ): { valid: boolean; value: string; error?: string } {
   if (rawModel === undefined || rawModel === null) {
@@ -107,55 +97,21 @@ export function validateAiModelForProvider(
   if (/\s/.test(model)) {
     return { valid: false, value: "", error: "aiModel cannot contain whitespace" };
   }
-
-  switch (provider) {
-    case "openrouter":
-      if (!/^[a-zA-Z0-9._-]+\/[a-zA-Z0-9._:/-]+$/.test(model)) {
-        return {
-          valid: false,
-          value: "",
-          error: "OpenRouter model ID must use 'provider/model' format (e.g. openrouter/free or meta-llama/llama-3.2-3b-instruct:free)",
-        };
-      }
-      return { valid: true, value: model };
-    case "groq":
-      if (!/^[a-zA-Z0-9._-]+(\/[a-zA-Z0-9._-]+)?$/.test(model)) {
-        return {
-          valid: false,
-          value: "",
-          error: "Groq model ID must look like 'openai/gpt-oss-120b' or 'llama-3.3-70b-versatile'",
-        };
-      }
-      return { valid: true, value: model };
-    case "openai":
-      if (!/^(gpt|o[1-9]|chatgpt)-[a-zA-Z0-9._-]+$/.test(model)) {
-        return {
-          valid: false,
-          value: "",
-          error: "OpenAI model ID must start with 'gpt-', 'o1-', 'o3-', or 'o4-' (e.g. gpt-4o-mini)",
-        };
-      }
-      return { valid: true, value: model };
-    case "gemini":
-      if (!/^gemini-[a-zA-Z0-9._-]+$/.test(model)) {
-        return {
-          valid: false,
-          value: "",
-          error: "Gemini model ID must start with 'gemini-' (e.g. gemini-3.5-flash-lite)",
-        };
-      }
-      return { valid: true, value: model };
-    case "auto":
-    default:
-      if (!/^[a-zA-Z0-9._-]+(\/[a-zA-Z0-9._:/-]+)?$/.test(model)) {
-        return {
-          valid: false,
-          value: "",
-          error: "Model ID contains invalid characters",
-        };
-      }
-      return { valid: true, value: model };
+  if (!/^gemini-[a-zA-Z0-9._-]+$/.test(model)) {
+    return {
+      valid: false,
+      value: "",
+      error: "Gemini model IDs must start with 'gemini-'.",
+    };
   }
+  if (/gemini-2\.[05]/i.test(model)) {
+    return {
+      valid: false,
+      value: "",
+      error: "Gemini 2.0/2.5 models are retired; please choose a gemini-3.* model",
+    };
+  }
+  return { valid: true, value: model };
 }
 
 export function validateHttpsUpdateUrl(raw: unknown): { valid: boolean; value: string; error?: string } {
@@ -318,8 +274,7 @@ export interface NormalizedAppConfig {
   official_telegram_support_username: string;
   ai_provider: AiProviderName;
   ai_model: string;
-  ai_enabled_providers: Record<AiConcreteProviderName, boolean>;
-  ai_failover_order: AiConcreteProviderName[];
+  ai_thinking_level: AiThinkingLevel;
   ai_timeout_ms: number;
   leaderboard_theme: LeaderboardTheme;
   minSupportedVersionCode: number;
@@ -345,8 +300,7 @@ export interface NormalizedAppConfig {
   officialTelegramSupportUsername: string;
   aiProvider: AiProviderName;
   aiModel: string;
-  aiEnabledProviders: Record<AiConcreteProviderName, boolean>;
-  aiFailoverOrder: AiConcreteProviderName[];
+  aiThinkingLevel: AiThinkingLevel;
   aiTimeoutMs: number;
   leaderboardTheme: LeaderboardTheme;
   updated_by?: string;
@@ -488,10 +442,10 @@ export function normalizeAppConfigObject(
   const officialTelegramSupportUsername = tgSupportRes.valid ? tgSupportRes.value : "";
 
   const aiProvider = normalizeAiProvider(src.ai_provider ?? src.aiProvider);
-  const rawAiModel = src.ai_model ?? src.aiModel;
-  const aiModel = typeof rawAiModel === "string" ? rawAiModel.trim().slice(0, 160) : "";
-  const aiEnabledProviders = normalizeEnabledProviders(src.ai_enabled_providers ?? src.aiEnabledProviders);
-  const aiFailoverOrder = normalizeFailoverOrder(src.ai_failover_order ?? src.aiFailoverOrder);
+  const aiModel = normalizeAiModel(src.ai_model ?? src.aiModel);
+  const aiThinkingLevel = normalizeAiThinkingLevel(
+    src.ai_thinking_level ?? src.aiThinkingLevel
+  );
   const rawTimeout = Number(src.ai_timeout_ms ?? src.aiTimeoutMs ?? DEFAULT_AI_TIMEOUT_MS);
   const aiTimeoutMs =
     Number.isFinite(rawTimeout) && rawTimeout >= MIN_AI_TIMEOUT_MS && rawTimeout <= MAX_AI_TIMEOUT_MS
@@ -503,8 +457,16 @@ export function normalizeAppConfigObject(
   const updatedAt = Number.isFinite(updatedAtRaw) && updatedAtRaw > 0 ? Math.floor(updatedAtRaw) : 0;
   const updatedBy = String(rowMeta?.updated_by ?? src.updated_by ?? src.updatedBy ?? "").trim();
 
+  const {
+    ai_enabled_providers: _legacyEnabled1,
+    aiEnabledProviders: _legacyEnabled2,
+    ai_failover_order: _legacyFailover1,
+    aiFailoverOrder: _legacyFailover2,
+    ...cleanSrc
+  } = src;
+
   return {
-    ...src,
+    ...cleanSrc,
     minimum_supported_version_code: minVer,
     latest_version_code: latestVer,
     update_url: updateUrl,
@@ -528,8 +490,7 @@ export function normalizeAppConfigObject(
     official_telegram_support_username: officialTelegramSupportUsername,
     ai_provider: aiProvider,
     ai_model: aiModel,
-    ai_enabled_providers: aiEnabledProviders,
-    ai_failover_order: aiFailoverOrder,
+    ai_thinking_level: aiThinkingLevel,
     ai_timeout_ms: aiTimeoutMs,
     leaderboard_theme: leaderboardTheme,
     minSupportedVersionCode: minVer,
@@ -555,8 +516,7 @@ export function normalizeAppConfigObject(
     officialTelegramSupportUsername,
     aiProvider,
     aiModel,
-    aiEnabledProviders,
-    aiFailoverOrder,
+    aiThinkingLevel,
     aiTimeoutMs,
     leaderboardTheme,
     updated_at: updatedAt,
@@ -568,7 +528,7 @@ export function normalizeAppConfigObject(
 
 /**
  * Student-safe public configuration projection.
- * Strictly excludes AI provider settings, failover lists, timeouts, and admin audit metadata.
+ * Strictly excludes AI provider, model, thinking level, timeouts, and admin audit metadata.
  */
 export function toPublicAppConfig(cfg: NormalizedAppConfig) {
   const now = Date.now();

@@ -241,7 +241,8 @@ export async function handleScheduledTestGeneration(event: ScheduledEvent, env: 
 
   await promoteDueScheduledRoomMessages(env, now, ctx);
 
-  const model = env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+  const cfg = await readAppConfig(db).catch(() => null);
+  const model = cfg?.aiModel || env.GEMINI_MODEL || "gemini-3.8-flash";
   const examCols = await getTableColumns(db, "exams");
   const hasTopicAutoGenCol = examCols.has("topic_auto_gen_enabled");
   const hasLastFullCol = examCols.has("last_full_generated_date");

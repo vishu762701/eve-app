@@ -136,57 +136,38 @@ test("edgeCache caches student GETs, isolates admins, and purges on mutation", a
   assert.equal(mockCache.store.size, 0);
 });
 
-test("aiProviderRouter routes explicitly and fails over automatically in auto mode", async () => {
+test("aiProviderRouter routes exclusively to Gemini with thinkingConfig and key rotation", async () => {
   const calls = [];
   const mockFetch = async (url, init) => {
     const body = JSON.parse(String(init?.body || "{}"));
-    calls.push({ url: String(url), model: body.model });
-    if (String(url).includes("openrouter.ai")) {
-      return new Response("rate limit", { status: 429 });
-    }
-    if (String(url).includes("api.groq.com")) {
-      return new Response("upstream error", { status: 503 });
+    const headers = init?.headers || {};
+    calls.push({ url: String(url), key: headers["x-goog-api-key"], body });
+    if (headers["x-goog-api-key"] === "bad-gem-key") {
+      return new Response("invalid api key", { status: 401 });
     }
     return new Response(
       JSON.stringify({
-        choices: [{ message: { content: createSampleMcqJson("AutoRecovered", 2) } }],
+        candidates: [{ content: { parts: [{ text: createSampleMcqJson("GeminiDirect", 2) }] } }],
       }),
       { status: 200, headers: { "Content-Type": "application/json" } }
     );
   };
 
   const env = {
-    OPENROUTER_API_KEY: "or-key-123456",
-    GROQ_API_KEY: "groq-key-123456",
-    OPENAI_API_KEY: "openai-key-123456",
+    GEMINI_API_KEY: "bad-gem-key",
+    GEMINI_API_KEY_1: "good-gem-key",
   };
 
-  const autoRes = await generateQuestionsWithRouter(env, "SSC CGL", "Polity", 2, "", mockFetch, {
-    aiProvider: "auto",
+  const gemRes = await generateQuestionsWithRouter(env, "SSC CGL", "Polity", 2, "", mockFetch, {
+    aiModel: "gemini-3.8-flash",
+    aiThinkingLevel: "high",
   });
-  assert.equal(autoRes.provider, "openai");
-  assert.equal(autoRes.questions.length, 2);
-  assert.ok(calls.some((c) => c.url.includes("openrouter.ai")));
-  assert.ok(calls.some((c) => c.url.includes("api.groq.com")));
-
-  // Explicit Groq routing
-  const groqOnlyFetch = async (url, init) => {
-    const body = JSON.parse(String(init?.body || "{}"));
-    assert.ok(String(url).includes("api.groq.com"));
-    assert.equal(body.model, "llama-3.3-70b-versatile");
-    return new Response(
-      JSON.stringify({
-        choices: [{ message: { content: createSampleMcqJson("GroqDirect", 1) } }],
-      }),
-      { status: 200, headers: { "Content-Type": "application/json" } }
-    );
-  };
-  const groqRes = await generateQuestionsWithRouter(env, "UPSC", "History", 1, "", groqOnlyFetch, {
-    aiProvider: "groq",
-    aiModel: "llama-3.3-70b-versatile",
-  });
-  assert.equal(groqRes.provider, "groq");
-  assert.equal(groqRes.model, "llama-3.3-70b-versatile");
+  assert.equal(gemRes.provider, "gemini");
+  assert.equal(gemRes.model, "gemini-3.8-flash");
+  assert.equal(gemRes.questions.length, 2);
+  assert.ok(calls.some((c) => c.url.includes("gemini-3.8-flash") && c.key === "bad-gem-key"));
+  assert.ok(calls.some((c) => c.url.includes("gemini-3.8-flash") && c.key === "good-gem-key"));
+  assert.equal(calls[1].body.generationConfig.thinkingConfig.thinkingLevel, "HIGH");
 });
 
 test("Paper-Setter prompt rubric and filterDuplicateQuestions deduplicate normalized & hashed stems", async () => {
@@ -415,7 +396,7 @@ test("telegramWebhook verifies secret & owner ID, runs commands, uploads banner 
       assert.equal(tgCalls.length, 0);
       assert.equal((await readAppConfig(db)).maintenanceMode, false);
 
-      // 3. Owner /maintenance on + /model groq llama-3.3-70b-versatile
+      // 3. Owner /maintenance on + /model gemini-3.8-flash high
       await app.request("/api/telegram/webhook", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": "secret-abc-999" },
@@ -424,13 +405,14 @@ test("telegramWebhook verifies secret & owner ID, runs commands, uploads banner 
       await app.request("/api/telegram/webhook", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": "secret-abc-999" },
-        body: JSON.stringify({ message: { from: { id: 9001 }, chat: { id: 9001 }, text: "/model groq llama-3.3-70b-versatile" } }),
+        body: JSON.stringify({ message: { from: { id: 9001 }, chat: { id: 9001 }, text: "/model gemini-3.8-flash high" } }),
       });
       const cfg = await readAppConfig(db);
       assert.equal(cfg.maintenanceMode, true);
       assert.equal(cfg.maintenanceMessage, "Bot test");
-      assert.equal(cfg.aiProvider, "groq");
-      assert.equal(cfg.aiModel, "llama-3.3-70b-versatile");
+      assert.equal(cfg.aiProvider, "gemini");
+      assert.equal(cfg.aiModel, "gemini-3.8-flash");
+      assert.equal(cfg.aiThinkingLevel, "high");
 
       // 4. Owner /assemble Railway NTPC -> draft with Publish button -> callback publishes live
       await app.request("/api/telegram/webhook", {
@@ -549,7 +531,7 @@ test("Telegram Mini App HMAC-SHA256 verification and API routes enforce owner ac
     assert.equal(okRes.status, 200);
     const okBody = await okRes.json();
     assert.equal(okBody.success, true);
-    assert.equal(okBody.data.config.aiProvider, "auto");
+    assert.equal(okBody.data.config.aiProvider, "gemini");
   });
 });
 
@@ -606,7 +588,7 @@ test("Mini App routes use D1 read session + single db.batch([...]) round-trip an
       lastBatchCount = stmts.length;
       return stmts.map((s) => {
         if (String(s._sql).includes("app_content")) {
-          return { success: true, results: [{ body: JSON.stringify({ aiProvider: "groq", aiModel: "llama-3.3-70b-versatile" }) }] };
+          return { success: true, results: [{ body: JSON.stringify({ aiProvider: "gemini", aiModel: "gemini-3.6-flash", aiThinkingLevel: "low" }) }] };
         }
         return { success: true, results: [{ c: 42 }] };
       });
@@ -636,7 +618,8 @@ test("Mini App routes use D1 read session + single db.batch([...]) round-trip an
   assert.equal(overviewRes.status, 200);
   const body = await overviewRes.json();
   assert.equal(body.data.kpis.totalExams, 42);
-  assert.equal(body.data.config.aiProvider, "groq");
+  assert.equal(body.data.config.aiProvider, "gemini");
+  assert.equal(body.data.config.aiModel, "gemini-3.6-flash");
   assert.deepEqual(sessionModes, ["first-unconstrained"]);
   assert.equal(batchCalls, 1);
   assert.equal(lastBatchCount, 12);

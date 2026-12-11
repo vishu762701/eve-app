@@ -857,7 +857,7 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                     String maintMsg = latest != null ? latest.maintenanceMessage : "";
                     String pubMode = latest != null && !TextUtils.isEmpty(latest.defaultPublishMode) ? latest.defaultPublishMode : "paused";
                     String supportUser = latest != null ? latest.officialTelegramSupportUsername : "";
-                    String aiProv = latest != null && !TextUtils.isEmpty(latest.aiProvider) ? latest.aiProvider : "auto";
+                    String aiProv = "gemini";
                     String aiMod = latest != null ? latest.aiModel : "";
                     EveAdminModels.AppConfigModel updated = repo.updateAppConfig(
                             token, minVer, maint, maintMsg, pubMode, nextChannel, supportUser, aiProv, aiMod);

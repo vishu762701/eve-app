@@ -140,7 +140,7 @@ test("manual & topic runs NEVER block nightly full cron and topic tests get topi
   await seedOwner(d1);
   const activeUser = { current: { uid: "owner-1", email: OWNER_EMAIL, isAdmin: true } };
   const app = buildApp(activeUser);
-  const env = { DB: d1, OWNER_EMAILS: OWNER_EMAIL, GROQ_API_KEY: "test-groq" };
+  const env = { DB: d1, OWNER_EMAILS: OWNER_EMAIL, GEMINI_API_KEY: "test-gemini" };
 
   // Create leaf exam with live publish mode and auto-gen enabled at 00:00
   const createRes = await app.fetch(
@@ -179,7 +179,7 @@ test("manual & topic runs NEVER block nightly full cron and topic tests get topi
       makeQ(`Unique grammar question alpha ${qSeq} on conditional clauses?`, "Tenses & Verb Forms", `${qSeq}a`),
       makeQ(`Unique grammar question beta ${qSeq + 1} on subjunctive mood?`, "Tenses & Verb Forms", `${qSeq}b`),
     ];
-    return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(batch) } }] }), {
+    return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(batch) }] } }] }), {
       status: 200,
       headers: { "Content-Type": "application/json" },
     });
@@ -250,7 +250,7 @@ test("exact pattern count top-up retries and forces incomplete test to draft + n
   await seedOwner(d1);
   const activeUser = { current: { uid: "owner-1", email: OWNER_EMAIL, isAdmin: true } };
   const app = buildApp(activeUser);
-  const env = { DB: d1, OWNER_EMAILS: OWNER_EMAIL, GROQ_API_KEY: "test-groq" };
+  const env = { DB: d1, OWNER_EMAILS: OWNER_EMAIL, GEMINI_API_KEY: "test-gemini" };
 
   const createRes = await app.fetch(
     new Request("https://example.test/api/exams", {
@@ -287,15 +287,19 @@ test("exact pattern count top-up retries and forces incomplete test to draft + n
       // Initial returns 4 items, 1 is duplicate of q-dup -> leaves 3/4
       return new Response(
         JSON.stringify({
-          choices: [
+          candidates: [
             {
-              message: {
-                content: JSON.stringify([
-                  makeQ("Who is the constitutional head of India?", "Polity", "dup"),
-                  makeQ("Which Article guarantees Equality before Law in India?", "Polity", "1"),
-                  makeQ("Under which Schedule are Official Languages listed?", "Polity", "2"),
-                  makeQ("How many members are nominated to Rajya Sabha?", "Polity", "3"),
-                ]),
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify([
+                      makeQ("Who is the constitutional head of India?", "Polity", "dup"),
+                      makeQ("Which Article guarantees Equality before Law in India?", "Polity", "1"),
+                      makeQ("Under which Schedule are Official Languages listed?", "Polity", "2"),
+                      makeQ("How many members are nominated to Rajya Sabha?", "Polity", "3"),
+                    ]),
+                  },
+                ],
               },
             },
           ],
@@ -306,7 +310,7 @@ test("exact pattern count top-up retries and forces incomplete test to draft + n
     // Top-up also returns duplicate -> final stays 3/4 < 4
     return new Response(
       JSON.stringify({
-        choices: [{ message: { content: JSON.stringify([makeQ("Who is the constitutional head of India?", "Polity", "dup2")]) } }],
+        candidates: [{ content: { parts: [{ text: JSON.stringify([makeQ("Who is the constitutional head of India?", "Polity", "dup2")]) }] } }],
       }),
       { status: 200, headers: { "Content-Type": "application/json" } }
     );
@@ -342,7 +346,7 @@ test("3-attempt backoff auto-pauses schedule and sends Telegram owner alert, the
   const env = {
     DB: d1,
     OWNER_EMAILS: OWNER_EMAIL,
-    GROQ_API_KEY: "test-groq",
+    GEMINI_API_KEY: "test-gemini",
     TELEGRAM_BOT_TOKEN: "bot-token",
     TELEGRAM_OWNER_ID: "999888",
   };
@@ -431,7 +435,7 @@ test("/api/admin/exams/:id/health, topicCount in /api/exams & /dashboard, and fi
   await seedOwner(d1);
   const activeUser = { current: { uid: "owner-1", email: OWNER_EMAIL, isAdmin: true } };
   const app = buildApp(activeUser);
-  const env = { DB: d1, OWNER_EMAILS: OWNER_EMAIL, GROQ_API_KEY: "test-groq" };
+  const env = { DB: d1, OWNER_EMAILS: OWNER_EMAIL, GEMINI_API_KEY: "test-gemini" };
 
   const createRes = await app.fetch(
     new Request("https://example.test/api/exams", {
@@ -491,7 +495,7 @@ test("/api/admin/exams/:id/health, topicCount in /api/exams & /dashboard, and fi
     const items = Array.from({ length: 20 }, (_, i) =>
       makeQ(`Topic practice question ${seq}-${i} on exam concept ${seq * 100 + i}?`, "General", `${seq}_${i}`)
     );
-    return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(items) } }] }), {
+    return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(items) }] } }] }), {
       status: 200,
       headers: { "Content-Type": "application/json" },
     });

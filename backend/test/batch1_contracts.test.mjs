@@ -34,7 +34,7 @@ test("Batch 1: Config defaults to Draft, separates public vs admin config, and v
   assert.equal(initial.defaultPublishMode, "draft");
   const publicInitial = toPublicAppConfig(initial);
   assert.equal("aiProvider" in publicInitial, false);
-  assert.equal("aiFailoverOrder" in publicInitial, false);
+  assert.equal("aiThinkingLevel" in publicInitial, false);
   assert.equal("aiTimeoutMs" in publicInitial, false);
   assert.equal("updatedBy" in publicInitial, false);
 
@@ -80,17 +80,24 @@ test("Batch 1: Config defaults to Draft, separates public vs admin config, and v
   });
   assert.equal(res.status, 400);
 
-  // Reject disabling all AI providers
+  // Reject non-Gemini AI provider and non-gemini-* model override
   res = await ownerApp.request("http://localhost/api/admin/config", {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      aiEnabledProviders: { openrouter: false, groq: false, openai: false, gemini: false },
-    }),
+    body: JSON.stringify({ aiProvider: "groq" }),
   });
   assert.equal(res.status, 400);
 
-  // Valid update with @-prefixed Telegram username, ETA, bannerType, version codes, AI config
+  res = await ownerApp.request("http://localhost/api/admin/config", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ aiModel: "gpt-4o-mini" }),
+  });
+  assert.equal(res.status, 400);
+  const badModelJson = await res.json();
+  assert.equal(badModelJson.error, "Gemini model IDs must start with 'gemini-'.");
+
+  // Valid update with @-prefixed Telegram username, ETA, bannerType, version codes, Gemini AI config
   res = await ownerApp.request("http://localhost/api/admin/config", {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
@@ -107,9 +114,9 @@ test("Batch 1: Config defaults to Draft, separates public vs admin config, and v
       defaultPublishMode: "live",
       officialTelegramChannelUsername: "@eve_announcements",
       officialTelegramSupportUsername: "@eve_support_desk",
-      aiProvider: "groq",
-      aiModel: "openai/gpt-oss-120b",
-      aiFailoverOrder: ["groq", "openrouter", "gemini", "openai"],
+      aiProvider: "gemini",
+      aiModel: "gemini-3.8-flash",
+      aiThinkingLevel: "high",
       aiTimeoutMs: 20000,
     }),
   });
@@ -125,7 +132,9 @@ test("Batch 1: Config defaults to Draft, separates public vs admin config, and v
   assert.equal(adminCfg.minSupportedVersionCode, 10);
   assert.equal(adminCfg.maintenanceEta, "Back by 9:00 PM IST");
   assert.equal(adminCfg.maintenanceBannerType, "warning");
-  assert.deepEqual(adminCfg.aiFailoverOrder, ["groq", "openrouter", "gemini", "openai"]);
+  assert.equal(adminCfg.aiProvider, "gemini");
+  assert.equal(adminCfg.aiModel, "gemini-3.8-flash");
+  assert.equal(adminCfg.aiThinkingLevel, "high");
   assert.equal(adminCfg.aiTimeoutMs, 20000);
   assert.equal(typeof adminCfg.configuredSecrets.gemini, "boolean");
 
@@ -135,6 +144,7 @@ test("Batch 1: Config defaults to Draft, separates public vs admin config, and v
   assert.equal(pub.maintenanceMode, true);
   assert.equal(pub.maintenanceEta, "Back by 9:00 PM IST");
   assert.equal("aiProvider" in pub, false);
+  assert.equal("aiThinkingLevel" in pub, false);
   assert.equal("configuredSecrets" in pub, false);
 
   // Maintenance middleware blocks student sync & attempts with MAINTENANCE_ACTIVE, allows admin bypass

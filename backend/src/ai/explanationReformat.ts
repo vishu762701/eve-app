@@ -1,11 +1,13 @@
 import { Env } from "../types";
 import {
+  buildGeminiThinkingConfig,
   getGeminiApiKeys,
   getModelChain,
   classifyGeminiError,
   GeminiProviderError,
   GeminiErrorCode,
 } from "./generator";
+import { readAppConfig } from "../util/appConfig";
 import { trackGeminiCall } from "../util/usageTracker";
 
 export interface ReformatExplanationInput {
@@ -128,7 +130,11 @@ export async function reformatExplanationWithAi(
     );
   }
 
-  const modelChain = getModelChain(env);
+  const cfg = env.DB ? await readAppConfig(env.DB).catch(() => null) : null;
+  const baseChain = getModelChain(env);
+  const preferred = cfg?.aiModel?.trim();
+  const modelChain = preferred ? [preferred, ...baseChain.filter((m) => m !== preferred)] : baseChain;
+  const thinkingLevel = cfg?.aiThinkingLevel;
   const prompt = buildReformatPrompt(input);
   const correlationId = crypto.randomUUID();
   let lastError: any = null;
@@ -149,8 +155,11 @@ export async function reformatExplanationWithAi(
           },
           body: JSON.stringify({
             contents: [{ parts: [{ text: prompt }] }],
+            generationConfig: {
+              thinkingConfig: buildGeminiThinkingConfig(model, thinkingLevel),
+            },
           }),
-          signal: AbortSignal.timeout(20_000),
+          signal: AbortSignal.timeout(cfg?.aiTimeoutMs || 20_000),
         });
 
         if (!res.ok) {

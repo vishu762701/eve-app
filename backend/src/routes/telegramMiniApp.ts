@@ -6,7 +6,7 @@
 // ============================================================================
 
 import { Hono } from "hono";
-import { parseAndValidateQuestions } from "../ai/generator";
+import { getGeminiApiKeys, parseAndValidateQuestions } from "../ai/generator";
 import { ALL_ADMIN_RIGHTS, AdminRight, getOwnerEmails, isOwnerEmail } from "../auth";
 import { renderMiniAppHtml } from "../miniapp/template";
 import { cascadeDeleteRecord, deletionInfo } from "../services/deletion";
@@ -21,10 +21,12 @@ import { isTelegramOwner } from "../services/telegramAdminAlerts";
 import { AssetStorage } from "../storage";
 import { AuthUser, Env, ExamRow, GeneratedTestRow, HomeBannerRow, PremiumOrderRow, QuestionReportRow, QuestionRow } from "../types";
 import {
+  normalizeAiProvider,
   normalizeAppConfigObject,
   readAppConfig,
   sanitizeTelegramAtUsername,
-  VALID_AI_PROVIDERS,
+  VALID_AI_THINKING_LEVELS,
+  validateGeminiModel,
 } from "../util/appConfig";
 import { prepareAdminAuditLog, runBatch } from "../util/auditLog";
 import {
@@ -259,13 +261,26 @@ telegramMiniAppApi.post("/config", async (c) => {
   }
   if (typeof body.aiProvider === "string") {
     const prov = body.aiProvider.trim().toLowerCase();
-    if (!(VALID_AI_PROVIDERS as readonly string[]).includes(prov)) return c.json({ success: false, error: "Invalid AI provider" }, 400);
-    patch.ai_provider = prov;
-    patch.aiProvider = prov;
+    if (prov && prov !== "gemini" && prov !== "auto") {
+      return c.json({ success: false, error: "Only 'gemini' AI provider is supported" }, 400);
+    }
   }
+  patch.ai_provider = normalizeAiProvider("gemini");
+  patch.aiProvider = patch.ai_provider;
+
   if (typeof body.aiModel === "string") {
-    patch.ai_model = body.aiModel.trim().slice(0, 160);
-    patch.aiModel = patch.ai_model;
+    const modelCheck = validateGeminiModel(body.aiModel);
+    if (!modelCheck.valid) return c.json({ success: false, error: modelCheck.error || "Invalid Gemini model" }, 400);
+    patch.ai_model = modelCheck.value;
+    patch.aiModel = modelCheck.value;
+  }
+  if (typeof body.aiThinkingLevel === "string") {
+    const lvl = body.aiThinkingLevel.trim().toLowerCase();
+    if (!(VALID_AI_THINKING_LEVELS as readonly string[]).includes(lvl)) {
+      return c.json({ success: false, error: `Invalid thinkingLevel; must be one of: ${VALID_AI_THINKING_LEVELS.join(", ")}` }, 400);
+    }
+    patch.ai_thinking_level = lvl;
+    patch.aiThinkingLevel = lvl;
   }
   if (typeof body.officialTelegramChannelUsername === "string") {
     const parsed = sanitizeTelegramAtUsername(body.officialTelegramChannelUsername);
@@ -292,6 +307,12 @@ telegramMiniAppApi.post("/config", async (c) => {
     aiProvider: nextNorm.aiProvider,
     ai_model: nextNorm.aiModel,
     aiModel: nextNorm.aiModel,
+    ai_thinking_level: nextNorm.aiThinkingLevel,
+    aiThinkingLevel: nextNorm.aiThinkingLevel,
+    ai_enabled_providers: null,
+    aiEnabledProviders: null,
+    ai_failover_order: null,
+    aiFailoverOrder: null,
     official_telegram_channel_username: nextNorm.officialTelegramChannelUsername,
     officialTelegramChannelUsername: nextNorm.officialTelegramChannelUsername,
     official_telegram_support_username: nextNorm.officialTelegramSupportUsername,
@@ -1871,7 +1892,7 @@ telegramMiniAppApi.get("/analytics-health", async (c) => {
 
   const uRow = usageRows?.[0] || {};
   const hasVault = Boolean(c.env.TELEGRAM_BOT_TOKEN?.trim() && c.env.TELEGRAM_MEDIA_CHANNEL_ID?.trim());
-  const hasAi = Boolean(c.env.OPENROUTER_API_KEY || c.env.GROQ_API_KEY || c.env.OPENAI_API_KEY || c.env.GEMINI_API_KEY || c.env.GEMINI_API_KEYS);
+  const hasAi = getGeminiApiKeys(c.env).length > 0;
 
   return c.json({
     success: true,

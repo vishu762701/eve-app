@@ -36,7 +36,6 @@ import org.telegram.ui.ActionBar.BottomSheet;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Cells.RadioButtonCell;
-import org.telegram.ui.Cells.TextCheckCell;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.EditTextBoldCursor;
 import org.telegram.ui.Components.IconBackgroundColors;
@@ -50,7 +49,6 @@ import org.telegram.ui.SettingsActivity;
 
 import java.util.ArrayList;
 import java.util.Calendar;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -193,20 +191,11 @@ public final class EveAdminConfigSubScreens {
         }
     }
 
-    private static String providerDisplayName(String key) {
-        if ("openrouter".equals(key)) return "OpenRouter";
-        if ("groq".equals(key)) return "Groq";
-        if ("openai".equals(key)) return "OpenAI";
-        if ("gemini".equals(key)) return "Gemini";
-        return "Auto Failover";
-    }
-
-    private static String modelPlaceholderForProvider(String provider) {
-        if ("openrouter".equals(provider)) return "e.g. openrouter/free";
-        if ("groq".equals(provider)) return "e.g. llama-3.3-70b-versatile";
-        if ("openai".equals(provider)) return "e.g. gpt-4o-mini";
-        if ("gemini".equals(provider)) return "e.g. gemini-2.5-flash";
-        return "Default chain (or model ID)";
+    private static String formatThinkingLevelName(String level) {
+        if ("minimal".equalsIgnoreCase(level)) return "Minimal";
+        if ("low".equalsIgnoreCase(level)) return "Low";
+        if ("high".equalsIgnoreCase(level)) return "High";
+        return "Medium";
     }
 
     // =========================================================================
@@ -1472,14 +1461,29 @@ public final class EveAdminConfigSubScreens {
     }
 
     // =========================================================================
-    // Sub-Screen 4 — AI Test Factory
+    // Sub-Screen 4 — AI Test Factory (Gemini AI Engine)
     // =========================================================================
     public static final class AiFactorySubFragment extends BaseFragment {
-        private static final int ID_PRIMARY_MODE = 401;
+        private static final int ID_MODEL_PRESET = 401;
+        private static final int ID_THINKING_LEVEL = 402;
+        private static final int ID_FALLBACK_CHAIN = 403;
         private static final int ID_MODEL_INPUT = 410;
         private static final int ID_TIMEOUT_PICKER = 411;
-        private static final int ID_PROVIDER_BASE = 420;
-        private static final int ID_TEST_ALL = 450;
+        private static final int ID_TEST_GEMINI = 450;
+
+        private static final String DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
+        private static final String[] GEMINI_PRESET_MODELS = new String[] {
+                "gemini-3.8-flash",
+                "gemini-3.6-flash",
+                "gemini-3.5-flash-lite",
+                "gemini-3.1-flash-lite"
+        };
+        private static final String[] GEMINI_PRESET_SUBS = new String[] {
+                "Best Quality (Recommended • Free Tier)",
+                "Balanced Speed & Quality (Free Tier)",
+                "Fastest Lite • High Quota (Free Tier)",
+                "Ultra-Lite Extraction (Free Tier)"
+        };
 
         private final EveAdminModels.AppConfigModel baseline;
         private final OnConfigSaved onSaved;
@@ -1489,25 +1493,34 @@ public final class EveAdminConfigSubScreens {
         private LinearLayout modelCard;
         private EditTextBoldCursor modelInput;
 
-        private String aiProvider;
         private String aiModel;
-        private final Map<String, Boolean> enabledProviders = new LinkedHashMap<>();
-        private final List<String> failoverOrder = new ArrayList<>();
+        private String aiThinkingLevel;
+        private boolean customModelMode;
         private int timeoutMs;
         private boolean saving = false;
-        private boolean testingAll = false;
-        private String testingProvider = "";
-        private final Map<String, String> lastTestStatus = new LinkedHashMap<>();
+        private boolean testingConnection = false;
+        private String lastTestStatus = "";
         private boolean destroyed = false;
 
         public AiFactorySubFragment(EveAdminModels.AppConfigModel cfg, OnConfigSaved onSaved) {
             this.baseline = cfg != null ? cfg : new EveAdminModels.AppConfigModel(1, false, "", "draft");
             this.onSaved = onSaved;
-            this.aiProvider = this.baseline.aiProvider;
-            this.aiModel = this.baseline.aiModel;
-            this.enabledProviders.putAll(this.baseline.aiEnabledProviders);
-            this.failoverOrder.addAll(this.baseline.aiFailoverOrder);
+            this.aiModel = this.baseline.aiModel != null ? this.baseline.aiModel : "";
+            this.customModelMode = !TextUtils.isEmpty(this.aiModel) && !isPresetModel(this.aiModel);
+            this.aiThinkingLevel = EveAdminModels.AppConfigModel.normalizeThinkingLevel(this.baseline.aiThinkingLevel);
             this.timeoutMs = this.baseline.aiTimeoutMs;
+        }
+
+        private static boolean isPresetModel(String model) {
+            if (TextUtils.isEmpty(model)) return false;
+            for (String preset : GEMINI_PRESET_MODELS) {
+                if (preset.equalsIgnoreCase(model.trim())) return true;
+            }
+            return false;
+        }
+
+        private String effectiveModel() {
+            return !TextUtils.isEmpty(aiModel) ? aiModel : DEFAULT_GEMINI_MODEL;
         }
 
         @Override public boolean onFragmentCreate() { return EveAdminConfig.isAdminAvailable() && super.onFragmentCreate(); }
@@ -1523,7 +1536,7 @@ public final class EveAdminConfigSubScreens {
             setHasOwnBackground(true);
             Theme.ResourcesProvider rp = getResourceProvider();
 
-            modelInput = createInput(context, rp, modelPlaceholderForProvider(aiProvider),
+            modelInput = createInput(context, rp, "e.g. gemini-3.8-flash",
                     aiModel, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
             modelInput.setSingleLine(true);
             modelInput.setFilters(new InputFilter[]{new InputFilter.LengthFilter(160)});
@@ -1535,7 +1548,7 @@ public final class EveAdminConfigSubScreens {
                     updateSubtitle();
                 }
             });
-            modelCard = createLabeledInputCard(context, rp, "Model Override (Optional)", modelInput);
+            modelCard = createLabeledInputCard(context, rp, "Custom Model ID (gemini-*)", modelInput);
 
             chrome = EveAdminUiChrome.setup(
                     this, context, simpleActionBar, getBaseSimpleGlass(), glassEngine, rp,
@@ -1557,10 +1570,10 @@ public final class EveAdminConfigSubScreens {
         }
 
         private boolean isDirty() {
-            return !aiProvider.equals(baseline.aiProvider)
-                    || !aiModel.equals(baseline.aiModel)
-                    || !enabledProviders.equals(baseline.aiEnabledProviders)
-                    || !failoverOrder.equals(baseline.aiFailoverOrder)
+            String baseModel = baseline.aiModel != null ? baseline.aiModel : "";
+            String baseThinking = baseline.aiThinkingLevel != null ? baseline.aiThinkingLevel : "medium";
+            return !aiModel.equals(baseModel)
+                    || !aiThinkingLevel.equals(baseThinking)
                     || timeoutMs != baseline.aiTimeoutMs;
         }
 
@@ -1568,7 +1581,7 @@ public final class EveAdminConfigSubScreens {
             if (simpleActionBar == null) return;
             simpleActionBar.setSubtitle(isDirty()
                     ? "Unsaved changes"
-                    : (providerDisplayName(aiProvider) + " • " + (timeoutMs / 1000) + "s timeout"));
+                    : (effectiveModel() + " • " + formatThinkingLevelName(aiThinkingLevel) + " • " + (timeoutMs / 1000) + "s"));
         }
 
         @Override public boolean onBackPressed(boolean invoked) {
@@ -1584,111 +1597,100 @@ public final class EveAdminConfigSubScreens {
             else finishFragment();
         }
 
-        private String formatFailoverChainLabel() {
-            StringBuilder sb = new StringBuilder();
-            for (int i = 0; i < failoverOrder.size(); i++) {
-                String p = failoverOrder.get(i);
-                if (!Boolean.TRUE.equals(enabledProviders.get(p))) {
-                    continue;
-                }
-                if (sb.length() > 0) sb.append(" -> ");
-                sb.append(providerDisplayName(p));
+        private String thinkingLevelSubtitle(String model) {
+            if ("minimal".equals(aiThinkingLevel)
+                    && EveAdminModels.AppConfigModel.isMinimalThinkingUnsupportedModel(model)) {
+                return "Minimal (runs as Low on 3.8 Flash)";
             }
-            return sb.length() > 0 ? sb.toString() : "No enabled providers";
+            if ("medium".equals(aiThinkingLevel)) {
+                return "Balanced • Recommended for exam MCQs";
+            }
+            if ("minimal".equals(aiThinkingLevel)) {
+                return "Near-off thinking • Lite / 3.6 models only";
+            }
+            if ("low".equals(aiThinkingLevel)) {
+                return "Fastest • Lowest latency & token use";
+            }
+            return "Deepest reasoning • Slower (best with 60s+ timeout)";
         }
 
-        private String buildProviderSummary(String provider, boolean enabled, boolean hasSecret) {
-            if (lastTestStatus.containsKey(provider)) {
-                return lastTestStatus.get(provider);
+        private String buildFallbackChainSubtitle(String selectedModel) {
+            List<String> chain = new ArrayList<>();
+            chain.add(selectedModel);
+            for (String fallback : new String[]{"gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"}) {
+                if (!chain.contains(fallback)) {
+                    chain.add(fallback);
+                }
             }
-            if (!enabled) {
-                return hasSecret ? "Disabled" : "Disabled • Secret Missing";
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < chain.size(); i++) {
+                if (i > 0) sb.append(" -> ");
+                sb.append(chain.get(i));
             }
-            return hasSecret ? "Ready • Enabled" : "Secret Missing";
+            sb.append(" (GEMINI_API_KEY)");
+            return sb.toString();
         }
 
         private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
             EveAdminUiChrome.addTopSpace(items);
-            items.add(UItem.asHeader("Routing & Timeout"));
-            String modeSub = "auto".equals(aiProvider)
-                    ? formatFailoverChainLabel()
-                    : ("Pinned to " + providerDisplayName(aiProvider));
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_PRIMARY_MODE, IconBackgroundColors.BLUE_DEEP.top, IconBackgroundColors.BLUE_DEEP.bottom,
-                    R.drawable.msg_bot, "Primary Strategy",
-                    modeSub, providerDisplayName(aiProvider)));
-            items.add(UItem.asCustom(ID_MODEL_INPUT, modelCard));
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_TIMEOUT_PICKER, IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
-                    R.drawable.msg_recent, "Per-Provider Timeout",
-                    "Request limit before failover", (timeoutMs / 1000) + "s"));
-            items.add(UItem.asShadow(null));
+            String activeModel = effectiveModel();
+            boolean isDefault = TextUtils.isEmpty(aiModel) || DEFAULT_GEMINI_MODEL.equalsIgnoreCase(aiModel);
 
-            items.add(UItem.asHeader("Providers & Failover Order"));
-            for (int i = 0; i < failoverOrder.size(); i++) {
-                String p = failoverOrder.get(i);
-                boolean en = Boolean.TRUE.equals(enabledProviders.get(p));
-                boolean hasSecret = baseline.hasConfiguredSecret(p);
-                int topColor;
-                int bottomColor;
-                if (!en) {
-                    topColor = IconBackgroundColors.GRAY.top;
-                    bottomColor = IconBackgroundColors.GRAY.bottom;
-                } else if (!hasSecret) {
-                    topColor = IconBackgroundColors.ORANGE.top;
-                    bottomColor = IconBackgroundColors.ORANGE.bottom;
-                } else if (i == 0) {
-                    topColor = IconBackgroundColors.GREEN.top;
-                    bottomColor = IconBackgroundColors.GREEN.bottom;
-                } else {
-                    topColor = IconBackgroundColors.CYAN.top;
-                    bottomColor = IconBackgroundColors.CYAN.bottom;
-                }
-                String badge;
-                if (p.equals(testingProvider)) {
-                    badge = "Pinging...";
-                } else if (!en) {
-                    badge = "Off";
-                } else if (p.equals(aiProvider)) {
-                    badge = "Pinned";
-                } else if (i == 0 && "auto".equals(aiProvider)) {
-                    badge = "Primary";
-                } else {
-                    badge = "Ready";
-                }
-                items.add(SettingsActivity.SettingCell.Factory.of(
-                        ID_PROVIDER_BASE + i,
-                        topColor, bottomColor,
-                        R.drawable.msg_settings,
-                        "#" + (i + 1) + " " + providerDisplayName(p),
-                        buildProviderSummary(p, en, hasSecret),
-                        badge));
+            items.add(UItem.asHeader("Gemini AI Engine"));
+            String modelSub = customModelMode
+                    ? ("Custom: " + (TextUtils.isEmpty(aiModel) ? "(enter gemini-* below)" : aiModel))
+                    : (isDefault ? "Best Quality (Recommended • Free Tier)" : "Active Google Gemini model");
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_MODEL_PRESET, IconBackgroundColors.BLUE_DEEP.top, IconBackgroundColors.BLUE_DEEP.bottom,
+                    R.drawable.msg_bot, "Gemini Model",
+                    modelSub, customModelMode ? "Custom" : activeModel));
+            if (customModelMode) {
+                items.add(UItem.asCustom(ID_MODEL_INPUT, modelCard));
             }
             items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_TEST_ALL,
-                    IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
+                    ID_THINKING_LEVEL, IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
+                    R.drawable.msg_settings, "Thinking Level",
+                    thinkingLevelSubtitle(activeModel), formatThinkingLevelName(aiThinkingLevel)));
+            boolean hasSecret = baseline.hasConfiguredSecret("gemini");
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_FALLBACK_CHAIN, IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
+                    R.drawable.msg_info, "Automatic Fallback Chain",
+                    buildFallbackChainSubtitle(activeModel), hasSecret ? "Ready" : "No Key"));
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_TIMEOUT_PICKER, IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
+                    R.drawable.msg_recent, "Request Timeout",
+                    "Per-chunk Gemini API timeout limit", (timeoutMs / 1000) + "s"));
+            items.add(UItem.asShadow("Google Gemini is the sole AI provider. Higher thinking levels may need 60s+ timeouts."));
+
+            items.add(UItem.asHeader("Connection & Diagnostics"));
+            String statusSub = !TextUtils.isEmpty(lastTestStatus)
+                    ? lastTestStatus
+                    : (hasSecret ? "Worker GEMINI_API_KEY secret configured" : "GEMINI_API_KEY secret missing on Worker");
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_TEST_GEMINI,
+                    hasSecret ? IconBackgroundColors.GREEN.top : IconBackgroundColors.ORANGE.top,
+                    hasSecret ? IconBackgroundColors.GREEN.bottom : IconBackgroundColors.ORANGE.bottom,
                     R.drawable.msg_retry,
-                    "Test All Active Providers",
-                    "Ping enabled providers with configured secrets",
-                    testingAll ? "Testing..." : "Run"));
-            items.add(UItem.asShadow("Tap any provider card to enable/disable, reorder, or run a live ping test."));
+                    "Test Gemini Connection",
+                    statusSub,
+                    testingConnection ? "Testing..." : (hasSecret ? "Run" : "Missing")));
+            items.add(UItem.asShadow("Live ping verifies Worker GEMINI_API_KEY slots with the selected model and thinking level."));
         }
 
         private void onClick(UItem item, View view, int pos, float x, float y) {
             if (saving) return;
-            if (item.id == ID_PRIMARY_MODE) {
-                showPrimaryModeSheet();
+            if (item.id == ID_MODEL_PRESET) {
+                showModelPresetSheet();
+            } else if (item.id == ID_THINKING_LEVEL) {
+                showThinkingLevelSheet();
             } else if (item.id == ID_TIMEOUT_PICKER) {
                 showTimeoutPicker();
-            } else if (item.id == ID_TEST_ALL) {
-                testAllActiveProviders();
-            } else if (item.id >= ID_PROVIDER_BASE && item.id < ID_PROVIDER_BASE + failoverOrder.size()) {
-                int idx = item.id - ID_PROVIDER_BASE;
-                showProviderActionsSheet(idx);
+            } else if (item.id == ID_TEST_GEMINI) {
+                testGeminiConnection();
             }
         }
 
-        private void showPrimaryModeSheet() {
+        private void showModelPresetSheet() {
             Activity act = getParentActivity();
             if (act == null) return;
             Theme.ResourcesProvider rp = getResourceProvider();
@@ -1697,33 +1699,37 @@ public final class EveAdminConfigSubScreens {
             root.setPadding(0, dp(6), 0, dp(12));
 
             TextView titleTv = new TextView(act);
-            titleTv.setText("Primary AI Mode");
+            titleTv.setText("Gemini Model");
             titleTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18);
             titleTv.setTypeface(AndroidUtilities.bold());
             titleTv.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, rp));
             titleTv.setPadding(dp(22), dp(12), dp(22), dp(8));
             root.addView(titleTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
-            final String[] keys = new String[] { "auto", "openrouter", "groq", "openai", "gemini" };
-            final String[] subs = new String[] {
-                    "Follow enabled failover order automatically",
-                    "Route directly to OpenRouter first",
-                    "Route directly to Groq first",
-                    "Route directly to OpenAI first",
-                    "Route directly to Gemini first"
-            };
+            String current = effectiveModel();
             BottomSheet[] holder = new BottomSheet[1];
-            for (int i = 0; i < keys.length; i++) {
-                final String key = keys[i];
+            for (int i = 0; i < GEMINI_PRESET_MODELS.length; i++) {
+                final String preset = GEMINI_PRESET_MODELS[i];
                 RadioButtonCell cell = new RadioButtonCell(act, true);
                 cell.setBackground(Theme.getSelectorDrawable(false));
-                cell.setTextAndValue(providerDisplayName(key), subs[i], false, key.equals(aiProvider));
+                boolean checked = !customModelMode && preset.equalsIgnoreCase(current);
+                cell.setTextAndValue(preset, GEMINI_PRESET_SUBS[i], false, checked);
                 cell.setOnClickListener(v -> {
                     if (holder[0] != null) holder[0].dismiss();
-                    selectProvider(key);
+                    selectModelPreset(preset, false);
                 });
                 root.addView(cell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
             }
+
+            RadioButtonCell customCell = new RadioButtonCell(act, true);
+            customCell.setBackground(Theme.getSelectorDrawable(false));
+            customCell.setTextAndValue("Custom Model ID", "Enter any custom Gemini model ID", false, customModelMode);
+            customCell.setOnClickListener(v -> {
+                if (holder[0] != null) holder[0].dismiss();
+                selectModelPreset(isPresetModel(aiModel) ? "" : aiModel, true);
+            });
+            root.addView(customCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
             BottomSheet.Builder builder = new BottomSheet.Builder(act, false, rp);
             builder.setCustomView(root);
             BottomSheet sheet = builder.create();
@@ -1731,73 +1737,61 @@ public final class EveAdminConfigSubScreens {
             showDialog(sheet);
         }
 
-        private void showProviderActionsSheet(int idx) {
-            Activity act = getParentActivity();
-            if (act == null || idx < 0 || idx >= failoverOrder.size()) return;
-            Theme.ResourcesProvider rp = getResourceProvider();
-            String provider = failoverOrder.get(idx);
-            boolean enabled = Boolean.TRUE.equals(enabledProviders.get(provider));
-            boolean hasSecret = baseline.hasConfiguredSecret(provider);
+        private void selectModelPreset(String model, boolean isCustom) {
+            customModelMode = isCustom;
+            aiModel = model != null ? model.trim() : "";
+            if (modelInput != null && !aiModel.equals(modelInput.getText() != null ? modelInput.getText().toString().trim() : "")) {
+                modelInput.setText(aiModel);
+            }
+            if ("minimal".equals(aiThinkingLevel)
+                    && EveAdminModels.AppConfigModel.isMinimalThinkingUnsupportedModel(effectiveModel())) {
+                BulletinFactory.of(this).createSimpleBulletin(
+                        R.raw.info, effectiveModel() + " runs at Low thinking minimum; Minimal auto-clamps to Low.").show();
+            }
+            refresh();
+        }
 
+        private void showThinkingLevelSheet() {
+            Activity act = getParentActivity();
+            if (act == null) return;
+            Theme.ResourcesProvider rp = getResourceProvider();
             LinearLayout root = new LinearLayout(act);
             root.setOrientation(LinearLayout.VERTICAL);
             root.setPadding(0, dp(6), 0, dp(12));
 
             TextView titleTv = new TextView(act);
-            titleTv.setText("#" + (idx + 1) + " " + providerDisplayName(provider));
+            titleTv.setText("Thinking Level");
             titleTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18);
             titleTv.setTypeface(AndroidUtilities.bold());
             titleTv.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, rp));
-            titleTv.setPadding(dp(22), dp(12), dp(22), dp(2));
+            titleTv.setPadding(dp(22), dp(12), dp(22), dp(8));
             root.addView(titleTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
-            String detailText = (enabled ? "Enabled" : "Disabled")
-                    + " • " + (hasSecret ? "Worker secret configured" : "Worker secret missing")
-                    + (lastTestStatus.containsKey(provider) ? ("\nLast ping: " + lastTestStatus.get(provider)) : "");
-            TextView detailTv = new TextView(act);
-            detailTv.setText(detailText);
-            detailTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
-            detailTv.setTextColor(Theme.getColor(Theme.key_dialogTextGray3, rp));
-            detailTv.setPadding(dp(22), 0, dp(22), dp(10));
-            root.addView(detailTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+            final String[] levels = new String[]{"low", "medium", "high", "minimal"};
+            final String[] subs = new String[]{
+                    "Fastest • Lowest latency & token use",
+                    "Balanced • Recommended for exam MCQs",
+                    "Deepest reasoning • Slower (best with 60s+ timeout)",
+                    "Near-off thinking • Lite / 3.6 models only (auto-clamps to Low on 3.8 Flash)"
+            };
 
             BottomSheet[] holder = new BottomSheet[1];
-
-            TextCheckCell enableCell = new TextCheckCell(act, rp);
-            enableCell.setBackground(Theme.getSelectorDrawable(false));
-            enableCell.setTextAndCheck("Enable " + providerDisplayName(provider), enabled, false);
-            enableCell.setOnClickListener(v -> {
-                boolean wasEnabled = Boolean.TRUE.equals(enabledProviders.get(provider));
-                if (toggleProviderEnabled(provider)) {
-                    enableCell.setChecked(!wasEnabled);
+            for (int i = 0; i < levels.length; i++) {
+                final String lvl = levels[i];
+                RadioButtonCell cell = new RadioButtonCell(act, true);
+                cell.setBackground(Theme.getSelectorDrawable(false));
+                cell.setTextAndValue(formatThinkingLevelName(lvl), subs[i], false, lvl.equals(aiThinkingLevel));
+                cell.setOnClickListener(v -> {
                     if (holder[0] != null) holder[0].dismiss();
-                }
-            });
-            root.addView(enableCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-
-            addSheetActionRow(root, act, rp, R.drawable.msg_retry, "Live Ping Test", () -> {
-                if (holder[0] != null) holder[0].dismiss();
-                testProviderConnection(provider);
-            });
-            if (idx > 0) {
-                addSheetActionRow(root, act, rp, R.drawable.msg_go_up, "Move Up in Failover Order", () -> {
-                    if (holder[0] != null) holder[0].dismiss();
-                    String moved = failoverOrder.remove(idx);
-                    failoverOrder.add(idx - 1, moved);
+                    aiThinkingLevel = lvl;
+                    if ("minimal".equals(lvl)
+                            && EveAdminModels.AppConfigModel.isMinimalThinkingUnsupportedModel(effectiveModel())) {
+                        BulletinFactory.of(this).createSimpleBulletin(
+                                R.raw.info, effectiveModel() + " runs at Low minimum; Minimal auto-clamps to Low.").show();
+                    }
                     refresh();
                 });
-                addSheetActionRow(root, act, rp, R.drawable.msg_pin, "Set as #1 Primary", () -> {
-                    if (holder[0] != null) holder[0].dismiss();
-                    String moved = failoverOrder.remove(idx);
-                    failoverOrder.add(0, moved);
-                    refresh();
-                });
-            }
-            if (!provider.equals(aiProvider)) {
-                addSheetActionRow(root, act, rp, R.drawable.msg_bot, "Pin as Primary Strategy", () -> {
-                    if (holder[0] != null) holder[0].dismiss();
-                    selectProvider(provider);
-                });
+                root.addView(cell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
             }
 
             BottomSheet.Builder builder = new BottomSheet.Builder(act, false, rp);
@@ -1807,109 +1801,14 @@ public final class EveAdminConfigSubScreens {
             showDialog(sheet);
         }
 
-        private void addSheetActionRow(
-                LinearLayout root, Context context, Theme.ResourcesProvider rp,
-                int iconRes, String label, Runnable onTap) {
-            BottomSheet.BottomSheetCell cell = new BottomSheet.BottomSheetCell(context, 0, rp);
-            cell.setBackground(Theme.getSelectorDrawable(false));
-            cell.setTextAndIcon(label, iconRes);
-            cell.setOnClickListener(v -> onTap.run());
-            root.addView(cell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48));
-        }
-
-        private boolean toggleProviderEnabled(String provider) {
-            boolean next = !Boolean.TRUE.equals(enabledProviders.get(provider));
-            if (!next) {
-                int enabledCount = 0;
-                for (Boolean b : enabledProviders.values()) {
-                    if (Boolean.TRUE.equals(b)) enabledCount++;
-                }
-                if (enabledCount <= 1) {
-                    BulletinFactory.of(this).createErrorBulletin("At least one AI provider must remain enabled.").show();
-                    return false;
-                }
-            }
-            enabledProviders.put(provider, next);
-            refresh();
-            return true;
-        }
-
-        private void testAllActiveProviders() {
-            if (testingAll || !TextUtils.isEmpty(testingProvider)) return;
-            List<String> queue = new ArrayList<>();
-            for (String p : failoverOrder) {
-                if (Boolean.TRUE.equals(enabledProviders.get(p)) && baseline.hasConfiguredSecret(p)) {
-                    queue.add(p);
-                }
-            }
-            if (queue.isEmpty()) {
-                BulletinFactory.of(this).createErrorBulletin("No enabled providers have configured Worker secrets.").show();
-                return;
-            }
-            testingAll = true;
-            pingProviderQueue(queue, 0, 0, 0);
-        }
-
-        private void pingProviderQueue(List<String> queue, int index, int passed, int failed) {
-            if (destroyed) return;
-            if (index >= queue.size()) {
-                testingAll = false;
-                testingProvider = "";
-                refresh();
-                String msg = "Tested " + queue.size() + " providers: " + passed + " passed"
-                        + (failed > 0 ? (", " + failed + " failed") : "");
-                if (failed == 0) {
-                    BulletinFactory.of(this).createSimpleBulletin(R.raw.contact_check, msg).show();
-                } else {
-                    BulletinFactory.of(this).createErrorBulletin(msg).show();
-                }
-                return;
-            }
-            String provider = queue.get(index);
-            testingProvider = provider;
-            refresh();
-            String overrideModel = provider.equals(aiProvider) && !TextUtils.isEmpty(aiModel) ? aiModel : null;
-            EveAdminRepository repo = EveAdminRepository.getInstance();
-            EveAdminRepository.ResultCallback<JSONObject> cb = new EveAdminRepository.ResultCallback<JSONObject>() {
-                @Override public void onSuccess(JSONObject data) {
-                    if (destroyed) return;
-                    boolean ok = data != null && data.optBoolean("reachable", false);
-                    String modelUsed = data != null ? data.optString("model", "") : "";
-                    long latency = data != null ? data.optLong("latencyMs", 0L) : 0L;
-                    String detail = data != null ? data.optString("detail", "") : "";
-                    String summary = ok
-                            ? ("Pass • " + latency + "ms" + (!modelUsed.isEmpty() ? (" • " + modelUsed) : ""))
-                            : ("Fail • " + (!detail.isEmpty() ? detail : "Probe failed"));
-                    lastTestStatus.put(provider, summary);
-                    pingProviderQueue(queue, index + 1, passed + (ok ? 1 : 0), failed + (ok ? 0 : 1));
-                }
-
-                @Override public void onError(String message, int httpStatus) {
-                    if (destroyed) return;
-                    String err = !TextUtils.isEmpty(message) ? message : "Probe failed";
-                    lastTestStatus.put(provider, "Fail • " + err);
-                    pingProviderQueue(queue, index + 1, passed, failed + 1);
-                }
-            };
-            repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.checkAiHealth(token, provider, overrideModel)));
-        }
-
-        private void selectProvider(String next) {
-            aiProvider = next;
-            if (modelInput != null) {
-                modelInput.setHint(modelPlaceholderForProvider(aiProvider));
-            }
-            refresh();
-        }
-
         private void showTimeoutPicker() {
             Activity act = getParentActivity();
             if (act == null) return;
-            final int[] optionsMs = new int[]{10000, 15000, 20000, 30000, 45000, 60000, 90000};
-            final CharSequence[] labels = new CharSequence[]{"10 seconds", "15 seconds", "20 seconds", "30 seconds (Default)", "45 seconds", "60 seconds", "90 seconds"};
+            final int[] optionsMs = new int[]{5000, 10000, 15000, 20000, 30000, 45000, 60000, 90000};
+            final CharSequence[] labels = new CharSequence[]{"5 seconds", "10 seconds", "15 seconds", "20 seconds", "30 seconds", "45 seconds (Default)", "60 seconds", "90 seconds"};
             EveAdminDialogUi.showIconActionSheet(
                     this,
-                    "Provider Request Timeout",
+                    "Request Timeout",
                     labels,
                     EveAdminDialogUi.uniformIcons(labels.length, R.drawable.msg_recent),
                     which -> {
@@ -1920,44 +1819,62 @@ public final class EveAdminConfigSubScreens {
                     });
         }
 
-        private void testProviderConnection(String provider) {
-            if (!TextUtils.isEmpty(testingProvider)) return;
-            testingProvider = provider;
+        private void testGeminiConnection() {
+            if (testingConnection) return;
+            String modelToTest = effectiveModel();
+            if (!modelToTest.toLowerCase(Locale.US).startsWith("gemini-")) {
+                BulletinFactory.of(this).createErrorBulletin("Gemini model IDs must start with 'gemini-'.").show();
+                return;
+            }
+            testingConnection = true;
             refresh();
-            String overrideModel = provider.equals(aiProvider) && !TextUtils.isEmpty(aiModel) ? aiModel : null;
             EveAdminRepository repo = EveAdminRepository.getInstance();
             EveAdminRepository.ResultCallback<JSONObject> cb = new EveAdminRepository.ResultCallback<JSONObject>() {
                 @Override public void onSuccess(JSONObject data) {
                     if (destroyed) return;
-                    testingProvider = "";
-                    boolean ok = data != null && data.optBoolean("reachable", false);
-                    String modelUsed = data != null ? data.optString("model", "") : "";
+                    testingConnection = false;
+                    boolean ok = data != null && (data.optBoolean("ok", false) || data.optBoolean("reachable", false));
+                    String modelUsed = data != null ? data.optString("model", modelToTest) : modelToTest;
+                    String effectiveLvl = data != null
+                            ? data.optString("effectiveThinkingLevel",
+                                    EveAdminModels.AppConfigModel.resolveEffectiveThinkingLevel(modelUsed, aiThinkingLevel))
+                            : EveAdminModels.AppConfigModel.resolveEffectiveThinkingLevel(modelToTest, aiThinkingLevel);
                     long latency = data != null ? data.optLong("latencyMs", 0L) : 0L;
-                    String detail = data != null ? data.optString("detail", "") : "";
-                    String summary = ok
-                            ? ("Reachable • " + modelUsed + " • " + latency + "ms")
-                            : (!detail.isEmpty() ? detail : "Provider probe failed");
-                    lastTestStatus.put(provider, summary);
+                    String detail = data != null ? data.optString("message", data.optString("detail", "")) : "";
+                    JSONArray slotsArr = data != null ? data.optJSONArray("slots") : null;
+                    int slotCount = slotsArr != null ? slotsArr.length() : 0;
+                    int okSlots = 0;
+                    if (slotsArr != null) {
+                        for (int i = 0; i < slotsArr.length(); i++) {
+                            JSONObject s = slotsArr.optJSONObject(i);
+                            if (s != null && s.optBoolean("ok", false)) okSlots++;
+                        }
+                    }
+                    String keyStatus = slotCount > 0 ? (" • " + okSlots + "/" + slotCount + " keys OK") : "";
+                    lastTestStatus = ok
+                            ? ("Connected • " + modelUsed + " • " + formatThinkingLevelName(effectiveLvl) + " • " + latency + "ms" + keyStatus)
+                            : (!detail.isEmpty() ? detail : "Gemini probe failed");
                     refresh();
                     if (ok) {
                         BulletinFactory.of(AiFactorySubFragment.this).createSimpleBulletin(
-                                R.raw.contact_check, providerDisplayName(provider) + ": OK (" + latency + "ms)").show();
+                                R.raw.contact_check, "Gemini OK: " + modelUsed + " (" + latency + "ms)").show();
                     } else {
                         BulletinFactory.of(AiFactorySubFragment.this).createErrorBulletin(
-                                providerDisplayName(provider) + ": " + summary).show();
+                                "Gemini: " + lastTestStatus).show();
                     }
                 }
 
                 @Override public void onError(String message, int httpStatus) {
                     if (destroyed) return;
-                    testingProvider = "";
+                    testingConnection = false;
                     String err = !TextUtils.isEmpty(message) ? message : "Probe failed";
-                    lastTestStatus.put(provider, err);
+                    lastTestStatus = err;
                     refresh();
                     BulletinFactory.of(AiFactorySubFragment.this).createErrorBulletin(err).show();
                 }
             };
-            repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.checkAiHealth(token, provider, overrideModel)));
+            repo.runWithAdminToken(cb, token -> repo.postSuccess(
+                    cb, repo.checkAiHealth(token, "gemini", modelToTest, aiThinkingLevel)));
         }
 
         private void refresh() {
@@ -1967,30 +1884,31 @@ public final class EveAdminConfigSubScreens {
 
         private void save() {
             if (saving) return;
-            if (!aiModel.isEmpty() && (aiModel.length() > 160 || aiModel.matches(".*\\s.*"))) {
-                BulletinFactory.of(this).createErrorBulletin("Model ID cannot contain spaces or exceed 160 characters.").show();
+            String cleanModel = aiModel != null ? aiModel.trim() : "";
+            if (customModelMode && cleanModel.isEmpty()) {
+                BulletinFactory.of(this).createErrorBulletin("Enter a custom 'gemini-*' model ID or pick a preset.").show();
                 return;
             }
-            if ("openrouter".equals(aiProvider) && !aiModel.isEmpty() && !aiModel.contains("/")) {
-                BulletinFactory.of(this).createErrorBulletin("OpenRouter model IDs must use vendor/model format (e.g. openrouter/free).").show();
-                return;
-            }
-            if ("gemini".equals(aiProvider) && !aiModel.isEmpty() && !aiModel.toLowerCase(Locale.US).startsWith("gemini-")) {
-                BulletinFactory.of(this).createErrorBulletin("Gemini model IDs must start with 'gemini-'.").show();
-                return;
+            if (!cleanModel.isEmpty()) {
+                if (cleanModel.length() > 160 || cleanModel.matches(".*\\s.*")) {
+                    BulletinFactory.of(this).createErrorBulletin("Model ID cannot contain spaces or exceed 160 characters.").show();
+                    return;
+                }
+                String lower = cleanModel.toLowerCase(Locale.US);
+                if (!lower.startsWith("gemini-")) {
+                    BulletinFactory.of(this).createErrorBulletin("Gemini model IDs must start with 'gemini-'.").show();
+                    return;
+                }
+                if (lower.startsWith("gemini-2.0") || lower.startsWith("gemini-2.5")) {
+                    BulletinFactory.of(this).createErrorBulletin("Gemini 2.0/2.5 models are retired; choose a gemini-3.* model.").show();
+                    return;
+                }
             }
             JSONObject patch = new JSONObject();
             try {
-                patch.put("aiProvider", aiProvider);
-                patch.put("aiModel", aiModel);
-                JSONObject enObj = new JSONObject();
-                for (Map.Entry<String, Boolean> e : enabledProviders.entrySet()) {
-                    enObj.put(e.getKey(), Boolean.TRUE.equals(e.getValue()));
-                }
-                patch.put("aiEnabledProviders", enObj);
-                JSONArray orderArr = new JSONArray();
-                for (String p : failoverOrder) orderArr.put(p);
-                patch.put("aiFailoverOrder", orderArr);
+                patch.put("aiProvider", "gemini");
+                patch.put("aiModel", cleanModel);
+                patch.put("aiThinkingLevel", aiThinkingLevel);
                 patch.put("aiTimeoutMs", timeoutMs);
             } catch (Exception ignored) {
             }

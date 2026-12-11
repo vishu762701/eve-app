@@ -4,7 +4,6 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -2414,8 +2413,7 @@ public final class EveAdminModels {
         public final String officialTelegramSupportUsername;
         public final String aiProvider;
         public final String aiModel;
-        public final Map<String, Boolean> aiEnabledProviders;
-        public final List<String> aiFailoverOrder;
+        public final String aiThinkingLevel;
         public final int aiTimeoutMs;
         public final Map<String, Boolean> configuredSecrets;
         public final long updatedAt;
@@ -2423,7 +2421,7 @@ public final class EveAdminModels {
         public final org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme leaderboardTheme;
 
         public AppConfigModel(int minSupportedVersionCode, boolean maintenanceMode, String maintenanceMessage, String defaultPublishMode) {
-            this(minSupportedVersionCode, maintenanceMode, maintenanceMessage, defaultPublishMode, "Announcements", "", "", "", "auto", "", "");
+            this(minSupportedVersionCode, maintenanceMode, maintenanceMessage, defaultPublishMode, "Announcements", "", "", "", "gemini", "", "");
         }
 
         public AppConfigModel(
@@ -2434,7 +2432,7 @@ public final class EveAdminModels {
                 String announcementChannelName,
                 String announcementChannelAvatarUrl) {
             this(minSupportedVersionCode, maintenanceMode, maintenanceMessage, defaultPublishMode,
-                    announcementChannelName, announcementChannelAvatarUrl, "", "", "auto", "", "");
+                    announcementChannelName, announcementChannelAvatarUrl, "", "", "gemini", "", "");
         }
 
         public AppConfigModel(
@@ -2448,7 +2446,7 @@ public final class EveAdminModels {
                 String officialTelegramSupportUsername) {
             this(minSupportedVersionCode, maintenanceMode, maintenanceMessage, defaultPublishMode,
                     announcementChannelName, announcementChannelAvatarUrl,
-                    officialTelegramChannelUsername, officialTelegramSupportUsername, "auto", "", "");
+                    officialTelegramChannelUsername, officialTelegramSupportUsername, "gemini", "", "");
         }
 
         public AppConfigModel(
@@ -2483,7 +2481,7 @@ public final class EveAdminModels {
                     maintenanceMode, maintenanceMessage, "", 0L, 0L, "info", true,
                     defaultPublishMode, announcementChannelName, announcementChannelAvatarUrl, announcementChannelAvatarEmoji,
                     officialTelegramChannelUsername, officialTelegramSupportUsername,
-                    aiProvider, aiModel, null, null, 30000, null, 0L, "");
+                    aiProvider, aiModel, "medium", 45000, null, 0L, "");
         }
 
         public AppConfigModel(
@@ -2506,8 +2504,7 @@ public final class EveAdminModels {
                 String officialTelegramSupportUsername,
                 String aiProvider,
                 String aiModel,
-                Map<String, Boolean> aiEnabledProviders,
-                List<String> aiFailoverOrder,
+                String aiThinkingLevel,
                 int aiTimeoutMs,
                 Map<String, Boolean> configuredSecrets,
                 long updatedAt,
@@ -2516,7 +2513,7 @@ public final class EveAdminModels {
                     maintenanceMessage, maintenanceEta, maintenanceStartAt, maintenanceEndAt,
                     maintenanceBannerType, maintenanceAdminBypass, defaultPublishMode, announcementChannelName,
                     announcementChannelAvatarUrl, announcementChannelAvatarEmoji, officialTelegramChannelUsername,
-                    officialTelegramSupportUsername, aiProvider, aiModel, aiEnabledProviders, aiFailoverOrder,
+                    officialTelegramSupportUsername, aiProvider, aiModel, aiThinkingLevel,
                     aiTimeoutMs, configuredSecrets, updatedAt, updatedBy,
                     org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme.EMPTY);
         }
@@ -2541,8 +2538,7 @@ public final class EveAdminModels {
                 String officialTelegramSupportUsername,
                 String aiProvider,
                 String aiModel,
-                Map<String, Boolean> aiEnabledProviders,
-                List<String> aiFailoverOrder,
+                String aiThinkingLevel,
                 int aiTimeoutMs,
                 Map<String, Boolean> configuredSecrets,
                 long updatedAt,
@@ -2552,7 +2548,7 @@ public final class EveAdminModels {
                     maintenanceMessage, maintenanceEta, maintenanceStartAt, maintenanceEndAt,
                     maintenanceBannerType, maintenanceAdminBypass, defaultPublishMode, announcementChannelName,
                     announcementChannelAvatarUrl, announcementChannelAvatarEmoji, officialTelegramChannelUsername,
-                    officialTelegramSupportUsername, aiProvider, aiModel, aiEnabledProviders, aiFailoverOrder,
+                    officialTelegramSupportUsername, aiProvider, aiModel, aiThinkingLevel,
                     aiTimeoutMs, configuredSecrets, updatedAt, updatedBy, leaderboardTheme, "", "");
         }
 
@@ -2576,8 +2572,7 @@ public final class EveAdminModels {
                 String officialTelegramSupportUsername,
                 String aiProvider,
                 String aiModel,
-                Map<String, Boolean> aiEnabledProviders,
-                List<String> aiFailoverOrder,
+                String aiThinkingLevel,
                 int aiTimeoutMs,
                 Map<String, Boolean> configuredSecrets,
                 long updatedAt,
@@ -2589,7 +2584,7 @@ public final class EveAdminModels {
                     maintenanceMessage, maintenanceEta, maintenanceStartAt, maintenanceEndAt,
                     maintenanceBannerType, maintenanceAdminBypass, defaultPublishMode, announcementChannelName,
                     announcementChannelAvatarUrl, announcementChannelAvatarEmoji, officialTelegramChannelUsername,
-                    officialTelegramSupportUsername, aiProvider, aiModel, aiEnabledProviders, aiFailoverOrder,
+                    officialTelegramSupportUsername, aiProvider, aiModel, aiThinkingLevel,
                     aiTimeoutMs, configuredSecrets, updatedAt, updatedBy, leaderboardTheme,
                     maintenanceAvatarUrl, maintenanceAvatarEmoji, "minimal_bold");
         }
@@ -2614,8 +2609,7 @@ public final class EveAdminModels {
                 String officialTelegramSupportUsername,
                 String aiProvider,
                 String aiModel,
-                Map<String, Boolean> aiEnabledProviders,
-                List<String> aiFailoverOrder,
+                String aiThinkingLevel,
                 int aiTimeoutMs,
                 Map<String, Boolean> configuredSecrets,
                 long updatedAt,
@@ -2628,7 +2622,7 @@ public final class EveAdminModels {
                     maintenanceMessage, maintenanceEta, maintenanceStartAt, maintenanceEndAt,
                     maintenanceBannerType, maintenanceAdminBypass, defaultPublishMode, announcementChannelName,
                     announcementChannelAvatarUrl, announcementChannelAvatarEmoji, officialTelegramChannelUsername,
-                    officialTelegramSupportUsername, aiProvider, aiModel, aiEnabledProviders, aiFailoverOrder,
+                    officialTelegramSupportUsername, aiProvider, aiModel, aiThinkingLevel,
                     aiTimeoutMs, configuredSecrets, updatedAt, updatedBy, leaderboardTheme,
                     maintenanceAvatarUrl, maintenanceAvatarEmoji, null, maintenanceTimerStyle);
         }
@@ -2653,8 +2647,7 @@ public final class EveAdminModels {
                 String officialTelegramSupportUsername,
                 String aiProvider,
                 String aiModel,
-                Map<String, Boolean> aiEnabledProviders,
-                List<String> aiFailoverOrder,
+                String aiThinkingLevel,
                 int aiTimeoutMs,
                 Map<String, Boolean> configuredSecrets,
                 long updatedAt,
@@ -2691,40 +2684,10 @@ public final class EveAdminModels {
             this.announcementChannelAvatarEmoji = announcementChannelAvatarEmoji != null ? announcementChannelAvatarEmoji.trim() : "";
             this.officialTelegramChannelUsername = officialTelegramChannelUsername != null ? officialTelegramChannelUsername.trim() : "";
             this.officialTelegramSupportUsername = officialTelegramSupportUsername != null ? officialTelegramSupportUsername.trim() : "";
-            String cleanProvider = aiProvider != null ? aiProvider.trim().toLowerCase(Locale.US) : "auto";
-            this.aiProvider = cleanProvider.isEmpty() ? "auto" : cleanProvider;
-            this.aiModel = aiModel != null ? aiModel.trim() : "";
-
-            LinkedHashMap<String, Boolean> enabled = new LinkedHashMap<>();
-            enabled.put("openrouter", true);
-            enabled.put("groq", true);
-            enabled.put("openai", true);
-            enabled.put("gemini", true);
-            if (aiEnabledProviders != null) {
-                for (Map.Entry<String, Boolean> e : aiEnabledProviders.entrySet()) {
-                    if (enabled.containsKey(e.getKey()) && e.getValue() != null) {
-                        enabled.put(e.getKey(), e.getValue());
-                    }
-                }
-            }
-            this.aiEnabledProviders = Collections.unmodifiableMap(enabled);
-
-            ArrayList<String> order = new ArrayList<>();
-            List<String> defaults = Arrays.asList("openrouter", "groq", "openai", "gemini");
-            if (aiFailoverOrder != null) {
-                for (String item : aiFailoverOrder) {
-                    if (item != null && defaults.contains(item) && !order.contains(item)) {
-                        order.add(item);
-                    }
-                }
-            }
-            for (String d : defaults) {
-                if (!order.contains(d)) {
-                    order.add(d);
-                }
-            }
-            this.aiFailoverOrder = Collections.unmodifiableList(order);
-            this.aiTimeoutMs = Math.max(5000, Math.min(90000, aiTimeoutMs > 0 ? aiTimeoutMs : 30000));
+            this.aiProvider = "gemini";
+            this.aiModel = normalizeGeminiModel(aiModel);
+            this.aiThinkingLevel = normalizeThinkingLevel(aiThinkingLevel);
+            this.aiTimeoutMs = Math.max(5000, Math.min(90000, aiTimeoutMs > 0 ? aiTimeoutMs : 45000));
 
             LinkedHashMap<String, Boolean> secrets = new LinkedHashMap<>();
             if (configuredSecrets != null) {
@@ -2738,9 +2701,45 @@ public final class EveAdminModels {
                     : org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme.EMPTY;
         }
 
-        public boolean isProviderEnabled(String provider) {
-            Boolean val = aiEnabledProviders.get(provider);
-            return val == null || val;
+        public static boolean isMinimalThinkingUnsupportedModel(String model) {
+            if (model == null) return false;
+            String clean = model.trim().toLowerCase(Locale.US);
+            return clean.equals("gemini-3.8-flash")
+                    || clean.startsWith("gemini-3.8-flash-")
+                    || clean.equals("gemini-3.7-flash")
+                    || clean.startsWith("gemini-3.7-flash-")
+                    || clean.equals("gemini-4")
+                    || clean.startsWith("gemini-4-")
+                    || clean.startsWith("gemini-4.");
+        }
+
+        public static String normalizeGeminiModel(String rawModel) {
+            if (rawModel == null) return "";
+            String clean = rawModel.trim();
+            if (clean.isEmpty() || clean.length() > 160 || clean.contains("/") || clean.matches(".*\\s.*")) {
+                return "";
+            }
+            String lower = clean.toLowerCase(Locale.US);
+            if (!lower.startsWith("gemini-") || lower.startsWith("gemini-2.0") || lower.startsWith("gemini-2.5")) {
+                return "";
+            }
+            return clean;
+        }
+
+        public static String normalizeThinkingLevel(String rawLevel) {
+            String clean = rawLevel != null ? rawLevel.trim().toLowerCase(Locale.US) : "";
+            if ("minimal".equals(clean) || "low".equals(clean) || "medium".equals(clean) || "high".equals(clean)) {
+                return clean;
+            }
+            return "medium";
+        }
+
+        public static String resolveEffectiveThinkingLevel(String model, String requested) {
+            String normalized = normalizeThinkingLevel(requested);
+            if ("minimal".equals(normalized) && isMinimalThinkingUnsupportedModel(model)) {
+                return "low";
+            }
+            return normalized;
         }
 
         public boolean hasConfiguredSecret(String provider) {

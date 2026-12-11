@@ -224,7 +224,10 @@ public class EveAdminMasteryT7Test {
         assertEquals("info", fallback.maintenanceBannerType);
         assertEquals("minimal_bold", fallback.maintenanceTimerStyle);
         assertTrue(fallback.maintenanceAdminBypass);
-        assertEquals(30000, fallback.aiTimeoutMs);
+        assertEquals("gemini", fallback.aiProvider);
+        assertEquals("", fallback.aiModel);
+        assertEquals("medium", fallback.aiThinkingLevel);
+        assertEquals(45000, fallback.aiTimeoutMs);
 
         JSONObject adminJson = new JSONObject("{"
                 + "\"minSupportedVersionCode\":12,"
@@ -240,11 +243,11 @@ public class EveAdminMasteryT7Test {
                 + "\"defaultPublishMode\":\"live\","
                 + "\"officialTelegramChannelUsername\":\"eve_channel\","
                 + "\"officialTelegramSupportUsername\":\"eve_help\","
-                + "\"aiProvider\":\"groq\","
-                + "\"aiModel\":\"openai/gpt-oss-120b\","
-                + "\"aiTimeoutMs\":45000,"
-                + "\"aiFailoverOrder\":[\"groq\",\"openrouter\",\"openai\",\"gemini\"],"
-                + "\"configuredSecrets\":{\"groq\":true,\"openrouter\":false},"
+                + "\"aiProvider\":\"gemini\","
+                + "\"aiModel\":\"gemini-3.8-flash\","
+                + "\"aiThinkingLevel\":\"minimal\","
+                + "\"aiTimeoutMs\":60000,"
+                + "\"configuredSecrets\":{\"gemini\":true},"
                 + "\"updatedBy\":\"owner@eve.app\","
                 + "\"updatedAt\":1730000000000"
                 + "}");
@@ -257,12 +260,27 @@ public class EveAdminMasteryT7Test {
         assertEquals("split_columns", parsed.maintenanceTimerStyle);
         assertFalse(parsed.maintenanceAdminBypass);
         assertEquals("live", parsed.defaultPublishMode);
-        assertEquals("groq", parsed.aiProvider);
-        assertEquals(45000, parsed.aiTimeoutMs);
-        assertEquals("groq", parsed.aiFailoverOrder.get(0));
-        assertTrue(parsed.hasConfiguredSecret("groq"));
-        assertFalse(parsed.hasConfiguredSecret("openrouter"));
+        assertEquals("gemini", parsed.aiProvider);
+        assertEquals("gemini-3.8-flash", parsed.aiModel);
+        assertEquals("minimal", parsed.aiThinkingLevel);
+        assertEquals("low", EveAdminModels.AppConfigModel.resolveEffectiveThinkingLevel(parsed.aiModel, parsed.aiThinkingLevel));
+        assertEquals("minimal", EveAdminModels.AppConfigModel.resolveEffectiveThinkingLevel("gemini-3.6-flash", parsed.aiThinkingLevel));
+        assertEquals("low", EveAdminModels.AppConfigModel.resolveEffectiveThinkingLevel("gemini-4-flash", "minimal"));
+        assertEquals(60000, parsed.aiTimeoutMs);
+        assertTrue(parsed.hasConfiguredSecret("gemini"));
+        assertFalse(parsed.hasConfiguredSecret("groq"));
         assertEquals("owner@eve.app", parsed.updatedBy);
+
+        // Legacy non-Gemini config normalizes safely without crashing
+        JSONObject legacyJson = new JSONObject("{"
+                + "\"aiProvider\":\"openrouter\","
+                + "\"aiModel\":\"openrouter/free\","
+                + "\"aiThinkingLevel\":\"high\""
+                + "}");
+        EveAdminModels.AppConfigModel legacyParsed = EveAdminModels.AppConfigModel.fromJson(legacyJson);
+        assertEquals("gemini", legacyParsed.aiProvider);
+        assertEquals("", legacyParsed.aiModel);
+        assertEquals("high", legacyParsed.aiThinkingLevel);
 
         assertEquals("eve_updates", EveAdminConfigSubScreens.normalizeTelegramUsername(" @eve_updates "));
         assertTrue(EveAdminConfigSubScreens.isValidTelegramUsernameOrEmpty("eve_updates_1"));

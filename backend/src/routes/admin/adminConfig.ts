@@ -4,35 +4,40 @@
 
 import { Context, Hono } from "hono";
 import { validateReformatInput, reformatExplanationWithAi } from "../../ai/explanationReformat";
-import { classifyGeminiError, getGeminiApiKeys, getModelChain } from "../../ai/generator";
+import {
+  buildGeminiThinkingConfig,
+  classifyGeminiError,
+  getGeminiApiKeys,
+  getModelChain,
+  resolveEffectiveThinkingLevel,
+} from "../../ai/generator";
 import { requirePermission } from "../../middleware/authMiddleware";
 import { checkRateLimit } from "../../middleware/rateLimiter";
 import { AssetStorage } from "../../storage";
 import {
-  AiConcreteProviderName,
-  CONCRETE_AI_PROVIDERS,
+  DEFAULT_AI_TIMEOUT_MS,
+  DEFAULT_GEMINI_MODEL,
   hasCustomLeaderboardTheme,
   MAX_AI_TIMEOUT_MS,
   MAX_MAINTENANCE_MESSAGE_CHARS,
   MAX_MAINTENANCE_POOL_ITEMS,
   MAX_MAINTENANCE_VISUAL_LEN,
   MIN_AI_TIMEOUT_MS,
+  normalizeAiModel,
   normalizeAiProvider,
+  normalizeAiThinkingLevel,
   normalizeAppConfigObject,
-  normalizeEnabledProviders,
-  normalizeFailoverOrder,
   normalizeLeaderboardTheme,
   normalizeMaintenanceAvatarPool,
   normalizeMaintenanceBannerType,
   normalizeMaintenanceTimerStyle,
   readAppConfig,
   sanitizeTelegramAtUsername,
-  VALID_AI_PROVIDERS,
+  VALID_AI_THINKING_LEVELS,
   VALID_MAINTENANCE_TIMER_STYLES,
-  validateAiModelForProvider,
+  validateGeminiModel,
   validateHttpsUpdateUrl,
 } from "../../util/appConfig";
-import { getConfiguredProviders } from "../../services/aiProviderRouter";
 import { prepareAdminAuditLog, runBatch } from "../../util/auditLog";
 import {
   buildAvatarProxyUrl,
@@ -56,16 +61,12 @@ export const adminConfigRoutes = new Hono<AdminAppEnv>();
 adminConfigRoutes.get("/app-config", requirePermission("manage_config_maintenance"), async (c) => {
   try {
     const config = await readAppConfig(c.env.DB);
-    const configured = new Set(getConfiguredProviders(c.env));
     return c.json({
       success: true,
       data: {
         ...config,
         configuredSecrets: {
-          openrouter: configured.has("openrouter"),
-          groq: configured.has("groq"),
-          openai: configured.has("openai"),
-          gemini: configured.has("gemini"),
+          gemini: getGeminiApiKeys(c.env).length > 0,
         },
       },
     });
@@ -403,57 +404,59 @@ async function handleUpdateAppConfig(c: Context<AdminAppEnv>) {
     officialTelegramSupportUsername = parsed.value;
   }
 
-  // 7. Validate AI Provider, Model Override, Enabled Toggles, Failover Order & Timeout
+  // 7. Validate Gemini-only AI Model, Thinking Level & Timeout
   const rawAiProviderProvided =
     body.ai_provider !== undefined ? body.ai_provider : body.aiProvider;
-  let aiProvider = normalizeAiProvider(prevConfig.ai_provider ?? prevConfig.aiProvider ?? "auto");
   if (rawAiProviderProvided !== undefined && rawAiProviderProvided !== null) {
     if (typeof rawAiProviderProvided !== "string") {
       return adminError(c, 400, "INVALID_AI_PROVIDER", "aiProvider must be a string");
     }
     const candidate = rawAiProviderProvided.trim().toLowerCase();
-    if (!(VALID_AI_PROVIDERS as readonly string[]).includes(candidate)) {
-      return adminError(c, 400, "INVALID_AI_PROVIDER", `aiProvider must be one of: ${VALID_AI_PROVIDERS.join(", ")}`);
+    if (candidate && candidate !== "gemini" && candidate !== "auto") {
+      return adminError(c, 400, "INVALID_AI_PROVIDER", "Only 'gemini' AI provider is supported");
     }
-    aiProvider = candidate as typeof aiProvider;
   }
+  const aiProvider = normalizeAiProvider("gemini");
 
   const rawAiModelProvided =
     body.ai_model !== undefined ? body.ai_model : body.aiModel;
-  let aiModel = String(prevConfig.ai_model ?? prevConfig.aiModel ?? "").trim();
+  let aiModel = normalizeAiModel(prevConfig.ai_model ?? prevConfig.aiModel);
   if (rawAiModelProvided !== undefined && rawAiModelProvided !== null) {
-    const modelCheck = validateAiModelForProvider(aiProvider, rawAiModelProvided);
+    const modelCheck = validateGeminiModel(rawAiModelProvided);
     if (!modelCheck.valid) {
-      return adminError(c, 400, "INVALID_AI_MODEL", modelCheck.error || "Invalid AI model format");
+      return adminError(c, 400, "INVALID_AI_MODEL", modelCheck.error || "Invalid Gemini model format");
     }
     aiModel = modelCheck.value;
   }
 
-  const rawEnabledProvided =
-    body.ai_enabled_providers !== undefined ? body.ai_enabled_providers : body.aiEnabledProviders;
-  let aiEnabledProviders = normalizeEnabledProviders(prevConfig.ai_enabled_providers ?? prevConfig.aiEnabledProviders);
-  if (rawEnabledProvided !== undefined && rawEnabledProvided !== null) {
-    if (typeof rawEnabledProvided !== "object" || Array.isArray(rawEnabledProvided)) {
-      return adminError(c, 400, "INVALID_AI_PROVIDERS", "aiEnabledProviders must be an object");
+  const rawThinkingProvided =
+    body.ai_thinking_level !== undefined ? body.ai_thinking_level : body.aiThinkingLevel;
+  let aiThinkingLevel = normalizeAiThinkingLevel(
+    prevConfig.ai_thinking_level ?? prevConfig.aiThinkingLevel
+  );
+  if (rawThinkingProvided !== undefined && rawThinkingProvided !== null) {
+    if (typeof rawThinkingProvided !== "string") {
+      return adminError(
+        c,
+        400,
+        "INVALID_AI_THINKING_LEVEL",
+        `aiThinkingLevel must be one of: ${VALID_AI_THINKING_LEVELS.join(", ")}`
+      );
     }
-    aiEnabledProviders = normalizeEnabledProviders(rawEnabledProvided);
-    if (!Object.values(aiEnabledProviders).some(Boolean)) {
-      return adminError(c, 400, "INVALID_AI_PROVIDERS", "At least one AI provider must remain enabled");
+    const candidateThinking = rawThinkingProvided.trim().toLowerCase();
+    if (!(VALID_AI_THINKING_LEVELS as readonly string[]).includes(candidateThinking)) {
+      return adminError(
+        c,
+        400,
+        "INVALID_AI_THINKING_LEVEL",
+        `aiThinkingLevel must be one of: ${VALID_AI_THINKING_LEVELS.join(", ")}`
+      );
     }
-  }
-
-  const rawOrderProvided =
-    body.ai_failover_order !== undefined ? body.ai_failover_order : body.aiFailoverOrder;
-  let aiFailoverOrder = normalizeFailoverOrder(prevConfig.ai_failover_order ?? prevConfig.aiFailoverOrder);
-  if (rawOrderProvided !== undefined && rawOrderProvided !== null) {
-    if (!Array.isArray(rawOrderProvided) || rawOrderProvided.some((p) => typeof p !== "string" || !(CONCRETE_AI_PROVIDERS as readonly string[]).includes(p.trim().toLowerCase()))) {
-      return adminError(c, 400, "INVALID_AI_FAILOVER_ORDER", "aiFailoverOrder must contain valid provider names");
-    }
-    aiFailoverOrder = normalizeFailoverOrder(rawOrderProvided);
+    aiThinkingLevel = candidateThinking as typeof aiThinkingLevel;
   }
 
   const rawTimeoutProvided = body.ai_timeout_ms !== undefined ? body.ai_timeout_ms : body.aiTimeoutMs;
-  let aiTimeoutMs = Number(prevConfig.ai_timeout_ms ?? prevConfig.aiTimeoutMs ?? 30_000) || 30_000;
+  let aiTimeoutMs = Number(prevConfig.ai_timeout_ms ?? prevConfig.aiTimeoutMs ?? DEFAULT_AI_TIMEOUT_MS) || DEFAULT_AI_TIMEOUT_MS;
   if (rawTimeoutProvided !== undefined && rawTimeoutProvided !== null) {
     const t = Number(rawTimeoutProvided);
     if (typeof rawTimeoutProvided === "boolean" || !Number.isInteger(t) || isNaN(t) || t < MIN_AI_TIMEOUT_MS || t > MAX_AI_TIMEOUT_MS) {
@@ -473,8 +476,16 @@ async function handleUpdateAppConfig(c: Context<AdminAppEnv>) {
     rawLbThemeProvided !== undefined ? rawLbThemeProvided : (prevConfig.leaderboard_theme ?? prevConfig.leaderboardTheme)
   );
 
+  const {
+    ai_enabled_providers: _legacyEn1,
+    aiEnabledProviders: _legacyEn2,
+    ai_failover_order: _legacyFo1,
+    aiFailoverOrder: _legacyFo2,
+    ...cleanPrevConfig
+  } = prevConfig;
+
   const configObj: Record<string, any> = {
-    ...prevConfig,
+    ...cleanPrevConfig,
     minimum_supported_version_code: minVersion,
     maintenance_mode: maintenanceMode,
     maintenance_message: maintenanceMessage,
@@ -483,6 +494,8 @@ async function handleUpdateAppConfig(c: Context<AdminAppEnv>) {
     aiProvider,
     ai_model: aiModel,
     aiModel,
+    ai_thinking_level: aiThinkingLevel,
+    aiThinkingLevel,
   };
   if (rawLatestVerProvided !== undefined || hasStoredLatest) {
     configObj.latest_version_code = latestVersion;
@@ -531,14 +544,6 @@ async function handleUpdateAppConfig(c: Context<AdminAppEnv>) {
   if (rawMaintAvatarPoolProvided !== undefined || rawMaintAvatarEmojiProvided !== undefined || prevConfig.maintenance_avatar_pool !== undefined || prevConfig.maintenanceAvatarPool !== undefined) {
     configObj.maintenance_avatar_pool = maintenanceAvatarPool;
     configObj.maintenanceAvatarPool = maintenanceAvatarPool;
-  }
-  if (rawEnabledProvided !== undefined || prevConfig.ai_enabled_providers !== undefined) {
-    configObj.ai_enabled_providers = aiEnabledProviders;
-    configObj.aiEnabledProviders = aiEnabledProviders;
-  }
-  if (rawOrderProvided !== undefined || prevConfig.ai_failover_order !== undefined) {
-    configObj.ai_failover_order = aiFailoverOrder;
-    configObj.aiFailoverOrder = aiFailoverOrder;
   }
   if (rawTimeoutProvided !== undefined || prevConfig.ai_timeout_ms !== undefined) {
     configObj.ai_timeout_ms = aiTimeoutMs;
@@ -648,19 +653,39 @@ async function handleUpdateAppConfig(c: Context<AdminAppEnv>) {
   if (rawAiProviderProvided !== undefined && rawAiProviderProvided !== null) {
     patch.ai_provider = aiProvider;
     patch.aiProvider = aiProvider;
+  } else {
+    if (prevConfig.ai_provider !== undefined && prevConfig.ai_provider !== "gemini") {
+      patch.ai_provider = "gemini";
+    }
+    if (prevConfig.aiProvider !== undefined && prevConfig.aiProvider !== "gemini") {
+      patch.aiProvider = "gemini";
+    }
   }
   if (rawAiModelProvided !== undefined && rawAiModelProvided !== null) {
     patch.ai_model = aiModel;
     patch.aiModel = aiModel;
+  } else {
+    if (prevConfig.ai_model !== undefined && prevConfig.ai_model !== aiModel) {
+      patch.ai_model = aiModel;
+    }
+    if (prevConfig.aiModel !== undefined && prevConfig.aiModel !== aiModel) {
+      patch.aiModel = aiModel;
+    }
   }
-  if (rawEnabledProvided !== undefined && rawEnabledProvided !== null) {
-    patch.ai_enabled_providers = aiEnabledProviders;
-    patch.aiEnabledProviders = aiEnabledProviders;
+  if (rawThinkingProvided !== undefined && rawThinkingProvided !== null) {
+    patch.ai_thinking_level = aiThinkingLevel;
+    patch.aiThinkingLevel = aiThinkingLevel;
+  } else if (
+    (prevConfig.ai_thinking_level !== undefined && prevConfig.ai_thinking_level !== aiThinkingLevel) ||
+    (prevConfig.aiThinkingLevel !== undefined && prevConfig.aiThinkingLevel !== aiThinkingLevel)
+  ) {
+    patch.ai_thinking_level = aiThinkingLevel;
+    patch.aiThinkingLevel = aiThinkingLevel;
   }
-  if (rawOrderProvided !== undefined && rawOrderProvided !== null) {
-    patch.ai_failover_order = aiFailoverOrder;
-    patch.aiFailoverOrder = aiFailoverOrder;
-  }
+  if (prevConfig.ai_enabled_providers !== undefined) patch.ai_enabled_providers = null;
+  if (prevConfig.aiEnabledProviders !== undefined) patch.aiEnabledProviders = null;
+  if (prevConfig.ai_failover_order !== undefined) patch.ai_failover_order = null;
+  if (prevConfig.aiFailoverOrder !== undefined) patch.aiFailoverOrder = null;
   if (rawTimeoutProvided !== undefined && rawTimeoutProvided !== null) {
     patch.ai_timeout_ms = aiTimeoutMs;
     patch.aiTimeoutMs = aiTimeoutMs;
@@ -689,8 +714,8 @@ async function handleUpdateAppConfig(c: Context<AdminAppEnv>) {
   pushDiff("defaultPublishMode", prevNorm.defaultPublishMode, defaultPublishMode);
   pushDiff("aiProvider", prevNorm.aiProvider, aiProvider);
   pushDiff("aiModel", prevNorm.aiModel, aiModel);
+  pushDiff("aiThinkingLevel", prevNorm.aiThinkingLevel, aiThinkingLevel);
   pushDiff("aiTimeoutMs", prevNorm.aiTimeoutMs, aiTimeoutMs);
-  pushDiff("aiFailoverOrder", prevNorm.aiFailoverOrder.join(">"), aiFailoverOrder.join(">"));
   pushDiff("telegramChannel", prevNorm.officialTelegramChannelUsername, officialTelegramChannelUsername);
   pushDiff("telegramSupport", prevNorm.officialTelegramSupportUsername, officialTelegramSupportUsername);
 
@@ -718,6 +743,7 @@ async function handleUpdateAppConfig(c: Context<AdminAppEnv>) {
         defaultPublishMode,
         aiProvider,
         aiModel,
+        aiThinkingLevel,
         aiTimeoutMs,
         updatedBy: user?.email || "admin",
         updatedAt: now,
@@ -1233,17 +1259,28 @@ adminConfigRoutes.put("/floating-link", requirePermission("manage_content"), asy
   }
 });
 
-// POST /api/admin/ai-health - Test AI connection per provider or Gemini key slots (Rate-limited)
+// POST /api/admin/ai-health - Test Google Gemini key slots & active model/thinkingLevel (Rate-limited)
 adminConfigRoutes.post("/ai-health", requirePermission("manage_questions"), async (c) => {
   const db = c.env.DB;
   const reqBody = await c.req.json().catch(() => ({})) as Record<string, unknown>;
   const targetProviderRaw = typeof reqBody?.provider === "string" ? reqBody.provider.trim().toLowerCase() : "";
-  const overrideModel = typeof reqBody?.model === "string" ? reqBody.model.trim() : "";
+  if (targetProviderRaw && targetProviderRaw !== "gemini") {
+    return adminError(c, 400, "INVALID_AI_PROVIDER", "Only 'gemini' AI provider is supported");
+  }
+
+  const storedCfg = await readAppConfig(db).catch(() => null);
+  const rawOverrideModel = typeof reqBody?.model === "string" ? reqBody.model.trim() : "";
+  if (rawOverrideModel) {
+    const check = validateGeminiModel(rawOverrideModel);
+    if (!check.valid) {
+      return adminError(c, 400, "INVALID_AI_MODEL", check.error || "Invalid Gemini model format");
+    }
+  }
   const reqTimeout = Number(reqBody?.timeoutMs);
   const timeoutMs =
     Number.isInteger(reqTimeout) && reqTimeout >= MIN_AI_TIMEOUT_MS && reqTimeout <= MAX_AI_TIMEOUT_MS
       ? reqTimeout
-      : 12_000;
+      : (storedCfg?.aiTimeoutMs || 15_000);
 
   const { limited, retryAfter } = await checkRateLimit(db, "rate:admin:ai-health", 4, 10);
   if (limited) {
@@ -1251,112 +1288,21 @@ adminConfigRoutes.post("/ai-health", requirePermission("manage_questions"), asyn
     return adminError(c, 429, "AI_HEALTH_RATE_LIMITED", `AI health check rate limit exceeded. Please wait ${retryAfter}s before testing again.`);
   }
 
-  if (targetProviderRaw && ["openrouter", "groq", "openai"].includes(targetProviderRaw)) {
-    const provider = targetProviderRaw as Exclude<AiConcreteProviderName, "gemini">;
-    const apiKey =
-      provider === "openrouter"
-        ? String(c.env.OPENROUTER_API_KEY || "").trim()
-        : provider === "groq"
-          ? String(c.env.GROQ_API_KEY || "").trim()
-          : String(c.env.OPENAI_API_KEY || "").trim();
-    const defaultModel =
-      provider === "openrouter"
-        ? "openrouter/free"
-        : provider === "groq"
-          ? "openai/gpt-oss-20b"
-          : "gpt-4o-mini";
-    const model = overrideModel || defaultModel;
-    const testedAt = Date.now();
-    if (!apiKey) {
-      return c.json({
-        success: true,
-        data: {
-          provider,
-          model,
-          ok: false,
-          latencyMs: 0,
-          providerStatus: "MISSING_SECRET",
-          message: `Worker secret for ${provider} is not configured.`,
-          testedAt,
-        },
-      });
-    }
-    const endpoint =
-      provider === "openrouter"
-        ? "https://openrouter.ai/api/v1/chat/completions"
-        : provider === "groq"
-          ? "https://api.groq.com/openai/v1/chat/completions"
-          : "https://api.openai.com/v1/chat/completions";
-    const start = Date.now();
-    try {
-      const headers: Record<string, string> = {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
-      };
-      if (provider === "openrouter") {
-        headers["HTTP-Referer"] = "https://eve-mock-test.app";
-        headers["X-Title"] = "Eve Mock Test Factory";
-      }
-      const res = await fetch(endpoint, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-          model,
-          messages: [{ role: "user", content: "Reply with OK" }],
-          max_tokens: 4,
-          temperature: 0,
-        }),
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-      const latencyMs = Date.now() - start;
-      if (res.ok) {
-        return c.json({
-          success: true,
-          data: {
-            provider,
-            model,
-            ok: true,
-            latencyMs,
-            providerStatus: "OK",
-            message: "Connected",
-            testedAt,
-          },
-        });
-      }
-      const errText = await res.text().catch(() => "");
-      const safeErr = errText.split(apiKey).join("[REDACTED]").slice(0, 180);
-      return c.json({
-        success: true,
-        data: {
-          provider,
-          model,
-          ok: false,
-          latencyMs,
-          providerStatus: `HTTP_${res.status}`,
-          message: safeErr || `Provider returned HTTP ${res.status}`,
-          testedAt,
-        },
-      });
-    } catch (err: any) {
-      const latencyMs = Date.now() - start;
-      return c.json({
-        success: true,
-        data: {
-          provider,
-          model,
-          ok: false,
-          latencyMs,
-          providerStatus: "NETWORK_ERROR",
-          message: String(err?.message || "Connection failed").slice(0, 140),
-          testedAt,
-        },
-      });
-    }
-  }
-
   const candidateKeys = getGeminiApiKeys(c.env);
   const modelChain = getModelChain(c.env);
-  const primaryModel = overrideModel || modelChain[0] || "gemini-3.5-flash-lite";
+  const primaryModel = rawOverrideModel || storedCfg?.aiModel || modelChain[0] || DEFAULT_GEMINI_MODEL;
+
+  const rawThinking = typeof reqBody?.thinkingLevel === "string" ? reqBody.thinkingLevel.trim().toLowerCase() : "";
+  if (rawThinking && !(VALID_AI_THINKING_LEVELS as readonly string[]).includes(rawThinking)) {
+    return adminError(
+      c,
+      400,
+      "INVALID_AI_THINKING_LEVEL",
+      `thinkingLevel must be one of: ${VALID_AI_THINKING_LEVELS.join(", ")}`
+    );
+  }
+  const requestedThinking = normalizeAiThinkingLevel(rawThinking || storedCfg?.aiThinkingLevel);
+  const effectiveThinking = resolveEffectiveThinkingLevel(primaryModel, requestedThinking);
   const testedAt = Date.now();
 
   if (candidateKeys.length === 0) {
@@ -1365,7 +1311,10 @@ adminConfigRoutes.post("/ai-health", requirePermission("manage_questions"), asyn
       data: {
         provider: "gemini",
         model: primaryModel,
+        thinkingLevel: requestedThinking,
+        effectiveThinkingLevel: effectiveThinking,
         ok: false,
+        reachable: false,
         latencyMs: 0,
         providerStatus: "MISSING_SECRET",
         message: "GEMINI_API_KEY secret is not configured.",
@@ -1406,6 +1355,9 @@ adminConfigRoutes.post("/ai-health", requirePermission("manage_questions"), asyn
         },
         body: JSON.stringify({
           contents: [{ parts: [{ text: "ping" }] }],
+          generationConfig: {
+            thinkingConfig: buildGeminiThinkingConfig(primaryModel, effectiveThinking),
+          },
         }),
         signal: AbortSignal.timeout(timeoutMs),
       });
@@ -1444,8 +1396,8 @@ adminConfigRoutes.post("/ai-health", requirePermission("manage_questions"), asyn
   if (primaryWorked) {
     workingModel = primaryModel;
   } else {
-    fallbackSearch: for (let m = 1; m < modelChain.length; m++) {
-      const testModel = modelChain[m];
+    const fallbackModels = modelChain.filter((m) => m !== primaryModel);
+    fallbackSearch: for (const testModel of fallbackModels) {
       for (const key of candidateKeys) {
         try {
           const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(testModel)}:generateContent`;
@@ -1457,6 +1409,9 @@ adminConfigRoutes.post("/ai-health", requirePermission("manage_questions"), asyn
             },
             body: JSON.stringify({
               contents: [{ parts: [{ text: "ping" }] }],
+              generationConfig: {
+                thinkingConfig: buildGeminiThinkingConfig(testModel, effectiveThinking),
+              },
             }),
             signal: AbortSignal.timeout(timeoutMs),
           });
@@ -1479,15 +1434,21 @@ adminConfigRoutes.post("/ai-health", requirePermission("manage_questions"), asyn
   }
 
   const firstSlot = slots[0];
+  const isOk = Boolean(workingModel);
+  const finalModel = workingModel || primaryModel;
+  const finalEffectiveThinking = resolveEffectiveThinkingLevel(finalModel, requestedThinking);
   return c.json({
     success: true,
     data: {
       provider: "gemini",
-      model: workingModel || primaryModel,
-      ok: Boolean(workingModel),
+      model: finalModel,
+      thinkingLevel: requestedThinking,
+      effectiveThinkingLevel: finalEffectiveThinking,
+      ok: isOk,
+      reachable: isOk,
       latencyMs: firstSlot ? firstSlot.latencyMs : 0,
-      providerStatus: workingModel ? "OK" : (firstSlot ? firstSlot.providerStatus : "UNAVAILABLE"),
-      message: workingModel ? "Connected" : (firstSlot ? firstSlot.message : "Gemini check failed"),
+      providerStatus: isOk ? "OK" : (firstSlot ? firstSlot.providerStatus : "UNAVAILABLE"),
+      message: isOk ? "Connected" : (firstSlot ? firstSlot.message : "Gemini check failed"),
       testedAt,
       primaryModel,
       workingModel,

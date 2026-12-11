@@ -247,7 +247,7 @@ async function tryGeminiPdfMultimodalExtract(
   if (keys.length === 0 || bytes.length === 0 || bytes.length > 4 * 1024 * 1024) {
     return "";
   }
-  const model = getModelChain(env)[0] || "gemini-3.5-flash-lite";
+  const model = getModelChain(env)[0] || "gemini-3.8-flash";
   const b64 = bytesToBase64(bytes);
   try {
     const res = await fetchFn(

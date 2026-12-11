@@ -399,8 +399,7 @@ public final class EveBackendClient {
             this.announcementChannelAvatarEmoji = announcementChannelAvatarEmoji != null ? announcementChannelAvatarEmoji.trim() : "";
             this.officialTelegramChannelUsername = officialTelegramChannelUsername != null ? officialTelegramChannelUsername.trim() : "";
             this.officialTelegramSupportUsername = officialTelegramSupportUsername != null ? officialTelegramSupportUsername.trim() : "";
-            String cleanProvider = aiProvider != null ? aiProvider.trim().toLowerCase(java.util.Locale.US) : "auto";
-            this.aiProvider = cleanProvider.isEmpty() ? "auto" : cleanProvider;
+            this.aiProvider = "gemini";
             this.aiModel = aiModel != null ? aiModel.trim() : "";
             this.leaderboardTheme = leaderboardTheme != null
                     ? leaderboardTheme
@@ -512,7 +511,7 @@ public final class EveBackendClient {
 
         public static AppConfigResult fromJson(JSONObject data, long currentWallMs, long currentElapsedMs) {
             if (data == null) {
-                return new AppConfigResult(false, "", 1, "draft", "Announcements", "", "", "", "auto", "", "");
+                return new AppConfigResult(false, "", 1, "draft", "Announcements", "", "", "", "gemini", "", "");
             }
             boolean maint = data.has("maintenanceMode")
                     ? data.optBoolean("maintenanceMode", false)
@@ -553,7 +552,7 @@ public final class EveBackendClient {
             String tgSupport = optCleanString(data, "officialTelegramSupportUsername",
                     optCleanString(data, "official_telegram_support_username", ""));
             String aiProvider = optCleanString(data, "aiProvider",
-                    optCleanString(data, "ai_provider", "auto"));
+                    optCleanString(data, "ai_provider", "gemini"));
             String aiModel = optCleanString(data, "aiModel",
                     optCleanString(data, "ai_model", ""));
             JSONObject lbThemeObj = data.optJSONObject("leaderboardTheme");

@@ -4,7 +4,7 @@
 // ============================================================================
 
 import { Hono } from "hono";
-import { parseAndValidateQuestions } from "../ai/generator";
+import { parseAndValidateQuestions, resolveEffectiveThinkingLevel } from "../ai/generator";
 import { cascadeDeleteRecord } from "../services/deletion";
 import {
   assembleTestFromBank,
@@ -20,7 +20,14 @@ import {
 } from "../services/telegramAdminAlerts";
 import { AssetStorage } from "../storage";
 import { AuthUser, Env, ExamRow, GeneratedTestRow, PremiumOrderRow } from "../types";
-import { normalizeAppConfigObject, readAppConfig, VALID_AI_PROVIDERS } from "../util/appConfig";
+import {
+  DEFAULT_GEMINI_MODEL,
+  normalizeAiThinkingLevel,
+  normalizeAppConfigObject,
+  readAppConfig,
+  VALID_AI_THINKING_LEVELS,
+  validateGeminiModel,
+} from "../util/appConfig";
 import { prepareAdminAuditLog, recordAdminAction, runBatch } from "../util/auditLog";
 import { batchReadRows, getReadDb, parseAppConfigRow } from "../util/d1Session";
 import { purgeEdgeCache } from "../util/edgeCache";
@@ -170,8 +177,9 @@ async function buildLiveStatusSnapshot(env: Env, origin: string) {
     `💎 <b>Premium Active:</b> ${countVal(premRows)}\n` +
     `💳 <b>Pending UPI Orders:</b> ${countVal(pendingUpiRows)}\n` +
     `🚩 <b>Flagged Questions:</b> ${countVal(flagsRows)}\n` +
-    `🤖 <b>AI Engine:</b> <code>${escapeTelegramHtml(cfg.aiProvider)}</code>` +
-    (cfg.aiModel ? ` / <code>${escapeTelegramHtml(cfg.aiModel)}</code>` : "") +
+    `🤖 <b>AI Engine:</b> <code>gemini</code>` +
+    ` · <code>${escapeTelegramHtml(cfg.aiModel || "gemini-3.8-flash")}</code>` +
+    ` (${escapeTelegramHtml(cfg.aiThinkingLevel || "medium")})` +
     `\n🛠 <b>Maintenance Mode:</b> ${cfg.maintenanceMode ? "🔴 ON" : "🟢 OFF"}`;
 
   return {
@@ -229,6 +237,8 @@ async function patchAppConfigFields(
     aiProvider: normalized.aiProvider,
     ai_model: normalized.aiModel,
     aiModel: normalized.aiModel,
+    ai_thinking_level: normalized.aiThinkingLevel,
+    aiThinkingLevel: normalized.aiThinkingLevel,
   };
   const saveStmt = db
     .prepare(
@@ -376,11 +386,11 @@ telegramWebhookRoutes.post("/", async (c) => {
       const text =
         `📢 <b>System, AI & Broadcast Controls</b>\n\n` +
         `🛠 <b>Maintenance:</b> ${cfg.maintenanceMode ? "🔴 ON" : "🟢 OFF"}\n` +
-        `🤖 <b>AI Router:</b> <code>${escapeTelegramHtml(cfg.aiProvider)}</code> ${cfg.aiModel ? `(${escapeTelegramHtml(cfg.aiModel)})` : ""}\n\n` +
+        `🤖 <b>Gemini Model:</b> <code>${escapeTelegramHtml(cfg.aiModel || "gemini-3.8-flash")}</code> (${escapeTelegramHtml(cfg.aiThinkingLevel || "medium")})\n\n` +
         `<b>Quick Commands:</b>\n` +
         `• <code>/maintenance on|off [msg]</code>\n` +
         `• <code>/broadcast Title | Message</code>\n` +
-        `• <code>/model groq llama-3.3-70b-versatile</code>\n` +
+        `• <code>/model gemini-3.8-flash medium</code>\n` +
         `• Send Photo/Video with <code>/banner [url]</code>\n` +
         `• Send PDF with <code>/syllabus Exam Name</code>`;
       await editOrReplyMessage(c.env, chatId, messageId, text, [
@@ -895,33 +905,60 @@ telegramWebhookRoutes.post("/", async (c) => {
 
   if (cmd === "/model") {
     const parts = args.split(/\s+/).filter(Boolean);
-    const provider = (parts[0] || "").toLowerCase();
-    const modelId = parts.slice(1).join(" ").trim();
-    if (!(VALID_AI_PROVIDERS as readonly string[]).includes(provider)) {
+    const first = (parts[0] || "").toLowerCase();
+    const rest = first === "gemini" ? parts.slice(1) : parts;
+    const rawModelId = (rest[0] || "").trim();
+    const rawThinking = (rest[1] || "").trim().toLowerCase();
+
+    if (!rawModelId) {
       await replyMessage(
         c.env,
         chatId,
-        `Usage: <code>/model &lt;${VALID_AI_PROVIDERS.join("|")}&gt; [model_id]</code>`
+        `Usage: <code>/model &lt;gemini-model-id&gt; [minimal|low|medium|high]</code>\nExample: <code>/model gemini-3.8-flash medium</code>`
       );
       return c.json({ ok: true });
     }
+    const modelCheck = validateGeminiModel(rawModelId);
+    if (!modelCheck.valid) {
+      await replyMessage(c.env, chatId, `❌ ${escapeTelegramHtml(modelCheck.error || "Invalid Gemini model ID")}`);
+      return c.json({ ok: true });
+    }
+    if (rawThinking && !(VALID_AI_THINKING_LEVELS as readonly string[]).includes(rawThinking)) {
+      await replyMessage(
+        c.env,
+        chatId,
+        `❌ Invalid thinking level. Choose one of: <code>${VALID_AI_THINKING_LEVELS.join(", ")}</code>`
+      );
+      return c.json({ ok: true });
+    }
+    const targetModel = modelCheck.value || DEFAULT_GEMINI_MODEL;
+    const prevCfg = await readAppConfig(db).catch(() => normalizeAppConfigObject({}));
+    const nextThinking = normalizeAiThinkingLevel(rawThinking || prevCfg.aiThinkingLevel);
+    const effectiveThinking = resolveEffectiveThinkingLevel(targetModel, nextThinking);
+
     await patchAppConfigFields(
       db,
       actor,
       {
-        ai_provider: provider,
-        aiProvider: provider,
-        ai_model: modelId,
-        aiModel: modelId,
+        ai_provider: "gemini",
+        aiProvider: "gemini",
+        ai_model: targetModel,
+        aiModel: targetModel,
+        ai_thinking_level: nextThinking,
+        aiThinkingLevel: nextThinking,
+        ai_enabled_providers: null,
+        aiEnabledProviders: null,
+        ai_failover_order: null,
+        aiFailoverOrder: null,
       },
       "CONFIG_UPDATED",
-      `Updated AI router to ${provider}${modelId ? ` (${modelId})` : ""} via Telegram Bot`
+      `Updated Gemini model to ${targetModel} (thinking=${nextThinking}) via Telegram Bot`
     );
     await purgeEdgeCache(c, ["/api/app-config"]);
     await replyMessage(
       c.env,
       chatId,
-      `🤖 <b>AI Router Updated!</b>\n🔌 Provider: <code>${escapeTelegramHtml(provider)}</code>\n🧠 Model: <code>${escapeTelegramHtml(modelId || "(provider default)")}</code>`
+      `🤖 <b>Gemini Config Updated!</b>\n🧠 Model: <code>${escapeTelegramHtml(targetModel)}</code>\n💭 Thinking: <code>${escapeTelegramHtml(effectiveThinking)}</code>`
     );
     return c.json({ ok: true });
   }

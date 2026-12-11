@@ -318,7 +318,7 @@ public final class EveAdminSystemModels {
 
     public static EveAdminModels.AppConfigModel parseAppConfig(JSONObject data) {
         if (data == null) {
-            return new EveAdminModels.AppConfigModel(1, false, "", "draft", "Announcements", "", "", "", "auto", "", "");
+            return new EveAdminModels.AppConfigModel(1, false, "", "draft", "Announcements", "", "", "", "gemini", "", "");
         }
         int minVer = data.has("minSupportedVersionCode")
                 ? data.optInt("minSupportedVersionCode", 1)
@@ -349,35 +349,18 @@ public final class EveAdminSystemModels {
         String chAvatarEmoji = clean(data, "announcementChannelAvatarEmoji", clean(data, "announcement_channel_avatar_emoji", ""));
         String tgChannel = clean(data, "officialTelegramChannelUsername", clean(data, "official_telegram_channel_username", ""));
         String tgSupport = clean(data, "officialTelegramSupportUsername", clean(data, "official_telegram_support_username", ""));
-        String aiProvider = clean(data, "aiProvider", clean(data, "ai_provider", "auto"));
-        String aiModel = clean(data, "aiModel", clean(data, "ai_model", ""));
-
-        Map<String, Boolean> enabledProviders = new java.util.LinkedHashMap<>();
-        JSONObject enabledObj = data.optJSONObject("aiEnabledProviders");
-        if (enabledObj == null) enabledObj = data.optJSONObject("ai_enabled_providers");
-        if (enabledObj != null) {
-            for (String p : new String[]{"openrouter", "groq", "openai", "gemini"}) {
-                if (enabledObj.has(p)) enabledProviders.put(p, enabledObj.optBoolean(p, true));
-            }
-        }
-        List<String> failoverOrder = new ArrayList<>();
-        JSONArray orderArr = data.optJSONArray("aiFailoverOrder");
-        if (orderArr == null) orderArr = data.optJSONArray("ai_failover_order");
-        if (orderArr != null) {
-            for (int i = 0; i < orderArr.length(); i++) {
-                String v = orderArr.optString(i, "").trim().toLowerCase(java.util.Locale.US);
-                if (!v.isEmpty()) failoverOrder.add(v);
-            }
-        }
+        String aiProvider = "gemini";
+        String aiModel = EveAdminModels.AppConfigModel.normalizeGeminiModel(
+                clean(data, "aiModel", clean(data, "ai_model", "")));
+        String aiThinkingLevel = EveAdminModels.AppConfigModel.normalizeThinkingLevel(
+                clean(data, "aiThinkingLevel", clean(data, "ai_thinking_level", "medium")));
         int aiTimeoutMs = data.has("aiTimeoutMs")
-                ? data.optInt("aiTimeoutMs", 30000)
-                : data.optInt("ai_timeout_ms", 30000);
+                ? data.optInt("aiTimeoutMs", 45000)
+                : data.optInt("ai_timeout_ms", 45000);
         Map<String, Boolean> secrets = new java.util.LinkedHashMap<>();
         JSONObject secObj = data.optJSONObject("configuredSecrets");
-        if (secObj != null) {
-            for (String p : new String[]{"openrouter", "groq", "openai", "gemini"}) {
-                if (secObj.has(p)) secrets.put(p, secObj.optBoolean(p, false));
-            }
+        if (secObj != null && secObj.has("gemini")) {
+            secrets.put("gemini", secObj.optBoolean("gemini", false));
         }
         long updatedAt = data.has("updatedAt")
                 ? data.optLong("updatedAt", 0L)
@@ -422,7 +405,7 @@ public final class EveAdminSystemModels {
                 maint, msg, eta, maintStart, maintEnd, bannerType, adminBypass,
                 pub, chName, chAvatar, chAvatarEmoji,
                 tgChannel, tgSupport,
-                aiProvider, aiModel, enabledProviders, failoverOrder, aiTimeoutMs,
+                aiProvider, aiModel, aiThinkingLevel, aiTimeoutMs,
                 secrets, updatedAt, updatedBy, lbTheme, maintAvatarUrl, maintAvatarEmoji, maintPool, maintTimerStyle);
     }
 

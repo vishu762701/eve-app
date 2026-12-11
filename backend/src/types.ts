@@ -14,9 +14,6 @@ export interface Env {
   GEMINI_API_KEYS?: string;          // Comma-separated list of Cloudflare secrets
   GEMINI_MODEL?: string;
   GEMINI_FALLBACK_MODELS?: string;
-  OPENROUTER_API_KEY?: string;        // Cloudflare secret for OpenRouter frontier models
-  GROQ_API_KEY?: string;              // Cloudflare secret for Groq ultra-fast inference
-  OPENAI_API_KEY?: string;            // Cloudflare secret for OpenAI GPT models
   DIAGNOSTIC_KEY?: string;           // Cloudflare secret or environment variable
   PREMIUM_WEBHOOK_SECRET?: string;   // Cloudflare Worker secret; required to accept payments
   PREMIUM_SANDBOX_ENABLED?: string; // Explicit "true" only on isolated admin test environments
