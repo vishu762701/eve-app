@@ -901,6 +901,10 @@ public final class EveAdminRepository {
         return system.checkAiHealth(token, provider, model);
     }
 
+    public JSONObject checkAiHealth(String token, String provider, String model, String thinkingLevel) throws EveBackendClient.BackendException {
+        return system.checkAiHealth(token, provider, model, thinkingLevel);
+    }
+
     public List<EveAdminModels.ExamAnalyticsItem> getCachedExamAnalytics() {
         return system.getCachedExamAnalytics();
     }
