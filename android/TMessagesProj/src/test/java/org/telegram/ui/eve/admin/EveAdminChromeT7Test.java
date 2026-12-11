@@ -635,7 +635,9 @@ public class EveAdminChromeT7Test {
         // 2. EveAdminGeneratedTestsFragment title = "Tests" & PinnedTabs hides dividerView
         EveAdminGeneratedTestsFragment testsFrag = new EveAdminGeneratedTestsFragment(defaultExam);
         try {
-            testsFrag.createSimpleActionBar(context);
+            java.lang.reflect.Field sabField = BaseFragment.class.getDeclaredField("simpleActionBar");
+            sabField.setAccessible(true);
+            sabField.set(testsFrag, testsFrag.createSimpleActionBar(context));
             assertNotNull(testsFrag.createView(context));
             assertEquals("Tests", testsFrag.getSimpleActionBar().getTitle());
         } finally {
