@@ -185,5 +185,10 @@ public class EveAdminPart2OverhaulTest {
         assertEquals("Quant, Reasoning, English, GA", exams.get(0).syllabusOutline);
         assertTrue(EveAdminExamDetailFragment.isParentContainer(Arrays.asList(exams.get(0))));
         assertFalse(EveAdminExamDetailFragment.isParentContainer(Collections.emptyList()));
+        assertEquals(
+                "5 min \u2022 10 Qs \u2022 -0.25 \u2022 Bilingual",
+                EveAdminExamDetailFragment.buildAutopilotExamRulesSummary(
+                        new EveAdminModels.AdminExamItem(
+                                "ex-r", "Quick", "SSC", 5, 10, "Test 1", "0.25", "live", "")));
     }
 }

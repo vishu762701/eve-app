@@ -1,7 +1,7 @@
 # EVE App Handoff (Authoritative Base = `android/` & `backend/`)
-- **Branch**: `main` — **EVE Admin Dashboard "Exams & Syllabus" Part 2 (Final) Overhaul**.
-- **D1 `0051` & Difficulty Cycle**: Added `exam_topics`, `easy_every_n_tests`, `syllabus_outline`, `topic_id`/`test_kind`/`cycle_tag`, and question freshness columns (`0051_exam_topics_cycle_and_dedupe.sql`); `resolveEffectiveDifficulty` drives Easy Booster cadence in manual + scheduled cron, plus non-blocking `POST /api/exams` topic `waitUntil`.
-- **India AI Discovery & Import**: `EveAdminExamDiscoverFragment` + `POST /api/admin/exams/ai-discover` & `ai-import` (8 Indian boards/states, official patterns, cutoffs, sub-exams, topics, `bilingual` default, **`customPrompt = ""`**).
-- **Topics Hub & Student Corner Switcher**: `EveAdminExamTopicsFragment` (CRUD, AI auto-gen, drag-reorder, 1-tap topic test) + `EveExamTestsFragment` top-right ActionBar corner switcher (`All` / `Full Mocks` / `Topic-Wise`, hidden when no topic tests exist).
-- **Question Freshness Engine**: `backend/src/ai/dedupe.ts` + `generator.ts` anti-repetition directive + `EveAdminQuestionFreshnessFragment` (Uniqueness %, Scan Now, side-by-side Duplicate vs Twisted Variant resolver).
-- **Next for Owner**: Verify `Telegram Port Integrity`, `backend`, and `Build New Android App (android/)` green on CI, install `Eve-debug-apk`, and test AI Discover, Topics Hub, Easy Booster Cycle, Freshness Scan, and Student Corner Switcher on device (`UNVERIFIED` until device check).
+- **Branch**: `main` — **EVE Exams Architecture Simplification & Clean 3-Tab Workspace Part 1**.
+- **Control Center Declutter**: `EveAdminControlCenterActivity` consolidates `Exams & Syllabus`, `Mock Tests`, `Question Bank`, & `AI Prompt Studio` into single **`Exams`** row + conditional **`Pending Review`** row.
+- **2-Tab Exams Directory**: `EveAdminExamsFragment` simplified from 5 tabs to **`Active`** (`live`+`paused`) | **`Drafts & Archived`** (`draft`+`archived`) with scannable subtitles and `topics_<examId>` SWR cache.
+- **Parent vs 3-Tab Leaf Workspace**: `EveAdminExamDetailFragment` shows a clean folder view for parent exams (no tabs) and **`Tests`** | **`Topics`** | **`Autopilot`** `PinnedTabs` (zero dividers) for leaf/sub-exams.
+- **Crash Fix (`6f9ee57f26d15ccd177b3cd12ee4ea52`)**: `EveErrorReporter` suppresses transient `502`/`503`/`504` remotely while logging locally; `EveAdminRepoCore.postError` passes actionable endpoint/code context.
+- **Next for Owner**: Verify `Telegram Port Integrity`, `backend`, and `Build New Android App (android/)` green on CI, install `Eve-debug-apk`, and verify Control Center, 2-Tab Exams, and 3-Tab Workspace on device (`UNVERIFIED` until device check).

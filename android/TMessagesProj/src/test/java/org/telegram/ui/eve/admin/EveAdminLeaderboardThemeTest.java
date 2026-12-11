@@ -361,32 +361,26 @@ public class EveAdminLeaderboardThemeTest {
         offFragment.createSimpleActionBar(context);
         assertNotNull(offFragment.createView(context));
 
+        java.lang.reflect.Field activeTabField = EveAdminExamDetailFragment.class.getDeclaredField("activeTab");
+        activeTabField.setAccessible(true);
+        activeTabField.setInt(offFragment, EveAdminExamDetailFragment.TAB_AUTOPILOT);
+
         Method fillItems = EveAdminExamDetailFragment.class.getDeclaredMethod(
                 "fillItems", ArrayList.class, org.telegram.ui.Components.UniversalAdapter.class);
         fillItems.setAccessible(true);
         ArrayList<UItem> offItems = new ArrayList<>();
         fillItems.invoke(offFragment, offItems, null);
 
-        int subExamIdx = -1;
-        int contentIdx = -1;
         boolean hasPickTime = false;
         boolean hasTestsPerRun = false;
         boolean hasCapitalizedSettings = false;
         for (int i = 0; i < offItems.size(); i++) {
             UItem u = offItems.get(i);
-            String txt = u.text != null ? u.text.toString() : "";
-            if (subExamIdx < 0 && txt.startsWith("Sub-Exams")) {
-                subExamIdx = i;
-            }
-            if (contentIdx < 0 && "Exam Content".equals(txt)) {
-                contentIdx = i;
-            }
             if (u.id == 209) hasPickTime = true;
             if (u.id == 212) hasTestsPerRun = true;
             if (u.id == 201) hasCapitalizedSettings = true;
         }
-        assertTrue("Sub-Exams header must appear before Exam Content", subExamIdx >= 0 && contentIdx > subExamIdx);
-        assertTrue("Exam Settings row (id=201) must exist", hasCapitalizedSettings);
+        assertTrue("Exam Settings row (id=201) must exist on Autopilot tab", hasCapitalizedSettings);
         assertFalse("Next Daily Run Time must hide when autoGen is OFF", hasPickTime);
         assertFalse("Tests per Run must hide when autoGen is OFF", hasTestsPerRun);
         offFragment.onFragmentDestroy();
@@ -399,6 +393,7 @@ public class EveAdminLeaderboardThemeTest {
                 autoOnExam, Collections.emptyList(), null);
         onFragment.createSimpleActionBar(context);
         assertNotNull(onFragment.createView(context));
+        activeTabField.setInt(onFragment, EveAdminExamDetailFragment.TAB_AUTOPILOT);
         ArrayList<UItem> onItems = new ArrayList<>();
         fillItems.invoke(onFragment, onItems, null);
         boolean onPickTime = false;

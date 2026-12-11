@@ -52,6 +52,10 @@ import java.util.Locale;
  */
 public class EveAdminGeneratedTestsFragment extends BaseFragment {
 
+    public static final int KIND_ALL = 0;
+    public static final int KIND_FULL = 1;
+    public static final int KIND_TOPIC = 2;
+
     private static final int MENU_SEARCH = 1;
     private static final int MENU_ADD = 2;
     private static final int MENU_MORE = 3;
@@ -66,6 +70,7 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
     @Nullable
     private final EveAdminModels.AdminExamItem scopedExam;
+    private final int kindFilter;
     private UniversalRecyclerView listView;
     private EveAdminUiChrome.Chrome chrome;
     private ActionBarMenuItem searchItem;
@@ -85,11 +90,16 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
     private final EveAdminUiChrome.AutoSyncController autoSync = new EveAdminUiChrome.AutoSyncController(this::reload);
 
     public EveAdminGeneratedTestsFragment() {
-        this(null);
+        this(null, KIND_ALL);
     }
 
     public EveAdminGeneratedTestsFragment(@Nullable EveAdminModels.AdminExamItem scopedExam) {
+        this(scopedExam, KIND_ALL);
+    }
+
+    public EveAdminGeneratedTestsFragment(@Nullable EveAdminModels.AdminExamItem scopedExam, int kindFilter) {
         this.scopedExam = scopedExam;
+        this.kindFilter = kindFilter;
     }
 
     @Override
@@ -402,6 +412,12 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
             if (!scopedExam.id.equals(test.examId)) {
                 continue;
             }
+            if (kindFilter == KIND_FULL && test.isTopicWise()) {
+                continue;
+            }
+            if (kindFilter == KIND_TOPIC && !test.isTopicWise()) {
+                continue;
+            }
             String plainTitle = EveAnimatedEmojiHelper.stripMarkupToPlainText(test.title).toLowerCase(Locale.US);
             String plainExamName = EveAnimatedEmojiHelper.stripMarkupToPlainText(test.examName).toLowerCase(Locale.US);
             if (q.isEmpty()
@@ -411,9 +427,12 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
                 filteredTests.add(test);
             }
         }
+        String scopedTitle = kindFilter == KIND_FULL
+                ? "Full Mocks"
+                : (kindFilter == KIND_TOPIC ? "Topic-Wise Tests" : "Tests");
         EveAdminUiChrome.setHeaderTitleAndSubtitle(
                 simpleActionBar,
-                "Tests",
+                scopedTitle,
                 EveAnimatedEmojiHelper.stripMarkupToPlainText(scopedExam.examName) + " \u2022 " + filteredTests.size());
         updateList();
     }

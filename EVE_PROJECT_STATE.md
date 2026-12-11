@@ -1,9 +1,10 @@
 # EVE Project State
 
 ## Current Work Position
-**ADMIN EXAMS & SYLLABUS PART 2 (FINAL) OVERHAUL COMMITTED (PUSHING SINGLE BATCH FOR CI).**
-D1 `0051` (`exam_topics`, `easy_every_n_tests`, dedupe/freshness), India AI Discover/Import (`""` prompt),
-Topics Hub + Student Corner Switcher, Smart Difficulty Rotation, & Question Freshness Engine.
+**EXAMS ARCHITECTURE SIMPLIFICATION & 3-TAB WORKSPACE PART 1 COMMITTED (PUSHING FOR CI).**
+Consolidated Control Center (`Exams` + `Pending Review`), 2-tab `EveAdminExamsFragment` (`Active` |
+`Drafts & Archived`), Parent folder vs 3-tab Leaf workspace (`Tests` | `Topics` | `Autopilot`), &
+`EveErrorReporter` 502/503/504 suppression.
 
 ## A. Project Identity
 - Repo: https://github.com/vishu762701/eve-app (`main`). Upstream Telegram: `21f7d109da6ab3506c9e9577f98c6a38771ab335`.
@@ -13,12 +14,19 @@ Topics Hub + Student Corner Switcher, Smart Difficulty Rotation, & Question Fres
 - Live Worker: https://eve-backend.anyqueairdrop.workers.dev (D1 `0001`–`0050`; needs Deploy Eve Worker run for new JWT endpoint).
 
 ## B. Recent Missions (max 6 lines each; older in docs/archive/EVE_PROJECT_STATE_ARCHIVE.md)
+- **`EXAMS ARCHITECTURE SIMPLIFICATION & 3-TAB WORKSPACE PART 1` COMMITTED**:
+  - Control Center (`EveAdminControlCenterActivity`): merged 4 exam entries into `Exams` + conditional `Pending Review`; updated `getOrderedModuleTitles()` (11 items).
+  - Exams Directory (`EveAdminExamsFragment`): 5 tabs -> 2 `PinnedTabs` (`Active` | `Drafts & Archived`); scannable 1-line subtitles + `topics_<id>` SWR cache.
+  - Exam Detail (`EveAdminExamDetailFragment`): clean folder view for parents (no tabs); 3-tab `Tests` | `Topics` | `Autopilot` workspace for leaf/sub-exams + kind-filtered `GeneratedTests`.
+  - Crash Fix (`6f9ee57f26d15ccd177b3cd12ee4ea52`): `EveErrorReporter` suppresses 502/503/504 locally; `EveAdminRepoCore.postError` passes endpoint/code context.
+  - Tests & Purity: updated `EveErrorReporterTest`, `EveAdminControlCenterTest`, `SmokeTest`, `T7Test`, `LeaderboardThemeTest`, `Part2OverhaulTest`; `35/35` Py OK (`PURITY_ERRORS: []`).
 - **`ADMIN EXAMS & SYLLABUS PART 2 (FINAL) OVERHAUL` COMMITTED**:
   - D1 `0051` + Cycle: `exam_topics`, `easy_every_n_tests` + `resolveEffectiveDifficulty` in `generatedTests.ts` & `scheduledTestGeneration.ts`, non-blocking `POST /api/exams` topic `waitUntil`.
   - AI Discovery & Topics: `ai-discover`/`ai-import` (`aiLanguage="bilingual"`, `customPrompt=""`), `topics` CRUD/auto-gen/reorder, topic-focused `generate-now`, student `GET /api/exams/:id/tests`.
   - Freshness & Dedupe: `dedupe.ts` Jaccard/fingerprint/concept engine, `generator.ts` anti-repetition directive, `/freshness` scan/resolve (`delete_duplicate` / `keep_twisted`).
   - Android UI: `EveAdminExamDiscoverFragment`, `EveAdminExamTopicsFragment`, `EveAdminQuestionFreshnessFragment`, Easy Booster controls, & `EveExamTestsFragment` corner switcher.
-  - Tests & Purity: `backend` `479/479` pass, `verify_telegram_port.py` `35/35` Py OK (`PURITY_ERRORS: []`); CI [48725782948](https://github.com/vishu762701/eve-app/actions/runs/48725782948) (`fb428c50`) fixed `EveAdminModels:2166`, `EveAdminExamTopicsFragment:278`, `EveAdminExamDiscoverFragment:271`.
+  - Tests & Purity: `backend` `479/479` pass, `verify_telegram_port.py` `35/35` Py OK (`PURITY_ERRORS: []`);
+    CI [48725782948](https://github.com/vishu762701/eve-app/actions/runs/48725782948) (`fb428c50`) fixed `EveAdminModels:2166`, `ExamTopics:278`, `ExamDiscover:271`.
 - **`ADMIN EXAMS & SYLLABUS PART 1 OVERHAUL` COMMITTED**:
   - Purity & Chrome: `PinnedTabs` 0 divider, `UniversalAdapter`/`EveAdminDialogUi` clean switches/radios, `SimpleActionBar` emoji color, `"Tests"` title, jargon-free Prompt.
   - Parent vs Leaf: `EveAdminExamDetailFragment` hides direct Tests/QBank/AutoGen/Prompt on containers (keeps `Legacy Direct Tests` guard); adds Readiness, Drag-Reorder & Insights.
