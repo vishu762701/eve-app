@@ -591,4 +591,226 @@ public class EveAdminChromeT7Test {
             historyFrag.onFragmentDestroy();
         }
     }
+
+    @Test
+    @Config(shadows = {
+            EveAdminLeaderboardThemeTest.ShadowConnectionsManager.class,
+            EveAdminLeaderboardThemeTest.ShadowMessagesStorage.class,
+            EveAdminLeaderboardThemeTest.ShadowLocalization.class,
+            EveAdminLeaderboardThemeTest.ShadowLocationController.class
+    })
+    public void examsAndSyllabusPart1Overhaul_contractsAndUiLogic() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+
+        // 1. Default Paper Language = bilingual in models, parser, and Prompt Studio
+        EveAdminModels.AdminExamItem defaultExam = new EveAdminModels.AdminExamItem(
+                "ex-def", "1st Grade", "RPSC", 180, 150, "Test 1", "1/3", "live", "Some custom prompt");
+        assertEquals("bilingual", defaultExam.aiLanguage);
+
+        org.json.JSONArray parsedArr = new org.json.JSONArray()
+                .put(new org.json.JSONObject().put("id", "ex-p").put("examName", "Test Exam"));
+        java.util.List<EveAdminModels.AdminExamItem> parsedList = EveAdminExamModels.parseExamList(parsedArr);
+        assertEquals(1, parsedList.size());
+        assertEquals("bilingual", parsedList.get(0).aiLanguage);
+
+        EveAdminExamPromptFragment promptFrag = new EveAdminExamPromptFragment(
+                defaultExam, java.util.Collections.singletonList(defaultExam), null);
+        try {
+            promptFrag.createSimpleActionBar(context);
+            assertNotNull(promptFrag.createView(context));
+            java.util.ArrayList<org.telegram.ui.Components.UItem> promptItems = new java.util.ArrayList<>();
+            java.lang.reflect.Method fillPrompt = EveAdminExamPromptFragment.class.getDeclaredMethod(
+                    "fillItems", java.util.ArrayList.class, org.telegram.ui.Components.UniversalAdapter.class);
+            fillPrompt.setAccessible(true);
+            fillPrompt.invoke(promptFrag, promptItems, null);
+            for (org.telegram.ui.Components.UItem u : promptItems) {
+                String txt = u.text != null ? u.text.toString() : "";
+                assertFalse("Prompt Studio must not leak generator.ts", txt.contains("generator.ts"));
+                assertFalse("Prompt Studio must not leak {{variable}}", txt.contains("{{variable}}"));
+            }
+        } finally {
+            promptFrag.onFragmentDestroy();
+        }
+
+        // 2. EveAdminGeneratedTestsFragment title = "Tests" & PinnedTabs hides dividerView
+        EveAdminGeneratedTestsFragment testsFrag = new EveAdminGeneratedTestsFragment(defaultExam);
+        try {
+            testsFrag.createSimpleActionBar(context);
+            assertNotNull(testsFrag.createView(context));
+            assertEquals("Tests", testsFrag.getSimpleActionBar().getTitle());
+        } finally {
+            testsFrag.onFragmentDestroy();
+        }
+
+        EveAdminExamsFragment dirFrag = new EveAdminExamsFragment();
+        try {
+            dirFrag.createSimpleActionBar(context);
+            assertNotNull(dirFrag.createView(context));
+            java.lang.reflect.Field tabsField = EveAdminExamsFragment.class.getDeclaredField("pinnedTabs");
+            tabsField.setAccessible(true);
+            EveAdminUiChrome.PinnedTabs tabs = (EveAdminUiChrome.PinnedTabs) tabsField.get(dirFrag);
+            assertNotNull(tabs);
+            assertEquals(View.GONE, tabs.dividerView.getVisibility());
+        } finally {
+            dirFrag.onFragmentDestroy();
+        }
+
+        // 3. Parent Container vs Leaf Exam visibility & Legacy Direct Tests guard
+        EveAdminModels.AdminExamItem parentExam = new EveAdminModels.AdminExamItem(
+                "parent-1", "1st Grade", "Teaching", 180, 150, "Test 1", "1/3", "live", "");
+        EveAdminModels.AdminExamItem subExam = new EveAdminModels.AdminExamItem(
+                "sub-1", "English", "Teaching", 180, 150, "Test 1", "1/3", "live", "", "parent-1",
+                "english.pdf", "/api/exams/sub-1/syllabus", "");
+        assertTrue(EveAdminExamDetailFragment.isParentContainer(java.util.Collections.singletonList(subExam)));
+        assertFalse(EveAdminExamDetailFragment.isParentContainer(java.util.Collections.emptyList()));
+
+        EveAdminExamDetailFragment parentNoDirect = new EveAdminExamDetailFragment(
+                parentExam, java.util.Collections.emptyList(), null);
+        try {
+            parentNoDirect.createSimpleActionBar(context);
+            assertNotNull(parentNoDirect.createView(context));
+            java.lang.reflect.Field allExamsF = EveAdminExamDetailFragment.class.getDeclaredField("allExams");
+            allExamsF.setAccessible(true);
+            allExamsF.set(parentNoDirect, java.util.Arrays.asList(parentExam, subExam));
+            java.lang.reflect.Method fillDetail = EveAdminExamDetailFragment.class.getDeclaredMethod(
+                    "fillItems", java.util.ArrayList.class, org.telegram.ui.Components.UniversalAdapter.class);
+            fillDetail.setAccessible(true);
+            java.util.ArrayList<org.telegram.ui.Components.UItem> parentItems = new java.util.ArrayList<>();
+            fillDetail.invoke(parentNoDirect, parentItems, null);
+            assertFalse("Parent container hides direct Mock Tests (101)", parentItems.stream().anyMatch(u -> u.id == 101));
+            assertFalse("Parent container hides Question Bank (102)", parentItems.stream().anyMatch(u -> u.id == 102));
+            assertFalse("Parent container hides Auto-Gen Switch (208)", parentItems.stream().anyMatch(u -> u.id == 208));
+            assertFalse("Parent container hides AI Prompt Studio (202)", parentItems.stream().anyMatch(u -> u.id == 202));
+            assertFalse("Parent container omits Legacy Direct Tests (104) when directTests == 0",
+                    parentItems.stream().anyMatch(u -> u.id == 104));
+            assertTrue("Parent container keeps Exam Insights (214)", parentItems.stream().anyMatch(u -> u.id == 214));
+        } finally {
+            parentNoDirect.onFragmentDestroy();
+        }
+
+        EveAdminModels.AdminGeneratedTestItem legacyTest = new EveAdminModels.AdminGeneratedTestItem(
+                "gt-leg", "parent-1", "1st Grade", "Test 1", "Legacy Test", "live", 150, 1000L, "");
+        EveAdminExamDetailFragment parentWithLegacy = new EveAdminExamDetailFragment(
+                parentExam, java.util.Collections.singletonList(legacyTest), null);
+        try {
+            parentWithLegacy.createSimpleActionBar(context);
+            assertNotNull(parentWithLegacy.createView(context));
+            java.lang.reflect.Field allExamsF = EveAdminExamDetailFragment.class.getDeclaredField("allExams");
+            allExamsF.setAccessible(true);
+            allExamsF.set(parentWithLegacy, java.util.Arrays.asList(parentExam, subExam));
+            java.lang.reflect.Method fillDetail = EveAdminExamDetailFragment.class.getDeclaredMethod(
+                    "fillItems", java.util.ArrayList.class, org.telegram.ui.Components.UniversalAdapter.class);
+            fillDetail.setAccessible(true);
+            java.util.ArrayList<org.telegram.ui.Components.UItem> parentLegacyItems = new java.util.ArrayList<>();
+            fillDetail.invoke(parentWithLegacy, parentLegacyItems, null);
+            assertTrue("Parent container shows Legacy Direct Tests (104) when directTests > 0",
+                    parentLegacyItems.stream().anyMatch(u -> u.id == 104));
+        } finally {
+            parentWithLegacy.onFragmentDestroy();
+        }
+
+        // Leaf exam shows Readiness Checklist (100), Mock Tests (101), Question Bank (102), View Jobs (215), AI Studio (202)
+        EveAdminExamDetailFragment leafFrag = new EveAdminExamDetailFragment(
+                subExam, java.util.Collections.emptyList(), null);
+        try {
+            leafFrag.createSimpleActionBar(context);
+            assertNotNull(leafFrag.createView(context));
+            java.lang.reflect.Method fillDetail = EveAdminExamDetailFragment.class.getDeclaredMethod(
+                    "fillItems", java.util.ArrayList.class, org.telegram.ui.Components.UniversalAdapter.class);
+            fillDetail.setAccessible(true);
+            java.util.ArrayList<org.telegram.ui.Components.UItem> leafItems = new java.util.ArrayList<>();
+            fillDetail.invoke(leafFrag, leafItems, null);
+            assertTrue(leafItems.stream().anyMatch(u -> u.id == 100));
+            assertTrue(leafItems.stream().anyMatch(u -> u.id == 101));
+            assertTrue(leafItems.stream().anyMatch(u -> u.id == 102));
+            assertTrue(leafItems.stream().anyMatch(u -> u.id == 215));
+            assertTrue(leafItems.stream().anyMatch(u -> u.id == 202));
+        } finally {
+            leafFrag.onFragmentDestroy();
+        }
+
+        // 4. Auto-Gen countdown & Tests per Run label
+        assertEquals("2 / day", EveAdminExamDetailFragment.formatAutoGenCountLabel(2));
+        String countdown = EveAdminExamDetailFragment.formatNextRunCountdown("00:00", 1_700_000_000_000L);
+        assertTrue("Countdown must start with 'Next run in ': " + countdown, countdown.startsWith("Next run in "));
+        EveAdminModels.AdminExamItem autoOn = defaultExam.withExtendedSettings(
+                defaultExam.examName, defaultExam.category, 180, 150, "1/3", "live",
+                java.util.Collections.emptyMap(), true, "00:00", "bilingual").withAutoGenCount(2);
+        String autoSub = EveAdminExamDetailFragment.formatDailyAutoGenSubtitle(autoOn, 1_700_000_000_000L);
+        assertTrue(autoSub.contains("Daily 00:00 IST \u2022 2 / day \u2022 Next in "));
+
+        // 5. forCloneExam (empty prompt, " (Copy)", bilingual) & Indian Exam Presets + Sanity Hints + Live Summary
+        EveAdminExamEditorFragment cloneFrag = EveAdminExamEditorFragment.forCloneExam(defaultExam, null);
+        try {
+            cloneFrag.createSimpleActionBar(context);
+            assertNotNull(cloneFrag.createView(context));
+            java.lang.reflect.Field nameF = EveAdminExamEditorFragment.class.getDeclaredField("initialName");
+            nameF.setAccessible(true);
+            assertEquals("1st Grade (Copy)", nameF.get(cloneFrag));
+            java.lang.reflect.Field langF = EveAdminExamEditorFragment.class.getDeclaredField("selectedLanguage");
+            langF.setAccessible(true);
+            assertEquals("bilingual", langF.get(cloneFrag));
+            java.lang.reflect.Field promptF = EveAdminExamEditorFragment.class.getDeclaredField("promptInput");
+            promptF.setAccessible(true);
+            android.widget.EditText promptEt = (android.widget.EditText) promptF.get(cloneFrag);
+            assertNotNull(promptEt);
+            assertEquals("", promptEt.getText().toString());
+        } finally {
+            cloneFrag.onFragmentDestroy();
+        }
+
+        assertEquals(5, EveAdminExamEditorFragment.INDIAN_PRESETS.size());
+        EveAdminExamEditorFragment createFrag = EveAdminExamEditorFragment.forCreateExam(null);
+        try {
+            createFrag.createSimpleActionBar(context);
+            assertNotNull(createFrag.createView(context));
+            createFrag.applyPreset(0); // RPSC
+            java.lang.reflect.Field minF = EveAdminExamEditorFragment.class.getDeclaredField("minutesInput");
+            java.lang.reflect.Field cntF = EveAdminExamEditorFragment.class.getDeclaredField("countInput");
+            java.lang.reflect.Field negF = EveAdminExamEditorFragment.class.getDeclaredField("selectedNeg");
+            java.lang.reflect.Field langF = EveAdminExamEditorFragment.class.getDeclaredField("selectedLanguage");
+            java.lang.reflect.Field promptF = EveAdminExamEditorFragment.class.getDeclaredField("promptInput");
+            minF.setAccessible(true); cntF.setAccessible(true); negF.setAccessible(true);
+            langF.setAccessible(true); promptF.setAccessible(true);
+            assertEquals("180", ((android.widget.EditText) minF.get(createFrag)).getText().toString());
+            assertEquals("150", ((android.widget.EditText) cntF.get(createFrag)).getText().toString());
+            assertEquals("1/3", negF.get(createFrag));
+            assertEquals("bilingual", langF.get(createFrag));
+            assertEquals("", ((android.widget.EditText) promptF.get(createFrag)).getText().toString());
+        } finally {
+            createFrag.onFragmentDestroy();
+        }
+
+        assertEquals("150 Qs \u2022 180 min \u2022 -1/3 neg \u2022 Bilingual \u2022 Live",
+                EveAdminExamEditorFragment.formatLiveRuleSummary(150, 180, "1/3", "bilingual", "live"));
+        assertFalse(EveAdminExamEditorFragment.buildCutoffSanityHint(
+                new String[] { "General", "SC" }, new String[] { "115", "60" }).isEmpty());
+        assertFalse(EveAdminExamEditorFragment.buildCutoffSanityHint(
+                new String[] { "General", "SC" }, new String[] { "50", "65" }).isEmpty());
+        assertEquals("", EveAdminExamEditorFragment.buildCutoffSanityHint(
+                new String[] { "General", "SC" }, new String[] { "75", "55" }));
+
+        // 6. Directory Health Signals & Smart Sort
+        assertEquals("Folder \u2022 3 sub-exams \u2022 14 tests",
+                EveAdminExamsFragment.buildExamRowSubtitle(parentExam, 3, 14));
+        assertEquals("14 tests \u2022 Syllabus \u2713 \u2022 Auto \u26A1",
+                EveAdminExamsFragment.buildExamRowSubtitle(
+                        subExam.withExtendedSettings("English", "Teaching", 180, 150, "1/3", "live",
+                                java.util.Collections.emptyMap(), true, "00:00", "bilingual"),
+                        0, 14));
+        assertEquals("0 tests \u2022 No Syllabus",
+                EveAdminExamsFragment.buildExamRowSubtitle(defaultExam, 0, 0));
+
+        java.util.List<EveAdminModels.AdminExamItem> sortable = new java.util.ArrayList<>(
+                java.util.Arrays.asList(subExam, defaultExam));
+        java.util.Map<String, Integer> testCounts = new java.util.HashMap<>();
+        testCounts.put(subExam.id, 10);
+        testCounts.put(defaultExam.id, 0);
+        EveAdminExamsFragment.sortExams(sortable, EveAdminExamsFragment.SORT_NEEDS_ATTENTION,
+                testCounts, java.util.Collections.emptyMap());
+        assertEquals(defaultExam.id, sortable.get(0).id);
+        EveAdminExamsFragment.sortExams(sortable, EveAdminExamsFragment.SORT_MOST_TESTS,
+                testCounts, java.util.Collections.emptyMap());
+        assertEquals(subExam.id, sortable.get(0).id);
+    }
 }

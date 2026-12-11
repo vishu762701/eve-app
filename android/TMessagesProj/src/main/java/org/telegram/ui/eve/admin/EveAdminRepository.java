@@ -556,6 +556,10 @@ public final class EveAdminRepository {
         exams.reassignSyllabus(token, sourceExamId, targetExamId, expectedSyllabusUrl, expectedSyllabusFileName);
     }
 
+    public int shareSyllabusToSubExams(String token, String parentExamId) throws EveBackendClient.BackendException {
+        return exams.shareSyllabusToSubExams(token, parentExamId);
+    }
+
     public List<EveAdminModels.PremiumUserItem> fetchPremiumUsers(String token) throws EveBackendClient.BackendException {
         return revenue.fetchPremiumUsers(token);
     }

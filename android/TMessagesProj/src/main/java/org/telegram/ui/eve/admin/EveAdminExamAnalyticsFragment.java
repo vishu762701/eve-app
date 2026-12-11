@@ -62,6 +62,14 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
     private String errorText = "";
     private final EveAdminUiChrome.AutoSyncController autoSync = new EveAdminUiChrome.AutoSyncController(this::reload);
 
+    public EveAdminExamAnalyticsFragment() {
+        this(null);
+    }
+
+    public EveAdminExamAnalyticsFragment(@Nullable EveAdminModels.AdminExamItem initialScopeExam) {
+        this.selectedTopicExam = initialScopeExam;
+    }
+
     @Override
     public boolean onFragmentCreate() {
         return EveAdminConfig.isAdminAvailable() && super.onFragmentCreate();

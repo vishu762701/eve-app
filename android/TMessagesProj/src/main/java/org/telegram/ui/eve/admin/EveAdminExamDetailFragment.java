@@ -5,13 +5,16 @@ import static org.telegram.messenger.AndroidUtilities.dp;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
+import android.database.Cursor;
 import android.graphics.Bitmap;
+import android.provider.OpenableColumns;
 import android.text.Editable;
 import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -26,6 +29,7 @@ import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.ActionBarMenuSubItem;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
+import org.telegram.ui.ActionBar.BottomSheet;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
 import org.telegram.ui.ActionBar.SimpleActionBarMenuItem;
 import org.telegram.ui.ActionBar.Theme;
@@ -42,14 +46,17 @@ import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalRecyclerView;
 import org.telegram.ui.SettingsActivity;
+import org.telegram.ui.eve.auth.EveBackendClient;
 import org.telegram.ui.eve.exams.EveExamModels;
 import org.telegram.ui.eve.exams.EveExamTestsFragment;
 
 import java.util.ArrayList;
+import java.util.Calendar;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.TimeZone;
 
 /**
  * Compact hub management screen for a single Exam or Sub-Exam.
@@ -62,6 +69,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     private static final int MAX_SYLLABUS_BYTES = 18 * 1024 * 1024;
     private static final int MENU_MORE = 10;
     private static final int SUB_PREVIEW = 11;
+    private static final int SUB_CLONE = 15;
     private static final int SUB_TOGGLE_PUBLISH = 12;
     private static final int SUB_ARCHIVE = 13;
     private static final int SUB_DELETE = 14;
@@ -70,20 +78,25 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     private static final int ID_ANIMATE_DP = 97;
     private static final int ID_PLAYBACK_MODE = 98;
     private static final int ID_RETRY_CATALOG = 99;
+    private static final int ID_READINESS_CARD = 100;
 
     private static final int ID_MOCK_TESTS = 101;
     private static final int ID_QUESTION_BANK = 102;
     private static final int ID_SYLLABUS = 103;
+    private static final int ID_LEGACY_DIRECT_TESTS = 104;
     private static final int ID_EDIT_SETTINGS = 201;
     private static final int ID_LEADERBOARD_APPEARANCE = 213;
+    private static final int ID_EXAM_INSIGHTS = 214;
 
     private static final int ID_AUTO_GEN_SWITCH = 208;
     private static final int ID_PICK_DAILY_TIME = 209;
     private static final int ID_AUTO_GEN_COUNT = 212;
     private static final int ID_LAST_RUN_STATUS = 210;
+    private static final int ID_VIEW_JOBS = 215;
     private static final int ID_GENERATE_TEST = 202;
 
     private static final int ID_ADD_SUB_EXAM = 350;
+    private static final int ID_REORDER_SUB_EXAMS = 351;
     private static final int BASE_SUB_EXAM_ID = 1200;
 
     private SimpleActionBarMenuItem moreMenuItem;
@@ -99,11 +112,104 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     private UniversalRecyclerView listView;
     private EveAdminUiChrome.Chrome chrome;
     private EveTelegramAvatarPicker avatarPicker;
+    @Nullable private LinearLayout readinessCardView;
     private boolean avatarPickTargetsAllTests = false;
+    private boolean subExamReorderMode = false;
     private boolean loadingCatalog = false;
     private String catalogError = "";
     private boolean destroyed = false;
     private final EveAdminUiChrome.AutoSyncController autoSync = new EveAdminUiChrome.AutoSyncController(this::reloadCatalog);
+
+    public static final class ReadinessStatus {
+        public final boolean hasAvatar;
+        public final boolean hasSyllabus;
+        public final boolean hasTests;
+        public final boolean hasPrompt;
+
+        public ReadinessStatus(boolean hasAvatar, boolean hasSyllabus, boolean hasTests, boolean hasPrompt) {
+            this.hasAvatar = hasAvatar;
+            this.hasSyllabus = hasSyllabus;
+            this.hasTests = hasTests;
+            this.hasPrompt = hasPrompt;
+        }
+
+        public int completedCount() {
+            return (hasAvatar ? 1 : 0) + (hasSyllabus ? 1 : 0) + (hasTests ? 1 : 0) + (hasPrompt ? 1 : 0);
+        }
+
+        public boolean isAllReady() {
+            return completedCount() == 4;
+        }
+    }
+
+    public static boolean isParentContainer(@Nullable List<EveAdminModels.AdminExamItem> subExams) {
+        return subExams != null && !subExams.isEmpty();
+    }
+
+    @NonNull
+    public static ReadinessStatus computeReadinessStatus(@NonNull EveAdminModels.AdminExamItem exam, int directTests) {
+        boolean hasAvatar = exam.hasCustomAvatar();
+        boolean hasSyllabus = !TextUtils.isEmpty(exam.syllabusFileName) || !TextUtils.isEmpty(exam.syllabusUrl);
+        boolean hasTests = directTests > 0;
+        boolean hasPrompt = !TextUtils.isEmpty(exam.aiPrompt) || !TextUtils.isEmpty(exam.generationPrompt);
+        return new ReadinessStatus(hasAvatar, hasSyllabus, hasTests, hasPrompt);
+    }
+
+    @NonNull
+    public static String formatNextRunCountdown(@Nullable String hhmmIst, long nowUtcMs) {
+        int hour = 0;
+        int min = 0;
+        if (!TextUtils.isEmpty(hhmmIst)) {
+            String[] parts = hhmmIst.trim().split(":");
+            try {
+                if (parts.length >= 1) hour = Math.max(0, Math.min(23, Integer.parseInt(parts[0].trim())));
+                if (parts.length >= 2) min = Math.max(0, Math.min(59, Integer.parseInt(parts[1].trim())));
+            } catch (Throwable ignored) {
+            }
+        }
+        Calendar target = Calendar.getInstance(TimeZone.getTimeZone("Asia/Kolkata"), Locale.US);
+        target.setTimeInMillis(nowUtcMs);
+        target.set(Calendar.HOUR_OF_DAY, hour);
+        target.set(Calendar.MINUTE, min);
+        target.set(Calendar.SECOND, 0);
+        target.set(Calendar.MILLISECOND, 0);
+        if (target.getTimeInMillis() <= nowUtcMs) {
+            target.add(Calendar.DAY_OF_YEAR, 1);
+        }
+        long diffMins = Math.max(1L, (target.getTimeInMillis() - nowUtcMs + 59_999L) / 60_000L);
+        long h = diffMins / 60L;
+        long m = diffMins % 60L;
+        if (h <= 0L) {
+            return String.format(Locale.US, "Next run in %dm", m);
+        }
+        return String.format(Locale.US, "Next run in %dh %dm", h, m);
+    }
+
+    @NonNull
+    public static String formatDailyAutoGenSubtitle(@NonNull EveAdminModels.AdminExamItem exam, long nowUtcMs) {
+        if (!exam.autoGenerationEnabled) {
+            return "Off \u2022 Tap switch to enable";
+        }
+        String timeStr = !TextUtils.isEmpty(exam.autoGenTime) ? exam.autoGenTime.trim() : "00:00";
+        String countdown = formatNextRunCountdown(timeStr, nowUtcMs);
+        String shortCountdown = countdown.startsWith("Next run in ")
+                ? ("Next in " + countdown.substring("Next run in ".length()))
+                : countdown;
+        return "Daily " + timeStr + " IST \u2022 " + formatAutoGenCountLabel(exam.autoGenCount) + " \u2022 " + shortCountdown;
+    }
+
+    @NonNull
+    public static String buildSubExamSubtitle(@NonNull EveAdminModels.AdminExamItem sub) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(String.format(Locale.US, "%d min \u2022 %d Qs \u2022 %s",
+                sub.timeLimitMinutes, sub.questionCount, formatNegativeMarkingRule(sub.negativeMarkingText)));
+        boolean hasSyllabus = !TextUtils.isEmpty(sub.syllabusFileName) || !TextUtils.isEmpty(sub.syllabusUrl);
+        sb.append(hasSyllabus ? " \u2022 Syllabus \u2713" : " \u2022 No Syllabus");
+        if (sub.autoGenerationEnabled) {
+            sb.append(" \u2022 Auto \u26A1");
+        }
+        return sb.toString();
+    }
 
     public EveAdminExamDetailFragment(
             EveAdminModels.AdminExamItem exam,
@@ -219,6 +325,17 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     }
 
     @Override
+    public boolean onBackPressed(boolean invoked) {
+        if (subExamReorderMode) {
+            if (invoked) {
+                toggleSubExamReorderMode(false);
+            }
+            return false;
+        }
+        return super.onBackPressed(invoked);
+    }
+
+    @Override
     public View createView(Context context) {
         destroyed = false;
         setHasOwnBackground(true);
@@ -302,9 +419,17 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                     @Override
                     public void onItemClick(int id) {
                         if (id == -1) {
-                            finishFragment();
+                            if (subExamReorderMode) {
+                                toggleSubExamReorderMode(false);
+                            } else {
+                                finishFragment();
+                            }
                         } else if (id == SUB_PREVIEW && exam != null) {
                             openStudentPreview();
+                        } else if (id == SUB_CLONE && exam != null) {
+                            EveAdminUiChrome.safePresentFragment(
+                                    EveAdminExamDetailFragment.this,
+                                    EveAdminExamEditorFragment.forCloneExam(exam, EveAdminExamDetailFragment.this::notifyParentAndReload));
                         } else if (id == SUB_TOGGLE_PUBLISH && exam != null) {
                             boolean canPublish = exam.isPaused() || exam.isArchived() || exam.isDraft();
                             updatePublishMode(canPublish ? "live" : "paused");
@@ -319,11 +444,17 @@ public class EveAdminExamDetailFragment extends BaseFragment {
         );
         chrome = setupChrome;
         listView = setupChrome.listView;
+        listView.setReorderLongPressEnabled(true);
+        listView.listenReorder(this::handleSubExamsReorder);
+        readinessCardView = new LinearLayout(context);
+        readinessCardView.setOrientation(LinearLayout.VERTICAL);
+        readinessCardView.setPadding(dp(16), dp(12), dp(16), dp(12));
         if (simpleActionBar != null) {
             SimpleActionBarMenu menu = simpleActionBar.createMenu();
             moreMenuItem = menu.addItem(MENU_MORE, R.drawable.ic_ab_other, getResourceProvider());
             moreMenuItem.setContentDescription("Exam Actions");
             moreMenuItem.addSubItem(SUB_PREVIEW, R.drawable.msg_openin, "Preview Student View");
+            moreMenuItem.addSubItem(SUB_CLONE, R.drawable.msg_copy, "Clone Exam");
             togglePublishSubItem = moreMenuItem.addSubItem(SUB_TOGGLE_PUBLISH, R.drawable.msg_block, "Pause Exam");
             archiveSubItem = moreMenuItem.addSubItem(SUB_ARCHIVE, R.drawable.msg_archive, "Archive Exam");
             moreMenuItem.addColoredGap();
@@ -388,7 +519,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     }
 
     private String buildSubtitle() {
-        String status = exam.isArchived() ? "Archived" : (exam.isPaused() ? "Paused" : "Live");
+        String status = exam.isArchived() ? "Archived" : (exam.isPaused() ? "Paused" : (exam.isDraft() ? "Draft" : "Live"));
         return String.format(Locale.US, "%s \u2022 %d min \u2022 %d Qs \u2022 %s",
                 exam.category, exam.timeLimitMinutes, exam.questionCount, status);
     }
@@ -492,6 +623,80 @@ public class EveAdminExamDetailFragment extends BaseFragment {
         return sb.toString();
     }
 
+    private void bindReadinessCard(@NonNull EveAdminModels.AdminExamItem targetExam, int directTests) {
+        if (readinessCardView == null || getParentActivity() == null) {
+            return;
+        }
+        Context context = readinessCardView.getContext();
+        Theme.ResourcesProvider rp = getResourceProvider();
+        ReadinessStatus status = computeReadinessStatus(targetExam, directTests);
+        readinessCardView.removeAllViews();
+
+        LinearLayout headerRow = new LinearLayout(context);
+        headerRow.setOrientation(LinearLayout.HORIZONTAL);
+        headerRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView titleTv = new TextView(context);
+        titleTv.setText("Exam Readiness");
+        titleTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+        titleTv.setTypeface(AndroidUtilities.bold());
+        titleTv.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueHeader, rp));
+        headerRow.addView(titleTv, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
+
+        TextView countTv = new TextView(context);
+        countTv.setText(status.completedCount() + "/4 ready");
+        countTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+        countTv.setTypeface(AndroidUtilities.bold());
+        countTv.setTextColor(Theme.getColor(
+                status.isAllReady() ? Theme.key_windowBackgroundWhiteGreenText : Theme.key_color_orange, rp));
+        headerRow.addView(countTv, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+        readinessCardView.addView(headerRow, LayoutHelper.createLinear(
+                LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
+
+        HorizontalScrollView scroll = new HorizontalScrollView(context);
+        scroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout pillsRow = new LinearLayout(context);
+        pillsRow.setOrientation(LinearLayout.HORIZONTAL);
+
+        final String[] labels = new String[] { "Avatar", "Syllabus", "Tests", "Prompt" };
+        final boolean[] readyFlags = new boolean[] {
+                status.hasAvatar, status.hasSyllabus, status.hasTests, status.hasPrompt
+        };
+        final Runnable[] actions = new Runnable[] {
+                this::showAvatarPickerDialog,
+                () -> {
+                    if (status.hasSyllabus) showSyllabusActions();
+                    else launchSyllabusPdfPicker();
+                },
+                () -> {
+                    if (status.hasTests) EveAdminUiChrome.safePresentFragment(this, new EveAdminGeneratedTestsFragment(exam));
+                    else EveAdminUiChrome.safePresentFragment(this, new EveAdminExamPromptFragment(exam, allExams, this::notifyParentAndReload));
+                },
+                () -> EveAdminUiChrome.safePresentFragment(this, new EveAdminExamPromptFragment(exam, allExams, this::notifyParentAndReload))
+        };
+        int okColor = Theme.getColor(Theme.key_windowBackgroundWhiteGreenText, rp);
+        int todoColor = Theme.getColor(Theme.key_color_orange, rp);
+        for (int i = 0; i < labels.length; i++) {
+            final int idx = i;
+            boolean done = readyFlags[i];
+            TextView pill = new TextView(context);
+            pill.setText((done ? "\u2713 " : "\u25CB ") + labels[i]);
+            pill.setSingleLine(true);
+            pill.setMaxLines(1);
+            pill.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+            pill.setTypeface(AndroidUtilities.bold());
+            pill.setPadding(dp(11), dp(7), dp(11), dp(7));
+            int fg = done ? okColor : todoColor;
+            pill.setTextColor(fg);
+            pill.setBackground(Theme.createRoundRectDrawable(dp(8), Theme.multAlpha(fg, 0.14f)));
+            pill.setOnClickListener(v -> actions[idx].run());
+            pillsRow.addView(pill, LayoutHelper.createLinear(
+                    LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, i == labels.length - 1 ? 0 : 7, 0));
+        }
+        scroll.addView(pillsRow);
+        readinessCardView.addView(scroll, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+    }
+
     private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
         EveAdminUiChrome.addTopSpace(items);
         if (exam == null) {
@@ -499,6 +704,13 @@ public class EveAdminExamDetailFragment extends BaseFragment {
         }
 
         childSubExams = computeChildSubExams();
+        boolean parentContainer = isParentContainer(childSubExams);
+        if (!parentContainer && subExamReorderMode) {
+            subExamReorderMode = false;
+            if (listView != null) {
+                listView.allowReorder(false);
+            }
+        }
         ExamTestCountSummary testSummary = computeExamTestSummary(exam.id, childSubExams, allTests);
 
         // Avatar Profile Header Card (single Set Photo/Emoji control lives cleanly here)
@@ -533,6 +745,12 @@ public class EveAdminExamDetailFragment extends BaseFragment {
         }
         items.add(UItem.asShadow(null));
 
+        if (!parentContainer && readinessCardView != null) {
+            bindReadinessCard(exam, testSummary.directTests);
+            items.add(UItem.asCustom(ID_READINESS_CARD, readinessCardView));
+            items.add(UItem.asShadow(null));
+        }
+
         // Sub-Exams Hierarchy right below Avatar Identity (only for top-level exams)
         if (exam.parentExamId.trim().isEmpty()) {
             items.add(UItem.asHeader("Sub-Exams" + (childSubExams.isEmpty() ? "" : " (" + childSubExams.size() + ")")));
@@ -548,24 +766,38 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                         catalogError,
                         "Retry"));
             }
+            if (subExamReorderMode && adapter != null && !childSubExams.isEmpty()) {
+                adapter.reorderSectionStart();
+            }
             for (int i = 0; i < childSubExams.size(); i++) {
                 EveAdminModels.AdminExamItem sub = childSubExams.get(i);
                 int subTests = countTestsForExamId(sub.id);
-                String statusBadge = sub.isArchived() ? "Archived" : (sub.isPaused() ? "Paused" : subTests + " tests");
-                String meta = String.format(Locale.US, "%d min \u2022 %d Qs \u2022 %s",
-                        sub.timeLimitMinutes, sub.questionCount, formatNegativeMarkingRule(sub.negativeMarkingText));
+                String statusBadge = sub.isArchived() ? "Archived" : (sub.isPaused() ? "Paused" : (subTests + (subTests == 1 ? " test" : " tests")));
                 items.add(EveAdminUiChrome.AvatarRowCell.Factory.of(
                         BASE_SUB_EXAM_ID + i,
                         sub,
                         new EveAdminUiChrome.AvatarRowCell.Payload(
                                 sub.id,
                                 sub.examName,
-                                meta,
+                                buildSubExamSubtitle(sub),
                                 sub.avatarUrl,
                                 sub.avatarEmoji,
                                 sub.avatarColor,
                                 statusBadge,
                                 sub.isPaused() ? EveAdminUiChrome.AvatarRowCell.BADGE_NEUTRAL : EveAdminUiChrome.AvatarRowCell.BADGE_BLUE)));
+            }
+            if (subExamReorderMode && adapter != null && !childSubExams.isEmpty()) {
+                adapter.reorderSectionEnd();
+            }
+            if (childSubExams.size() > 1) {
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        ID_REORDER_SUB_EXAMS,
+                        subExamReorderMode ? IconBackgroundColors.BLUE.top : IconBackgroundColors.GRAY.top,
+                        subExamReorderMode ? IconBackgroundColors.BLUE.bottom : IconBackgroundColors.GRAY.bottom,
+                        subExamReorderMode ? R.drawable.ic_ab_done : R.drawable.msg_list,
+                        subExamReorderMode ? "Done Reordering Sub-Exams" : "Reorder Sub-Exams",
+                        subExamReorderMode ? "Hold & drag sub-exams above to change order" : "Arrange display order of sub-exams",
+                        subExamReorderMode ? "Done" : "Drag"));
             }
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_ADD_SUB_EXAM,
@@ -579,25 +811,35 @@ public class EveAdminExamDetailFragment extends BaseFragment {
 
         // Card 1: Exam Content & Settings
         items.add(UItem.asHeader("Exam Content"));
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_MOCK_TESTS,
-                IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                R.drawable.msg_list,
-                "Mock Tests",
-                testSummary.subtitleLabel(),
-                testSummary.badgeLabel()));
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_QUESTION_BANK,
-                IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
-                R.drawable.msg_view_file,
-                "Question Bank",
-                "Add, edit & bulk import questions",
-                exam.bankQuestionCount >= 0 ? String.valueOf(exam.bankQuestionCount) : null));
+        if (!parentContainer) {
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_MOCK_TESTS,
+                    IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
+                    R.drawable.msg_list,
+                    "Mock Tests",
+                    testSummary.subtitleLabel(),
+                    testSummary.badgeLabel()));
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_QUESTION_BANK,
+                    IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
+                    R.drawable.msg_view_file,
+                    "Question Bank",
+                    "Add, edit & bulk import questions",
+                    exam.bankQuestionCount >= 0 ? String.valueOf(exam.bankQuestionCount) : null));
+        } else if (testSummary.directTests > 0) {
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_LEGACY_DIRECT_TESTS,
+                    IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
+                    R.drawable.msg_list,
+                    "Legacy Direct Tests (" + testSummary.directTests + ")",
+                    "Existing direct tests on this parent container",
+                    "Legacy"));
+        }
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_SYLLABUS,
                 IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
                 R.drawable.msg_folders,
-                "Syllabus PDF",
+                parentContainer ? "Common Syllabus PDF" : "Syllabus PDF",
                 buildSyllabusSummary(),
                 null));
         items.add(SettingsActivity.SettingCell.Factory.of(
@@ -615,16 +857,28 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 "Leaderboard Appearance",
                 hasLbOverride ? "Custom podium icons active for this exam" : "Inheriting global leaderboard appearance",
                 hasLbOverride ? "Custom" : "Global"));
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_EXAM_INSIGHTS,
+                IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
+                R.drawable.msg_stats,
+                "Exam Insights",
+                parentContainer
+                        ? "Attempts, scores & weak topics across sub-exams"
+                        : "Attempts, weak topics & question quality",
+                null));
         items.add(UItem.asShadow(null));
 
-        // Card 2: Auto-Generation & AI Studio
+        if (parentContainer) {
+            return;
+        }
+
+        // Card 2: Auto-Generation & AI Studio (Leaf Exams & Sub-Exams only)
+        long nowMs = System.currentTimeMillis();
         items.add(UItem.asHeader("Auto-Generation"));
         items.add(UItem.asButtonCheck(
                 ID_AUTO_GEN_SWITCH,
                 "Daily Auto-Generation",
-                exam.autoGenerationEnabled
-                        ? ("Runs daily at " + exam.autoGenTime + " IST (" + formatAutoGenCountLabel(exam.autoGenCount) + ")")
-                        : "Off • Tap switch to enable")
+                formatDailyAutoGenSubtitle(exam, nowMs))
                 .setChecked(exam.autoGenerationEnabled));
         if (exam.autoGenerationEnabled) {
             items.add(SettingsActivity.SettingCell.Factory.of(
@@ -632,14 +886,14 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                     IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
                     R.drawable.msg_calendar2,
                     "Next Daily Run Time",
-                    "Scheduled daily at " + exam.autoGenTime + " IST",
+                    formatNextRunCountdown(exam.autoGenTime, nowMs),
                     exam.autoGenTime + " IST"));
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_AUTO_GEN_COUNT,
                     IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
                     R.drawable.msg_list,
                     "Tests per Run",
-                    "Mock tests generated each scheduled day",
+                    "Back-to-back daily tests",
                     formatAutoGenCountLabel(exam.autoGenCount)));
         }
         String lastRunLabel = !TextUtils.isEmpty(exam.lastGenerationStatus) ? exam.lastGenerationStatus : "idle";
@@ -657,6 +911,13 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 "Last Run Result",
                 lastRunSub,
                 lastRunLabel.toUpperCase(Locale.US)));
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_VIEW_JOBS,
+                IconBackgroundColors.BLUE_ALT.top, IconBackgroundColors.BLUE_ALT.bottom,
+                R.drawable.msg_recent,
+                "View Jobs",
+                "Inspect & retry recent generation jobs",
+                null));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_GENERATE_TEST,
                 IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
@@ -687,6 +948,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 EveAdminDialogUi.showAvatarPlaybackPickerDialog(this, exam.avatarEmoji, this::saveExamAvatarPlayback);
                 break;
             case ID_MOCK_TESTS:
+            case ID_LEGACY_DIRECT_TESTS:
                 EveAdminUiChrome.safePresentFragment(this, new EveAdminGeneratedTestsFragment(exam));
                 break;
             case ID_QUESTION_BANK:
@@ -698,6 +960,11 @@ public class EveAdminExamDetailFragment extends BaseFragment {
             case ID_EDIT_SETTINGS:
                 EveAdminUiChrome.safePresentFragment(
                         this, EveAdminExamEditorFragment.forEditExam(exam, this::notifyParentAndReload));
+                break;
+            case ID_EXAM_INSIGHTS:
+                EveAdminUiChrome.safePresentFragment(
+                        this,
+                        new EveAdminExamAnalyticsFragment(isParentContainer(childSubExams) ? null : exam));
                 break;
             case ID_AUTO_GEN_SWITCH:
                 if (EveAdminDialogUi.isNotificationsSwitchTap(view, x)) {
@@ -724,18 +991,24 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                                     + (!TextUtils.isEmpty(exam.lastGeneratedDate) ? (" on " + exam.lastGeneratedDate) : "")).show();
                 }
                 break;
+            case ID_VIEW_JOBS:
+                openExamGenerationJobs();
+                break;
             case ID_GENERATE_TEST:
                 EveAdminUiChrome.safePresentFragment(this, new EveAdminExamPromptFragment(exam, allExams, this::notifyParentAndReload));
                 break;
             case ID_LEADERBOARD_APPEARANCE:
                 EveAdminUiChrome.safePresentFragment(this, new EveAdminLeaderboardThemeFragment(exam, this::notifyParentAndReload));
                 break;
+            case ID_REORDER_SUB_EXAMS:
+                toggleSubExamReorderMode(!subExamReorderMode);
+                break;
             case ID_ADD_SUB_EXAM:
                 EveAdminUiChrome.safePresentFragment(
                         this, EveAdminExamEditorFragment.forCreateSubExam(exam, this::notifyParentAndReload));
                 break;
             default:
-                if (item.id >= BASE_SUB_EXAM_ID) {
+                if (!subExamReorderMode && item.id >= BASE_SUB_EXAM_ID) {
                     int idx = item.id - BASE_SUB_EXAM_ID;
                     if (idx >= 0 && idx < childSubExams.size()) {
                         EveAdminUiChrome.safePresentFragment(this, new EveAdminExamDetailFragment(
@@ -744,6 +1017,110 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 }
                 break;
         }
+    }
+
+    private void toggleSubExamReorderMode(boolean enable) {
+        if (enable && childSubExams.size() < 2) {
+            return;
+        }
+        subExamReorderMode = enable;
+        if (listView != null) {
+            listView.allowReorder(subExamReorderMode);
+        }
+        updateList();
+    }
+
+    private void handleSubExamsReorder(int sectionId, ArrayList<UItem> reorderedItems) {
+        if (destroyed || !subExamReorderMode || reorderedItems == null || reorderedItems.size() < 2) {
+            return;
+        }
+        final List<EveAdminModels.AdminExamItem> prevAll = new ArrayList<>(allExams);
+        final List<EveAdminModels.AdminExamItem> prevSubs = new ArrayList<>(childSubExams);
+        List<EveAdminModels.AdminExamItem> nextSubs = new ArrayList<>(reorderedItems.size());
+        List<String> orderedIds = new ArrayList<>(reorderedItems.size());
+        for (UItem u : reorderedItems) {
+            if (u != null && u.object instanceof EveAdminModels.AdminExamItem) {
+                EveAdminModels.AdminExamItem sub = (EveAdminModels.AdminExamItem) u.object;
+                nextSubs.add(sub);
+                orderedIds.add(sub.id);
+            }
+        }
+        if (orderedIds.isEmpty()) return;
+
+        List<EveAdminModels.AdminExamItem> mergedAll = new ArrayList<>(allExams.size());
+        int nextSubPtr = 0;
+        HashSet<String> reorderedSet = new HashSet<>(orderedIds);
+        for (EveAdminModels.AdminExamItem item : allExams) {
+            if (item != null && reorderedSet.contains(item.id)) {
+                mergedAll.add(nextSubs.get(nextSubPtr++));
+            } else {
+                mergedAll.add(item);
+            }
+        }
+        allExams = mergedAll;
+        childSubExams = nextSubs;
+
+        EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
+            @Override
+            public void onSuccess(Void data) {
+                if (destroyed) return;
+                BulletinFactory.of(EveAdminExamDetailFragment.this)
+                        .createSimpleBulletin(R.raw.contact_check, "Sub-exam order saved").show();
+                if (onExamMutated != null) {
+                    onExamMutated.run();
+                }
+            }
+
+            @Override
+            public void onError(String message, int httpStatus) {
+                if (destroyed) return;
+                allExams = prevAll;
+                childSubExams = prevSubs;
+                updateList();
+                BulletinFactory.of(EveAdminExamDetailFragment.this)
+                        .createErrorBulletin(!TextUtils.isEmpty(message) ? message : "Could not save sub-exam order.").show();
+            }
+        };
+        repo.runWithAdminToken(cb, token -> {
+            repo.reorderExams(token, orderedIds);
+            repo.postSuccess(cb, null);
+        });
+    }
+
+    private void openExamGenerationJobs() {
+        if (destroyed || exam == null) return;
+        BulletinFactory.of(this).createSimpleBulletin(R.raw.info, "Loading generation jobs...").show();
+        EveAdminRepository.ResultCallback<List<EveAdminModels.GenerationJobItem>> cb =
+                new EveAdminRepository.ResultCallback<List<EveAdminModels.GenerationJobItem>>() {
+                    @Override
+                    public void onSuccess(List<EveAdminModels.GenerationJobItem> jobs) {
+                        if (destroyed) return;
+                        List<EveAdminModels.GenerationJobItem> filtered = new ArrayList<>();
+                        if (jobs != null) {
+                            for (EveAdminModels.GenerationJobItem j : jobs) {
+                                if (j != null && exam.id.equals(j.examId)) {
+                                    filtered.add(j);
+                                }
+                            }
+                        }
+                        List<EveAdminModels.GenerationJobItem> display = !filtered.isEmpty()
+                                ? filtered
+                                : (jobs != null ? jobs : Collections.emptyList());
+                        EveAdminDialogUi.showGenerationJobsSheet(
+                                EveAdminExamDetailFragment.this,
+                                repo,
+                                display,
+                                EveAdminExamDetailFragment.this::notifyParentAndReload);
+                    }
+
+                    @Override
+                    public void onError(String message, int httpStatus) {
+                        if (destroyed) return;
+                        BulletinFactory.of(EveAdminExamDetailFragment.this)
+                                .createErrorBulletin(!TextUtils.isEmpty(message) ? message : "Could not load generation jobs.").show();
+                    }
+                };
+        repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.fetchFailedJobs(token)));
     }
 
     private void syncOverflowMenuItems() {
@@ -779,7 +1156,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 exam.questionCount, exam.testNumber, exam.negativeMarkingText,
                 exam.parentExamId, exam.publishMode, exam.lastGenerationTimeMs, 0, exam.testNumber, 0,
                 false, exam.avatarUrl, exam.avatarEmoji, exam.avatarColor,
-                exam.syllabusUrl, exam.syllabusFileName, exam.cutoffs);
+                exam.syllabusUrl, exam.syllabusFileName, exam.cutoffs, exam.autoGenCount, exam.aiLanguage);
         EveAdminUiChrome.safePresentFragment(this, new EveExamTestsFragment(summary));
     }
 
@@ -853,9 +1230,9 @@ public class EveAdminExamDetailFragment extends BaseFragment {
         }, hour, min, true).show();
     }
 
-    private static String formatAutoGenCountLabel(int count) {
+    public static String formatAutoGenCountLabel(int count) {
         int clamped = Math.max(1, Math.min(10, count));
-        return clamped == 1 ? "1 test" : (clamped + " tests (back-to-back)");
+        return clamped + " / day";
     }
 
     private void openTestsPerRunPicker() {
@@ -963,48 +1340,129 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     private void showSyllabusActions() {
         Activity act = getParentActivity();
         if (act == null || exam == null) return;
+        Theme.ResourcesProvider rp = getResourceProvider();
         boolean hasSyllabus = !TextUtils.isEmpty(exam.syllabusFileName) || !TextUtils.isEmpty(exam.syllabusUrl);
-        List<String> labels = new ArrayList<>();
-        List<Integer> iconList = new ArrayList<>();
-        List<Boolean> destructiveList = new ArrayList<>();
-        List<Runnable> actions = new ArrayList<>();
-        labels.add(hasSyllabus ? "Replace / Upload Syllabus PDF" : "Upload Syllabus PDF");
-        iconList.add(R.drawable.msg_folders);
-        destructiveList.add(false);
-        actions.add(this::launchSyllabusPdfPicker);
+        String plainExamName = EveAnimatedEmojiHelper.stripMarkupToPlainText(exam.examName);
+
+        LinearLayout container = new LinearLayout(act);
+        container.setOrientation(LinearLayout.VERTICAL);
+        container.setPadding(0, dp(14), 0, dp(6));
+
+        TextView titleTv = new TextView(act);
+        titleTv.setText("Syllabus PDF");
+        titleTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18);
+        titleTv.setTypeface(AndroidUtilities.bold());
+        titleTv.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, rp));
+        titleTv.setPadding(dp(20), 0, dp(20), dp(4));
+        container.addView(titleTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        TextView metaTv = new TextView(act);
         if (hasSyllabus) {
-            labels.add("View / Download Syllabus PDF");
-            iconList.add(R.drawable.msg_download);
-            destructiveList.add(false);
-            actions.add(() -> org.telegram.ui.eve.exams.EvePdfHelper.downloadSyllabusPdf(
-                    this, exam.id, EveAnimatedEmojiHelper.stripMarkupToPlainText(exam.examName),
-                    exam.syllabusUrl, exam.syllabusFileName));
-            labels.add("Reassign to Another Exam");
-            iconList.add(R.drawable.msg_openin);
-            destructiveList.add(false);
-            actions.add(this::promptReassignSyllabus);
-            labels.add("Remove Syllabus");
-            iconList.add(R.drawable.msg_delete);
-            destructiveList.add(true);
-            actions.add(this::removeSyllabusNow);
+            StringBuilder meta = new StringBuilder();
+            meta.append(!TextUtils.isEmpty(exam.syllabusFileName) ? exam.syllabusFileName : "syllabus.pdf");
+            if (exam.syllabusSizeBytes > 0L) {
+                meta.append(" \u2022 ").append(AndroidUtilities.formatFileSize(exam.syllabusSizeBytes));
+            }
+            if (exam.syllabusUploadedAtMs > 0L) {
+                meta.append(" \u2022 ").append(EveAdminUiChrome.formatDateTime(exam.syllabusUploadedAtMs));
+            }
+            metaTv.setText(meta.toString());
+        } else {
+            metaTv.setText(plainExamName + " \u2022 Max 18 MB PDF");
         }
-        int[] icons = new int[iconList.size()];
-        boolean[] destructive = new boolean[destructiveList.size()];
-        for (int i = 0; i < iconList.size(); i++) {
-            icons[i] = iconList.get(i);
-            destructive[i] = destructiveList.get(i);
+        metaTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
+        metaTv.setTextColor(Theme.getColor(Theme.key_dialogTextGray3, rp));
+        metaTv.setPadding(dp(20), 0, dp(20), dp(10));
+        container.addView(metaTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        BottomSheet sheet = new BottomSheet.Builder(act, false, rp)
+                .setApplyTopPadding(false)
+                .setCustomView(container)
+                .create();
+
+        if (hasSyllabus) {
+            addSyllabusSheetRow(act, rp, container, sheet, "Open / Preview PDF", R.drawable.msg_openin, false, () ->
+                    org.telegram.ui.eve.exams.EvePdfHelper.openSyllabusPdfDirectly(
+                            this, exam.id, plainExamName, exam.syllabusUrl, exam.syllabusFileName));
+            addSyllabusSheetRow(act, rp, container, sheet, "Replace PDF", R.drawable.msg_folders, false,
+                    this::launchSyllabusPdfPicker);
+            addSyllabusSheetRow(act, rp, container, sheet, "Copy Syllabus Link", R.drawable.msg_copy, false,
+                    this::copySyllabusLinkToClipboard);
+            if (!childSubExams.isEmpty()) {
+                addSyllabusSheetRow(act, rp, container, sheet, "Share Syllabus to Sub-Exams", R.drawable.msg_share, false,
+                        this::shareSyllabusToSubExamsNow);
+            }
+            addSyllabusSheetRow(act, rp, container, sheet, "Reassign to Another Exam", R.drawable.msg_forward, false,
+                    this::promptReassignSyllabus);
+            addSyllabusSheetRow(act, rp, container, sheet, "Remove Syllabus", R.drawable.msg_delete, true,
+                    this::removeSyllabusNow);
+        } else {
+            addSyllabusSheetRow(act, rp, container, sheet, "Upload Syllabus PDF (<= 18 MB)", R.drawable.msg_folders, false,
+                    this::launchSyllabusPdfPicker);
         }
-        EveAdminDialogUi.showIconActionSheet(
-                this,
-                "Syllabus: " + EveAnimatedEmojiHelper.stripMarkupToPlainText(exam.examName),
-                labels.toArray(new CharSequence[0]),
-                icons,
-                destructive,
-                idx -> {
-                    if (idx >= 0 && idx < actions.size()) {
-                        actions.get(idx).run();
-                    }
-                });
+        showDialog(sheet);
+    }
+
+    private void addSyllabusSheetRow(
+            Context context,
+            Theme.ResourcesProvider rp,
+            LinearLayout container,
+            BottomSheet sheet,
+            String label,
+            int iconRes,
+            boolean destructive,
+            Runnable action) {
+        BottomSheet.BottomSheetCell cell = new BottomSheet.BottomSheetCell(context, 0, rp);
+        cell.setTextAndIcon(label, iconRes);
+        if (destructive) {
+            int red = Theme.getColor(Theme.key_text_RedRegular, rp);
+            cell.setTextColor(red);
+            cell.setIconColor(red);
+        }
+        cell.setOnClickListener(v -> {
+            sheet.dismiss();
+            if (action != null) {
+                action.run();
+            }
+        });
+        container.addView(cell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48));
+    }
+
+    private void copySyllabusLinkToClipboard() {
+        if (exam == null) return;
+        String pathOrUrl = !TextUtils.isEmpty(exam.syllabusUrl)
+                ? exam.syllabusUrl.trim()
+                : ("/api/exams/" + exam.id + "/syllabus");
+        String resolvedUrl = EveBackendClient.resolveMediaUrl(pathOrUrl);
+        if (TextUtils.isEmpty(resolvedUrl)) {
+            BulletinFactory.of(this).createErrorBulletin("Syllabus link is unavailable.").show();
+            return;
+        }
+        AndroidUtilities.addToClipboard(resolvedUrl);
+        BulletinFactory.of(this).createCopyBulletin("Syllabus link copied").show();
+    }
+
+    private void shareSyllabusToSubExamsNow() {
+        if (destroyed || exam == null || childSubExams.isEmpty()) return;
+        BulletinFactory.of(this).createSimpleBulletin(R.raw.info, "Sharing syllabus to sub-exams...").show();
+        EveAdminRepository.ResultCallback<Integer> cb = new EveAdminRepository.ResultCallback<Integer>() {
+            @Override
+            public void onSuccess(Integer sharedCount) {
+                if (destroyed) return;
+                BulletinFactory.of(EveAdminExamDetailFragment.this)
+                        .createSimpleBulletin(R.raw.contact_check,
+                                "Shared syllabus to " + sharedCount + " sub-exam" + (sharedCount == 1 ? "" : "s")).show();
+                notifyParentAndReload();
+            }
+
+            @Override
+            public void onError(String message, int httpStatus) {
+                if (destroyed) return;
+                BulletinFactory.of(EveAdminExamDetailFragment.this)
+                        .createErrorBulletin(!TextUtils.isEmpty(message) ? message : "Failed to share syllabus.").show();
+            }
+        };
+        repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.shareSyllabusToSubExams(token, exam.id)));
     }
 
     private void removeSyllabusNow() {
@@ -1042,6 +1500,12 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     private void uploadPickedSyllabusPdf(android.net.Uri uri) {
         Activity act = getParentActivity();
         if (act == null || uri == null || exam == null) return;
+        long reportedSize = queryUriFileSize(act, uri);
+        if (reportedSize > MAX_SYLLABUS_BYTES) {
+            BulletinFactory.of(this).createErrorBulletin(
+                    "PDF exceeds 18 MB limit (" + AndroidUtilities.formatFileSize(reportedSize) + ").").show();
+            return;
+        }
         BulletinFactory.of(this).createSimpleBulletin(R.raw.info, "Uploading Syllabus PDF...").show();
         EveAdminRepository.ResultCallback<String> cb = new EveAdminRepository.ResultCallback<String>() {
             @Override
@@ -1075,6 +1539,19 @@ public class EveAdminExamDetailFragment extends BaseFragment {
             repo.uploadExamSyllabusPdf(token, exam.id, fileName, bytes);
             repo.postSuccess(cb, fileName);
         });
+    }
+
+    private static long queryUriFileSize(Context context, android.net.Uri uri) {
+        try (Cursor cursor = context.getContentResolver().query(uri, null, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                int idx = cursor.getColumnIndex(OpenableColumns.SIZE);
+                if (idx >= 0 && !cursor.isNull(idx)) {
+                    return cursor.getLong(idx);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return -1L;
     }
 
     private void promptReassignSyllabus() {

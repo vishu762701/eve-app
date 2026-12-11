@@ -959,4 +959,37 @@ public class EveStudentExamExecutionTest {
         assertTrue(factory.contentsEquals(item1, item2));
         assertFalse(factory.contentsEquals(item1, itemDiff));
     }
+
+    @Test
+    public void bilingualTests_defaultToHindiUnlessExplicitlyChosenForAttempt() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        org.telegram.messenger.ApplicationLoader.applicationContext = context;
+        EveExamRepository repo = EveExamRepository.getInstance();
+        String attemptKey = "ex-bi-def__t1";
+        repo.clearAttemptLanguage(attemptKey);
+        repo.setPreferredTestLanguage("english"); // global legacy choice must not override fresh bilingual attempt
+
+        EveExamModels.ExamSummary bilingualExam = new EveExamModels.ExamSummary(
+                "ex-bi-def", "RPSC 1st Grade", 180, "Teaching", 150, "Mock 1", "1/3", "", "live",
+                0L, 1, "Mock 1", 0);
+        assertTrue(bilingualExam.isBilingual());
+        assertEquals("hindi", repo.resolveInitialLanguageForExam(bilingualExam, attemptKey));
+        assertTrue(EveTestPlayerFragment.resolveDefaultPreferHindi(bilingualExam, attemptKey));
+
+        // Explicit 1-tap choice for this attempt is respected
+        repo.setAttemptLanguage(attemptKey, "english");
+        assertEquals("english", repo.resolveInitialLanguageForExam(bilingualExam, attemptKey));
+        assertFalse(EveTestPlayerFragment.resolveDefaultPreferHindi(bilingualExam, attemptKey));
+
+        // Clearing on submit restores Hindi default for next retake
+        repo.clearAttemptLanguage(attemptKey);
+        assertTrue(EveTestPlayerFragment.resolveDefaultPreferHindi(bilingualExam, attemptKey));
+
+        // English-only exam stays English when unset
+        EveExamModels.ExamSummary englishExam = new EveExamModels.ExamSummary(
+                "ex-en", "Banking English", 30, "Banking", 30, "Mock 1", "0.25", "", "live",
+                0L, 1, "Mock 1", 0, false, "", "", -1, "", "", null, 1, "english");
+        assertEquals("english", repo.resolveInitialLanguageForExam(englishExam, "ex-en__t1"));
+        assertFalse(EveTestPlayerFragment.resolveDefaultPreferHindi(englishExam, "ex-en__t1"));
+    }
 }

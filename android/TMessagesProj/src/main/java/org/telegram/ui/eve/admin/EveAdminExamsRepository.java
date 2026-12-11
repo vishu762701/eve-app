@@ -674,6 +674,16 @@ public final class EveAdminExamsRepository {
         core.invalidateExamAndTestCaches(null);
     }
 
+    public int shareSyllabusToSubExams(String token, String parentExamId) throws EveBackendClient.BackendException {
+        JSONObject root = core.client.postJsonRoot(
+                "/api/exams/" + EveAdminRepoCore.encode(parentExamId) + "/syllabus/share-sub-exams",
+                token,
+                new JSONObject());
+        core.invalidateExamAndTestCaches(null);
+        JSONObject data = root != null ? root.optJSONObject("data") : null;
+        return data != null ? data.optInt("sharedCount", 0) : 0;
+    }
+
     public int bulkDeleteQuestions(String token, List<String> ids) throws EveBackendClient.BackendException {
         JSONObject payload = new JSONObject();
         try {
