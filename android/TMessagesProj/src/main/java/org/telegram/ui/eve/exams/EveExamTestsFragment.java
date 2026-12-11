@@ -1020,17 +1020,18 @@ public class EveExamTestsFragment extends BaseFragment {
         if (selected == null) {
             return false;
         }
-        boolean isLive = selected.isLive();
+        final EveExamModels.GeneratedTestSummary target = selected;
+        final boolean isLive = target.isLive();
         ItemOptions options = ItemOptions.makeOptions(this, view);
         options.add(
                 isLive ? R.drawable.msg_archive : R.drawable.msg_folders,
                 isLive ? "Move to Draft" : "Publish Live",
-                () -> toggleTestStatus(selected, isLive ? "paused" : "live"));
+                () -> toggleTestStatus(target, isLive ? "paused" : "live"));
         options.add(
                 R.drawable.msg_delete,
                 "Delete Test",
                 true,
-                () -> confirmDeleteTest(selected));
+                () -> confirmDeleteTest(target));
         options.show();
         return true;
     }
