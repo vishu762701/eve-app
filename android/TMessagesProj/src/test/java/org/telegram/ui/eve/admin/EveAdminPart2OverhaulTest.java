@@ -2,6 +2,7 @@ package org.telegram.ui.eve.admin;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import android.app.Application;
@@ -241,7 +242,9 @@ public class EveAdminPart2OverhaulTest {
 
         Map<String, EveExamModels.AttemptResult> attempts = new HashMap<>();
         attempts.put(EveExamModels.buildAttemptKey("ex1", "t-part1"),
-                new EveExamModels.AttemptResult("a1", "ex1__t-part1", "Tenses", 16, 20, 16, 4, 0, 100L, 400, Collections.emptyList()));
+                new EveExamModels.AttemptResult(
+                        "a1", "ex1__t-part1", "SSC", "SSC", "Tenses",
+                        16.0, 20, 16, 4, 0, 100L, 400, 1, Collections.emptyList()));
 
         List<EveExamTestsFragment.TopicTestGroup> groups = EveExamTestsFragment.groupTopicTests(topicTests, attempts, "ex1");
         assertEquals(2, groups.size());
@@ -304,12 +307,15 @@ public class EveAdminPart2OverhaulTest {
     @Test
     public void weakTopicPracticeTarget_resolvesWeakestBelow75PercentWithMatchingTopicTest() {
         List<EveExamModels.AttemptAnswerReview> answers = new ArrayList<>();
-        answers.add(new EveExamModels.AttemptAnswerReview("q1", 1, "Q1", "A", "A", "A", "A", "", false, "Polity"));
-        answers.add(new EveExamModels.AttemptAnswerReview("q2", 2, "Q2", "B", "B", "A", "A", "", false, "Economy"));
-        answers.add(new EveExamModels.AttemptAnswerReview("q3", 3, "Q3", "C", "C", "A", "A", "", false, "Economy"));
+        answers.add(new EveExamModels.AttemptAnswerReview(
+                "q1", 1, "Q1", "", "A", "A", "", "A", "A", "", "", "", "Polity", false, 10));
+        answers.add(new EveExamModels.AttemptAnswerReview(
+                "q2", 2, "Q2", "", "B", "B", "", "A", "A", "", "", "", "Economy", false, 10));
+        answers.add(new EveExamModels.AttemptAnswerReview(
+                "q3", 3, "Q3", "", "C", "C", "", "A", "A", "", "", "", "Economy", false, 10));
 
         EveExamModels.AttemptResult result = new EveExamModels.AttemptResult(
-                "att-1", "ex1__full1", "RAS", 1, 3, 1, 2, 0, 100L, 120, answers);
+                "att-1", "ex1__full1", "RAS", "RAS", "RAS", 1.0, 3, 1, 2, 0, 100L, 120, 1, answers);
 
         List<EveExamModels.GeneratedTestSummary> tests = Arrays.asList(
                 new EveExamModels.GeneratedTestSummary("t-full", "ex1", "RAS", "Test 1", "RAS - Test 1", 100L, "live", 100, 0L),
@@ -325,9 +331,10 @@ public class EveAdminPart2OverhaulTest {
 
         // When weakest topic is >= 75%, returns null
         List<EveExamModels.AttemptAnswerReview> strongAnswers = Collections.singletonList(
-                new EveExamModels.AttemptAnswerReview("q1", 1, "Q1", "A", "A", "A", "A", "", false, "Economy"));
+                new EveExamModels.AttemptAnswerReview(
+                        "q1", 1, "Q1", "", "A", "A", "", "A", "A", "", "", "", "Economy", false, 10));
         EveExamModels.AttemptResult strongResult = new EveExamModels.AttemptResult(
-                "att-2", "ex1__full1", "RAS", 1, 1, 1, 0, 0, 100L, 60, strongAnswers);
-        assertEquals(null, EveTestResultFragment.findWeakestPracticeTarget(strongResult, tests));
+                "att-2", "ex1__full1", "RAS", "RAS", "RAS", 1.0, 1, 1, 0, 0, 100L, 60, 1, strongAnswers);
+        assertNull(EveTestResultFragment.findWeakestPracticeTarget(strongResult, tests));
     }
 }
