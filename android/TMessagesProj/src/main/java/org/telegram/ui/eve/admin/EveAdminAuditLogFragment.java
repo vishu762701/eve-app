@@ -1,24 +1,36 @@
 package org.telegram.ui.eve.admin;
 
+import static org.telegram.messenger.AndroidUtilities.dp;
+
 import android.app.Activity;
 import android.content.Context;
 import android.text.TextUtils;
+import android.util.TypedValue;
+import android.view.Gravity;
 import android.view.View;
 import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
 
 import androidx.annotation.Nullable;
 
+import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.ActionBarMenuItem;
+import org.telegram.ui.ActionBar.ActionBarMenuSubItem;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
+import org.telegram.ui.ActionBar.BottomSheet;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
 import org.telegram.ui.ActionBar.SimpleActionBarMenuItem;
+import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.IconBackgroundColors;
+import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.StickerEmptyView;
 import org.telegram.ui.Components.UItem;
@@ -49,6 +61,7 @@ public class EveAdminAuditLogFragment extends BaseFragment {
     private static final int MENU_CLEAR = 2;
     private static final int MENU_ADMIN_FILTER = 3;
     private static final int MENU_EXPORT = 4;
+    private static final int MENU_MORE = 5;
 
     private static final int ID_RETRY = 101;
     private static final int ID_CAT_EXAMS = 201;
@@ -66,7 +79,7 @@ public class EveAdminAuditLogFragment extends BaseFragment {
     private UniversalRecyclerView listView;
     private EveAdminUiChrome.Chrome chrome;
     private ActionBarMenuItem searchItem;
-    private SimpleActionBarMenuItem clearItem;
+    private ActionBarMenuSubItem clearItem;
     private boolean loading = true;
     private boolean destroyed = false;
     private boolean isOwner = false;
@@ -165,10 +178,12 @@ public class EveAdminAuditLogFragment extends BaseFragment {
                 getBaseSimpleGlass(),
                 glassEngine,
                 getResourceProvider(),
-                "Audit Log",
-                entries.isEmpty() ? "Loading..." : entries.size() + " recent entries",
+                configChangesOnly ? "History" : "Audit Log",
+                entries.isEmpty() ? "Loading..." : (configChangesOnly
+                        ? (filteredEntries.size() + (filteredEntries.size() == 1 ? " edit" : " edits"))
+                        : (entries.size() + " recent entries")),
                 true,
-                true,
+                false,
                 this::fillItems,
                 this::onClick,
                 new ActionBar.ActionBarMenuOnItemClick() {
@@ -216,9 +231,11 @@ public class EveAdminAuditLogFragment extends BaseFragment {
                         }
                     });
             searchItem.setSearchFieldHint("Search action, summary, or admin");
-            menu.addItem(MENU_ADMIN_FILTER, R.drawable.msg_groups, getResourceProvider());
-            menu.addItem(MENU_EXPORT, R.drawable.msg_share, getResourceProvider());
-            clearItem = menu.addItem(MENU_CLEAR, R.drawable.msg_delete, getResourceProvider());
+            SimpleActionBarMenuItem moreItem = menu.addItem(MENU_MORE, R.drawable.ic_ab_other, getResourceProvider());
+            moreItem.setContentDescription("More options");
+            moreItem.addSubItem(MENU_ADMIN_FILTER, R.drawable.msg_groups, "Filter by Admin");
+            moreItem.addSubItem(MENU_EXPORT, R.drawable.msg_share, "Export CSV");
+            clearItem = moreItem.addSubItem(MENU_CLEAR, R.drawable.msg_delete, "Clear Logs");
             clearItem.setVisibility(isOwner ? View.VISIBLE : View.GONE);
         }
 
@@ -343,6 +360,8 @@ public class EveAdminAuditLogFragment extends BaseFragment {
             simpleActionBar.setSubtitle("Unable to load");
         } else if (!searchQuery.isEmpty()) {
             simpleActionBar.setSubtitle(filteredEntries.size() + " matching" + adminPart);
+        } else if (configChangesOnly || CAT_CONFIG.equals(selectedCategory)) {
+            simpleActionBar.setSubtitle(filteredEntries.size() + (filteredEntries.size() == 1 ? " edit" : " edits") + adminPart);
         } else if (selectedCategory != null || !TextUtils.isEmpty(selectedAdminEmail)) {
             simpleActionBar.setSubtitle(filteredEntries.size() + " entries" + adminPart);
         } else {
@@ -540,10 +559,9 @@ public class EveAdminAuditLogFragment extends BaseFragment {
                 iconRes = R.drawable.msg_log;
             }
 
-            String summary = sanitizeDescription(entry.description);
+            String summary = formatAuditRowSummary(entry.description);
             String actor = formatActorName(entry.adminEmail);
-            String sub = (!summary.isEmpty() ? summary + " • " : "")
-                    + actor + " • " + EveAdminUiChrome.formatDateTime(entry.timestamp);
+            String sub = !summary.isEmpty() ? (summary + " • " + actor) : actor;
 
             items.add(SettingsActivity.SettingCell.Factory.of(
                     BASE_LOG_ID + i,
@@ -551,7 +569,7 @@ public class EveAdminAuditLogFragment extends BaseFragment {
                     iconRes,
                     formatHumanTitle(entry),
                     sub,
-                    EveAdminUiChrome.formatDate(entry.timestamp)));
+                    formatCompactDateTime(entry.timestamp)));
         }
         items.add(UItem.asShadow(null));
     }
@@ -638,17 +656,104 @@ public class EveAdminAuditLogFragment extends BaseFragment {
     private void showEntryDetail(EveAdminModels.AuditLogEntry entry) {
         Activity activity = getParentActivity();
         if (activity == null) return;
-        String cleanDesc = sanitizeDescription(entry.description);
-        String msg = "Action: " + formatHumanTitle(entry)
-                + "\nCategory: " + categoryTitle(classifyCategory(entry.actionType))
-                + "\nPerformed By: " + (!TextUtils.isEmpty(entry.adminEmail) ? entry.adminEmail : "System")
+        Theme.ResourcesProvider rp = getResourceProvider();
+        String actorFull = !TextUtils.isEmpty(entry.adminEmail) ? entry.adminEmail : "System";
+        String diffBody = formatDiffLines(entry.description);
+        String copyText = formatHumanTitle(entry)
+                + "\nBy: " + actorFull
                 + "\nTime: " + EveAdminUiChrome.formatDateTime(entry.timestamp)
-                + (!cleanDesc.isEmpty() ? "\n\nSummary:\n" + cleanDesc : "");
-        AlertDialog.Builder builder = new AlertDialog.Builder(activity, getResourceProvider());
-        builder.setTitle("Audit Event");
-        builder.setMessage(msg);
-        builder.setPositiveButton(LocaleController.getString(R.string.Close), null);
-        showDialog(builder.create());
+                + (!diffBody.isEmpty() ? "\n\nChanges:\n" + diffBody : "");
+
+        LinearLayout root = new LinearLayout(activity);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(20), dp(14), dp(20), dp(14));
+
+        TextView titleTv = new TextView(activity);
+        titleTv.setText(formatHumanTitle(entry));
+        titleTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18);
+        titleTv.setTypeface(AndroidUtilities.bold());
+        titleTv.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, rp));
+        root.addView(titleTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        TextView metaTv = new TextView(activity);
+        metaTv.setText(actorFull + " • " + EveAdminUiChrome.formatDateTime(entry.timestamp));
+        metaTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+        metaTv.setTextColor(Theme.getColor(Theme.key_dialogTextGray3, rp));
+        metaTv.setPadding(0, dp(3), 0, dp(12));
+        root.addView(metaTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        ScrollView scroll = new ScrollView(activity);
+        LinearLayout diffCard = new LinearLayout(activity);
+        diffCard.setOrientation(LinearLayout.VERTICAL);
+        diffCard.setPadding(dp(14), dp(12), dp(14), dp(12));
+        diffCard.setBackground(Theme.createRoundRectDrawable(
+                dp(12), Theme.multAlpha(Theme.getColor(Theme.key_dialogTextGray3, rp), 0.10f)));
+
+        TextView diffTv = new TextView(activity);
+        diffTv.setText(!diffBody.isEmpty() ? diffBody : "No field-level diff details recorded.");
+        diffTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
+        diffTv.setLineSpacing(dp(3), 1f);
+        diffTv.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, rp));
+        diffTv.setTextIsSelectable(true);
+        diffCard.addView(diffTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        scroll.addView(diffCard, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        root.addView(scroll, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 14));
+
+        LinearLayout buttons = new LinearLayout(activity);
+        buttons.setOrientation(LinearLayout.HORIZONTAL);
+        BottomSheet[] holder = new BottomSheet[1];
+
+        TextView closeBtn = EveAdminDialogUi.makeSheetButton(activity, LocaleController.getString(R.string.Close), false, rp);
+        closeBtn.setOnClickListener(v -> {
+            if (holder[0] != null) holder[0].dismiss();
+        });
+        buttons.addView(closeBtn, LayoutHelper.createLinear(0, 44, 1f, 0, 0, 6, 0));
+
+        TextView copyBtn = EveAdminDialogUi.makeSheetButton(activity, "Copy Diff", true, rp);
+        copyBtn.setOnClickListener(v -> {
+            if (AndroidUtilities.addToClipboard(copyText)) {
+                BulletinFactory.of(EveAdminAuditLogFragment.this).createCopyBulletin("Diff copied").show();
+            }
+            if (holder[0] != null) holder[0].dismiss();
+        });
+        buttons.addView(copyBtn, LayoutHelper.createLinear(0, 44, 1f, 6, 0, 0, 0));
+        root.addView(buttons, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        BottomSheet.Builder builder = new BottomSheet.Builder(activity, false, rp);
+        builder.setCustomView(root);
+        BottomSheet sheet = builder.create();
+        holder[0] = sheet;
+        showDialog(sheet);
+    }
+
+    static String formatCompactDateTime(long epochMs) {
+        if (epochMs <= 0L) {
+            return "-";
+        }
+        return new java.text.SimpleDateFormat("dd MMM, HH:mm", Locale.US).format(new java.util.Date(epochMs));
+    }
+
+    static String formatDiffLines(String raw) {
+        String cleaned = sanitizeDescription(raw);
+        if (cleaned.isEmpty()) {
+            return "";
+        }
+        String normalized = cleaned.replace("\r\n", "\n").replace("\r", "\n");
+        if (!normalized.contains("\n") && (normalized.contains("; ") || normalized.contains(" • "))) {
+            normalized = normalized.replace("; ", "\n").replace(" • ", "\n");
+        }
+        String[] lines = normalized.split("\n+");
+        StringBuilder sb = new StringBuilder();
+        for (String line : lines) {
+            String part = line.trim();
+            while (part.startsWith("•") || part.startsWith("-")) {
+                part = part.substring(1).trim();
+            }
+            if (part.isEmpty()) continue;
+            if (sb.length() > 0) sb.append('\n');
+            sb.append("• ").append(part);
+        }
+        return sb.toString();
     }
 
     private int countByCategory(String cat) {
@@ -692,7 +797,7 @@ public class EveAdminAuditLogFragment extends BaseFragment {
         if (CAT_STUDENTS.equals(cat)) return "Students & Premium";
         if (CAT_CONTENT.equals(cat)) return "Content & Polls";
         if (CAT_SYSTEM.equals(cat)) return "Admin & System";
-        if (CAT_CONFIG.equals(cat)) return "Config Change History";
+        if (CAT_CONFIG.equals(cat)) return "History";
         return "All Activity";
     }
 
@@ -732,10 +837,31 @@ public class EveAdminAuditLogFragment extends BaseFragment {
         }
     }
 
+    static String formatAuditRowSummary(String raw) {
+        String cleaned = sanitizeDescription(raw);
+        if (cleaned.isEmpty()) {
+            return "";
+        }
+        String[] lines = cleaned.split("\\r?\\n+");
+        StringBuilder sb = new StringBuilder();
+        for (String line : lines) {
+            String part = line.trim();
+            while (part.startsWith("•") || part.startsWith("-")) {
+                part = part.substring(1).trim();
+            }
+            if (part.isEmpty()) continue;
+            if (sb.length() > 0) sb.append(", ");
+            sb.append(part);
+            if (sb.length() >= 84) break;
+        }
+        String singleLine = sb.toString().replaceAll("\\s{2,}", " ").trim();
+        return singleLine.length() <= 84 ? singleLine : (singleLine.substring(0, 81) + "...");
+    }
+
     private static String sanitizeDescription(String raw) {
         if (raw == null) return "";
         String cleaned = UUID_PATTERN.matcher(raw).replaceAll("").trim();
-        cleaned = cleaned.replaceAll("\\s{2,}", " ").replaceAll("\\(\\s*\\)", "").trim();
+        cleaned = cleaned.replaceAll("[ \\t]{2,}", " ").replaceAll("\\(\\s*\\)", "").trim();
         return cleaned;
     }
 

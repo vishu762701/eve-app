@@ -102,6 +102,7 @@ public class EveMaintenanceFragment extends BaseFragment {
     private boolean pollScheduled = false;
     private boolean expiryRecheckTriggered = false;
     private boolean countdownFirstBind = true;
+    private boolean previewMode = false;
 
     private LinearLayout centerLayout;
     private FrameLayout visualContainer;
@@ -126,6 +127,7 @@ public class EveMaintenanceFragment extends BaseFragment {
     private final TextView[] splitCaptions = new TextView[3];
     private TextView etaBadgeView;
     private TextView switchAccountButton;
+    private TextView closePreviewButton;
     private final Runnable countdownTicker = this::tickCountdown;
     private final Runnable pollTicker = this::pollMaintenanceStatus;
     private final Runnable effectSafetyTimeoutRunnable = this::stopPremiumStickerEffect;
@@ -195,6 +197,35 @@ public class EveMaintenanceFragment extends BaseFragment {
         }
         this.maintenanceTimerStyle = EveBackendClient.normalizeMaintenanceTimerStyle(maintenanceTimerStyle);
         this.onResolved = onResolved;
+    }
+
+    /**
+     * Launches a safe local preview of the Maintenance screen from Admin Config using
+     * unsaved draft values, without polling the backend or locking navigation.
+     */
+    public static EveMaintenanceFragment forAdminPreview(
+            @Nullable String maintenanceMessage,
+            @Nullable String maintenanceEta,
+            @Nullable String maintenanceBannerType,
+            @Nullable String maintenanceAvatarUrl,
+            @Nullable String maintenanceAvatarEmoji,
+            @Nullable List<String> maintenanceAvatarPool,
+            long maintenanceEndAt,
+            @Nullable String maintenanceTimerStyle) {
+        EveMaintenanceFragment fragment = new EveMaintenanceFragment(
+                maintenanceMessage,
+                maintenanceEta,
+                maintenanceBannerType,
+                maintenanceAvatarUrl,
+                maintenanceAvatarEmoji,
+                maintenanceEndAt,
+                System.currentTimeMillis(),
+                maintenanceTimerStyle,
+                null);
+        fragment.previewMode = true;
+        fragment.maintenanceAvatarPool = resolvePoolForUi(maintenanceAvatarPool, fragment.maintenanceAvatarEmoji);
+        fragment.activePoolVisual = selectVisualForSession(fragment.maintenanceAvatarPool, fragment.maintenanceAvatarEmoji, null);
+        return fragment;
     }
 
     private static List<String> cachedAvatarPool() {
@@ -418,13 +449,16 @@ public class EveMaintenanceFragment extends BaseFragment {
 
     @Override
     public boolean onBackPressed(boolean invoked) {
+        if (previewMode) {
+            return super.onBackPressed(invoked);
+        }
         // Non-dismissible while maintenance is active for non-admin users.
         return false;
     }
 
     @Override
     public boolean isSwipeBackEnabled(android.view.MotionEvent event) {
-        return false;
+        return previewMode;
     }
 
     @Override
@@ -534,8 +568,18 @@ public class EveMaintenanceFragment extends BaseFragment {
         switchAccountButton.setGravity(Gravity.CENTER);
         switchAccountButton.setPadding(dp(24), 0, dp(24), 0);
         switchAccountButton.setOnClickListener(v -> handleSwitchAccount());
-        switchAccountButton.setVisibility(shouldShowSwitchAccountButton() ? View.VISIBLE : View.GONE);
+        switchAccountButton.setVisibility(!previewMode && shouldShowSwitchAccountButton() ? View.VISIBLE : View.GONE);
         center.addView(switchAccountButton, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48, 0, 8, 0, 0));
+
+        closePreviewButton = new TextView(context);
+        closePreviewButton.setText("Close Preview");
+        closePreviewButton.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
+        closePreviewButton.setTypeface(AndroidUtilities.bold());
+        closePreviewButton.setGravity(Gravity.CENTER);
+        closePreviewButton.setPadding(dp(24), 0, dp(24), 0);
+        closePreviewButton.setOnClickListener(v -> finishFragment());
+        closePreviewButton.setVisibility(previewMode ? View.VISIBLE : View.GONE);
+        center.addView(closePreviewButton, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48, 0, 10, 0, 0));
 
         root.addView(center, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER));
 
@@ -769,7 +813,7 @@ public class EveMaintenanceFragment extends BaseFragment {
         countdownFirstBind = false;
 
         if (remainingMs <= 0L) {
-            if (!expiryRecheckTriggered) {
+            if (!previewMode && !expiryRecheckTriggered) {
                 expiryRecheckTriggered = true;
                 recheckMaintenance();
             }
@@ -1179,6 +1223,10 @@ public class EveMaintenanceFragment extends BaseFragment {
             switchAccountButton.setTextColor(secondaryText);
             switchAccountButton.setBackground(Theme.AdaptiveRipple.filledRect(secondaryBg, 14));
         }
+        if (closePreviewButton != null) {
+            closePreviewButton.setTextColor(secondaryText);
+            closePreviewButton.setBackground(Theme.AdaptiveRipple.filledRect(secondaryBg, 14));
+        }
     }
 
     private void handleSwitchAccount() {
@@ -1252,12 +1300,12 @@ public class EveMaintenanceFragment extends BaseFragment {
 
     private void updateSwitchAccountVisibility() {
         if (switchAccountButton != null) {
-            switchAccountButton.setVisibility(shouldShowSwitchAccountButton() ? View.VISIBLE : View.GONE);
+            switchAccountButton.setVisibility(!previewMode && shouldShowSwitchAccountButton() ? View.VISIBLE : View.GONE);
         }
     }
 
     private void scheduleNextPoll() {
-        if (destroyed || !resumed) {
+        if (previewMode || destroyed || !resumed) {
             return;
         }
         AndroidUtilities.cancelRunOnUIThread(pollTicker);
@@ -1283,8 +1331,8 @@ public class EveMaintenanceFragment extends BaseFragment {
     }
 
     private void recheckMaintenanceInternal(boolean silentPoll) {
-        if (checking || switchingAccount || destroyed) {
-            if (silentPoll && resumed && !destroyed) {
+        if (previewMode || checking || switchingAccount || destroyed) {
+            if (!previewMode && silentPoll && resumed && !destroyed) {
                 scheduleNextPoll();
             }
             return;

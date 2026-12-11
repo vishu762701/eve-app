@@ -391,4 +391,204 @@ public class EveAdminChromeT7Test {
             org.robolectric.Shadows.shadowOf(Looper.getMainLooper()).idle();
         }
     }
+
+    @Test
+    @Config(shadows = {
+            EveAdminLeaderboardThemeTest.ShadowConnectionsManager.class,
+            EveAdminLeaderboardThemeTest.ShadowMessagesStorage.class,
+            EveAdminLeaderboardThemeTest.ShadowLocalization.class,
+            EveAdminLeaderboardThemeTest.ShadowLocationController.class
+    })
+    public void page1Overhaul_zeroDividers_fileProvider_zeroShimmerHub_andCompactSubScreens() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        org.telegram.messenger.ApplicationLoader.applicationContext = context;
+        org.telegram.messenger.ApplicationLoader.applicationHandler = new Handler(Looper.getMainLooper());
+        if (org.telegram.messenger.ApplicationLoader.applicationLoaderInstance == null) {
+            org.telegram.messenger.ApplicationLoader.applicationLoaderInstance = new org.telegram.messenger.ApplicationLoader() {
+                @Override
+                protected String onGetApplicationId() {
+                    return "com.eve.app";
+                }
+            };
+        }
+
+        // 1. FileProvider authority & export dir resolution
+        assertEquals("com.eve.app.provider", EveAdminUiChrome.resolveCsvAuthority(context));
+        java.io.File exportDir = EveAdminUiChrome.getCsvExportDir(context);
+        assertEquals(new java.io.File(new java.io.File(context.getFilesDir(), "cache"), "exports"), exportDir);
+
+        // 2. Unified Maintenance active helper (expired ETA must report inactive)
+        long now = System.currentTimeMillis();
+        EveAdminModels.AppConfigModel expiredMaint = EveAdminModels.AppConfigModel.fromJson(new JSONObject()
+                .put("maintenanceMode", true)
+                .put("maintenanceEndAt", now - 60_000L)
+                .put("maintenanceMessage", "Expired")
+                .put("latestVersionCode", 73039)
+                .put("minSupportedVersionCode", 73030));
+        assertFalse(EveAdminMaintenanceConfigFragment.isMaintenanceEffectivelyActive(expiredMaint, now));
+
+        EveAdminModels.AppConfigModel activeMaint = EveAdminModels.AppConfigModel.fromJson(new JSONObject()
+                .put("maintenanceMode", true)
+                .put("maintenanceEndAt", now + 3_600_000L));
+        assertTrue(EveAdminMaintenanceConfigFragment.isMaintenanceEffectivelyActive(activeMaint, now));
+
+        // 3. Cached Hub opens with zero shimmer & suppresses dividers via UniversalAdapter
+        EveAdminMaintenanceConfigFragment hub = new EveAdminMaintenanceConfigFragment(expiredMaint, null);
+        try {
+            java.lang.reflect.Field sabField = BaseFragment.class.getDeclaredField("simpleActionBar");
+            sabField.setAccessible(true);
+            sabField.set(hub, hub.createSimpleActionBar(context));
+            View hubRoot = hub.createView(context);
+            assertNotNull(hubRoot);
+            java.lang.reflect.Field hasLoadedField = EveAdminMaintenanceConfigFragment.class.getDeclaredField("hasLoadedOnce");
+            hasLoadedField.setAccessible(true);
+            java.lang.reflect.Field loadingHubField = EveAdminMaintenanceConfigFragment.class.getDeclaredField("loading");
+            loadingHubField.setAccessible(true);
+            assertTrue("Cached config must mark hasLoadedOnce=true immediately", hasLoadedField.getBoolean(hub));
+            assertFalse("Cached config must skip cold-open shimmer", loadingHubField.getBoolean(hub));
+
+            java.lang.reflect.Field listField = EveAdminMaintenanceConfigFragment.class.getDeclaredField("listView");
+            listField.setAccessible(true);
+            org.telegram.ui.Components.UniversalRecyclerView hubList =
+                    (org.telegram.ui.Components.UniversalRecyclerView) listField.get(hub);
+            assertNotNull(hubList);
+            assertNotNull(hubList.adapter);
+            java.lang.reflect.Field hideDividersField =
+                    org.telegram.ui.Components.UniversalAdapter.class.getDeclaredField("hideAllDividers");
+            hideDividersField.setAccessible(true);
+            assertTrue("Admin section cards must suppress cell-level dividers", hideDividersField.getBoolean(hubList.adapter));
+            assertNotNull(hub.getSimpleActionBar());
+            assertEquals("Online", hub.getSimpleActionBar().getSubtitle());
+        } finally {
+            hub.onFragmentDestroy();
+        }
+
+        // 4. Mock Tests list (EveAdminGeneratedTestsFragment) preserves dividers
+        EveAdminGeneratedTestsFragment mockTests = new EveAdminGeneratedTestsFragment();
+        try {
+            mockTests.createSimpleActionBar(context);
+            assertNotNull(mockTests.createView(context));
+            java.lang.reflect.Field mtListField = EveAdminGeneratedTestsFragment.class.getDeclaredField("listView");
+            mtListField.setAccessible(true);
+            org.telegram.ui.Components.UniversalRecyclerView mtList =
+                    (org.telegram.ui.Components.UniversalRecyclerView) mtListField.get(mockTests);
+            assertNotNull(mtList);
+            assertTrue("Mock Tests list must keep EdgeListDividerDecoration", mtList.getItemDecorationCount() > 0);
+            java.lang.reflect.Field hideDividersField =
+                    org.telegram.ui.Components.UniversalAdapter.class.getDeclaredField("hideAllDividers");
+            hideDividersField.setAccessible(true);
+            assertFalse("Mock Tests list must not hide dividers", hideDividersField.getBoolean(mtList.adapter));
+        } finally {
+            mockTests.onFragmentDestroy();
+        }
+
+        // 5. MaintenanceSubFragment compact rows + local preview mode + past ETA when OFF
+        EveAdminModels.AppConfigModel maintOffWithPastEta = EveAdminModels.AppConfigModel.fromJson(new JSONObject()
+                .put("maintenanceMode", false)
+                .put("maintenanceEndAt", now - 120_000L));
+        EveAdminConfigSubScreens.MaintenanceSubFragment maintSub =
+                new EveAdminConfigSubScreens.MaintenanceSubFragment(maintOffWithPastEta, null);
+        try {
+            maintSub.createSimpleActionBar(context);
+            assertNotNull(maintSub.createView(context));
+            java.util.ArrayList<org.telegram.ui.Components.UItem> maintItems = new java.util.ArrayList<>();
+            java.lang.reflect.Method fillMaint = EveAdminConfigSubScreens.MaintenanceSubFragment.class.getDeclaredMethod(
+                    "fillItems", java.util.ArrayList.class, org.telegram.ui.Components.UniversalAdapter.class);
+            fillMaint.setAccessible(true);
+            fillMaint.invoke(maintSub, maintItems, null);
+            boolean hasPreviewRow = false;
+            boolean hasNoTimerText = false;
+            for (org.telegram.ui.Components.UItem item : maintItems) {
+                if (item.id == 111) hasPreviewRow = true;
+                if (item.id == 105 && item.subtext != null && item.subtext.toString().contains("No timer scheduled")) {
+                    hasNoTimerText = true;
+                }
+            }
+            assertTrue("Maintenance screen must include Preview Student Screen row", hasPreviewRow);
+            assertTrue("Maintenance OFF with past ETA must show 'No timer scheduled'", hasNoTimerText);
+        } finally {
+            maintSub.onFragmentDestroy();
+        }
+
+        org.telegram.ui.eve.auth.EveMaintenanceFragment preview =
+                org.telegram.ui.eve.auth.EveMaintenanceFragment.forAdminPreview(
+                        "Preview msg", "", "info", "", "", java.util.Collections.emptyList(), now + 60_000L, "soft_pill");
+        assertTrue("Admin preview must allow back navigation", preview.onBackPressed(true));
+        assertTrue("Admin preview must allow swipe-back", preview.isSwipeBackEnabled(null));
+
+        // 6. AI Test Factory compact layout (8 rows: Primary, Model, Timeout, 4 Providers, Test All Active)
+        EveAdminConfigSubScreens.AiFactorySubFragment aiSub =
+                new EveAdminConfigSubScreens.AiFactorySubFragment(expiredMaint, null);
+        try {
+            aiSub.createSimpleActionBar(context);
+            assertNotNull(aiSub.createView(context));
+            java.util.ArrayList<org.telegram.ui.Components.UItem> aiItems = new java.util.ArrayList<>();
+            java.lang.reflect.Method fillAi = EveAdminConfigSubScreens.AiFactorySubFragment.class.getDeclaredMethod(
+                    "fillItems", java.util.ArrayList.class, org.telegram.ui.Components.UniversalAdapter.class);
+            fillAi.setAccessible(true);
+            fillAi.invoke(aiSub, aiItems, null);
+            int contentRows = 0;
+            boolean hasTestAllRow = false;
+            boolean hasRankedProvider = false;
+            for (org.telegram.ui.Components.UItem item : aiItems) {
+                if (item.id > 0) contentRows++;
+                if (item.id == 450 && item.text != null && item.text.toString().contains("Test All Active Providers")) {
+                    hasTestAllRow = true;
+                }
+                if (item.id == 420 && item.text != null && item.text.toString().startsWith("#1 ")) {
+                    hasRankedProvider = true;
+                }
+            }
+            assertEquals("AI Test Factory must render 8 compact rows", 8, contentRows);
+            assertTrue("AI Test Factory must include ranked provider cards (#1 ...)", hasRankedProvider);
+            assertTrue("AI Test Factory must include Test All Active Providers row", hasTestAllRow);
+        } finally {
+            aiSub.onFragmentDestroy();
+        }
+
+        // 7. Telegram Links dynamic verify row
+        EveAdminModels.AppConfigModel linksModel = EveAdminModels.AppConfigModel.fromJson(new JSONObject()
+                .put("officialTelegramSupportUsername", "@eve_help"));
+        EveAdminConfigSubScreens.TelegramLinksSubFragment linksSub =
+                new EveAdminConfigSubScreens.TelegramLinksSubFragment(linksModel, null);
+        try {
+            linksSub.createSimpleActionBar(context);
+            assertNotNull(linksSub.createView(context));
+            java.util.ArrayList<org.telegram.ui.Components.UItem> linkItems = new java.util.ArrayList<>();
+            java.lang.reflect.Method fillLinks = EveAdminConfigSubScreens.TelegramLinksSubFragment.class.getDeclaredMethod(
+                    "fillItems", java.util.ArrayList.class, org.telegram.ui.Components.UniversalAdapter.class);
+            fillLinks.setAccessible(true);
+            fillLinks.invoke(linksSub, linkItems, null);
+            boolean hasOpenNamedRow = false;
+            for (org.telegram.ui.Components.UItem item : linkItems) {
+                if (item.id == 503 && "Open @eve_help in Telegram".equals(String.valueOf(item.text))) {
+                    hasOpenNamedRow = true;
+                }
+            }
+            assertTrue("Telegram Links must include 'Open @eve_help in Telegram' row", hasOpenNamedRow);
+        } finally {
+            linksSub.onFragmentDestroy();
+        }
+
+        // 8. App Updates release status & Audit Log History title/diff formatting
+        assertEquals("Up to date", EveAdminConfigSubScreens.AppUpdatesSubFragment.computeReleaseStatusLabel(73039, 73030, 73039));
+        assertEquals("Soft update active", EveAdminConfigSubScreens.AppUpdatesSubFragment.computeReleaseStatusLabel(73035, 73030, 73039));
+        assertEquals("Force update active", EveAdminConfigSubScreens.AppUpdatesSubFragment.computeReleaseStatusLabel(73025, 73030, 73039));
+        String flatSummary = EveAdminAuditLogFragment.formatAuditRowSummary("• Maintenance Mode: OFF -> ON\n• Timer Style: minimal_bold -> soft_pill");
+        assertFalse("Audit row summary must not contain raw newlines", flatSummary.contains("\n"));
+        assertTrue(flatSummary.contains("Maintenance Mode: OFF -> ON"));
+        String diffLines = EveAdminAuditLogFragment.formatDiffLines("Maintenance Mode: OFF -> ON; Timer Style: minimal_bold -> soft_pill");
+        assertTrue(diffLines.contains("• Maintenance Mode: OFF -> ON\n• Timer Style: minimal_bold -> soft_pill"));
+
+        EveAdminAuditLogFragment historyFrag = new EveAdminAuditLogFragment(true);
+        try {
+            java.lang.reflect.Field sabField = BaseFragment.class.getDeclaredField("simpleActionBar");
+            sabField.setAccessible(true);
+            sabField.set(historyFrag, historyFrag.createSimpleActionBar(context));
+            assertNotNull(historyFrag.createView(context));
+            assertEquals("History", historyFrag.getSimpleActionBar().getTitle());
+        } finally {
+            historyFrag.onFragmentDestroy();
+        }
+    }
 }

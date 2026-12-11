@@ -1,10 +1,9 @@
 # EVE Project State
 
 ## Current Work Position
-**7 RUNTIME, UX & POLISH FIXES COMMITTED (PUSHING SINGLE BATCH FOR CI).**
-Fast Admin Dashboard (token cache, stale-preserving invalidation, shell render),
-selective Announcements forward/share + `BUTTON_GIFT` -> EVE Premium,
-zero-flicker Exams cold open, and Maintenance polling/admin Switch Account/preload.
+**PAGE 1 OF EVE ADMIN DASHBOARD MASTERPIECE OVERHAUL COMMITTED (PUSHING SINGLE BATCH FOR CI).**
+Global Admin zero-divider policy (preserving Mock Tests lists), `503 MAINTENANCE_MODE` & CSV `FileProvider`
+crash fixes, 0ms Maintenance Hub + unified state + student preview, compact 8-row AI Factory, & Audit Diff sheet.
 
 ## A. Project Identity
 - Repo: https://github.com/vishu762701/eve-app (`main`). Upstream Telegram: `21f7d109da6ab3506c9e9577f98c6a38771ab335`.
@@ -14,6 +13,11 @@ zero-flicker Exams cold open, and Maintenance polling/admin Switch Account/prelo
 - Live Worker: https://eve-backend.anyqueairdrop.workers.dev (D1 `0001`–`0050`; needs Deploy Eve Worker run for new JWT endpoint).
 
 ## B. Recent Missions (max 6 lines each; older in docs/archive/EVE_PROJECT_STATE_ARCHIVE.md)
+- **`EVE ADMIN DASHBOARD PAGE 1 OVERHAUL` COMMITTED**:
+  - Dividers & Crashes: `UniversalAdapter`/`EveAdminUiChrome` hide Admin dividers (Mock Tests intact); `AndroidManifest.xml` adds `FileProvider`; `EveErrorReporter` skips 503 maintenance.
+  - Maint Hub & Sub-Screens: `EveAdminMaintenanceConfigFragment` 0ms SWR + `isMaintenanceEffectivelyActive` + `Exam Publishing` sheet; `MaintenanceSubFragment` templates, sheets, `forAdminPreview`.
+  - Updates/AI/Links/About/History: `AppUpdatesSubFragment` release status + `Test Link`; `AiFactorySubFragment` 8 rows + `Test All`; `TelegramLinks` verify; `History` `<N> edits` + Diff sheet.
+  - Verifier & Tests: `verify_telegram_port.py` `0` purity errors, `35/35` Py OK; updated `EveErrorReporterTest` & `EveAdminChromeT7Test` (pending GitHub CI JVM/APK build).
 - **`7 RUNTIME, UX & POLISH FIXES` COMMITTED**:
   - Admin & Exams: `EveAdminRepoCore` token/stale cache + `EveExamRepository`/`DialogsActivity` eliminate shimmer & cold-open flicker.
   - Announcements & Maint: `EveVirtualUiHelper`/`ChatActivity` selective fwd + `BUTTON_GIFT`; `EveMaintenanceFragment` 5s poll, Admin switch gate, tap preload.

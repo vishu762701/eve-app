@@ -119,7 +119,7 @@ public final class EveErrorReporter {
     public static void reportAsyncFailure(@NonNull String screenTag, @NonNull String operation, @Nullable String errorMessage, int httpStatus) {
         String cleanScreen = cleanTag(screenTag, "UnknownScreen");
         String cause = redactSensitiveData(operation + " failed (http=" + httpStatus + "): " + (errorMessage != null ? errorMessage : ""));
-        if (shouldSuppressRemoteReportForStatus(httpStatus)) {
+        if (shouldSuppressRemoteReportForStatus(httpStatus) || isMaintenanceAsyncFailure(httpStatus, errorMessage)) {
             logLocal(cleanScreen, cause, null);
             return;
         }
@@ -130,12 +130,26 @@ public final class EveErrorReporter {
         return httpStatus <= 0 || (httpStatus >= 400 && httpStatus < 500);
     }
 
-    private static boolean isExpectedTransientBackendFailure(@Nullable Throwable throwable) {
+    private static boolean isMaintenanceAsyncFailure(int httpStatus, @Nullable String errorMessage) {
+        if (httpStatus != 503 || errorMessage == null) {
+            return false;
+        }
+        return errorMessage.toLowerCase(Locale.US).contains("maintenance");
+    }
+
+    static boolean isExpectedTransientBackendFailure(@Nullable Throwable throwable) {
         Throwable cur = throwable;
         int depth = 0;
         while (cur != null && depth < 8) {
             if (cur instanceof EveBackendClient.BackendException) {
-                return shouldSuppressRemoteReportForStatus(((EveBackendClient.BackendException) cur).httpStatus);
+                EveBackendClient.BackendException be = (EveBackendClient.BackendException) cur;
+                if (be.maintenanceMode
+                        || be.kind == EveBackendClient.ErrorKind.MAINTENANCE_MODE
+                        || (be.httpStatus == 503 && ("MAINTENANCE_MODE".equalsIgnoreCase(be.serverCode)
+                        || "MAINTENANCE_ACTIVE".equalsIgnoreCase(be.serverCode)))) {
+                    return true;
+                }
+                return shouldSuppressRemoteReportForStatus(be.httpStatus);
             }
             cur = cur.getCause();
             depth++;

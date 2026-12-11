@@ -306,22 +306,28 @@ public final class EveAdminUiChrome {
                 onClick,
                 onLongClick,
                 resourcesProvider);
+        final boolean isAdminFragment = fragment.getClass().getName().startsWith("org.telegram.ui.eve.admin.");
+        final boolean isMockTestsList = fragment instanceof EveAdminGeneratedTestsFragment;
         if (useSectionCards) {
             listView.setCaptureSectionsDecoratorAllowed(true);
             if (listView.adapter != null) {
                 listView.adapter.setApplyBackground(false);
+                listView.adapter.setHideAllDividers(isAdminFragment && !isMockTestsList);
             }
             listView.setSections();
             listView.setSectionsDrawBackground(true);
-            if (useCardInsetDividers) {
+            if (!isAdminFragment && useCardInsetDividers) {
                 listView.addItemDecoration(new CardInsetDividerDecoration(resourcesProvider));
             }
         } else {
             listView.setCaptureSectionsDecoratorAllowed(false);
             if (listView.adapter != null) {
                 listView.adapter.setApplyBackground(true);
+                listView.adapter.setHideAllDividers(isAdminFragment && !isMockTestsList);
             }
-            listView.addItemDecoration(new EdgeListDividerDecoration(resourcesProvider));
+            if (!isAdminFragment || isMockTestsList) {
+                listView.addItemDecoration(new EdgeListDividerDecoration(resourcesProvider));
+            }
         }
         BaseFragmentSimpleGlass.setListViewParams(listView, 0, 0, horizontalPadTop, 0);
         listView.setClipToPadding(false);
@@ -738,6 +744,23 @@ public final class EveAdminUiChrome {
         return dir;
     }
 
+    @NonNull
+    public static String resolveCsvAuthority(@NonNull Context context) {
+        String appId = null;
+        try {
+            appId = ApplicationLoader.getApplicationId();
+        } catch (Throwable ignored) {
+            // ApplicationLoader may be uninitialized in isolated unit tests.
+        }
+        if (TextUtils.isEmpty(appId)) {
+            appId = context.getPackageName();
+        }
+        if (TextUtils.isEmpty(appId)) {
+            appId = "com.eve.app";
+        }
+        return appId.trim() + ".provider";
+    }
+
     public static void shareCsvFile(
             @NonNull BaseFragment fragment,
             @NonNull String filename,
@@ -758,7 +781,7 @@ public final class EveAdminUiChrome {
                 fos.write((csvContent != null ? csvContent : "").getBytes(java.nio.charset.StandardCharsets.UTF_8));
                 fos.flush();
             }
-            Uri uri = FileProvider.getUriForFile(activity, ApplicationLoader.getApplicationId() + ".provider", outFile);
+            Uri uri = FileProvider.getUriForFile(activity, resolveCsvAuthority(activity), outFile);
             Intent send = new Intent(Intent.ACTION_SEND);
             send.setType("text/csv");
             send.putExtra(Intent.EXTRA_STREAM, uri);

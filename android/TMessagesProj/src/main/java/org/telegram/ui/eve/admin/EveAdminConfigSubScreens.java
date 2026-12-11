@@ -28,11 +28,14 @@ import org.json.JSONObject;
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
+import org.telegram.messenger.browser.Browser;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
+import org.telegram.ui.ActionBar.BottomSheet;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
 import org.telegram.ui.ActionBar.Theme;
+import org.telegram.ui.Cells.RadioButtonCell;
 import org.telegram.ui.Cells.TextCheckCell;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.EditTextBoldCursor;
@@ -199,11 +202,11 @@ public final class EveAdminConfigSubScreens {
     }
 
     private static String modelPlaceholderForProvider(String provider) {
-        if ("openrouter".equals(provider)) return "openrouter/free or <vendor>/<model>:free";
-        if ("groq".equals(provider)) return "openai/gpt-oss-120b or llama-3.3-70b-versatile";
-        if ("openai".equals(provider)) return "gpt-4o-mini or gpt-4.1-mini";
-        if ("gemini".equals(provider)) return "gemini-3.5-flash-lite";
-        return "Leave empty to use default chain (or specify a model)";
+        if ("openrouter".equals(provider)) return "e.g. openrouter/free";
+        if ("groq".equals(provider)) return "e.g. llama-3.3-70b-versatile";
+        if ("openai".equals(provider)) return "e.g. gpt-4o-mini";
+        if ("gemini".equals(provider)) return "e.g. gemini-2.5-flash";
+        return "Default chain (or model ID)";
     }
 
     // =========================================================================
@@ -214,15 +217,11 @@ public final class EveAdminConfigSubScreens {
         private static final int ID_MSG = 102;
         private static final int ID_ETA_PRESETS = 103;
         private static final int ID_END = 105;
-        private static final int ID_BANNER_INFO = 107;
-        private static final int ID_BANNER_WARN = 108;
+        private static final int ID_NOTICE_TONE = 107;
+        private static final int ID_TIMER_STYLE = 108;
         private static final int ID_BYPASS = 109;
         private static final int ID_VISUAL = 110;
-        private static final int ID_TIMER_MINIMAL_BOLD = 111;
-        private static final int ID_TIMER_DIGITAL_UNITS = 112;
-        private static final int ID_TIMER_SPLIT_COLUMNS = 113;
-        private static final int ID_TIMER_COMPACT_INLINE = 114;
-        private static final int ID_TIMER_SOFT_PILL = 115;
+        private static final int ID_PREVIEW_SCREEN = 111;
         private static final int ID_POOL_ADD = 116;
         private static final int ID_POOL_CLEAR = 117;
         private static final int ID_POOL_ITEM_BASE = 1000;
@@ -307,7 +306,9 @@ public final class EveAdminConfigSubScreens {
             msgCounter.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp));
             msgCounter.setGravity(Gravity.END);
             msgCounter.setText(maintenanceMessage.length() + " / " + MAX_MAINT_MESSAGE_CHARS);
-            msgCard.addView(msgCounter, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 6, 0, 0));
+            msgCard.addView(msgCounter, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 6, 0, 8));
+            msgCard.addView(buildNoticeTemplateStrip(context, rp),
+                    LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
             msgInput.addTextChangedListener(new TextWatcher() {
                 @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
                 @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
@@ -384,7 +385,37 @@ public final class EveAdminConfigSubScreens {
 
         private void updateSubtitle() {
             if (simpleActionBar == null) return;
-            simpleActionBar.setSubtitle(isDirty() ? "Unsaved changes" : (maintenanceMode ? "Currently under maintenance" : "Currently online"));
+            long nowMs = System.currentTimeMillis();
+            boolean effectivelyActive = maintenanceMode && (maintenanceEndAt == 0L || maintenanceEndAt > nowMs);
+            simpleActionBar.setSubtitle(isDirty() ? "Unsaved changes" : (effectivelyActive ? "Currently under maintenance" : "Currently online"));
+        }
+
+        private HorizontalScrollView buildNoticeTemplateStrip(Context context, Theme.ResourcesProvider rp) {
+            HorizontalScrollView scroll = new HorizontalScrollView(context);
+            scroll.setHorizontalScrollBarEnabled(false);
+            scroll.setClipToPadding(false);
+            LinearLayout row = new LinearLayout(context);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            int blueBg = Theme.multAlpha(Theme.getColor(Theme.key_featuredStickers_addButton, rp), 0.12f);
+            int blueTxt = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp);
+            row.addView(makePresetChip(context, "Server Upgrade", blueTxt, blueBg, () ->
+                    applyNoticeTemplate("We are upgrading EVE servers for faster mock tests. Back shortly!")));
+            row.addView(makePresetChip(context, "Adding New Tests", blueTxt, blueBg, () ->
+                    applyNoticeTemplate("Adding fresh mock tests and question banks. Check back soon!")));
+            row.addView(makePresetChip(context, "Quick Fix", blueTxt, blueBg, () ->
+                    applyNoticeTemplate("Applying a quick stability fix. Everything will be back up soon.")));
+            scroll.addView(row);
+            return scroll;
+        }
+
+        private void applyNoticeTemplate(String templateText) {
+            if (msgInput != null) {
+                msgInput.setText(templateText);
+                msgInput.setSelection(msgInput.length());
+            } else {
+                maintenanceMessage = templateText;
+                updateSubtitle();
+            }
         }
 
         @Override
@@ -407,6 +438,7 @@ public final class EveAdminConfigSubScreens {
         private HorizontalScrollView buildEtaPresetStrip(Context context, Theme.ResourcesProvider rp) {
             HorizontalScrollView scroll = new HorizontalScrollView(context);
             scroll.setHorizontalScrollBarEnabled(false);
+            scroll.setClipToPadding(false);
             scroll.setPadding(dp(14), dp(10), dp(14), dp(10));
             LinearLayout row = new LinearLayout(context);
             row.setOrientation(LinearLayout.HORIZONTAL);
@@ -418,13 +450,18 @@ public final class EveAdminConfigSubScreens {
             row.addView(makePresetChip(context, "+15m", blueTxt, blueBg, () -> applyRelativeEtaMinutes(15)));
             row.addView(makePresetChip(context, "+30m", blueTxt, blueBg, () -> applyRelativeEtaMinutes(30)));
             row.addView(makePresetChip(context, "+1h", blueTxt, blueBg, () -> applyRelativeEtaMinutes(60)));
+            row.addView(makePresetChip(context, "+2h", blueTxt, blueBg, () -> applyRelativeEtaMinutes(120)));
             row.addView(makePresetChip(context, "Pick Time", blueTxt, blueBg, this::pickEndDateTime));
-            row.addView(makePresetChip(context, "Clear", redTxt, redBg, this::clearEtaSchedule));
+            row.addView(makePresetChip(context, "Clear", redTxt, redBg, this::clearEtaSchedule, true));
             scroll.addView(row);
             return scroll;
         }
 
         private TextView makePresetChip(Context context, String label, int textColor, int bgColor, Runnable action) {
+            return makePresetChip(context, label, textColor, bgColor, action, false);
+        }
+
+        private TextView makePresetChip(Context context, String label, int textColor, int bgColor, Runnable action, boolean isLast) {
             TextView tv = new TextView(context);
             tv.setText(label);
             tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
@@ -438,7 +475,8 @@ public final class EveAdminConfigSubScreens {
                     action.run();
                 }
             });
-            LinearLayout.LayoutParams lp = LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 8, 0);
+            LinearLayout.LayoutParams lp = LayoutHelper.createLinear(
+                    LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, isLast ? 0 : 8, 0);
             tv.setLayoutParams(lp);
             return tv;
         }
@@ -461,34 +499,57 @@ public final class EveAdminConfigSubScreens {
             EveAdminUiChrome.addTopSpace(items);
             items.add(UItem.asHeader("Maintenance Status"));
             items.add(UItem.asCheck(ID_TOGGLE, "Enable Maintenance Mode").setChecked(maintenanceMode));
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_PREVIEW_SCREEN,
+                    IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
+                    R.drawable.msg_openprofile,
+                    "Preview Student Screen",
+                    "Inspect exact screen with unsaved edits",
+                    "Preview"));
             items.add(UItem.asShadow(null));
 
             items.add(UItem.asHeader("Student Notice"));
             items.add(UItem.asCustom(ID_MSG, msgCard));
-            items.add(UItem.asRadio(ID_BANNER_INFO, "Info Style (Blue)").setChecked("info".equals(bannerType)));
-            items.add(UItem.asRadio(ID_BANNER_WARN, "Warning Style (Red)").setChecked("warning".equals(bannerType)));
+            boolean isUrgent = "warning".equals(bannerType);
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_NOTICE_TONE,
+                    isUrgent ? IconBackgroundColors.RED.top : IconBackgroundColors.BLUE.top,
+                    isUrgent ? IconBackgroundColors.RED.bottom : IconBackgroundColors.BLUE.bottom,
+                    R.drawable.msg_info,
+                    "Notice Tone",
+                    isUrgent ? "Urgent warning tone for critical downtime" : "Calm info tone for scheduled upgrades",
+                    isUrgent ? "Urgent" : "Info"));
             items.add(UItem.asShadow(null));
 
             items.add(UItem.asHeader("ETA Countdown & Auto-Reopen"));
             long nowMs = System.currentTimeMillis();
-            String endSub = maintenanceEndAt > nowMs
-                    ? ("Auto-reopens " + EveAdminUiChrome.formatDateTime(maintenanceEndAt))
-                    : (maintenanceEndAt > 0L ? "Selected time is in the past" : "Manual end (no timer set)");
+            String endSub;
+            if (maintenanceEndAt > nowMs) {
+                endSub = "Auto-reopens " + EveAdminUiChrome.formatDateTime(maintenanceEndAt);
+            } else if (maintenanceMode && maintenanceEndAt > 0L) {
+                endSub = "Selected time is in the past";
+            } else {
+                endSub = "No timer scheduled";
+            }
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_END, IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom, R.drawable.msg_calendar2,
-                    "End Date & Time", endSub, maintenanceEndAt > 0L ? "Change" : "Pick"));
+                    "End Date & Time", endSub, maintenanceEndAt > nowMs ? "Change" : "Pick"));
             items.add(UItem.asCustom(ID_ETA_PRESETS, etaPresetScroll));
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_TIMER_STYLE,
+                    IconBackgroundColors.BLUE_DEEP.top, IconBackgroundColors.BLUE_DEEP.bottom,
+                    R.drawable.msg_recent,
+                    "Timer Style",
+                    timerStylePreviewExample(timerStyle),
+                    timerStyleShortLabel(timerStyle)));
             items.add(UItem.asShadow(null));
 
-            items.add(UItem.asHeader("Countdown Timer Style"));
-            items.add(UItem.asRadio(ID_TIMER_MINIMAL_BOLD, "Minimal Bold (01:23:32)").setChecked("minimal_bold".equals(timerStyle)));
-            items.add(UItem.asRadio(ID_TIMER_DIGITAL_UNITS, "Digital Units (01h 23m 32s)").setChecked("digital_units".equals(timerStyle)));
-            items.add(UItem.asRadio(ID_TIMER_SPLIT_COLUMNS, "Split Columns (HRS / MIN / SEC)").setChecked("split_columns".equals(timerStyle)));
-            items.add(UItem.asRadio(ID_TIMER_COMPACT_INLINE, "Compact Inline (Back in 01:23:32)").setChecked("compact_inline".equals(timerStyle)));
-            items.add(UItem.asRadio(ID_TIMER_SOFT_PILL, "Soft Pill (Subtle Bold Badge)").setChecked("soft_pill".equals(timerStyle)));
-            items.add(UItem.asShadow(null));
-
-            items.add(UItem.asHeader("Random Sticker & Emoji Pool"));
+            String poolSummary = maintenanceAvatarPool.isEmpty()
+                    ? "Default visual"
+                    : (maintenanceAvatarPool.size() == 1
+                            ? "1 visual active"
+                            : (maintenanceAvatarPool.size() + " visuals active"));
+            items.add(UItem.asHeader("Random Sticker & Emoji Pool • " + poolSummary));
             for (int i = 0; i < maintenanceAvatarPool.size(); i++) {
                 String itemDesc = maintenanceAvatarPool.get(i);
                 EveAnimatedEmojiHelper.AnimatedAvatarSpec spec = EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(itemDesc);
@@ -521,9 +582,9 @@ public final class EveAdminConfigSubScreens {
                         R.drawable.msg_sticker,
                         "Add Sticker / Emoji to Pool",
                         maintenanceAvatarPool.isEmpty()
-                                ? "Curate stickers/emojis shown randomly to students"
-                                : (maintenanceAvatarPool.size() + " in pool • Students see a random one per reopen"),
-                        "Add"));
+                                ? "Curate stickers or emojis shown randomly"
+                                : (poolSummary + " • Random per reopen"),
+                        maintenanceAvatarPool.isEmpty() ? "Default visual" : poolSummary));
             }
             if (!maintenanceAvatarPool.isEmpty()) {
                 items.add(UItem.asButton(ID_POOL_CLEAR, R.drawable.msg_delete, "Clear Visual Pool").red());
@@ -541,12 +602,13 @@ public final class EveAdminConfigSubScreens {
                             "",
                             4,
                             hasPhotoFallback ? "Photo" : "Default",
-                            hasPhotoFallback ? EveAdminUiChrome.AvatarRowCell.BADGE_NEUTRAL : EveAdminUiChrome.AvatarRowCell.BADGE_NEUTRAL,
+                            EveAdminUiChrome.AvatarRowCell.BADGE_NEUTRAL,
                             false)));
             items.add(UItem.asShadow(null));
 
             items.add(UItem.asHeader("Admin Access"));
-            items.add(UItem.asCheck(ID_BYPASS, "Allow Admins to Bypass Maintenance").setChecked(adminBypass));
+            items.add(UItem.asButtonCheck(ID_BYPASS, "Admin Bypass", "Admins and owners can still open the app")
+                    .setChecked(adminBypass));
             items.add(UItem.asShadow(null));
         }
 
@@ -554,27 +616,12 @@ public final class EveAdminConfigSubScreens {
             if (saving) return;
             if (item.id == ID_TOGGLE) {
                 confirmToggleMaintenance();
-            } else if (item.id == ID_BANNER_INFO) {
-                bannerType = "info";
-                refresh();
-            } else if (item.id == ID_BANNER_WARN) {
-                bannerType = "warning";
-                refresh();
-            } else if (item.id == ID_TIMER_MINIMAL_BOLD) {
-                timerStyle = "minimal_bold";
-                refresh();
-            } else if (item.id == ID_TIMER_DIGITAL_UNITS) {
-                timerStyle = "digital_units";
-                refresh();
-            } else if (item.id == ID_TIMER_SPLIT_COLUMNS) {
-                timerStyle = "split_columns";
-                refresh();
-            } else if (item.id == ID_TIMER_COMPACT_INLINE) {
-                timerStyle = "compact_inline";
-                refresh();
-            } else if (item.id == ID_TIMER_SOFT_PILL) {
-                timerStyle = "soft_pill";
-                refresh();
+            } else if (item.id == ID_PREVIEW_SCREEN) {
+                launchLocalStudentPreview();
+            } else if (item.id == ID_NOTICE_TONE) {
+                showNoticeToneSheet();
+            } else if (item.id == ID_TIMER_STYLE) {
+                showTimerStyleSheet();
             } else if (item.id == ID_END) {
                 pickEndDateTime();
             } else if (item.id == ID_POOL_ADD) {
@@ -598,6 +645,133 @@ public final class EveAdminConfigSubScreens {
                 adminBypass = !adminBypass;
                 refresh();
             }
+        }
+
+        private static String timerStyleShortLabel(String style) {
+            switch (org.telegram.ui.eve.auth.EveBackendClient.normalizeMaintenanceTimerStyle(style)) {
+                case "digital_units": return "Digital Units";
+                case "split_columns": return "Split Columns";
+                case "compact_inline": return "Compact Inline";
+                case "soft_pill": return "Soft Pill";
+                case "minimal_bold":
+                default:
+                    return "Minimal Bold";
+            }
+        }
+
+        private static String timerStylePreviewExample(String style) {
+            switch (org.telegram.ui.eve.auth.EveBackendClient.normalizeMaintenanceTimerStyle(style)) {
+                case "digital_units": return "01h 23m 32s";
+                case "split_columns": return "HRS / MIN / SEC columns";
+                case "compact_inline": return "Back in 01:23:32";
+                case "soft_pill": return "Subtle rounded badge";
+                case "minimal_bold":
+                default:
+                    return "01:23:32 (Minimal bold)";
+            }
+        }
+
+        private void showNoticeToneSheet() {
+            Activity act = getParentActivity();
+            if (act == null) return;
+            Theme.ResourcesProvider rp = getResourceProvider();
+            LinearLayout root = new LinearLayout(act);
+            root.setOrientation(LinearLayout.VERTICAL);
+            root.setPadding(0, dp(6), 0, dp(12));
+
+            TextView titleTv = new TextView(act);
+            titleTv.setText("Notice Tone");
+            titleTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18);
+            titleTv.setTypeface(AndroidUtilities.bold());
+            titleTv.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, rp));
+            titleTv.setPadding(dp(22), dp(12), dp(22), dp(8));
+            root.addView(titleTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+            BottomSheet[] holder = new BottomSheet[1];
+            RadioButtonCell infoCell = new RadioButtonCell(act, true);
+            infoCell.setBackground(Theme.getSelectorDrawable(false));
+            infoCell.setTextAndValue("Info", "Calm blue tone for scheduled upgrades", false, "info".equals(bannerType));
+            infoCell.setOnClickListener(v -> {
+                bannerType = "info";
+                if (holder[0] != null) holder[0].dismiss();
+                refresh();
+            });
+            root.addView(infoCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+            RadioButtonCell warnCell = new RadioButtonCell(act, true);
+            warnCell.setBackground(Theme.getSelectorDrawable(false));
+            warnCell.setTextAndValue("Urgent", "High-contrast warning for unexpected downtime", false, "warning".equals(bannerType));
+            warnCell.setOnClickListener(v -> {
+                bannerType = "warning";
+                if (holder[0] != null) holder[0].dismiss();
+                refresh();
+            });
+            root.addView(warnCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+            BottomSheet.Builder builder = new BottomSheet.Builder(act, false, rp);
+            builder.setCustomView(root);
+            BottomSheet sheet = builder.create();
+            holder[0] = sheet;
+            showDialog(sheet);
+        }
+
+        private void showTimerStyleSheet() {
+            Activity act = getParentActivity();
+            if (act == null) return;
+            Theme.ResourcesProvider rp = getResourceProvider();
+            LinearLayout root = new LinearLayout(act);
+            root.setOrientation(LinearLayout.VERTICAL);
+            root.setPadding(0, dp(6), 0, dp(12));
+
+            TextView titleTv = new TextView(act);
+            titleTv.setText("Countdown Timer Style");
+            titleTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18);
+            titleTv.setTypeface(AndroidUtilities.bold());
+            titleTv.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, rp));
+            titleTv.setPadding(dp(22), dp(12), dp(22), dp(8));
+            root.addView(titleTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+            final String[] keys = new String[] {
+                    "minimal_bold", "digital_units", "split_columns", "compact_inline", "soft_pill"
+            };
+            BottomSheet[] holder = new BottomSheet[1];
+            for (String key : keys) {
+                RadioButtonCell cell = new RadioButtonCell(act, true);
+                cell.setBackground(Theme.getSelectorDrawable(false));
+                cell.setTextAndValue(timerStyleShortLabel(key), timerStylePreviewExample(key), false, key.equals(timerStyle));
+                cell.setOnClickListener(v -> {
+                    timerStyle = key;
+                    if (holder[0] != null) holder[0].dismiss();
+                    refresh();
+                });
+                root.addView(cell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+            }
+            BottomSheet.Builder builder = new BottomSheet.Builder(act, false, rp);
+            builder.setCustomView(root);
+            BottomSheet sheet = builder.create();
+            holder[0] = sheet;
+            showDialog(sheet);
+        }
+
+        private void launchLocalStudentPreview() {
+            String previewMsg = maintenanceMessage != null ? maintenanceMessage.trim() : "";
+            long previewEndAt = maintenanceEndAt > System.currentTimeMillis()
+                    ? maintenanceEndAt
+                    : (System.currentTimeMillis() + 30 * 60_000L);
+            String previewEta = maintenanceEndAt > 0L
+                    ? EveAdminUiChrome.formatDateTime(previewEndAt)
+                    : "";
+            EveAdminUiChrome.safePresentFragment(
+                    this,
+                    org.telegram.ui.eve.auth.EveMaintenanceFragment.forAdminPreview(
+                            previewMsg,
+                            previewEta,
+                            bannerType,
+                            maintenanceAvatarUrl,
+                            maintenanceAvatarPool.isEmpty() ? "" : maintenanceAvatarPool.get(0),
+                            new ArrayList<>(maintenanceAvatarPool),
+                            previewEndAt,
+                            timerStyle));
         }
 
         private void applyPickedPoolDescriptor(@Nullable String descriptor) {
@@ -932,10 +1106,12 @@ public final class EveAdminConfigSubScreens {
     // =========================================================================
     public static final class AppUpdatesSubFragment extends BaseFragment {
         private static final int ID_INSTALLED = 201;
-        private static final int ID_USE_INSTALLED = 202;
-        private static final int ID_VERSIONS = 203;
-        private static final int ID_DOWNLOAD = 204;
-        private static final int ID_PREVIEW = 205;
+        private static final int ID_SET_LATEST = 202;
+        private static final int ID_FORCE_CURRENT = 203;
+        private static final int ID_VERSIONS = 204;
+        private static final int ID_DOWNLOAD = 205;
+        private static final int ID_TEST_LINK = 206;
+        private static final int ID_PREVIEW = 207;
 
         private final EveAdminModels.AppConfigModel baseline;
         private final OnConfigSaved onSaved;
@@ -947,6 +1123,7 @@ public final class EveAdminConfigSubScreens {
         private EditTextBoldCursor urlInput;
         private EditTextBoldCursor msgInput;
         private TextView validationView;
+        private TextView releaseStatusView;
         private LinearLayout versionsCard;
         private LinearLayout downloadCard;
         private boolean saving = false;
@@ -974,7 +1151,7 @@ public final class EveAdminConfigSubScreens {
                     String.valueOf(baseline.latestVersionCode), InputType.TYPE_CLASS_NUMBER);
             minInput = createInput(context, rp, "e.g. 73030",
                     String.valueOf(baseline.minSupportedVersionCode), InputType.TYPE_CLASS_NUMBER);
-            urlInput = createInput(context, rp, "https://play.google.com/store/apps/details?id=com.eve.app",
+            urlInput = createInput(context, rp, "https://... or t.me/...",
                     baseline.updateUrl, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
             msgInput = createInput(context, rp, "Release notes shown to students...",
                     baseline.updateMessage, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
@@ -1001,11 +1178,13 @@ public final class EveAdminConfigSubScreens {
             versionsCard.setOrientation(LinearLayout.VERTICAL);
             versionsCard.addView(createLabeledInputCard(context, rp, "Latest Version Code (Soft Prompt)", latestInput),
                     LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-            View div1 = new View(context);
-            div1.setBackgroundColor(Theme.getColor(Theme.key_divider, rp));
-            versionsCard.addView(div1, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 1, 18, 0, 0, 0));
             versionsCard.addView(createLabeledInputCard(context, rp, "Minimum Supported Version Code (Force Update)", minInput),
                     LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+            releaseStatusView = new TextView(context);
+            releaseStatusView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+            releaseStatusView.setTypeface(AndroidUtilities.bold());
+            releaseStatusView.setPadding(dp(18), dp(2), dp(18), dp(10));
+            versionsCard.addView(releaseStatusView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
             validationView = new TextView(context);
             validationView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
             validationView.setTextColor(Theme.getColor(Theme.key_text_RedBold, rp));
@@ -1015,17 +1194,14 @@ public final class EveAdminConfigSubScreens {
 
             downloadCard = new LinearLayout(context);
             downloadCard.setOrientation(LinearLayout.VERTICAL);
-            downloadCard.addView(createLabeledInputCard(context, rp, "Update Link (https://)", urlInput),
+            downloadCard.addView(createLabeledInputCard(context, rp, "Update Link (https:// or t.me/)", urlInput),
                     LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-            View div2 = new View(context);
-            div2.setBackgroundColor(Theme.getColor(Theme.key_divider, rp));
-            downloadCard.addView(div2, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 1, 18, 0, 0, 0));
             downloadCard.addView(createLabeledInputCard(context, rp, "Update Message (Optional)", msgInput),
                     LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
             chrome = EveAdminUiChrome.setup(
                     this, context, simpleActionBar, getBaseSimpleGlass(), glassEngine, rp,
-                    "App Updates", "", true, true,
+                    "App Updates", "", true, false,
                     this::fillItems, this::onClick,
                     new ActionBar.ActionBarMenuOnItemClick() {
                         @Override public void onItemClick(int id) {
@@ -1045,6 +1221,22 @@ public final class EveAdminConfigSubScreens {
 
         private String textOf(EditTextBoldCursor et) {
             return et != null && et.getText() != null ? et.getText().toString().trim() : "";
+        }
+
+        private static String normalizeUpdateUrl(@Nullable String raw) {
+            String trimmed = raw != null ? raw.trim() : "";
+            if (trimmed.isEmpty()) return "";
+            String lower = trimmed.toLowerCase(Locale.US);
+            if (lower.startsWith("https://")) return trimmed;
+            if (lower.startsWith("t.me/")) return "https://" + trimmed;
+            if (lower.startsWith("http://t.me/")) return "https://" + trimmed.substring("http://".length());
+            return trimmed;
+        }
+
+        private static boolean isValidUpdateUrl(@Nullable String normalized) {
+            if (TextUtils.isEmpty(normalized)) return false;
+            String lower = normalized.toLowerCase(Locale.US);
+            return lower.startsWith("https://") && normalized.length() > "https://".length();
         }
 
         private boolean isDirty() {
@@ -1072,14 +1264,50 @@ public final class EveAdminConfigSubScreens {
             return "";
         }
 
+        static String computeReleaseStatusLabel(int installedVer, int minVer, int latestVer) {
+            if (minVer > latestVer || minVer < 1 || latestVer < 1) {
+                return "Invalid version targets";
+            }
+            if (installedVer < minVer) {
+                return "Force update active";
+            }
+            if (installedVer < latestVer) {
+                return "Soft update active";
+            }
+            return "Up to date";
+        }
+
         private void updateInlineValidation() {
-            if (validationView == null) return;
+            Theme.ResourcesProvider rp = getResourceProvider();
             String err = computeValidationError();
-            if (err.isEmpty()) {
-                validationView.setVisibility(View.GONE);
-            } else {
-                validationView.setText(err);
-                validationView.setVisibility(View.VISIBLE);
+            if (validationView != null) {
+                if (err.isEmpty()) {
+                    validationView.setVisibility(View.GONE);
+                } else {
+                    validationView.setText(err);
+                    validationView.setVisibility(View.VISIBLE);
+                }
+            }
+            if (releaseStatusView != null) {
+                if (!err.isEmpty()) {
+                    releaseStatusView.setVisibility(View.GONE);
+                } else {
+                    int latestVer = Integer.parseInt(textOf(latestInput));
+                    int minVer = Integer.parseInt(textOf(minInput));
+                    int installed = getInstalledVersionCode(getParentActivity());
+                    String status = computeReleaseStatusLabel(installed, minVer, latestVer);
+                    releaseStatusView.setText("Status: " + status);
+                    int colorKey;
+                    if ("Force update active".equals(status)) {
+                        colorKey = Theme.key_text_RedBold;
+                    } else if ("Soft update active".equals(status)) {
+                        colorKey = Theme.key_windowBackgroundWhiteBlueText;
+                    } else {
+                        colorKey = Theme.key_windowBackgroundWhiteGreenText;
+                    }
+                    releaseStatusView.setTextColor(Theme.getColor(colorKey, rp));
+                    releaseStatusView.setVisibility(View.VISIBLE);
+                }
             }
         }
 
@@ -1106,14 +1334,15 @@ public final class EveAdminConfigSubScreens {
             int installed = getInstalledVersionCode(getParentActivity());
             String installedName = getInstalledVersionName(getParentActivity());
             String installedSub = !TextUtils.isEmpty(installedName)
-                    ? ("v" + installedName + " (versionCode " + installed + ")")
+                    ? ("v" + installedName + " (code " + installed + ")")
                     : ("versionCode " + installed);
             items.add(UItem.asHeader("Installed Build"));
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_INSTALLED, IconBackgroundColors.GRAY.top, IconBackgroundColors.GRAY.bottom,
                     R.drawable.msg_info, "Current App Build",
                     installedSub, "v" + installed));
-            items.add(UItem.asButton(ID_USE_INSTALLED, R.drawable.msg_download, "Use Current Build (v" + installed + ") for Latest & Minimum"));
+            items.add(UItem.asButton(ID_SET_LATEST, R.drawable.msg_download, "Set Latest to v" + installed));
+            items.add(UItem.asButton(ID_FORCE_CURRENT, R.drawable.msg_retry, "Force v" + installed));
             items.add(UItem.asShadow(null));
 
             items.add(UItem.asHeader("Version Targets"));
@@ -1122,6 +1351,10 @@ public final class EveAdminConfigSubScreens {
 
             items.add(UItem.asHeader("Download & Notes"));
             items.add(UItem.asCustom(ID_DOWNLOAD, downloadCard));
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_TEST_LINK, IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
+                    R.drawable.msg_link, "Test Link",
+                    "Verify https:// or t.me/ update URL", "Open"));
             items.add(UItem.asShadow(null));
 
             items.add(UItem.asHeader("Preview"));
@@ -1134,15 +1367,33 @@ public final class EveAdminConfigSubScreens {
 
         private void onClick(UItem item, View view, int pos, float x, float y) {
             if (saving) return;
-            if (item.id == ID_USE_INSTALLED) {
+            if (item.id == ID_SET_LATEST) {
+                int installed = getInstalledVersionCode(getParentActivity());
+                String codeStr = String.valueOf(installed);
+                if (latestInput != null) latestInput.setText(codeStr);
+                BulletinFactory.of(this).createSimpleBulletin(R.raw.contact_check, "Latest set to v" + installed).show();
+            } else if (item.id == ID_FORCE_CURRENT) {
                 int installed = getInstalledVersionCode(getParentActivity());
                 String codeStr = String.valueOf(installed);
                 if (latestInput != null) latestInput.setText(codeStr);
                 if (minInput != null) minInput.setText(codeStr);
-                BulletinFactory.of(this).createSimpleBulletin(R.raw.contact_check, "Populated Latest & Minimum with v" + installed).show();
+                BulletinFactory.of(this).createSimpleBulletin(R.raw.contact_check, "Latest & Minimum set to v" + installed).show();
+            } else if (item.id == ID_TEST_LINK) {
+                testUpdateLink();
             } else if (item.id == ID_PREVIEW) {
                 showStudentPromptPreview();
             }
+        }
+
+        private void testUpdateLink() {
+            Activity act = getParentActivity();
+            if (act == null) return;
+            String normalized = normalizeUpdateUrl(textOf(urlInput));
+            if (!isValidUpdateUrl(normalized)) {
+                BulletinFactory.of(this).createErrorBulletin("Enter a valid https:// or t.me/ link first.").show();
+                return;
+            }
+            Browser.openUrl(act, normalized);
         }
 
         private void showStudentPromptPreview() {
@@ -1169,16 +1420,16 @@ public final class EveAdminConfigSubScreens {
                     : (forceUpdate
                             ? "This version of EVE is no longer supported. Please update to continue."
                             : "A newer version of EVE is available with fixes and improvements.");
-            String url = textOf(urlInput);
+            String url = normalizeUpdateUrl(textOf(urlInput));
             AlertDialog.Builder builder = new AlertDialog.Builder(act, getResourceProvider());
             builder.setTitle(forceUpdate ? "Update Required" : "Update Available");
             builder.setMessage(updateMsg + "\n\nInstalled build: v" + installed
                     + "\nTarget build: v" + (forceUpdate ? minVer : latestVer));
             builder.setPositiveButton("Update Now", (d, w) -> {
-                if (!url.isEmpty() && url.startsWith("https://")) {
-                    org.telegram.messenger.browser.Browser.openUrl(act, url);
+                if (isValidUpdateUrl(url)) {
+                    Browser.openUrl(act, url);
                 } else {
-                    BulletinFactory.of(this).createSimpleBulletin(R.raw.info, "Configure an https:// Update Link above to test opening.").show();
+                    BulletinFactory.of(this).createSimpleBulletin(R.raw.info, "Configure an https:// or t.me/ link above to test opening.").show();
                 }
             });
             if (!forceUpdate) {
@@ -1197,9 +1448,10 @@ public final class EveAdminConfigSubScreens {
             }
             int latestVer = Integer.parseInt(textOf(latestInput));
             int minVer = Integer.parseInt(textOf(minInput));
-            String url = textOf(urlInput);
-            if (!url.isEmpty() && !url.startsWith("https://")) {
-                BulletinFactory.of(this).createErrorBulletin("Update URL must start with https:// (or leave empty).").show();
+            String rawUrl = textOf(urlInput);
+            String url = normalizeUpdateUrl(rawUrl);
+            if (!rawUrl.isEmpty() && !isValidUpdateUrl(url)) {
+                BulletinFactory.of(this).createErrorBulletin("Update URL must start with https:// or t.me/ (or leave empty).").show();
                 return;
             }
             JSONObject patch = new JSONObject();
@@ -1220,129 +1472,14 @@ public final class EveAdminConfigSubScreens {
     }
 
     // =========================================================================
-    // Sub-Screen 3 — Exam Publishing
-    // =========================================================================
-    public static final class ExamPublishingSubFragment extends BaseFragment {
-        private static final int ID_DRAFT = 301;
-        private static final int ID_LIVE = 302;
-
-        private final EveAdminModels.AppConfigModel baseline;
-        private final OnConfigSaved onSaved;
-        private UniversalRecyclerView listView;
-        private EveAdminUiChrome.Chrome chrome;
-        private String publishMode;
-        private boolean saving = false;
-        private boolean destroyed = false;
-
-        public ExamPublishingSubFragment(EveAdminModels.AppConfigModel cfg, OnConfigSaved onSaved) {
-            this.baseline = cfg != null ? cfg : new EveAdminModels.AppConfigModel(1, false, "", "draft");
-            this.onSaved = onSaved;
-            this.publishMode = "live".equalsIgnoreCase(this.baseline.defaultPublishMode) ? "live" : "draft";
-        }
-
-        @Override public boolean onFragmentCreate() { return EveAdminConfig.isAdminAvailable() && super.onFragmentCreate(); }
-        @Override protected boolean useSimpleActionBar() { return true; }
-        @Override protected boolean useFadeDrawableForActionBar() { return false; }
-        @Nullable @Override protected RecyclerListView getListViewForSimpleGlass() { return listView; }
-        @Override public boolean isSupportEdgeToEdge() { return true; }
-        @Override public boolean drawEdgeNavigationBar() { return false; }
-
-        @Override
-        public View createView(Context context) {
-            destroyed = false;
-            setHasOwnBackground(true);
-            Theme.ResourcesProvider rp = getResourceProvider();
-            chrome = EveAdminUiChrome.setup(
-                    this, context, simpleActionBar, getBaseSimpleGlass(), glassEngine, rp,
-                    "Exam Publishing", "", true, true,
-                    this::fillItems, this::onClick,
-                    new ActionBar.ActionBarMenuOnItemClick() {
-                        @Override public void onItemClick(int id) {
-                            if (id == -1) handleBack();
-                            else if (id == MENU_SAVE) save();
-                        }
-                    }, null);
-            listView = chrome.listView;
-            if (simpleActionBar != null) {
-                simpleActionBar.createMenu().addItem(MENU_SAVE, R.drawable.ic_ab_done, rp);
-            }
-            updateSubtitle();
-            fragmentView = chrome.rootView;
-            return chrome.rootView;
-        }
-
-        private boolean isDirty() {
-            String baseMode = "live".equalsIgnoreCase(baseline.defaultPublishMode) ? "live" : "draft";
-            return !publishMode.equals(baseMode);
-        }
-
-        private void updateSubtitle() {
-            if (simpleActionBar == null) return;
-            simpleActionBar.setSubtitle(isDirty() ? "Unsaved changes" : ("Global default: " + ("live".equals(publishMode) ? "Live" : "Draft")));
-        }
-
-        @Override public boolean onBackPressed(boolean invoked) {
-            if (invoked && isDirty()) {
-                EveAdminUiChrome.showDiscardChangesDialog(this, this::finishFragment);
-                return false;
-            }
-            return super.onBackPressed(invoked);
-        }
-
-        private void handleBack() {
-            if (isDirty()) EveAdminUiChrome.showDiscardChangesDialog(this, this::finishFragment);
-            else finishFragment();
-        }
-
-        private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
-            EveAdminUiChrome.addTopSpace(items);
-            items.add(UItem.asHeader("Global Default Publish Mode"));
-            items.add(UItem.asRadio(ID_DRAFT, "Draft (Recommended — hidden until reviewed)").setChecked("draft".equals(publishMode)));
-            items.add(UItem.asRadio(ID_LIVE, "Live (Visible to students immediately)").setChecked("live".equals(publishMode)));
-            items.add(UItem.asShadow(null));
-        }
-
-        private void onClick(UItem item, View view, int pos, float x, float y) {
-            if (saving) return;
-            if (item.id == ID_DRAFT) {
-                publishMode = "draft";
-            } else if (item.id == ID_LIVE) {
-                publishMode = "live";
-            }
-            updateSubtitle();
-            if (listView != null && listView.adapter != null) listView.adapter.update(true);
-        }
-
-        private void save() {
-            if (saving) return;
-            JSONObject patch = new JSONObject();
-            try {
-                patch.put("default_publish_mode", publishMode);
-            } catch (Exception ignored) {
-            }
-            savePatch(this, patch, "Exam publishing default saved", onSaved,
-                    () -> { saving = true; },
-                    () -> { if (!destroyed) saving = false; },
-                    () -> { if (!destroyed) saving = false; });
-        }
-
-        @Override public void onFragmentDestroy() { destroyed = true; super.onFragmentDestroy(); }
-    }
-
-    // =========================================================================
     // Sub-Screen 4 — AI Test Factory
     // =========================================================================
     public static final class AiFactorySubFragment extends BaseFragment {
-        private static final int ID_STRAT_AUTO = 401;
-        private static final int ID_STRAT_OPENROUTER = 402;
-        private static final int ID_STRAT_GROQ = 403;
-        private static final int ID_STRAT_OPENAI = 404;
-        private static final int ID_STRAT_GEMINI = 405;
+        private static final int ID_PRIMARY_MODE = 401;
         private static final int ID_MODEL_INPUT = 410;
         private static final int ID_TIMEOUT_PICKER = 411;
-        private static final int ID_TOGGLE_BASE = 420;
-        private static final int ID_MOVE_BASE = 430;
-        private static final int ID_TEST_BASE = 440;
+        private static final int ID_PROVIDER_BASE = 420;
+        private static final int ID_TEST_ALL = 450;
 
         private final EveAdminModels.AppConfigModel baseline;
         private final OnConfigSaved onSaved;
@@ -1358,6 +1495,7 @@ public final class EveAdminConfigSubScreens {
         private final List<String> failoverOrder = new ArrayList<>();
         private int timeoutMs;
         private boolean saving = false;
+        private boolean testingAll = false;
         private String testingProvider = "";
         private final Map<String, String> lastTestStatus = new LinkedHashMap<>();
         private boolean destroyed = false;
@@ -1387,6 +1525,7 @@ public final class EveAdminConfigSubScreens {
 
             modelInput = createInput(context, rp, modelPlaceholderForProvider(aiProvider),
                     aiModel, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+            modelInput.setSingleLine(true);
             modelInput.setFilters(new InputFilter[]{new InputFilter.LengthFilter(160)});
             modelInput.addTextChangedListener(new TextWatcher() {
                 @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
@@ -1396,11 +1535,11 @@ public final class EveAdminConfigSubScreens {
                     updateSubtitle();
                 }
             });
-            modelCard = createInputCard(context, rp, modelInput);
+            modelCard = createLabeledInputCard(context, rp, "Model Override (Optional)", modelInput);
 
             chrome = EveAdminUiChrome.setup(
                     this, context, simpleActionBar, getBaseSimpleGlass(), glassEngine, rp,
-                    "AI Test Factory", "", true, true,
+                    "AI Test Factory", "", true, false,
                     this::fillItems, this::onClick,
                     new ActionBar.ActionBarMenuOnItemClick() {
                         @Override public void onItemClick(int id) {
@@ -1449,106 +1588,310 @@ public final class EveAdminConfigSubScreens {
             StringBuilder sb = new StringBuilder();
             for (int i = 0; i < failoverOrder.size(); i++) {
                 String p = failoverOrder.get(i);
-                boolean en = Boolean.TRUE.equals(enabledProviders.get(p));
+                if (!Boolean.TRUE.equals(enabledProviders.get(p))) {
+                    continue;
+                }
                 if (sb.length() > 0) sb.append(" -> ");
                 sb.append(providerDisplayName(p));
-                if (!en) sb.append(" (off)");
             }
-            return sb.toString();
+            return sb.length() > 0 ? sb.toString() : "No enabled providers";
+        }
+
+        private String buildProviderSummary(String provider, boolean enabled, boolean hasSecret) {
+            if (lastTestStatus.containsKey(provider)) {
+                return lastTestStatus.get(provider);
+            }
+            if (!enabled) {
+                return hasSecret ? "Disabled" : "Disabled • Secret Missing";
+            }
+            return hasSecret ? "Ready • Enabled" : "Secret Missing";
         }
 
         private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
             EveAdminUiChrome.addTopSpace(items);
-            items.add(UItem.asHeader("Primary Provider Strategy"));
-            items.add(UItem.asRadio(ID_STRAT_AUTO, "Auto Failover").setChecked("auto".equals(aiProvider)));
-            items.add(UItem.asRadio(ID_STRAT_OPENROUTER, "OpenRouter").setChecked("openrouter".equals(aiProvider)));
-            items.add(UItem.asRadio(ID_STRAT_GROQ, "Groq").setChecked("groq".equals(aiProvider)));
-            items.add(UItem.asRadio(ID_STRAT_OPENAI, "OpenAI").setChecked("openai".equals(aiProvider)));
-            items.add(UItem.asRadio(ID_STRAT_GEMINI, "Gemini").setChecked("gemini".equals(aiProvider)));
-            items.add(UItem.asShadow(null));
-
-            items.add(UItem.asHeader("Optional Model Override"));
+            items.add(UItem.asHeader("Routing & Timeout"));
+            String modeSub = "auto".equals(aiProvider)
+                    ? formatFailoverChainLabel()
+                    : ("Pinned to " + providerDisplayName(aiProvider));
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_PRIMARY_MODE, IconBackgroundColors.BLUE_DEEP.top, IconBackgroundColors.BLUE_DEEP.bottom,
+                    R.drawable.msg_bot, "Primary Strategy",
+                    modeSub, providerDisplayName(aiProvider)));
             items.add(UItem.asCustom(ID_MODEL_INPUT, modelCard));
-            items.add(UItem.asShadow(null));
-
-            items.add(UItem.asHeader("Provider Timeout & Enablement"));
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_TIMEOUT_PICKER, IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
-                    R.drawable.msg_recent, "Per-Provider Request Timeout",
-                    "Applies to each provider request before failing over", (timeoutMs / 1000) + "s"));
+                    R.drawable.msg_recent, "Per-Provider Timeout",
+                    "Request limit before failover", (timeoutMs / 1000) + "s"));
+            items.add(UItem.asShadow(null));
+
+            items.add(UItem.asHeader("Providers & Failover Order"));
             for (int i = 0; i < failoverOrder.size(); i++) {
                 String p = failoverOrder.get(i);
                 boolean en = Boolean.TRUE.equals(enabledProviders.get(p));
-                items.add(UItem.asCheck(ID_TOGGLE_BASE + i, "Enable " + providerDisplayName(p)).setChecked(en));
-            }
-            items.add(UItem.asShadow(null));
-
-            items.add(UItem.asHeader("Failover Order (Tap to Move Up)"));
-            for (int i = 0; i < failoverOrder.size(); i++) {
-                String p = failoverOrder.get(i);
-                items.add(SettingsActivity.SettingCell.Factory.of(
-                        ID_MOVE_BASE + i,
-                        i == 0 ? IconBackgroundColors.GREEN.top : IconBackgroundColors.GRAY.top,
-                        i == 0 ? IconBackgroundColors.GREEN.bottom : IconBackgroundColors.GRAY.bottom,
-                        R.drawable.msg_go_up,
-                        (i + 1) + ". " + providerDisplayName(p),
-                        i == 0 ? "Tried first during Auto Failover" : "Tap to move earlier in failover order",
-                        i == 0 ? "Primary" : "Move up"));
-            }
-            items.add(UItem.asShadow(null));
-
-            items.add(UItem.asHeader("Live Connection Tests"));
-            for (int i = 0; i < failoverOrder.size(); i++) {
-                String p = failoverOrder.get(i);
                 boolean hasSecret = baseline.hasConfiguredSecret(p);
-                String statusNote = lastTestStatus.containsKey(p)
-                        ? lastTestStatus.get(p)
-                        : (hasSecret ? "Worker secret configured • tap to ping" : "Worker secret missing in Cloudflare env");
+                int topColor;
+                int bottomColor;
+                if (!en) {
+                    topColor = IconBackgroundColors.GRAY.top;
+                    bottomColor = IconBackgroundColors.GRAY.bottom;
+                } else if (!hasSecret) {
+                    topColor = IconBackgroundColors.ORANGE.top;
+                    bottomColor = IconBackgroundColors.ORANGE.bottom;
+                } else if (i == 0) {
+                    topColor = IconBackgroundColors.GREEN.top;
+                    bottomColor = IconBackgroundColors.GREEN.bottom;
+                } else {
+                    topColor = IconBackgroundColors.CYAN.top;
+                    bottomColor = IconBackgroundColors.CYAN.bottom;
+                }
+                String badge;
+                if (p.equals(testingProvider)) {
+                    badge = "Pinging...";
+                } else if (!en) {
+                    badge = "Off";
+                } else if (p.equals(aiProvider)) {
+                    badge = "Pinned";
+                } else if (i == 0 && "auto".equals(aiProvider)) {
+                    badge = "Primary";
+                } else {
+                    badge = "Ready";
+                }
                 items.add(SettingsActivity.SettingCell.Factory.of(
-                        ID_TEST_BASE + i,
-                        hasSecret ? IconBackgroundColors.CYAN.top : IconBackgroundColors.RED.top,
-                        hasSecret ? IconBackgroundColors.CYAN.bottom : IconBackgroundColors.RED.bottom,
-                        R.drawable.msg_retry,
-                        "Test " + providerDisplayName(p),
-                        statusNote,
-                        p.equals(testingProvider) ? "Testing..." : "Test"));
+                        ID_PROVIDER_BASE + i,
+                        topColor, bottomColor,
+                        R.drawable.msg_settings,
+                        "#" + (i + 1) + " " + providerDisplayName(p),
+                        buildProviderSummary(p, en, hasSecret),
+                        badge));
             }
-            items.add(UItem.asShadow(null));
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_TEST_ALL,
+                    IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
+                    R.drawable.msg_retry,
+                    "Test All Active Providers",
+                    "Ping enabled providers with configured secrets",
+                    testingAll ? "Testing..." : "Run"));
+            items.add(UItem.asShadow("Tap any provider card to enable/disable, reorder, or run a live ping test."));
         }
 
         private void onClick(UItem item, View view, int pos, float x, float y) {
             if (saving) return;
-            if (item.id == ID_STRAT_AUTO) selectProvider("auto");
-            else if (item.id == ID_STRAT_OPENROUTER) selectProvider("openrouter");
-            else if (item.id == ID_STRAT_GROQ) selectProvider("groq");
-            else if (item.id == ID_STRAT_OPENAI) selectProvider("openai");
-            else if (item.id == ID_STRAT_GEMINI) selectProvider("gemini");
-            else if (item.id == ID_TIMEOUT_PICKER) showTimeoutPicker();
-            else if (item.id >= ID_TOGGLE_BASE && item.id < ID_TOGGLE_BASE + failoverOrder.size()) {
-                int idx = item.id - ID_TOGGLE_BASE;
-                String p = failoverOrder.get(idx);
-                boolean next = !Boolean.TRUE.equals(enabledProviders.get(p));
-                if (!next) {
-                    int enabledCount = 0;
-                    for (Boolean b : enabledProviders.values()) if (Boolean.TRUE.equals(b)) enabledCount++;
-                    if (enabledCount <= 1) {
-                        BulletinFactory.of(this).createErrorBulletin("At least one AI provider must remain enabled.").show();
-                        return;
-                    }
+            if (item.id == ID_PRIMARY_MODE) {
+                showPrimaryModeSheet();
+            } else if (item.id == ID_TIMEOUT_PICKER) {
+                showTimeoutPicker();
+            } else if (item.id == ID_TEST_ALL) {
+                testAllActiveProviders();
+            } else if (item.id >= ID_PROVIDER_BASE && item.id < ID_PROVIDER_BASE + failoverOrder.size()) {
+                int idx = item.id - ID_PROVIDER_BASE;
+                showProviderActionsSheet(idx);
+            }
+        }
+
+        private void showPrimaryModeSheet() {
+            Activity act = getParentActivity();
+            if (act == null) return;
+            Theme.ResourcesProvider rp = getResourceProvider();
+            LinearLayout root = new LinearLayout(act);
+            root.setOrientation(LinearLayout.VERTICAL);
+            root.setPadding(0, dp(6), 0, dp(12));
+
+            TextView titleTv = new TextView(act);
+            titleTv.setText("Primary AI Mode");
+            titleTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18);
+            titleTv.setTypeface(AndroidUtilities.bold());
+            titleTv.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, rp));
+            titleTv.setPadding(dp(22), dp(12), dp(22), dp(8));
+            root.addView(titleTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+            final String[] keys = new String[] { "auto", "openrouter", "groq", "openai", "gemini" };
+            final String[] subs = new String[] {
+                    "Follow enabled failover order automatically",
+                    "Route directly to OpenRouter first",
+                    "Route directly to Groq first",
+                    "Route directly to OpenAI first",
+                    "Route directly to Gemini first"
+            };
+            BottomSheet[] holder = new BottomSheet[1];
+            for (int i = 0; i < keys.length; i++) {
+                final String key = keys[i];
+                RadioButtonCell cell = new RadioButtonCell(act, true);
+                cell.setBackground(Theme.getSelectorDrawable(false));
+                cell.setTextAndValue(providerDisplayName(key), subs[i], false, key.equals(aiProvider));
+                cell.setOnClickListener(v -> {
+                    if (holder[0] != null) holder[0].dismiss();
+                    selectProvider(key);
+                });
+                root.addView(cell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+            }
+            BottomSheet.Builder builder = new BottomSheet.Builder(act, false, rp);
+            builder.setCustomView(root);
+            BottomSheet sheet = builder.create();
+            holder[0] = sheet;
+            showDialog(sheet);
+        }
+
+        private void showProviderActionsSheet(int idx) {
+            Activity act = getParentActivity();
+            if (act == null || idx < 0 || idx >= failoverOrder.size()) return;
+            Theme.ResourcesProvider rp = getResourceProvider();
+            String provider = failoverOrder.get(idx);
+            boolean enabled = Boolean.TRUE.equals(enabledProviders.get(provider));
+            boolean hasSecret = baseline.hasConfiguredSecret(provider);
+
+            LinearLayout root = new LinearLayout(act);
+            root.setOrientation(LinearLayout.VERTICAL);
+            root.setPadding(0, dp(6), 0, dp(12));
+
+            TextView titleTv = new TextView(act);
+            titleTv.setText("#" + (idx + 1) + " " + providerDisplayName(provider));
+            titleTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18);
+            titleTv.setTypeface(AndroidUtilities.bold());
+            titleTv.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, rp));
+            titleTv.setPadding(dp(22), dp(12), dp(22), dp(2));
+            root.addView(titleTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+            String detailText = (enabled ? "Enabled" : "Disabled")
+                    + " • " + (hasSecret ? "Worker secret configured" : "Worker secret missing")
+                    + (lastTestStatus.containsKey(provider) ? ("\nLast ping: " + lastTestStatus.get(provider)) : "");
+            TextView detailTv = new TextView(act);
+            detailTv.setText(detailText);
+            detailTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
+            detailTv.setTextColor(Theme.getColor(Theme.key_dialogTextGray3, rp));
+            detailTv.setPadding(dp(22), 0, dp(22), dp(10));
+            root.addView(detailTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+            BottomSheet[] holder = new BottomSheet[1];
+
+            TextCheckCell enableCell = new TextCheckCell(act, rp);
+            enableCell.setBackground(Theme.getSelectorDrawable(false));
+            enableCell.setTextAndCheck("Enable " + providerDisplayName(provider), enabled, false);
+            enableCell.setOnClickListener(v -> {
+                boolean wasEnabled = Boolean.TRUE.equals(enabledProviders.get(provider));
+                if (toggleProviderEnabled(provider)) {
+                    enableCell.setChecked(!wasEnabled);
+                    if (holder[0] != null) holder[0].dismiss();
                 }
-                enabledProviders.put(p, next);
-                refresh();
-            } else if (item.id >= ID_MOVE_BASE && item.id < ID_MOVE_BASE + failoverOrder.size()) {
-                int idx = item.id - ID_MOVE_BASE;
-                if (idx > 0) {
+            });
+            root.addView(enableCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+            addSheetActionRow(root, act, rp, R.drawable.msg_retry, "Live Ping Test", () -> {
+                if (holder[0] != null) holder[0].dismiss();
+                testProviderConnection(provider);
+            });
+            if (idx > 0) {
+                addSheetActionRow(root, act, rp, R.drawable.msg_go_up, "Move Up in Failover Order", () -> {
+                    if (holder[0] != null) holder[0].dismiss();
                     String moved = failoverOrder.remove(idx);
                     failoverOrder.add(idx - 1, moved);
                     refresh();
-                }
-            } else if (item.id >= ID_TEST_BASE && item.id < ID_TEST_BASE + failoverOrder.size()) {
-                int idx = item.id - ID_TEST_BASE;
-                testProviderConnection(failoverOrder.get(idx));
+                });
+                addSheetActionRow(root, act, rp, R.drawable.msg_pin, "Set as #1 Primary", () -> {
+                    if (holder[0] != null) holder[0].dismiss();
+                    String moved = failoverOrder.remove(idx);
+                    failoverOrder.add(0, moved);
+                    refresh();
+                });
             }
+            if (!provider.equals(aiProvider)) {
+                addSheetActionRow(root, act, rp, R.drawable.msg_bot, "Pin as Primary Strategy", () -> {
+                    if (holder[0] != null) holder[0].dismiss();
+                    selectProvider(provider);
+                });
+            }
+
+            BottomSheet.Builder builder = new BottomSheet.Builder(act, false, rp);
+            builder.setCustomView(root);
+            BottomSheet sheet = builder.create();
+            holder[0] = sheet;
+            showDialog(sheet);
+        }
+
+        private void addSheetActionRow(
+                LinearLayout root, Context context, Theme.ResourcesProvider rp,
+                int iconRes, String label, Runnable onTap) {
+            BottomSheet.BottomSheetCell cell = new BottomSheet.BottomSheetCell(context, 0, rp);
+            cell.setBackground(Theme.getSelectorDrawable(false));
+            cell.setTextAndIcon(label, iconRes);
+            cell.setOnClickListener(v -> onTap.run());
+            root.addView(cell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48));
+        }
+
+        private boolean toggleProviderEnabled(String provider) {
+            boolean next = !Boolean.TRUE.equals(enabledProviders.get(provider));
+            if (!next) {
+                int enabledCount = 0;
+                for (Boolean b : enabledProviders.values()) {
+                    if (Boolean.TRUE.equals(b)) enabledCount++;
+                }
+                if (enabledCount <= 1) {
+                    BulletinFactory.of(this).createErrorBulletin("At least one AI provider must remain enabled.").show();
+                    return false;
+                }
+            }
+            enabledProviders.put(provider, next);
+            refresh();
+            return true;
+        }
+
+        private void testAllActiveProviders() {
+            if (testingAll || !TextUtils.isEmpty(testingProvider)) return;
+            List<String> queue = new ArrayList<>();
+            for (String p : failoverOrder) {
+                if (Boolean.TRUE.equals(enabledProviders.get(p)) && baseline.hasConfiguredSecret(p)) {
+                    queue.add(p);
+                }
+            }
+            if (queue.isEmpty()) {
+                BulletinFactory.of(this).createErrorBulletin("No enabled providers have configured Worker secrets.").show();
+                return;
+            }
+            testingAll = true;
+            pingProviderQueue(queue, 0, 0, 0);
+        }
+
+        private void pingProviderQueue(List<String> queue, int index, int passed, int failed) {
+            if (destroyed) return;
+            if (index >= queue.size()) {
+                testingAll = false;
+                testingProvider = "";
+                refresh();
+                String msg = "Tested " + queue.size() + " providers: " + passed + " passed"
+                        + (failed > 0 ? (", " + failed + " failed") : "");
+                if (failed == 0) {
+                    BulletinFactory.of(this).createSimpleBulletin(R.raw.contact_check, msg).show();
+                } else {
+                    BulletinFactory.of(this).createErrorBulletin(msg).show();
+                }
+                return;
+            }
+            String provider = queue.get(index);
+            testingProvider = provider;
+            refresh();
+            String overrideModel = provider.equals(aiProvider) && !TextUtils.isEmpty(aiModel) ? aiModel : null;
+            EveAdminRepository repo = EveAdminRepository.getInstance();
+            EveAdminRepository.ResultCallback<JSONObject> cb = new EveAdminRepository.ResultCallback<JSONObject>() {
+                @Override public void onSuccess(JSONObject data) {
+                    if (destroyed) return;
+                    boolean ok = data != null && data.optBoolean("reachable", false);
+                    String modelUsed = data != null ? data.optString("model", "") : "";
+                    long latency = data != null ? data.optLong("latencyMs", 0L) : 0L;
+                    String detail = data != null ? data.optString("detail", "") : "";
+                    String summary = ok
+                            ? ("Pass • " + latency + "ms" + (!modelUsed.isEmpty() ? (" • " + modelUsed) : ""))
+                            : ("Fail • " + (!detail.isEmpty() ? detail : "Probe failed"));
+                    lastTestStatus.put(provider, summary);
+                    pingProviderQueue(queue, index + 1, passed + (ok ? 1 : 0), failed + (ok ? 0 : 1));
+                }
+
+                @Override public void onError(String message, int httpStatus) {
+                    if (destroyed) return;
+                    String err = !TextUtils.isEmpty(message) ? message : "Probe failed";
+                    lastTestStatus.put(provider, "Fail • " + err);
+                    pingProviderQueue(queue, index + 1, passed, failed + 1);
+                }
+            };
+            repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.checkAiHealth(token, provider, overrideModel)));
         }
 
         private void selectProvider(String next) {
@@ -1665,6 +2008,8 @@ public final class EveAdminConfigSubScreens {
     // =========================================================================
     public static final class TelegramLinksSubFragment extends BaseFragment {
         private static final int ID_SUPPORT = 502;
+        private static final int ID_VERIFY_LINK = 503;
+        private static final int ID_COPY_LINK = 504;
 
         private final EveAdminModels.AppConfigModel baseline;
         private final OnConfigSaved onSaved;
@@ -1672,7 +2017,9 @@ public final class EveAdminConfigSubScreens {
         private UniversalRecyclerView listView;
         private EveAdminUiChrome.Chrome chrome;
         private EditTextBoldCursor supportInput;
+        private TextView linkPreviewView;
         private LinearLayout supportCard;
+        private String lastVerifyLabel = "";
         private boolean saving = false;
         private boolean destroyed = false;
 
@@ -1699,18 +2046,30 @@ public final class EveAdminConfigSubScreens {
                     !initialSupport.isEmpty() ? ("@" + initialSupport) : "",
                     InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
             supportInput.setSingleLine(true);
+
+            supportCard = createLabeledInputCard(context, rp, "Official Support Username", supportInput);
+            linkPreviewView = new TextView(context);
+            linkPreviewView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+            linkPreviewView.setPadding(0, dp(6), 0, 0);
+            supportCard.addView(linkPreviewView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
             supportInput.addTextChangedListener(new TextWatcher() {
                 @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
                 @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
-                @Override public void afterTextChanged(Editable s) { updateSubtitle(); }
+                @Override public void afterTextChanged(Editable s) {
+                    updateSubtitle();
+                    updateLinkPreview();
+                    String nextLabel = computeVerifyRowTitle();
+                    if (!nextLabel.equals(lastVerifyLabel) && listView != null && listView.adapter != null) {
+                        listView.adapter.update(true);
+                    }
+                }
             });
-
-            supportCard = createInputCard(context, rp, supportInput);
 
             chrome = EveAdminUiChrome.setup(
                     this, context, simpleActionBar, getBaseSimpleGlass(), glassEngine, rp,
-                    "Telegram Links", "", true, true,
-                    this::fillItems, null,
+                    "Telegram Links", "", true, false,
+                    this::fillItems, this::onClick,
                     new ActionBar.ActionBarMenuOnItemClick() {
                         @Override public void onItemClick(int id) {
                             if (id == -1) handleBack();
@@ -1722,6 +2081,7 @@ public final class EveAdminConfigSubScreens {
                 simpleActionBar.createMenu().addItem(MENU_SAVE, R.drawable.ic_ab_done, rp);
             }
             updateSubtitle();
+            updateLinkPreview();
             fragmentView = chrome.rootView;
             return chrome.rootView;
         }
@@ -1736,7 +2096,28 @@ public final class EveAdminConfigSubScreens {
 
         private void updateSubtitle() {
             if (simpleActionBar == null) return;
-            simpleActionBar.setSubtitle(isDirty() ? "Unsaved changes" : "Help & Support username");
+            String sup = normSupport();
+            if (isDirty()) {
+                simpleActionBar.setSubtitle("Unsaved changes");
+            } else {
+                simpleActionBar.setSubtitle(!sup.isEmpty() ? ("@" + sup) : "Help & Support username");
+            }
+        }
+
+        private void updateLinkPreview() {
+            if (linkPreviewView == null) return;
+            Theme.ResourcesProvider rp = getResourceProvider();
+            String sup = normSupport();
+            if (sup.isEmpty()) {
+                linkPreviewView.setText("Not set — Help & Support link hidden from students");
+                linkPreviewView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp));
+            } else if (!isValidTelegramUsernameOrEmpty(sup)) {
+                linkPreviewView.setText("Username must be 5-32 chars (letters, digits, _) starting with a letter");
+                linkPreviewView.setTextColor(Theme.getColor(Theme.key_text_RedBold, rp));
+            } else {
+                linkPreviewView.setText("Resolved link: https://t.me/" + sup);
+                linkPreviewView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp));
+            }
         }
 
         @Override public boolean onBackPressed(boolean invoked) {
@@ -1752,11 +2133,60 @@ public final class EveAdminConfigSubScreens {
             else finishFragment();
         }
 
+        private String computeVerifyRowTitle() {
+            String sup = normSupport();
+            if (!sup.isEmpty() && isValidTelegramUsernameOrEmpty(sup)) {
+                return "Open @" + sup + " in Telegram";
+            }
+            return "Open in Telegram";
+        }
+
         private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
             EveAdminUiChrome.addTopSpace(items);
-            items.add(UItem.asHeader("Official Support Username"));
+            items.add(UItem.asHeader("Official Support Handle"));
             items.add(UItem.asCustom(ID_SUPPORT, supportCard));
             items.add(UItem.asShadow(null));
+
+            items.add(UItem.asHeader("Verify & Share"));
+            lastVerifyLabel = computeVerifyRowTitle();
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_VERIFY_LINK,
+                    IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
+                    R.drawable.msg_openin,
+                    lastVerifyLabel,
+                    "Verify destination account or channel in Telegram",
+                    "Open"));
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_COPY_LINK,
+                    IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
+                    R.drawable.msg_copy,
+                    "Copy Support Link",
+                    "Copy formatted https://t.me/ URL to clipboard",
+                    "Copy"));
+            items.add(UItem.asShadow("Students see this handle in Help & Support and login assistance."));
+        }
+
+        private void onClick(UItem item, View view, int pos, float x, float y) {
+            if (saving) return;
+            String sup = normSupport();
+            if (item.id == ID_VERIFY_LINK) {
+                if (sup.isEmpty() || !isValidTelegramUsernameOrEmpty(sup)) {
+                    BulletinFactory.of(this).createErrorBulletin("Enter a valid Telegram username first.").show();
+                    return;
+                }
+                Activity act = getParentActivity();
+                if (act != null) {
+                    Browser.openUrl(act, "https://t.me/" + sup);
+                }
+            } else if (item.id == ID_COPY_LINK) {
+                if (sup.isEmpty() || !isValidTelegramUsernameOrEmpty(sup)) {
+                    BulletinFactory.of(this).createErrorBulletin("Enter a valid Telegram username first.").show();
+                    return;
+                }
+                if (AndroidUtilities.addToClipboard("https://t.me/" + sup)) {
+                    BulletinFactory.of(this).createCopyBulletin("Copied https://t.me/" + sup).show();
+                }
+            }
         }
 
         private void save() {
@@ -1807,7 +2237,7 @@ public final class EveAdminConfigSubScreens {
             setHasOwnBackground(true);
             chrome = EveAdminUiChrome.setup(
                     this, context, simpleActionBar, getBaseSimpleGlass(), glassEngine, getResourceProvider(),
-                    "About", "About EVE & legal pages", true, true,
+                    "About", "About EVE & legal pages", true, false,
                     this::fillItems, this::onClick,
                     new ActionBar.ActionBarMenuOnItemClick() {
                         @Override public void onItemClick(int id) {
@@ -1825,16 +2255,16 @@ public final class EveAdminConfigSubScreens {
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_ABOUT, IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
                     R.drawable.msg_info, "About EVE",
-                    org.telegram.ui.eve.auth.EveBackendClient.DEFAULT_WORKER_BASE_URL + "/legal/about", "Edit"));
+                    "App overview & mission (/legal/about)", "Edit"));
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_PRIVACY, IconBackgroundColors.BLUE_DEEP.top, IconBackgroundColors.BLUE_DEEP.bottom,
                     R.drawable.settings_privacy, "Privacy Policy",
-                    org.telegram.ui.eve.auth.EveBackendClient.DEFAULT_WORKER_BASE_URL + "/legal/privacy", "Edit"));
+                    "Student data & privacy (/legal/privacy)", "Edit"));
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_TERMS, IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
                     R.drawable.msg_log, "Terms of Service",
-                    org.telegram.ui.eve.auth.EveBackendClient.DEFAULT_WORKER_BASE_URL + "/legal/terms", "Edit"));
-            items.add(UItem.asShadow(null));
+                    "Usage rules & terms (/legal/terms)", "Edit"));
+            items.add(UItem.asShadow("Updates apply immediately to the live hosted pages in the app."));
         }
 
         private void onClick(UItem item, View view, int pos, float x, float y) {

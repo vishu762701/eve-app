@@ -310,8 +310,8 @@ public class EveAdminContentEditorFragment extends BaseFragment {
                     ID_PUBLIC_URL_OPEN,
                     IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
                     R.drawable.msg_link,
-                    "Open Public Worker Page",
-                    publicUrl,
+                    "Preview Live Page",
+                    "Open hosted /legal/" + mode + " page in browser",
                     "Open"));
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_PUBLIC_URL_COPY,

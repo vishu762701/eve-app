@@ -122,6 +122,8 @@ public class UniversalAdapter extends AdapterWithDiffUtils {
     private final int classGuid;
     private final boolean dialog;
     private boolean applyBackground = true;
+    // EVE-SHIM: allow EveAdminUiChrome to suppress cell-level dividers inside Admin cards
+    private boolean hideAllDividers = false;
     private boolean compactTextCells;
     protected Utilities.Callback2<ArrayList<UItem>, UniversalAdapter> fillItems;
     private final Theme.ResourcesProvider resourcesProvider;
@@ -164,6 +166,10 @@ public class UniversalAdapter extends AdapterWithDiffUtils {
 
     public void setApplyBackground(boolean applyBackground) {
         this.applyBackground = applyBackground;
+    }
+
+    public void setHideAllDividers(boolean hideAllDividers) {
+        this.hideAllDividers = hideAllDividers;
     }
 
     private static class Section {
@@ -592,6 +598,9 @@ public class UniversalAdapter extends AdapterWithDiffUtils {
     }
 
     private boolean hasDivider(int position) {
+        if (hideAllDividers) {
+            return false;
+        }
         UItem item = getItem(position);
         UItem nextItem = getItem(position + 1);
         return item != null && !item.hideDivider && nextItem != null && isShadow(nextItem.viewType) == isShadow(item.viewType);

@@ -29,3 +29,5 @@ OBS-27 | android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminB
 OBS-28 | android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminFeedbackFragment.java:383,448 | showMessageDetailDialog and showCreatePostDialog still use SheetHost bottom-sheet forms | open | Admin Native Parity
 OBS-29 | android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminControlCenterActivity.java:283 | loadLiveAppConfig(true) fires /api/admin/app-config independently alongside refreshDashboard() on every open | open | 7-Fix Polish
 OBS-30 | android/TMessagesProj/src/main/java/org/telegram/ui/Adapters/DialogsAdapter.java:168 | setHasStableIds(true) remains commented out while ItemInternal computes stableId | open | 7-Fix Polish
+OBS-31 | android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminConfigSubScreens.java:44 | Unused Switch import remains in EveAdminConfigSubScreens | open | Admin Page 1 Overhaul
+OBS-32 | android/TMessagesProj/src/main/AndroidManifest.xml:412 | NotificationImageProvider exists in messenger/ but has no <provider> manifest entry | open | Admin Page 1 Overhaul

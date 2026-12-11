@@ -9,6 +9,7 @@ import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
+import org.telegram.ui.eve.auth.EveBackendClient;
 
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -99,5 +100,26 @@ public class EveErrorReporterTest {
                 latch5xx.await(3, TimeUnit.SECONDS));
         assertEquals(1, EveErrorReporter.getReportedCountForTest());
         assertTrue(sentPayload.get().contains("http=500"));
+    }
+
+    @Test
+    public void report_suppressesMaintenanceMode503WithoutRemoteDispatch() {
+        AtomicReference<String> sentPayload = new AtomicReference<>();
+        EveErrorReporter.setTransportForTest((token, jsonPayload) -> sentPayload.set(jsonPayload));
+
+        EveBackendClient.BackendException maintenanceEx = new EveBackendClient.BackendException(
+                503,
+                "/api/exams",
+                "MAINTENANCE_MODE",
+                EveBackendClient.ErrorKind.MAINTENANCE_MODE,
+                "Scheduled maintenance in progress");
+
+        assertTrue(EveErrorReporter.isExpectedTransientBackendFailure(maintenanceEx));
+        EveErrorReporter.report("EveExamRepository", "fetchExams failed", maintenanceEx);
+        EveErrorReporter.reportAsyncFailure("EveAdminControlCenterActivity", "sync", "MAINTENANCE_MODE active", 503);
+
+        assertEquals("503 MAINTENANCE_MODE must never send remote crash reports",
+                0, EveErrorReporter.getReportedCountForTest());
+        assertEquals(null, sentPayload.get());
     }
 }
