@@ -28,8 +28,8 @@ const VALID_AI_LANGUAGES = new Set(["english", "hindi", "bilingual"]);
 const VALID_AI_DIFFICULTIES = new Set(["easy", "medium", "hard", "mixed"]);
 
 function normalizeAiLanguage(raw: unknown): string {
-  const value = String(raw ?? "english").trim().toLowerCase();
-  return VALID_AI_LANGUAGES.has(value) ? value : "english";
+  const value = String(raw ?? "bilingual").trim().toLowerCase();
+  return VALID_AI_LANGUAGES.has(value) ? value : "bilingual";
 }
 
 function normalizeAiDifficulty(raw: unknown): string {
@@ -841,7 +841,7 @@ examRoutes.delete("/:id", requirePermission("manage_exams"), async (c) => {
   let allSyllabusClean = true;
   const reqId = c.res.headers.get("X-Request-ID");
   for (const path of res.syllabusPaths) {
-    if (!await cleanupMedia(c.env, path, reqId)) {
+    if (!await isSyllabusRefStillUsed(db, path) && !await cleanupMedia(c.env, path, reqId)) {
       allSyllabusClean = false;
     }
   }
@@ -911,6 +911,70 @@ examRoutes.post("/:id/syllabus/reassign", requirePermission("manage_syllabus"), 
     sourceExamId: sourceId, targetExamId: targetId,
     syllabusUrl: url, syllabusFileName: fileName,
   } });
+});
+
+async function isSyllabusRefStillUsed(db: D1Database, storageRef: string, excludeExamId?: string): Promise<boolean> {
+  if (!storageRef) return false;
+  try {
+    const query = excludeExamId
+      ? db.prepare("SELECT syllabus_url FROM exams WHERE id != ? AND syllabus_url != ''").bind(excludeExamId)
+      : db.prepare("SELECT syllabus_url FROM exams WHERE syllabus_url != ''");
+    const { results } = await query.all<{ syllabus_url?: string }>();
+    for (const row of results || []) {
+      if (extractSyllabusStorageRef(String(row?.syllabus_url || "")) === storageRef) {
+        return true;
+      }
+    }
+  } catch {}
+  return false;
+}
+
+/** Share a parent exam's attached syllabus PDF to all of its sub-exams cleanly. */
+examRoutes.post("/:id/syllabus/share-sub-exams", requirePermission("manage_syllabus"), async (c) => {
+  const parentId = c.req.param("id") || "";
+  const db = c.env.DB;
+  const parent = await db
+    .prepare("SELECT id, exam_name, syllabus_url, syllabus_file_name, syllabus_size_bytes, syllabus_uploaded_at FROM exams WHERE id = ?")
+    .bind(parentId)
+    .first<ExamRow>();
+  if (!parent) {
+    return c.json({ success: false, error: "Exam not found" }, 404);
+  }
+  const parentUrl = String(parent.syllabus_url || "").trim();
+  const parentFileName = String(parent.syllabus_file_name || "").trim();
+  if (!parentUrl && !parentFileName) {
+    return c.json({ success: false, error: "Upload a syllabus PDF on the parent exam first" }, 400);
+  }
+  const { results: subExams } = await db
+    .prepare("SELECT id FROM exams WHERE parent_exam_id = ?")
+    .bind(parentId)
+    .all<{ id: string }>();
+  const children = subExams || [];
+  if (children.length === 0) {
+    return c.json({ success: false, error: "This exam has no sub-exams to share with" }, 400);
+  }
+
+  const ref = extractSyllabusStorageRef(parentUrl);
+  const sizeBytes = Number(parent.syllabus_size_bytes || 0);
+  const uploadedAt = resolveSyllabusUploadedAt(parent) || Date.now();
+  const stmts: D1PreparedStatement[] = children.map((child) => {
+    const childUrl = ref
+      ? `/api/exams/${encodeURIComponent(child.id)}/syllabus?k=${encodeURIComponent(ref)}&v=${uploadedAt}`
+      : parentUrl;
+    return db
+      .prepare("UPDATE exams SET syllabus_url = ?, syllabus_file_name = ?, syllabus_size_bytes = ?, syllabus_uploaded_at = ? WHERE id = ?")
+      .bind(childUrl, parentFileName || "syllabus.pdf", sizeBytes, uploadedAt, child.id);
+  });
+  const { stmt: auditStmt } = prepareAdminAuditLog(db, c.get("user"), {
+    actionType: "SYLLABUS_SHARED_TO_SUB_EXAMS",
+    description: `Shared syllabus '${parentFileName || "syllabus.pdf"}' from '${parent.exam_name}' to ${children.length} sub-exam(s)`,
+    targetType: "exam",
+    targetId: parentId,
+    metadata: { sharedCount: children.length, fileName: parentFileName },
+  });
+  await db.batch([...stmts, auditStmt]);
+  await purgeEdgeCache(c, ["/api/exams"]);
+  return c.json({ success: true, data: { sharedCount: children.length, syllabusFileName: parentFileName } });
 });
 
 function extractSyllabusStorageRef(rawUrl: string): string {
@@ -1064,7 +1128,7 @@ examRoutes.delete("/:id/syllabus", requirePermission("manage_syllabus"), async (
   await purgeEdgeCache(c, ["/api/exams"]);
 
   const path = extractSyllabusStorageRef(String(exam.syllabus_url || ""));
-  if (path && !await cleanupMedia(c.env, path, c.res.headers.get('X-Request-ID'))) {
+  if (path && !await isSyllabusRefStillUsed(db, path, id) && !await cleanupMedia(c.env, path, c.res.headers.get('X-Request-ID'))) {
     return c.json({ success: true, message: 'Syllabus removed from the exam. Media cleanup was not completed; check System Monitor.' });
   }
   return c.json({ success: true });

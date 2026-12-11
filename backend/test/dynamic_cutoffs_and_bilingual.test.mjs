@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Hono } from "hono";
+import { buildPrompt } from "../src/ai/generator.ts";
 import { examRoutes } from "../src/routes/exams.ts";
 import { computeDynamicCategoryCutoffs, leaderboardRoutes } from "../src/routes/leaderboard.ts";
 import { isolatedD1 } from "./support/sqliteD1.mjs";
@@ -137,5 +138,49 @@ test("GET /api/leaderboard/stats returns live category auto-cutoffs and POST /ap
     assert.ok(statsJson.data.dynamicCutoffs.ST > 0);
     assert.ok(statsJson.data.dynamicCutoffs.EWS > 0);
     assert.deepEqual(statsJson.data.cutoffs, statsJson.data.dynamicCutoffs);
+  });
+});
+
+test("buildPrompt defaults unset language to bilingual and share-sub-exams copies parent syllabus cleanly", async () => {
+  const prompt = buildPrompt("RPSC 1st Grade", "Indian History", 50, "");
+  assert.ok(prompt.includes("Bilingual (English + Hindi)"));
+  assert.ok(prompt.includes("questionTextHi"));
+
+  await isolatedD1(async ({ db }) => {
+    await db
+      .prepare("INSERT INTO admins (email, role, custom_title, added_by, added_at) VALUES (?, 'owner', 'Owner', ?, ?)")
+      .bind(OWNER_EMAIL, OWNER_EMAIL, Date.now())
+      .run();
+
+    const activeUser = { uid: "owner-1", email: OWNER_EMAIL, isAdmin: true };
+    const app = new Hono();
+    app.use("*", async (c, next) => {
+      c.set("user", activeUser);
+      await next();
+    });
+    app.route("/api/exams", examRoutes);
+    const env = { DB: db, OWNER_EMAILS: OWNER_EMAIL };
+    const req = (path, init = {}) => app.fetch(new Request("https://example.test" + path, init), env, {});
+
+    await db.prepare(
+      "INSERT INTO exams (id, exam_name, category, time_limit_minutes, question_count, syllabus_url, syllabus_file_name, syllabus_size_bytes, syllabus_uploaded_at, ai_language) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    ).bind("parent-1", "1st Grade", "Teaching", 180, 150, "/api/exams/parent-1/syllabus?k=syllabi%2Fabc.pdf&v=1234", "grade1.pdf", 2048, 1234, "").run();
+    await db.prepare(
+      "INSERT INTO exams (id, exam_name, category, time_limit_minutes, question_count, parent_exam_id) VALUES (?, ?, ?, ?, ?, ?)"
+    ).bind("sub-1", "English", "Teaching", 180, 150, "parent-1").run();
+
+    const listJson = await (await req("/api/exams")).json();
+    const parentRow = listJson.data.find((e) => e.id === "parent-1");
+    assert.equal(parentRow.aiLanguage, "bilingual");
+
+    const shareRes = await req("/api/exams/parent-1/syllabus/share-sub-exams", { method: "POST" });
+    assert.equal(shareRes.status, 200);
+    const shareJson = await shareRes.json();
+    assert.equal(shareJson.data.sharedCount, 1);
+
+    const subJson = await (await req("/api/exams/sub-1")).json();
+    assert.equal(subJson.data.syllabusFileName, "grade1.pdf");
+    assert.equal(subJson.data.syllabusSizeBytes, 2048);
+    assert.ok(subJson.data.syllabusUrl.includes("syllabi%2Fabc.pdf"));
   });
 });

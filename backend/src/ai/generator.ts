@@ -143,9 +143,9 @@ export function parseGeminiErrorBody(rawText: string): ParsedGeminiErrorBody {
 }
 
 function normalizeLanguageOption(language?: string): "english" | "hindi" | "bilingual" {
-  const value = String(language || "english").trim().toLowerCase();
-  if (value === "hindi" || value === "bilingual") return value;
-  return "english";
+  const value = String(language || "bilingual").trim().toLowerCase();
+  if (value === "english" || value === "hindi" || value === "bilingual") return value;
+  return "bilingual";
 }
 
 function normalizeDifficultyOption(difficulty?: string): "easy" | "medium" | "hard" | "mixed" {
