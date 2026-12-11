@@ -48,7 +48,7 @@ import java.util.Locale;
 /**
  * EVE Admin Control Center organized cleanly into a compact Status card with a
  * read-only Maintenance indicator chip and 3 grouped Telegram Settings cards
- * (14 clean modules): Content & Exams, People & Revenue, and Quality & System.
+ * (consolidated Content & Exams, People & Revenue, and Quality & System).
  *
  * <p>Scope note: Authoritative Android admin workflows live natively here.
  * The Cloudflare Worker Telegram Mini App ({@code /admin-miniapp}) stays
@@ -67,11 +67,8 @@ public class EveAdminControlCenterActivity extends BaseFragment {
 
     // 1. Content
     private static final int ID_MOD_EXAMS = 1101;
-    private static final int ID_MOD_GENERATED_TESTS = 1102;
-    private static final int ID_MOD_QUESTIONS = 1103;
     private static final int ID_MOD_BANNERS = 1104;
     private static final int ID_MOD_ANNOUNCEMENTS_QUIZZES = 1105;
-    private static final int ID_MOD_AI_PROMPT_STUDIO = 1106;
     private static final int ID_MOD_TEST_REVIEW_QUEUE = 1107;
     private static final int ID_MOD_LEADERBOARD_APPEARANCE = 1108;
 
@@ -110,10 +107,8 @@ public class EveAdminControlCenterActivity extends BaseFragment {
     @NonNull
     public static List<String> getOrderedModuleTitles() {
         return Arrays.asList(
-                "Exams & Syllabus",
-                "Mock Tests",
-                "Question Bank",
-                "AI Prompt Studio",
+                "Exams",
+                "Pending Review",
                 "Home Banners",
                 "Announcements & Quizzes",
                 "Leaderboard Appearance",
@@ -559,48 +554,55 @@ public class EveAdminControlCenterActivity extends BaseFragment {
         boolean canStudents = !hasSnapshot || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_USERS);
         boolean canConfig = !hasSnapshot || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_CONFIG);
 
-        // Card 1: Content & Exams (7 clean rows)
+        // Card 1: Content & Exams (consolidated master Exams + conditional Pending Review)
         if (canExams || canGeneratedTests || canQuestions || canBanners || canAnnouncements || canConfig) {
             items.add(UItem.asHeader("Content & Exams"));
             if (canExams) {
+                int activeExamsCount = 0;
+                if (hasSnapshot) {
+                    if (!snapshot.exams.isEmpty()) {
+                        for (EveAdminModels.AdminExamItem ex : snapshot.exams) {
+                            if (ex != null && !ex.isDraft() && !ex.isArchived()) {
+                                activeExamsCount++;
+                            }
+                        }
+                    } else {
+                        activeExamsCount = snapshot.publishedExams;
+                    }
+                }
                 items.add(SettingsActivity.SettingCell.Factory.of(
                         ID_MOD_EXAMS,
                         IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
                         R.drawable.msg_folders,
-                        "Exams & Syllabus",
+                        "Exams",
                         hasSnapshot
-                                ? (snapshot.publishedExams + " live \u2022 " + snapshot.draftExams + " paused")
-                                : "Exams, sub-exams & syllabus",
+                                ? (activeExamsCount + " active \u2022 " + snapshot.totalTests + " tests \u2022 Topics & Autopilot")
+                                : "Exams, tests, topics & autopilot",
                         hasSnapshot ? String.valueOf(snapshot.totalExams) : null));
             }
-            if (canGeneratedTests) {
-                items.add(SettingsActivity.SettingCell.Factory.of(
-                        ID_MOD_GENERATED_TESTS,
-                        IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
-                        R.drawable.msg_list,
-                        "Mock Tests",
-                        hasSnapshot
-                                ? (snapshot.liveTests + " live \u2022 " + snapshot.draftTests + " pending")
-                                : "Exam mock tests & review queue",
-                        hasSnapshot ? String.valueOf(snapshot.totalTests) : null));
-            }
-            if (canQuestions) {
-                items.add(SettingsActivity.SettingCell.Factory.of(
-                        ID_MOD_QUESTIONS,
-                        IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
-                        R.drawable.msg_view_file,
-                        "Question Bank",
-                        "Exam question banks & bulk import",
-                        null));
-            }
-            if (canExams) {
-                items.add(SettingsActivity.SettingCell.Factory.of(
-                        ID_MOD_AI_PROMPT_STUDIO,
-                        IconBackgroundColors.BLUE_ALT.top, IconBackgroundColors.BLUE_ALT.bottom,
-                        R.drawable.msg_edit,
-                        "AI Prompt Studio",
-                        "AI mock test prompts per exam",
-                        null));
+            if (canGeneratedTests && hasSnapshot) {
+                int pendingReviewCount = 0;
+                if (!snapshot.generatedTests.isEmpty()) {
+                    for (EveAdminModels.AdminGeneratedTestItem t : snapshot.generatedTests) {
+                        if (t != null && EveAdminGeneratedTestsReviewFragment.classifyReviewTab(t)
+                                == EveAdminGeneratedTestsReviewFragment.TAB_PENDING) {
+                            pendingReviewCount++;
+                        }
+                    }
+                } else {
+                    pendingReviewCount = Math.max(0, snapshot.draftTests);
+                }
+                if (pendingReviewCount > 0) {
+                    items.add(SettingsActivity.SettingCell.Factory.of(
+                            ID_MOD_TEST_REVIEW_QUEUE,
+                            IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
+                            R.drawable.msg_recent,
+                            "Pending Review",
+                            pendingReviewCount + (pendingReviewCount == 1
+                                    ? " test awaiting approval"
+                                    : " tests awaiting approval"),
+                            String.valueOf(pendingReviewCount)));
+                }
             }
             if (canBanners) {
                 items.add(SettingsActivity.SettingCell.Factory.of(
@@ -728,23 +730,14 @@ public class EveAdminControlCenterActivity extends BaseFragment {
             case ID_MOD_EXAMS:
                 EveAdminUiChrome.safePresentFragment(this, new EveAdminExamsFragment());
                 break;
-            case ID_MOD_GENERATED_TESTS:
-                EveAdminUiChrome.safePresentFragment(this, new EveAdminGeneratedTestsFragment());
-                break;
             case ID_MOD_TEST_REVIEW_QUEUE:
                 EveAdminUiChrome.safePresentFragment(this, new EveAdminGeneratedTestsReviewFragment());
-                break;
-            case ID_MOD_QUESTIONS:
-                openQuestionsPicker();
                 break;
             case ID_MOD_BANNERS:
                 EveAdminUiChrome.safePresentFragment(this, new EveAdminBannersFragment());
                 break;
             case ID_MOD_ANNOUNCEMENTS_QUIZZES:
                 EveAdminUiChrome.safePresentFragment(this, new EveAdminBroadcastsFragment());
-                break;
-            case ID_MOD_AI_PROMPT_STUDIO:
-                openAiPromptStudio();
                 break;
             case ID_MOD_LEADERBOARD_APPEARANCE:
                 EveAdminUiChrome.safePresentFragment(this, new EveAdminLeaderboardThemeFragment());
@@ -847,11 +840,8 @@ public class EveAdminControlCenterActivity extends BaseFragment {
         EveAdminModels.AdminProfile profile = snapshot != null ? snapshot.adminProfile : null;
         boolean hasSnapshot = snapshot != null;
         Object[][] quickModules = new Object[][] {
-                { ID_MOD_EXAMS, "Exams & Syllabus", "Content & Exams" },
-                { ID_MOD_GENERATED_TESTS, "Mock Tests", "Content & Exams" },
-                { ID_MOD_TEST_REVIEW_QUEUE, "Test Review Queue", "Content & Exams" },
-                { ID_MOD_QUESTIONS, "Question Bank", "Content & Exams" },
-                { ID_MOD_AI_PROMPT_STUDIO, "AI Prompt Studio", "Content & Exams" },
+                { ID_MOD_EXAMS, "Exams", "Content & Exams" },
+                { ID_MOD_TEST_REVIEW_QUEUE, "Pending Review", "Content & Exams" },
                 { ID_MOD_BANNERS, "Home Banners", "Content & Exams" },
                 { ID_MOD_ANNOUNCEMENTS_QUIZZES, "Announcements & Quizzes", "Content & Exams" },
                 { ID_MOD_LEADERBOARD_APPEARANCE, "Leaderboard Appearance", "Content & Exams" },
@@ -985,16 +975,12 @@ public class EveAdminControlCenterActivity extends BaseFragment {
     private static boolean hasModuleSearchAccess(int modId, @Nullable EveAdminModels.AdminProfile profile) {
         switch (modId) {
             case ID_MOD_EXAMS:
-            case ID_MOD_AI_PROMPT_STUDIO:
                 return EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_EXAMS)
                         || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_SYLLABUS)
                         || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_GENERATED_TESTS)
                         || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_QUESTIONS);
-            case ID_MOD_GENERATED_TESTS:
             case ID_MOD_TEST_REVIEW_QUEUE:
                 return EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_GENERATED_TESTS);
-            case ID_MOD_QUESTIONS:
-                return EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_QUESTIONS);
             case ID_MOD_BANNERS:
                 return EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_CONTENT);
             case ID_MOD_ANNOUNCEMENTS_QUIZZES:
@@ -1084,15 +1070,6 @@ public class EveAdminControlCenterActivity extends BaseFragment {
             loadLiveAppConfig(true);
             refreshDashboard();
         }));
-    }
-
-    private void openAiPromptStudio() {
-        openExamPicker(
-                "AI Prompt Studio",
-                "Pick exam",
-                KEY_LAST_PROMPT_EXAM_ID,
-                (pickerFragment, examItem, allExams) -> EveAdminUiChrome.safePresentFragment(pickerFragment,
-                        new EveAdminExamPromptFragment(examItem, allExams, this::refreshDashboard), true));
     }
 
     private void openQuestionsPicker() {

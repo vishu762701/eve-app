@@ -307,7 +307,19 @@ public class EveAdminMission5FragmentsSmokeTest {
         assertTrue(headers.contains("Quality & System"));
         assertFalse(headers.contains("Revenue"));
         assertFalse(headers.contains("Quality"));
-        assertTrue("Expected 13 home module rows, got " + moduleCells, moduleCells == 13);
+        assertEquals("Expected 10 consolidated home module rows when pending review == 0", 10, moduleCells);
+        assertFalse(homeItems.stream().anyMatch(u -> u.id == 1102 || u.id == 1103 || u.id == 1106 || u.id == 1107));
+
+        EveAdminModels.AdminProfile ownerProfile = new EveAdminModels.AdminProfile(
+                "owner@example.com", true, "Owner", Collections.emptySet());
+        EveAdminModels.DashboardSnapshot withPendingSnapshot = new EveAdminModels.DashboardSnapshot(
+                ownerProfile, 10, 2, 3, 2, 1, 5, 3, 2, 20, 20, 1, 1, 199L,
+                Collections.emptyList(), Collections.emptyList(), Collections.emptyList());
+        setField(hub, "snapshot", withPendingSnapshot);
+        ArrayList<UItem> pendingHomeItems = new ArrayList<>();
+        fillItems.invoke(hub, pendingHomeItems, null);
+        assertTrue("Pending Review row (1107) must surface when draftTests > 0",
+                pendingHomeItems.stream().anyMatch(u -> u.id == 1107));
 
         setField(hub, "globalSearchQuery", "crash");
         ArrayList<UItem> searchItems = new ArrayList<>();

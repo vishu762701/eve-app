@@ -733,17 +733,19 @@ public class EveAdminControlCenterTest {
         assertEquals(Boolean.FALSE, postVoteQuiz.isCorrect);
         assertEquals("Tokyo is the capital.", postVoteQuiz.explanation);
 
-        // 5. Phase 5 Decluttered Grouped Admin Dashboard modules (3 clean categories, 14 unique rows) + AI Prompt Studio picker
+        // 5. Consolidated Control Center modules (3 clean categories, 11 canonical module titles) + AI Prompt Studio picker
         java.util.List<String> categoryTitles = EveAdminControlCenterActivity.getGroupedCategoryTitles();
         assertEquals(Arrays.asList("Content & Exams", "People & Revenue", "Quality & System"), categoryTitles);
 
         java.util.List<String> moduleTitles = EveAdminControlCenterActivity.getOrderedModuleTitles();
-        assertEquals(13, moduleTitles.size());
-        assertEquals(13, new java.util.HashSet<>(moduleTitles).size());
-        assertEquals("Exams & Syllabus", moduleTitles.get(0));
-        assertTrue(moduleTitles.contains("Mock Tests"));
-        assertTrue(moduleTitles.contains("Question Bank"));
-        assertTrue(moduleTitles.contains("AI Prompt Studio"));
+        assertEquals(11, moduleTitles.size());
+        assertEquals(11, new java.util.HashSet<>(moduleTitles).size());
+        assertEquals("Exams", moduleTitles.get(0));
+        assertEquals("Pending Review", moduleTitles.get(1));
+        assertFalse(moduleTitles.contains("Exams & Syllabus"));
+        assertFalse(moduleTitles.contains("Mock Tests"));
+        assertFalse(moduleTitles.contains("Question Bank"));
+        assertFalse(moduleTitles.contains("AI Prompt Studio"));
         assertTrue(moduleTitles.contains("Home Banners"));
         assertTrue(moduleTitles.contains("Announcements & Quizzes"));
         assertTrue(moduleTitles.contains("Leaderboard Appearance"));
