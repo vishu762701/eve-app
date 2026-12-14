@@ -165,11 +165,30 @@ function resolveSyllabusUploadedAt(row: ExamRow): number {
   return 0;
 }
 
+async function canViewExamPrompts(
+  db: D1Database,
+  user: AuthUser | undefined,
+  env: Env
+): Promise<boolean> {
+  if (!user?.isAdmin || !user.email) return false;
+  try {
+    const perms = await getAdminPermissions(db, user.email, env);
+    return Boolean(
+      perms &&
+        (perms.rights.includes("manage_exams") ||
+          perms.rights.includes("manage_generated_tests"))
+    );
+  } catch {
+    return false;
+  }
+}
+
 function mapExamRow(
   row: ExamRow,
   emojiPlacement?: EmojiPlacementPublic,
   bankQuestionCount?: number,
-  topicCount?: number
+  topicCount?: number,
+  includeAdminPrompts: boolean = false
 ) {
   return {
     id: row.id,
@@ -181,7 +200,7 @@ function mapExamRow(
     ...(typeof bankQuestionCount === "number" ? { bankQuestionCount } : {}),
     ...(typeof topicCount === "number" ? { topicCount } : {}),
     cutoffs: storedCutoffs(row.cutoffs_json),
-    customPromptNotes: row.custom_prompt_notes || "",
+    ...(includeAdminPrompts ? { customPromptNotes: row.custom_prompt_notes || "" } : {}),
     autoGenerationEnabled: Boolean(row.auto_generation_enabled),
     autoGenTime: row.auto_gen_time,
     autoGenCount: Math.max(1, Math.min(10, Number(row.auto_gen_count ?? 1) || 1)),
@@ -191,8 +210,12 @@ function mapExamRow(
     syllabusFileName: row.syllabus_file_name || "",
     syllabusSizeBytes: Number(row.syllabus_size_bytes || 0),
     syllabusUploadedAt: resolveSyllabusUploadedAt(row),
-    generationPrompt: row.generation_prompt || "",
-    aiPrompt: String(row.ai_prompt ?? row.generation_prompt ?? "").trim(),
+    ...(includeAdminPrompts
+      ? {
+          generationPrompt: row.generation_prompt || "",
+          aiPrompt: String(row.ai_prompt ?? row.generation_prompt ?? "").trim(),
+        }
+      : {}),
     aiLanguage: normalizeAiLanguage(row.ai_language),
     aiDifficulty: normalizeAiDifficulty(row.ai_difficulty),
     imageUrl: row.image_url || "",
@@ -229,9 +252,12 @@ function mapExamRow(
 
 // GET /api/exams - List all exams
 examRoutes.get("/", async (c) => {
-  const cached = await matchStudentEdgeCache(c);
-  if (cached) return cached;
   const db = getReadDb(c.env.DB);
+  const includeAdminPrompts = await canViewExamPrompts(db, c.get("user"), c.env);
+  if (!includeAdminPrompts) {
+    const cached = await matchStudentEdgeCache(c);
+    if (cached) return cached;
+  }
   const { results } = await db
     .prepare("SELECT * FROM exams ORDER BY display_order ASC, exam_name ASC")
     .all<ExamRow>();
@@ -272,9 +298,18 @@ examRoutes.get("/", async (c) => {
   ]);
 
   const list = (results || []).map((r) =>
-    mapExamRow(r, examPlacements.get(r.id), bankCountMap.get(r.id) ?? 0, topicCountMap.get(r.id) ?? 0)
+    mapExamRow(
+      r,
+      examPlacements.get(r.id),
+      bankCountMap.get(r.id) ?? 0,
+      topicCountMap.get(r.id) ?? 0,
+      includeAdminPrompts
+    )
   );
-  return storeStudentEdgeCache(c, c.json({ success: true, data: list, categoryEmoji: categoryPlacements }));
+  if (!includeAdminPrompts) {
+    return storeStudentEdgeCache(c, c.json({ success: true, data: list, categoryEmoji: categoryPlacements }));
+  }
+  return c.json({ success: true, data: list, categoryEmoji: categoryPlacements });
 });
 
 // GET /api/exams/:id - Single exam details
@@ -314,7 +349,11 @@ examRoutes.get("/:id", async (c) => {
       .catch(() => {}),
   ]);
 
-  return c.json({ success: true, data: mapExamRow(row, emojiPlacement, bankQuestionCount, topicCount) });
+  const includeAdminPrompts = await canViewExamPrompts(db, c.get("user"), c.env);
+  return c.json({
+    success: true,
+    data: mapExamRow(row, emojiPlacement, bankQuestionCount, topicCount, includeAdminPrompts),
+  });
 });
 
 // GET /api/exams/:id/tests - Student-safe tests list for a single exam (includes testKind & topicId/topicTitle)

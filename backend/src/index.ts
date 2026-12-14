@@ -41,6 +41,7 @@ import { AssetStorage } from "./storage";
 import { TelegramMediaVault, TelegramMediaVaultError } from "./telegramMediaVault";
 import { AuthUser, Env } from "./types";
 import { getAdminPermissions, verifyFirebaseIdToken } from "./auth";
+import { handleMcpRequest } from "./mcp/mcpHandler";
 
 type AppContext = Context<{ Bindings: Env; Variables: { user: AuthUser } }>;
 
@@ -68,7 +69,14 @@ app.use(
       "X-Telegram-Init-Data",
       "x-telegram-init-data",
       "X-Telegram-Bot-Api-Secret-Token",
+      "Accept",
+      "MCP-Protocol-Version",
+      "Mcp-Session-Id",
+      "Last-Event-ID",
+      "X-Eve-Mcp-Secret",
+      "x-eve-mcp-secret",
     ],
+    exposeHeaders: ["Mcp-Session-Id", "MCP-Protocol-Version"],
     maxAge: 86400,
   })
 );
@@ -293,6 +301,9 @@ async function handleStorageDiagnostic(c: AppContext) {
     return c.json({ success: false, error: err.message }, 500);
   }
 }
+
+// First-Party Remote MCP Server (Protected: dedicated EVE_MCP_SECRET)
+app.all("/mcp", handleMcpRequest);
 
 // Diagnostic Endpoints (Protected: requires admin or X-Diagnostic-Key)
 app.get("/api/diag/d1", handleD1Diagnostic);
