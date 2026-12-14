@@ -2,37 +2,63 @@
 // Phase 4: Scheduled AI Test Generation Cron Handler (Every 5 minutes)
 // ============================================================================
 
-import { runGeneration, GenerationBusyError } from "../services/generation";
-import { getIstTimeAndDate, GeminiProviderError, incrementTestNumber, resolveEffectiveDifficulty } from "../ai/generator";
+import { runGeneration, GenerationBusyError, GENERATION_LOCK_TTL_MS } from "../services/generation";
+import {
+  formatGenerationErrorDetail,
+  getIstTimeAndDate,
+  GeminiProviderError,
+  incrementTestNumber,
+  isTransientGenerationError,
+  resolveEffectiveDifficulty,
+} from "../ai/generator";
 import { Env, ExamRow, ExamTopicRow } from "../types";
 import { readAppConfig } from "../util/appConfig";
 import { dispatchRoomMessagePush } from "../util/fcmPush";
 import { escapeTelegramHtml, notifyOwnersTelegram } from "../services/telegramAdminAlerts";
 import { getTableColumns } from "../util/avatarMedia";
 
+export const MAX_GENERATIONS_PER_CRON_TICK = 2;
+export const TRANSIENT_NEXT_DAY_COOLDOWN_MS = 12 * 60 * 60_000;
+
 export interface RetryBackoffDecision {
   nextFailures: number;
   delayMs: number;
   nextRetryAfter: number;
   autoPause: boolean;
+  deferToNextDay: boolean;
 }
 
 /**
- * 3-attempt exponential backoff:
- * Fail #1 -> retry after 15m; Fail #2 -> retry after 60m; Fail #3+ -> auto-pause.
+ * Self-healing 3-attempt exponential backoff:
+ * Fail #1 -> retry after 15m; Fail #2 -> retry after 60m;
+ * Fail #3+ on transient AI errors -> keep Autopilot ON, reset failures, defer 12h (next quota window);
+ * Fail #3+ on hard config/auth errors -> auto-pause until admin intervenes.
  */
-export function computeRetryBackoffDecision(currentFailures: number, nowMs: number = Date.now()): RetryBackoffDecision {
+export function computeRetryBackoffDecision(
+  currentFailures: number,
+  nowMs: number = Date.now(),
+  isTransient: boolean = true
+): RetryBackoffDecision {
   const safeCurrent = Math.max(0, Math.floor(Number(currentFailures) || 0));
   const nextFailures = safeCurrent + 1;
   if (nextFailures === 1) {
     const delayMs = 15 * 60_000;
-    return { nextFailures, delayMs, nextRetryAfter: nowMs + delayMs, autoPause: false };
+    return { nextFailures, delayMs, nextRetryAfter: nowMs + delayMs, autoPause: false, deferToNextDay: false };
   }
   if (nextFailures === 2) {
     const delayMs = 60 * 60_000;
-    return { nextFailures, delayMs, nextRetryAfter: nowMs + delayMs, autoPause: false };
+    return { nextFailures, delayMs, nextRetryAfter: nowMs + delayMs, autoPause: false, deferToNextDay: false };
   }
-  return { nextFailures, delayMs: 0, nextRetryAfter: 0, autoPause: true };
+  if (isTransient) {
+    return {
+      nextFailures: 0,
+      delayMs: TRANSIENT_NEXT_DAY_COOLDOWN_MS,
+      nextRetryAfter: nowMs + TRANSIENT_NEXT_DAY_COOLDOWN_MS,
+      autoPause: false,
+      deferToNextDay: true,
+    };
+  }
+  return { nextFailures, delayMs: 0, nextRetryAfter: 0, autoPause: true, deferToNextDay: false };
 }
 
 /**
@@ -216,7 +242,7 @@ export async function handleScheduledTestGeneration(event: ScheduledEvent, env: 
   try {
     const nowSec = Math.floor(now / 1000);
     await db.batch([
-      db.prepare("UPDATE generation_jobs SET status = 'failed', completed_at = ?, error_category = 'TIMEOUT', failed_count = requested_count, retryable = 1 WHERE status = 'running' AND started_at < ?").bind(now, now - 180_000),
+      db.prepare("UPDATE generation_jobs SET status = 'failed', completed_at = ?, error_category = 'TIMEOUT', failed_count = requested_count, retryable = 1 WHERE status = 'running' AND started_at < ?").bind(now, now - GENERATION_LOCK_TTL_MS),
       db.prepare("UPDATE exams SET generating_lock_until = 0, last_generation_status = 'failed', last_generation_error = 'TIMEOUT', last_generation_time = ? WHERE last_generation_status = 'running' AND generating_lock_until > 0 AND generating_lock_until <= ?").bind(now, now),
       db.prepare("DELETE FROM rate_limits WHERE reset_at < ?").bind(nowSec - 3600),
       db.prepare("DELETE FROM operation_events WHERE timestamp < ?").bind(now - 30 * 86400_000),
@@ -270,17 +296,45 @@ export async function handleScheduledTestGeneration(event: ScheduledEvent, env: 
     const fullEnabled = e.auto_generation_enabled === undefined || e.auto_generation_enabled === null || Number(e.auto_generation_enabled) !== 0;
     const topicEnabled = Number(e.topic_auto_gen_enabled || 0) === 1;
     const lastFullDate = String((hasLastFullCol ? e.last_full_generated_date : "") || e.last_generated_date || "").trim();
-    const lastTopicDate = String(e.last_topic_generated_date || "").trim();
+    const lastTopicDate = String((hasLastTopicCol ? e.last_topic_generated_date : "") || "").trim();
     const fullDue = fullEnabled && currentTime >= autoGenTime && lastFullDate !== todayDate && now >= Number(e.next_retry_after || 0);
     const topicDue = topicEnabled && currentTime >= autoGenTime && lastTopicDate !== todayDate && now >= Number(e.topic_next_retry_after || 0);
     return fullDue || topicDue;
   });
 
+  const getOldestDueDate = (e: ExamRow): string => {
+    const fullEnabled = e.auto_generation_enabled === undefined || e.auto_generation_enabled === null || Number(e.auto_generation_enabled) !== 0;
+    const topicEnabled = Number(e.topic_auto_gen_enabled || 0) === 1;
+    const lastFullDate = String((hasLastFullCol ? e.last_full_generated_date : "") || e.last_generated_date || "").trim();
+    const lastTopicDate = String((hasLastTopicCol ? e.last_topic_generated_date : "") || "").trim();
+    const dates: string[] = [];
+    if (fullEnabled && lastFullDate !== todayDate && now >= Number(e.next_retry_after || 0)) {
+      dates.push(lastFullDate);
+    }
+    if (topicEnabled && lastTopicDate !== todayDate && now >= Number(e.topic_next_retry_after || 0)) {
+      dates.push(lastTopicDate);
+    }
+    if (dates.length === 0) return "9999-99-99";
+    dates.sort();
+    return dates[0];
+  };
+
+  eligibleExams.sort((a, b) => getOldestDueDate(a).localeCompare(getOldestDueDate(b)));
+
   console.log(
     `[Scheduler Start] IST: ${todayDate} ${currentTime}, Model: ${model}, Exams Scanned: ${exams.length}, Eligible: ${eligibleExams.length}`
   );
 
-  for (const exam of exams) {
+  let processedDueExamsInTick = 0;
+
+  for (const exam of eligibleExams) {
+    if (processedDueExamsInTick >= MAX_GENERATIONS_PER_CRON_TICK) {
+      console.log(
+        `[Scheduler] Per-tick cap (${MAX_GENERATIONS_PER_CRON_TICK}) reached; remaining due exams deferred to next 5-min cron tick.`
+      );
+      break;
+    }
+
     const examId = exam.id;
     const examName = exam.exam_name || "Mock Test";
     const autoGenTime = String(exam.auto_gen_time || "00:00").trim();
@@ -307,6 +361,7 @@ export async function handleScheduledTestGeneration(event: ScheduledEvent, env: 
       continue;
     }
 
+    let examRanGenerationInTick = false;
     const prompt = exam.ai_prompt || exam.generation_prompt || exam.custom_prompt_notes || "";
 
     // --- Track A: Full-Mock Nightly Autopilot ---
@@ -318,6 +373,7 @@ export async function handleScheduledTestGeneration(event: ScheduledEvent, env: 
     const fullNextRetry = Number(exam.next_retry_after || 0);
 
     if (fullEnabled && lastFullDate !== todayDate && now >= fullNextRetry) {
+      examRanGenerationInTick = true;
       const count = Math.max(1, Math.min(10, Number((exam as any).auto_gen_count || 1)));
       let currentTestNumber = await resolveInitialScheduledTestNumber(db, exam);
 
@@ -349,19 +405,19 @@ export async function handleScheduledTestGeneration(event: ScheduledEvent, env: 
           );
           currentTestNumber = result?.nextTestNumber || incrementTestNumber(runTestNumber);
         } catch (err) {
-          const category =
-            err instanceof GenerationBusyError
-              ? "BUSY"
-              : err instanceof GeminiProviderError
-              ? err.code
-              : "GENERATION_FAILED";
-          console.warn(`Scheduled generation (${i + 1}/${count}) for ${examId}: ${category}`);
+          const detail = formatGenerationErrorDetail(err);
+          console.warn(`Scheduled generation (${i + 1}/${count}) for ${examId}: ${detail}`);
           if (err instanceof GenerationBusyError) {
             break;
           }
           if (hasFailureCols) {
-            const decision = computeRetryBackoffDecision(Number(exam.consecutive_gen_failures || 0), Date.now());
-            const errNote = decision.autoPause ? `AUTO_PAUSED_3_FAILURES: ${category}` : category;
+            const isTransient = isTransientGenerationError(err);
+            const decision = computeRetryBackoffDecision(Number(exam.consecutive_gen_failures || 0), Date.now(), isTransient);
+            const errNote = decision.autoPause
+              ? `AUTO_PAUSED_3_FAILURES: ${detail}`
+              : decision.deferToNextDay
+              ? `TRANSIENT_COOLDOWN_NEXT_DAY: ${detail}`
+              : detail;
             await db
               .prepare(
                 `UPDATE exams
@@ -378,8 +434,17 @@ export async function handleScheduledTestGeneration(event: ScheduledEvent, env: 
                 `⚠️ <b>Auto-Generation Paused</b>\n` +
                   `📚 <b>Exam:</b> ${escapeTelegramHtml(examName)}\n` +
                   `🤖 <b>Mode:</b> Nightly Full Mock\n` +
-                  `❌ <b>Reason:</b> 3 consecutive failures (<code>${escapeTelegramHtml(category)}</code>)\n` +
+                  `❌ <b>Reason:</b> 3 consecutive failures (<code>${escapeTelegramHtml(detail)}</code>)\n` +
                   `🛠 Open Exam → Autopilot to review & re-enable.`
+              ).catch(() => {});
+            } else if (decision.deferToNextDay) {
+              await notifyOwnersTelegram(
+                env,
+                `⏳ <b>Auto-Generation Delayed to Tomorrow</b>\n` +
+                  `📚 <b>Exam:</b> ${escapeTelegramHtml(examName)}\n` +
+                  `🤖 <b>Mode:</b> Nightly Full Mock\n` +
+                  `ℹ️ Delayed to tomorrow after 3 temporary AI retries — Autopilot remains ON.\n` +
+                  `❌ <b>Reason:</b> <code>${escapeTelegramHtml(detail)}</code>`
               ).catch(() => {});
             }
           }
@@ -394,6 +459,7 @@ export async function handleScheduledTestGeneration(event: ScheduledEvent, env: 
     const topicNextRetry = Number(exam.topic_next_retry_after || 0);
 
     if (topicEnabled && lastTopicDate !== todayDate && now >= topicNextRetry) {
+      examRanGenerationInTick = true;
       try {
         const [{ results: topicRows }, { results: existingCounts }] = await Promise.all([
           db
@@ -456,19 +522,19 @@ export async function handleScheduledTestGeneration(event: ScheduledEvent, env: 
             countMap.set(picked.id, currentSetCount + 1);
             picked.last_generated_at = Date.now();
           } catch (err) {
-            const category =
-              err instanceof GenerationBusyError
-                ? "BUSY"
-                : err instanceof GeminiProviderError
-                ? err.code
-                : "GENERATION_FAILED";
-            console.warn(`Scheduled topic generation (${tRun + 1}/${topicDailyCount}) for ${examId}: ${category}`);
+            const detail = formatGenerationErrorDetail(err);
+            console.warn(`Scheduled topic generation (${tRun + 1}/${topicDailyCount}) for ${examId}: ${detail}`);
             if (err instanceof GenerationBusyError) {
               break;
             }
             if (hasTopicFailureCols) {
-              const decision = computeRetryBackoffDecision(Number(exam.topic_consecutive_gen_failures || 0), Date.now());
-              const errNote = decision.autoPause ? `TOPIC_AUTO_PAUSED_3_FAILURES: ${category}` : category;
+              const isTransient = isTransientGenerationError(err);
+              const decision = computeRetryBackoffDecision(Number(exam.topic_consecutive_gen_failures || 0), Date.now(), isTransient);
+              const errNote = decision.autoPause
+                ? `TOPIC_AUTO_PAUSED_3_FAILURES: ${detail}`
+                : decision.deferToNextDay
+                ? `TOPIC_TRANSIENT_COOLDOWN_NEXT_DAY: ${detail}`
+                : detail;
               await db
                 .prepare(
                   `UPDATE exams
@@ -485,8 +551,17 @@ export async function handleScheduledTestGeneration(event: ScheduledEvent, env: 
                   `⚠️ <b>Topic Autopilot Paused</b>\n` +
                     `📚 <b>Exam:</b> ${escapeTelegramHtml(examName)}\n` +
                     `🎯 <b>Topic:</b> ${escapeTelegramHtml(picked.title)}\n` +
-                    `❌ <b>Reason:</b> 3 consecutive failures (<code>${escapeTelegramHtml(category)}</code>)\n` +
+                    `❌ <b>Reason:</b> 3 consecutive failures (<code>${escapeTelegramHtml(detail)}</code>)\n` +
                     `🛠 Open Exam → Topics → Topic Autopilot to resume.`
+                ).catch(() => {});
+              } else if (decision.deferToNextDay) {
+                await notifyOwnersTelegram(
+                  env,
+                  `⏳ <b>Topic Autopilot Delayed to Tomorrow</b>\n` +
+                    `📚 <b>Exam:</b> ${escapeTelegramHtml(examName)}\n` +
+                    `🎯 <b>Topic:</b> ${escapeTelegramHtml(picked.title)}\n` +
+                    `ℹ️ Delayed to tomorrow after 3 temporary AI retries — Autopilot remains ON.\n` +
+                    `❌ <b>Reason:</b> <code>${escapeTelegramHtml(detail)}</code>`
                 ).catch(() => {});
               }
             }
@@ -496,6 +571,10 @@ export async function handleScheduledTestGeneration(event: ScheduledEvent, env: 
       } catch (topicErr: any) {
         console.warn(`[Scheduler] Topic Autopilot load failed for ${examId}:`, topicErr?.message || topicErr);
       }
+    }
+
+    if (examRanGenerationInTick) {
+      processedDueExamsInTick++;
     }
   }
 }

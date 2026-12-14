@@ -1,11 +1,13 @@
 import {
   filterDuplicateQuestions,
+  formatGenerationErrorDetail,
   formatTopicTestTitle,
   GeminiProviderError,
   GeneratedQuestionItem,
   getIstTimeAndDate,
   hashQuestionText,
   incrementTestNumber,
+  isTransientGenerationError,
   normalizeQuestionText,
   resolveAdaptiveDifficulty,
   resolveEffectiveDifficulty,
@@ -17,6 +19,8 @@ import { resolvePublishStatus } from "../util/publishMode";
 import { AuthUser, Env, ExamRow, QuestionRow } from "../types";
 import { prepareAdminAuditLog } from "../util/auditLog";
 import { getTableColumns } from "../util/avatarMedia";
+
+export const GENERATION_LOCK_TTL_MS = 240_000;
 
 export class GenerationBusyError extends Error {}
 
@@ -202,7 +206,7 @@ export async function runGeneration(
     .prepare(
       "UPDATE generation_jobs SET status = 'failed', completed_at = ?, error_category = 'TIMEOUT', failed_count = requested_count, retryable = 1 WHERE status = 'running' AND started_at < ?"
     )
-    .bind(now, now - 180_000)
+    .bind(now, now - GENERATION_LOCK_TTL_MS)
     .run();
   if (requestKey) {
     const previous = await db.prepare("SELECT * FROM generation_jobs WHERE request_key = ?").bind(requestKey).first<any>();
@@ -228,11 +232,12 @@ export async function runGeneration(
   }
 
   const id = crypto.randomUUID();
+  const lockUntil = now + GENERATION_LOCK_TTL_MS;
   const lease = await db
     .prepare(
       "UPDATE exams SET generating_lock_until = ?, last_generation_status = 'running', last_generation_time = ? WHERE id = ? AND (generating_lock_until IS NULL OR generating_lock_until <= ?)"
     )
-    .bind(now + 180_000, now, exam.id, now)
+    .bind(lockUntil, now, exam.id, now)
     .run();
   if (!lease.meta.changes) throw new GenerationBusyError("Generation already running for this exam");
 
@@ -337,6 +342,7 @@ export async function runGeneration(
       .filter(Boolean)
       .join("\n");
 
+    const skippedModels = new Set<string>();
     const aiResult = await generateQuestionsWithRouter(
       env,
       exam.exam_name,
@@ -353,6 +359,7 @@ export async function runGeneration(
         existingStems,
         existingConcepts,
         allowPartial: true,
+        skippedModels,
         topicFocus: options.topicTitle
           ? { title: options.topicTitle, unitName: options.topicUnitName }
           : undefined,
@@ -433,6 +440,7 @@ export async function runGeneration(
             existingStems: runningStems.slice(0, 30),
             existingConcepts: runningConcepts.slice(0, 30),
             allowPartial: true,
+            skippedModels,
             topicFocus: options.topicTitle
               ? { title: options.topicTitle, unitName: options.topicUnitName }
               : undefined,
@@ -585,7 +593,7 @@ export async function runGeneration(
         .bind(
           ...insertBinds,
           exam.id,
-          now + 180_000,
+          lockUntil,
           id,
           exam.id
         ),
@@ -596,7 +604,7 @@ export async function runGeneration(
         WHERE id = ? AND generating_lock_until = ?
           AND EXISTS (SELECT 1 FROM generated_tests WHERE id = ? AND exam_id = ?)`
         )
-        .bind(...examSetBinds, exam.id, now + 180_000, testId, exam.id),
+        .bind(...examSetBinds, exam.id, lockUntil, testId, exam.id),
       db
         .prepare(
           `UPDATE generation_jobs
@@ -695,23 +703,51 @@ export async function runGeneration(
     };
   } catch (err) {
     const category = err instanceof GeminiProviderError ? err.code : "GENERATION_FAILED";
-    const retryable = err instanceof GeminiProviderError ? err.isTransient : true;
-    // Store only categories, never provider output, prompts or database messages.
+    const retryable = isTransientGenerationError(err);
+    const diagnostic = formatGenerationErrorDetail(err);
+    const failedAt = Date.now();
+    const shouldLogGenerationFailure = err instanceof GeminiProviderError;
     try {
-      await db.batch([
+      const failureStatements = [
         db
           .prepare(
             "UPDATE exams SET generating_lock_until = 0, last_generation_status = 'failed', last_generation_error = ?, last_generation_time = ? WHERE id = ? AND generating_lock_until = ?"
           )
-          .bind(category, Date.now(), exam.id, now + 180_000),
+          .bind(diagnostic, failedAt, exam.id, lockUntil),
         db
           .prepare(
             "UPDATE generation_jobs SET status = 'failed', failed_count = requested_count, completed_at = ?, error_category = ?, retryable = ? WHERE id = ?"
           )
-          .bind(Date.now(), category, retryable ? 1 : 0, id),
-      ]);
+          .bind(failedAt, category, retryable ? 1 : 0, id),
+      ];
+      if (shouldLogGenerationFailure) {
+        failureStatements.push(
+          db
+            .prepare(
+              "INSERT INTO generation_logs (id, exam_id, exam_name, status, message, timestamp) VALUES (?, ?, ?, 'failed', ?, ?)"
+            )
+            .bind(id, exam.id, exam.exam_name, diagnostic, failedAt)
+        );
+      }
+      await db.batch(failureStatements);
     } catch {
-      /* The lease expires even if the database is unavailable. */
+      /* Fallback if generation_logs table is absent or DB is temporarily unavailable. */
+      try {
+        await db.batch([
+          db
+            .prepare(
+              "UPDATE exams SET generating_lock_until = 0, last_generation_status = 'failed', last_generation_error = ?, last_generation_time = ? WHERE id = ? AND generating_lock_until = ?"
+            )
+            .bind(diagnostic, failedAt, exam.id, lockUntil),
+          db
+            .prepare(
+              "UPDATE generation_jobs SET status = 'failed', failed_count = requested_count, completed_at = ?, error_category = ?, retryable = ? WHERE id = ?"
+            )
+            .bind(failedAt, category, retryable ? 1 : 0, id),
+        ]);
+      } catch {
+        /* The lease expires even if the database is unavailable. */
+      }
     }
     throw err;
   }

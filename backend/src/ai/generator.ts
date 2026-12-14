@@ -48,6 +48,8 @@ export interface PromptGenerationOptions {
   existingConcepts?: string[];
   topicFocus?: { title: string; unitName?: string };
   allowPartial?: boolean;
+  skippedModels?: Set<string>;
+  onModelUsed?: (model: string) => void;
 }
 
 export interface EffectiveDifficultyResult {
@@ -550,6 +552,8 @@ export class GeminiProviderError extends Error {
   correlationId?: string;
   model?: string;
   attempt?: number;
+  collectedCount?: number;
+  targetCount?: number;
 
   constructor(
     code: GeminiErrorCode,
@@ -561,6 +565,8 @@ export class GeminiProviderError extends Error {
       correlationId?: string;
       model?: string;
       attempt?: number;
+      collectedCount?: number;
+      targetCount?: number;
       isCredentialFailure?: boolean;
       isPreconditionFailure?: boolean;
       isTransient?: boolean;
@@ -576,6 +582,8 @@ export class GeminiProviderError extends Error {
     this.correlationId = options?.correlationId;
     this.model = options?.model;
     this.attempt = options?.attempt;
+    this.collectedCount = options?.collectedCount;
+    this.targetCount = options?.targetCount;
     this.isCredentialFailure =
       options?.isCredentialFailure ??
       (code === GeminiErrorCode.AUTH_ACCOUNT_INVALID ||
@@ -870,16 +878,105 @@ function parseRetryAfterMs(headerVal: string | null): number {
   return 0;
 }
 
+export const GENERATION_TIME_BUDGET_MS = 180_000;
+export const FAST_FAILOVER_RETRY_DELAY_CAP_MS = 2_000;
+
+export function computeChunkSize(targetCount: number): number {
+  const count = Math.floor(Number(targetCount) || 0);
+  if (count >= 50) return 25;
+  if (count >= 25) return 15;
+  return 10;
+}
+
+export function isTransientGenerationError(err: unknown): boolean {
+  if (err instanceof GeminiProviderError) {
+    switch (err.code) {
+      case GeminiErrorCode.CONFIGURATION_MISSING:
+      case GeminiErrorCode.AUTH_ACCOUNT_INVALID:
+      case GeminiErrorCode.AUTH_INVALID:
+      case GeminiErrorCode.PERMISSION_DENIED:
+      case GeminiErrorCode.FAILED_PRECONDITION:
+      case GeminiErrorCode.MODEL_NOT_FOUND:
+      case GeminiErrorCode.SAFETY_BLOCKED:
+        return false;
+      case GeminiErrorCode.RATE_LIMITED:
+      case GeminiErrorCode.QUOTA_EXCEEDED:
+      case GeminiErrorCode.TEMPORARY_PROVIDER_ERROR:
+      case GeminiErrorCode.NETWORK_ERROR:
+      case GeminiErrorCode.INVALID_GEMINI_RESPONSE:
+      case GeminiErrorCode.INVALID_GENERATED_QUESTIONS:
+      case GeminiErrorCode.TRUNCATED_OUTPUT:
+        return true;
+      default:
+        return Boolean(err.isTransient);
+    }
+  }
+  const msg = String((err as any)?.message || "").toUpperCase();
+  if (
+    msg.includes("AUTH_INVALID") ||
+    msg.includes("FAILED_PRECONDITION") ||
+    msg.includes("CONFIGURATION_MISSING") ||
+    msg.includes("MODEL_NOT_FOUND")
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function formatGenerationErrorDetail(err: unknown, keysToRedact: string[] = []): string {
+  const isGemErr = err instanceof GeminiProviderError;
+  const code = isGemErr
+    ? err.code
+    : (err as any)?.name === "GenerationBusyError"
+    ? "BUSY"
+    : "GENERATION_FAILED";
+  const httpStatus = isGemErr && typeof err.httpStatus === "number" && err.httpStatus > 0 ? err.httpStatus : undefined;
+  const model = isGemErr && err.model ? String(err.model).trim() : "";
+  const hasProgress =
+    isGemErr && typeof err.targetCount === "number" && err.targetCount > 0;
+  const collectedCount = hasProgress && typeof err.collectedCount === "number" ? Math.max(0, err.collectedCount) : 0;
+
+  const rawDetail = isGemErr
+    ? err.providerMessage || err.userFacingMessage || err.message || ""
+    : String((err as any)?.message || err || "");
+  let cleanMsg = redactSecrets(rawDetail, keysToRedact)
+    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, "Bearer [REDACTED]")
+    .replace(/([?&]key=)[^&\s]+/gi, "$1[REDACTED]")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (cleanMsg.length > 180) {
+    cleanMsg = `${cleanMsg.slice(0, 177)}...`;
+  }
+
+  const metaParts: string[] = [];
+  if (httpStatus !== undefined) {
+    metaParts.push(model ? `HTTP ${httpStatus} on ${model}` : `HTTP ${httpStatus}`);
+  } else if (model) {
+    metaParts.push(`on ${model}`);
+  }
+  if (hasProgress) {
+    metaParts.push(`${collectedCount}/${err.targetCount} Qs`);
+  }
+
+  const metaStr = metaParts.join(", ");
+  const suffix = cleanMsg
+    ? metaStr
+      ? `${metaStr}: ${cleanMsg}`
+      : cleanMsg
+    : metaStr;
+  return suffix ? `${code} (${suffix})` : code;
+}
+
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
  * Self-healing AI question generation engine.
- * - Chunk size: 10
- * - Exponential backoff + jitter for transient failures (429, 5xx, network)
+ * - Dynamic chunk sizing (10 / 15 / 25) with MAX_TOKENS/truncation halving
+ * - Fast failover on 429 quota/rate limits, 5xx, and timeouts + per-run skippedModels cache
  * - Model fallback chain
  * - Tolerant parsing and retry without responseMimeType on 400/404
  * - Immediate stop on FAILED_PRECONDITION
- * - Max 120s overall budget
+ * - Max 180s overall budget
  * - Remainder requesting (up to 2 extra rounds) for target question count
  */
 export async function generateQuestions(
@@ -899,7 +996,8 @@ export async function generateQuestions(
     throw new GeminiProviderError(
       GeminiErrorCode.CONFIGURATION_MISSING,
       500,
-      "AI generation is not configured correctly. Please contact the administrator."
+      "AI generation is not configured correctly. Please contact the administrator.",
+      { collectedCount: 0, targetCount }
     );
   }
 
@@ -908,12 +1006,13 @@ export async function generateQuestions(
   const modelChain = preferred
     ? [preferred, ...baseChain.filter((m) => m !== preferred)]
     : baseChain;
-  const CHUNK_SIZE = 10;
+  const chunkSize = computeChunkSize(targetCount);
+  const skippedModels = options.skippedModels ?? new Set<string>();
   const collected: GeneratedQuestionItem[] = [];
   const seenTexts = new Set<string>(options.excludedNormalizedTexts || []);
 
   const startTime = Date.now();
-  const TIME_BUDGET_MS = 120_000; // 120 seconds
+  const TIME_BUDGET_MS = GENERATION_TIME_BUDGET_MS;
   const rawTimeout = Number(options.timeoutMs ?? DEFAULT_AI_TIMEOUT_MS);
   const perCallTimeoutMs =
     Number.isFinite(rawTimeout) && rawTimeout >= MIN_AI_TIMEOUT_MS && rawTimeout <= MAX_AI_TIMEOUT_MS
@@ -930,12 +1029,19 @@ export async function generateQuestions(
       throw new GeminiProviderError(
         GeminiErrorCode.TEMPORARY_PROVIDER_ERROR,
         504,
-        "AI question generation timed out after 120 seconds. Please try again.",
-        { correlationId }
+        "AI question generation timed out after 180 seconds. Please try again.",
+        {
+          correlationId,
+          model: modelChain[0],
+          collectedCount: collected.length,
+          targetCount,
+          providerMessage: "timed out after 180s budget",
+          isTransient: true,
+        }
       );
     }
 
-    const neededCount = Math.min(CHUNK_SIZE, targetCount - collected.length);
+    const neededCount = Math.min(chunkSize, targetCount - collected.length);
     if (neededCount <= 0) break;
 
     let chunkQuestions: GeneratedQuestionItem[] = [];
@@ -944,6 +1050,9 @@ export async function generateQuestions(
 
     modelLoop: for (let mIdx = 0; mIdx < modelChain.length; mIdx++) {
       const currentModel = modelChain[mIdx];
+      if (skippedModels.has(currentModel)) {
+        continue modelLoop;
+      }
       let useResponseMimeType = true;
       let useThinkingConfig = true;
       let didRetryWithoutMimeType = false;
@@ -951,12 +1060,21 @@ export async function generateQuestions(
       let currentChunkRequestCount = neededCount;
 
       attemptLoop: for (let attempt = 1; attempt <= 3; attempt++) {
-        if (Date.now() - startTime >= TIME_BUDGET_MS) {
+        const remainingBudgetMs = TIME_BUDGET_MS - (Date.now() - startTime);
+        if (remainingBudgetMs <= 0) {
           throw new GeminiProviderError(
             GeminiErrorCode.TEMPORARY_PROVIDER_ERROR,
             504,
-            "AI question generation timed out after 120 seconds. Please try again.",
-            { correlationId, model: currentModel, attempt }
+            "AI question generation timed out after 180 seconds. Please try again.",
+            {
+              correlationId,
+              model: currentModel,
+              attempt,
+              collectedCount: collected.length,
+              targetCount,
+              providerMessage: "timed out after 180s budget",
+              isTransient: true,
+            }
           );
         }
 
@@ -978,6 +1096,7 @@ export async function generateQuestions(
           body.generationConfig = genConfig;
         }
 
+        const callStartedAt = Date.now();
         try {
           const res = await fetchFn(endpoint, {
             method: "POST",
@@ -986,7 +1105,7 @@ export async function generateQuestions(
               "x-goog-api-key": apiKey,
             },
             body: JSON.stringify(body),
-            signal: AbortSignal.timeout(Math.max(1, Math.min(perCallTimeoutMs, TIME_BUDGET_MS - (Date.now() - startTime)))),
+            signal: AbortSignal.timeout(Math.max(1, Math.min(perCallTimeoutMs, remainingBudgetMs))),
           });
 
           if (!res.ok) {
@@ -1000,6 +1119,8 @@ export async function generateQuestions(
               attempt,
               keysToRedact: candidateKeys,
             });
+            providerErr.collectedCount = collected.length;
+            providerErr.targetCount = targetCount;
             lastError = providerErr;
 
             console.warn(
@@ -1014,11 +1135,10 @@ export async function generateQuestions(
             // 2. Credential error (401/403/invalid key): advance to next key slot
             if (providerErr.isCredentialFailure) {
               keyIndex++;
-              // If there are other keys available, continue attempt with the new key
               if (candidateKeys.length > 1) {
                 continue attemptLoop;
               } else {
-                // Only 1 key and it is dead -> try next model or fail
+                skippedModels.add(currentModel);
                 break attemptLoop;
               }
             }
@@ -1036,20 +1156,50 @@ export async function generateQuestions(
                 didRetryWithoutMimeType = true;
                 continue attemptLoop;
               }
-              // Already tried without thinkingConfig/responseMimeType or other 400/404 -> switch to next model
+              if (res.status === 404) {
+                skippedModels.add(currentModel);
+              }
               break attemptLoop;
             }
 
-            // 4. Transient error (429, 5xx): retry with exponential backoff + jitter, honoring Retry-After
-            if (providerErr.isTransient && attempt < 3) {
+            // 4. 429 Rate limit / Daily quota: skip exhausted model immediately, or allow at most 1 short retry
+            if (res.status === 429) {
+              const isQuotaExhausted =
+                providerErr.code === GeminiErrorCode.QUOTA_EXCEEDED ||
+                providerErr.providerStatus === "RESOURCE_EXHAUSTED" ||
+                /quota|daily|day|resource_exhausted/i.test(providerErr.providerMessage || "");
+              if (isQuotaExhausted) {
+                skippedModels.add(currentModel);
+                break attemptLoop;
+              }
+              if (attempt < 2) {
+                const retryAfterMs = parseRetryAfterMs(res.headers.get("Retry-After"));
+                const jitterMs = 500 + Math.random() * 300;
+                const waitMs = Math.min(
+                  FAST_FAILOVER_RETRY_DELAY_CAP_MS,
+                  Math.max(retryAfterMs, jitterMs),
+                  Math.max(0, TIME_BUDGET_MS - (Date.now() - startTime))
+                );
+                if (waitMs > 0) await sleep(waitMs);
+                continue attemptLoop;
+              }
+              skippedModels.add(currentModel);
+              break attemptLoop;
+            }
+
+            // 5. Transient 5xx (503 overloaded, etc.): at most 1 short retry <= 2000ms then switch model immediately
+            if (providerErr.isTransient && attempt < 2) {
               const retryAfterMs = parseRetryAfterMs(res.headers.get("Retry-After"));
-              const backoffMs = Math.min(5000, 500 * Math.pow(2, attempt - 1) + Math.random() * 300);
-              const waitMs = Math.min(Math.max(retryAfterMs, backoffMs), Math.max(0, TIME_BUDGET_MS - (Date.now() - startTime)));
-              await sleep(waitMs);
+              const jitterMs = 500 + Math.random() * 300;
+              const waitMs = Math.min(
+                FAST_FAILOVER_RETRY_DELAY_CAP_MS,
+                Math.max(retryAfterMs, jitterMs),
+                Math.max(0, TIME_BUDGET_MS - (Date.now() - startTime))
+              );
+              if (waitMs > 0) await sleep(waitMs);
               continue attemptLoop;
             }
 
-            // If not retryable or exhausted 3 attempts on this model, proceed to next model
             break attemptLoop;
           }
 
@@ -1062,7 +1212,7 @@ export async function generateQuestions(
               GeminiErrorCode.SAFETY_BLOCKED,
               400,
               `The question generation was blocked by AI safety filters (${blockReason}). Please refine the syllabus or prompts.`,
-              { correlationId, model: currentModel }
+              { correlationId, model: currentModel, collectedCount: collected.length, targetCount }
             );
           }
 
@@ -1072,9 +1222,10 @@ export async function generateQuestions(
               GeminiErrorCode.INVALID_GEMINI_RESPONSE,
               500,
               "AI service returned an empty candidate list.",
-              { correlationId, model: currentModel, attempt }
+              { correlationId, model: currentModel, attempt, collectedCount: collected.length, targetCount, isTransient: true }
             );
-            continue attemptLoop;
+            if (attempt < 2) continue attemptLoop;
+            break attemptLoop;
           }
 
           // Handle candidate finishReason
@@ -1083,13 +1234,13 @@ export async function generateQuestions(
               GeminiErrorCode.SAFETY_BLOCKED,
               400,
               "The question generation was blocked by AI safety filters.",
-              { correlationId, model: currentModel }
+              { correlationId, model: currentModel, collectedCount: collected.length, targetCount }
             );
           }
 
           if (candidate.finishReason === "MAX_TOKENS") {
             // Retry with a smaller chunk size if possible
-            if (currentChunkRequestCount > 4) {
+            if (currentChunkRequestCount > 4 && attempt < 3) {
               currentChunkRequestCount = Math.max(3, Math.floor(currentChunkRequestCount / 2));
               continue attemptLoop;
             }
@@ -1101,27 +1252,50 @@ export async function generateQuestions(
               GeminiErrorCode.INVALID_GEMINI_RESPONSE,
               500,
               "AI service returned an empty response part.",
-              { correlationId, model: currentModel, attempt }
+              { correlationId, model: currentModel, attempt, collectedCount: collected.length, targetCount, isTransient: true }
             );
-            continue attemptLoop;
+            if (attempt < 2) continue attemptLoop;
+            break attemptLoop;
           }
 
           let parsed: GeneratedQuestionItem[];
-          try { parsed = parseAndValidateQuestions(rawText); } catch {
-            throw new GeminiProviderError(GeminiErrorCode.INVALID_GENERATED_QUESTIONS, 502, "AI returned invalid questions. Please retry.", { correlationId, model: currentModel, attempt, isTransient: true });
+          try {
+            parsed = parseAndValidateQuestions(rawText);
+          } catch {
+            lastError = new GeminiProviderError(
+              GeminiErrorCode.INVALID_GENERATED_QUESTIONS,
+              502,
+              "AI returned invalid questions. Please retry.",
+              {
+                correlationId,
+                model: currentModel,
+                attempt,
+                collectedCount: collected.length,
+                targetCount,
+                providerMessage: "malformed or truncated JSON response",
+                isTransient: true,
+              }
+            );
+            if (currentChunkRequestCount > 4 && attempt < 3) {
+              currentChunkRequestCount = Math.max(3, Math.floor(currentChunkRequestCount / 2));
+              continue attemptLoop;
+            }
+            break attemptLoop;
           }
           if (parsed.length === 0) {
             lastError = new GeminiProviderError(
               GeminiErrorCode.INVALID_GENERATED_QUESTIONS,
               500,
               "Failed to produce valid multiple-choice questions from AI output.",
-              { correlationId, model: currentModel, attempt }
+              { correlationId, model: currentModel, attempt, collectedCount: collected.length, targetCount, isTransient: true }
             );
-            continue attemptLoop;
+            if (attempt < 2) continue attemptLoop;
+            break attemptLoop;
           }
 
           chunkQuestions = parsed;
           chunkSuccess = true;
+          options.onModelUsed?.(currentModel);
           if (env.DB) {
             await trackGeminiCall(env.DB, true).catch(() => {});
           }
@@ -1130,43 +1304,67 @@ export async function generateQuestions(
           if (env.DB) {
             await trackGeminiCall(env.DB, false).catch(() => {});
           }
+          const callElapsedMs = Date.now() - callStartedAt;
           if (err instanceof GeminiProviderError) {
+            err.collectedCount = err.collectedCount ?? collected.length;
+            err.targetCount = err.targetCount ?? targetCount;
             lastError = err;
-            if (err.isPreconditionFailure) {
+            if (err.isPreconditionFailure || err.code === GeminiErrorCode.SAFETY_BLOCKED) {
               throw err;
             }
           } else {
+            const rawErrMsg = String(err?.message || "network error");
+            const isTimeout =
+              err?.name === "AbortError" ||
+              err?.name === "TimeoutError" ||
+              /timeout|timed out|aborted/i.test(rawErrMsg);
             lastError = new GeminiProviderError(
               GeminiErrorCode.NETWORK_ERROR,
-              503,
-              "Unable to connect to AI generation service. Please try again.",
+              isTimeout ? 504 : 503,
+              isTimeout
+                ? "AI generation request timed out. Retrying with fallback model."
+                : "Unable to connect to AI generation service. Please try again.",
               {
-                providerMessage: redactSecrets(err.message, candidateKeys).slice(0, 300),
+                providerMessage: redactSecrets(rawErrMsg, candidateKeys).slice(0, 180),
                 correlationId,
                 model: currentModel,
                 attempt,
+                collectedCount: collected.length,
+                targetCount,
                 isTransient: true,
               }
             );
           }
 
-          // Transient network failure: backoff and retry up to 3 attempts
-          if (attempt < 3) {
-            const backoffMs = Math.min(5000, 500 * Math.pow(2, attempt - 1) + Math.random() * 300);
-            await sleep(backoffMs);
+          // At most 1 short retry <= 2000ms on fast transient network/timeout errors, else switch model immediately
+          if (attempt < 2 && callElapsedMs < 15_000) {
+            const waitMs = Math.min(
+              FAST_FAILOVER_RETRY_DELAY_CAP_MS,
+              500 + Math.random() * 300,
+              Math.max(0, TIME_BUDGET_MS - (Date.now() - startTime))
+            );
+            if (waitMs > 0) await sleep(waitMs);
             continue attemptLoop;
           }
+          break attemptLoop;
         }
       }
     }
 
     if (!chunkSuccess) {
-      // If we failed to get questions for this chunk, stop loop
-      throw lastError || new GeminiProviderError(
-        GeminiErrorCode.TEMPORARY_PROVIDER_ERROR,
-        500,
-        "Failed to generate questions with all configured models and credentials.",
-        { correlationId }
+      if (lastError instanceof GeminiProviderError) {
+        lastError.collectedCount = lastError.collectedCount ?? collected.length;
+        lastError.targetCount = lastError.targetCount ?? targetCount;
+        throw lastError;
+      }
+      throw (
+        lastError ||
+        new GeminiProviderError(
+          GeminiErrorCode.TEMPORARY_PROVIDER_ERROR,
+          500,
+          "Failed to generate questions with all configured models and credentials.",
+          { correlationId, collectedCount: collected.length, targetCount }
+        )
       );
     }
 
@@ -1181,13 +1379,18 @@ export async function generateQuestions(
       }
     }
 
-    // If chunk returned fewer valid questions than asked and we still haven't met target,
-    // allow up to MAX_EXTRA_ROUNDS to request the remainder
+    // If chunk returned fewer valid questions than asked and we still haven't met target:
+    // stop immediately on 0 progress; only burn extraRounds when a chunk yields < half of neededCount.
     if (collected.length < targetCount && addedFromChunk < neededCount) {
-      if (addedFromChunk === 0 || extraRounds >= MAX_EXTRA_ROUNDS) {
+      if (addedFromChunk === 0) {
         break;
       }
-      extraRounds++;
+      if (addedFromChunk < Math.ceil(neededCount / 2)) {
+        if (extraRounds >= MAX_EXTRA_ROUNDS) {
+          break;
+        }
+        extraRounds++;
+      }
     }
   }
 
@@ -1196,7 +1399,13 @@ export async function generateQuestions(
       GeminiErrorCode.INVALID_GENERATED_QUESTIONS,
       500,
       `AI produced ${collected.length} of ${targetCount} required questions. No test was published.`,
-      { correlationId, isTransient: true }
+      {
+        correlationId,
+        model: modelChain[0],
+        collectedCount: collected.length,
+        targetCount,
+        isTransient: true,
+      }
     );
   }
 

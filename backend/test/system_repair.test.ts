@@ -422,7 +422,7 @@ test('reopening a saved session after a lost successful response does not start 
 
 test('an expired generation job becomes retryable before its repeated request key is rejected', async () => {
   const db = new LocalD1();
-  db.sqlite.prepare("INSERT INTO generation_jobs (id, exam_id, exam_name, source, requested_count, status, started_at, request_key) VALUES ('stale', 'exam', 'Exam', 'scheduled', 1, 'running', ?, 'same-key')").run(Date.now() - 181000);
+  db.sqlite.prepare("INSERT INTO generation_jobs (id, exam_id, exam_name, source, requested_count, status, started_at, request_key) VALUES ('stale', 'exam', 'Exam', 'scheduled', 1, 'running', ?, 'same-key')").run(Date.now() - 241000);
   await assert.rejects(runGeneration(envFor(db), { id: 'exam', exam_name: 'Exam' } as any, 1, 'Test 1', '', 'scheduled', 'same-key'));
   const job = db.sqlite.prepare("SELECT * FROM generation_jobs WHERE id = 'stale'").get()!;
   assert.equal(job.status, 'failed'); assert.equal(job.retryable, 1); assert.equal(job.error_category, 'TIMEOUT');
@@ -430,9 +430,9 @@ test('an expired generation job becomes retryable before its repeated request ke
 
 
 test('scheduled cleanup expires orphaned jobs even when automatic generation is disabled', async () => {
-  const db = new LocalD1(); const old = Date.now() - 181000;
+  const db = new LocalD1(); const old = Date.now() - 241000;
   db.sqlite.prepare("INSERT INTO generation_jobs (id, exam_id, exam_name, source, requested_count, status, started_at) VALUES ('orphan', 'exam', 'Exam', 'manual', 1, 'running', ?)").run(old);
-  db.sqlite.prepare("UPDATE exams SET last_generation_status = 'running', generating_lock_until = ? WHERE id = 'exam'").run(old + 180000);
+  db.sqlite.prepare("UPDATE exams SET last_generation_status = 'running', generating_lock_until = ? WHERE id = 'exam'").run(old + 240000);
   await handleScheduledTestGeneration({} as any, envFor(db), {} as any);
   assert.equal(db.sqlite.prepare('SELECT status FROM generation_jobs').get()!.status, 'failed');
   assert.equal(db.sqlite.prepare('SELECT last_generation_status FROM exams').get()!.last_generation_status, 'failed');

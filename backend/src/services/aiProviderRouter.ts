@@ -248,6 +248,7 @@ export async function generateQuestionsWithRouter(
   options: AiRouterOptions = {}
 ): Promise<AiRouterResult> {
   const { preferredModel, thinkingLevel, timeoutMs } = await resolveGeminiRouterSettings(env, options);
+  let actualModelUsed = preferredModel;
   const questions = await generateWithGemini(
     env,
     examName,
@@ -260,7 +261,11 @@ export async function generateQuestionsWithRouter(
       preferredModel,
       thinkingLevel,
       timeoutMs,
+      onModelUsed: (m) => {
+        actualModelUsed = m;
+        options.onModelUsed?.(m);
+      },
     }
   );
-  return { questions, provider: "gemini", model: preferredModel };
+  return { questions, provider: "gemini", model: actualModelUsed };
 }

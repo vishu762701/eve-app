@@ -103,22 +103,31 @@ test("selectNextTopicForAutopilot uses weighted round-robin and skips paused/com
   assert.equal(selectNextTopicForAutopilot(topics, counts, 3), null);
 });
 
-test("computeRetryBackoffDecision applies 15m -> 60m -> auto-pause", () => {
+test("computeRetryBackoffDecision applies 15m -> 60m -> next-day cooldown on transient errors and auto-pause on hard errors", () => {
   const now = 1_000_000;
-  const f1 = computeRetryBackoffDecision(0, now);
+  const f1 = computeRetryBackoffDecision(0, now, true);
   assert.equal(f1.nextFailures, 1);
   assert.equal(f1.autoPause, false);
+  assert.equal(f1.deferToNextDay, false);
   assert.equal(f1.nextRetryAfter, now + 15 * 60_000);
 
-  const f2 = computeRetryBackoffDecision(1, now);
+  const f2 = computeRetryBackoffDecision(1, now, true);
   assert.equal(f2.nextFailures, 2);
   assert.equal(f2.autoPause, false);
+  assert.equal(f2.deferToNextDay, false);
   assert.equal(f2.nextRetryAfter, now + 60 * 60_000);
 
-  const f3 = computeRetryBackoffDecision(2, now);
-  assert.equal(f3.nextFailures, 3);
-  assert.equal(f3.autoPause, true);
-  assert.equal(f3.nextRetryAfter, 0);
+  const f3Transient = computeRetryBackoffDecision(2, now, true);
+  assert.equal(f3Transient.nextFailures, 0);
+  assert.equal(f3Transient.autoPause, false);
+  assert.equal(f3Transient.deferToNextDay, true);
+  assert.equal(f3Transient.nextRetryAfter, now + 12 * 60 * 60_000);
+
+  const f3Hard = computeRetryBackoffDecision(2, now, false);
+  assert.equal(f3Hard.nextFailures, 3);
+  assert.equal(f3Hard.autoPause, true);
+  assert.equal(f3Hard.deferToNextDay, false);
+  assert.equal(f3Hard.nextRetryAfter, 0);
 });
 
 test("extractTextFromPdfBytes extracts uncompressed PDF BT/ET text safely and ignores sparse input", async () => {
@@ -377,7 +386,10 @@ test("3-attempt backoff auto-pauses schedule and sends Telegram owner alert, the
       telegramPayloads.push(JSON.parse(init.body));
       return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }), { status: 200 });
     }
-    return new Response("Provider down", { status: 400 });
+    return new Response(
+      JSON.stringify({ error: { code: 401, status: "UNAUTHENTICATED", message: "API key invalid" } }),
+      { status: 401 }
+    );
   };
 
   try {
