@@ -42,6 +42,7 @@ import { TelegramMediaVault, TelegramMediaVaultError } from "./telegramMediaVaul
 import { AuthUser, Env } from "./types";
 import { getAdminPermissions, verifyFirebaseIdToken } from "./auth";
 import { handleMcpRequest } from "./mcp/mcpHandler";
+import { mcpOAuthRoutes } from "./mcp/mcpOAuth";
 
 type AppContext = Context<{ Bindings: Env; Variables: { user: AuthUser } }>;
 
@@ -301,6 +302,9 @@ async function handleStorageDiagnostic(c: AppContext) {
     return c.json({ success: false, error: err.message }, 500);
   }
 }
+
+// OAuth 2.1 Discovery, Dynamic Client Registration, Authorization & Token endpoints for /mcp
+app.route("/", mcpOAuthRoutes);
 
 // First-Party Remote MCP Server (Protected: dedicated EVE_MCP_SECRET)
 app.all("/mcp", handleMcpRequest);
