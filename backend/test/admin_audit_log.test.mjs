@@ -311,20 +311,23 @@ test("DELETE /api/admin/audit-log enforces Owner-only access and supports catego
   assert.equal(deniedRes.status, 403);
   assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM admin_audit_log").get().c, 4);
 
-  // Owner can clear a single category
+  // Owner can clear a single category -> leaves immutable AUDIT_LOG_CLEARED sentinel
   const ownerApp = createTestApp(d1, { uid: "u_owner", email: ownerEmail, isAdmin: true });
   const catRes = await ownerApp.request("http://localhost/api/admin/audit-log?category=exams", { method: "DELETE" });
   assert.equal(catRes.status, 200);
   const catJson = await catRes.json();
   assert.equal(catJson.success, true);
   assert.equal(catJson.deletedCount, 1);
-  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM admin_audit_log").get().c, 3);
+  // 3 remaining non-sentinel rows + 1 AUDIT_LOG_CLEARED sentinel
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM admin_audit_log").get().c, 4);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM admin_audit_log WHERE action_type = 'AUDIT_LOG_CLEARED'").get().c, 1);
 
-  // Owner can clear all remaining entries
+  // Owner can clear all remaining non-sentinel entries -> sentinel entries are preserved and a new sentinel is recorded
   const allRes = await ownerApp.request("http://localhost/api/admin/audit-log", { method: "DELETE" });
   assert.equal(allRes.status, 200);
   const allJson = await allRes.json();
   assert.equal(allJson.success, true);
   assert.equal(allJson.deletedCount, 3);
-  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM admin_audit_log").get().c, 0);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM admin_audit_log WHERE action_type != 'AUDIT_LOG_CLEARED'").get().c, 0);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM admin_audit_log WHERE action_type = 'AUDIT_LOG_CLEARED'").get().c, 2);
 });

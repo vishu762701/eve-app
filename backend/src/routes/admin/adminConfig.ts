@@ -11,7 +11,7 @@ import {
   getModelChain,
   resolveEffectiveThinkingLevel,
 } from "../../ai/generator";
-import { requirePermission } from "../../middleware/authMiddleware";
+import { requireAnyPermission, requirePermission } from "../../middleware/authMiddleware";
 import { checkRateLimit } from "../../middleware/rateLimiter";
 import { AssetStorage } from "../../storage";
 import {
@@ -1260,7 +1260,10 @@ adminConfigRoutes.put("/floating-link", requirePermission("manage_content"), asy
 });
 
 // POST /api/admin/ai-health - Test Google Gemini key slots & active model/thinkingLevel (Rate-limited)
-adminConfigRoutes.post("/ai-health", requirePermission("manage_questions"), async (c) => {
+adminConfigRoutes.post(
+  "/ai-health",
+  requireAnyPermission("manage_config_maintenance", "view_analytics_logs", "manage_questions"),
+  async (c) => {
   const db = c.env.DB;
   const reqBody = await c.req.json().catch(() => ({})) as Record<string, unknown>;
   const targetProviderRaw = typeof reqBody?.provider === "string" ? reqBody.provider.trim().toLowerCase() : "";

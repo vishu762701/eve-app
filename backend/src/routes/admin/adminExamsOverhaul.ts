@@ -3,7 +3,7 @@
 // ============================================================================
 
 import { Hono } from "hono";
-import { requirePermission } from "../../middleware/authMiddleware";
+import { requireAnyPermission, requirePermission } from "../../middleware/authMiddleware";
 import { GeminiProviderError } from "../../ai/generator";
 import { findNearDuplicatePairs, NearDuplicatePair } from "../../ai/dedupe";
 import { parseNegativeMarking } from "../exams";
@@ -368,7 +368,10 @@ adminExamsOverhaulRoutes.post("/exams/ai-import", requirePermission("manage_exam
 });
 
 // GET /api/admin/exams/:id/topics
-adminExamsOverhaulRoutes.get("/exams/:id/topics", requirePermission("manage_exams"), async (c) => {
+adminExamsOverhaulRoutes.get(
+  "/exams/:id/topics",
+  requireAnyPermission("manage_exams", "manage_syllabus", "manage_generated_tests", "manage_questions"),
+  async (c) => {
   const examId = c.req.param("id") || "";
   const db = c.env.DB;
   const exam = await db.prepare("SELECT id, exam_name FROM exams WHERE id = ?").bind(examId).first<ExamRow>();
@@ -574,7 +577,10 @@ adminExamsOverhaulRoutes.put("/exams/:id/topics/:topicId", requirePermission("ma
 });
 
 // POST /api/admin/exams/:id/syllabus/ingest - Extract syllabus PDF text into editable syllabus_outline
-adminExamsOverhaulRoutes.post("/exams/:id/syllabus/ingest", requirePermission("manage_exams"), async (c) => {
+adminExamsOverhaulRoutes.post(
+  "/exams/:id/syllabus/ingest",
+  requireAnyPermission("manage_exams", "manage_syllabus"),
+  async (c) => {
   const examId = c.req.param("id") || "";
   const db = c.env.DB;
   const exam = await db.prepare("SELECT * FROM exams WHERE id = ?").bind(examId).first<ExamRow>();
@@ -693,7 +699,10 @@ adminExamsOverhaulRoutes.post("/exams/:id/topics/fill-missing", requirePermissio
 });
 
 // GET /api/admin/exams/:id/health - Per-Exam Health Summary
-adminExamsOverhaulRoutes.get("/exams/:id/health", requirePermission("manage_exams"), async (c) => {
+adminExamsOverhaulRoutes.get(
+  "/exams/:id/health",
+  requireAnyPermission("manage_exams", "manage_syllabus", "manage_generated_tests", "manage_questions", "view_analytics_logs"),
+  async (c) => {
   const examId = c.req.param("id") || "";
   const db = c.env.DB;
   const exam = await db.prepare("SELECT * FROM exams WHERE id = ?").bind(examId).first<ExamRow>();
@@ -841,7 +850,10 @@ adminExamsOverhaulRoutes.post("/exams/:id/topics/reorder", requirePermission("ma
 });
 
 // GET /api/admin/exams/:id/freshness
-adminExamsOverhaulRoutes.get("/exams/:id/freshness", requirePermission("manage_exams"), async (c) => {
+adminExamsOverhaulRoutes.get(
+  "/exams/:id/freshness",
+  requireAnyPermission("manage_exams", "manage_questions"),
+  async (c) => {
   const examId = c.req.param("id") || "";
   const db = c.env.DB;
   const exam = await db.prepare("SELECT id FROM exams WHERE id = ?").bind(examId).first();
@@ -853,7 +865,10 @@ adminExamsOverhaulRoutes.get("/exams/:id/freshness", requirePermission("manage_e
 });
 
 // POST /api/admin/exams/:id/freshness/scan
-adminExamsOverhaulRoutes.post("/exams/:id/freshness/scan", requirePermission("manage_exams"), async (c) => {
+adminExamsOverhaulRoutes.post(
+  "/exams/:id/freshness/scan",
+  requireAnyPermission("manage_exams", "manage_questions"),
+  async (c) => {
   const examId = c.req.param("id") || "";
   const db = c.env.DB;
   const exam = await db.prepare("SELECT id FROM exams WHERE id = ?").bind(examId).first();
@@ -925,7 +940,10 @@ adminExamsOverhaulRoutes.post("/exams/:id/freshness/scan", requirePermission("ma
 });
 
 // POST /api/admin/exams/:id/freshness/resolve
-adminExamsOverhaulRoutes.post("/exams/:id/freshness/resolve", requirePermission("manage_exams"), async (c) => {
+adminExamsOverhaulRoutes.post(
+  "/exams/:id/freshness/resolve",
+  requireAnyPermission("manage_exams", "manage_questions"),
+  async (c) => {
   const user = c.get("user");
   const examId = c.req.param("id") || "";
   const db = c.env.DB;

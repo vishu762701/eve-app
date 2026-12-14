@@ -14,7 +14,7 @@ import { hideAnswers } from "../util/clientProtocol";
 import { getAdminPermissions } from "../auth";
 import { Context, Hono } from "hono";
 import { GeminiProviderError } from "../ai/generator";
-import { requireAdmin, requirePermission } from "../middleware/authMiddleware";
+import { requireAdmin, requireAnyPermission, requirePermission } from "../middleware/authMiddleware";
 import { AuthUser, Env, ExamRow, GeneratedTestRow } from "../types";
 import { prepareAdminAuditLog } from "../util/auditLog";
 import { AssetStorage } from "../storage";
@@ -127,7 +127,10 @@ generatedTestRoutes.get("/", async (c) => {
 });
 
 // GET /api/generated-tests/failures - Recent failed generation attempts for Review Queue (Admin)
-generatedTestRoutes.get("/failures", requirePermission("manage_generated_tests"), async (c) => {
+generatedTestRoutes.get(
+  "/failures",
+  requireAnyPermission("manage_generated_tests", "view_analytics_logs", "manage_exams"),
+  async (c) => {
   const db = getReadDb(c.env.DB);
   const items: Array<{
     id: string;

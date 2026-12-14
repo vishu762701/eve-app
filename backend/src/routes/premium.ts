@@ -505,22 +505,86 @@ premiumRoutes.post("/webhook", async (c) => {
       return c.json({ success: false, error: "Payment amount/currency mismatch or missing" }, 400);
     }
 
-    // Mark order successful
-    await db
+    const effectiveProviderPaymentId = providerPaymentId || `PAY_${now}_${orderId}`;
+    if (providerPaymentId) {
+      const duplicateSettlement = await db
+        .prepare(
+          `SELECT id FROM premium_orders
+           WHERE id != ?
+             AND provider_payment_id = ?
+             AND UPPER(COALESCE(status, '')) IN ('SUCCESS', 'PAID', 'CAPTURED', 'REFUNDED')
+           LIMIT 1`
+        )
+        .bind(orderId, providerPaymentId)
+        .first<{ id: string }>();
+      if (duplicateSettlement) {
+        return c.json(
+          {
+            success: false,
+            code: "DUPLICATE_PROVIDER_PAYMENT",
+            error: "Provider payment ID has already been settled on another order",
+          },
+          409
+        );
+      }
+    }
+
+    // Atomically claim the transition to SUCCESS so concurrent deliveries cannot double-activate
+    const updateResult = await db
       .prepare(
-        "UPDATE premium_orders SET status = 'SUCCESS', provider_payment_id = ?, paid_at = ? WHERE id = ?"
+        `UPDATE premium_orders
+         SET status = 'SUCCESS', provider_payment_id = ?, paid_at = ?
+         WHERE id = ?
+           AND UPPER(COALESCE(status, '')) NOT IN ('SUCCESS', 'REFUNDED')
+           AND NOT EXISTS (
+             SELECT 1 FROM premium_orders other
+             WHERE other.id != ?
+               AND other.provider_payment_id = ?
+               AND other.provider_payment_id != ''
+               AND UPPER(COALESCE(other.status, '')) IN ('SUCCESS', 'PAID', 'CAPTURED', 'REFUNDED')
+           )`
       )
-      .bind(providerPaymentId || `PAY_${now}`, now, orderId)
+      .bind(effectiveProviderPaymentId, now, orderId, orderId, effectiveProviderPaymentId)
       .run();
 
-    // Automatically activate Premium entitlement for this user
+    if (Number(updateResult?.meta?.changes || 0) !== 1) {
+      if (providerPaymentId) {
+        const duplicateRace = await db
+          .prepare(
+            `SELECT id FROM premium_orders
+             WHERE id != ?
+               AND provider_payment_id = ?
+               AND UPPER(COALESCE(status, '')) IN ('SUCCESS', 'PAID', 'CAPTURED', 'REFUNDED')
+             LIMIT 1`
+          )
+          .bind(orderId, providerPaymentId)
+          .first<{ id: string }>();
+        if (duplicateRace) {
+          return c.json(
+            {
+              success: false,
+              code: "DUPLICATE_PROVIDER_PAYMENT",
+              error: "Provider payment ID has already been settled on another order",
+            },
+            409
+          );
+        }
+      }
+      return c.json({
+        success: true,
+        message: "Order already verified and processed",
+        data: { orderId, status: order.status, entitlementActivated: false, deduplicated: true },
+      });
+    }
+
+    // Automatically activate Premium entitlement for this user only when this request claimed the transition
     await activateUserPremium(
       db,
       order.user_id,
       order.plan_id,
       order.plan_name,
       order.id,
-      providerPaymentId || `PAY_${now}`,
+      effectiveProviderPaymentId,
       order.duration_days,
       Boolean(order.is_lifetime),
       "PAYMENT"
@@ -535,34 +599,41 @@ premiumRoutes.post("/webhook", async (c) => {
       }
     });
   } else if (status === "REFUNDED") {
-    await db
-      .prepare("UPDATE premium_orders SET status = 'REFUNDED' WHERE id = ?")
+    const refundResult = await db
+      .prepare("UPDATE premium_orders SET status = 'REFUNDED' WHERE id = ? AND UPPER(COALESCE(status, '')) != 'REFUNDED'")
       .bind(orderId)
       .run();
 
-    // If active entitlement belongs to this refunded order, revoke it
-    const ent = await db
-      .prepare("SELECT payment_order_id FROM premium_entitlements WHERE user_id = ?")
-      .bind(order.user_id)
-      .first<{ payment_order_id: string }>();
+    if (Number(refundResult?.meta?.changes || 0) === 1) {
+      // If active entitlement belongs to this refunded order, revoke it
+      const ent = await db
+        .prepare("SELECT payment_order_id FROM premium_entitlements WHERE user_id = ?")
+        .bind(order.user_id)
+        .first<{ payment_order_id: string }>();
 
-    if (ent && ent.payment_order_id === orderId) {
-      await db
-        .prepare("UPDATE premium_entitlements SET status = 'REVOKED', updated_at = ? WHERE user_id = ?")
-        .bind(now, order.user_id)
-        .run();
+      if (ent && ent.payment_order_id === orderId) {
+        await db
+          .prepare("UPDATE premium_entitlements SET status = 'REVOKED', updated_at = ? WHERE user_id = ?")
+          .bind(now, order.user_id)
+          .run();
+      }
     }
 
     return c.json({ success: true, data: { orderId, status: "REFUNDED" } });
   } else {
-    // FAILED / CANCELLED
+    // FAILED / CANCELLED - never overwrite an already settled order
     const targetStatus = status === "CANCELLED" ? "CANCELLED" : "FAILED";
     await db
-      .prepare("UPDATE premium_orders SET status = ? WHERE id = ?")
+      .prepare("UPDATE premium_orders SET status = ? WHERE id = ? AND UPPER(COALESCE(status, '')) NOT IN ('SUCCESS', 'REFUNDED')")
       .bind(targetStatus, orderId)
       .run();
 
-    return c.json({ success: true, data: { orderId, status: targetStatus } });
+    const refreshed = await db
+      .prepare("SELECT status FROM premium_orders WHERE id = ?")
+      .bind(orderId)
+      .first<{ status: string }>();
+
+    return c.json({ success: true, data: { orderId, status: refreshed?.status || targetStatus } });
   }
 });
 
@@ -592,7 +663,10 @@ premiumRoutes.post("/orders/:orderId/simulate-sandbox-payment", async (c) => {
 
   const now = Date.now();
   if (order.expires_at <= now && order.status !== "SUCCESS") {
-    await db.prepare("UPDATE premium_orders SET status = 'EXPIRED' WHERE id = ?").bind(orderId).run();
+    await db
+      .prepare("UPDATE premium_orders SET status = 'EXPIRED' WHERE id = ? AND UPPER(COALESCE(status, '')) NOT IN ('SUCCESS', 'REFUNDED')")
+      .bind(orderId)
+      .run();
     return c.json({ success: false, error: "Payment session expired. Cannot simulate payment on expired order." }, 400);
   }
 
@@ -602,12 +676,18 @@ premiumRoutes.post("/orders/:orderId/simulate-sandbox-payment", async (c) => {
 
   const providerPaymentId = `SANDBOX_PAY_${now}_${Math.random().toString(36).substring(2, 7).toUpperCase()}`;
 
-  await db
+  const sandboxClaim = await db
     .prepare(
-      "UPDATE premium_orders SET status = 'SUCCESS', provider_payment_id = ?, paid_at = ? WHERE id = ?"
+      `UPDATE premium_orders
+       SET status = 'SUCCESS', provider_payment_id = ?, paid_at = ?
+       WHERE id = ? AND UPPER(COALESCE(status, '')) NOT IN ('SUCCESS', 'REFUNDED', 'EXPIRED')`
     )
     .bind(providerPaymentId, now, orderId)
     .run();
+
+  if (Number(sandboxClaim?.meta?.changes || 0) !== 1) {
+    return c.json({ success: true, message: "Order already verified and processed", data: { orderId, deduplicated: true } });
+  }
 
   const entitlement = await activateUserPremium(
     db,

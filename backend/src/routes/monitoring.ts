@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { getAdminPermissions } from '../auth';
-import { requireAdmin, requirePermission } from '../middleware/authMiddleware';
+import { requireAnyPermission, requirePermission } from '../middleware/authMiddleware';
 import { getGeminiApiKeys } from '../ai/generator';
 import { runGeneration, GenerationBusyError } from '../services/generation';
 import { AuthUser, Env, ExamRow } from '../types';
@@ -8,9 +8,8 @@ import { prepareAdminAuditLog, recordAdminAction, runBatch } from '../util/audit
 import { getMonthlyApiUsage } from '../util/usageTracker';
 
 export const monitoringRoutes = new Hono<{ Bindings: Env; Variables: { user: AuthUser } }>();
-monitoringRoutes.use('*', requirePermission("view_analytics_logs"));
 
-monitoringRoutes.get('/overview', async (c) => {
+monitoringRoutes.get('/overview', requirePermission("view_analytics_logs"), async (c) => {
   const totals = await c.env.DB.prepare(`SELECT
     (SELECT COUNT(*) FROM users) AS users,
     (SELECT COUNT(*) FROM exams) AS exams,
@@ -21,7 +20,7 @@ monitoringRoutes.get('/overview', async (c) => {
   return c.json({ success: true, data: { totals, activity } });
 });
 
-monitoringRoutes.get('/health', async (c) => {
+monitoringRoutes.get('/health', requirePermission("view_analytics_logs"), async (c) => {
   const hasR2 = Boolean(c.env.EMOJI_BUCKET);
   const hasTelegramVault = Boolean(
     c.env.TELEGRAM_BOT_TOKEN?.trim() && c.env.TELEGRAM_MEDIA_CHANNEL_ID?.trim()
@@ -77,7 +76,7 @@ monitoringRoutes.get('/health', async (c) => {
 });
 
 // Bounded pages. No user IDs, answer payloads, tokens or provider raw messages.
-monitoringRoutes.get('/operations', async (c) => {
+monitoringRoutes.get('/operations', requireAnyPermission("manage_generated_tests", "view_analytics_logs", "manage_exams"), async (c) => {
   const offset = Number(c.req.query('offset') || 0);
   if (!Number.isInteger(offset) || offset < 0 || offset > 10000) return c.json({ success: false, error: 'Invalid page offset' }, 400);
   const db = c.env.DB;
@@ -213,7 +212,7 @@ function enrichCrashSignatureRow(row: any) {
   };
 }
 
-monitoringRoutes.get('/crashes', async (c) => {
+monitoringRoutes.get('/crashes', requirePermission("view_analytics_logs"), async (c) => {
   if (!c.env.DB) {
     return c.json({ success: false, error: "Database unavailable" }, 503);
   }
@@ -234,7 +233,7 @@ monitoringRoutes.get('/crashes', async (c) => {
   return c.json({ success: true, data: (results || []).map(enrichCrashSignatureRow) });
 });
 
-monitoringRoutes.get('/crashes/:signature', async (c) => {
+monitoringRoutes.get('/crashes/:signature', requirePermission("view_analytics_logs"), async (c) => {
   if (!c.env.DB) {
     return c.json({ success: false, error: "Database unavailable" }, 503);
   }
@@ -259,7 +258,7 @@ monitoringRoutes.get('/crashes/:signature', async (c) => {
   return c.json({ success: true, data: { signature: enrichCrashSignatureRow(sigRow), incidents: incidents || [] } });
 });
 
-monitoringRoutes.post('/crashes/:signature/resolve', async (c) => {
+monitoringRoutes.post('/crashes/:signature/resolve', requirePermission("view_analytics_logs"), async (c) => {
   if (!c.env.DB) {
     return c.json({ success: false, error: "Database unavailable" }, 503);
   }
@@ -292,7 +291,7 @@ monitoringRoutes.post('/crashes/:signature/resolve', async (c) => {
   return c.json({ success: true, data: { signature, status: "resolved" } });
 });
 
-monitoringRoutes.delete('/crashes/:signature', async (c) => {
+monitoringRoutes.delete('/crashes/:signature', requirePermission("view_analytics_logs"), async (c) => {
   if (!c.env.DB) {
     return c.json({ success: false, error: "Database unavailable" }, 503);
   }
@@ -328,7 +327,7 @@ monitoringRoutes.delete('/crashes/:signature', async (c) => {
   return c.json({ success: true, data: { signature, deleted: true } });
 });
 
-monitoringRoutes.get('/security-events', async (c) => {
+monitoringRoutes.get('/security-events', requirePermission("view_analytics_logs"), async (c) => {
   if (!c.env.DB) {
     return c.json({ success: false, error: "Database unavailable" }, 503);
   }
@@ -415,7 +414,7 @@ monitoringRoutes.get('/security-events', async (c) => {
 });
 
 // GET /api/admin/system/incidents-board - Unified crashes, API usage, cron status & AI generation errors
-monitoringRoutes.get('/incidents-board', async (c) => {
+monitoringRoutes.get('/incidents-board', requirePermission("view_analytics_logs"), async (c) => {
   const db = c.env.DB;
   const now = Date.now();
   const [openCrashesRow, topCrashRes, apiUsage, genErrorsRes, failedJobsRes, latestGenLog, schedRow, autoGenCountRow, staleLeaseRow] = await Promise.all([

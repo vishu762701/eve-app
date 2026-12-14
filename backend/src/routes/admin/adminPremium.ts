@@ -244,43 +244,66 @@ adminPremiumRoutes.post("/premium/demo/reset", requirePermission("manage_premium
   });
 });
 
-// POST /api/admin/premium/orders/clear-test - Remove sandbox / incomplete test payment orders
+// POST /api/admin/premium/orders/clear-test - Remove verified sandbox/test payment orders only
 adminPremiumRoutes.post("/premium/orders/clear-test", requirePermission("manage_premium"), async (c) => {
   const db = c.env.DB;
   const user = c.get("user");
 
+  const rawBody = await c.req.json().catch(() => ({} as Record<string, unknown>));
+  const dryRunQuery = String(c.req.query("dryRun") || "").trim().toLowerCase();
+  const dryRun =
+    dryRunQuery === "true" ||
+    dryRunQuery === "1" ||
+    (rawBody !== null && typeof rawBody === "object" && (rawBody as any).dryRun === true);
+
+  // Never match by status alone: real customer UPI/QR orders in CREATED/PENDING/EXPIRED/FAILED must be preserved.
   const whereClause =
-    "payment_method = 'sandbox' OR UPPER(id) LIKE 'SANDBOX_%' OR UPPER(id) LIKE 'TEST_%' " +
-    "OR LOWER(provider_order_id) LIKE 'sandbox%' OR LOWER(provider_payment_id) LIKE 'sandbox%' " +
-    "OR status IN ('CREATED', 'PENDING', 'EXPIRED', 'FAILED')";
+    "LOWER(COALESCE(payment_method, '')) = 'sandbox' " +
+    "OR UPPER(id) LIKE 'SANDBOX\\_%' ESCAPE '\\' " +
+    "OR UPPER(id) LIKE 'TEST\\_%' ESCAPE '\\' " +
+    "OR LOWER(COALESCE(provider_order_id, '')) LIKE 'sandbox%' " +
+    "OR LOWER(COALESCE(provider_payment_id, '')) LIKE 'sandbox%'";
 
   const countRow = await db
     .prepare(`SELECT COUNT(*) as cnt FROM premium_orders WHERE ${whereClause}`)
     .first<{ cnt: number }>();
   const targetCount = Number(countRow?.cnt || 0);
 
+  if (dryRun) {
+    return c.json({
+      success: true,
+      data: {
+        dryRun: true,
+        wouldDeleteCount: targetCount,
+      },
+    });
+  }
+
   const delStmt = db.prepare(`DELETE FROM premium_orders WHERE ${whereClause}`);
   const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
     actionType: "PREMIUM_TEST_ORDERS_CLEARED",
-    description: `Cleared ${targetCount} sandbox or incomplete test payment order(s)`,
+    description: `Cleared ${targetCount} sandbox/test payment order(s)`,
     targetType: "premium_orders",
     targetId: "cleanup",
     metadata: { deletedCount: targetCount },
   });
 
-  await runBatch(db, [delStmt, auditStmt]);
+  const batchResults = await runBatch(db, [delStmt, auditStmt]);
+  const deletedCount = Number(batchResults?.[0]?.meta?.changes ?? targetCount);
 
   return c.json({
     success: true,
-    data: { deletedCount: targetCount },
+    data: { deletedCount },
   });
 });
 
 // GET /api/admin/premium/transactions - List all payment orders / transactions
 adminPremiumRoutes.get("/premium/transactions", requirePermission("manage_premium"), async (c) => {
   const db = c.env.DB;
-  const limit = parseInt(c.req.query("limit") || "100", 10);
-  const statusFilter = c.req.query("status") || "";
+  const rawLimit = c.req.query("limit");
+  const parsedLimit = rawLimit !== undefined && rawLimit.trim() !== "" ? Number(rawLimit) : NaN;
+  const limit = Number.isInteger(parsedLimit) && parsedLimit >= 1 ? Math.min(200, parsedLimit) : 100;
+  const statusFilter = (c.req.query("status") || "").trim();
 
   let query = "SELECT * FROM premium_orders";
   const params: any[] = [];
@@ -291,12 +314,43 @@ adminPremiumRoutes.get("/premium/transactions", requirePermission("manage_premiu
   query += " ORDER BY created_at DESC LIMIT ?";
   params.push(limit);
 
-  const stmt = db.prepare(query);
-  const { results } = await (params.length === 1 ? stmt.bind(params[0]) : stmt.bind(params[0], params[1])).all<PremiumOrderRow>();
-
   const now = Date.now();
+  const listStmt = db.prepare(query);
+  const reconStmt = db
+    .prepare(
+      `SELECT
+         COALESCE(SUM(CASE WHEN UPPER(COALESCE(status, '')) IN ('SUCCESS', 'PAID', 'CAPTURED') THEN 1 ELSE 0 END), 0) AS paid_count,
+         COALESCE(SUM(CASE WHEN UPPER(COALESCE(status, '')) IN ('CREATED', 'PENDING') AND (COALESCE(expires_at, 0) <= 0 OR expires_at > ?) THEN 1 ELSE 0 END), 0) AS pending_count,
+         COALESCE(SUM(CASE WHEN UPPER(COALESCE(status, '')) IN ('CREATED', 'PENDING') AND COALESCE(expires_at, 0) > 0 AND expires_at <= ? THEN 1 ELSE 0 END), 0) AS stale_pending_count,
+         COALESCE(SUM(CASE WHEN UPPER(COALESCE(status, '')) IN ('FAILED', 'CANCELLED') THEN 1 ELSE 0 END), 0) AS failed_count,
+         COALESCE(SUM(CASE WHEN UPPER(COALESCE(status, '')) = 'EXPIRED' THEN 1 ELSE 0 END), 0) AS expired_count,
+         COALESCE(SUM(CASE WHEN UPPER(COALESCE(status, '')) = 'REFUNDED' THEN 1 ELSE 0 END), 0) AS refunded_count
+       FROM premium_orders`
+    )
+    .bind(now, now);
+
+  const [{ results }, reconRow] = await Promise.all([
+    (params.length === 1 ? listStmt.bind(params[0]) : listStmt.bind(params[0], params[1])).all<PremiumOrderRow>(),
+    reconStmt.first<{
+      paid_count: number;
+      pending_count: number;
+      stale_pending_count: number;
+      failed_count: number;
+      expired_count: number;
+      refunded_count: number;
+    }>(),
+  ]);
+
   return c.json({
     success: true,
+    reconciliation: {
+      paid: Number(reconRow?.paid_count || 0),
+      pending: Number(reconRow?.pending_count || 0),
+      stalePending: Number(reconRow?.stale_pending_count || 0),
+      failed: Number(reconRow?.failed_count || 0),
+      expired: Number(reconRow?.expired_count || 0),
+      refunded: Number(reconRow?.refunded_count || 0),
+    },
     data: (results || []).map((o) => {
       let failureReason = "";
       try {

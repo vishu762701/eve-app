@@ -7,7 +7,7 @@ import { getAdminPermissions } from "../../auth";
 import { requirePermission } from "../../middleware/authMiddleware";
 import { ExamRow, QuestionRow } from "../../types";
 import { recordAdminAction } from "../../util/auditLog";
-import { normalizeLeaderboardTheme } from "../../util/appConfig";
+import { normalizeLeaderboardTheme, readAppConfig } from "../../util/appConfig";
 import { getReadDb } from "../../util/d1Session";
 import { AdminAppEnv, adminError } from "./common";
 
@@ -71,7 +71,11 @@ adminDashboardRoutes.get("/dashboard", async (c) => {
   const canViewAnalytics = hasRight("view_analytics_logs");
   const canManagePremium = hasRight("manage_premium");
   const canModerate = hasRight("moderate_feedback");
-  const canViewExamCatalog = hasRight("manage_exams") || hasRight("manage_generated_tests") || hasRight("manage_questions");
+  const canViewExamCatalog =
+    hasRight("manage_exams") ||
+    hasRight("manage_syllabus") ||
+    hasRight("manage_generated_tests") ||
+    hasRight("manage_questions");
 
   const partialErrors: string[] = [];
   const runSafely = async <T>(errorCode: string, fallback: T, fn: () => Promise<T>): Promise<T> => {
@@ -86,35 +90,62 @@ adminDashboardRoutes.get("/dashboard", async (c) => {
 
   const ONLINE_WINDOW_MS = 5 * 60 * 1000;
   const cutoff = startedAt - ONLINE_WINDOW_MS;
+  const emptyExamsAgg = { total: 0, published_count: 0, draft_count: 0, paused_count: 0, archived_count: 0 };
 
   const [examsAgg, examsResult, testsAgg, usersAgg, attemptsAgg, auditRows, ordersAgg, premiumAgg, reportsAgg, questionCounts, topicCounts] = await Promise.all([
-    runSafely("EXAMS_STATS_QUERY_FAILED", { total: 0, draft_count: 0 }, async () => {
-      const row = await db
-        .prepare(
-          `SELECT COUNT(*) AS total,
-                  COALESCE(SUM(CASE WHEN LOWER(COALESCE(publish_mode, 'inherit')) = 'paused' THEN 1 ELSE 0 END), 0) AS draft_count
-           FROM exams`
-        )
-        .first<{ total: number; draft_count: number }>();
-      return row || { total: 0, draft_count: 0 };
-    }),
-    runSafely("EXAMS_QUERY_FAILED", [] as any[], async () => {
-      const { results } = await db
-        .prepare("SELECT * FROM exams ORDER BY exam_name ASC LIMIT ? OFFSET ?")
-        .bind(examLimit, examOffset)
-        .all<any>();
-      return results || [];
-    }),
-    runSafely("GENERATED_TESTS_QUERY_FAILED", { total: 0, live_count: 0 }, async () => {
-      const row = await db
-        .prepare(
-          `SELECT COUNT(*) AS total,
-                  COALESCE(SUM(CASE WHEN LOWER(status) IN ('live', 'published') THEN 1 ELSE 0 END), 0) AS live_count
-           FROM generated_tests`
-        )
-        .first<{ total: number; live_count: number }>();
-      return row || { total: 0, live_count: 0 };
-    }),
+    canViewExamCatalog
+      ? runSafely("EXAMS_STATS_QUERY_FAILED", emptyExamsAgg, async () => {
+          const cfg = await readAppConfig(db).catch(() => null);
+          const defaultMode = cfg?.defaultPublishMode === "live" ? "live" : "draft";
+          const row = await db
+            .prepare(
+              `SELECT
+                 COUNT(*) AS total,
+                 COALESCE(SUM(CASE WHEN effective_mode = 'live' THEN 1 ELSE 0 END), 0) AS published_count,
+                 COALESCE(SUM(CASE WHEN effective_mode = 'draft' THEN 1 ELSE 0 END), 0) AS draft_count,
+                 COALESCE(SUM(CASE WHEN effective_mode = 'paused' THEN 1 ELSE 0 END), 0) AS paused_count,
+                 COALESCE(SUM(CASE WHEN effective_mode = 'archived' THEN 1 ELSE 0 END), 0) AS archived_count
+               FROM (
+                 SELECT CASE
+                   WHEN LOWER(COALESCE(NULLIF(TRIM(publish_mode), ''), 'inherit')) IN ('live', 'paused', 'draft', 'archived')
+                     THEN LOWER(TRIM(publish_mode))
+                   ELSE ?
+                 END AS effective_mode
+                 FROM exams
+               )`
+            )
+            .bind(defaultMode)
+            .first<{
+              total: number;
+              published_count: number;
+              draft_count: number;
+              paused_count: number;
+              archived_count: number;
+            }>();
+          return row || emptyExamsAgg;
+        })
+      : Promise.resolve(emptyExamsAgg),
+    canViewExamCatalog
+      ? runSafely("EXAMS_QUERY_FAILED", [] as any[], async () => {
+          const { results } = await db
+            .prepare("SELECT * FROM exams ORDER BY exam_name ASC LIMIT ? OFFSET ?")
+            .bind(examLimit, examOffset)
+            .all<any>();
+          return results || [];
+        })
+      : Promise.resolve([] as any[]),
+    canViewExamCatalog
+      ? runSafely("GENERATED_TESTS_QUERY_FAILED", { total: 0, live_count: 0 }, async () => {
+          const row = await db
+            .prepare(
+              `SELECT COUNT(*) AS total,
+                      COALESCE(SUM(CASE WHEN LOWER(status) IN ('live', 'published') THEN 1 ELSE 0 END), 0) AS live_count
+               FROM generated_tests`
+            )
+            .first<{ total: number; live_count: number }>();
+          return row || { total: 0, live_count: 0 };
+        })
+      : Promise.resolve({ total: 0, live_count: 0 }),
     canManageUsers
       ? runSafely("USERS_QUERY_FAILED", { total: 0, active: 0 }, async () => {
           const row = await db
@@ -190,26 +221,30 @@ adminDashboardRoutes.get("/dashboard", async (c) => {
           return row || { pending_count: 0 };
         })
       : Promise.resolve({ pending_count: 0 }),
-    runSafely("QUESTION_COUNTS_QUERY_FAILED", new Map<string, number>(), async () => {
-      const { results } = await db
-        .prepare("SELECT exam_id, COUNT(*) AS cnt FROM questions GROUP BY exam_id")
-        .all<{ exam_id: string; cnt: number }>();
-      const map = new Map<string, number>();
-      for (const row of results || []) {
-        if (row?.exam_id) map.set(row.exam_id, Number(row.cnt || 0));
-      }
-      return map;
-    }),
-    runSafely("TOPIC_COUNTS_QUERY_FAILED", new Map<string, number>(), async () => {
-      const { results } = await db
-        .prepare("SELECT exam_id, COUNT(*) AS cnt FROM exam_topics GROUP BY exam_id")
-        .all<{ exam_id: string; cnt: number }>();
-      const map = new Map<string, number>();
-      for (const row of results || []) {
-        if (row?.exam_id) map.set(row.exam_id, Number(row.cnt || 0));
-      }
-      return map;
-    }),
+    canViewExamCatalog
+      ? runSafely("QUESTION_COUNTS_QUERY_FAILED", new Map<string, number>(), async () => {
+          const { results } = await db
+            .prepare("SELECT exam_id, COUNT(*) AS cnt FROM questions GROUP BY exam_id")
+            .all<{ exam_id: string; cnt: number }>();
+          const map = new Map<string, number>();
+          for (const row of results || []) {
+            if (row?.exam_id) map.set(row.exam_id, Number(row.cnt || 0));
+          }
+          return map;
+        })
+      : Promise.resolve(new Map<string, number>()),
+    canViewExamCatalog
+      ? runSafely("TOPIC_COUNTS_QUERY_FAILED", new Map<string, number>(), async () => {
+          const { results } = await db
+            .prepare("SELECT exam_id, COUNT(*) AS cnt FROM exam_topics GROUP BY exam_id")
+            .all<{ exam_id: string; cnt: number }>();
+          const map = new Map<string, number>();
+          for (const row of results || []) {
+            if (row?.exam_id) map.set(row.exam_id, Number(row.cnt || 0));
+          }
+          return map;
+        })
+      : Promise.resolve(new Map<string, number>()),
   ]);
 
   const exams = examsResult.map((r) => {
@@ -270,12 +305,14 @@ adminDashboardRoutes.get("/dashboard", async (c) => {
     };
   });
 
-  const totalExams = Number(examsAgg.total || exams.length);
-  const draftExams = Number(examsAgg.draft_count || 0);
-  const publishedExams = Math.max(0, totalExams - draftExams);
-  const totalTests = Number(testsAgg.total || 0);
-  const liveTests = Number(testsAgg.live_count || 0);
-  const draftTests = Math.max(0, totalTests - liveTests);
+  const totalExams = canViewExamCatalog ? Number(examsAgg.total || 0) : 0;
+  const publishedExams = canViewExamCatalog ? Number(examsAgg.published_count || 0) : 0;
+  const draftExams = canViewExamCatalog ? Number(examsAgg.draft_count || 0) : 0;
+  const pausedExams = canViewExamCatalog ? Number(examsAgg.paused_count || 0) : 0;
+  const archivedExams = canViewExamCatalog ? Number(examsAgg.archived_count || 0) : 0;
+  const totalTests = canViewExamCatalog ? Number(testsAgg.total || 0) : 0;
+  const liveTests = canViewExamCatalog ? Number(testsAgg.live_count || 0) : 0;
+  const draftTests = canViewExamCatalog ? Math.max(0, totalTests - liveTests) : 0;
   const totalAttempts = Number(attemptsAgg.total || 0);
   const avgScorePct = Math.round(Number(attemptsAgg.avg_score || 0) * 10.0) / 10.0;
 
@@ -294,6 +331,8 @@ adminDashboardRoutes.get("/dashboard", async (c) => {
         totalExams,
         publishedExams,
         draftExams,
+        pausedExams,
+        archivedExams,
         totalTests,
         liveTests,
         draftTests,
@@ -656,7 +695,11 @@ adminDashboardRoutes.get("/search", async (c) => {
   const hasRight = (right: string) => perms.isOwner || rightSet.has(right);
 
   const canUsers = hasRight("manage_users");
-  const canExams = hasRight("manage_exams") || hasRight("manage_generated_tests") || hasRight("manage_questions");
+  const canExams =
+    hasRight("manage_exams") ||
+    hasRight("manage_syllabus") ||
+    hasRight("manage_generated_tests") ||
+    hasRight("manage_questions");
   const canQuestions = hasRight("manage_questions");
   const canBroadcasts = hasRight("send_broadcasts");
 

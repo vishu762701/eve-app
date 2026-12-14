@@ -106,3 +106,142 @@ export async function recordAdminAction(
   await stmt.run();
   return id;
 }
+
+export const AUDIT_LOG_SENTINEL_ACTION = "AUDIT_LOG_CLEARED";
+
+export const AUDIT_CATEGORY_PREDICATES: Record<string, string> = {
+  exams:
+    "(action_type LIKE 'EXAM_%' OR action_type LIKE 'TEST_%' OR action_type LIKE 'GENERATED_TEST_%' OR action_type LIKE 'QUESTION_%' OR action_type LIKE 'SYLLABUS_%' OR action_type LIKE 'GENERATE_%' OR action_type = 'ASSEMBLE_FROM_BANK' OR action_type = 'JOB_RETRIED')",
+  students:
+    "(action_type LIKE 'USER_%' OR action_type LIKE 'PREMIUM_%' OR action_type LIKE 'PAYMENT_%')",
+  content:
+    "(action_type LIKE 'POLL_%' OR action_type LIKE 'BROADCAST_%' OR action_type LIKE 'BANNER_%' OR action_type LIKE 'REPORT_%' OR action_type LIKE 'FLAGGED_%' OR action_type LIKE 'ANNOUNCEMENT_CHANNEL_%' OR action_type LIKE 'FEEDBACK_%' OR action_type LIKE 'APP_CONTENT_%' OR action_type = 'FLOATING_LINK_UPDATED')",
+};
+
+export interface ClearAuditLogInput {
+  category?: string;
+  typesRaw?: string;
+  olderThanDaysRaw?: string | number | null;
+  reason?: string;
+}
+
+export interface ClearAuditLogResult {
+  ok: boolean;
+  status?: 400;
+  code?: string;
+  error?: string;
+  deletedCount?: number;
+  sentinelId?: string;
+  olderThanDays?: number | null;
+  cutoffTs?: number | null;
+}
+
+/**
+ * Safely clears matching audit logs while preserving immutable AUDIT_LOG_CLEARED
+ * sentinel entries, honoring optional olderThanDays retention, and atomically
+ * recording a fresh AUDIT_LOG_CLEARED accountability entry.
+ */
+export async function clearAuditLogWithSentinel(
+  db: D1Database,
+  user: AuthUser,
+  input: ClearAuditLogInput
+): Promise<ClearAuditLogResult> {
+  const category = String(input.category || "").trim().toLowerCase();
+  const typesRaw = String(input.typesRaw || "").trim();
+  const reason = String(input.reason || "").trim().slice(0, 200);
+
+  let olderThanDays: number | null = null;
+  let cutoffTs: number | null = null;
+  if (input.olderThanDaysRaw !== undefined && input.olderThanDaysRaw !== null && String(input.olderThanDaysRaw).trim() !== "") {
+    const parsedDays = Number(input.olderThanDaysRaw);
+    if (!Number.isInteger(parsedDays) || parsedDays < 1 || parsedDays > 36500) {
+      return {
+        ok: false,
+        status: 400,
+        code: "INVALID_RETENTION_DAYS",
+        error: "olderThanDays must be an integer between 1 and 36500",
+      };
+    }
+    olderThanDays = parsedDays;
+    cutoffTs = Date.now() - parsedDays * 86_400_000;
+  }
+
+  const conditions: string[] = ["action_type != ?"];
+  const bindings: (string | number)[] = [AUDIT_LOG_SENTINEL_ACTION];
+  let scopeLabel = "all";
+  let parsedTypes: string[] | undefined;
+
+  if (typesRaw) {
+    const types = typesRaw
+      .split(",")
+      .map((t) => t.trim().toUpperCase())
+      .filter(Boolean);
+    if (types.length === 0 || types.length > 50 || types.some((t) => !/^[A-Z0-9_]{3,64}$/.test(t))) {
+      return { ok: false, status: 400, code: "INVALID_TYPES", error: "Invalid types parameter" };
+    }
+    if (types.includes(AUDIT_LOG_SENTINEL_ACTION)) {
+      return {
+        ok: false,
+        status: 400,
+        code: "CANNOT_DELETE_AUDIT_SENTINEL",
+        error: "AUDIT_LOG_CLEARED sentinel entries are immutable and cannot be deleted",
+      };
+    }
+    parsedTypes = types;
+    scopeLabel = `types:${types.length}`;
+    const placeholders = types.map(() => "?").join(",");
+    conditions.push(`action_type IN (${placeholders})`);
+    bindings.push(...types);
+  } else if (category && category !== "all") {
+    scopeLabel = category;
+    if (category === "system") {
+      conditions.push(`NOT (${AUDIT_CATEGORY_PREDICATES.exams} OR ${AUDIT_CATEGORY_PREDICATES.students} OR ${AUDIT_CATEGORY_PREDICATES.content})`);
+    } else if (AUDIT_CATEGORY_PREDICATES[category]) {
+      conditions.push(AUDIT_CATEGORY_PREDICATES[category]);
+    } else {
+      return { ok: false, status: 400, code: "INVALID_CATEGORY", error: "Invalid audit log category" };
+    }
+  }
+
+  if (cutoffTs !== null) {
+    conditions.push("timestamp < ?");
+    bindings.push(cutoffTs);
+  }
+
+  const whereSql = `WHERE ${conditions.join(" AND ")}`;
+  const countRow = await db
+    .prepare(`SELECT COUNT(*) AS cnt FROM admin_audit_log ${whereSql}`)
+    .bind(...bindings)
+    .first<{ cnt: number }>();
+  const expectedDeleted = Number(countRow?.cnt || 0);
+
+  const delStmt = db.prepare(`DELETE FROM admin_audit_log ${whereSql}`).bind(...bindings);
+  const descParts = [`Cleared ${expectedDeleted} audit log entry(ies) (${scopeLabel})`];
+  if (olderThanDays !== null) descParts.push(`older than ${olderThanDays}d`);
+  if (reason) descParts.push(`reason: ${reason}`);
+
+  const { id: sentinelId, stmt: auditStmt } = prepareAdminAuditLog(db, user, {
+    actionType: AUDIT_LOG_SENTINEL_ACTION,
+    description: descParts.join("; "),
+    targetType: "admin_audit_log",
+    targetId: scopeLabel,
+    metadata: {
+      category: category || "all",
+      ...(parsedTypes ? { types: parsedTypes } : {}),
+      ...(olderThanDays !== null ? { olderThanDays, cutoffTs } : {}),
+      ...(reason ? { reason } : {}),
+      deletedCount: expectedDeleted,
+    },
+  });
+
+  const results = await runBatch(db, [delStmt, auditStmt]);
+  const deletedCount = Number(results?.[0]?.meta?.changes ?? expectedDeleted);
+
+  return {
+    ok: true,
+    deletedCount,
+    sentinelId,
+    olderThanDays,
+    cutoffTs,
+  };
+}

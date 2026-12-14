@@ -28,7 +28,12 @@ import {
   VALID_AI_THINKING_LEVELS,
   validateGeminiModel,
 } from "../util/appConfig";
-import { prepareAdminAuditLog, runBatch } from "../util/auditLog";
+import {
+  AUDIT_CATEGORY_PREDICATES,
+  clearAuditLogWithSentinel,
+  prepareAdminAuditLog,
+  runBatch,
+} from "../util/auditLog";
 import {
   buildAvatarProxyUrl,
   detectAvatarImage,
@@ -64,15 +69,6 @@ const NATURAL_TEST_COMPARE = (a: { testNumber?: string; generatedAt?: number }, 
   const nb = mb ? Number(mb[mb.length - 1]) : Number.MAX_SAFE_INTEGER;
   if (na !== nb) return na - nb;
   return Number(a.generatedAt || 0) - Number(b.generatedAt || 0);
-};
-
-const AUDIT_CATEGORY_PREDICATES: Record<string, string> = {
-  exams:
-    "(action_type LIKE 'EXAM_%' OR action_type LIKE 'TEST_%' OR action_type LIKE 'GENERATED_TEST_%' OR action_type LIKE 'QUESTION_%' OR action_type LIKE 'SYLLABUS_%' OR action_type LIKE 'GENERATE_%' OR action_type = 'ASSEMBLE_FROM_BANK' OR action_type = 'JOB_RETRIED')",
-  students:
-    "(action_type LIKE 'USER_%' OR action_type LIKE 'PREMIUM_%' OR action_type LIKE 'PAYMENT_%')",
-  content:
-    "(action_type LIKE 'POLL_%' OR action_type LIKE 'BROADCAST_%' OR action_type LIKE 'BANNER_%' OR action_type LIKE 'REPORT_%' OR action_type LIKE 'FLAGGED_%' OR action_type LIKE 'ANNOUNCEMENT_CHANNEL_%' OR action_type LIKE 'FEEDBACK_%' OR action_type LIKE 'APP_CONTENT_%')",
 };
 
 /**
@@ -2122,17 +2118,35 @@ telegramMiniAppApi.get("/audit-log", async (c) => {
 
 telegramMiniAppApi.delete("/audit-log", async (c) => {
   const db = c.env.DB;
-  const category = String(c.req.query("category") || "all").toLowerCase();
-  let whereSql = "";
-  if (category && category !== "all") {
-    if (category === "system") {
-      whereSql = `WHERE NOT (${AUDIT_CATEGORY_PREDICATES.exams} OR ${AUDIT_CATEGORY_PREDICATES.students} OR ${AUDIT_CATEGORY_PREDICATES.content})`;
-    } else if (AUDIT_CATEGORY_PREDICATES[category]) {
-      whereSql = `WHERE ${AUDIT_CATEGORY_PREDICATES[category]}`;
-    }
+  const user = c.get("user");
+  const body = await c.req.json().catch(() => ({} as Record<string, unknown>));
+  const result = await clearAuditLogWithSentinel(db, user, {
+    category: String(c.req.query("category") || "all"),
+    typesRaw: c.req.query("types") || "",
+    olderThanDaysRaw:
+      c.req.query("olderThanDays") ??
+      (body && typeof body === "object" ? (body as any).olderThanDays : undefined),
+    reason:
+      c.req.query("reason") ??
+      (body && typeof body === "object" && typeof (body as any).reason === "string"
+        ? (body as any).reason
+        : "miniapp_clear"),
+  });
+  if (!result.ok) {
+    return c.json(
+      { success: false, ...(result.code ? { code: result.code } : {}), error: result.error || "Invalid request" },
+      result.status || 400
+    );
   }
-  const res = await db.prepare(`DELETE FROM admin_audit_log ${whereSql}`).run();
-  return c.json({ success: true, deletedCount: Number(res?.meta?.changes || 0) });
+  return c.json({
+    success: true,
+    deletedCount: result.deletedCount || 0,
+    data: {
+      deletedCount: result.deletedCount || 0,
+      sentinelId: result.sentinelId,
+      sentinelActionType: "AUDIT_LOG_CLEARED",
+    },
+  });
 });
 
 // Backwards-compatible alias for `/moderation`

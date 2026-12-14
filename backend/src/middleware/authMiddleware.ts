@@ -185,19 +185,36 @@ export async function requireAdmin(c: Context<{ Bindings: Env; Variables: { user
   return next();
 }
 
-export function requirePermission(permission: AdminRight) {
+export function requireAnyPermission(...permissions: AdminRight[]) {
   return async (c: Context<{ Bindings: Env; Variables: { user: AuthUser } }>, next: Next) => {
     const user = c.get("user");
     if (!user || !user.isAdmin) {
-      await recordSecurityEvent(c.env.DB, "admin_access_denied", "AUTHORIZATION", 403, c.req.path, `not_admin:${permission}`);
+      await recordSecurityEvent(
+        c.env.DB,
+        "admin_access_denied",
+        "AUTHORIZATION",
+        403,
+        c.req.path,
+        `not_admin:${permissions.join("|")}`
+      );
       return c.json({ success: false, code: "ADMIN_REQUIRED", error: "Admin privileges required" }, 403);
+    }
+
+    if (permissions.length === 0) {
+      return c.json({ success: false, code: "MISSING_PERMISSION", error: "Missing required permission" }, 403);
     }
 
     const perms = await getAdminPermissions(c.env.DB, user.email, c.env);
     if (perms) {
-      if (!perms.rights.includes(permission)) {
-        await recordSecurityEvent(c.env.DB, "admin_permission_denied", "AUTHORIZATION", 403, c.req.path, `missing:${permission}`);
-        return c.json({ success: false, code: "MISSING_PERMISSION", error: `Missing required permission: ${permission}` }, 403);
+      const hasAny = permissions.some((permission) => perms.rights.includes(permission));
+      if (!hasAny) {
+        const detail = permissions.length === 1 ? `missing:${permissions[0]}` : `missing_any:${permissions.join("|")}`;
+        const message =
+          permissions.length === 1
+            ? `Missing required permission: ${permissions[0]}`
+            : `Missing required permission: one of [${permissions.join(", ")}]`;
+        await recordSecurityEvent(c.env.DB, "admin_permission_denied", "AUTHORIZATION", 403, c.req.path, detail);
+        return c.json({ success: false, code: "MISSING_PERMISSION", error: message }, 403);
       }
       return next();
     }
@@ -206,4 +223,8 @@ export function requirePermission(permission: AdminRight) {
     // Tests must provide a real owner or explicit permissions, just like callers.
     return c.json({ success: false, code: "PERMISSIONS_UNVERIFIED", error: "Admin permissions could not be verified" }, 403);
   };
+}
+
+export function requirePermission(permission: AdminRight) {
+  return requireAnyPermission(permission);
 }

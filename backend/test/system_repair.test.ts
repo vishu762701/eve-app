@@ -174,6 +174,9 @@ test('analytics viewers cannot retry generation without generation permission', 
   assert.equal((await retry()).status, 404);
   db.sqlite.prepare('UPDATE admin_rights SET rights = ? WHERE email = ?')
     .run(JSON.stringify(['manage_generated_tests']), email);
+  assert.equal((await retry()).status, 404);
+  db.sqlite.prepare('UPDATE admin_rights SET rights = ? WHERE email = ?')
+    .run(JSON.stringify(['manage_exams']), email);
   assert.equal((await retry()).status, 403);
 });
 
@@ -762,8 +765,10 @@ test('GET /api/admin/dashboard aggregates metrics in one request with RBAC enfor
   assert.equal(payload.data.metrics.totalStudents, 2);
   assert.equal(payload.data.metrics.activeStudents, 1);
   assert.equal(payload.data.metrics.totalExams, 2);
-  assert.equal(payload.data.metrics.publishedExams, 1);
+  assert.equal(payload.data.metrics.publishedExams, 0);
   assert.equal(payload.data.metrics.draftExams, 1);
+  assert.equal(payload.data.metrics.pausedExams, 1);
+  assert.equal(payload.data.metrics.archivedExams, 0);
   assert.equal(payload.data.metrics.totalTests, 2);
   assert.equal(payload.data.metrics.liveTests, 1);
   assert.equal(payload.data.metrics.draftTests, 1);

@@ -5,11 +5,16 @@
 import { Hono } from "hono";
 import { parseAndValidateQuestions } from "../ai/generator";
 import { getAdminPermissions } from "../auth";
-import { requireAdmin, requirePermission } from "../middleware/authMiddleware";
+import { requireAdmin, requireAnyPermission, requirePermission } from "../middleware/authMiddleware";
 import { checkRateLimit } from "../middleware/rateLimiter";
 import { alertFlaggedQuestion } from "../services/telegramAdminAlerts";
 import { AuthUser, Env, GeneratedTestRow, QuestionReportRow, AdminAuditLogRow, QuestionRow } from "../types";
-import { prepareAdminAuditLog, recordAdminAction, runBatch } from "../util/auditLog";
+import {
+  clearAuditLogWithSentinel,
+  prepareAdminAuditLog,
+  recordAdminAction,
+  runBatch,
+} from "../util/auditLog";
 import { parseGeneratedQuestionId } from "./attempts";
 
 export const reportRoutes = new Hono<{ Bindings: Env; Variables: { user: AuthUser } }>();
@@ -750,7 +755,6 @@ adminModerationRoutes.put("/:kind/:id", async (c) => {
 // GET /api/admin/audit-log?range=today|7d|all&before=123456&admin=email&type=TYPE&q=search&limit=50
 // GET /api/admin/audit-log/types
 // ----------------------------------------------------------------------------
-adminAuditLogRoutes.use("*", requirePermission("view_analytics_logs"));
 
 const FORBIDDEN_METADATA_KEY_REGEX = /(token|secret|password|auth|answer|credential|phone|username|api_?key|secret_?key)/i;
 
@@ -781,7 +785,7 @@ function safeFormatMetadata(raw: any): Record<string, any> | null {
   return safe;
 }
 
-adminAuditLogRoutes.get("/types", async (c) => {
+adminAuditLogRoutes.get("/types", requireAnyPermission("view_analytics_logs", "manage_config_maintenance"), async (c) => {
   const db = c.env.DB;
   const { results } = await db
     .prepare("SELECT DISTINCT action_type FROM admin_audit_log ORDER BY action_type ASC")
@@ -790,7 +794,7 @@ adminAuditLogRoutes.get("/types", async (c) => {
   return c.json({ success: true, data: types });
 });
 
-adminAuditLogRoutes.post("/", async (c) => {
+adminAuditLogRoutes.post("/", requirePermission("view_analytics_logs"), async (c) => {
   const user = c.get("user");
   const body = await c.req.json().catch(() => ({}));
   const actionType = String(body.actionType || "").trim();
@@ -811,7 +815,7 @@ adminAuditLogRoutes.post("/", async (c) => {
   return c.json({ success: true, data: { id } }, 201);
 });
 
-adminAuditLogRoutes.get("/", async (c) => {
+adminAuditLogRoutes.get("/", requireAnyPermission("view_analytics_logs", "manage_config_maintenance"), async (c) => {
   const range = c.req.query("range")?.trim().toLowerCase() || "all";
   const beforeRaw = c.req.query("before")?.trim();
   const adminFilter = c.req.query("admin")?.trim().toLowerCase();
@@ -898,17 +902,8 @@ adminAuditLogRoutes.get("/", async (c) => {
   });
 });
 
-const AUDIT_CATEGORY_PREDICATES: Record<string, string> = {
-  exams:
-    "(action_type LIKE 'EXAM_%' OR action_type LIKE 'TEST_%' OR action_type LIKE 'GENERATED_TEST_%' OR action_type LIKE 'QUESTION_%' OR action_type LIKE 'SYLLABUS_%' OR action_type = 'JOB_RETRIED')",
-  students:
-    "(action_type LIKE 'USER_%' OR action_type LIKE 'PREMIUM_%' OR action_type LIKE 'PAYMENT_%')",
-  content:
-    "(action_type LIKE 'POLL_%' OR action_type LIKE 'BROADCAST_%' OR action_type LIKE 'BANNER_%' OR action_type LIKE 'REPORT_%' OR action_type LIKE 'FLAGGED_%' OR action_type LIKE 'ANNOUNCEMENT_CHANNEL_%' OR action_type LIKE 'FEEDBACK_%' OR action_type LIKE 'APP_CONTENT_%' OR action_type = 'FLOATING_LINK_UPDATED')",
-};
-
-// DELETE /api/admin/audit-log - Owner-only audit log clear (all, by category, or by types)
-adminAuditLogRoutes.delete("/", async (c) => {
+// DELETE /api/admin/audit-log - Owner-only audit log clear (all, by category, by types, or olderThanDays)
+adminAuditLogRoutes.delete("/", requirePermission("view_analytics_logs"), async (c) => {
   const user = c.get("user");
   const db = c.env.DB;
   const perms = await getAdminPermissions(db, user?.email, c.env);
@@ -916,38 +911,39 @@ adminAuditLogRoutes.delete("/", async (c) => {
     return c.json({ success: false, error: "Only the Owner can clear audit logs" }, 403);
   }
 
-  const category = (c.req.query("category") || "").trim().toLowerCase();
-  const typesRaw = (c.req.query("types") || "").trim();
+  const body = await c.req.json().catch(() => ({} as Record<string, unknown>));
+  const olderThanDaysRaw =
+    c.req.query("olderThanDays") ??
+    (body && typeof body === "object" ? (body as any).olderThanDays : undefined);
+  const reason =
+    c.req.query("reason") ??
+    (body && typeof body === "object" && typeof (body as any).reason === "string"
+      ? (body as any).reason
+      : "");
 
-  if (typesRaw) {
-    const types = typesRaw
-      .split(",")
-      .map((t) => t.trim().toUpperCase())
-      .filter(Boolean);
-    if (types.length === 0 || types.length > 50 || types.some((t) => !/^[A-Z0-9_]{3,64}$/.test(t))) {
-      return c.json({ success: false, error: "Invalid types parameter" }, 400);
-    }
-    const placeholders = types.map(() => "?").join(",");
-    const res = await db
-      .prepare(`DELETE FROM admin_audit_log WHERE action_type IN (${placeholders})`)
-      .bind(...types)
-      .run();
-    return c.json({ success: true, deletedCount: Number(res?.meta?.changes || 0) });
+  const result = await clearAuditLogWithSentinel(db, user, {
+    category: c.req.query("category") || "",
+    typesRaw: c.req.query("types") || "",
+    olderThanDaysRaw,
+    reason,
+  });
+  if (!result.ok) {
+    return c.json(
+      { success: false, ...(result.code ? { code: result.code } : {}), error: result.error || "Invalid request" },
+      result.status || 400
+    );
   }
 
-  if (category && category !== "all") {
-    let whereSql: string;
-    if (category === "system") {
-      whereSql = `NOT (${AUDIT_CATEGORY_PREDICATES.exams} OR ${AUDIT_CATEGORY_PREDICATES.students} OR ${AUDIT_CATEGORY_PREDICATES.content})`;
-    } else if (AUDIT_CATEGORY_PREDICATES[category]) {
-      whereSql = AUDIT_CATEGORY_PREDICATES[category];
-    } else {
-      return c.json({ success: false, error: "Invalid audit log category" }, 400);
-    }
-    const res = await db.prepare(`DELETE FROM admin_audit_log WHERE ${whereSql}`).bind().run();
-    return c.json({ success: true, deletedCount: Number(res?.meta?.changes || 0) });
-  }
-
-  const res = await db.prepare("DELETE FROM admin_audit_log").bind().run();
-  return c.json({ success: true, deletedCount: Number(res?.meta?.changes || 0) });
+  return c.json({
+    success: true,
+    deletedCount: result.deletedCount || 0,
+    data: {
+      deletedCount: result.deletedCount || 0,
+      sentinelId: result.sentinelId,
+      sentinelActionType: "AUDIT_LOG_CLEARED",
+      ...(result.olderThanDays !== null && result.olderThanDays !== undefined
+        ? { olderThanDays: result.olderThanDays, cutoffTs: result.cutoffTs }
+        : {}),
+    },
+  });
 });
