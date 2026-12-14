@@ -929,9 +929,29 @@ public class EveAdminChromeT7Test {
         assertEquals(subExam.id, sortable.get(0).id);
     }
 
+    private static void ensureTestApplicationLoader(Context context) {
+        org.telegram.messenger.ApplicationLoader.applicationContext = context;
+        org.telegram.messenger.ApplicationLoader.applicationHandler = new Handler(Looper.getMainLooper());
+        if (org.telegram.messenger.ApplicationLoader.applicationLoaderInstance == null) {
+            org.telegram.messenger.ApplicationLoader.applicationLoaderInstance = new org.telegram.messenger.ApplicationLoader() {
+                @Override
+                protected String onGetApplicationId() {
+                    return "com.eve.app";
+                }
+            };
+        }
+    }
+
     @Test
+    @Config(shadows = {
+            EveAdminLeaderboardThemeTest.ShadowConnectionsManager.class,
+            EveAdminLeaderboardThemeTest.ShadowMessagesStorage.class,
+            EveAdminLeaderboardThemeTest.ShadowLocalization.class,
+            EveAdminLeaderboardThemeTest.ShadowLocationController.class
+    })
     public void chromeTopSpace_accountsForTwoLineSubtitleAndMeasuredBarHeight() {
         Context context = ApplicationProvider.getApplicationContext();
+        ensureTestApplicationLoader(context);
         int barH = org.telegram.ui.ActionBar.ActionBar.getCurrentActionBarHeight();
         int oneLineSpace = EveAdminUiChrome.computeTopSpacePx(barH, false);
         int twoLineSpace = EveAdminUiChrome.computeTopSpacePx(barH, true);
@@ -956,8 +976,15 @@ public class EveAdminChromeT7Test {
     }
 
     @Test
+    @Config(shadows = {
+            EveAdminLeaderboardThemeTest.ShadowConnectionsManager.class,
+            EveAdminLeaderboardThemeTest.ShadowMessagesStorage.class,
+            EveAdminLeaderboardThemeTest.ShadowLocalization.class,
+            EveAdminLeaderboardThemeTest.ShadowLocationController.class
+    })
     public void navigationAndGlassGuards_blockTransitionsSwipesAndDoubleFinish() {
         Context context = ApplicationProvider.getApplicationContext();
+        ensureTestApplicationLoader(context);
         final java.util.concurrent.atomic.AtomicBoolean transitionInProgress = new java.util.concurrent.atomic.AtomicBoolean(false);
         final java.util.concurrent.atomic.AtomicBoolean swipeInProgress = new java.util.concurrent.atomic.AtomicBoolean(false);
         final View rootView = new View(context);
@@ -1042,8 +1069,15 @@ public class EveAdminChromeT7Test {
     }
 
     @Test
+    @Config(shadows = {
+            EveAdminLeaderboardThemeTest.ShadowConnectionsManager.class,
+            EveAdminLeaderboardThemeTest.ShadowMessagesStorage.class,
+            EveAdminLeaderboardThemeTest.ShadowLocalization.class,
+            EveAdminLeaderboardThemeTest.ShadowLocationController.class
+    })
     public void transitionRefreshGate_andOffMainThreadCache_deferCreateViewWork() throws Exception {
         Context context = ApplicationProvider.getApplicationContext();
+        ensureTestApplicationLoader(context);
 
         // 1. TransitionRefreshGate only fires on forward open animation end and cancels cleanly
         final java.util.concurrent.atomic.AtomicInteger gateRuns = new java.util.concurrent.atomic.AtomicInteger(0);
