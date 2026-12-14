@@ -93,6 +93,7 @@ public class EveAdminExamsFragment extends BaseFragment {
     private boolean selectionMode = false;
     private int statusFilter = TAB_ACTIVE;
     private int sortMode = SORT_MANUAL;
+    private boolean forbidden = false;
     private String errorText = "";
     private String searchQuery = "";
     private final Set<String> selectedIds = new LinkedHashSet<>();
@@ -103,6 +104,54 @@ public class EveAdminExamsFragment extends BaseFragment {
     private final EveAdminUiChrome.AutoSyncController autoSync = new EveAdminUiChrome.AutoSyncController(this::reload);
     private final EveAdminUiChrome.TransitionRefreshGate initialRefreshGate =
             new EveAdminUiChrome.TransitionRefreshGate(this::reload);
+
+    public static boolean canManageExamsCatalog(@Nullable EveAdminModels.AdminProfile profile) {
+        return EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_EXAMS);
+    }
+
+    public static boolean canAccessFreshness(@Nullable EveAdminModels.AdminProfile profile) {
+        return EveAdminUiChrome.hasAnyRight(profile,
+                EveAdminModels.RIGHT_MANAGE_EXAMS,
+                EveAdminModels.RIGHT_MANAGE_QUESTIONS);
+    }
+
+    public static boolean canAccessGeneratedTests(@Nullable EveAdminModels.AdminProfile profile) {
+        return EveAdminUiChrome.hasAnyRight(profile,
+                EveAdminModels.RIGHT_MANAGE_EXAMS,
+                EveAdminModels.RIGHT_MANAGE_GENERATED_TESTS);
+    }
+
+    public static boolean canAccessTopics(@Nullable EveAdminModels.AdminProfile profile) {
+        return EveAdminUiChrome.hasAnyRight(profile,
+                EveAdminModels.RIGHT_MANAGE_EXAMS,
+                EveAdminModels.RIGHT_MANAGE_SYLLABUS,
+                EveAdminModels.RIGHT_MANAGE_GENERATED_TESTS,
+                EveAdminModels.RIGHT_MANAGE_QUESTIONS);
+    }
+
+    private boolean canManageExams() {
+        return EveAdminUiChrome.hasCachedAdminRight(EveAdminModels.RIGHT_MANAGE_EXAMS);
+    }
+
+    private boolean canViewFreshness() {
+        return EveAdminUiChrome.hasAnyCachedAdminRight(
+                EveAdminModels.RIGHT_MANAGE_EXAMS,
+                EveAdminModels.RIGHT_MANAGE_QUESTIONS);
+    }
+
+    private boolean canOpenMockTests() {
+        return EveAdminUiChrome.hasAnyCachedAdminRight(
+                EveAdminModels.RIGHT_MANAGE_EXAMS,
+                EveAdminModels.RIGHT_MANAGE_GENERATED_TESTS);
+    }
+
+    private boolean canOpenTopics() {
+        return EveAdminUiChrome.hasAnyCachedAdminRight(
+                EveAdminModels.RIGHT_MANAGE_EXAMS,
+                EveAdminModels.RIGHT_MANAGE_SYLLABUS,
+                EveAdminModels.RIGHT_MANAGE_GENERATED_TESTS,
+                EveAdminModels.RIGHT_MANAGE_QUESTIONS);
+    }
 
     @Override
     public boolean onFragmentCreate() {
@@ -201,6 +250,7 @@ public class EveAdminExamsFragment extends BaseFragment {
                                 finishFragment();
                             }
                         } else if (id == MENU_ADD) {
+                            if (!canManageExams()) return;
                             if (reorderMode) {
                                 toggleReorderMode(false);
                                 return;
@@ -209,19 +259,19 @@ public class EveAdminExamsFragment extends BaseFragment {
                         } else if (id == SUB_SORT) {
                             showSmartSortSheet();
                         } else if (id == SUB_REORDER) {
-                            toggleReorderMode(!reorderMode);
+                            if (canManageExams()) toggleReorderMode(!reorderMode);
                         } else if (id == SUB_MULTI_SELECT) {
-                            startMultiSelectMode(null);
+                            if (canManageExams()) startMultiSelectMode(null);
                         } else if (id == SUB_FRESHNESS) {
-                            openFreshnessPicker();
+                            if (canViewFreshness()) openFreshnessPicker();
                         } else if (id == ACTION_BULK_LIVE) {
-                            applyBulkPublishMode("live");
+                            if (canManageExams()) applyBulkPublishMode("live");
                         } else if (id == ACTION_BULK_PAUSE) {
-                            applyBulkPublishMode("paused");
+                            if (canManageExams()) applyBulkPublishMode("paused");
                         } else if (id == ACTION_BULK_DRAFT) {
-                            applyBulkPublishMode("draft");
+                            if (canManageExams()) applyBulkPublishMode("draft");
                         } else if (id == ACTION_BULK_ARCHIVE) {
-                            applyBulkPublishMode("archived");
+                            if (canManageExams()) applyBulkPublishMode("archived");
                         }
                     }
                 },
@@ -231,9 +281,13 @@ public class EveAdminExamsFragment extends BaseFragment {
                     }
                 }
         );
+        final boolean allowManageExams = canManageExams();
+        final boolean allowFreshness = canViewFreshness();
         listView = chrome.listView;
-        listView.setReorderLongPressEnabled(true);
-        listView.listenReorder(this::handleExamsReorder);
+        listView.setReorderLongPressEnabled(allowManageExams);
+        if (allowManageExams) {
+            listView.listenReorder(this::handleExamsReorder);
+        }
         pinnedTabs = EveAdminUiChrome.attachPinnedTabs(
                 context,
                 chrome,
@@ -251,15 +305,17 @@ public class EveAdminExamsFragment extends BaseFragment {
         );
 
         if (simpleActionBar != null) {
-            SimpleActionBarMenu actionMode = simpleActionBar.createActionMode();
-            actionMode.addItem(ACTION_BULK_LIVE, R.drawable.msg_select, getResourceProvider())
-                    .setContentDescription("Publish Live");
-            actionMode.addItem(ACTION_BULK_PAUSE, R.drawable.msg_block, getResourceProvider())
-                    .setContentDescription("Pause");
-            actionMode.addItem(ACTION_BULK_DRAFT, R.drawable.msg_edit, getResourceProvider())
-                    .setContentDescription("Draft");
-            actionMode.addItem(ACTION_BULK_ARCHIVE, R.drawable.msg_archive, getResourceProvider())
-                    .setContentDescription("Archive");
+            if (allowManageExams) {
+                SimpleActionBarMenu actionMode = simpleActionBar.createActionMode();
+                actionMode.addItem(ACTION_BULK_LIVE, R.drawable.msg_select, getResourceProvider())
+                        .setContentDescription("Publish Live");
+                actionMode.addItem(ACTION_BULK_PAUSE, R.drawable.msg_block, getResourceProvider())
+                        .setContentDescription("Pause");
+                actionMode.addItem(ACTION_BULK_DRAFT, R.drawable.msg_edit, getResourceProvider())
+                        .setContentDescription("Draft");
+                actionMode.addItem(ACTION_BULK_ARCHIVE, R.drawable.msg_archive, getResourceProvider())
+                        .setContentDescription("Archive");
+            }
 
             SimpleActionBarMenu menu = simpleActionBar.createMenu();
             searchItem = menu.addItem(MENU_SEARCH, R.drawable.outline_header_search, getResourceProvider())
@@ -285,13 +341,19 @@ public class EveAdminExamsFragment extends BaseFragment {
                         }
                     });
             searchItem.setSearchFieldHint("Search exams or category");
-            addMenuItem = menu.addItem(MENU_ADD, R.drawable.msg_add, getResourceProvider());
+            if (allowManageExams) {
+                addMenuItem = menu.addItem(MENU_ADD, R.drawable.msg_add, getResourceProvider());
+            }
             moreMenuItem = menu.addItem(MENU_MORE, R.drawable.ic_ab_other, getResourceProvider());
             moreMenuItem.setContentDescription("Directory Options");
             moreMenuItem.addSubItem(SUB_SORT, R.drawable.menu_sort_date, "Smart Sort");
-            reorderSubItem = moreMenuItem.addSubItem(SUB_REORDER, R.drawable.msg_list, "Reorder Exams");
-            moreMenuItem.addSubItem(SUB_MULTI_SELECT, R.drawable.msg_select, "Select Multiple");
-            moreMenuItem.addSubItem(SUB_FRESHNESS, R.drawable.msg_stats, "Question Freshness");
+            if (allowManageExams) {
+                reorderSubItem = moreMenuItem.addSubItem(SUB_REORDER, R.drawable.msg_list, "Reorder Exams");
+                moreMenuItem.addSubItem(SUB_MULTI_SELECT, R.drawable.msg_select, "Select Multiple");
+            }
+            if (allowFreshness) {
+                moreMenuItem.addSubItem(SUB_FRESHNESS, R.drawable.msg_stats, "Question Freshness");
+            }
         }
 
         applyFilter();
@@ -353,6 +415,7 @@ public class EveAdminExamsFragment extends BaseFragment {
     public void reload() {
         if (destroyed) return;
         loading = exams.isEmpty() && repo.getCachedExamsCatalog() == null;
+        forbidden = false;
         errorText = "";
         if (loading) {
             updateList();
@@ -362,6 +425,7 @@ public class EveAdminExamsFragment extends BaseFragment {
             public void onSuccess(EveAdminRepository.ExamsCatalogData data) {
                 if (destroyed) return;
                 loading = false;
+                forbidden = false;
                 autoSync.markSynced();
                 if (data != null) {
                     exams = data.exams;
@@ -374,6 +438,7 @@ public class EveAdminExamsFragment extends BaseFragment {
             public void onError(String message, int httpStatus) {
                 if (destroyed) return;
                 loading = false;
+                forbidden = EveAdminUiChrome.isPermissionDenied(httpStatus, message);
                 autoSync.markSynced();
                 errorText = message != null ? message : "Failed to load exams.";
                 EveErrorReporter.reportAsyncFailure("EveAdminExamsFragment", "loadExamsCatalog", errorText, httpStatus);
@@ -572,11 +637,16 @@ public class EveAdminExamsFragment extends BaseFragment {
         }
         if (chrome != null) {
             if (!loading && exams.isEmpty() && !errorText.isEmpty()) {
-                chrome.showErrorState("Couldn't Load Exams", errorText, this::reload);
+                chrome.showErrorState(
+                        forbidden ? "Permission Required" : "Couldn't Load Exams",
+                        forbidden ? "Your admin role does not include permission to view the exam catalog." : errorText,
+                        this::reload);
             } else if (!loading && exams.isEmpty()) {
                 chrome.showEmptyState(
                         "No Exams Yet",
-                        "Tap + in the top bar to create your first exam.",
+                        canManageExams()
+                                ? "Tap + in the top bar to create your first exam."
+                                : "No exams available in catalog.",
                         StickerEmptyView.STICKER_TYPE_NO_CONTACTS,
                         null,
                         null);
@@ -758,27 +828,38 @@ public class EveAdminExamsFragment extends BaseFragment {
             updateList();
             return true;
         }
+        boolean allowManageExams = canManageExams();
         boolean canPublish = exam.isPaused() || exam.isArchived() || exam.isDraft();
         boolean hasSubs = exam.parentExamId.trim().isEmpty() && countSubExams(exam.id) > 0;
         ItemOptions options = ItemOptions.makeOptions(this, view);
         if (!hasSubs) {
-            options.add(R.drawable.msg_list, "Mock Tests", () ->
-                    EveAdminUiChrome.safePresentFragment(this, new EveAdminGeneratedTestsFragment(exam)));
-            options.add(R.drawable.msg_folders, "Topics & Topic Tests", () ->
-                    EveAdminUiChrome.safePresentFragment(this, new EveAdminExamTopicsFragment(exam, this::reload)));
-            options.add(R.drawable.msg_stats, "Question Freshness", () ->
-                    EveAdminUiChrome.safePresentFragment(this, new EveAdminQuestionFreshnessFragment(exam)));
+            if (canOpenMockTests()) {
+                options.add(R.drawable.msg_list, "Mock Tests", () ->
+                        EveAdminUiChrome.safePresentFragment(this, new EveAdminGeneratedTestsFragment(exam)));
+            }
+            if (canOpenTopics()) {
+                options.add(R.drawable.msg_folders, "Topics & Topic Tests", () ->
+                        EveAdminUiChrome.safePresentFragment(this, new EveAdminExamTopicsFragment(exam, this::reload)));
+            }
+            if (canViewFreshness()) {
+                options.add(R.drawable.msg_stats, "Question Freshness", () ->
+                        EveAdminUiChrome.safePresentFragment(this, new EveAdminQuestionFreshnessFragment(exam)));
+            }
         }
-        options.add(R.drawable.msg_edit, "Edit Settings", () ->
-                EveAdminUiChrome.safePresentFragment(this, EveAdminExamEditorFragment.forEditExam(exam, this::reload)));
-        options.add(R.drawable.msg_copy, "Clone / Duplicate", () ->
-                EveAdminUiChrome.safePresentFragment(this, EveAdminExamEditorFragment.forCloneExam(exam, this::reload)));
-        options.add(canPublish ? R.drawable.msg_select : R.drawable.msg_block,
-                canPublish ? "Publish Live" : "Pause Exam",
-                () -> quickToggleExamPublish(exam, canPublish ? "live" : "paused"));
+        if (allowManageExams) {
+            options.add(R.drawable.msg_edit, "Edit Settings", () ->
+                    EveAdminUiChrome.safePresentFragment(this, EveAdminExamEditorFragment.forEditExam(exam, this::reload)));
+            options.add(R.drawable.msg_copy, "Clone / Duplicate", () ->
+                    EveAdminUiChrome.safePresentFragment(this, EveAdminExamEditorFragment.forCloneExam(exam, this::reload)));
+            options.add(canPublish ? R.drawable.msg_select : R.drawable.msg_block,
+                    canPublish ? "Publish Live" : "Pause Exam",
+                    () -> quickToggleExamPublish(exam, canPublish ? "live" : "paused"));
+        }
         options.add(R.drawable.msg_openin, "Preview as Student", () -> previewExamAsStudent(exam));
-        options.add(R.drawable.msg_select, "Select Multiple", () -> startMultiSelectMode(exam));
-        options.add(R.drawable.msg_delete, "Delete Exam", true, () -> confirmDeleteExamWithUndo(exam));
+        if (allowManageExams) {
+            options.add(R.drawable.msg_select, "Select Multiple", () -> startMultiSelectMode(exam));
+            options.add(R.drawable.msg_delete, "Delete Exam", true, () -> confirmDeleteExamWithUndo(exam));
+        }
         options.show();
         return true;
     }

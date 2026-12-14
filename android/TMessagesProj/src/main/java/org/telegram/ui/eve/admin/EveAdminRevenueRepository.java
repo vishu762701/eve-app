@@ -86,6 +86,18 @@ public final class EveAdminRevenueRepository {
         return data != null ? data.optInt("deletedCount", 0) : 0;
     }
 
+    public int clearTestOrdersDryRun(String token) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("dryRun", true);
+        } catch (JSONException ignored) {
+            // Literal JSON key with boolean value cannot throw JSONException.
+        }
+        JSONObject root = core.client.postJsonRoot("/api/admin/premium/orders/clear-test", token, payload);
+        JSONObject data = root != null ? root.optJSONObject("data") : null;
+        return data != null ? data.optInt("wouldDeleteCount", 0) : 0;
+    }
+
     public EveAdminModels.PremiumConfigModel fetchPremiumConfig(String token) throws EveBackendClient.BackendException {
         JSONObject root = core.client.getJsonRoot("/api/admin/premium/config", token);
         return EveAdminModels.PremiumConfigModel.fromJson(root.optJSONObject("data"));
@@ -96,12 +108,18 @@ public final class EveAdminRevenueRepository {
     }
 
     public List<EveAdminModels.PaymentTransactionItem> fetchTransactions(String token, int limit, String statusFilter) throws EveBackendClient.BackendException {
+        return fetchTransactionsWithReconciliation(token, limit, statusFilter).transactions;
+    }
+
+    public EveAdminModels.TransactionsResult fetchTransactionsWithReconciliation(String token, int limit, String statusFilter) throws EveBackendClient.BackendException {
         String path = "/api/admin/premium/transactions?limit=" + Math.max(1, Math.min(limit, 200));
         if (statusFilter != null && !statusFilter.trim().isEmpty()) {
             path += "&status=" + EveAdminRepoCore.encode(statusFilter.trim().toUpperCase(Locale.US));
         }
         JSONObject root = core.client.getJsonRoot(path, token);
-        return EveAdminModels.PaymentTransactionItem.parseList(root.optJSONArray("data"));
+        List<EveAdminModels.PaymentTransactionItem> items = EveAdminModels.PaymentTransactionItem.parseList(root != null ? root.optJSONArray("data") : null);
+        EveAdminModels.TransactionReconciliation rec = EveAdminModels.TransactionReconciliation.fromJson(root != null ? root.optJSONObject("reconciliation") : null);
+        return new EveAdminModels.TransactionsResult(items, rec);
     }
 
     public List<EveAdminModels.PremiumUserItem> fetchPremiumUsers(String token) throws EveBackendClient.BackendException {

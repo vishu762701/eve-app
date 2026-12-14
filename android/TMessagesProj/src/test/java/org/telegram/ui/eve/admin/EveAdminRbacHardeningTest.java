@@ -1,0 +1,447 @@
+package org.telegram.ui.eve.admin;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+import android.app.Application;
+import android.content.Context;
+import android.os.Handler;
+import android.os.Looper;
+
+import androidx.test.core.app.ApplicationProvider;
+
+import org.json.JSONObject;
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.Shadows;
+import org.robolectric.annotation.Config;
+import org.telegram.messenger.ApplicationLoader;
+import org.telegram.messenger.UserConfig;
+import org.telegram.tgnet.TLRPC;
+import org.telegram.ui.Components.FlickerLoadingView;
+import org.telegram.ui.Components.UItem;
+import org.telegram.ui.Components.UniversalAdapter;
+import org.telegram.ui.eve.auth.EveAuthManager;
+import org.telegram.ui.eve.auth.EveBackendClient;
+import org.telegram.ui.eve.auth.EveTelegramSessionManager;
+import org.telegram.ui.eve.auth.EveUserProfile;
+
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Regression suite for Prompt 2 Android Admin RBAC fail-closed loading,
+ * authoritative exam aggregates, EveAdminConfig.isOwner semantics, granular
+ * screen gating, HTTP 403 UI handling, lifecycle safety, and dry-run order cleanup.
+ */
+@RunWith(RobolectricTestRunner.class)
+@Config(
+        sdk = 35,
+        manifest = Config.NONE,
+        application = Application.class,
+        shadows = {
+                EveAdminLeaderboardThemeTest.ShadowConnectionsManager.class,
+                EveAdminLeaderboardThemeTest.ShadowMessagesStorage.class,
+                EveAdminLeaderboardThemeTest.ShadowLocalization.class,
+                EveAdminLeaderboardThemeTest.ShadowLocationController.class,
+                EveAdminMission5FragmentsSmokeTest.ShadowResLottieMeta.class,
+                EveAdminMission5FragmentsSmokeTest.ShadowRLottieDrawable.class
+        }
+)
+public class EveAdminRbacHardeningTest {
+
+    @Before
+    public void setUp() {
+        Context appContext = ApplicationProvider.getApplicationContext();
+        ApplicationLoader.applicationContext = appContext;
+        ApplicationLoader.applicationHandler = new Handler(Looper.getMainLooper());
+    }
+
+    @After
+    public void tearDown() {
+        EveAdminRepository.getInstance().clearOnSignOut();
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+    }
+
+    private interface SessionScopedWork {
+        void run() throws Exception;
+    }
+
+    private void withSignedInAdminSession(EveUserProfile userProfile, EveAdminModels.DashboardSnapshot cachedSnapshot, SessionScopedWork work) throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        EveAuthManager auth = EveAuthManager.getInstance();
+        Field cachedProfileField = EveAuthManager.class.getDeclaredField("cachedProfile");
+        cachedProfileField.setAccessible(true);
+        Field initializedField = EveAuthManager.class.getDeclaredField("initialized");
+        initializedField.setAccessible(true);
+        Field cachedLoadedField = EveAuthManager.class.getDeclaredField("cachedProfileLoaded");
+        cachedLoadedField.setAccessible(true);
+        Field accountCacheField = EveAuthManager.class.getDeclaredField("accountProfileCache");
+        accountCacheField.setAccessible(true);
+
+        EveUserProfile prevProfile = (EveUserProfile) cachedProfileField.get(auth);
+        boolean prevInitialized = initializedField.getBoolean(auth);
+        boolean prevCachedLoaded = cachedLoadedField.getBoolean(auth);
+        @SuppressWarnings("unchecked")
+        Map<String, EveUserProfile> accountCache = (Map<String, EveUserProfile>) accountCacheField.get(auth);
+
+        EveAdminRepository repo = EveAdminRepository.getInstance();
+        repo.clearOnSignOut();
+        Field coreField = EveAdminRepository.class.getDeclaredField("core");
+        coreField.setAccessible(true);
+        EveAdminRepoCore core = (EveAdminRepoCore) coreField.get(repo);
+        Field snapshotField = EveAdminRepoCore.class.getDeclaredField("cachedSnapshot");
+        snapshotField.setAccessible(true);
+        Field snapshotAtField = EveAdminRepoCore.class.getDeclaredField("cachedSnapshotAtMs");
+        snapshotAtField.setAccessible(true);
+        Object prevSnapshot = snapshotField.get(core);
+        long prevSnapshotAt = snapshotAtField.getLong(core);
+
+        int prevSelected = UserConfig.selectedAccount;
+        UserConfig uc = UserConfig.getInstance(0);
+        TLRPC.TL_user tgUser = new TLRPC.TL_user();
+        tgUser.id = 770022L;
+        tgUser.first_name = userProfile != null ? userProfile.displayName : "Admin";
+        String accountKey = "tg_770022";
+        try {
+            UserConfig.selectedAccount = 0;
+            uc.setCurrentUser(tgUser);
+            if (userProfile != null) {
+                EveTelegramSessionManager.getInstance().bindEmailToAccountIfReal(0, userProfile.email);
+                context.getSharedPreferences("eve_auth_prefs", Context.MODE_PRIVATE)
+                        .edit()
+                        .putString("account_profile_json_" + accountKey, userProfile.toJson().toString())
+                        .commit();
+                accountCache.put(accountKey, userProfile);
+            }
+            initializedField.setBoolean(auth, true);
+            cachedLoadedField.setBoolean(auth, true);
+            cachedProfileField.set(auth, userProfile);
+            snapshotField.set(core, cachedSnapshot);
+            snapshotAtField.setLong(core, cachedSnapshot != null ? System.currentTimeMillis() : 0L);
+            work.run();
+        } finally {
+            snapshotField.set(core, prevSnapshot);
+            snapshotAtField.setLong(core, prevSnapshotAt);
+            EveTelegramSessionManager.getInstance().clearBoundEmailForAccount(0);
+            context.getSharedPreferences("eve_auth_prefs", Context.MODE_PRIVATE)
+                    .edit()
+                    .remove("account_profile_json_" + accountKey)
+                    .commit();
+            accountCache.remove(accountKey);
+            initializedField.setBoolean(auth, prevInitialized);
+            cachedLoadedField.setBoolean(auth, prevCachedLoaded);
+            cachedProfileField.set(auth, prevProfile);
+            UserConfig.selectedAccount = prevSelected;
+            uc.clearConfig();
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+        }
+    }
+
+    private static Object getField(Object target, String name) throws Exception {
+        Field f = target.getClass().getDeclaredField(name);
+        f.setAccessible(true);
+        return f.get(target);
+    }
+
+    private static void setField(Object target, String name, Object value) throws Exception {
+        Field f = target.getClass().getDeclaredField(name);
+        f.setAccessible(true);
+        f.set(target, value);
+    }
+
+    @Test
+    public void controlCenter_failClosedWithoutSnapshot_scopesSummary_andUsesSqlPublishedExams() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        EveAdminControlCenterActivity hub = new EveAdminControlCenterActivity();
+        hub.createSimpleActionBar(context);
+        hub.createView(context);
+        Method fillItems = EveAdminControlCenterActivity.class.getDeclaredMethod("fillItems", ArrayList.class, UniversalAdapter.class);
+        fillItems.setAccessible(true);
+
+        // 1. Loading & no snapshot -> only FlickerLoadingView skeletons, zero modules
+        setField(hub, "snapshot", null);
+        setField(hub, "loading", true);
+        setField(hub, "loadError", "");
+        ArrayList<UItem> loadingItems = new ArrayList<>();
+        fillItems.invoke(hub, loadingItems, null);
+        assertTrue(loadingItems.stream().anyMatch(u -> u.viewType == FlickerLoadingView.DIALOG_CELL_TYPE));
+        assertFalse(loadingItems.stream().anyMatch(u -> u.id >= 1101 && u.id < 2000));
+
+        // 2. Load error & no snapshot -> retry row shown, zero admin modules rendered
+        setField(hub, "loading", false);
+        setField(hub, "loadError", "HTTP 403 Forbidden");
+        setField(hub, "lastHttpStatus", 403);
+        ArrayList<UItem> errorItems = new ArrayList<>();
+        fillItems.invoke(hub, errorItems, null);
+        assertTrue("Retry action must be visible on error", errorItems.stream().anyMatch(u -> u.id == 1001));
+        assertFalse("Modules must stay hidden on load failure", errorItems.stream().anyMatch(u -> u.id >= 1101 && u.id < 2000));
+
+        // 3. Unknown module search access is fail-closed (false)
+        Method hasSearchAccess = EveAdminControlCenterActivity.class.getDeclaredMethod(
+                "hasModuleSearchAccess", int.class, EveAdminModels.AdminProfile.class);
+        hasSearchAccess.setAccessible(true);
+        EveAdminModels.AdminProfile owner = new EveAdminModels.AdminProfile(
+                "owner@example.com", true, "Owner", Collections.emptySet());
+        assertFalse((Boolean) hasSearchAccess.invoke(null, 999999, owner));
+        assertTrue((Boolean) hasSearchAccess.invoke(null, 1101, owner));
+
+        // 4. Authoritative SQL publishedExams used directly (ignores capped 100-item snapshot.exams list)
+        List<EveAdminModels.AdminExamItem> smallExamSample = Arrays.asList(
+                new EveAdminModels.AdminExamItem("ex-1", "Sample 1", "SSC", 60, 100, "M1", "0", "live", ""),
+                new EveAdminModels.AdminExamItem("ex-2", "Sample 2", "SSC", 60, 100, "M1", "0", "paused", "")
+        );
+        EveAdminModels.DashboardSnapshot largeCatalogSnapshot = new EveAdminModels.DashboardSnapshot(
+                owner, 1200, 30, 180, 142, 20, 10, 8,
+                300, 260, 40, 500, 490, 10, 8, 1990L, 1, 8, 0, 72.5,
+                smallExamSample, Collections.emptyList(), Collections.emptyList(),
+                false, false, Collections.emptyList(), 1700000000000L, 15L);
+        assertEquals(142, EveAdminControlCenterActivity.resolveActiveExamsCount(largeCatalogSnapshot));
+        assertEquals(10, largeCatalogSnapshot.pausedExams);
+        assertEquals(8, largeCatalogSnapshot.archivedExams);
+
+        JSONObject roundTrip = largeCatalogSnapshot.toCacheJson();
+        EveAdminModels.DashboardSnapshot parsed = EveAdminModels.DashboardSnapshot.fromDashboardJson(roundTrip, 0L);
+        assertNotNull(parsed);
+        assertEquals(142, parsed.publishedExams);
+        assertEquals(10, parsed.pausedExams);
+        assertEquals(8, parsed.archivedExams);
+
+        setField(hub, "loadError", "");
+        setField(hub, "lastHttpStatus", 200);
+        setField(hub, "snapshot", largeCatalogSnapshot);
+        ArrayList<UItem> ownerItems = new ArrayList<>();
+        fillItems.invoke(hub, ownerItems, null);
+        UItem examsRow = ownerItems.stream().filter(u -> u.id == 1101).findFirst().orElse(null);
+        assertNotNull(examsRow);
+        assertTrue("Exams subtitle must use SQL aggregate publishedExams (142), not sample count",
+                examsRow.subtext != null && examsRow.subtext.toString().startsWith("142 active"));
+
+        // 5. Role-scoped summary: analytics-only sees Students, not Exams; syllabus-only sees Exams, not Students
+        assertEquals("ana@eve.app • 1200 Students",
+                EveAdminControlCenterActivity.buildCompactSummary("ana@eve.app", largeCatalogSnapshot, false, true));
+        assertEquals("syl@eve.app • 180 Exams",
+                EveAdminControlCenterActivity.buildCompactSummary("syl@eve.app", largeCatalogSnapshot, true, false));
+        hub.onFragmentDestroy();
+    }
+
+    @Test
+    public void adminConfig_isOwner_strictlyRequiresOwnerFlag_whileKeepingAdminAccess() throws Exception {
+        EveUserProfile owner = new EveUserProfile(
+                "o1", "EV-1", "Owner", "owner@example.com", "", "google.com",
+                true, EveUserProfile.STATUS_ACTIVE, true, true, "own", "General", "", "", "", 1L, 1L, 1L, true);
+        EveUserProfile regularAdmin = new EveUserProfile(
+                "a1", "EV-2", "CoAdmin", "admin@example.com", "", "google.com",
+                true, EveUserProfile.STATUS_ACTIVE, true, false, "adm", "General", "", "", "", 1L, 1L, 1L, true);
+        EveUserProfile student = new EveUserProfile(
+                "s1", "EV-3", "Student", "student@example.com", "", "google.com",
+                true, EveUserProfile.STATUS_ACTIVE, false, false, "stu", "General", "", "", "", 1L, 1L, 1L, true);
+
+        assertTrue(EveAdminConfig.isOwner(owner));
+        assertFalse("Regular sub-admin must NOT satisfy EveAdminConfig.isOwner()", EveAdminConfig.isOwner(regularAdmin));
+        assertFalse(EveAdminConfig.isOwner(student));
+        assertFalse(EveAdminConfig.isOwner(null));
+
+        // When snapshot has not arrived yet, regular sub-admin must fail closed for cached right checks,
+        // while still retaining hasEvePremiumAccess() via isAdminAvailable().
+        withSignedInAdminSession(regularAdmin, null, () -> {
+            assertTrue(EveAdminConfig.isAdminAvailable());
+            assertTrue(EveAdminConfig.hasEvePremiumAccess());
+            assertFalse(EveAdminUiChrome.hasCachedAdminRight(EveAdminModels.RIGHT_MANAGE_EXAMS));
+        });
+    }
+
+    @Test
+    public void examsAndBroadcasts_andHealthScreens_enforceGranularRights_and403States() throws Exception {
+        EveAdminModels.AdminProfile syllabusOnly = new EveAdminModels.AdminProfile(
+                "syl@example.com", false, "Syllabus", new HashSet<>(Collections.singletonList(EveAdminModels.RIGHT_MANAGE_SYLLABUS)));
+        EveAdminModels.AdminProfile questionsOnly = new EveAdminModels.AdminProfile(
+                "q@example.com", false, "Questions", new HashSet<>(Collections.singletonList(EveAdminModels.RIGHT_MANAGE_QUESTIONS)));
+        EveAdminModels.AdminProfile genTestsOnly = new EveAdminModels.AdminProfile(
+                "gt@example.com", false, "Tests", new HashSet<>(Collections.singletonList(EveAdminModels.RIGHT_MANAGE_GENERATED_TESTS)));
+        EveAdminModels.AdminProfile configOnly = new EveAdminModels.AdminProfile(
+                "cfg@example.com", false, "Config", new HashSet<>(Collections.singletonList(EveAdminModels.RIGHT_MANAGE_CONFIG)));
+        EveAdminModels.AdminProfile moderatorOnly = new EveAdminModels.AdminProfile(
+                "mod@example.com", false, "Moderator", new HashSet<>(Collections.singletonList(EveAdminModels.RIGHT_MODERATE_FEEDBACK)));
+        EveAdminModels.AdminProfile broadcastsOnly = new EveAdminModels.AdminProfile(
+                "bc@example.com", false, "Announcer", new HashSet<>(Collections.singletonList(EveAdminModels.RIGHT_SEND_BROADCASTS)));
+
+        // Exams permission helpers
+        assertFalse(EveAdminExamsFragment.canManageExamsCatalog(syllabusOnly));
+        assertTrue(EveAdminExamsFragment.canAccessTopics(syllabusOnly));
+        assertTrue(EveAdminExamsFragment.canAccessTopics(questionsOnly));
+        assertTrue(EveAdminExamsFragment.canAccessTopics(genTestsOnly));
+        assertTrue(EveAdminExamsFragment.canAccessFreshness(questionsOnly));
+        assertFalse(EveAdminExamsFragment.canAccessFreshness(syllabusOnly));
+        assertTrue(EveAdminExamsFragment.canAccessGeneratedTests(genTestsOnly));
+        assertFalse(EveAdminExamsFragment.canAccessGeneratedTests(syllabusOnly));
+
+        // Broadcasts vs Quizzes helpers
+        assertFalse(EveAdminBroadcastsFragment.canSendBroadcasts(moderatorOnly));
+        assertTrue(EveAdminBroadcastsFragment.canModerateQuizzes(moderatorOnly));
+        assertTrue(EveAdminBroadcastsFragment.canSendBroadcasts(broadcastsOnly));
+        assertTrue(EveAdminBroadcastsFragment.canModerateQuizzes(broadcastsOnly));
+
+        // AI Health Probe helper matches Prompt 1 backend permissions (config | analytics | questions)
+        assertTrue(EveAdminSystemHealthFragment.canRunAiHealthProbe(configOnly));
+        assertTrue(EveAdminSystemHealthFragment.canRunAiHealthProbe(questionsOnly));
+        assertFalse(EveAdminSystemHealthFragment.canRunAiHealthProbe(moderatorOnly));
+
+        // Fragment UI checks with signed-in cached snapshot
+        EveUserProfile modUser = new EveUserProfile(
+                "m1", "EV-M1", "Moderator", "mod@example.com", "", "google.com",
+                true, EveUserProfile.STATUS_ACTIVE, true, false, "mod", "General", "", "", "", 1L, 1L, 1L, true);
+        EveAdminModels.DashboardSnapshot modSnapshot = new EveAdminModels.DashboardSnapshot(
+                moderatorOnly, 10, 1, 1, 1, 0, 1, 1, 0, 1, 1, 0, 0, 0L,
+                Collections.emptyList(), Collections.emptyList(), Collections.emptyList());
+
+        Context context = ApplicationProvider.getApplicationContext();
+        withSignedInAdminSession(modUser, modSnapshot, () -> {
+            EveAdminBroadcastsFragment bcFrag = new EveAdminBroadcastsFragment();
+            bcFrag.createSimpleActionBar(context);
+            bcFrag.createView(context);
+            Method fillBc = EveAdminBroadcastsFragment.class.getDeclaredMethod("fillItems", ArrayList.class, UniversalAdapter.class);
+            fillBc.setAccessible(true);
+            ArrayList<UItem> bcItems = new ArrayList<>();
+            fillBc.invoke(bcFrag, bcItems, null);
+            assertTrue("Moderator must see Manage Student Quizzes (104)", bcItems.stream().anyMatch(u -> u.id == 104));
+            assertFalse("Moderator must NOT see Announcements Channel link (108)", bcItems.stream().anyMatch(u -> u.id == 108));
+            assertFalse("Moderator must NOT see External TG Channel link (105)", bcItems.stream().anyMatch(u -> u.id == 105));
+            bcFrag.onFragmentDestroy();
+        });
+
+        EveUserProfile sylUser = new EveUserProfile(
+                "s2", "EV-S2", "Syllabus", "syl@example.com", "", "google.com",
+                true, EveUserProfile.STATUS_ACTIVE, true, false, "syl", "General", "", "", "", 1L, 1L, 1L, true);
+        EveAdminModels.DashboardSnapshot sylSnapshot = new EveAdminModels.DashboardSnapshot(
+                syllabusOnly, 10, 1, 1, 1, 0, 1, 1, 0, 1, 1, 0, 0, 0L,
+                Collections.emptyList(), Collections.emptyList(), Collections.emptyList());
+        withSignedInAdminSession(sylUser, sylSnapshot, () -> {
+            EveAdminExamsFragment examsFrag = new EveAdminExamsFragment();
+            examsFrag.createSimpleActionBar(context);
+            examsFrag.createView(context);
+            assertNull("Syllabus-only admin must NOT see + Add Exam menu button", getField(examsFrag, "addMenuItem"));
+            assertNull("Syllabus-only admin must NOT see Reorder sub-item", getField(examsFrag, "reorderSubItem"));
+            examsFrag.onFragmentDestroy();
+        });
+
+        // Insights fragment exposes AI Health for config-only and Generation Jobs for tests-only admins
+        EveAdminInsightsAndSystemFragment cfgInsights = new EveAdminInsightsAndSystemFragment(configOnly);
+        cfgInsights.createSimpleActionBar(context);
+        cfgInsights.createView(context);
+        setField(cfgInsights, "loading", false);
+        setField(cfgInsights, "appConfig", new EveAdminModels.AppConfigModel(1, false, "", "draft"));
+        Method fillInsights = EveAdminInsightsAndSystemFragment.class.getDeclaredMethod("fillItems", ArrayList.class, UniversalAdapter.class);
+        fillInsights.setAccessible(true);
+        ArrayList<UItem> cfgInsightItems = new ArrayList<>();
+        fillInsights.invoke(cfgInsights, cfgInsightItems, null);
+        assertTrue("Config admin must see AI Health Probe (302)", cfgInsightItems.stream().anyMatch(u -> u.id == 302));
+        assertFalse("Config admin must NOT see Service Health (301)", cfgInsightItems.stream().anyMatch(u -> u.id == 301));
+        cfgInsights.onFragmentDestroy();
+
+        // HTTP 403 UI state distinction
+        assertTrue(EveAdminUiChrome.isPermissionDenied(403, "Forbidden"));
+        assertTrue(EveAdminUiChrome.isPermissionDenied(400, "Permission denied by policy"));
+        assertFalse(EveAdminUiChrome.isPermissionDenied(500, "Database timeout"));
+
+        EveAdminSystemHealthFragment healthFrag = new EveAdminSystemHealthFragment(Collections.emptyList());
+        healthFrag.createSimpleActionBar(context);
+        healthFrag.createView(context);
+        setField(healthFrag, "loading", false);
+        setField(healthFrag, "forbidden", true);
+        setField(healthFrag, "errorText", "Permission denied");
+        Method fillHealth = EveAdminSystemHealthFragment.class.getDeclaredMethod("fillItems", ArrayList.class, UniversalAdapter.class);
+        fillHealth.setAccessible(true);
+        ArrayList<UItem> healthItems = new ArrayList<>();
+        fillHealth.invoke(healthFrag, healthItems, null);
+        UItem retryRow = healthItems.stream().filter(u -> u.id == 101).findFirst().orElse(null);
+        assertNotNull(retryRow);
+        assertEquals("Permission Required", retryRow.text.toString());
+        healthFrag.onFragmentDestroy();
+    }
+
+    @Test
+    public void studentDetail_runPremiumAction_isLifecycleSafeWhenDestroyed() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        EveAdminModels.AdminStudentItem student = EveAdminModels.AdminStudentItem.parseList(
+                new org.json.JSONArray().put(new JSONObject()
+                        .put("id", "stu-life")
+                        .put("email", "life@example.com")
+                        .put("displayName", "Lifecycle Student")))
+                .get(0);
+        EveAdminStudentDetailFragment frag = new EveAdminStudentDetailFragment(student, null);
+        frag.createSimpleActionBar(context);
+        frag.createView(context);
+        frag.onFragmentDestroy();
+
+        Method runPremiumAction = EveAdminStudentDetailFragment.class.getDeclaredMethod(
+                "runPremiumAction", String.class, EveAdminRepository.TokenWork.class, String.class);
+        runPremiumAction.setAccessible(true);
+
+        // Must NOT throw if onError or onSuccess executes after fragment destruction
+        runPremiumAction.invoke(frag, "Revoking...",
+                (EveAdminRepository.TokenWork) token -> {
+                    throw new EveBackendClient.BackendException(500, "Simulated backend error");
+                },
+                "Revoked");
+        runPremiumAction.invoke(frag, "Granting...",
+                (EveAdminRepository.TokenWork) token -> {},
+                "Granted");
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertTrue((Boolean) getField(frag, "destroyed"));
+    }
+
+    @Test
+    public void clearTestOrders_dryRunPreview_andReconciliationParsing_workCorrectly() throws Exception {
+        Map<String, String> recordedBodies = new HashMap<>();
+        EveBackendClient client = new EveBackendClient("https://eve-backend.anyqueairdrop.workers.dev", (method, url, token, body) -> {
+            recordedBodies.put(method + " " + url, body != null ? body : "");
+            if ("POST".equals(method) && url.endsWith("/api/admin/premium/orders/clear-test")) {
+                JSONObject req = new JSONObject(body != null ? body : "{}");
+                if (req.optBoolean("dryRun", false)) {
+                    return new EveBackendClient.HttpResponse(200,
+                            "{\"success\":true,\"data\":{\"dryRun\":true,\"wouldDeleteCount\":7}}");
+                }
+                return new EveBackendClient.HttpResponse(200,
+                        "{\"success\":true,\"data\":{\"deletedCount\":7}}");
+            }
+            if ("GET".equals(method) && url.contains("/api/admin/premium/transactions")) {
+                return new EveBackendClient.HttpResponse(200,
+                        "{\"success\":true,\"data\":[{\"orderId\":\"ord_1\",\"userEmail\":\"u@test.com\",\"planName\":\"Pro\",\"amount\":199,\"currency\":\"INR\",\"paymentMethod\":\"UPI\",\"status\":\"PAID\",\"createdAt\":1700000000000}],\"reconciliation\":{\"paid\":42,\"pending\":5,\"stalePending\":2,\"failed\":3,\"expired\":8,\"refunded\":1}}");
+            }
+            return new EveBackendClient.HttpResponse(200, "{\"success\":true}");
+        });
+
+        EveAdminRepository repo = new EveAdminRepository(client);
+        int wouldDelete = repo.clearTestOrdersDryRun("admin-jwt");
+        assertEquals(7, wouldDelete);
+        assertTrue(recordedBodies.get("POST https://eve-backend.anyqueairdrop.workers.dev/api/admin/premium/orders/clear-test")
+                .contains("\"dryRun\":true"));
+        assertEquals("Delete 7 sandbox/test orders? Real customer UPI/QR orders will not be affected.",
+                EveAdminPremiumHubFragment.buildClearTestOrdersConfirmMessage(wouldDelete));
+
+        EveAdminModels.TransactionsResult res = repo.fetchTransactionsWithReconciliation("admin-jwt", 200, "");
+        assertEquals(1, res.transactions.size());
+        assertEquals(42, res.reconciliation.paid);
+        assertEquals(5, res.reconciliation.pending);
+        assertEquals(2, res.reconciliation.stalePending);
+        assertEquals(3, res.reconciliation.failed);
+        assertEquals(8, res.reconciliation.expired);
+        assertEquals(1, res.reconciliation.refunded);
+        assertEquals("42 paid • 5 pending (2 stale) • 8 expired • 3 failed • 1 refunded",
+                EveAdminPremiumHubFragment.buildReconciliationSummary(res.reconciliation));
+    }
+}

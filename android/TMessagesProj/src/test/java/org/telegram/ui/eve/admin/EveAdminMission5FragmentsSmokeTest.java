@@ -283,10 +283,23 @@ public class EveAdminMission5FragmentsSmokeTest {
         assertNotNull(hub.createView(context));
         assertNotNull(hub.getListViewForSimpleGlass());
 
+        // Fail-closed: when snapshot is null, Control Center renders NO admin module rows
         setField(hub, "loading", false);
-        ArrayList<UItem> homeItems = new ArrayList<>();
+        ArrayList<UItem> preSnapshotItems = new ArrayList<>();
         Method fillItems = EveAdminControlCenterActivity.class.getDeclaredMethod("fillItems", ArrayList.class, UniversalAdapter.class);
         fillItems.setAccessible(true);
+        fillItems.invoke(hub, preSnapshotItems, null);
+        assertFalse("Pre-snapshot Control Center must remain fail-closed without module cells",
+                preSnapshotItems.stream().anyMatch(u -> u.id >= 1101 && u.id < 2000));
+
+        // Once verified snapshot arrives (with draftTests == 0), render 10 consolidated home module rows
+        EveAdminModels.AdminProfile ownerProfile = new EveAdminModels.AdminProfile(
+                "owner@example.com", true, "Owner", Collections.emptySet());
+        EveAdminModels.DashboardSnapshot baseSnapshot = new EveAdminModels.DashboardSnapshot(
+                ownerProfile, 10, 2, 3, 2, 1, 5, 5, 0, 20, 20, 1, 1, 199L,
+                Collections.emptyList(), Collections.emptyList(), Collections.emptyList());
+        setField(hub, "snapshot", baseSnapshot);
+        ArrayList<UItem> homeItems = new ArrayList<>();
         fillItems.invoke(hub, homeItems, null);
 
         List<String> headers = new ArrayList<>();
@@ -310,8 +323,6 @@ public class EveAdminMission5FragmentsSmokeTest {
         assertEquals("Expected 10 consolidated home module rows when pending review == 0", 10, moduleCells);
         assertFalse(homeItems.stream().anyMatch(u -> u.id == 1102 || u.id == 1103 || u.id == 1106 || u.id == 1107));
 
-        EveAdminModels.AdminProfile ownerProfile = new EveAdminModels.AdminProfile(
-                "owner@example.com", true, "Owner", Collections.emptySet());
         EveAdminModels.DashboardSnapshot withPendingSnapshot = new EveAdminModels.DashboardSnapshot(
                 ownerProfile, 10, 2, 3, 2, 1, 5, 3, 2, 20, 20, 1, 1, 199L,
                 Collections.emptyList(), Collections.emptyList(), Collections.emptyList());

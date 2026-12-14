@@ -62,6 +62,7 @@ public class EveAdminMaintenanceConfigFragment extends BaseFragment {
     private EveAdminModels.AppConfigModel config;
     private boolean loading = true;
     private boolean hasLoadedOnce = false;
+    private boolean forbidden = false;
     private String errorText = "";
     private boolean destroyed = false;
     private final EveAdminUiChrome.TransitionRefreshGate initialRefreshGate =
@@ -216,6 +217,7 @@ public class EveAdminMaintenanceConfigFragment extends BaseFragment {
                         if (destroyed) return;
                         loading = false;
                         hasLoadedOnce = true;
+                        forbidden = false;
                         errorText = "";
                         if (data != null) {
                             config = data;
@@ -230,9 +232,12 @@ public class EveAdminMaintenanceConfigFragment extends BaseFragment {
                     public void onError(String message, int httpStatus) {
                         if (destroyed) return;
                         loading = false;
+                        forbidden = EveAdminUiChrome.isPermissionDenied(httpStatus, message);
                         errorText = !TextUtils.isEmpty(message) ? message : "Unable to load app configuration.";
                         if (hasLoadedOnce) {
                             BulletinFactory.of(EveAdminMaintenanceConfigFragment.this).createErrorBulletin(errorText).show();
+                        } else if (simpleActionBar != null && forbidden) {
+                            simpleActionBar.setSubtitle("Permission required");
                         }
                         updateList();
                     }
@@ -246,7 +251,10 @@ public class EveAdminMaintenanceConfigFragment extends BaseFragment {
         }
         if (chrome != null) {
             if (!loading && !hasLoadedOnce && !errorText.isEmpty()) {
-                chrome.showErrorState("Couldn't Load Config", errorText, () -> reload(false));
+                chrome.showErrorState(
+                        forbidden ? "Permission Required" : "Couldn't Load Config",
+                        forbidden ? "Your admin role does not include permission to view or edit app config." : errorText,
+                        () -> reload(false));
             } else {
                 chrome.hideEmptyState();
             }
@@ -275,10 +283,11 @@ public class EveAdminMaintenanceConfigFragment extends BaseFragment {
                     ID_RETRY,
                     IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
                     R.drawable.msg_retry,
-                    "Retry Loading Settings",
+                    forbidden ? "Permission Required" : "Retry Loading Settings",
                     errorText,
                     "Retry"));
             items.add(UItem.asShadow(null));
+            return;
         }
 
         if (loading && !hasLoadedOnce) {
@@ -353,13 +362,17 @@ public class EveAdminMaintenanceConfigFragment extends BaseFragment {
                 "About",
                 "About EVE, Privacy Policy & Terms of Service",
                 "Open"));
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_HUB_CHANGE_HISTORY,
-                IconBackgroundColors.GRAY.top, IconBackgroundColors.GRAY.bottom,
-                R.drawable.msg_log,
-                "Change History",
-                "Audit log of configuration edits",
-                "View"));
+        if (EveAdminUiChrome.hasAnyCachedAdminRight(
+                EveAdminModels.RIGHT_VIEW_ANALYTICS_LOGS,
+                EveAdminModels.RIGHT_MANAGE_CONFIG)) {
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_HUB_CHANGE_HISTORY,
+                    IconBackgroundColors.GRAY.top, IconBackgroundColors.GRAY.bottom,
+                    R.drawable.msg_log,
+                    "Change History",
+                    "Audit log of configuration edits",
+                    "View"));
+        }
         items.add(UItem.asShadow(null));
     }
 
@@ -379,7 +392,11 @@ public class EveAdminMaintenanceConfigFragment extends BaseFragment {
         } else if (item.id == ID_HUB_LEGAL_COPY) {
             EveAdminUiChrome.safePresentFragment(this, new EveAdminConfigSubScreens.LegalCopyHubSubFragment());
         } else if (item.id == ID_HUB_CHANGE_HISTORY) {
-            EveAdminUiChrome.safePresentFragment(this, new EveAdminAuditLogFragment(true));
+            if (EveAdminUiChrome.hasAnyCachedAdminRight(
+                    EveAdminModels.RIGHT_VIEW_ANALYTICS_LOGS,
+                    EveAdminModels.RIGHT_MANAGE_CONFIG)) {
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminAuditLogFragment(true));
+            }
         }
     }
 

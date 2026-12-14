@@ -369,7 +369,7 @@ public class EveAdminChromeT7Test {
             java.lang.reflect.Method refreshMethod = EveAdminControlCenterActivity.class.getDeclaredMethod("refreshDashboard");
             refreshMethod.setAccessible(true);
             refreshMethod.invoke(activity);
-            assertFalse("Cached admin profile must suppress full-screen shimmer loading", loadingField.getBoolean(activity));
+            assertTrue("Missing snapshot must stay in fail-closed loading state even with cached profile", loadingField.getBoolean(activity));
         } finally {
             if (activity != null) {
                 try {

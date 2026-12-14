@@ -108,7 +108,8 @@ public class EveAdminControlCenterTest {
         assertEquals(37, snapshot.activeStudents);
         assertEquals(2, snapshot.totalExams);
         assertEquals(1, snapshot.publishedExams);
-        assertEquals(1, snapshot.draftExams);
+        assertEquals(0, snapshot.draftExams);
+        assertEquals(1, snapshot.pausedExams);
         assertEquals(2, snapshot.totalTests);
         assertEquals(1, snapshot.liveTests);
         assertEquals(1, snapshot.draftTests);

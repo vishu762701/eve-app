@@ -537,6 +537,10 @@ public final class EveAdminRepository {
         return revenue.clearTestOrders(token);
     }
 
+    public int clearTestOrdersDryRun(String token) throws EveBackendClient.BackendException {
+        return revenue.clearTestOrdersDryRun(token);
+    }
+
     public EveAdminModels.PremiumConfigModel fetchPremiumConfig(String token) throws EveBackendClient.BackendException {
         return revenue.fetchPremiumConfig(token);
     }
@@ -551,6 +555,10 @@ public final class EveAdminRepository {
 
     public List<EveAdminModels.PaymentTransactionItem> fetchTransactions(String token, int limit, String statusFilter) throws EveBackendClient.BackendException {
         return revenue.fetchTransactions(token, limit, statusFilter);
+    }
+
+    public EveAdminModels.TransactionsResult fetchTransactionsWithReconciliation(String token, int limit, String statusFilter) throws EveBackendClient.BackendException {
+        return revenue.fetchTransactionsWithReconciliation(token, limit, statusFilter);
     }
 
     public List<EveAdminModels.AdminMemberItem> fetchAdmins(String token) throws EveBackendClient.BackendException {

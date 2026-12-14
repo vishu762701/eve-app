@@ -390,7 +390,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
             repo.cancelDashboardCallback(activeCallback);
         }
         loadError = "";
-        loading = snapshot == null && EveAuthManager.getInstance().getCachedProfile() == null;
+        loading = snapshot == null || snapshot.adminProfile == null;
         if (loading) {
             updateList();
         }
@@ -485,9 +485,14 @@ public class EveAdminControlCenterActivity extends BaseFragment {
         EveAdminModels.AdminProfile profile = snapshot != null ? snapshot.adminProfile : null;
         boolean hasSnapshot = snapshot != null && profile != null;
 
-        if (loading && !hasSnapshot && loadError.isEmpty()) {
-            for (int i = 0; i < 6; i++) {
-                items.add(UItem.asFlicker(FlickerLoadingView.DIALOG_CELL_TYPE));
+        if (!hasSnapshot) {
+            // Fail-closed: never expose admin modules until verified permissions (hasSnapshot) are loaded.
+            if (loadError.isEmpty()) {
+                for (int i = 0; i < 6; i++) {
+                    items.add(UItem.asFlicker(FlickerLoadingView.DIALOG_CELL_TYPE));
+                }
+            } else if (needsAuthAction) {
+                items.add(UItem.asShadow("Sign in with an authorized admin account and tap Retry to load your verified permissions."));
             }
             return;
         }
@@ -497,20 +502,34 @@ public class EveAdminControlCenterActivity extends BaseFragment {
             return;
         }
 
+        boolean canAdmins = EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_ADMINS_RIGHTS);
+        boolean canAnalytics = EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_VIEW_ANALYTICS_LOGS);
+        boolean canAnnouncements = EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_SEND_BROADCASTS)
+                || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MODERATE_FEEDBACK);
+        boolean canExams = EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_EXAMS)
+                || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_SYLLABUS)
+                || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_GENERATED_TESTS)
+                || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_QUESTIONS);
+        boolean canGeneratedTests = EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_GENERATED_TESTS);
+        boolean canQuestions = EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_QUESTIONS);
+        boolean canBanners = EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_CONTENT);
+        boolean canModeration = EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MODERATE_FEEDBACK);
+        boolean canPremium = EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_PREMIUM);
+        boolean canStudents = EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_USERS);
+        boolean canConfig = EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_CONFIG);
+
         // Card 1: Top Compact Status Card (Owner Avatar + Name/Email + Role badge + summary)
         boolean isOwner = isOwnerProfile(profile, cached);
         String ownerDisplayName = cached != null && !TextUtils.isEmpty(cached.displayName)
                 ? cached.displayName
-                : (profile != null && !TextUtils.isEmpty(profile.customTitle) ? profile.customTitle : "EVE Administrator");
-        String ownerEmail = (profile != null && !TextUtils.isEmpty(profile.email)) ? profile.email : accountLabel;
+                : (!TextUtils.isEmpty(profile.customTitle) ? profile.customTitle : "EVE Administrator");
+        String ownerEmail = !TextUtils.isEmpty(profile.email) ? profile.email : accountLabel;
         String ownerPhoto = cached != null ? cached.photoUrl : "";
         String roleBadge = isOwner ? "Owner" : "Admin";
         int roleBadgeStyle = isOwner
                 ? EveAdminUiChrome.AvatarRowCell.BADGE_PURPLE
                 : EveAdminUiChrome.AvatarRowCell.BADGE_BLUE;
-        String compactSummary = hasSnapshot
-                ? (ownerEmail + " \u2022 " + snapshot.totalExams + " Exams \u2022 " + snapshot.totalStudents + " Students")
-                : ownerEmail;
+        String compactSummary = buildCompactSummary(ownerEmail, snapshot, canExams, canStudents || canAnalytics);
         items.add(EveAdminUiChrome.AvatarRowCell.Factory.of(
                 ID_OWNER_STATUS_CARD,
                 profile,
@@ -529,17 +548,17 @@ public class EveAdminControlCenterActivity extends BaseFragment {
         boolean maintenanceActive = effectiveCfg != null && effectiveCfg.maintenanceMode
                 && (effectiveCfg.maintenanceEndAt == 0L || effectiveCfg.maintenanceEndAt > nowMs);
         int minVer = effectiveCfg != null ? Math.max(1, effectiveCfg.minSupportedVersionCode) : 1;
-        boolean canOpenConfig = !hasSnapshot || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_CONFIG);
+        boolean canOpenConfig = canConfig;
         StringBuilder statusSub = new StringBuilder();
         if (maintenanceActive && effectiveCfg.maintenanceEndAt > nowMs) {
             statusSub.append("Ends ").append(EveAdminUiChrome.formatDateTime(effectiveCfg.maintenanceEndAt));
         } else {
             statusSub.append(maintenanceActive ? "Active" : "Online").append(" \u2022 Min v").append(minVer);
         }
-        if (hasSnapshot && snapshot.pendingReports > 0) {
+        if (canModeration && snapshot.pendingReports > 0) {
             statusSub.append(" \u2022 ").append(snapshot.pendingReports).append(" Flags");
         }
-        if (hasSnapshot && snapshot.pendingTransactions > 0) {
+        if (canPremium && snapshot.pendingTransactions > 0) {
             statusSub.append(" \u2022 ").append(snapshot.pendingTransactions).append(" Orders");
         }
         IconBackgroundColors statusBg = maintenanceActive ? IconBackgroundColors.RED : IconBackgroundColors.GREEN;
@@ -552,51 +571,20 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                 canOpenConfig ? (maintenanceActive ? "Active" : "Online") : (maintenanceActive ? "Maint" : "Live")));
         items.add(UItem.asShadow(null));
 
-        boolean canAdmins = !hasSnapshot || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_ADMINS_RIGHTS);
-        boolean canAnalytics = !hasSnapshot || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_VIEW_ANALYTICS_LOGS);
-        boolean canAnnouncements = !hasSnapshot
-                || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_SEND_BROADCASTS)
-                || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MODERATE_FEEDBACK);
-        boolean canExams = !hasSnapshot
-                || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_EXAMS)
-                || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_SYLLABUS)
-                || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_GENERATED_TESTS)
-                || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_QUESTIONS);
-        boolean canGeneratedTests = !hasSnapshot || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_GENERATED_TESTS);
-        boolean canQuestions = !hasSnapshot || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_QUESTIONS);
-        boolean canBanners = !hasSnapshot || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_CONTENT);
-        boolean canModeration = !hasSnapshot || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MODERATE_FEEDBACK);
-        boolean canPremium = !hasSnapshot || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_PREMIUM);
-        boolean canStudents = !hasSnapshot || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_USERS);
-        boolean canConfig = !hasSnapshot || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_CONFIG);
-
         // Card 1: Content & Exams (consolidated master Exams + conditional Pending Review)
         if (canExams || canGeneratedTests || canQuestions || canBanners || canAnnouncements || canConfig) {
             items.add(UItem.asHeader("Content & Exams"));
             if (canExams) {
-                int activeExamsCount = 0;
-                if (hasSnapshot) {
-                    if (!snapshot.exams.isEmpty()) {
-                        for (EveAdminModels.AdminExamItem ex : snapshot.exams) {
-                            if (ex != null && !ex.isDraft() && !ex.isArchived()) {
-                                activeExamsCount++;
-                            }
-                        }
-                    } else {
-                        activeExamsCount = snapshot.publishedExams;
-                    }
-                }
+                int activeExamsCount = resolveActiveExamsCount(snapshot);
                 items.add(SettingsActivity.SettingCell.Factory.of(
                         ID_MOD_EXAMS,
                         IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
                         R.drawable.msg_folders,
                         "Exams",
-                        hasSnapshot
-                                ? (activeExamsCount + " active \u2022 " + snapshot.totalTests + " tests \u2022 Topics & Autopilot")
-                                : "Exams, tests, topics & autopilot",
-                        hasSnapshot ? String.valueOf(snapshot.totalExams) : null));
+                        activeExamsCount + " active \u2022 " + snapshot.totalTests + " tests \u2022 Topics & Autopilot",
+                        String.valueOf(snapshot.totalExams)));
             }
-            if (canGeneratedTests && hasSnapshot) {
+            if (canGeneratedTests) {
                 int pendingReviewCount = 0;
                 if (!snapshot.generatedTests.isEmpty()) {
                     for (EveAdminModels.AdminGeneratedTestItem t : snapshot.generatedTests) {
@@ -739,7 +727,8 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                 startAdminSignIn();
                 break;
             case ID_STATUS_CHIP_ROW:
-                if (snapshot == null || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_CONFIG)) {
+                if (snapshot != null && snapshot.adminProfile != null
+                        && EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_CONFIG)) {
                     openMaintenanceEditor();
                 }
                 break;
@@ -1023,8 +1012,29 @@ public class EveAdminControlCenterActivity extends BaseFragment {
             case ID_MOD_AUDIT:
                 return EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_VIEW_ANALYTICS_LOGS);
             default:
-                return true;
+                return false;
         }
+    }
+
+    public static int resolveActiveExamsCount(@Nullable EveAdminModels.DashboardSnapshot snapshot) {
+        return snapshot != null ? Math.max(0, snapshot.publishedExams) : 0;
+    }
+
+    public static String buildCompactSummary(
+            @NonNull String ownerEmail,
+            @Nullable EveAdminModels.DashboardSnapshot snapshot,
+            boolean canExams,
+            boolean canStudentsOrAnalytics) {
+        StringBuilder sb = new StringBuilder(ownerEmail);
+        if (snapshot != null) {
+            if (canExams) {
+                sb.append(" \u2022 ").append(snapshot.totalExams).append(" Exams");
+            }
+            if (canStudentsOrAnalytics) {
+                sb.append(" \u2022 ").append(snapshot.totalStudents).append(" Students");
+            }
+        }
+        return sb.toString();
     }
 
     private void handleGlobalSearchClick(int id) {

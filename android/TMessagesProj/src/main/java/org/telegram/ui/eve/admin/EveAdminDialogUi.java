@@ -525,12 +525,14 @@ public final class EveAdminDialogUi {
             BulletinFactory.of(fragment).createSimpleBulletin(R.raw.info, "No recent generation jobs.").show();
             return;
         }
+        final boolean canRetryJobs = EveAdminUiChrome.hasCachedAdminRight(EveAdminModels.RIGHT_MANAGE_GENERATED_TESTS);
         CharSequence[] labels = new CharSequence[generationJobs.size()];
         int[] icons = new int[generationJobs.size()];
         for (int i = 0; i < generationJobs.size(); i++) {
             EveAdminModels.GenerationJobItem j = generationJobs.get(i);
-            labels[i] = "[" + j.status + "] " + j.examId + (j.retryable ? " (Tap to Retry)" : "");
-            icons[i] = j.retryable ? R.drawable.msg_retry : R.drawable.msg_info;
+            boolean showRetry = j.retryable && canRetryJobs;
+            labels[i] = "[" + j.status + "] " + j.examId + (showRetry ? " (Tap to Retry)" : "");
+            icons[i] = showRetry ? R.drawable.msg_retry : R.drawable.msg_info;
         }
         showIconActionSheet(
                 fragment,
@@ -539,7 +541,7 @@ public final class EveAdminDialogUi {
                 icons,
                 idx -> {
                     EveAdminModels.GenerationJobItem j = generationJobs.get(idx);
-                    if (!j.retryable) {
+                    if (!j.retryable || !canRetryJobs) {
                         showTextDialog(fragment, "Job " + j.id, "Status: " + j.status + "\nCategory: " + j.errorCategory);
                         return;
                     }

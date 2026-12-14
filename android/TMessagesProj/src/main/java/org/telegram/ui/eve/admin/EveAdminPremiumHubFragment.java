@@ -12,6 +12,7 @@ import android.app.Activity;
 import android.content.Context;
 import android.view.View;
 
+import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import org.telegram.messenger.LocaleController;
@@ -44,6 +45,7 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
     private static final int ID_REV_SUMMARY = 104;
     private static final int ID_REV_14D = 105;
     private static final int ID_RETRY_COUNTS = 106;
+    private static final int ID_RECONCILIATION = 107;
     private static final int ID_RESET_DEMO_PLAN = 201;
     private static final int ID_CLEAR_TEST_ORDERS = 202;
 
@@ -61,6 +63,7 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
     private int pendingOrdersCount = -1;
     private int totalOrdersCount = -1;
     @Nullable private EveAdminModels.RevenueAnalyticsData revenueData;
+    @Nullable private EveAdminModels.TransactionReconciliation reconciliationData;
 
     @Override
     public boolean onFragmentCreate() {
@@ -160,13 +163,21 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
         final int pendingOrd;
         final int totalOrd;
         @Nullable final EveAdminModels.RevenueAnalyticsData revenue;
+        @Nullable final EveAdminModels.TransactionReconciliation reconciliation;
 
-        HubSummary(int activeSubs, int totalSubs, int pendingOrd, int totalOrd, @Nullable EveAdminModels.RevenueAnalyticsData revenue) {
+        HubSummary(
+                int activeSubs,
+                int totalSubs,
+                int pendingOrd,
+                int totalOrd,
+                @Nullable EveAdminModels.RevenueAnalyticsData revenue,
+                @Nullable EveAdminModels.TransactionReconciliation reconciliation) {
             this.activeSubs = activeSubs;
             this.totalSubs = totalSubs;
             this.pendingOrd = pendingOrd;
             this.totalOrd = totalOrd;
             this.revenue = revenue;
+            this.reconciliation = reconciliation;
         }
     }
 
@@ -189,6 +200,9 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
                 if (counts.revenue != null) {
                     revenueData = counts.revenue;
                 }
+                if (counts.reconciliation != null) {
+                    reconciliationData = counts.reconciliation;
+                }
                 if (chrome != null) {
                     chrome.hideEmptyState();
                 }
@@ -210,6 +224,7 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
             int pending = 0;
             int totalOrd = 0;
             EveAdminModels.RevenueAnalyticsData rev = null;
+            EveAdminModels.TransactionReconciliation rec = null;
             try {
                 List<EveAdminModels.PremiumUserItem> subs = repo.fetchPremiumUsers(token);
                 totalSubs = subs != null ? subs.size() : 0;
@@ -221,9 +236,13 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
             } catch (Throwable ignored) {
             }
             try {
-                List<EveAdminModels.PaymentTransactionItem> orders = repo.fetchTransactions(token, 200, "");
+                EveAdminModels.TransactionsResult txResult = repo.fetchTransactionsWithReconciliation(token, 200, "");
+                List<EveAdminModels.PaymentTransactionItem> orders = txResult != null ? txResult.transactions : null;
+                rec = txResult != null ? txResult.reconciliation : null;
                 totalOrd = orders != null ? orders.size() : 0;
-                if (orders != null) {
+                if (rec != null && rec.pending > 0) {
+                    pending = rec.pending;
+                } else if (orders != null) {
                     for (EveAdminModels.PaymentTransactionItem o : orders) {
                         String st = o.status != null ? o.status.toUpperCase(Locale.US) : "";
                         if ("PENDING".equals(st) || "CREATED".equals(st)) {
@@ -237,7 +256,7 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
                 rev = repo.fetchRevenueAnalytics(token);
             } catch (Throwable ignored) {
             }
-            repo.postSuccess(cb, new HubSummary(active, totalSubs, pending, totalOrd, rev));
+            repo.postSuccess(cb, new HubSummary(active, totalSubs, pending, totalOrd, rev, rec));
         });
     }
 
@@ -267,15 +286,23 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
                 "Grant, extend, inspect expiry or revoke access",
                 subsBadge
         ));
-        String ordersBadge = pendingOrdersCount >= 0
-                ? (pendingOrdersCount > 0 ? pendingOrdersCount + " pending" : totalOrdersCount + " total")
-                : null;
+        String ordersBadge;
+        if (reconciliationData != null && reconciliationData.stalePending > 0) {
+            ordersBadge = reconciliationData.stalePending + " stale";
+        } else if (pendingOrdersCount >= 0) {
+            ordersBadge = pendingOrdersCount > 0 ? pendingOrdersCount + " pending" : totalOrdersCount + " total";
+        } else {
+            ordersBadge = null;
+        }
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_PAYMENT_ORDERS,
                 IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
                 R.drawable.msg_payment_card,
                 "Payment Orders",
-                "Order history, failure reasons & CSV export",
+                reconciliationData != null && reconciliationData.stalePending > 0
+                        ? String.format(Locale.US, "%d pending (%d stale) • Order history & CSV export",
+                                reconciliationData.pending, reconciliationData.stalePending)
+                        : "Order history, failure reasons & CSV export",
                 ordersBadge
         ));
         items.add(UItem.asShadow("Payments from UPI/QR are processed asynchronously via payment provider webhooks."));
@@ -317,6 +344,18 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
                             revenueData.last7dRevenueInr, revenueData.last30dRevenueInr, revenueData.orderSuccessRatePct),
                     "Breakdown"
             ));
+            if (reconciliationData != null) {
+                boolean hasStale = reconciliationData.stalePending > 0;
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        ID_RECONCILIATION,
+                        hasStale ? IconBackgroundColors.ORANGE.top : IconBackgroundColors.GREEN.top,
+                        hasStale ? IconBackgroundColors.ORANGE.bottom : IconBackgroundColors.GREEN.bottom,
+                        R.drawable.msg_info,
+                        "Order Reconciliation",
+                        buildReconciliationSummary(reconciliationData),
+                        hasStale ? (reconciliationData.stalePending + " stale") : "Synced"
+                ));
+            }
             items.add(UItem.asShadow("Tap 14-Day Revenue above for daily paid order totals."));
         }
 
@@ -334,7 +373,7 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
                 IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
                 R.drawable.msg_delete,
                 "Clear Test Orders",
-                "Remove sandbox and incomplete test payment orders",
+                "Preview and remove sandbox/test payment orders",
                 busyCleanup ? "..." : "Clear"
         ));
         items.add(UItem.asShadow("Cleanup actions require confirmation and are recorded in the admin audit log."));
@@ -348,7 +387,7 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
             EveAdminUiChrome.safePresentFragment(this, new EveAdminPremiumConfigFragment());
         } else if (item.id == ID_SUBSCRIBERS) {
             EveAdminUiChrome.safePresentFragment(this, new EveAdminPremiumUsersFragment());
-        } else if (item.id == ID_PAYMENT_ORDERS) {
+        } else if (item.id == ID_PAYMENT_ORDERS || item.id == ID_RECONCILIATION) {
             EveAdminUiChrome.safePresentFragment(this, new EveAdminPaymentsFragment());
         } else if (item.id == ID_RETRY_COUNTS) {
             loadLiveCounts();
@@ -421,18 +460,61 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
         showDialog(resetBuilder.create());
     }
 
+    public static String buildReconciliationSummary(@NonNull EveAdminModels.TransactionReconciliation rec) {
+        return String.format(Locale.US, "%d paid \u2022 %d pending (%d stale) \u2022 %d expired \u2022 %d failed \u2022 %d refunded",
+                rec.paid, rec.pending, rec.stalePending, rec.expired, rec.failed, rec.refunded);
+    }
+
+    public static String buildClearTestOrdersConfirmMessage(int wouldDeleteCount) {
+        return "Delete " + Math.max(0, wouldDeleteCount)
+                + " sandbox/test orders? Real customer UPI/QR orders will not be affected.";
+    }
+
     private void confirmClearTestOrders() {
         Activity act = getParentActivity();
-        if (act == null || busyCleanup) return;
+        if (act == null || busyCleanup || destroyed) return;
+        busyCleanup = true;
+        updateList();
+        EveAdminRepository.ResultCallback<Integer> dryRunCb = new EveAdminRepository.ResultCallback<Integer>() {
+            @Override
+            public void onSuccess(Integer wouldDelete) {
+                if (destroyed || isFragmentFinishing() || getParentActivity() == null) return;
+                busyCleanup = false;
+                updateList();
+                int count = wouldDelete != null ? Math.max(0, wouldDelete) : 0;
+                if (count == 0) {
+                    BulletinFactory.of(EveAdminPremiumHubFragment.this)
+                            .createSimpleBulletin(R.raw.info, "No sandbox/test orders to clear. Real customer orders are protected.")
+                            .show();
+                    return;
+                }
+                showClearTestOrdersConfirmationDialog(count);
+            }
+
+            @Override
+            public void onError(String message, int httpStatus) {
+                if (destroyed || isFragmentFinishing() || getParentActivity() == null) return;
+                busyCleanup = false;
+                updateList();
+                BulletinFactory.of(EveAdminPremiumHubFragment.this)
+                        .createErrorBulletin(message != null ? message : "Unable to preview test orders.").show();
+            }
+        };
+        repo.runWithAdminToken(dryRunCb, token -> repo.postSuccess(dryRunCb, repo.clearTestOrdersDryRun(token)));
+    }
+
+    private void showClearTestOrdersConfirmationDialog(int wouldDeleteCount) {
+        Activity act = getParentActivity();
+        if (act == null || busyCleanup || destroyed) return;
         AlertDialog.Builder builder = new AlertDialog.Builder(act, getResourceProvider())
                 .setTitle("Clear Test Orders?")
-                .setMessage("Delete sandbox and incomplete (Created, Pending, Expired, Failed) test payment orders? Verified paid UPI orders will be preserved. This action is logged to the audit log.")
+                .setMessage(buildClearTestOrdersConfirmMessage(wouldDeleteCount))
                 .setPositiveButton("Clear Orders", (d, w) -> {
                     busyCleanup = true;
                     updateList();
                     EveAdminRepository.ResultCallback<Integer> cb = new EveAdminRepository.ResultCallback<Integer>() {
                         @Override public void onSuccess(Integer deleted) {
-                            if (destroyed) return;
+                            if (destroyed || isFragmentFinishing() || getParentActivity() == null) return;
                             busyCleanup = false;
                             int count = deleted != null ? deleted : 0;
                             loadLiveCounts();
@@ -442,7 +524,7 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
                         }
 
                         @Override public void onError(String message, int httpStatus) {
-                            if (destroyed) return;
+                            if (destroyed || isFragmentFinishing() || getParentActivity() == null) return;
                             busyCleanup = false;
                             updateList();
                             BulletinFactory.of(EveAdminPremiumHubFragment.this)

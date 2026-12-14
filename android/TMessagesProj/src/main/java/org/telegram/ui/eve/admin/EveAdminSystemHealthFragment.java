@@ -45,6 +45,7 @@ public class EveAdminSystemHealthFragment extends BaseFragment {
     private String searchQuery = "";
     private boolean loading;
     private boolean probingAi;
+    private boolean forbidden;
     private boolean destroyed;
     private String errorText = "";
     private final EveAdminUiChrome.AutoSyncController autoSync = new EveAdminUiChrome.AutoSyncController(this::reload);
@@ -54,6 +55,20 @@ public class EveAdminSystemHealthFragment extends BaseFragment {
     public EveAdminSystemHealthFragment(@Nullable List<EveAdminModels.SystemServiceStatus> initialStatuses) {
         this.serviceStatuses = initialStatuses != null ? new ArrayList<>(initialStatuses) : new ArrayList<>();
         this.loading = this.serviceStatuses.isEmpty();
+    }
+
+    public static boolean canRunAiHealthProbe(@Nullable EveAdminModels.AdminProfile profile) {
+        return EveAdminUiChrome.hasAnyRight(profile,
+                EveAdminModels.RIGHT_MANAGE_CONFIG,
+                EveAdminModels.RIGHT_VIEW_ANALYTICS_LOGS,
+                EveAdminModels.RIGHT_MANAGE_QUESTIONS);
+    }
+
+    private boolean canProbeAi() {
+        return EveAdminUiChrome.hasAnyCachedAdminRight(
+                EveAdminModels.RIGHT_MANAGE_CONFIG,
+                EveAdminModels.RIGHT_VIEW_ANALYTICS_LOGS,
+                EveAdminModels.RIGHT_MANAGE_QUESTIONS);
     }
 
     @Override
@@ -187,6 +202,7 @@ public class EveAdminSystemHealthFragment extends BaseFragment {
     private void reload() {
         if (destroyed) return;
         loading = serviceStatuses.isEmpty();
+        forbidden = false;
         errorText = "";
         if (loading) {
             updateList();
@@ -197,6 +213,7 @@ public class EveAdminSystemHealthFragment extends BaseFragment {
                     public void onSuccess(List<EveAdminModels.SystemServiceStatus> data) {
                         if (destroyed) return;
                         loading = false;
+                        forbidden = false;
                         errorText = "";
                         autoSync.markSynced();
                         serviceStatuses = data != null ? data : Collections.emptyList();
@@ -210,11 +227,15 @@ public class EveAdminSystemHealthFragment extends BaseFragment {
                     public void onError(String message, int httpStatus) {
                         if (destroyed) return;
                         loading = false;
+                        forbidden = EveAdminUiChrome.isPermissionDenied(httpStatus, message);
                         autoSync.markSynced();
                         errorText = message != null ? message : "Unable to load service health.";
                         EveErrorReporter.reportAsyncFailure("EveAdminSystemHealthFragment", "loadSystemHealth", errorText, httpStatus);
                         if (!serviceStatuses.isEmpty()) {
                             BulletinFactory.of(EveAdminSystemHealthFragment.this).createErrorBulletin(errorText).show();
+                        }
+                        if (simpleActionBar != null && serviceStatuses.isEmpty() && forbidden) {
+                            simpleActionBar.setSubtitle("Permission required");
                         }
                         updateList();
                     }
@@ -228,7 +249,10 @@ public class EveAdminSystemHealthFragment extends BaseFragment {
         }
         if (chrome != null) {
             if (!loading && serviceStatuses.isEmpty() && !errorText.isEmpty()) {
-                chrome.showErrorState("Couldn't Load Service Health", errorText, this::reload);
+                chrome.showErrorState(
+                        forbidden ? "Permission Required" : "Couldn't Load Service Health",
+                        forbidden ? "Your admin role does not include permission to inspect service health." : errorText,
+                        this::reload);
             } else {
                 chrome.hideEmptyState();
             }
@@ -243,7 +267,7 @@ public class EveAdminSystemHealthFragment extends BaseFragment {
                     ID_RETRY,
                     IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
                     R.drawable.msg_retry,
-                    "Retry Health Check",
+                    forbidden ? "Permission Required" : "Retry Health Check",
                     errorText,
                     "Retry"));
             items.add(UItem.asShadow(null));
@@ -256,22 +280,26 @@ public class EveAdminSystemHealthFragment extends BaseFragment {
             return;
         }
 
-        items.add(UItem.asHeader("Live Diagnostics"));
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_AI_PROBE,
-                IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                R.drawable.msg_stats,
-                probingAi ? "Probing AI Provider..." : "Run AI Provider Health Probe",
-                "Test live Gemini key slots and model fallback chain",
-                null));
-        items.add(UItem.asShadow(null));
+        if (canProbeAi()) {
+            items.add(UItem.asHeader("Live Diagnostics"));
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_AI_PROBE,
+                    IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
+                    R.drawable.msg_stats,
+                    probingAi ? "Probing AI Provider..." : "Run AI Provider Health Probe",
+                    "Test live Gemini key slots and model fallback chain",
+                    null));
+            items.add(UItem.asShadow(null));
+        }
 
         List<EveAdminModels.SystemServiceStatus> visible = getFilteredServices();
         items.add(UItem.asHeader("Service Statuses (" + visible.size() + ")"));
         if (visible.isEmpty()) {
-            items.add(UItem.asShadow(searchQuery.trim().isEmpty()
-                    ? "No service status entries returned."
-                    : "No services matching \"" + searchQuery.trim() + "\"."));
+            items.add(UItem.asShadow(forbidden
+                    ? "Permission required to view service statuses."
+                    : (searchQuery.trim().isEmpty()
+                        ? "No service status entries returned."
+                        : "No services matching \"" + searchQuery.trim() + "\".")));
             return;
         }
 
@@ -329,7 +357,9 @@ public class EveAdminSystemHealthFragment extends BaseFragment {
         if (item.id == ID_RETRY) {
             reload();
         } else if (item.id == ID_AI_PROBE) {
-            runAiProbe();
+            if (canProbeAi()) {
+                runAiProbe();
+            }
         } else if (item.id >= BASE_SERVICE_ID) {
             int idx = item.id - BASE_SERVICE_ID;
             List<EveAdminModels.SystemServiceStatus> visible = getFilteredServices();

@@ -70,12 +70,17 @@ public class EveTelegramDualSessionTest {
     public void ownerAndAdminEvePremiumAutoUnlock_worksWithoutSpoofingTelegramPremium() {
         EveUserProfile owner = new EveUserProfile(
                 "own-1", "EV-OWN01", "Owner", "pronlike9@gmail.com", "", "google.com",
-                true, EveUserProfile.STATUS_ACTIVE, true, "owner", "General", "", 1L, 1L, 1L, true);
+                true, EveUserProfile.STATUS_ACTIVE, true, true, "owner", "General", "", "", "", 1L, 1L, 1L, true);
+        EveUserProfile subAdmin = new EveUserProfile(
+                "adm-1", "EV-ADM01", "Sub Admin", "subadmin@example.com", "", "google.com",
+                true, EveUserProfile.STATUS_ACTIVE, true, false, "adm", "General", "", "", "", 1L, 1L, 1L, true);
         EveUserProfile student = new EveUserProfile(
                 "stu-1", "EV-STU01", "Student", "student@example.com", "", "google.com",
                 true, EveUserProfile.STATUS_ACTIVE, false, "stu", "General", "", 1L, 1L, 1L, true);
 
         assertTrue(EveAdminConfig.isOwner(owner));
+        assertFalse(EveAdminConfig.isOwner(subAdmin));
+        assertTrue(EveAdminConfig.isServerAdminProfile(subAdmin));
         assertFalse(EveAdminConfig.isOwner(student));
 
         EvePremiumRepository.EntitlementStatus unlocked = EvePremiumRepository.resolveEffectiveEntitlement(

@@ -57,6 +57,7 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
     private String searchQuery = "";
     private int selectedDays = 0;
     private boolean loading = true;
+    private boolean forbidden = false;
     private boolean openingExam = false;
     private boolean destroyed = false;
     private String errorText = "";
@@ -275,6 +276,7 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
                     public void onError(String message, int httpStatus) {
                         if (destroyed || requestDays != selectedDays) return;
                         loading = false;
+                        forbidden = EveAdminUiChrome.isPermissionDenied(httpStatus, message);
                         autoSync.markSynced();
                         errorText = message != null ? message : "Unable to load exam analytics.";
                         EveErrorReporter.reportAsyncFailure("EveAdminExamAnalyticsFragment", "loadAnalytics", errorText, httpStatus);
@@ -282,7 +284,7 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
                             BulletinFactory.of(EveAdminExamAnalyticsFragment.this).createErrorBulletin(errorText).show();
                         }
                         if (simpleActionBar != null && analytics.isEmpty()) {
-                            simpleActionBar.setSubtitle("Unable to load");
+                            simpleActionBar.setSubtitle(forbidden ? "Permission required" : "Unable to load");
                         }
                         updateList();
                     }
@@ -321,7 +323,10 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
         }
         if (chrome != null) {
             if (!loading && analytics.isEmpty() && !errorText.isEmpty()) {
-                chrome.showErrorState("Couldn't Load Exam Analytics", errorText, this::reload);
+                chrome.showErrorState(
+                        forbidden ? "Permission Required" : "Couldn't Load Exam Analytics",
+                        forbidden ? "Your admin role does not include analytics permissions." : errorText,
+                        this::reload);
             } else {
                 chrome.hideEmptyState();
             }
@@ -345,10 +350,13 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
                     ID_RETRY,
                     IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
                     R.drawable.msg_retry,
-                    "Retry Loading Analytics",
+                    forbidden ? "Permission Required" : "Retry Loading Analytics",
                     errorText,
                     "Retry"));
             items.add(UItem.asShadow(null));
+            if (analytics.isEmpty()) {
+                return;
+            }
         }
 
         if (loading && analytics.isEmpty()) {

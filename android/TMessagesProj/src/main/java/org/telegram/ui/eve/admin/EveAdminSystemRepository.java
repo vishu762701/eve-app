@@ -115,8 +115,18 @@ public final class EveAdminSystemRepository {
 
         int publishedExams = 0;
         int draftExams = 0;
+        int pausedExams = 0;
+        int archivedExams = 0;
         for (EveAdminModels.AdminExamItem exam : exams) {
-            if (exam.isPaused()) draftExams++; else publishedExams++;
+            if (exam.isPaused()) {
+                pausedExams++;
+            } else if (exam.isDraft()) {
+                draftExams++;
+            } else if (exam.isArchived()) {
+                archivedExams++;
+            } else {
+                publishedExams++;
+            }
         }
 
         int liveTests = 0;
@@ -241,6 +251,8 @@ public final class EveAdminSystemRepository {
                 exams.size(),
                 publishedExams,
                 draftExams,
+                pausedExams,
+                archivedExams,
                 tests.size(),
                 liveTests,
                 draftTests,
@@ -337,7 +349,10 @@ public final class EveAdminSystemRepository {
                 }
             });
             Future<List<EveAdminModels.GenerationJobItem>> jobsFuture = core.executor.submit(() -> {
-                if (!EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_VIEW_ANALYTICS_LOGS)) {
+                if (!EveAdminUiChrome.hasAnyRight(profile,
+                        EveAdminModels.RIGHT_VIEW_ANALYTICS_LOGS,
+                        EveAdminModels.RIGHT_MANAGE_GENERATED_TESTS,
+                        EveAdminModels.RIGHT_MANAGE_EXAMS)) {
                     return Collections.emptyList();
                 }
                 try {

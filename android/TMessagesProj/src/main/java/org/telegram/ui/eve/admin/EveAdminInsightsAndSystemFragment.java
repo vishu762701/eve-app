@@ -59,6 +59,7 @@ public class EveAdminInsightsAndSystemFragment extends BaseFragment {
     private EveAdminUiChrome.Chrome chrome;
     private boolean destroyed = false;
     private boolean loading = true;
+    private boolean forbidden = false;
     private String errorText = "";
     private List<EveAdminModels.SystemServiceStatus> serviceStatuses = new ArrayList<>();
     private List<EveAdminModels.GenerationJobItem> generationJobs = new ArrayList<>();
@@ -204,12 +205,16 @@ public class EveAdminInsightsAndSystemFragment extends BaseFragment {
             public void onError(String message, int httpStatus) {
                 if (destroyed) return;
                 loading = false;
+                forbidden = EveAdminUiChrome.isPermissionDenied(httpStatus, message);
                 autoSync.markSynced();
                 String err = message != null && !message.trim().isEmpty() ? message : "Unable to load insights.";
                 errorText = err;
                 EveErrorReporter.reportAsyncFailure("EveAdminInsightsAndSystemFragment", "loadLiveHealth", err, httpStatus);
                 if (serviceStatuses.isEmpty() && generationJobs.isEmpty() && appConfig == null && chrome != null) {
-                    chrome.showErrorState("Could not load analytics & health", err, EveAdminInsightsAndSystemFragment.this::loadLiveHealth);
+                    chrome.showErrorState(
+                            forbidden ? "Permission Required" : "Could not load analytics & health",
+                            forbidden ? "Your admin role does not include analytics or system health permissions." : err,
+                            EveAdminInsightsAndSystemFragment.this::loadLiveHealth);
                 } else {
                     BulletinFactory.of(EveAdminInsightsAndSystemFragment.this).createErrorBulletin(err).show();
                 }
@@ -372,36 +377,52 @@ public class EveAdminInsightsAndSystemFragment extends BaseFragment {
             items.add(UItem.asShadow("Tap Gross Revenue row above for the 14-day daily revenue breakdown."));
         }
 
-        if (EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_VIEW_ANALYTICS_LOGS)) {
+        boolean canViewAnalytics = EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_VIEW_ANALYTICS_LOGS);
+        boolean canRunAiHealth = EveAdminUiChrome.hasAnyRight(profile,
+                EveAdminModels.RIGHT_MANAGE_CONFIG,
+                EveAdminModels.RIGHT_VIEW_ANALYTICS_LOGS,
+                EveAdminModels.RIGHT_MANAGE_QUESTIONS);
+        boolean canViewJobs = EveAdminUiChrome.hasAnyRight(profile,
+                EveAdminModels.RIGHT_MANAGE_GENERATED_TESTS,
+                EveAdminModels.RIGHT_VIEW_ANALYTICS_LOGS,
+                EveAdminModels.RIGHT_MANAGE_EXAMS);
+
+        if (canViewAnalytics || canRunAiHealth || canViewJobs) {
             items.add(UItem.asHeader("System Health"));
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_INCIDENTS_BOARD,
-                    IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
-                    R.drawable.msg_warning,
-                    "Health & Incidents Board",
-                    "Crashes, API usage, cron & AI generation errors",
-                    "Open"));
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_SERVICE_HEALTH,
-                    IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
-                    R.drawable.msg_select,
-                    "Service & Infrastructure Health",
-                    EveAdminSystemHealthFragment.buildSummarySubtitle(serviceStatuses),
-                    serviceStatuses.isEmpty() ? null : String.valueOf(serviceStatuses.size())));
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_AI_HEALTH,
-                    IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                    R.drawable.msg_stats,
-                    "AI Provider Health Probe",
-                    "Check live AI generation connectivity",
-                    null));
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_FAILED_JOBS,
-                    IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
-                    R.drawable.msg_list,
-                    "Generation Jobs & Retry",
-                    "Inspect failed or queued AI generation jobs",
-                    generationJobs.size() + " jobs"));
+            if (canViewAnalytics) {
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        ID_INCIDENTS_BOARD,
+                        IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
+                        R.drawable.msg_warning,
+                        "Health & Incidents Board",
+                        "Crashes, API usage, cron & AI generation errors",
+                        "Open"));
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        ID_SERVICE_HEALTH,
+                        IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
+                        R.drawable.msg_select,
+                        "Service & Infrastructure Health",
+                        EveAdminSystemHealthFragment.buildSummarySubtitle(serviceStatuses),
+                        serviceStatuses.isEmpty() ? null : String.valueOf(serviceStatuses.size())));
+            }
+            if (canRunAiHealth) {
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        ID_AI_HEALTH,
+                        IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
+                        R.drawable.msg_stats,
+                        "AI Provider Health Probe",
+                        "Check live AI generation connectivity",
+                        null));
+            }
+            if (canViewJobs) {
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        ID_FAILED_JOBS,
+                        IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
+                        R.drawable.msg_list,
+                        "Generation Jobs & Retry",
+                        "Inspect failed or queued AI generation jobs",
+                        generationJobs.size() + " jobs"));
+            }
             items.add(UItem.asShadow(null));
         }
     }
@@ -448,10 +469,20 @@ public class EveAdminInsightsAndSystemFragment extends BaseFragment {
                 EveAdminUiChrome.safePresentFragment(this, new EveAdminSystemHealthFragment(serviceStatuses));
                 break;
             case ID_AI_HEALTH:
-                runAiProbe();
+                if (EveAdminUiChrome.hasAnyRight(profile,
+                        EveAdminModels.RIGHT_MANAGE_CONFIG,
+                        EveAdminModels.RIGHT_VIEW_ANALYTICS_LOGS,
+                        EveAdminModels.RIGHT_MANAGE_QUESTIONS)) {
+                    runAiProbe();
+                }
                 break;
             case ID_FAILED_JOBS:
-                EveAdminDialogUi.showGenerationJobsSheet(this, repo, generationJobs, this::loadLiveHealth);
+                if (EveAdminUiChrome.hasAnyRight(profile,
+                        EveAdminModels.RIGHT_MANAGE_GENERATED_TESTS,
+                        EveAdminModels.RIGHT_VIEW_ANALYTICS_LOGS,
+                        EveAdminModels.RIGHT_MANAGE_EXAMS)) {
+                    EveAdminDialogUi.showGenerationJobsSheet(this, repo, generationJobs, this::loadLiveHealth);
+                }
                 break;
             default:
                 if (item.id >= BASE_GAP_EXAM_ID && contentGaps != null) {

@@ -83,6 +83,7 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
     private final HashSet<String> selectedIds = new HashSet<>();
     private String searchQuery = "";
     private boolean loading = true;
+    private boolean forbidden = false;
     private boolean destroyed = false;
     private boolean composerOpened = false;
     private String errorText = "";
@@ -96,6 +97,26 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
 
     public EveAdminBroadcastsFragment(boolean openComposerOnStart) {
         this.openComposerOnStart = openComposerOnStart;
+    }
+
+    public static boolean canSendBroadcasts(@Nullable EveAdminModels.AdminProfile profile) {
+        return EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_SEND_BROADCASTS);
+    }
+
+    public static boolean canModerateQuizzes(@Nullable EveAdminModels.AdminProfile profile) {
+        return EveAdminUiChrome.hasAnyRight(profile,
+                EveAdminModels.RIGHT_MODERATE_FEEDBACK,
+                EveAdminModels.RIGHT_SEND_BROADCASTS);
+    }
+
+    private boolean canSendBroadcasts() {
+        return EveAdminUiChrome.hasCachedAdminRight(EveAdminModels.RIGHT_SEND_BROADCASTS);
+    }
+
+    private boolean canModerateQuizzes() {
+        return EveAdminUiChrome.hasAnyCachedAdminRight(
+                EveAdminModels.RIGHT_MODERATE_FEEDBACK,
+                EveAdminModels.RIGHT_SEND_BROADCASTS);
     }
 
     @Override
@@ -219,9 +240,9 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                                 finishFragment();
                             }
                         } else if (id == MENU_ADD) {
-                            showBroadcastComposer();
+                            if (canSendBroadcasts()) showBroadcastComposer();
                         } else if (id == ACTION_BULK_DELETE) {
-                            confirmBulkDeleteBroadcasts();
+                            if (canSendBroadcasts()) confirmBulkDeleteBroadcasts();
                         }
                     }
                 },
@@ -230,23 +251,28 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
         listView = chrome.listView;
         applyFilter();
 
+        final boolean allowSendBroadcasts = canSendBroadcasts();
         if (simpleActionBar != null) {
-            SimpleActionBarMenu actionMode = simpleActionBar.createActionMode();
-            actionMode.addItem(ACTION_BULK_DELETE, R.drawable.msg_delete, getResourceProvider());
+            if (allowSendBroadcasts) {
+                SimpleActionBarMenu actionMode = simpleActionBar.createActionMode();
+                actionMode.addItem(ACTION_BULK_DELETE, R.drawable.msg_delete, getResourceProvider());
+            }
             SimpleActionBarMenu menu = simpleActionBar.createMenu();
-            EveAdminUiChrome.attachSearchItem(menu, MENU_SEARCH, "Search broadcasts or sender", getResourceProvider(), q -> {
-                searchQuery = q;
-                applyFilter();
-            });
-            menu.addItem(MENU_ADD, R.drawable.msg_add, getResourceProvider());
+            if (allowSendBroadcasts) {
+                EveAdminUiChrome.attachSearchItem(menu, MENU_SEARCH, "Search broadcasts or sender", getResourceProvider(), q -> {
+                    searchQuery = q;
+                    applyFilter();
+                });
+                menu.addItem(MENU_ADD, R.drawable.msg_add, getResourceProvider());
+            }
         }
 
         fragmentView = chrome.rootView;
         initialRefreshGate.scheduleAfterCreate(this);
-        if (openComposerOnStart && !composerOpened) {
+        if (openComposerOnStart && !composerOpened && allowSendBroadcasts) {
             composerOpened = true;
             AndroidUtilities.runOnUIThread(() -> {
-                if (!destroyed && getParentActivity() != null) {
+                if (!destroyed && getParentActivity() != null && canSendBroadcasts()) {
                     showBroadcastComposer();
                 }
             }, 320);
@@ -318,10 +344,29 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
     }
 
     private void reload() {
-        loading = broadcasts.isEmpty();
+        final boolean allowBroadcasts = canSendBroadcasts();
+        loading = allowBroadcasts && broadcasts.isEmpty();
+        forbidden = false;
         errorText = "";
         if (loading) {
             updateList();
+        }
+        if (!allowBroadcasts && !canModerateQuizzes()) {
+            loading = false;
+            forbidden = true;
+            errorText = "Permission required: Send Broadcasts or Moderate Feedback.";
+            updateSubtitle();
+            updateList();
+            if (chrome != null) {
+                chrome.showErrorState("Permission Required", errorText, this::reload);
+            }
+            return;
+        }
+        if (!allowBroadcasts) {
+            loading = false;
+            broadcasts = Collections.emptyList();
+            applyFilter();
+            return;
         }
 
         EveAdminRepository.ResultCallback<BroadcastsBundle> cb =
@@ -330,6 +375,7 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                     public void onSuccess(BroadcastsBundle data) {
                         if (destroyed) return;
                         loading = false;
+                        forbidden = false;
                         errorText = "";
                         autoSync.markSynced();
                         if (data != null) {
@@ -345,6 +391,7 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                     public void onError(String message, int httpStatus) {
                         if (destroyed) return;
                         loading = false;
+                        forbidden = EveAdminUiChrome.isPermissionDenied(httpStatus, message);
                         autoSync.markSynced();
                         errorText = message != null ? message : "Unable to load broadcasts.";
                         EveErrorReporter.reportAsyncFailure("EveAdminBroadcastsFragment", "loadBroadcasts", errorText, httpStatus);
@@ -354,8 +401,11 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                         updateSubtitle();
                         updateList();
                         if (chrome != null) {
-                            if (!loading && broadcasts.isEmpty() && appConfig == null && !errorText.isEmpty()) {
-                                chrome.showErrorState("Couldn't Load Broadcasts", errorText, EveAdminBroadcastsFragment.this::reload);
+                            if (!loading && broadcasts.isEmpty() && appConfig == null && !errorText.isEmpty() && !canModerateQuizzes()) {
+                                chrome.showErrorState(
+                                        forbidden ? "Permission Required" : "Couldn't Load Broadcasts",
+                                        forbidden ? "Your admin role does not include permission to manage broadcasts." : errorText,
+                                        EveAdminBroadcastsFragment.this::reload);
                             } else {
                                 chrome.hideEmptyState();
                             }
@@ -376,7 +426,11 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
 
     private void updateSubtitle() {
         if (simpleActionBar == null) return;
-        if (!errorText.isEmpty() && broadcasts.isEmpty()) {
+        if (forbidden && broadcasts.isEmpty()) {
+            simpleActionBar.setSubtitle("Permission required");
+        } else if (!canSendBroadcasts() && canModerateQuizzes()) {
+            simpleActionBar.setSubtitle("Student Quizzes");
+        } else if (!errorText.isEmpty() && broadcasts.isEmpty()) {
             simpleActionBar.setSubtitle("Unable to load");
         } else {
             simpleActionBar.setSubtitle(broadcasts.size() + " sent");
@@ -390,88 +444,105 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
     }
 
     private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
-        if (!loading && broadcasts.isEmpty() && appConfig == null && !errorText.isEmpty() && chrome != null) {
-            chrome.showErrorState("Couldn't Load Broadcasts", errorText, this::reload);
+        boolean allowBroadcasts = canSendBroadcasts();
+        boolean allowQuizzes = canModerateQuizzes();
+        if (!loading && broadcasts.isEmpty() && appConfig == null && !errorText.isEmpty() && !allowQuizzes && chrome != null) {
+            chrome.showErrorState(
+                    forbidden ? "Permission Required" : "Couldn't Load Broadcasts",
+                    errorText,
+                    this::reload);
         } else if (chrome != null) {
             chrome.hideEmptyState();
         }
         EveAdminUiChrome.addTopSpace(items);
 
-        items.add(UItem.asHeader("EVE Announcements Channel & Quizzes"));
-        String tgChannel = appConfig != null ? appConfig.officialTelegramChannelUsername : "";
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_OPEN_ANNOUNCEMENTS_CHAT,
-                IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
-                R.drawable.msg_channel,
-                "Open Announcements Channel",
-                "Post, edit, pin, attach media & run polls in native ChatActivity (100% EVE Backend)",
-                "Open"));
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_OFFICIAL_TG_CHANNEL,
-                IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
-                R.drawable.msg_link,
-                "External Telegram Community Link",
-                TextUtils.isEmpty(tgChannel)
-                        ? "Not linked — optional external @channel link"
-                        : (tgChannel + " • External community link only"),
-                TextUtils.isEmpty(tgChannel) ? "Link" : "Edit"));
-        String chName = appConfig != null && !TextUtils.isEmpty(appConfig.announcementChannelName)
-                ? appConfig.announcementChannelName : "Announcements";
-        String chAvatar = appConfig != null ? appConfig.announcementChannelAvatarUrl : "";
-        String chAvatarEmoji = appConfig != null ? appConfig.announcementChannelAvatarEmoji : "";
-        items.add(EveAdminUiChrome.AvatarRowCell.Factory.of(
-                ID_CHANNEL_AVATAR,
-                "channel_identity",
-                new EveAdminUiChrome.AvatarRowCell.Payload(
-                        "eve_announcements",
-                        chName,
-                        "Channel Avatar • Tap to set via Telegram Image Editor",
-                        chAvatar,
-                        chAvatarEmoji,
-                        4,
-                        "Photo",
-                        EveAdminUiChrome.AvatarRowCell.BADGE_BLUE)));
-        EveAnimatedEmojiHelper.AnimatedAvatarSpec chAnimSpec = EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(chAvatarEmoji);
-        if (chAnimSpec != null) {
-            items.add(UItem.asButtonCheck(
-                    ID_CHANNEL_ANIMATE_DP,
-                    "Animate DP",
-                    EveAdminDialogUi.formatAnimateDpRowSubtitle(chAnimSpec))
-                    .setChecked(chAnimSpec.isAnimationEnabled()));
-            if (chAnimSpec.isAnimationEnabled()) {
+        if (allowBroadcasts || allowQuizzes) {
+            items.add(UItem.asHeader(allowBroadcasts
+                    ? "EVE Announcements Channel & Quizzes"
+                    : "Student Quizzes & Moderation"));
+            if (allowBroadcasts) {
+                String tgChannel = appConfig != null ? appConfig.officialTelegramChannelUsername : "";
                 items.add(SettingsActivity.SettingCell.Factory.of(
-                        ID_CHANNEL_PLAYBACK_MODE,
-                        IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                        R.drawable.msg_emoji_activities,
-                        "Animation Playback",
-                        "When students open Announcements",
-                        EveAnimatedEmojiHelper.getPlaybackModeLabel(chAnimSpec.playbackMode)));
+                        ID_OPEN_ANNOUNCEMENTS_CHAT,
+                        IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
+                        R.drawable.msg_channel,
+                        "Open Announcements Channel",
+                        "Post, edit, pin, attach media & run polls in native ChatActivity (100% EVE Backend)",
+                        "Open"));
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        ID_OFFICIAL_TG_CHANNEL,
+                        IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
+                        R.drawable.msg_link,
+                        "External Telegram Community Link",
+                        TextUtils.isEmpty(tgChannel)
+                                ? "Not linked — optional external @channel link"
+                                : (tgChannel + " • External community link only"),
+                        TextUtils.isEmpty(tgChannel) ? "Link" : "Edit"));
+                String chName = appConfig != null && !TextUtils.isEmpty(appConfig.announcementChannelName)
+                        ? appConfig.announcementChannelName : "Announcements";
+                String chAvatar = appConfig != null ? appConfig.announcementChannelAvatarUrl : "";
+                String chAvatarEmoji = appConfig != null ? appConfig.announcementChannelAvatarEmoji : "";
+                items.add(EveAdminUiChrome.AvatarRowCell.Factory.of(
+                        ID_CHANNEL_AVATAR,
+                        "channel_identity",
+                        new EveAdminUiChrome.AvatarRowCell.Payload(
+                                "eve_announcements",
+                                chName,
+                                "Channel Avatar • Tap to set via Telegram Image Editor",
+                                chAvatar,
+                                chAvatarEmoji,
+                                4,
+                                "Photo",
+                                EveAdminUiChrome.AvatarRowCell.BADGE_BLUE)));
+                EveAnimatedEmojiHelper.AnimatedAvatarSpec chAnimSpec = EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(chAvatarEmoji);
+                if (chAnimSpec != null) {
+                    items.add(UItem.asButtonCheck(
+                            ID_CHANNEL_ANIMATE_DP,
+                            "Animate DP",
+                            EveAdminDialogUi.formatAnimateDpRowSubtitle(chAnimSpec))
+                            .setChecked(chAnimSpec.isAnimationEnabled()));
+                    if (chAnimSpec.isAnimationEnabled()) {
+                        items.add(SettingsActivity.SettingCell.Factory.of(
+                                ID_CHANNEL_PLAYBACK_MODE,
+                                IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
+                                R.drawable.msg_emoji_activities,
+                                "Animation Playback",
+                                "When students open Announcements",
+                                EveAnimatedEmojiHelper.getPlaybackModeLabel(chAnimSpec.playbackMode)));
+                    }
+                }
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        ID_CHANNEL_NAME,
+                        IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
+                        R.drawable.msg_edit,
+                        "Channel Display Name",
+                        EveAnimatedEmojiHelper.decode(chName, null),
+                        "Edit"));
             }
+            if (allowQuizzes) {
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        ID_STUDENT_QUIZZES,
+                        IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
+                        R.drawable.msg_list,
+                        "Manage Student Quizzes",
+                        "Create Telegram-style quizzes with answer key & explanation",
+                        null));
+            }
+            items.add(UItem.asShadow(null));
         }
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_CHANNEL_NAME,
-                IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
-                R.drawable.msg_edit,
-                "Channel Display Name",
-                EveAnimatedEmojiHelper.decode(chName, null),
-                "Edit"));
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_STUDENT_QUIZZES,
-                IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                R.drawable.msg_list,
-                "Manage Student Quizzes",
-                "Create Telegram-style quizzes with answer key & explanation",
-                null));
-        items.add(UItem.asShadow(null));
 
         if (!errorText.isEmpty()) {
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_RETRY,
                     IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
                     R.drawable.msg_retry,
-                    "Retry Loading Broadcasts",
+                    forbidden ? "Permission Required" : "Retry Loading Broadcasts",
                     errorText,
                     "Retry"));
+        }
+
+        if (!allowBroadcasts) {
+            return;
         }
 
         if (loading && broadcasts.isEmpty()) {
@@ -483,9 +554,11 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
 
         items.add(UItem.asHeader("Broadcast History (" + filteredBroadcasts.size() + ")"));
         if (filteredBroadcasts.isEmpty()) {
-            items.add(UItem.asShadow(searchQuery.trim().isEmpty()
-                    ? "No broadcasts sent yet. Tap + to deliver an announcement."
-                    : "No broadcasts match \"" + searchQuery.trim() + "\"."));
+            items.add(UItem.asShadow(forbidden
+                    ? "Permission required to view broadcast history."
+                    : (searchQuery.trim().isEmpty()
+                        ? "No broadcasts sent yet. Tap + to deliver an announcement."
+                        : "No broadcasts match \"" + searchQuery.trim() + "\".")));
             return;
         }
 
@@ -547,7 +620,9 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                 filteredBroadcasts.add(b);
             }
         }
-        if (simpleActionBar != null) {
+        if (simpleActionBar != null && !canSendBroadcasts()) {
+            simpleActionBar.setSubtitle(canModerateQuizzes() ? "Student Quizzes" : "Permission required");
+        } else if (simpleActionBar != null) {
             simpleActionBar.setSubtitle(q.isEmpty()
                     ? filteredBroadcasts.size() + " sent"
                     : filteredBroadcasts.size() + " matching");
@@ -566,14 +641,17 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
             return;
         }
         if (item.id == ID_OPEN_ANNOUNCEMENTS_CHAT) {
+            if (!canSendBroadcasts()) return;
             org.telegram.ui.eve.auth.EveTelegramSessionManager.getInstance().openAnnouncementsDestination(this);
             return;
         }
         if (item.id == ID_OFFICIAL_TG_CHANNEL) {
+            if (!canSendBroadcasts()) return;
             showEditOfficialTelegramChannelDialog();
             return;
         }
         if (item.id == ID_CHANNEL_AVATAR) {
+            if (!canSendBroadcasts()) return;
             try {
                 boolean hasAvatar = appConfig != null && (!TextUtils.isEmpty(appConfig.announcementChannelAvatarUrl)
                         || !TextUtils.isEmpty(appConfig.announcementChannelAvatarEmoji));
@@ -587,21 +665,25 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
             return;
         }
         if (item.id == ID_CHANNEL_ANIMATE_DP) {
+            if (!canSendBroadcasts()) return;
             String curEmoji = appConfig != null ? appConfig.announcementChannelAvatarEmoji : "";
             EveAdminDialogUi.handleAnimateDpSplitRowClick(
                     this, curEmoji, view, x, this::saveChannelAvatarPlayback);
             return;
         }
         if (item.id == ID_CHANNEL_PLAYBACK_MODE) {
+            if (!canSendBroadcasts()) return;
             String curEmoji = appConfig != null ? appConfig.announcementChannelAvatarEmoji : "";
             EveAdminDialogUi.showAvatarPlaybackPickerDialog(this, curEmoji, this::saveChannelAvatarPlayback);
             return;
         }
         if (item.id == ID_CHANNEL_NAME) {
+            if (!canSendBroadcasts()) return;
             showEditChannelNameDialog();
             return;
         }
         if (item.id == ID_STUDENT_QUIZZES) {
+            if (!canModerateQuizzes()) return;
             try {
                 if (getParentActivity() != null && getParentLayout() != null) {
                     EveAdminUiChrome.safePresentFragment(this, new EveAdminPollsFragment());
@@ -612,6 +694,7 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
             }
             return;
         }
+        if (!canSendBroadcasts()) return;
         int idx = item.id - BASE_ITEM_ID;
         if (idx >= 0 && idx < filteredBroadcasts.size()) {
             EveAdminModels.BroadcastItem b = filteredBroadcasts.get(idx);
@@ -627,7 +710,7 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
     }
 
     private boolean onLongClick(UItem item, View view, int position, float x, float y) {
-        if (item == null || view == null) return false;
+        if (!canSendBroadcasts() || item == null || view == null) return false;
         int idx = item.id - BASE_ITEM_ID;
         if (idx < 0 || idx >= filteredBroadcasts.size()) return false;
         EveAdminModels.BroadcastItem b = filteredBroadcasts.get(idx);

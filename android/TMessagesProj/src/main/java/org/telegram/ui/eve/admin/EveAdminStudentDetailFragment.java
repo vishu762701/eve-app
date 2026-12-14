@@ -171,7 +171,7 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
     }
 
     private void loadInitialData() {
-        if (destroyed) {
+        if (destroyed || isFragmentFinishing()) {
             return;
         }
         if (adminProfile == null) {
@@ -235,8 +235,12 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
         }
     }
 
+    private boolean isUiDetached() {
+        return destroyed || isFragmentFinishing() || getParentActivity() == null;
+    }
+
     private void loadStudentData() {
-        if (destroyed || student == null) {
+        if (destroyed || isFragmentFinishing() || student == null) {
             return;
         }
         loadingAttempts = attempts.isEmpty();
@@ -248,7 +252,7 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
                 new EveAdminRepository.ResultCallback<StudentDetailBundle>() {
                     @Override
                     public void onSuccess(StudentDetailBundle bundle) {
-                        if (destroyed || bundle == null) return;
+                        if (isUiDetached() || bundle == null) return;
                         loadingAttempts = false;
                         attemptsError = "";
                         autoSync.markSynced();
@@ -264,7 +268,7 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
 
                     @Override
                     public void onError(String message, int httpStatus) {
-                        if (destroyed) return;
+                        if (isUiDetached()) return;
                         loadingAttempts = false;
                         autoSync.markSynced();
                         attemptsError = message != null ? message : "Unable to load student profile data.";
@@ -756,7 +760,7 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
                     EveAdminRepository.ResultCallback<String> cb = new EveAdminRepository.ResultCallback<String>() {
                         @Override
                         public void onSuccess(String msg) {
-                            if (destroyed) return;
+                            if (isUiDetached()) return;
                             student = student.withDisabled(nextDisabled);
                             repo.invalidateCache();
                             loadStudentData();
@@ -769,6 +773,7 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
 
                         @Override
                         public void onError(String message, int httpStatus) {
+                            if (isUiDetached()) return;
                             BulletinFactory.of(EveAdminStudentDetailFragment.this)
                                     .createErrorBulletin(message).show();
                         }
@@ -882,7 +887,7 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
         EveAdminRepository.ResultCallback<String> cb = new EveAdminRepository.ResultCallback<String>() {
             @Override
             public void onSuccess(String msg) {
-                if (destroyed) return;
+                if (isUiDetached()) return;
                 BulletinFactory.of(EveAdminStudentDetailFragment.this)
                         .createSimpleBulletin(R.raw.contact_check, msg).show();
                 loadStudentData();
@@ -890,7 +895,7 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
 
             @Override
             public void onError(String message, int httpStatus) {
-                if (destroyed) return;
+                if (isUiDetached()) return;
                 BulletinFactory.of(EveAdminStudentDetailFragment.this)
                         .createErrorBulletin(message != null ? message : "Lock reset failed.").show();
             }
@@ -905,7 +910,7 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
         EveAdminRepository.ResultCallback<String> cb = new EveAdminRepository.ResultCallback<String>() {
             @Override
             public void onSuccess(String msg) {
-                if (destroyed) return;
+                if (destroyed || isFragmentFinishing() || getParentActivity() == null) return;
                 repo.invalidateCache();
                 loadStudentData();
                 BulletinFactory.of(EveAdminStudentDetailFragment.this)
@@ -917,6 +922,7 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
 
             @Override
             public void onError(String message, int httpStatus) {
+                if (destroyed || isFragmentFinishing() || getParentActivity() == null) return;
                 BulletinFactory.of(EveAdminStudentDetailFragment.this)
                         .createErrorBulletin(message).show();
             }

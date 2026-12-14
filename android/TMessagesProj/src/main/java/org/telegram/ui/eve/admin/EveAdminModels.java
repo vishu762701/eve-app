@@ -1673,6 +1673,40 @@ public final class EveAdminModels {
         }
     }
 
+    public static final class TransactionReconciliation {
+        public final int paid;
+        public final int pending;
+        public final int stalePending;
+        public final int failed;
+        public final int expired;
+        public final int refunded;
+
+        public TransactionReconciliation(int paid, int pending, int stalePending, int failed, int expired, int refunded) {
+            this.paid = Math.max(0, paid);
+            this.pending = Math.max(0, pending);
+            this.stalePending = Math.max(0, stalePending);
+            this.failed = Math.max(0, failed);
+            this.expired = Math.max(0, expired);
+            this.refunded = Math.max(0, refunded);
+        }
+
+        public static TransactionReconciliation fromJson(JSONObject obj) {
+            return EveAdminRevenueModels.parseTransactionReconciliation(obj);
+        }
+    }
+
+    public static final class TransactionsResult {
+        public final List<PaymentTransactionItem> transactions;
+        public final TransactionReconciliation reconciliation;
+
+        public TransactionsResult(List<PaymentTransactionItem> transactions, TransactionReconciliation reconciliation) {
+            this.transactions = transactions != null ? transactions : Collections.emptyList();
+            this.reconciliation = reconciliation != null
+                    ? reconciliation
+                    : new TransactionReconciliation(0, 0, 0, 0, 0, 0);
+        }
+    }
+
     public static final class AuditLogEntry {
         public final String id;
         public final String actionType;
@@ -1738,6 +1772,8 @@ public final class EveAdminModels {
         public final int totalExams;
         public final int publishedExams;
         public final int draftExams;
+        public final int pausedExams;
+        public final int archivedExams;
         public final int totalTests;
         public final int liveTests;
         public final int draftTests;
@@ -1840,12 +1876,51 @@ public final class EveAdminModels {
                 List<String> partialWarnings,
                 long loadedAtMs,
                 long loadDurationMs) {
+            this(adminProfile, totalStudents, activeStudents, totalExams, publishedExams, draftExams, 0, 0,
+                    totalTests, liveTests, draftTests, totalAttempts, completedAttempts,
+                    totalTransactions, paidTransactions, totalRevenueInr,
+                    pendingTransactions, activePremiumUsers, pendingReports, averageScorePct,
+                    exams, generatedTests, recentActions,
+                    isFromCache, isStale, partialWarnings, loadedAtMs, loadDurationMs);
+        }
+
+        public DashboardSnapshot(
+                AdminProfile adminProfile,
+                int totalStudents,
+                int activeStudents,
+                int totalExams,
+                int publishedExams,
+                int draftExams,
+                int pausedExams,
+                int archivedExams,
+                int totalTests,
+                int liveTests,
+                int draftTests,
+                int totalAttempts,
+                int completedAttempts,
+                int totalTransactions,
+                int paidTransactions,
+                long totalRevenueInr,
+                int pendingTransactions,
+                int activePremiumUsers,
+                int pendingReports,
+                double averageScorePct,
+                List<AdminExamItem> exams,
+                List<AdminGeneratedTestItem> generatedTests,
+                List<AuditLogEntry> recentActions,
+                boolean isFromCache,
+                boolean isStale,
+                List<String> partialWarnings,
+                long loadedAtMs,
+                long loadDurationMs) {
             this.adminProfile = adminProfile;
             this.totalStudents = totalStudents;
             this.activeStudents = activeStudents;
             this.totalExams = totalExams;
             this.publishedExams = publishedExams;
             this.draftExams = draftExams;
+            this.pausedExams = Math.max(0, pausedExams);
+            this.archivedExams = Math.max(0, archivedExams);
             this.totalTests = totalTests;
             this.liveTests = liveTests;
             this.draftTests = draftTests;
@@ -1871,7 +1946,7 @@ public final class EveAdminModels {
         public DashboardSnapshot asCacheCopy(boolean stale) {
             return new DashboardSnapshot(
                     adminProfile, totalStudents, activeStudents,
-                    totalExams, publishedExams, draftExams,
+                    totalExams, publishedExams, draftExams, pausedExams, archivedExams,
                     totalTests, liveTests, draftTests,
                     totalAttempts, completedAttempts,
                     totalTransactions, paidTransactions, totalRevenueInr,

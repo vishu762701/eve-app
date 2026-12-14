@@ -84,6 +84,7 @@ import org.telegram.utils.glass.GlassEngine;
 
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.function.BooleanSupplier;
 
@@ -1199,6 +1200,41 @@ public final class EveAdminUiChrome {
         // Server verified this account as an admin/owner in /api/users/sync; until detailed
         // admin_rights snapshot arrives, trigger a silent sync in callers and default to owner check.
         return EveAdminConfig.isOwner(org.telegram.ui.eve.auth.EveAuthManager.getInstance().getCachedProfile());
+    }
+
+    public static boolean hasAnyCachedAdminRight(@Nullable String... rights) {
+        if (rights == null || rights.length == 0) {
+            return false;
+        }
+        for (String right : rights) {
+            if (hasCachedAdminRight(right)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static boolean hasAnyRight(@Nullable EveAdminModels.AdminProfile profile, @Nullable String... rights) {
+        if (profile == null || rights == null || rights.length == 0) {
+            return false;
+        }
+        for (String right : rights) {
+            if (EveAdminConfig.hasRight(profile, right)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static boolean isPermissionDenied(int httpStatus, @Nullable String message) {
+        if (httpStatus == 403) {
+            return true;
+        }
+        if (message != null) {
+            String lower = message.toLowerCase(Locale.US);
+            return lower.contains("permission") || lower.contains("forbidden") || lower.contains("http 403");
+        }
+        return false;
     }
 
     @Nullable

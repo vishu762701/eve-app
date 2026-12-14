@@ -68,7 +68,9 @@ public final class EveAdminSystemModels {
         }
         int totalExams = metrics.has("totalExams") ? metrics.optInt("totalExams", exams.size()) : exams.size();
         int publishedExams = metrics.optInt("publishedExams", 0);
-        int draftExams = metrics.optInt("draftExams", Math.max(0, totalExams - publishedExams));
+        int pausedExams = metrics.optInt("pausedExams", 0);
+        int archivedExams = metrics.optInt("archivedExams", 0);
+        int draftExams = metrics.optInt("draftExams", Math.max(0, totalExams - publishedExams - pausedExams - archivedExams));
         int totalTests = metrics.optInt("totalTests", tests.size());
         int liveTests = metrics.optInt("liveTests", 0);
         int draftTests = metrics.optInt("draftTests", Math.max(0, totalTests - liveTests));
@@ -84,6 +86,8 @@ public final class EveAdminSystemModels {
                 totalExams,
                 publishedExams,
                 draftExams,
+                pausedExams,
+                archivedExams,
                 totalTests,
                 liveTests,
                 draftTests,
@@ -128,6 +132,8 @@ public final class EveAdminSystemModels {
             m.put("totalExams", s.totalExams);
             m.put("publishedExams", s.publishedExams);
             m.put("draftExams", s.draftExams);
+            m.put("pausedExams", s.pausedExams);
+            m.put("archivedExams", s.archivedExams);
             m.put("totalTests", s.totalTests);
             m.put("liveTests", s.liveTests);
             m.put("draftTests", s.draftTests);

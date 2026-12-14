@@ -67,7 +67,7 @@ public final class EveAdminConfig {
     }
 
     public static boolean isOwner(EveUserProfile profile) {
-        return isServerAdminProfile(profile);
+        return profile != null && profile.isOwner;
     }
 
     public static boolean hasEvePremiumAccess() {
