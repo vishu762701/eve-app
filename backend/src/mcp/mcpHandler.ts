@@ -15,6 +15,12 @@ import {
   McpDomainError,
   uploadGeneratedTestForMcp,
 } from "./eveMcpService";
+import {
+  getProtectedResourceMetadataUrl,
+  getRequestOrigin,
+  MCP_OAUTH_SCOPES,
+  verifyMcpOAuthAccessToken,
+} from "./mcpOAuth";
 
 type AppContext = Context<{ Bindings: Env; Variables: { user: AuthUser } }>;
 
@@ -78,6 +84,73 @@ export async function verifyMcpSecret(
   }
 
   return { ok: true };
+}
+
+export type McpAuthResult =
+  | { ok: true; authType: "static_secret" | "oauth"; scopes: Set<string>; userEmail?: string }
+  | { ok: false; status: 401 | 403 | 503; error: string; oauthError?: string };
+
+export async function verifyMcpAuth(request: Request, env: Env): Promise<McpAuthResult> {
+  const configuredSecret = typeof env.EVE_MCP_SECRET === "string" ? env.EVE_MCP_SECRET.trim() : "";
+  const authHeader = request.headers.get("Authorization") || "";
+  const bearerMatch = authHeader.match(/^Bearer\s+(.+)$/i);
+  const headerSecret = (request.headers.get("X-Eve-Mcp-Secret") || "").trim();
+
+  if (!env.DB && !configuredSecret) {
+    return {
+      ok: false,
+      status: 503,
+      error: "EVE MCP server is not configured.",
+    };
+  }
+
+  // Backward-compatible static secret via X-Eve-Mcp-Secret
+  if (headerSecret) {
+    if (configuredSecret && (await timingSafeSecretEqual(headerSecret, configuredSecret))) {
+      return { ok: true, authType: "static_secret", scopes: new Set(MCP_OAUTH_SCOPES) };
+    }
+    return {
+      ok: false,
+      status: 401,
+      oauthError: "invalid_token",
+      error: "Unauthorized: invalid EVE MCP secret.",
+    };
+  }
+
+  const bearerToken = bearerMatch ? bearerMatch[1].trim() : "";
+  if (!bearerToken) {
+    return {
+      ok: false,
+      status: 401,
+      error: "Unauthorized: valid OAuth 2.1 access token or EVE MCP secret required.",
+    };
+  }
+
+  // OAuth 2.1 Bearer access tokens (prefixed with eve_at_)
+  if (bearerToken.startsWith("eve_at_")) {
+    const oauth = await verifyMcpOAuthAccessToken(bearerToken, request.url, env);
+    if (!oauth.ok) {
+      return oauth;
+    }
+    return {
+      ok: true,
+      authType: "oauth",
+      scopes: oauth.scopes,
+      userEmail: oauth.userEmail,
+    };
+  }
+
+  // Backward-compatible static secret via Authorization: Bearer <EVE_MCP_SECRET>
+  if (configuredSecret && (await timingSafeSecretEqual(bearerToken, configuredSecret))) {
+    return { ok: true, authType: "static_secret", scopes: new Set(MCP_OAUTH_SCOPES) };
+  }
+
+  return {
+    ok: false,
+    status: 401,
+    oauthError: "invalid_token",
+    error: "Unauthorized: invalid or expired MCP credentials.",
+  };
 }
 
 function formatToolSuccess(payload: unknown) {
@@ -146,7 +219,10 @@ const McpQuestionInputSchema = z.object({
   explanationHi: z.string().optional(),
 });
 
-export function createEveMcpServer(c: AppContext): McpServer {
+export function createEveMcpServer(
+  c: AppContext,
+  grantedScopes: Set<string> = new Set(MCP_OAUTH_SCOPES)
+): McpServer {
   const server = new McpServer(
     {
       name: "eve-remote-mcp",
@@ -173,6 +249,9 @@ export function createEveMcpServer(c: AppContext): McpServer {
     },
     async (args) => {
       try {
+        if (!grantedScopes.has("mcp:exams.read")) {
+          throw new McpDomainError("INSUFFICIENT_SCOPE", "OAuth token lacks required scope: mcp:exams.read");
+        }
         const result = await listExamsForMcp(c.env.DB, {
           category: args.category,
           includeFolders: args.includeFolders,
@@ -196,6 +275,9 @@ export function createEveMcpServer(c: AppContext): McpServer {
     },
     async (args) => {
       try {
+        if (!grantedScopes.has("mcp:exams.read")) {
+          throw new McpDomainError("INSUFFICIENT_SCOPE", "OAuth token lacks required scope: mcp:exams.read");
+        }
         const context = await getExamGenerationContextForMcp(c.env.DB, args.examId);
         return formatToolSuccess(context);
       } catch (err) {
@@ -249,6 +331,9 @@ export function createEveMcpServer(c: AppContext): McpServer {
     },
     async (args) => {
       try {
+        if (!grantedScopes.has("mcp:tests.draft")) {
+          throw new McpDomainError("INSUFFICIENT_SCOPE", "OAuth token lacks required scope: mcp:tests.draft");
+        }
         const result = await uploadGeneratedTestForMcp(c.env.DB, {
           examId: args.examId,
           promptFingerprint: args.promptFingerprint,
@@ -275,14 +360,18 @@ export function createEveMcpServer(c: AppContext): McpServer {
 }
 
 export async function handleMcpRequest(c: AppContext): Promise<Response> {
-  const auth = await verifyMcpSecret(c.req.raw, c.env);
+  const auth = await verifyMcpAuth(c.req.raw, c.env);
   if (!auth.ok) {
     const headers: Record<string, string> = {
       "Content-Type": "application/json; charset=UTF-8",
       "Cache-Control": "no-store",
     };
     if (auth.status === 401) {
-      headers["WWW-Authenticate"] = 'Bearer realm="eve-mcp"';
+      const resourceMetadataUrl = getProtectedResourceMetadataUrl(getRequestOrigin(c.req.url));
+      const errorPart = auth.oauthError ? `, error="${auth.oauthError}"` : "";
+      headers["WWW-Authenticate"] = `Bearer realm="eve-mcp", resource_metadata="${resourceMetadataUrl}"${errorPart}`;
+    } else if (auth.status === 403 && auth.oauthError === "insufficient_scope") {
+      headers["WWW-Authenticate"] = 'Bearer realm="eve-mcp", error="insufficient_scope"';
     }
     return new Response(JSON.stringify({ error: auth.error }), {
       status: auth.status,
@@ -290,7 +379,7 @@ export async function handleMcpRequest(c: AppContext): Promise<Response> {
     });
   }
 
-  const server = createEveMcpServer(c);
+  const server = createEveMcpServer(c, auth.scopes);
   const transport = new WebStandardStreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
     enableJsonResponse: true,
