@@ -452,4 +452,179 @@ public class EveAdminRbacHardeningTest {
         assertEquals("42 paid • 5 pending (2 stale) • 8 expired • 3 failed • 1 refunded",
                 EveAdminPremiumHubFragment.buildReconciliationSummary(res.reconciliation));
     }
+
+    @Test
+    public void controlCenter_liveOverviewKpiCard_isRoleScoped_andPreservesConsolidatedModules() throws Exception {
+        EveAdminModels.AdminProfile owner = new EveAdminModels.AdminProfile(
+                "owner@eve.app", true, "Owner", Collections.emptySet());
+        EveAdminModels.AdminProfile syllabusOnly = new EveAdminModels.AdminProfile(
+                "syl@eve.app", false, "Syllabus", Collections.singleton(EveAdminModels.RIGHT_MANAGE_SYLLABUS));
+        EveAdminModels.AdminProfile analyticsOnly = new EveAdminModels.AdminProfile(
+                "ana@eve.app", false, "Analytics", Collections.singleton(EveAdminModels.RIGHT_VIEW_ANALYTICS_LOGS));
+        EveAdminModels.AdminProfile premiumOnly = new EveAdminModels.AdminProfile(
+                "prem@eve.app", false, "Premium", Collections.singleton(EveAdminModels.RIGHT_MANAGE_PREMIUM));
+
+        EveAdminModels.DashboardSnapshot snap = new EveAdminModels.DashboardSnapshot(
+                owner, 540, 21, 50, 38, 12, 40, 35, 5, 100, 95, 12, 9, 1791L, 3, 9, 4, 71.2,
+                Collections.emptyList(), Collections.emptyList(), Collections.emptyList(),
+                false, false, Collections.emptyList(), 1700000000000L, 12L);
+        EveAdminModels.AppConfigModel cfg = new EveAdminModels.AppConfigModel(14, false, "", "draft");
+
+        List<EveAdminControlCenterActivity.OverviewKpiTile> ownerTiles =
+                EveAdminControlCenterActivity.buildOverviewKpiTiles(owner, snap, cfg, System.currentTimeMillis());
+        assertEquals(4, ownerTiles.size());
+        assertEquals("38 live", ownerTiles.get(0).value);
+        assertEquals("5 pending review", ownerTiles.get(0).subtitle);
+        assertEquals("7", ownerTiles.get(2).value);
+        assertEquals("Healthy", ownerTiles.get(3).value);
+
+        List<EveAdminControlCenterActivity.OverviewKpiTile> sylTiles =
+                EveAdminControlCenterActivity.buildOverviewKpiTiles(syllabusOnly, snap, cfg, System.currentTimeMillis());
+        assertEquals(1, sylTiles.size());
+        assertEquals("exams", sylTiles.get(0).key);
+
+        List<EveAdminControlCenterActivity.OverviewKpiTile> anaTiles =
+                EveAdminControlCenterActivity.buildOverviewKpiTiles(analyticsOnly, snap, cfg, System.currentTimeMillis());
+        assertEquals(2, anaTiles.size());
+        assertEquals("students", anaTiles.get(0).key);
+        assertEquals("system", anaTiles.get(1).key);
+
+        List<EveAdminControlCenterActivity.OverviewKpiTile> premTiles =
+                EveAdminControlCenterActivity.buildOverviewKpiTiles(premiumOnly, snap, cfg, System.currentTimeMillis());
+        assertEquals(1, premTiles.size());
+        assertEquals("pending", premTiles.get(0).key);
+        assertEquals("3", premTiles.get(0).value);
+
+        // Verify KPI card renders inside Control Center while preserving consolidated 1101..1999 modules
+        Context context = ApplicationProvider.getApplicationContext();
+        EveAdminControlCenterActivity hub = new EveAdminControlCenterActivity();
+        hub.createSimpleActionBar(context);
+        hub.createView(context);
+        setField(hub, "loading", false);
+        setField(hub, "snapshot", snap);
+        Method fillItems = EveAdminControlCenterActivity.class.getDeclaredMethod("fillItems", ArrayList.class, UniversalAdapter.class);
+        fillItems.setAccessible(true);
+        ArrayList<UItem> items = new ArrayList<>();
+        fillItems.invoke(hub, items, null);
+        assertTrue("Live Overview KPI card (1010) must be rendered", items.stream().anyMatch(u -> u.id == 1010));
+        long consolidatedCount = items.stream().filter(u -> u.id >= 1101 && u.id < 2000).count();
+        assertEquals(11, consolidatedCount); // 10 base modules + 1 Pending Review (draftTests=5)
+        hub.onFragmentDestroy();
+    }
+
+    @Test
+    public void roleEdit_permissionMatrixPreview_mapsModulesSensitiveCounts_andUpdatesDynamically() throws Exception {
+        EveAdminRoleEditFragment.PermissionAccessSummary emptySummary =
+                EveAdminRoleEditFragment.buildPermissionAccessSummary(Collections.emptySet());
+        assertEquals(0, emptySummary.moduleCount);
+        assertEquals(0, emptySummary.sensitiveCount);
+        assertTrue(emptySummary.allowedEntries.isEmpty());
+        assertFalse(emptySummary.restrictedEntries.isEmpty());
+        assertEquals("Opens 0 modules • 0 sensitive rights", emptySummary.formatPreviewSubtitle());
+
+        EveAdminRoleEditFragment.PermissionAccessSummary syllabusSummary =
+                EveAdminRoleEditFragment.buildPermissionAccessSummary(
+                        Collections.singleton(EveAdminModels.RIGHT_MANAGE_SYLLABUS));
+        assertEquals(1, syllabusSummary.moduleCount);
+        assertEquals(0, syllabusSummary.sensitiveCount);
+        assertTrue(syllabusSummary.allowedEntries.stream().anyMatch(s -> s.contains("Topics & Syllabus")));
+        assertTrue(syllabusSummary.restrictedEntries.stream().anyMatch(s -> s.contains("Create / Edit")));
+
+        Set<String> combo = new HashSet<>(Arrays.asList(
+                EveAdminModels.RIGHT_MANAGE_EXAMS,
+                EveAdminModels.RIGHT_MANAGE_PREMIUM,
+                EveAdminModels.RIGHT_MANAGE_CONFIG,
+                EveAdminModels.RIGHT_MODERATE_FEEDBACK));
+        EveAdminRoleEditFragment.PermissionAccessSummary comboSummary =
+                EveAdminRoleEditFragment.buildPermissionAccessSummary(combo);
+        assertEquals(2, comboSummary.sensitiveCount);
+        assertTrue(comboSummary.moduleCount >= 5);
+        assertTrue(comboSummary.allowedEntries.stream().anyMatch(s -> s.contains("Exams (Full CRUD")));
+        assertTrue(comboSummary.allowedEntries.stream().anyMatch(s -> s.contains("Student Quizzes")));
+        assertTrue(comboSummary.allowedEntries.stream().anyMatch(s -> s.contains("Premium")));
+        assertTrue(comboSummary.allowedEntries.stream().anyMatch(s -> s.contains("Maintenance")));
+
+        Context context = ApplicationProvider.getApplicationContext();
+        EveAdminModels.AdminMemberItem member = new EveAdminModels.AdminMemberItem(
+                "role@eve.app", false, "Syllabus Admin",
+                Collections.singleton(EveAdminModels.RIGHT_MANAGE_SYLLABUS));
+        EveAdminRoleEditFragment frag = new EveAdminRoleEditFragment(member, null);
+        frag.createSimpleActionBar(context);
+        frag.createView(context);
+        Method fillRole = EveAdminRoleEditFragment.class.getDeclaredMethod("fillItems", ArrayList.class, UniversalAdapter.class);
+        fillRole.setAccessible(true);
+        ArrayList<UItem> roleItems = new ArrayList<>();
+        fillRole.invoke(frag, roleItems, null);
+        UItem previewRow = roleItems.stream().filter(u -> u.id == 205).findFirst().orElse(null);
+        assertNotNull("Access Preview row (205) must exist", previewRow);
+        assertEquals("Access Preview", previewRow.text.toString());
+        assertEquals("Opens 1 module • 0 sensitive rights", previewRow.subtext.toString());
+
+        // Toggle manage_premium on dynamically and verify Access Preview updates
+        @SuppressWarnings("unchecked")
+        Set<String> selected = (Set<String>) getField(frag, "selectedRights");
+        selected.add(EveAdminModels.RIGHT_MANAGE_PREMIUM);
+        ArrayList<UItem> updatedItems = new ArrayList<>();
+        fillRole.invoke(frag, updatedItems, null);
+        UItem updatedPreview = updatedItems.stream().filter(u -> u.id == 205).findFirst().orElse(null);
+        assertNotNull(updatedPreview);
+        assertEquals("Opens 2 modules • 1 sensitive right", updatedPreview.subtext.toString());
+        frag.onFragmentDestroy();
+    }
+
+    @Test
+    public void systemHealth_deploymentStatusAndUnifiedTimeline_parseFilterAndRender() throws Exception {
+        EveBackendClient client = new EveBackendClient("https://eve-backend.anyqueairdrop.workers.dev", (method, url, token, body) -> {
+            if ("GET".equals(method) && url.endsWith("/api/admin/system/health")) {
+                return new EveBackendClient.HttpResponse(200,
+                        "{\"success\":true,"
+                        + "\"data\":{\"backend\":{\"status\":\"verified\",\"detail\":\"OK\"},\"database\":{\"status\":\"verified\",\"detail\":\"D1 OK\"}},"
+                        + "\"deployment\":{\"workerVersion\":\"v-prod-9\",\"latestMigration\":\"0026_ops.sql\",\"appliedMigrationsCount\":26,\"activeAiModel\":\"gemini-3.8-flash\",\"activeAiThinkingLevel\":\"medium\",\"checkedAt\":1700000000000}}");
+            }
+            if ("GET".equals(method) && url.contains("/api/admin/system/timeline")) {
+                return new EveBackendClient.HttpResponse(200,
+                        "{\"success\":true,\"data\":["
+                        + "{\"id\":\"crash:1\",\"category\":\"crash\",\"severity\":\"error\",\"title\":\"NPE in Player\",\"subtitle\":\"Pixel 8\",\"timestamp\":1700000300000,\"actorOrSource\":\"Pixel 8\",\"targetId\":\"sig-1\"},"
+                        + "{\"id\":\"genfail:1\",\"category\":\"generation_failure\",\"severity\":\"warning\",\"title\":\"Generation failed • UPSC\",\"subtitle\":\"TIMEOUT\",\"timestamp\":1700000200000,\"actorOrSource\":\"TIMEOUT\",\"targetId\":\"ex-1\"},"
+                        + "{\"id\":\"audit:1\",\"category\":\"admin_action\",\"severity\":\"info\",\"title\":\"CONFIG_UPDATED\",\"subtitle\":\"Model switched\",\"timestamp\":1700000100000,\"actorOrSource\":\"owner@eve.app\",\"targetId\":\"app_config\"}"
+                        + "]}");
+            }
+            return new EveBackendClient.HttpResponse(200, "{\"success\":true}");
+        });
+
+        EveAdminRepository repo = new EveAdminRepository(client);
+        EveAdminModels.SystemHealthBundle bundle = repo.fetchSystemHealthBundle("admin-jwt");
+        assertEquals(2, bundle.services.size());
+        assertFalse(bundle.services.stream().anyMatch(s -> "deployment".equals(s.name)));
+        assertNotNull(bundle.deployment);
+        assertEquals("v-prod-9", bundle.deployment.workerVersion);
+        assertEquals("0026_ops.sql", bundle.deployment.latestMigration);
+        assertEquals(26, bundle.deployment.appliedMigrationsCount);
+        assertEquals("gemini-3.8-flash", bundle.deployment.activeAiModel);
+        assertEquals("medium", bundle.deployment.activeAiThinkingLevel);
+
+        List<EveAdminModels.OperationTimelineEntry> timeline = repo.fetchOperationsTimeline("admin-jwt", 50, "all");
+        assertEquals(3, timeline.size());
+        assertEquals(1, EveAdminSystemHealthFragment.filterTimelineEntries(timeline, EveAdminSystemHealthFragment.TIMELINE_CRASH).size());
+        assertEquals(1, EveAdminSystemHealthFragment.filterTimelineEntries(timeline, EveAdminSystemHealthFragment.TIMELINE_GEN_FAILURE).size());
+        assertEquals(1, EveAdminSystemHealthFragment.filterTimelineEntries(timeline, EveAdminSystemHealthFragment.TIMELINE_ADMIN_ACTION).size());
+        assertEquals(3, EveAdminSystemHealthFragment.filterTimelineEntries(timeline, EveAdminSystemHealthFragment.TIMELINE_ALL).size());
+
+        Context context = ApplicationProvider.getApplicationContext();
+        EveAdminSystemHealthFragment frag = new EveAdminSystemHealthFragment(bundle.services);
+        frag.createSimpleActionBar(context);
+        frag.createView(context);
+        setField(frag, "loading", false);
+        setField(frag, "deploymentStatus", bundle.deployment);
+        setField(frag, "timelineEntries", timeline);
+        Method fillHealth = EveAdminSystemHealthFragment.class.getDeclaredMethod("fillItems", ArrayList.class, UniversalAdapter.class);
+        fillHealth.setAccessible(true);
+        ArrayList<UItem> healthItems = new ArrayList<>();
+        fillHealth.invoke(frag, healthItems, null);
+        assertTrue("Deployment worker row (301) must render", healthItems.stream().anyMatch(u -> u.id == 301));
+        assertTrue("Deployment migration row (302) must render", healthItems.stream().anyMatch(u -> u.id == 302));
+        assertTrue("Deployment AI row (303) must render", healthItems.stream().anyMatch(u -> u.id == 303));
+        assertTrue("Timeline rows (2000+) must render", healthItems.stream().anyMatch(u -> u.id >= 2000));
+        frag.onFragmentDestroy();
+    }
 }

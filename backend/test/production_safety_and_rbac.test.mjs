@@ -617,3 +617,188 @@ test("Telegram Mini App DELETE /audit-log preserves AUDIT_LOG_CLEARED sentinels 
   const activated = [sj1, sj2].filter((j) => Boolean(j.data?.entitlement)).length;
   assert.equal(activated, 1);
 });
+
+test("System health includes deployment metadata and timeline merges crashes, generation failures, and admin actions", async (t) => {
+  const { sqlite, d1 } = isolatedD1();
+  t.after(() => sqlite.close());
+  const owner = seedAdminWithRights(sqlite, OWNER_EMAIL, [], "Owner");
+  const syllabusAdmin = seedAdminWithRights(sqlite, "syl@eve.test", ["manage_syllabus"], "Syllabus");
+  const activeUserRef = { current: owner };
+  const app = buildApp(d1, activeUserRef, {
+    CF_VERSION_METADATA: { id: "v-2026-12-14" },
+    GEMINI_MODEL: "gemini-3.8-flash",
+  });
+
+  // Create synthetic d1_migrations table + app_content config override
+  sqlite.exec(
+    `CREATE TABLE IF NOT EXISTS d1_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, applied_at TEXT);`
+  );
+  sqlite.prepare("INSERT INTO d1_migrations (name, applied_at) VALUES (?, ?)").run("0024_sample_first.sql", "2026-12-01");
+  sqlite.prepare("INSERT INTO d1_migrations (name, applied_at) VALUES (?, ?)").run("0025_audit_trail.sql", "2026-12-14");
+  sqlite
+    .prepare("INSERT OR REPLACE INTO app_content (id, title, body, updated_at, updated_by) VALUES ('app_config', 'App Configuration', ?, ?, ?)")
+    .run(JSON.stringify({ ai_model: "gemini-3.8-flash", ai_thinking_level: "medium" }), Date.now(), OWNER_EMAIL);
+
+  const healthRes = await app.request("http://localhost/api/admin/system/health");
+  assert.equal(healthRes.status, 200);
+  const healthJson = await healthRes.json();
+  assert.equal(healthJson.success, true);
+  assert.equal(healthJson.data.backend.status, "verified");
+  assert.equal(healthJson.data.deployment, undefined);
+  assert.equal(healthJson.deployment.workerVersion, "v-2026-12-14");
+  assert.equal(healthJson.deployment.latestMigration, "0025_audit_trail.sql");
+  assert.equal(healthJson.deployment.appliedMigrationsCount, 2);
+  assert.equal(healthJson.deployment.activeAiModel, "gemini-3.8-flash");
+  assert.equal(healthJson.deployment.activeAiThinkingLevel, "medium");
+  assert.ok(healthJson.deployment.checkedAt > 0);
+
+  // Also works when d1_migrations is absent
+  sqlite.exec("DROP TABLE d1_migrations");
+  const noMigHealth = await app.request("http://localhost/api/admin/system/health");
+  assert.equal(noMigHealth.status, 200);
+  const noMigJson = await noMigHealth.json();
+  assert.equal(noMigJson.deployment.latestMigration, null);
+  assert.equal(noMigJson.deployment.appliedMigrationsCount, 0);
+
+  // Seed crash, failed generation job, and admin audit action
+  const now = Date.now();
+  sqlite
+    .prepare(
+      `INSERT INTO crash_signatures (signature, exception_class, top_frame, sanitized_message, first_seen, last_seen, occurrence_count, status)
+       VALUES ('sig-1', 'java.lang.IllegalStateException', 'EveAdminStudentDetailFragment.onError(EveAdminStudentDetailFragment.java:920)', 'Fragment not attached', ?, ?, 3, 'open')`
+    )
+    .run(now - 5000, now - 2000);
+  sqlite
+    .prepare(
+      `INSERT INTO crash_incidents (id, signature, app_version_name, app_version_code, android_sdk, device_model, sanitized_frames_json, timestamp)
+       VALUES ('inc-1', 'sig-1', '13.2.2', 73040, 35, 'Pixel 8', '[]', ?)`
+    )
+    .run(now - 1000);
+  sqlite
+    .prepare("INSERT INTO exams (id, exam_name, category, time_limit_minutes, question_count, last_generation_error) VALUES ('ex-t1', 'UPSC Prelims', 'UPSC', 120, 100, 'Provider timeout')")
+    .run();
+  sqlite
+    .prepare(
+      `INSERT INTO generation_jobs (id, exam_id, exam_name, source, requested_count, status, started_at, completed_at, error_category, retryable)
+       VALUES ('job-fail-1', 'ex-t1', 'UPSC Prelims', 'manual', 50, 'failed', ?, ?, 'TIMEOUT', 1)`
+    )
+    .run(now - 4000, now - 500);
+  sqlite
+    .prepare("INSERT INTO admin_audit_log (id, action_type, description, admin_email, target_id, timestamp) VALUES ('aud-t1', 'CONFIG_UPDATED', 'Updated AI model', ?, 'app_config', ?)")
+    .run(OWNER_EMAIL, now - 100);
+
+  // Permission enforcement: syllabus-only lacks view_analytics_logs -> 403
+  activeUserRef.current = syllabusAdmin;
+  assert.equal((await app.request("http://localhost/api/admin/system/timeline")).status, 403);
+
+  activeUserRef.current = owner;
+  const tlRes = await app.request("http://localhost/api/admin/system/timeline?limit=999&category=all");
+  assert.equal(tlRes.status, 200);
+  const tlJson = await tlRes.json();
+  assert.equal(tlJson.meta.limit, 50);
+  assert.equal(tlJson.data.length, 3);
+  assert.deepEqual(
+    tlJson.data.map((e) => e.category),
+    ["admin_action", "generation_failure", "crash"]
+  );
+  assert.ok(tlJson.data[1].subtitle.includes("TIMEOUT"));
+
+  const crashOnlyRes = await app.request("http://localhost/api/admin/system/timeline?limit=0&category=crash");
+  assert.equal(crashOnlyRes.status, 200);
+  const crashOnlyJson = await crashOnlyRes.json();
+  assert.equal(crashOnlyJson.meta.limit, 25);
+  assert.equal(crashOnlyJson.data.length, 1);
+  assert.equal(crashOnlyJson.data[0].category, "crash");
+});
+
+test("Mini App overview uses effective publish status and manage_syllabus allows topic write routes", async (t) => {
+  const { sqlite, d1 } = isolatedD1();
+  t.after(() => sqlite.close());
+  const syllabusAdmin = seedAdminWithRights(sqlite, "syllabus@eve.test", ["manage_syllabus"], "Syllabus");
+  const premiumOnly = seedAdminWithRights(sqlite, "prem@eve.test", ["manage_premium"], "Billing");
+  const activeUserRef = { current: syllabusAdmin };
+
+  const botToken = "123456:ABC-TEST-BOT-TOKEN";
+  const tgOwnerId = 99887766;
+  const app = buildApp(d1, activeUserRef, {
+    TELEGRAM_BOT_TOKEN: botToken,
+    TELEGRAM_OWNER_ID: String(tgOwnerId),
+  });
+
+  // Insert live, paused, draft, archived, and inherit exams
+  const insertExam = sqlite.prepare(
+    "INSERT INTO exams (id, exam_name, category, time_limit_minutes, question_count, publish_mode) VALUES (?, ?, 'SSC', 60, 100, ?)"
+  );
+  insertExam.run("ex-live", "Live Exam", "live");
+  insertExam.run("ex-paused", "Paused Exam", "paused");
+  insertExam.run("ex-draft", "Draft Exam", "draft");
+  insertExam.run("ex-arch", "Archived Exam", "archived");
+  insertExam.run("ex-inh", "Inherit Exam", "inherit");
+
+  const authDate = Math.floor(Date.now() / 1000);
+  const userJson = JSON.stringify({ id: tgOwnerId, username: "eveowner", first_name: "Eve" });
+  const pairs = [
+    ["auth_date", String(authDate)],
+    ["user", userJson],
+  ].sort((a, b) => a[0].localeCompare(b[0]));
+  const dataCheckString = pairs.map(([k, v]) => `${k}=${v}`).join("\n");
+  const secretKey = crypto.createHmac("sha256", "WebAppData").update(botToken).digest();
+  const hash = crypto.createHmac("sha256", secretKey).update(dataCheckString).digest("hex");
+  const initData = new URLSearchParams([...pairs, ["hash", hash]]).toString();
+
+  // Default config defaultPublishMode = 'draft' -> only ex-live counts (not draft/paused/archived/inherit)
+  const ov1 = await app.request("http://localhost/api/telegram/miniapp/overview", {
+    headers: { "X-Telegram-Init-Data": initData },
+  });
+  assert.equal(ov1.status, 200);
+  const ov1Json = await ov1.json();
+  assert.equal(ov1Json.data.kpis.totalExams, 5);
+  assert.equal(ov1Json.data.kpis.liveExamsCount, 1);
+
+  // Switch defaultPublishMode = 'live' -> ex-live + ex-inh = 2
+  sqlite
+    .prepare("INSERT OR REPLACE INTO app_content (id, title, body, updated_at, updated_by) VALUES ('app_config', 'App Configuration', ?, ?, ?)")
+    .run(JSON.stringify({ default_publish_mode: "live" }), Date.now(), OWNER_EMAIL);
+  const ov2 = await app.request("http://localhost/api/telegram/miniapp/overview", {
+    headers: { "X-Telegram-Init-Data": initData },
+  });
+  assert.equal(ov2.status, 200);
+  assert.equal((await ov2.json()).data.kpis.liveExamsCount, 2);
+
+  // manage_syllabus can POST, PUT, reorder, and DELETE exam topics; manage_premium gets 403
+  activeUserRef.current = premiumOnly;
+  const deniedTopicRes = await app.request("http://localhost/api/admin/exams/ex-live/topics", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ title: "Polity" }),
+  });
+  assert.equal(deniedTopicRes.status, 403);
+
+  activeUserRef.current = syllabusAdmin;
+  const createTopicRes = await app.request("http://localhost/api/admin/exams/ex-live/topics", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ title: "Constitutional Law", unitName: "Unit 1", syllabusWeight: 20 }),
+  });
+  assert.equal(createTopicRes.status, 201);
+  const topicId = (await createTopicRes.json()).data.id;
+
+  const updateTopicRes = await app.request(`http://localhost/api/admin/exams/ex-live/topics/${topicId}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ title: "Indian Polity", syllabusWeight: 25 }),
+  });
+  assert.equal(updateTopicRes.status, 200);
+
+  const reorderRes = await app.request("http://localhost/api/admin/exams/ex-live/topics/reorder", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ orderedIds: [topicId] }),
+  });
+  assert.equal(reorderRes.status, 200);
+
+  const deleteTopicRes = await app.request(`http://localhost/api/admin/exams/ex-live/topics/${topicId}`, {
+    method: "DELETE",
+  });
+  assert.equal(deleteTopicRes.status, 200);
+});

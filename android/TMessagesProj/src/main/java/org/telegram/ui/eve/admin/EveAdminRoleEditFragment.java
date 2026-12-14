@@ -11,8 +11,10 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
+import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import org.telegram.messenger.AndroidUtilities;
@@ -21,15 +23,18 @@ import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
+import org.telegram.ui.ActionBar.BottomSheet;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.EditTextBoldCursor;
+import org.telegram.ui.Components.IconBackgroundColors;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalRecyclerView;
+import org.telegram.ui.SettingsActivity;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -53,6 +58,7 @@ public class EveAdminRoleEditFragment extends BaseFragment {
     private static final int ID_HEADER = 100;
     private static final int ID_EMAIL_INPUT = 201;
     private static final int ID_TITLE_INPUT = 202;
+    private static final int ID_ACCESS_PREVIEW = 205;
     private static final int BASE_RIGHT_ID = 1000;
     private static final int ID_REMOVE_ADMIN = 9001;
 
@@ -371,6 +377,18 @@ public class EveAdminRoleEditFragment extends BaseFragment {
             items.add(UItem.asShadow(null));
         }
 
+        PermissionAccessSummary preview = buildPermissionAccessSummary(selectedRights);
+        items.add(UItem.asHeader("Effective Access Matrix"));
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_ACCESS_PREVIEW,
+                preview.sensitiveCount > 0 ? IconBackgroundColors.ORANGE.top : IconBackgroundColors.BLUE.top,
+                preview.sensitiveCount > 0 ? IconBackgroundColors.ORANGE.bottom : IconBackgroundColors.BLUE.bottom,
+                R.drawable.msg_info,
+                "Access Preview",
+                preview.formatPreviewSubtitle(),
+                "Inspect"));
+        items.add(UItem.asShadow("Tap Access Preview to inspect allowed Control Center modules and restricted areas before saving."));
+
         int globalIndex = 0;
         for (Map.Entry<String, String[]> group : groupedRightKeys().entrySet()) {
             items.add(UItem.asHeader(group.getKey()));
@@ -405,8 +423,244 @@ public class EveAdminRoleEditFragment extends BaseFragment {
         }
     }
 
+    public static final class PermissionAccessSummary {
+        public final int moduleCount;
+        public final int sensitiveCount;
+        public final List<String> allowedEntries;
+        public final List<String> restrictedEntries;
+
+        public PermissionAccessSummary(
+                int moduleCount,
+                int sensitiveCount,
+                List<String> allowedEntries,
+                List<String> restrictedEntries) {
+            this.moduleCount = moduleCount;
+            this.sensitiveCount = sensitiveCount;
+            this.allowedEntries = allowedEntries != null ? allowedEntries : new ArrayList<>();
+            this.restrictedEntries = restrictedEntries != null ? restrictedEntries : new ArrayList<>();
+        }
+
+        public String formatPreviewSubtitle() {
+            return "Opens " + moduleCount + (moduleCount == 1 ? " module" : " modules")
+                    + " \u2022 " + sensitiveCount + (sensitiveCount == 1 ? " sensitive right" : " sensitive rights");
+        }
+    }
+
+    @NonNull
+    public static PermissionAccessSummary buildPermissionAccessSummary(@Nullable Set<String> rights) {
+        Set<String> safe = rights != null ? rights : new HashSet<>();
+        int sensitive = 0;
+        for (String r : RISKY_RIGHTS) {
+            if (safe.contains(r)) sensitive++;
+        }
+
+        boolean rExams = safe.contains(EveAdminModels.RIGHT_MANAGE_EXAMS);
+        boolean rQuestions = safe.contains(EveAdminModels.RIGHT_MANAGE_QUESTIONS);
+        boolean rGenTests = safe.contains(EveAdminModels.RIGHT_MANAGE_GENERATED_TESTS);
+        boolean rSyllabus = safe.contains(EveAdminModels.RIGHT_MANAGE_SYLLABUS);
+        boolean rBanners = safe.contains(EveAdminModels.RIGHT_MANAGE_CONTENT);
+        boolean rUsers = safe.contains(EveAdminModels.RIGHT_MANAGE_USERS);
+        boolean rAdmins = safe.contains(EveAdminModels.RIGHT_MANAGE_ADMINS_RIGHTS);
+        boolean rPremium = safe.contains(EveAdminModels.RIGHT_MANAGE_PREMIUM);
+        boolean rBroadcasts = safe.contains(EveAdminModels.RIGHT_SEND_BROADCASTS);
+        boolean rModerate = safe.contains(EveAdminModels.RIGHT_MODERATE_FEEDBACK);
+        boolean rConfig = safe.contains(EveAdminModels.RIGHT_MANAGE_CONFIG);
+        boolean rAnalytics = safe.contains(EveAdminModels.RIGHT_VIEW_ANALYTICS_LOGS);
+        boolean rExport = safe.contains(EveAdminModels.RIGHT_EXPORT_DATA);
+
+        List<String> allowed = new ArrayList<>();
+        List<String> restricted = new ArrayList<>();
+        int modules = 0;
+
+        if (rExams) {
+            modules++;
+            allowed.add("Exams (Full CRUD, Publish/Pause, Reorder, Delete)");
+        } else if (rSyllabus || rQuestions || rGenTests) {
+            modules++;
+            List<String> sub = new ArrayList<>();
+            if (rSyllabus) sub.add("Topics & Syllabus");
+            if (rQuestions) sub.add("Questions & Freshness");
+            if (rGenTests) sub.add("Mock Tests");
+            allowed.add("Exams (View & " + TextUtils.join(", ", sub) + ")");
+            restricted.add("Exams Create / Edit / Publish / Delete");
+        } else {
+            restricted.add("Exams Catalog");
+        }
+
+        if (rGenTests) {
+            modules++;
+            allowed.add("Pending Review Queue & Generation Retry");
+        } else {
+            restricted.add("Pending Review Queue & Job Retry");
+        }
+
+        if (rBanners) {
+            modules++;
+            allowed.add("Home Banners");
+        } else {
+            restricted.add("Home Banners");
+        }
+
+        if (rBroadcasts || rModerate) {
+            modules++;
+            if (rBroadcasts && rModerate) {
+                allowed.add("Broadcasts, Announcements Channel & Student Quizzes");
+            } else if (rBroadcasts) {
+                allowed.add("Broadcasts & Announcements Channel");
+            } else {
+                allowed.add("Student Quizzes (via Announcements & Quizzes)");
+                restricted.add("Broadcast Composer, History & Channel Settings");
+            }
+        } else {
+            restricted.add("Broadcasts, Channel & Quizzes");
+        }
+
+        if (rUsers) {
+            modules++;
+            allowed.add("Students Directory & Lock Reset");
+        } else {
+            restricted.add("Students Directory");
+        }
+
+        if (rAdmins) {
+            modules++;
+            allowed.add("Admin Roles & Permissions [Sensitive]");
+        } else {
+            restricted.add("Admin Roles & Permissions");
+        }
+
+        if (rPremium) {
+            modules++;
+            allowed.add("Premium, Payments, Subscribers & Order Cleanup [Sensitive]");
+        } else {
+            restricted.add("Premium & Payments");
+        }
+
+        if (rModerate) {
+            modules++;
+            allowed.add("Reported Questions & Student Feedback");
+        } else {
+            restricted.add("Reported Questions & Feedback");
+        }
+
+        if (rAnalytics) {
+            modules += 2; // Analytics & Health + Audit Log
+            allowed.add("Analytics, System Health, Deployment & Timeline");
+            allowed.add("Audit Log");
+        } else {
+            restricted.add("Analytics, System Health & Incidents");
+            if (!rConfig) {
+                restricted.add("Audit Log");
+            }
+        }
+
+        if (rConfig) {
+            modules += 2; // Maintenance/App Config + Leaderboard Appearance
+            allowed.add("Maintenance & App Config, AI Health & Change History [Sensitive]");
+            allowed.add("Leaderboard Appearance");
+        } else {
+            restricted.add("Maintenance, App Config & Leaderboard Appearance");
+        }
+
+        if (rExport) {
+            allowed.add("CSV & JSON Data Exports [Sensitive]");
+        } else {
+            restricted.add("CSV & JSON Data Exports");
+        }
+
+        return new PermissionAccessSummary(modules, sensitive, allowed, restricted);
+    }
+
+    private void showAccessPreviewSheet() {
+        Activity act = getParentActivity();
+        if (act == null || destroyed) return;
+        Theme.ResourcesProvider rp = getResourceProvider();
+        PermissionAccessSummary summary = buildPermissionAccessSummary(selectedRights);
+
+        ScrollView scroll = new ScrollView(act);
+        LinearLayout root = new LinearLayout(act);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(20), dp(14), dp(20), dp(18));
+        scroll.addView(root, LayoutHelper.createScroll(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        TextView titleTv = new TextView(act);
+        titleTv.setText("Permission Matrix Preview");
+        titleTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18);
+        titleTv.setTypeface(AndroidUtilities.bold());
+        titleTv.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, rp));
+        root.addView(titleTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        TextView subTv = new TextView(act);
+        subTv.setText(summary.formatPreviewSubtitle());
+        subTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+        subTv.setTextColor(Theme.getColor(Theme.key_dialogTextGray3, rp));
+        subTv.setPadding(0, dp(2), 0, dp(12));
+        root.addView(subTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        TextView allowedHeader = new TextView(act);
+        allowedHeader.setText("Allowed Modules & Actions (" + summary.allowedEntries.size() + ")");
+        allowedHeader.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+        allowedHeader.setTypeface(AndroidUtilities.bold());
+        allowedHeader.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText4, rp));
+        allowedHeader.setPadding(0, dp(4), 0, dp(6));
+        root.addView(allowedHeader, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        if (summary.allowedEntries.isEmpty()) {
+            TextView emptyAllowed = new TextView(act);
+            emptyAllowed.setText("\u2022 None — Control Center will show empty module list");
+            emptyAllowed.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
+            emptyAllowed.setTextColor(Theme.getColor(Theme.key_dialogTextGray3, rp));
+            root.addView(emptyAllowed, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        } else {
+            for (String item : summary.allowedEntries) {
+                TextView rowTv = new TextView(act);
+                rowTv.setText("\u2713 " + item);
+                rowTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
+                rowTv.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, rp));
+                rowTv.setPadding(0, dp(3), 0, dp(3));
+                root.addView(rowTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+            }
+        }
+
+        TextView deniedHeader = new TextView(act);
+        deniedHeader.setText("Restricted (" + summary.restrictedEntries.size() + ")");
+        deniedHeader.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+        deniedHeader.setTypeface(AndroidUtilities.bold());
+        deniedHeader.setTextColor(Theme.getColor(Theme.key_text_RedBold, rp));
+        deniedHeader.setPadding(0, dp(12), 0, dp(6));
+        root.addView(deniedHeader, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        if (summary.restrictedEntries.isEmpty()) {
+            TextView noneDenied = new TextView(act);
+            noneDenied.setText("\u2022 Full administrative access granted");
+            noneDenied.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
+            noneDenied.setTextColor(Theme.getColor(Theme.key_dialogTextGray3, rp));
+            root.addView(noneDenied, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        } else {
+            for (String item : summary.restrictedEntries) {
+                TextView rowTv = new TextView(act);
+                rowTv.setText("\u2715 " + item);
+                rowTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+                rowTv.setTextColor(Theme.getColor(Theme.key_dialogTextGray3, rp));
+                rowTv.setPadding(0, dp(2), 0, dp(2));
+                root.addView(rowTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+            }
+        }
+
+        BottomSheet.Builder builder = new BottomSheet.Builder(act, false, rp);
+        builder.setCustomView(scroll);
+        showDialog(builder.create());
+    }
+
     private void onClick(UItem item, View view, int position, float x, float y) {
-        if (item == null || saving || isReadOnlyOwner()) {
+        if (item == null || saving) {
+            return;
+        }
+        if (item.id == ID_ACCESS_PREVIEW) {
+            showAccessPreviewSheet();
+            return;
+        }
+        if (isReadOnlyOwner()) {
             return;
         }
         if (item.id == ID_REMOVE_ADMIN && existing != null) {

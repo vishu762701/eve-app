@@ -675,4 +675,38 @@ public final class EveAdminSystemModels {
                 daily14
         );
     }
+
+    public static EveAdminModels.DeploymentStatus parseDeploymentStatus(JSONObject o) {
+        if (o == null) {
+            return null;
+        }
+        return new EveAdminModels.DeploymentStatus(
+                clean(o, "workerVersion", "live"),
+                clean(o, "latestMigration", ""),
+                o.optInt("appliedMigrationsCount", 0),
+                clean(o, "activeAiModel", ""),
+                clean(o, "activeAiThinkingLevel", "medium"),
+                o.optLong("checkedAt", 0L)
+        );
+    }
+
+    public static List<EveAdminModels.OperationTimelineEntry> parseOperationTimelineList(JSONArray arr) {
+        List<EveAdminModels.OperationTimelineEntry> out = new ArrayList<>();
+        if (arr == null) return out;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            out.add(new EveAdminModels.OperationTimelineEntry(
+                    clean(o, "id", ""),
+                    clean(o, "category", "admin_action"),
+                    clean(o, "severity", "info"),
+                    clean(o, "title", ""),
+                    clean(o, "subtitle", ""),
+                    o.optLong("timestamp", 0L),
+                    clean(o, "actorOrSource", ""),
+                    clean(o, "targetId", "")
+            ));
+        }
+        return out;
+    }
 }

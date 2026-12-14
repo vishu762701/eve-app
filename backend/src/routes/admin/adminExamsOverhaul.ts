@@ -434,7 +434,7 @@ adminExamsOverhaulRoutes.get(
 });
 
 // POST /api/admin/exams/:id/topics/auto-generate
-adminExamsOverhaulRoutes.post("/exams/:id/topics/auto-generate", requirePermission("manage_exams"), async (c) => {
+adminExamsOverhaulRoutes.post("/exams/:id/topics/auto-generate", requireAnyPermission("manage_exams", "manage_syllabus"), async (c) => {
   const examId = c.req.param("id") || "";
   const db = c.env.DB;
   const exam = await db.prepare("SELECT * FROM exams WHERE id = ?").bind(examId).first<ExamRow>();
@@ -475,7 +475,7 @@ adminExamsOverhaulRoutes.post("/exams/:id/topics/auto-generate", requirePermissi
 });
 
 // POST /api/admin/exams/:id/topics
-adminExamsOverhaulRoutes.post("/exams/:id/topics", requirePermission("manage_exams"), async (c) => {
+adminExamsOverhaulRoutes.post("/exams/:id/topics", requireAnyPermission("manage_exams", "manage_syllabus"), async (c) => {
   const examId = c.req.param("id") || "";
   const db = c.env.DB;
   const exam = await db.prepare("SELECT id FROM exams WHERE id = ?").bind(examId).first();
@@ -520,7 +520,7 @@ adminExamsOverhaulRoutes.post("/exams/:id/topics", requirePermission("manage_exa
 });
 
 // PUT /api/admin/exams/:id/topics/:topicId
-adminExamsOverhaulRoutes.put("/exams/:id/topics/:topicId", requirePermission("manage_exams"), async (c) => {
+adminExamsOverhaulRoutes.put("/exams/:id/topics/:topicId", requireAnyPermission("manage_exams", "manage_syllabus"), async (c) => {
   const examId = c.req.param("id") || "";
   const topicId = c.req.param("topicId") || "";
   const db = c.env.DB;
@@ -810,7 +810,7 @@ adminExamsOverhaulRoutes.get(
 });
 
 // DELETE /api/admin/exams/:id/topics/:topicId
-adminExamsOverhaulRoutes.delete("/exams/:id/topics/:topicId", requirePermission("manage_exams"), async (c) => {
+adminExamsOverhaulRoutes.delete("/exams/:id/topics/:topicId", requireAnyPermission("manage_exams", "manage_syllabus"), async (c) => {
   const examId = c.req.param("id") || "";
   const topicId = c.req.param("topicId") || "";
   const db = c.env.DB;
@@ -826,7 +826,7 @@ adminExamsOverhaulRoutes.delete("/exams/:id/topics/:topicId", requirePermission(
 });
 
 // POST /api/admin/exams/:id/topics/reorder
-adminExamsOverhaulRoutes.post("/exams/:id/topics/reorder", requirePermission("manage_exams"), async (c) => {
+adminExamsOverhaulRoutes.post("/exams/:id/topics/reorder", requireAnyPermission("manage_exams", "manage_syllabus"), async (c) => {
   const examId = c.req.param("id") || "";
   const db = c.env.DB;
   const body = await c.req.json().catch(() => null);

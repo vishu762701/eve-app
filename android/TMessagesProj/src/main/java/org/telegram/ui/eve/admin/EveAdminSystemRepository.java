@@ -698,19 +698,38 @@ public final class EveAdminSystemRepository {
     }
 
     public List<EveAdminModels.SystemServiceStatus> fetchSystemHealth(String token) throws EveBackendClient.BackendException {
-        JSONObject data = core.client.getJsonRoot("/api/admin/system/health", token).optJSONObject("data");
+        return fetchSystemHealthBundle(token).services;
+    }
+
+    public EveAdminModels.SystemHealthBundle fetchSystemHealthBundle(String token) throws EveBackendClient.BackendException {
+        JSONObject root = core.client.getJsonRoot("/api/admin/system/health", token);
+        JSONObject data = root != null ? root.optJSONObject("data") : null;
         List<EveAdminModels.SystemServiceStatus> list = new ArrayList<>();
         if (data != null) {
             Iterator<String> keys = data.keys();
             while (keys.hasNext()) {
                 String k = keys.next();
+                if ("deployment".equals(k)) continue;
                 JSONObject item = data.optJSONObject(k);
                 if (item != null) {
                     list.add(new EveAdminModels.SystemServiceStatus(k, item.optString("status", "unknown"), item.optString("detail", "")));
                 }
             }
         }
-        return list;
+        JSONObject depObj = root != null ? root.optJSONObject("deployment") : null;
+        if (depObj == null && data != null) {
+            depObj = data.optJSONObject("deployment");
+        }
+        EveAdminModels.DeploymentStatus deployment = EveAdminModels.DeploymentStatus.fromJson(depObj);
+        return new EveAdminModels.SystemHealthBundle(list, deployment);
+    }
+
+    public List<EveAdminModels.OperationTimelineEntry> fetchOperationsTimeline(String token, int limit, String category) throws EveBackendClient.BackendException {
+        int clampedLimit = Math.max(1, Math.min(limit, 50));
+        String cat = category != null && !category.trim().isEmpty() ? category.trim().toLowerCase(Locale.US) : "all";
+        String path = "/api/admin/system/timeline?limit=" + clampedLimit + "&category=" + EveAdminRepoCore.encode(cat);
+        JSONObject root = core.client.getJsonRoot(path, token);
+        return EveAdminModels.OperationTimelineEntry.parseList(root != null ? root.optJSONArray("data") : null);
     }
 
     public List<EveAdminModels.GenerationJobItem> fetchFailedJobs(String token) throws EveBackendClient.BackendException {

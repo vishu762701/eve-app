@@ -24,6 +24,8 @@ export interface Env {
   STUDENT_JWT_SECRET?: string;       // Optional dedicated secret for Worker-signed HS256 student JWTs
   OWNER_EMAILS?: string;             // Comma-separated Owner email addresses (Worker secret/var)
   FCM_SERVICE_ACCOUNT_JSON?: string; // Optional Firebase Service Account JSON for FCM HTTP v1 push
+  CF_VERSION_METADATA?: { id?: string; tag?: string; timestamp?: string };
+  APP_VERSION?: string;
 }
 
 export interface AuthUser {

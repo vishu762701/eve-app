@@ -176,7 +176,11 @@ telegramMiniAppApi.get("/overview", async (c) => {
     cfgRows,
   ] = await batchReadRows<any>(readDb, [
     readDb.prepare(
-      "SELECT COUNT(*) AS c, COALESCE(SUM(CASE WHEN COALESCE(publish_mode,'inherit') != 'paused' THEN 1 ELSE 0 END), 0) AS live FROM exams"
+      `SELECT
+         COUNT(*) AS c,
+         COALESCE(SUM(CASE WHEN LOWER(COALESCE(NULLIF(TRIM(publish_mode), ''), 'inherit')) = 'live' THEN 1 ELSE 0 END), 0) AS explicit_live,
+         COALESCE(SUM(CASE WHEN LOWER(COALESCE(NULLIF(TRIM(publish_mode), ''), 'inherit')) NOT IN ('live', 'paused', 'draft', 'archived') THEN 1 ELSE 0 END), 0) AS inherit_count
+       FROM exams`
     ),
     readDb.prepare(
       "SELECT COALESCE(SUM(CASE WHEN status IN ('live','published') THEN 1 ELSE 0 END), 0) AS live, COALESCE(SUM(CASE WHEN status IN ('draft','paused') THEN 1 ELSE 0 END), 0) AS draft FROM generated_tests"
@@ -206,13 +210,16 @@ telegramMiniAppApi.get("/overview", async (c) => {
   const num = (rows: any[], field: string, fallbackField: string = "c") =>
     Number(rows?.[0]?.[field] ?? rows?.[0]?.[fallbackField] ?? 0);
   const config = parseAppConfigRow(cfgRows?.[0]);
+  const liveExamsCount =
+    num(examsRows, "explicit_live") +
+    (config.defaultPublishMode === "live" ? num(examsRows, "inherit_count") : 0);
 
   return c.json({
     success: true,
     data: {
       kpis: {
         totalExams: num(examsRows, "c"),
-        liveExamsCount: num(examsRows, "live"),
+        liveExamsCount,
         liveTests: num(testsRows, "live"),
         draftTests: num(testsRows, "draft"),
         totalStudents: num(usersRows, "c"),

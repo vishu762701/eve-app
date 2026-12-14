@@ -2,8 +2,10 @@ package org.telegram.ui.eve.admin;
 
 import android.app.Activity;
 import android.content.Context;
+import android.text.TextUtils;
 import android.view.View;
 
+import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import org.json.JSONArray;
@@ -33,15 +35,27 @@ import java.util.Locale;
  */
 public class EveAdminSystemHealthFragment extends BaseFragment {
 
+    public static final int TIMELINE_ALL = 0;
+    public static final int TIMELINE_CRASH = 1;
+    public static final int TIMELINE_GEN_FAILURE = 2;
+    public static final int TIMELINE_ADMIN_ACTION = 3;
+
     private static final int MENU_SEARCH = 1;
     private static final int ID_RETRY = 101;
     private static final int ID_AI_PROBE = 201;
+    private static final int ID_DEPLOYMENT_VERSION = 301;
+    private static final int ID_DEPLOYMENT_MIGRATION = 302;
+    private static final int ID_DEPLOYMENT_AI = 303;
     private static final int BASE_SERVICE_ID = 1000;
+    private static final int BASE_TIMELINE_ID = 2000;
 
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
     private UniversalRecyclerView listView;
     private EveAdminUiChrome.Chrome chrome;
     private List<EveAdminModels.SystemServiceStatus> serviceStatuses;
+    @Nullable private EveAdminModels.DeploymentStatus deploymentStatus;
+    private List<EveAdminModels.OperationTimelineEntry> timelineEntries = Collections.emptyList();
+    private int timelineFilterIndex = TIMELINE_ALL;
     private String searchQuery = "";
     private boolean loading;
     private boolean probingAi;
@@ -199,6 +213,41 @@ public class EveAdminSystemHealthFragment extends BaseFragment {
         return verified + " verified • " + configured + " configured • " + unavailable + " unavailable";
     }
 
+    private static final class HealthOverviewPayload {
+        final EveAdminModels.SystemHealthBundle health;
+        final List<EveAdminModels.OperationTimelineEntry> timeline;
+
+        HealthOverviewPayload(EveAdminModels.SystemHealthBundle health, List<EveAdminModels.OperationTimelineEntry> timeline) {
+            this.health = health;
+            this.timeline = timeline != null ? timeline : Collections.emptyList();
+        }
+    }
+
+    @NonNull
+    public static List<EveAdminModels.OperationTimelineEntry> filterTimelineEntries(
+            @Nullable List<EveAdminModels.OperationTimelineEntry> entries,
+            int filterIndex) {
+        if (entries == null || entries.isEmpty()) {
+            return Collections.emptyList();
+        }
+        String targetCat = null;
+        if (filterIndex == TIMELINE_CRASH) {
+            targetCat = "crash";
+        } else if (filterIndex == TIMELINE_GEN_FAILURE) {
+            targetCat = "generation_failure";
+        } else if (filterIndex == TIMELINE_ADMIN_ACTION) {
+            targetCat = "admin_action";
+        }
+        List<EveAdminModels.OperationTimelineEntry> out = new ArrayList<>();
+        for (EveAdminModels.OperationTimelineEntry e : entries) {
+            if (e == null) continue;
+            if (targetCat == null || targetCat.equalsIgnoreCase(e.category)) {
+                out.add(e);
+            }
+        }
+        return out;
+    }
+
     private void reload() {
         if (destroyed) return;
         loading = serviceStatuses.isEmpty();
@@ -207,16 +256,23 @@ public class EveAdminSystemHealthFragment extends BaseFragment {
         if (loading) {
             updateList();
         }
-        EveAdminRepository.ResultCallback<List<EveAdminModels.SystemServiceStatus>> cb =
-                new EveAdminRepository.ResultCallback<List<EveAdminModels.SystemServiceStatus>>() {
+        EveAdminRepository.ResultCallback<HealthOverviewPayload> cb =
+                new EveAdminRepository.ResultCallback<HealthOverviewPayload>() {
                     @Override
-                    public void onSuccess(List<EveAdminModels.SystemServiceStatus> data) {
+                    public void onSuccess(HealthOverviewPayload payload) {
                         if (destroyed) return;
                         loading = false;
                         forbidden = false;
                         errorText = "";
                         autoSync.markSynced();
-                        serviceStatuses = data != null ? data : Collections.emptyList();
+                        if (payload != null && payload.health != null) {
+                            serviceStatuses = payload.health.services != null
+                                    ? payload.health.services : Collections.emptyList();
+                            deploymentStatus = payload.health.deployment;
+                        }
+                        if (payload != null && payload.timeline != null) {
+                            timelineEntries = payload.timeline;
+                        }
                         if (simpleActionBar != null) {
                             simpleActionBar.setSubtitle(buildSummarySubtitle(serviceStatuses));
                         }
@@ -240,7 +296,16 @@ public class EveAdminSystemHealthFragment extends BaseFragment {
                         updateList();
                     }
                 };
-        repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.fetchSystemHealth(token)));
+        repo.runWithAdminToken(cb, token -> {
+            EveAdminModels.SystemHealthBundle bundle = repo.fetchSystemHealthBundle(token);
+            List<EveAdminModels.OperationTimelineEntry> timeline = Collections.emptyList();
+            try {
+                timeline = repo.fetchOperationsTimeline(token, 50, "all");
+            } catch (Throwable t) {
+                EveErrorReporter.report("EveAdminSystemHealthFragment", "fetchOperationsTimeline partial failure", t);
+            }
+            repo.postSuccess(cb, new HealthOverviewPayload(bundle, timeline));
+        });
     }
 
     private void updateList() {
@@ -280,6 +345,38 @@ public class EveAdminSystemHealthFragment extends BaseFragment {
             return;
         }
 
+        if (deploymentStatus != null) {
+            items.add(UItem.asHeader("Live Deployment Status"));
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_DEPLOYMENT_VERSION,
+                    IconBackgroundColors.BLUE_DEEP.top, IconBackgroundColors.BLUE_DEEP.bottom,
+                    R.drawable.msg_info,
+                    "Worker Deployment",
+                    deploymentStatus.checkedAt > 0
+                            ? ("Checked " + EveAdminUiChrome.formatDateTime(deploymentStatus.checkedAt))
+                            : "Cloudflare Worker runtime",
+                    deploymentStatus.workerVersion));
+            String migTitle = !TextUtils.isEmpty(deploymentStatus.latestMigration)
+                    ? deploymentStatus.latestMigration : "No migrations recorded";
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_DEPLOYMENT_MIGRATION,
+                    IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
+                    R.drawable.msg_list,
+                    "D1 Schema Migration",
+                    migTitle,
+                    deploymentStatus.appliedMigrationsCount + " applied"));
+            String modelLabel = !TextUtils.isEmpty(deploymentStatus.activeAiModel)
+                    ? deploymentStatus.activeAiModel : "gemini-3.8-flash";
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_DEPLOYMENT_AI,
+                    IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
+                    R.drawable.msg_bot,
+                    "Active AI Engine",
+                    "Thinking level: " + EveAdminUiChrome.formatActionTitle(deploymentStatus.activeAiThinkingLevel),
+                    modelLabel));
+            items.add(UItem.asShadow(null));
+        }
+
         if (canProbeAi()) {
             items.add(UItem.asHeader("Live Diagnostics"));
             items.add(SettingsActivity.SettingCell.Factory.of(
@@ -300,42 +397,105 @@ public class EveAdminSystemHealthFragment extends BaseFragment {
                     : (searchQuery.trim().isEmpty()
                         ? "No service status entries returned."
                         : "No services matching \"" + searchQuery.trim() + "\".")));
-            return;
-        }
+        } else {
+            for (int i = 0; i < visible.size(); i++) {
+                EveAdminModels.SystemServiceStatus s = visible.get(i);
+                String statusLower = s.status != null ? s.status.toLowerCase(Locale.US) : "";
+                IconBackgroundColors bg;
+                int iconRes;
+                String badge;
+                if (statusLower.contains("verified") || statusLower.contains("ok") || statusLower.contains("healthy") || statusLower.contains("online") || statusLower.contains("up")) {
+                    bg = IconBackgroundColors.GREEN;
+                    iconRes = R.drawable.msg_select;
+                    badge = "Verified";
+                } else if (statusLower.contains("configured") && !statusLower.contains("unconfigured")) {
+                    bg = IconBackgroundColors.BLUE;
+                    iconRes = R.drawable.msg_info;
+                    badge = "Configured";
+                } else if (statusLower.contains("warn") || statusLower.contains("degrad")) {
+                    bg = IconBackgroundColors.ORANGE;
+                    iconRes = R.drawable.msg_warning;
+                    badge = "Degraded";
+                } else {
+                    bg = IconBackgroundColors.RED;
+                    iconRes = R.drawable.msg_close;
+                    badge = formatStatusBadge(s.status);
+                }
 
-        for (int i = 0; i < visible.size(); i++) {
-            EveAdminModels.SystemServiceStatus s = visible.get(i);
-            String statusLower = s.status != null ? s.status.toLowerCase(Locale.US) : "";
-            IconBackgroundColors bg;
-            int iconRes;
-            String badge;
-            if (statusLower.contains("verified") || statusLower.contains("ok") || statusLower.contains("healthy") || statusLower.contains("online") || statusLower.contains("up")) {
-                bg = IconBackgroundColors.GREEN;
-                iconRes = R.drawable.msg_select;
-                badge = "Verified";
-            } else if (statusLower.contains("configured") && !statusLower.contains("unconfigured")) {
-                bg = IconBackgroundColors.BLUE;
-                iconRes = R.drawable.msg_info;
-                badge = "Configured";
-            } else if (statusLower.contains("warn") || statusLower.contains("degrad")) {
-                bg = IconBackgroundColors.ORANGE;
-                iconRes = R.drawable.msg_warning;
-                badge = "Degraded";
-            } else {
-                bg = IconBackgroundColors.RED;
-                iconRes = R.drawable.msg_close;
-                badge = formatStatusBadge(s.status);
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        BASE_SERVICE_ID + i,
+                        bg.top, bg.bottom,
+                        iconRes,
+                        friendlyServiceName(s.name),
+                        s.detail != null && !s.detail.isEmpty() ? s.detail : "No detail reported",
+                        badge));
             }
-
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    BASE_SERVICE_ID + i,
-                    bg.top, bg.bottom,
-                    iconRes,
-                    friendlyServiceName(s.name),
-                    s.detail != null && !s.detail.isEmpty() ? s.detail : "No detail reported",
-                    badge));
+            items.add(UItem.asShadow("Statuses reflect real-time Worker checks for D1, Firebase Auth, storage bindings, and AI configuration."));
         }
-        items.add(UItem.asShadow("Statuses reflect real-time Worker checks for D1, Firebase Auth, storage bindings, and AI configuration."));
+
+        if (!forbidden && (!timelineEntries.isEmpty() || !loading)) {
+            items.add(UItem.asHeader("Operations Timeline"));
+            items.add(UItem.asSlideView(new String[]{"All", "Crashes", "AI Fails", "Admin"}, timelineFilterIndex, idx -> {
+                if (idx != null && idx >= TIMELINE_ALL && idx <= TIMELINE_ADMIN_ACTION && idx != timelineFilterIndex) {
+                    timelineFilterIndex = idx;
+                    updateList();
+                }
+            }));
+            List<EveAdminModels.OperationTimelineEntry> visibleTimeline = getFilteredTimeline();
+            if (visibleTimeline.isEmpty()) {
+                items.add(UItem.asShadow("No operations events matching this filter."));
+            } else {
+                int maxTimeline = Math.min(30, visibleTimeline.size());
+                for (int i = 0; i < maxTimeline; i++) {
+                    EveAdminModels.OperationTimelineEntry entry = visibleTimeline.get(i);
+                    IconBackgroundColors bg;
+                    int iconRes;
+                    String catLabel;
+                    if ("crash".equalsIgnoreCase(entry.category)) {
+                        bg = IconBackgroundColors.RED;
+                        iconRes = R.drawable.msg_warning;
+                        catLabel = "Crash";
+                    } else if ("generation_failure".equalsIgnoreCase(entry.category)) {
+                        bg = IconBackgroundColors.ORANGE;
+                        iconRes = R.drawable.msg_bot;
+                        catLabel = "AI Fail";
+                    } else {
+                        bg = IconBackgroundColors.BLUE;
+                        iconRes = R.drawable.msg_log;
+                        catLabel = "Admin";
+                    }
+                    String sub = entry.subtitle;
+                    if (!TextUtils.isEmpty(entry.actorOrSource)) {
+                        sub = sub.isEmpty() ? entry.actorOrSource : (entry.actorOrSource + " \u2022 " + sub);
+                    }
+                    String timeLabel = entry.timestamp > 0 ? EveAdminUiChrome.formatDateTime(entry.timestamp) : catLabel;
+                    items.add(SettingsActivity.SettingCell.Factory.of(
+                            BASE_TIMELINE_ID + i,
+                            bg.top, bg.bottom,
+                            iconRes,
+                            !TextUtils.isEmpty(entry.title) ? entry.title : catLabel,
+                            sub,
+                            timeLabel));
+                }
+                items.add(UItem.asShadow("Crashes, AI generation failures, and admin audit events merged chronologically."));
+            }
+        }
+    }
+
+    private List<EveAdminModels.OperationTimelineEntry> getFilteredTimeline() {
+        List<EveAdminModels.OperationTimelineEntry> byCat = filterTimelineEntries(timelineEntries, timelineFilterIndex);
+        String q = searchQuery != null ? searchQuery.trim().toLowerCase(Locale.US) : "";
+        if (q.isEmpty()) return byCat;
+        List<EveAdminModels.OperationTimelineEntry> out = new ArrayList<>();
+        for (EveAdminModels.OperationTimelineEntry e : byCat) {
+            if (e.title.toLowerCase(Locale.US).contains(q)
+                    || e.subtitle.toLowerCase(Locale.US).contains(q)
+                    || e.actorOrSource.toLowerCase(Locale.US).contains(q)
+                    || e.category.toLowerCase(Locale.US).contains(q)) {
+                out.add(e);
+            }
+        }
+        return out;
     }
 
     private List<EveAdminModels.SystemServiceStatus> getFilteredServices() {
@@ -360,7 +520,26 @@ public class EveAdminSystemHealthFragment extends BaseFragment {
             if (canProbeAi()) {
                 runAiProbe();
             }
-        } else if (item.id >= BASE_SERVICE_ID) {
+        } else if ((item.id == ID_DEPLOYMENT_VERSION || item.id == ID_DEPLOYMENT_MIGRATION || item.id == ID_DEPLOYMENT_AI) && deploymentStatus != null) {
+            showAlert("Live Deployment Status",
+                    "Worker Version: " + deploymentStatus.workerVersion
+                    + "\nLatest Migration: " + (!TextUtils.isEmpty(deploymentStatus.latestMigration) ? deploymentStatus.latestMigration : "None")
+                    + "\nApplied Migrations: " + deploymentStatus.appliedMigrationsCount
+                    + "\nActive AI Model: " + deploymentStatus.activeAiModel
+                    + "\nThinking Level: " + deploymentStatus.activeAiThinkingLevel);
+        } else if (item.id >= BASE_TIMELINE_ID) {
+            int tIdx = item.id - BASE_TIMELINE_ID;
+            List<EveAdminModels.OperationTimelineEntry> visibleTimeline = getFilteredTimeline();
+            if (tIdx >= 0 && tIdx < visibleTimeline.size()) {
+                EveAdminModels.OperationTimelineEntry e = visibleTimeline.get(tIdx);
+                showAlert(e.title,
+                        "Category: " + EveAdminUiChrome.formatActionTitle(e.category)
+                        + "\nSeverity: " + EveAdminUiChrome.formatActionTitle(e.severity)
+                        + "\nSource: " + (!TextUtils.isEmpty(e.actorOrSource) ? e.actorOrSource : "-")
+                        + (e.timestamp > 0 ? "\nTime: " + EveAdminUiChrome.formatDateTime(e.timestamp) : "")
+                        + (!TextUtils.isEmpty(e.subtitle) ? "\n\n" + e.subtitle : ""));
+            }
+        } else if (item.id >= BASE_SERVICE_ID && item.id < BASE_TIMELINE_ID) {
             int idx = item.id - BASE_SERVICE_ID;
             List<EveAdminModels.SystemServiceStatus> visible = getFilteredServices();
             if (idx >= 0 && idx < visible.size()) {

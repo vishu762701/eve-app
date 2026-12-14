@@ -986,6 +986,14 @@ public final class EveAdminRepository {
         return system.fetchSystemHealth(token);
     }
 
+    public EveAdminModels.SystemHealthBundle fetchSystemHealthBundle(String token) throws EveBackendClient.BackendException {
+        return system.fetchSystemHealthBundle(token);
+    }
+
+    public List<EveAdminModels.OperationTimelineEntry> fetchOperationsTimeline(String token, int limit, String category) throws EveBackendClient.BackendException {
+        return system.fetchOperationsTimeline(token, limit, category);
+    }
+
     public List<EveAdminModels.GenerationJobItem> fetchFailedJobs(String token) throws EveBackendClient.BackendException {
         return system.fetchFailedJobs(token);
     }

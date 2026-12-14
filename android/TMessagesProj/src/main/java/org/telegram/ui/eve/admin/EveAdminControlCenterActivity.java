@@ -64,6 +64,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
     private static final int ID_ADMIN_SIGN_IN = 1002;
     private static final int ID_OWNER_STATUS_CARD = 1003;
     private static final int ID_STATUS_CHIP_ROW = 1004;
+    private static final int ID_LIVE_OVERVIEW_CARD = 1010;
 
     // 1. Content
     private static final int ID_MOD_EXAMS = 1101;
@@ -542,13 +543,21 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                         roleBadgeStyle)));
         items.add(UItem.asShadow(null));
 
-        // Status & Config Hub Entry Row (Maintenance & Version visibility; tapping opens App Config & Maintenance Hub)
         EveAdminModels.AppConfigModel effectiveCfg = appConfig != null ? appConfig : repo.getCachedAppConfig();
         long nowMs = System.currentTimeMillis();
         boolean maintenanceActive = effectiveCfg != null && effectiveCfg.maintenanceMode
                 && (effectiveCfg.maintenanceEndAt == 0L || effectiveCfg.maintenanceEndAt > nowMs);
         int minVer = effectiveCfg != null ? Math.max(1, effectiveCfg.minSupportedVersionCode) : 1;
         boolean canOpenConfig = canConfig;
+
+        List<OverviewKpiTile> kpiTiles = buildOverviewKpiTiles(profile, snapshot, effectiveCfg, nowMs);
+        Context kpiCtx = getParentActivity() != null ? getParentActivity() : (listView != null ? listView.getContext() : null);
+        if (!kpiTiles.isEmpty() && kpiCtx != null) {
+            items.add(UItem.asCustom(ID_LIVE_OVERVIEW_CARD, buildLiveOverviewCardView(kpiCtx, kpiTiles, profile, snapshot, maintenanceActive)));
+            items.add(UItem.asShadow(null));
+        }
+
+        // Status & Config Hub Entry Row (Maintenance & Version visibility; tapping opens App Config & Maintenance Hub)
         StringBuilder statusSub = new StringBuilder();
         if (maintenanceActive && effectiveCfg.maintenanceEndAt > nowMs) {
             statusSub.append("Ends ").append(EveAdminUiChrome.formatDateTime(effectiveCfg.maintenanceEndAt));
@@ -1035,6 +1044,212 @@ public class EveAdminControlCenterActivity extends BaseFragment {
             }
         }
         return sb.toString();
+    }
+
+    public static final class OverviewKpiTile {
+        public final String key;
+        public final String label;
+        public final String value;
+        public final String subtitle;
+
+        public OverviewKpiTile(String key, String label, String value, String subtitle) {
+            this.key = key;
+            this.label = label;
+            this.value = value;
+            this.subtitle = subtitle;
+        }
+    }
+
+    @NonNull
+    public static List<OverviewKpiTile> buildOverviewKpiTiles(
+            @Nullable EveAdminModels.AdminProfile profile,
+            @Nullable EveAdminModels.DashboardSnapshot snapshot,
+            @Nullable EveAdminModels.AppConfigModel cfg,
+            long nowMs) {
+        List<OverviewKpiTile> tiles = new ArrayList<>();
+        if (profile == null || snapshot == null) {
+            return tiles;
+        }
+        boolean canExams = EveAdminUiChrome.hasAnyRight(profile,
+                EveAdminModels.RIGHT_MANAGE_EXAMS,
+                EveAdminModels.RIGHT_MANAGE_SYLLABUS,
+                EveAdminModels.RIGHT_MANAGE_GENERATED_TESTS,
+                EveAdminModels.RIGHT_MANAGE_QUESTIONS);
+        boolean canStudents = EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_USERS);
+        boolean canAnalytics = EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_VIEW_ANALYTICS_LOGS);
+        boolean canModeration = EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MODERATE_FEEDBACK);
+        boolean canPremium = EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_PREMIUM);
+        boolean canConfig = EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_CONFIG);
+
+        if (canExams) {
+            int liveCount = resolveActiveExamsCount(snapshot);
+            int reviewCount = Math.max(0, snapshot.draftTests);
+            tiles.add(new OverviewKpiTile(
+                    "exams",
+                    "Active Exams",
+                    liveCount + " live",
+                    reviewCount + " pending review"
+            ));
+        }
+        if (canStudents || canAnalytics) {
+            tiles.add(new OverviewKpiTile(
+                    "students",
+                    "Students",
+                    String.valueOf(snapshot.totalStudents),
+                    snapshot.activeStudents + " online now"
+            ));
+        }
+        if (canModeration || canPremium) {
+            int flags = canModeration ? Math.max(0, snapshot.pendingReports) : 0;
+            int orders = canPremium ? Math.max(0, snapshot.pendingTransactions) : 0;
+            String sub;
+            if (canModeration && canPremium) {
+                sub = flags + " flags \u2022 " + orders + " orders";
+            } else if (canModeration) {
+                sub = flags + " flagged reports";
+            } else {
+                sub = orders + " pending orders";
+            }
+            tiles.add(new OverviewKpiTile(
+                    "pending",
+                    "Pending Actions",
+                    String.valueOf(flags + orders),
+                    sub
+            ));
+        }
+        if (canConfig || canAnalytics) {
+            boolean maintOn = cfg != null && cfg.maintenanceMode
+                    && (cfg.maintenanceEndAt == 0L || cfg.maintenanceEndAt > nowMs);
+            int minVer = cfg != null ? Math.max(1, cfg.minSupportedVersionCode) : 1;
+            tiles.add(new OverviewKpiTile(
+                    "system",
+                    "System Status",
+                    maintOn ? "Maintenance ON" : "Healthy",
+                    "Min v" + minVer
+            ));
+        }
+        return tiles;
+    }
+
+    private View buildLiveOverviewCardView(
+            @NonNull Context context,
+            @NonNull List<OverviewKpiTile> tiles,
+            @NonNull EveAdminModels.AdminProfile profile,
+            @NonNull EveAdminModels.DashboardSnapshot snap,
+            boolean maintenanceActive) {
+        Theme.ResourcesProvider rp = getResourceProvider();
+        LinearLayout wrapper = new LinearLayout(context);
+        wrapper.setOrientation(LinearLayout.VERTICAL);
+        wrapper.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite, rp));
+        wrapper.setPadding(dp(12), dp(10), dp(12), dp(10));
+
+        TextView headerTv = new TextView(context);
+        headerTv.setText("Live Overview");
+        headerTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+        headerTv.setTypeface(AndroidUtilities.bold());
+        headerTv.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueHeader, rp));
+        headerTv.setPadding(dp(4), 0, dp(4), dp(8));
+        wrapper.addView(headerTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        int tileBg = Theme.getColor(Theme.key_windowBackgroundGray, rp);
+        int tilePressed = Theme.getColor(Theme.key_listSelector, rp);
+        int titleColor = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
+        int valueColor = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
+        int subColor = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText2, rp);
+        int alertColor = Theme.getColor(Theme.key_text_RedBold, rp);
+        int okColor = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText4, rp);
+
+        for (int i = 0; i < tiles.size(); i += 2) {
+            LinearLayout row = new LinearLayout(context);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            for (int col = 0; col < 2; col++) {
+                int idx = i + col;
+                if (idx >= tiles.size()) {
+                    View spacer = new View(context);
+                    row.addView(spacer, LayoutHelper.createLinear(0, 1, 1f, col == 1 ? 8 : 0, 0, 0, 0));
+                    continue;
+                }
+                OverviewKpiTile t = tiles.get(idx);
+                LinearLayout tileView = new LinearLayout(context);
+                tileView.setOrientation(LinearLayout.VERTICAL);
+                tileView.setPadding(dp(12), dp(10), dp(12), dp(10));
+                tileView.setBackground(Theme.createSimpleSelectorRoundRectDrawable(dp(12), tileBg, tilePressed));
+
+                TextView labelTv = new TextView(context);
+                labelTv.setText(t.label);
+                labelTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
+                labelTv.setTextColor(titleColor);
+                labelTv.setMaxLines(1);
+                labelTv.setEllipsize(TextUtils.TruncateAt.END);
+                tileView.addView(labelTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+                TextView valueTv = new TextView(context);
+                valueTv.setText(t.value);
+                valueTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
+                valueTv.setTypeface(AndroidUtilities.bold());
+                boolean highlightWarn = ("system".equals(t.key) && maintenanceActive)
+                        || ("pending".equals(t.key) && !("0".equals(t.value)));
+                valueTv.setTextColor("system".equals(t.key) && !maintenanceActive ? okColor : (highlightWarn ? alertColor : valueColor));
+                valueTv.setMaxLines(1);
+                valueTv.setEllipsize(TextUtils.TruncateAt.END);
+                valueTv.setPadding(0, dp(2), 0, dp(2));
+                tileView.addView(valueTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+                TextView subTv = new TextView(context);
+                subTv.setText(t.subtitle);
+                subTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
+                subTv.setTextColor(subColor);
+                subTv.setMaxLines(1);
+                subTv.setEllipsize(TextUtils.TruncateAt.END);
+                tileView.addView(subTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+                tileView.setOnClickListener(v -> handleKpiTileClick(t.key, profile, snap, maintenanceActive));
+                row.addView(tileView, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, col == 1 ? 8 : 0, 0, 0, 0));
+            }
+            wrapper.addView(row, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, (i + 2 < tiles.size()) ? 8 : 0));
+        }
+        return wrapper;
+    }
+
+    private void handleKpiTileClick(
+            @NonNull String key,
+            @NonNull EveAdminModels.AdminProfile profile,
+            @NonNull EveAdminModels.DashboardSnapshot snap,
+            boolean maintenanceActive) {
+        if (!EveAdminConfig.isAdminAvailable()) return;
+        if ("exams".equals(key)) {
+            boolean onlyGenTests = EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_GENERATED_TESTS)
+                    && !EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_EXAMS)
+                    && !EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_SYLLABUS)
+                    && !EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_QUESTIONS);
+            if (onlyGenTests && snap.draftTests > 0) {
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminGeneratedTestsReviewFragment());
+            } else {
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminExamsFragment());
+            }
+        } else if ("students".equals(key)) {
+            if (EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_USERS)) {
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminStudentsFragment());
+            } else {
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminInsightsAndSystemFragment(profile));
+            }
+        } else if ("pending".equals(key)) {
+            boolean canMod = EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MODERATE_FEEDBACK);
+            boolean canPrem = EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_PREMIUM);
+            if (canMod && (!canPrem || snap.pendingReports >= snap.pendingTransactions)) {
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminModerationInboxFragment());
+            } else if (canPrem) {
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminPaymentsFragment());
+            }
+        } else if ("system".equals(key)) {
+            boolean canCfg = EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_CONFIG);
+            boolean canAna = EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_VIEW_ANALYTICS_LOGS);
+            if (canCfg && (maintenanceActive || !canAna)) {
+                openMaintenanceEditor();
+            } else if (canAna) {
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminSystemHealthFragment(null));
+            }
+        }
     }
 
     private void handleGlobalSearchClick(int id) {

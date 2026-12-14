@@ -1,9 +1,10 @@
 import { Hono } from 'hono';
 import { getAdminPermissions } from '../auth';
 import { requireAnyPermission, requirePermission } from '../middleware/authMiddleware';
-import { getGeminiApiKeys } from '../ai/generator';
+import { getGeminiApiKeys, getModelChain, resolveEffectiveThinkingLevel } from '../ai/generator';
 import { runGeneration, GenerationBusyError } from '../services/generation';
 import { AuthUser, Env, ExamRow } from '../types';
+import { readAppConfig } from '../util/appConfig';
 import { prepareAdminAuditLog, recordAdminAction, runBatch } from '../util/auditLog';
 import { getMonthlyApiUsage } from '../util/usageTracker';
 
@@ -72,7 +73,40 @@ monitoringRoutes.get('/health', requirePermission("view_analytics_logs"), async 
         : { status: 'degraded', detail: 'Firebase Auth signing key check failed' };
     } catch { checks.firebase = { status: 'unavailable', detail: 'Firebase Auth signing key check timed out or failed' }; }
   }
-  return c.json({ success: true, data: checks });
+  let latestMigration: string | null = null;
+  let appliedMigrationsCount = 0;
+  let activeAiModel = getModelChain(c.env)[0] || 'gemini-3.8-flash';
+  let activeAiThinkingLevel: string = resolveEffectiveThinkingLevel(activeAiModel);
+  if (c.env.DB) {
+    try {
+      const [latestRow, countRow] = await Promise.all([
+        c.env.DB.prepare('SELECT name, applied_at FROM d1_migrations ORDER BY id DESC LIMIT 1').first<{ name?: string; applied_at?: string }>(),
+        c.env.DB.prepare('SELECT COUNT(*) AS cnt FROM d1_migrations').first<{ cnt?: number }>(),
+      ]);
+      latestMigration = latestRow?.name ? String(latestRow.name) : null;
+      appliedMigrationsCount = Number(countRow?.cnt || 0);
+    } catch {
+      // d1_migrations may be absent in isolated synthetic test DBs
+    }
+    try {
+      const cfg = await readAppConfig(c.env.DB);
+      const chain = getModelChain(c.env);
+      activeAiModel = (cfg.aiModel || '').trim() || chain[0] || 'gemini-3.8-flash';
+      activeAiThinkingLevel = resolveEffectiveThinkingLevel(activeAiModel, cfg.aiThinkingLevel);
+    } catch {
+      // Fall back to worker env defaults when app_config row is absent
+    }
+  }
+  const workerVersion = String(c.env.CF_VERSION_METADATA?.id || c.env.APP_VERSION || 'live').trim() || 'live';
+  const deployment = {
+    workerVersion,
+    latestMigration,
+    appliedMigrationsCount,
+    activeAiModel,
+    activeAiThinkingLevel,
+    checkedAt: Date.now(),
+  };
+  return c.json({ success: true, data: checks, deployment });
 });
 
 // Bounded pages. No user IDs, answer payloads, tokens or provider raw messages.
@@ -475,5 +509,160 @@ monitoringRoutes.get('/incidents-board', requirePermission("view_analytics_logs"
       generationErrors,
       failedJobs,
     },
+  });
+});
+
+// GET /api/admin/system/timeline - Unified reverse-chronological crashes, generation failures & admin actions
+monitoringRoutes.get('/timeline', requirePermission("view_analytics_logs"), async (c) => {
+  if (!c.env.DB) {
+    return c.json({ success: false, error: 'Database unavailable' }, 503);
+  }
+  const db = c.env.DB;
+  const rawLimit = Number.parseInt(String(c.req.query('limit') ?? '25'), 10);
+  const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 50) : 25;
+  const rawCat = String(c.req.query('category') || 'all').trim().toLowerCase();
+  const category = rawCat === 'crash' || rawCat === 'generation_failure' || rawCat === 'admin_action' ? rawCat : 'all';
+
+  type TimelineEntry = {
+    id: string;
+    category: 'crash' | 'generation_failure' | 'admin_action';
+    severity: 'error' | 'warning' | 'info';
+    title: string;
+    subtitle: string;
+    timestamp: number;
+    actorOrSource: string;
+    targetId: string;
+  };
+
+  const includeCrash = category === 'all' || category === 'crash';
+  const includeGenFailure = category === 'all' || category === 'generation_failure';
+  const includeAdminAction = category === 'all' || category === 'admin_action';
+
+  const [incidentRows, signatureRows, failedJobsRows, auditRows] = await Promise.all([
+    includeCrash
+      ? db.prepare(
+          `SELECT ci.id, ci.signature, ci.app_version_name, ci.device_model, ci.timestamp,
+                  cs.exception_class, cs.top_frame, cs.sanitized_message, cs.suggested_cause, cs.status
+           FROM crash_incidents ci
+           LEFT JOIN crash_signatures cs ON cs.signature = ci.signature
+           ORDER BY ci.timestamp DESC, ci.id DESC
+           LIMIT ?`
+        ).bind(limit).all<any>().catch(() => ({ results: [] }))
+      : Promise.resolve({ results: [] }),
+    includeCrash
+      ? db.prepare(
+          `SELECT signature, exception_class, top_frame, sanitized_message, occurrence_count, last_seen, status, suggested_cause
+           FROM crash_signatures
+           ORDER BY last_seen DESC, signature DESC
+           LIMIT ?`
+        ).bind(limit).all<any>().catch(() => ({ results: [] }))
+      : Promise.resolve({ results: [] }),
+    includeGenFailure
+      ? db.prepare(
+          `SELECT gj.id, gj.exam_id,
+                  COALESCE(NULLIF(TRIM(e.exam_name), ''), gj.exam_name, gj.exam_id) AS exam_name,
+                  gj.status, gj.error_category, gj.retryable, gj.started_at, gj.completed_at,
+                  COALESCE(e.last_generation_error, '') AS last_error
+           FROM generation_jobs gj
+           LEFT JOIN exams e ON e.id = gj.exam_id
+           WHERE LOWER(COALESCE(gj.status, '')) = 'failed'
+           ORDER BY COALESCE(gj.completed_at, gj.started_at) DESC, gj.id DESC
+           LIMIT ?`
+        ).bind(limit).all<any>().catch(() => ({ results: [] }))
+      : Promise.resolve({ results: [] }),
+    includeAdminAction
+      ? db.prepare(
+          `SELECT id, action_type, description, admin_email, actor_uid, target_type, target_id, timestamp
+           FROM admin_audit_log
+           ORDER BY timestamp DESC, id DESC
+           LIMIT ?`
+        ).bind(limit).all<any>().catch(() => ({ results: [] }))
+      : Promise.resolve({ results: [] }),
+  ]);
+
+  const timeline: TimelineEntry[] = [];
+  const seenCrashSignatures = new Set<string>();
+
+  for (const row of incidentRows.results || []) {
+    const sig = String(row.signature || '');
+    if (sig) seenCrashSignatures.add(sig);
+    const info = buildPlainEnglishCrashInfo(
+      String(row.exception_class || ''),
+      String(row.top_frame || ''),
+      String(row.sanitized_message || ''),
+      String(row.suggested_cause || '')
+    );
+    const devicePart = [row.device_model, row.app_version_name].filter(Boolean).join(' • ');
+    timeline.push({
+      id: `crash:${String(row.id || sig)}`,
+      category: 'crash',
+      severity: String(row.status || 'open').toLowerCase() === 'resolved' ? 'info' : 'error',
+      title: info.plainEnglishSummary,
+      subtitle: devicePart ? `${info.whereItHappened} • ${devicePart}` : info.whereItHappened,
+      timestamp: Number(row.timestamp || 0),
+      actorOrSource: String(row.device_model || row.app_version_name || 'Android Client'),
+      targetId: sig,
+    });
+  }
+
+  for (const row of signatureRows.results || []) {
+    const sig = String(row.signature || '');
+    if (sig && seenCrashSignatures.has(sig)) continue;
+    const info = buildPlainEnglishCrashInfo(
+      String(row.exception_class || ''),
+      String(row.top_frame || ''),
+      String(row.sanitized_message || ''),
+      String(row.suggested_cause || '')
+    );
+    const occ = Number(row.occurrence_count || 1);
+    timeline.push({
+      id: `crash:${sig}`,
+      category: 'crash',
+      severity: String(row.status || 'open').toLowerCase() === 'resolved' ? 'info' : 'error',
+      title: info.plainEnglishSummary,
+      subtitle: `${info.whereItHappened} • ${occ} occurrence${occ === 1 ? '' : 's'}`,
+      timestamp: Number(row.last_seen || 0),
+      actorOrSource: 'Crash Center',
+      targetId: sig,
+    });
+  }
+
+  for (const row of failedJobsRows.results || []) {
+    const examName = String(row.exam_name || row.exam_id || 'Exam');
+    const errCat = String(row.error_category || 'FAILED');
+    const detail = String(row.last_error || '').trim();
+    const subtitle = detail ? `${errCat} — ${detail.slice(0, 140)}` : errCat;
+    timeline.push({
+      id: `genfail:${String(row.id || '')}`,
+      category: 'generation_failure',
+      severity: Number(row.retryable || 0) === 1 ? 'warning' : 'error',
+      title: `Generation failed • ${examName}`,
+      subtitle,
+      timestamp: Number(row.completed_at || row.started_at || 0),
+      actorOrSource: errCat,
+      targetId: String(row.exam_id || row.id || ''),
+    });
+  }
+
+  for (const row of auditRows.results || []) {
+    const actionType = String(row.action_type || 'ADMIN_ACTION');
+    timeline.push({
+      id: `audit:${String(row.id || '')}`,
+      category: 'admin_action',
+      severity: actionType === 'AUDIT_LOG_CLEARED' ? 'warning' : 'info',
+      title: actionType,
+      subtitle: String(row.description || ''),
+      timestamp: Number(row.timestamp || 0),
+      actorOrSource: String(row.admin_email || row.actor_uid || 'Admin'),
+      targetId: String(row.target_id || ''),
+    });
+  }
+
+  timeline.sort((a, b) => b.timestamp - a.timestamp);
+  const sliced = timeline.slice(0, limit);
+  return c.json({
+    success: true,
+    data: sliced,
+    meta: { limit, category, totalMatched: timeline.length },
   });
 });

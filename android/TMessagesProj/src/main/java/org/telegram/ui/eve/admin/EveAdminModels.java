@@ -2883,6 +2883,78 @@ public final class EveAdminModels {
         }
     }
 
+    public static final class DeploymentStatus {
+        public final String workerVersion;
+        public final String latestMigration;
+        public final int appliedMigrationsCount;
+        public final String activeAiModel;
+        public final String activeAiThinkingLevel;
+        public final long checkedAt;
+
+        public DeploymentStatus(
+                String workerVersion,
+                String latestMigration,
+                int appliedMigrationsCount,
+                String activeAiModel,
+                String activeAiThinkingLevel,
+                long checkedAt) {
+            this.workerVersion = workerVersion != null && !workerVersion.trim().isEmpty() ? workerVersion.trim() : "live";
+            this.latestMigration = latestMigration != null ? latestMigration.trim() : "";
+            this.appliedMigrationsCount = Math.max(0, appliedMigrationsCount);
+            this.activeAiModel = activeAiModel != null ? activeAiModel.trim() : "";
+            this.activeAiThinkingLevel = activeAiThinkingLevel != null ? activeAiThinkingLevel.trim() : "medium";
+            this.checkedAt = Math.max(0L, checkedAt);
+        }
+
+        public static DeploymentStatus fromJson(JSONObject obj) {
+            return EveAdminSystemModels.parseDeploymentStatus(obj);
+        }
+    }
+
+    public static final class SystemHealthBundle {
+        public final List<SystemServiceStatus> services;
+        @Nullable public final DeploymentStatus deployment;
+
+        public SystemHealthBundle(List<SystemServiceStatus> services, @Nullable DeploymentStatus deployment) {
+            this.services = services != null ? services : Collections.emptyList();
+            this.deployment = deployment;
+        }
+    }
+
+    public static final class OperationTimelineEntry {
+        public final String id;
+        public final String category;
+        public final String severity;
+        public final String title;
+        public final String subtitle;
+        public final long timestamp;
+        public final String actorOrSource;
+        public final String targetId;
+
+        public OperationTimelineEntry(
+                String id,
+                String category,
+                String severity,
+                String title,
+                String subtitle,
+                long timestamp,
+                String actorOrSource,
+                String targetId) {
+            this.id = id != null ? id : "";
+            this.category = category != null ? category : "admin_action";
+            this.severity = severity != null ? severity : "info";
+            this.title = title != null ? title : "";
+            this.subtitle = subtitle != null ? subtitle : "";
+            this.timestamp = Math.max(0L, timestamp);
+            this.actorOrSource = actorOrSource != null ? actorOrSource : "";
+            this.targetId = targetId != null ? targetId : "";
+        }
+
+        public static List<OperationTimelineEntry> parseList(JSONArray arr) {
+            return EveAdminSystemModels.parseOperationTimelineList(arr);
+        }
+    }
+
     public static final class GenerationJobItem {
         public final String id;
         public final String examId;
