@@ -192,9 +192,7 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
                 if (chrome != null) {
                     chrome.hideEmptyState();
                 }
-                if (listView != null && listView.adapter != null) {
-                    listView.adapter.update(EveAdminUiChrome.shouldAnimateListUpdates(this));
-                }
+                updateList();
             }
 
             @Override
@@ -203,9 +201,7 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
                 loadingCounts = false;
                 countsError = !android.text.TextUtils.isEmpty(message) ? message : "Unable to load live revenue stats.";
                 EveErrorReporter.reportAsyncFailure("EveAdminPremiumHubFragment", "loadLiveCounts", countsError, httpStatus);
-                if (listView != null && listView.adapter != null) {
-                    listView.adapter.update(EveAdminUiChrome.shouldAnimateListUpdates(this));
-                }
+                updateList();
             }
         };
         repo.runWithAdminToken(cb, token -> {

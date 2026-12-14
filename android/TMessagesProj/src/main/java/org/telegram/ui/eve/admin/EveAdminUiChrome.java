@@ -687,7 +687,7 @@ public final class EveAdminUiChrome {
                 parentHost = stack.get(idx - 1);
             }
         }
-        if (!host.finishFragment()) {
+        if (!host.finishFragment(true)) {
             return;
         }
         if (parentHost != null && !parentHost.isFragmentFinishing()) {
