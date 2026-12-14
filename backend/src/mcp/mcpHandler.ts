@@ -202,6 +202,25 @@ function formatToolError(err: unknown) {
   };
 }
 
+function formatInsufficientScopeError(requiredScope: string) {
+  return {
+    isError: true,
+    content: [
+      {
+        type: "text" as const,
+        text: JSON.stringify(
+          {
+            error: `OAuth token lacks required scope: ${requiredScope}`,
+            code: "INSUFFICIENT_SCOPE",
+          },
+          null,
+          2
+        ),
+      },
+    ],
+  };
+}
+
 const McpQuestionInputSchema = z.object({
   questionText: z.string().min(1),
   optionA: z.string().min(1),
@@ -250,7 +269,7 @@ export function createEveMcpServer(
     async (args) => {
       try {
         if (!grantedScopes.has("mcp:exams.read")) {
-          throw new McpDomainError("INSUFFICIENT_SCOPE", "OAuth token lacks required scope: mcp:exams.read");
+          return formatInsufficientScopeError("mcp:exams.read");
         }
         const result = await listExamsForMcp(c.env.DB, {
           category: args.category,
@@ -276,7 +295,7 @@ export function createEveMcpServer(
     async (args) => {
       try {
         if (!grantedScopes.has("mcp:exams.read")) {
-          throw new McpDomainError("INSUFFICIENT_SCOPE", "OAuth token lacks required scope: mcp:exams.read");
+          return formatInsufficientScopeError("mcp:exams.read");
         }
         const context = await getExamGenerationContextForMcp(c.env.DB, args.examId);
         return formatToolSuccess(context);
@@ -332,7 +351,7 @@ export function createEveMcpServer(
     async (args) => {
       try {
         if (!grantedScopes.has("mcp:tests.draft")) {
-          throw new McpDomainError("INSUFFICIENT_SCOPE", "OAuth token lacks required scope: mcp:tests.draft");
+          return formatInsufficientScopeError("mcp:tests.draft");
         }
         const result = await uploadGeneratedTestForMcp(c.env.DB, {
           examId: args.examId,
