@@ -127,7 +127,7 @@ public class EveAdminRbacHardeningTest {
                         .commit();
                 accountCache.put(accountKey, userProfile);
             }
-            initializedField.setBoolean(auth, true);
+            initializedField.setBoolean(auth, false);
             cachedLoadedField.setBoolean(auth, true);
             cachedProfileField.set(auth, userProfile);
             snapshotField.set(core, cachedSnapshot);
