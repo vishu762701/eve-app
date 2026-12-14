@@ -278,10 +278,16 @@ test("MCP auth: fails closed when unconfigured, rejects missing/wrong secret and
   const { sqlite, d1 } = isolatedD1();
   seedExamAndAdmins(sqlite);
 
-  // 1. Missing EVE_MCP_SECRET -> 503
-  const unconfiguredEnv = makeEnv(d1, { EVE_MCP_SECRET: "" });
+  // 1a. Missing both DB and EVE_MCP_SECRET -> 503
+  const unconfiguredEnv = makeEnv(undefined, { EVE_MCP_SECRET: "" });
   const res503 = await mcpRpc(unconfiguredEnv, "tools/list");
   assert.equal(res503.status, 503);
+
+  // 1b. Missing EVE_MCP_SECRET with DB present -> 401 with OAuth resource_metadata
+  const oauthOnlyEnv = makeEnv(d1, { EVE_MCP_SECRET: "" });
+  const res401Oauth = await mcpRpc(oauthOnlyEnv, "tools/list");
+  assert.equal(res401Oauth.status, 401);
+  assert.ok(res401Oauth.headers.get("WWW-Authenticate")?.includes("resource_metadata="));
 
   const env = makeEnv(d1);
 
