@@ -95,25 +95,141 @@ function makeEnv(d1, overrides = {}) {
   };
 }
 
-function makeBilingualQuestions(count = 2) {
+const QUESTION_TEMPLATES = [
+  {
+    questionText: "Which constitutional amendment lowered the voting age in India from 21 to 18 years?",
+    optionA: "42nd Amendment Act",
+    optionB: "61st Amendment Act",
+    optionC: "73rd Amendment Act",
+    optionD: "86th Amendment Act",
+    correctAnswer: "B",
+    explanation: "The 61st Constitutional Amendment Act of 1988 amended Article 326 to reduce voting age to 18.",
+    topic: "Indian Polity",
+    questionTextHi: "किस संवैधानिक संशोधन ने भारत में मतदान की आयु 21 से घटाकर 18 वर्ष कर दी?",
+    optionAHi: "42वां संशोधन अधिनियम",
+    optionBHi: "61वां संशोधन अधिनियम",
+    optionCHi: "73वां संशोधन अधिनियम",
+    optionDHi: "86वां संशोधन अधिनियम",
+    explanationHi: "1988 के 61वें संवैधानिक संशोधन अधिनियम ने अनुच्छेद 326 में संशोधन किया।",
+  },
+  {
+    questionText: "Who presided over the historic Lahore Session of the Indian National Congress in 1929?",
+    optionA: "Mahatma Gandhi",
+    optionB: "Subhas Chandra Bose",
+    optionC: "Jawaharlal Nehru",
+    optionD: "Sardar Vallabhbhai Patel",
+    correctAnswer: "C",
+    explanation: "Jawaharlal Nehru presided over the 1929 Lahore Session where Purna Swaraj was declared.",
+    topic: "Modern History",
+    questionTextHi: "1929 के भारतीय राष्ट्रीय कांग्रेस के ऐतिहासिक लाहौर अधिवेशन की अध्यक्षता किसने की थी?",
+    optionAHi: "महात्मा गांधी",
+    optionBHi: "सुभाष चंद्र बोस",
+    optionCHi: "जवाहरलाल नेहरू",
+    optionDHi: "सरदार वल्लभभाई पटेल",
+    explanationHi: "जवाहरलाल नेहरू ने 1929 के लाहौर अधिवेशन की अध्यक्षता की जहां पूर्ण स्वराज घोषित हुआ।",
+  },
+  {
+    questionText: "What is the SI unit of electrical capacitance used in circuit physics?",
+    optionA: "Henry",
+    optionB: "Farad",
+    optionC: "Tesla",
+    optionD: "Weber",
+    correctAnswer: "B",
+    explanation: "Farad is the SI unit of electrical capacitance, defined as one coulomb per volt.",
+    topic: "General Science",
+    questionTextHi: "परिपथ भौतिकी में विद्युत धारिता की एसआई इकाई क्या है?",
+    optionAHi: "हेनरी",
+    optionBHi: "फैराड",
+    optionCHi: "टेस्ला",
+    optionDHi: "वेबर",
+    explanationHi: "फैराड विद्युत धारिता की एसआई इकाई है।",
+  },
+  {
+    questionText: "Which river originates near Amarkantak Plateau and flows westward into the Arabian Sea?",
+    optionA: "Godavari",
+    optionB: "Krishna",
+    optionC: "Narmada",
+    optionD: "Mahanadi",
+    correctAnswer: "C",
+    explanation: "The Narmada rises at Amarkantak in Madhya Pradesh and drains westward into the Arabian Sea.",
+    topic: "Indian Geography",
+    questionTextHi: "कौन सी नदी अमरकंटक पठार के पास से निकलती है और पश्चिम की ओर अरब सागर में गिरती है?",
+    optionAHi: "गोदावरी",
+    optionBHi: "कृष्णा",
+    optionCHi: "नर्मदा",
+    optionDHi: "महानदी",
+    explanationHi: "नर्मदा नदी मध्य प्रदेश के अमरकंटक से निकलकर अरब सागर में गिरती है।",
+  },
+  {
+    questionText: "Under which schedule of the Indian Constitution are the provisions relating to anti-defection placed?",
+    optionA: "Eighth Schedule",
+    optionB: "Ninth Schedule",
+    optionC: "Tenth Schedule",
+    optionD: "Eleventh Schedule",
+    correctAnswer: "C",
+    explanation: "The Tenth Schedule was inserted by the 52nd Amendment Act of 1985 for anti-defection rules.",
+    topic: "Indian Polity",
+    questionTextHi: "भारतीय संविधान की किस अनुसूची में दल-बदल विरोधी प्रावधान रखे गए हैं?",
+    optionAHi: "आठवीं अनुसूची",
+    optionBHi: "नौवीं अनुसूची",
+    optionCHi: "दसवीं अनुसूची",
+    optionDHi: "ग्यारहवीं अनुसूची",
+    explanationHi: "1985 के 52वें संशोधन अधिनियम द्वारा दसवीं अनुसूची जोड़ी गई।",
+  },
+  {
+    questionText: "Which organelle inside eukaryotic cells is responsible for synthesizing ATP through oxidative phosphorylation?",
+    optionA: "Golgi apparatus",
+    optionB: "Mitochondria",
+    optionC: "Lysosome",
+    optionD: "Peroxisome",
+    correctAnswer: "B",
+    explanation: "Mitochondria generate most of the cell's supply of ATP via oxidative phosphorylation.",
+    topic: "Biology",
+    questionTextHi: "यूकैरियोटिक कोशिकाओं में कौन सा कोशिकांग ऑक्सीडेटिव फॉस्फोराइलेशन द्वारा एटीपी संश्लेषित करता है?",
+    optionAHi: "गॉल्जीकाय",
+    optionBHi: "माइटोकॉन्ड्रिया",
+    optionCHi: "लाइसोसोम",
+    optionDHi: "पेरॉक्सीसोम",
+    explanationHi: "माइटोकॉन्ड्रिया ऑक्सीडेटिव फॉस्फोराइलेशन द्वारा एटीपी उत्पन्न करता है।",
+  },
+  {
+    questionText: "In macroeconomics, which monetary policy instrument directly sets the interest rate at which RBI lends overnight to commercial banks?",
+    optionA: "Cash Reserve Ratio",
+    optionB: "Repo Rate",
+    optionC: "Statutory Liquidity Ratio",
+    optionD: "Fiscal Deficit",
+    correctAnswer: "B",
+    explanation: "Repo Rate is the rate at which the Reserve Bank of India lends short-term funds to commercial banks.",
+    topic: "Indian Economy",
+    questionTextHi: "समष्टि अर्थशास्त्र में कौन सा मौद्रिक नीति उपकरण उस ब्याज दर को निर्धारित करता है जिस पर आरबीआई बैंकों को ऋण देता है?",
+    optionAHi: "नकद आरक्षित अनुपात",
+    optionBHi: "रेपो दर",
+    optionCHi: "वैधानिक तरलता अनुपात",
+    optionDHi: "राजकोषीय घाटा",
+    explanationHi: "रेपो दर वह दर है जिस पर भारतीय रिज़र्व बैंक वाणिज्यिक बैंकों को अल्पकालिक ऋण देता है।",
+  },
+  {
+    questionText: "Which medieval ruler established the market control policy known as Diwan-i-Riyasat in the Delhi Sultanate?",
+    optionA: "Iltutmish",
+    optionB: "Alauddin Khalji",
+    optionC: "Muhammad bin Tughlaq",
+    optionD: "Firoz Shah Tughlaq",
+    correctAnswer: "B",
+    explanation: "Alauddin Khalji introduced strict price and market controls supervised by Diwan-i-Riyasat.",
+    topic: "Medieval History",
+    questionTextHi: "दिल्ली सल्तनत में दीवान-ए-रियासत के नाम से प्रसिद्ध बाजार नियंत्रण नीति किस मध्यकालीन शासक ने लागू की थी?",
+    optionAHi: "इल्तुतमिश",
+    optionBHi: "अलाउद्दीन खिलजी",
+    optionCHi: "मुहम्मद बिन तुगलक",
+    optionDHi: "फिरोज शाह तुगलक",
+    explanationHi: "अलाउद्दीन खिलजी ने दीवान-ए-रियासत के तहत सख्त बाजार नियंत्रण नीति लागू की।",
+  },
+];
+
+function makeBilingualQuestions(count = 2, offset = 0) {
   return Array.from({ length: count }, (_, idx) => {
-    const n = idx + 1;
-    return {
-      questionText: `Which constitutional article covers topic ${n}?`,
-      optionA: `Article ${10 + n}`,
-      optionB: `Article ${20 + n}`,
-      optionC: `Article ${30 + n}`,
-      optionD: `Article ${40 + n}`,
-      correctAnswer: "B",
-      explanation: `Article ${20 + n} directly governs topic ${n} in the Indian Constitution.`,
-      topic: "Indian Polity",
-      questionTextHi: `कौन सा संवैधानिक अनुच्छेद विषय ${n} से संबंधित है?`,
-      optionAHi: `अनुच्छेद ${10 + n}`,
-      optionBHi: `अनुच्छेद ${20 + n}`,
-      optionCHi: `अनुच्छेद ${30 + n}`,
-      optionDHi: `अनुच्छेद ${40 + n}`,
-      explanationHi: `अनुच्छेद ${20 + n} भारतीय संविधान में विषय ${n} से सीधे संबंधित है।`,
-    };
+    const template = QUESTION_TEMPLATES[(offset + idx) % QUESTION_TEMPLATES.length];
+    return { ...template };
   });
 }
 
@@ -223,7 +339,7 @@ test("MCP auth: fails closed when unconfigured, rejects missing/wrong secret and
   assert.ok(!JSON.stringify(toolsJson).includes(MCP_SECRET));
 });
 
-test("MCP context retrieval: eve_list_exams and eve_get_exam_generation_context read live D1 data", async () => {
+test("MCP context retrieval: eve_list_exams and eve_get_exam_generation_context read live D1 data and expose hasSavedPrompt", async () => {
   const { sqlite, d1 } = isolatedD1();
   const exam = seedExamAndAdmins(sqlite);
   const env = makeEnv(d1);
@@ -240,6 +356,7 @@ test("MCP context retrieval: eve_list_exams and eve_get_exam_generation_context 
   assert.equal(ctxRes.isError, false);
   assert.equal(ctxRes.data.examId, exam.id);
   assert.equal(ctxRes.data.examName, exam.exam_name);
+  assert.equal(ctxRes.data.hasSavedPrompt, true);
   assert.equal(ctxRes.data.generationPrompt, exam.ai_prompt);
   assert.equal(ctxRes.data.syllabus, exam.syllabus);
   assert.equal(ctxRes.data.syllabusOutline, exam.syllabus_outline);
@@ -257,6 +374,42 @@ test("MCP context retrieval: eve_list_exams and eve_get_exam_generation_context 
   });
   assert.equal(missingRes.isError, true);
   assert.equal(missingRes.data.code, "EXAM_NOT_FOUND");
+});
+
+test("MCP saved prompt requirement: exposes hasSavedPrompt=false and rejects uploads when saved prompt is blank", async () => {
+  const { sqlite, d1 } = isolatedD1();
+  const exam = seedExamAndAdmins(sqlite, {
+    id: "exam-no-prompt",
+    test_number: "Test 1",
+    ai_prompt: "   ",
+    generation_prompt: "",
+    custom_prompt_notes: "Stray notes must not substitute for a saved prompt",
+  });
+  const env = makeEnv(d1);
+
+  const listRes = await callMcpTool(env, "eve_list_exams", {});
+  assert.equal(listRes.isError, false);
+  assert.equal(listRes.data.exams[0].hasSavedPrompt, false);
+
+  const ctxRes = await callMcpTool(env, "eve_get_exam_generation_context", { examId: exam.id });
+  assert.equal(ctxRes.isError, false);
+  assert.equal(ctxRes.data.hasSavedPrompt, false);
+  assert.equal(ctxRes.data.generationPrompt, "");
+  assert.match(ctxRes.data.workflowNotice, /hasSavedPrompt=false/i);
+
+  const uploadRes = await callMcpTool(env, "eve_upload_generated_test", {
+    examId: exam.id,
+    promptFingerprint: ctxRes.data.promptFingerprint,
+    requestId: "req-missing-prompt-1",
+    questions: makeBilingualQuestions(2, 0),
+  });
+  assert.equal(uploadRes.isError, true);
+  assert.equal(uploadRes.data.code, "MISSING_SAVED_PROMPT");
+  assert.equal(uploadRes.data.details.hasSavedPrompt, false);
+
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS cnt FROM generated_tests").get().cnt, 0);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS cnt FROM generation_jobs").get().cnt, 0);
+  assert.equal(sqlite.prepare("SELECT test_number FROM exams WHERE id = ?").get(exam.id).test_number, "Test 1");
 });
 
 test("MCP upload: prompt fingerprint changes reject stale uploads without writing to D1", async () => {
@@ -281,16 +434,16 @@ test("MCP upload: prompt fingerprint changes reject stale uploads without writin
     requestId: "req-stale-1",
     title: "Stale Prompt Test",
     model: "gemini-2.5-pro",
-    questions: makeBilingualQuestions(2),
+    questions: makeBilingualQuestions(2, 0),
   });
   assert.equal(uploadRes.isError, true);
   assert.equal(uploadRes.data.code, "PROMPT_FINGERPRINT_MISMATCH");
 
-  const countRow = sqlite.prepare("SELECT COUNT(*) AS cnt FROM generated_tests").get();
-  assert.equal(countRow.cnt, 0);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS cnt FROM generated_tests").get().cnt, 0);
+  assert.equal(sqlite.prepare("SELECT test_number FROM exams WHERE id = ?").get(exam.id).test_number, "Test 4");
 });
 
-test("MCP upload: rejects count mismatch, duplicate options, invalid answers, missing explanations, duplicates, and missing bilingual fields", async () => {
+test("MCP upload: rejects count mismatch, duplicate options, invalid answers, missing explanations, in-test duplicates, and missing bilingual fields", async () => {
   const { sqlite, d1 } = isolatedD1();
   const exam = seedExamAndAdmins(sqlite);
   const env = makeEnv(d1);
@@ -302,13 +455,13 @@ test("MCP upload: rejects count mismatch, duplicate options, invalid answers, mi
     examId: exam.id,
     promptFingerprint: ctx.promptFingerprint,
     requestId: "req-mismatch-1",
-    questions: makeBilingualQuestions(1),
+    questions: makeBilingualQuestions(1, 0),
   });
   assert.equal(mismatch.isError, true);
   assert.equal(mismatch.data.code, "QUESTION_COUNT_MISMATCH");
 
   // 2. Duplicate options
-  const dupOpts = makeBilingualQuestions(2);
+  const dupOpts = makeBilingualQuestions(2, 0);
   dupOpts[0].optionB = dupOpts[0].optionA;
   const dupOptRes = await callMcpTool(env, "eve_upload_generated_test", {
     examId: exam.id,
@@ -320,7 +473,7 @@ test("MCP upload: rejects count mismatch, duplicate options, invalid answers, mi
   assert.equal(dupOptRes.data.code, "INVALID_QUESTIONS");
 
   // 3. Invalid correct answer
-  const badAns = makeBilingualQuestions(2);
+  const badAns = makeBilingualQuestions(2, 0);
   badAns[1].correctAnswer = "E";
   const badAnsRes = await callMcpTool(env, "eve_upload_generated_test", {
     examId: exam.id,
@@ -332,7 +485,7 @@ test("MCP upload: rejects count mismatch, duplicate options, invalid answers, mi
   assert.equal(badAnsRes.data.code, "INVALID_QUESTIONS");
 
   // 4. Missing/blank explanation
-  const blankExp = makeBilingualQuestions(2);
+  const blankExp = makeBilingualQuestions(2, 0);
   blankExp[0].explanation = "   ";
   const blankExpRes = await callMcpTool(env, "eve_upload_generated_test", {
     examId: exam.id,
@@ -344,7 +497,7 @@ test("MCP upload: rejects count mismatch, duplicate options, invalid answers, mi
   assert.equal(blankExpRes.data.code, "INVALID_QUESTIONS");
 
   // 5. Duplicate question within test
-  const dupQ = makeBilingualQuestions(2);
+  const dupQ = makeBilingualQuestions(2, 0);
   dupQ[1].questionText = dupQ[0].questionText;
   const dupQRes = await callMcpTool(env, "eve_upload_generated_test", {
     examId: exam.id,
@@ -354,9 +507,12 @@ test("MCP upload: rejects count mismatch, duplicate options, invalid answers, mi
   });
   assert.equal(dupQRes.isError, true);
   assert.equal(dupQRes.data.code, "INVALID_QUESTIONS");
+  assert.match(dupQRes.data.error, /Question #2/);
+  assert.equal(dupQRes.data.details.questionNumber, 2);
+  assert.equal(dupQRes.data.details.duplicateSource, "incoming_test");
 
   // 6. Missing bilingual Hindi fields when exam is bilingual
-  const missingHi = makeBilingualQuestions(2);
+  const missingHi = makeBilingualQuestions(2, 0);
   delete missingHi[1].explanationHi;
   const missingHiRes = await callMcpTool(env, "eve_upload_generated_test", {
     examId: exam.id,
@@ -367,19 +523,249 @@ test("MCP upload: rejects count mismatch, duplicate options, invalid answers, mi
   assert.equal(missingHiRes.isError, true);
   assert.equal(missingHiRes.data.code, "INVALID_QUESTIONS");
 
-  // Confirm zero rows written across all failed attempts
+  // Confirm zero rows written across all failed attempts and exam test_number unchanged
   assert.equal(sqlite.prepare("SELECT COUNT(*) AS cnt FROM generated_tests").get().cnt, 0);
   assert.equal(sqlite.prepare("SELECT COUNT(*) AS cnt FROM generation_jobs").get().cnt, 0);
+  assert.equal(sqlite.prepare("SELECT test_number FROM exams WHERE id = ?").get(exam.id).test_number, "Test 4");
 });
 
-test("MCP upload: creates draft test atomically, never calls external AI, preserves exam & question bank, supports idempotency", async () => {
+test("MCP test number sequence: progresses Test 1 -> Test 2 -> Test 3 across repeated uploads, ignores stale client testNumber, updates exam metadata", async () => {
   const { sqlite, d1 } = isolatedD1();
-  const exam = seedExamAndAdmins(sqlite);
-  // Seed one Question Bank row to prove Question Bank is untouched
+  const exam = seedExamAndAdmins(sqlite, { id: "exam-seq-1", test_number: "Test 1" });
+  const env = makeEnv(d1);
+
+  const { data: ctx1 } = await callMcpTool(env, "eve_get_exam_generation_context", { examId: exam.id });
+  assert.equal(ctx1.testNumber, "Test 1");
+
+  // Upload 1: pass a stale/wrong client testNumber ("Test 99") — server MUST use canonical D1 "Test 1"
+  const up1 = await callMcpTool(env, "eve_upload_generated_test", {
+    examId: exam.id,
+    promptFingerprint: ctx1.promptFingerprint,
+    requestId: "req-seq-1",
+    testNumber: "Test 99",
+    provider: "gemini-chat",
+    model: "gemini-2.5-pro",
+    questions: makeBilingualQuestions(2, 0),
+  });
+  assert.equal(up1.isError, false);
+  assert.equal(up1.data.testNumber, "Test 1");
+  assert.equal(up1.data.nextTestNumber, "Test 2");
+  assert.equal(up1.data.title, `${exam.exam_name} - Test 1`);
+
+  const examAfter1 = sqlite.prepare("SELECT * FROM exams WHERE id = ?").get(exam.id);
+  assert.equal(examAfter1.test_number, "Test 2");
+  assert.equal(examAfter1.last_generation_status, "success");
+  assert.equal(examAfter1.last_generation_error, "");
+  assert.ok(examAfter1.last_generation_time > 0);
+  assert.ok(examAfter1.last_manual_generated_at > 0);
+  assert.equal(examAfter1.generating_lock_until, 0);
+
+  // Upload 2: context now reads Test 2, upload advances to Test 3
+  const { data: ctx2 } = await callMcpTool(env, "eve_get_exam_generation_context", { examId: exam.id });
+  assert.equal(ctx2.testNumber, "Test 2");
+
+  const up2 = await callMcpTool(env, "eve_upload_generated_test", {
+    examId: exam.id,
+    promptFingerprint: ctx2.promptFingerprint,
+    requestId: "req-seq-2",
+    testNumber: "Test 1", // stale again
+    questions: makeBilingualQuestions(2, 2),
+  });
+  assert.equal(up2.isError, false);
+  assert.equal(up2.data.testNumber, "Test 2");
+  assert.equal(up2.data.nextTestNumber, "Test 3");
+  assert.equal(sqlite.prepare("SELECT test_number FROM exams WHERE id = ?").get(exam.id).test_number, "Test 3");
+
+  // Upload 3: Test 3 -> Test 4
+  const up3 = await callMcpTool(env, "eve_upload_generated_test", {
+    examId: exam.id,
+    promptFingerprint: ctx2.promptFingerprint,
+    requestId: "req-seq-3",
+    questions: makeBilingualQuestions(2, 4),
+  });
+  assert.equal(up3.isError, false);
+  assert.equal(up3.data.testNumber, "Test 3");
+  assert.equal(up3.data.nextTestNumber, "Test 4");
+  assert.equal(sqlite.prepare("SELECT test_number FROM exams WHERE id = ?").get(exam.id).test_number, "Test 4");
+
+  const storedNumbers = sqlite
+    .prepare("SELECT test_number FROM generated_tests WHERE exam_id = ? ORDER BY generated_at ASC, rowid ASC")
+    .all(exam.id)
+    .map((r) => r.test_number);
+  assert.deepEqual(storedNumbers, ["Test 1", "Test 2", "Test 3"]);
+});
+
+test("MCP concurrency: concurrent same-exam uploads produce distinct sequential test numbers with zero duplicates or partial rows, and active locks reject cleanly", async () => {
+  const { sqlite, d1 } = isolatedD1();
+  const exam = seedExamAndAdmins(sqlite, { id: "exam-conc-1", test_number: "Test 1" });
+  const env = makeEnv(d1);
+
+  const { data: ctx } = await callMcpTool(env, "eve_get_exam_generation_context", { examId: exam.id });
+
+  // Fire two concurrent uploads for the same exam with disjoint question sets
+  const [resA, resB] = await Promise.all([
+    callMcpTool(env, "eve_upload_generated_test", {
+      examId: exam.id,
+      promptFingerprint: ctx.promptFingerprint,
+      requestId: "req-conc-A",
+      questions: makeBilingualQuestions(2, 0),
+    }),
+    callMcpTool(env, "eve_upload_generated_test", {
+      examId: exam.id,
+      promptFingerprint: ctx.promptFingerprint,
+      requestId: "req-conc-B",
+      questions: makeBilingualQuestions(2, 2),
+    }),
+  ]);
+
+  assert.equal(resA.isError, false);
+  assert.equal(resB.isError, false);
+
+  const assignedNumbers = [resA.data.testNumber, resB.data.testNumber].sort();
+  assert.deepEqual(assignedNumbers, ["Test 1", "Test 2"]);
+  assert.equal(sqlite.prepare("SELECT test_number FROM exams WHERE id = ?").get(exam.id).test_number, "Test 3");
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS cnt FROM generated_tests WHERE exam_id = ?").get(exam.id).cnt, 2);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS cnt FROM generation_jobs WHERE exam_id = ?").get(exam.id).cnt, 2);
+
+  // Now simulate an active external generation lease (e.g. runGeneration in flight)
+  const activeLockUntil = Date.now() + 120_000;
+  sqlite
+    .prepare("UPDATE exams SET generating_lock_until = ? WHERE id = ?")
+    .run(activeLockUntil, exam.id);
+
+  const blockedRes = await callMcpTool(env, "eve_upload_generated_test", {
+    examId: exam.id,
+    promptFingerprint: ctx.promptFingerprint,
+    requestId: "req-conc-blocked",
+    questions: makeBilingualQuestions(2, 4),
+  });
+  assert.equal(blockedRes.isError, true);
+  assert.equal(blockedRes.data.code, "CONCURRENT_UPLOAD_CONFLICT");
+
+  // Confirm zero partial rows written and active lock + test_number untouched
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS cnt FROM generated_tests WHERE exam_id = ?").get(exam.id).cnt, 2);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS cnt FROM generation_jobs WHERE exam_id = ?").get(exam.id).cnt, 2);
+  const examLocked = sqlite.prepare("SELECT test_number, generating_lock_until FROM exams WHERE id = ?").get(exam.id);
+  assert.equal(examLocked.test_number, "Test 3");
+  assert.equal(examLocked.generating_lock_until, activeLockUntil);
+});
+
+test("MCP historical deduplication: rejects exact and near-duplicate questions against recent generated tests", async () => {
+  const { sqlite, d1 } = isolatedD1();
+  const exam = seedExamAndAdmins(sqlite, { id: "exam-hist-1", test_number: "Test 1" });
+  const env = makeEnv(d1);
+
+  const { data: ctx } = await callMcpTool(env, "eve_get_exam_generation_context", { examId: exam.id });
+
+  // Upload Test 1 successfully
+  const firstUpload = await callMcpTool(env, "eve_upload_generated_test", {
+    examId: exam.id,
+    promptFingerprint: ctx.promptFingerprint,
+    requestId: "req-hist-1",
+    questions: makeBilingualQuestions(2, 0),
+  });
+  assert.equal(firstUpload.isError, false);
+  assert.equal(firstUpload.data.testNumber, "Test 1");
+
+  // Attempt Test 2 with an EXACT duplicate of Test 1's Q1 placed at Question #2
+  const exactDupPayload = makeBilingualQuestions(2, 2);
+  exactDupPayload[1].questionText = QUESTION_TEMPLATES[0].questionText;
+  const exactRes = await callMcpTool(env, "eve_upload_generated_test", {
+    examId: exam.id,
+    promptFingerprint: ctx.promptFingerprint,
+    requestId: "req-hist-exact-dup",
+    questions: exactDupPayload,
+  });
+  assert.equal(exactRes.isError, true);
+  assert.equal(exactRes.data.code, "INVALID_QUESTIONS");
+  assert.match(exactRes.data.error, /Question #2/);
+  assert.match(exactRes.data.error, /recent generated tests/i);
+  assert.equal(exactRes.data.details.questionNumber, 2);
+  assert.equal(exactRes.data.details.duplicateSource, "recent_generated_test");
+
+  // Attempt Test 2 with a NEAR-duplicate (>= 72% Jaccard similarity) of Test 1's Q2 placed at Question #1
+  const nearDupPayload = makeBilingualQuestions(2, 4);
+  nearDupPayload[0].questionText =
+    "Who presided over the historic Lahore Session of the Indian National Congress held in 1929?";
+  const nearRes = await callMcpTool(env, "eve_upload_generated_test", {
+    examId: exam.id,
+    promptFingerprint: ctx.promptFingerprint,
+    requestId: "req-hist-near-dup",
+    questions: nearDupPayload,
+  });
+  assert.equal(nearRes.isError, true);
+  assert.equal(nearRes.data.code, "INVALID_QUESTIONS");
+  assert.match(nearRes.data.error, /Question #1/);
+  assert.match(nearRes.data.error, /near-duplicate/i);
+  assert.equal(nearRes.data.details.questionNumber, 1);
+  assert.equal(nearRes.data.details.duplicateSource, "recent_generated_test");
+  assert.ok(nearRes.data.details.similarityScore >= 0.72);
+
+  // Confirm still only 1 generated test and test_number stayed at Test 2
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS cnt FROM generated_tests WHERE exam_id = ?").get(exam.id).cnt, 1);
+  assert.equal(sqlite.prepare("SELECT test_number FROM exams WHERE id = ?").get(exam.id).test_number, "Test 2");
+});
+
+test("MCP historical deduplication: rejects exact and near-duplicate questions against existing Question Bank without modifying Question Bank", async () => {
+  const { sqlite, d1 } = isolatedD1();
+  const exam = seedExamAndAdmins(sqlite, { id: "exam-bank-dedupe", test_number: "Test 1" });
+
   sqlite
     .prepare(
       `INSERT INTO questions (id, exam_id, question_text, option_a, option_b, option_c, option_d, correct_answer, explanation, topic)
-       VALUES ('q-bank-1', ?, 'Existing bank Q', 'A1', 'B1', 'C1', 'D1', 'A', 'Exp', 'Polity')`
+       VALUES ('q-bank-existing-1', ?, ?, 'A1', 'B1', 'C1', 'D1', 'B', 'Bank exp', 'Indian Polity')`
+    )
+    .run(exam.id, QUESTION_TEMPLATES[0].questionText);
+
+  const env = makeEnv(d1);
+  const { data: ctx } = await callMcpTool(env, "eve_get_exam_generation_context", { examId: exam.id });
+
+  // 1. Exact duplicate of Question Bank row at Question #1
+  const exactBankPayload = makeBilingualQuestions(2, 0);
+  const exactRes = await callMcpTool(env, "eve_upload_generated_test", {
+    examId: exam.id,
+    promptFingerprint: ctx.promptFingerprint,
+    requestId: "req-bank-exact",
+    questions: exactBankPayload,
+  });
+  assert.equal(exactRes.isError, true);
+  assert.equal(exactRes.data.code, "INVALID_QUESTIONS");
+  assert.match(exactRes.data.error, /Question #1/);
+  assert.match(exactRes.data.error, /Question Bank/i);
+  assert.equal(exactRes.data.details.questionNumber, 1);
+  assert.equal(exactRes.data.details.duplicateSource, "question_bank");
+
+  // 2. Near-duplicate of Question Bank row at Question #2
+  const nearBankPayload = makeBilingualQuestions(2, 2);
+  nearBankPayload[1].questionText =
+    "Which constitutional amendment lowered the voting age in India from 21 down to 18 years?";
+  const nearRes = await callMcpTool(env, "eve_upload_generated_test", {
+    examId: exam.id,
+    promptFingerprint: ctx.promptFingerprint,
+    requestId: "req-bank-near",
+    questions: nearBankPayload,
+  });
+  assert.equal(nearRes.isError, true);
+  assert.equal(nearRes.data.code, "INVALID_QUESTIONS");
+  assert.match(nearRes.data.error, /Question #2/);
+  assert.match(nearRes.data.error, /Question Bank/i);
+  assert.equal(nearRes.data.details.questionNumber, 2);
+  assert.equal(nearRes.data.details.duplicateSource, "question_bank");
+
+  // Confirm zero generated tests created, test_number unchanged, and Question Bank untouched
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS cnt FROM generated_tests").get().cnt, 0);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS cnt FROM questions").get().cnt, 1);
+  assert.equal(sqlite.prepare("SELECT test_number FROM exams WHERE id = ?").get(exam.id).test_number, "Test 1");
+});
+
+test("MCP upload: creates draft test atomically, never calls external AI, preserves Question Bank, supports idempotency without double-incrementing test_number", async () => {
+  const { sqlite, d1 } = isolatedD1();
+  const exam = seedExamAndAdmins(sqlite);
+  // Seed one unrelated Question Bank row to prove Question Bank is untouched
+  sqlite
+    .prepare(
+      `INSERT INTO questions (id, exam_id, question_text, option_a, option_b, option_c, option_d, correct_answer, explanation, topic)
+       VALUES ('q-bank-1', ?, 'Which Himalayan pass connects Leh with Nubra Valley in Ladakh?', 'Khardung La', 'Zoji La', 'Rohtang Pass', 'Nathu La', 'A', 'Khardung La connects Leh to Nubra Valley.', 'Geography')`
     )
     .run(exam.id);
 
@@ -402,10 +788,10 @@ test("MCP upload: creates draft test atomically, never calls external AI, preser
       title: "SSC CGL Tier 1 — Draft Mock 4",
       provider: "gemini-chat",
       model: "gemini-2.5-pro",
-      questions: makeBilingualQuestions(2),
+      questions: makeBilingualQuestions(2, 0),
     });
 
-    // Retry with identical requestId must return same testId without creating duplicate
+    // Retry with identical requestId must return same testId without creating duplicate or double-incrementing test_number
     replayRes = await callMcpTool(env, "eve_upload_generated_test", {
       examId: exam.id,
       promptFingerprint: ctx.promptFingerprint,
@@ -413,7 +799,7 @@ test("MCP upload: creates draft test atomically, never calls external AI, preser
       title: "SSC CGL Tier 1 — Draft Mock 4",
       provider: "gemini-chat",
       model: "gemini-2.5-pro",
-      questions: makeBilingualQuestions(2),
+      questions: makeBilingualQuestions(2, 0),
     });
   } finally {
     globalThis.fetch = originalFetch;
@@ -422,6 +808,8 @@ test("MCP upload: creates draft test atomically, never calls external AI, preser
   assert.equal(uploadRes.isError, false);
   assert.equal(uploadRes.data.status, "draft");
   assert.equal(uploadRes.data.reviewStatus, "pending");
+  assert.equal(uploadRes.data.testNumber, "Test 4");
+  assert.equal(uploadRes.data.nextTestNumber, "Test 5");
   assert.equal(uploadRes.data.questionCount, 2);
   assert.equal(uploadRes.data.timeLimitMinutes, 60);
   assert.equal(uploadRes.data.provider, "gemini-chat");
@@ -431,6 +819,8 @@ test("MCP upload: creates draft test atomically, never calls external AI, preser
 
   assert.equal(replayRes.isError, false);
   assert.equal(replayRes.data.testId, uploadRes.data.testId);
+  assert.equal(replayRes.data.testNumber, "Test 4");
+  assert.equal(replayRes.data.nextTestNumber, "Test 5");
   assert.equal(replayRes.data.idempotentReplay, true);
 
   // Verify exactly 1 row in generated_tests, generation_jobs, generation_logs, admin_audit_log
@@ -448,20 +838,28 @@ test("MCP upload: creates draft test atomically, never calls external AI, preser
   const saved = sqlite.prepare("SELECT * FROM generated_tests WHERE id = ?").get(uploadRes.data.testId);
   assert.equal(saved.status, "draft");
   assert.equal(saved.review_status, "pending");
+  assert.equal(saved.test_number, "Test 4");
   assert.equal(saved.time_limit_minutes, 60);
   assert.equal(saved.ai_provider, "gemini-chat");
   assert.equal(saved.ai_model, "gemini-2.5-pro");
   assert.equal(saved.prompt_used, exam.ai_prompt);
   assert.ok(saved.syllabus_used.includes(exam.syllabus));
-  assert.equal(JSON.parse(saved.questions_json).length, 2);
+  const savedQuestions = JSON.parse(saved.questions_json);
+  assert.equal(savedQuestions.length, 2);
+  assert.ok(savedQuestions[0].questionFingerprint);
+  assert.ok(savedQuestions[0].conceptKey);
 
-  // Verify Question Bank untouched and Exam settings preserved
+  // Verify Question Bank untouched, Exam settings preserved, and test_number incremented once (Test 4 -> Test 5)
   assert.equal(sqlite.prepare("SELECT COUNT(*) AS cnt FROM questions").get().cnt, 1);
   const examAfter = sqlite.prepare("SELECT * FROM exams WHERE id = ?").get(exam.id);
   assert.equal(examAfter.time_limit_minutes, 60);
   assert.equal(examAfter.question_count, 2);
   assert.equal(examAfter.ai_prompt, exam.ai_prompt);
-  assert.equal(examAfter.test_number, "Test 4");
+  assert.equal(examAfter.test_number, "Test 5");
+  assert.equal(examAfter.last_generation_status, "success");
+  assert.equal(examAfter.last_generation_error, "");
+  assert.ok(examAfter.last_generation_time > 0);
+  assert.ok(examAfter.last_manual_generated_at > 0);
 
   // Reusing the same requestId for a different exam must conflict
   const exam2 = seedExamAndAdmins(sqlite, { id: "exam-other-2", exam_name: "RRB NTPC" });
@@ -470,7 +868,7 @@ test("MCP upload: creates draft test atomically, never calls external AI, preser
     examId: exam2.id,
     promptFingerprint: ctx2.data.promptFingerprint,
     requestId: "req-success-001",
-    questions: makeBilingualQuestions(2),
+    questions: makeBilingualQuestions(2, 2),
   });
   assert.equal(conflictRes.isError, true);
   assert.equal(conflictRes.data.code, "IDEMPOTENCY_CONFLICT");
@@ -500,7 +898,7 @@ test("MCP upload: creates draft test atomically, never calls external AI, preser
   assert.equal(studentList.data.length, 0);
 });
 
-test("MCP upload: database failure rolls back atomically with zero orphan rows", async () => {
+test("MCP upload: database failure rolls back atomically with zero orphan rows and releases lease", async () => {
   const { sqlite, d1 } = isolatedD1();
   const exam = seedExamAndAdmins(sqlite);
   const env = makeEnv(d1);
@@ -514,7 +912,7 @@ test("MCP upload: database failure rolls back atomically with zero orphan rows",
     examId: exam.id,
     promptFingerprint: ctx.promptFingerprint,
     requestId: "req-dbfail-1",
-    questions: makeBilingualQuestions(2),
+    questions: makeBilingualQuestions(2, 0),
   });
   assert.equal(failRes.isError, true);
   assert.equal(failRes.data.code, "DATABASE_ERROR");
@@ -522,6 +920,9 @@ test("MCP upload: database failure rolls back atomically with zero orphan rows",
   assert.equal(sqlite.prepare("SELECT COUNT(*) AS cnt FROM generated_tests").get().cnt, 0);
   assert.equal(sqlite.prepare("SELECT COUNT(*) AS cnt FROM generation_jobs").get().cnt, 0);
   assert.equal(sqlite.prepare("SELECT COUNT(*) AS cnt FROM generation_logs").get().cnt, 0);
+  const examAfterFail = sqlite.prepare("SELECT test_number, generating_lock_until FROM exams WHERE id = ?").get(exam.id);
+  assert.equal(examAfterFail.test_number, "Test 4");
+  assert.equal(examAfterFail.generating_lock_until, 0);
 });
 
 test("Security: GET /api/exams and GET /api/exams/:id hide saved prompts from students and non-exam admins, preserve for exam admins", async () => {

@@ -162,7 +162,7 @@ export function createEveMcpServer(c: AppContext): McpServer {
     {
       title: "List EVE Exams",
       description:
-        "Return available EVE exam IDs, names, and basic exam configuration from D1. Does not expose saved generation prompts; call eve_get_exam_generation_context for the chosen exam before generating a test.",
+        "Return available EVE exam IDs, names, and basic exam configuration from D1 (including hasSavedPrompt). Does not expose saved generation prompts; call eve_get_exam_generation_context for the chosen exam before generating a test.",
       inputSchema: {
         category: z.string().optional().describe("Optional category filter."),
         includeFolders: z
@@ -189,7 +189,7 @@ export function createEveMcpServer(c: AppContext): McpServer {
     {
       title: "Get Exam Generation Context",
       description:
-        "MUST be called directly before every mock test generation. Reads the selected exam live from D1 and returns its current saved generation prompt, syllabus, syllabus outline, question count, time limit, negative marking, language, difficulty, test number, and promptFingerprint. Never reuse old prompts, conversation memory, GitHub copies, or cached exam settings.",
+        "MUST be called directly before every mock test generation. Reads the selected exam live from D1 and returns hasSavedPrompt, its current saved generation prompt, syllabus, syllabus outline, question count, time limit, negative marking, language, difficulty, test number, and promptFingerprint. If hasSavedPrompt is false, do not generate or upload a test. Never reuse old prompts, conversation memory, GitHub copies, or cached exam settings.",
       inputSchema: {
         examId: z.string().min(1).describe("The exact EVE exam ID from eve_list_exams."),
       },
@@ -209,7 +209,7 @@ export function createEveMcpServer(c: AppContext): McpServer {
     {
       title: "Upload Generated Mock Test Draft",
       description:
-        "Validate and save a complete generated mock test directly into D1 generated_tests as a draft (review_status='pending'). Requires the exact promptFingerprint from eve_get_exam_generation_context, a unique idempotent requestId, and exactly the configured exam question_count. Never publishes automatically and never modifies the Question Bank.",
+        "Validate and save a complete generated mock test directly into D1 generated_tests as a draft (review_status='pending'). Requires a non-empty saved exam prompt in D1, the exact promptFingerprint from eve_get_exam_generation_context, a unique idempotent requestId, and exactly the configured exam question_count. Deduplicates against the exam's Question Bank, most recent 10 generated tests, and incoming questions, and atomically assigns and advances exams.test_number from D1. Never publishes automatically and never modifies the Question Bank.",
       inputSchema: {
         examId: z.string().min(1).describe("Target EVE exam ID."),
         promptFingerprint: z
@@ -225,12 +225,12 @@ export function createEveMcpServer(c: AppContext): McpServer {
           .string()
           .max(200)
           .optional()
-          .describe("Optional mock test title (defaults to '<Exam Name> - <Test Number>')."),
+          .describe("Optional mock test title (defaults to '<Exam Name> - <D1 Test Number>')."),
         testNumber: z
           .string()
           .max(64)
           .optional()
-          .describe("Optional test number label (defaults to exam's current testNumber)."),
+          .describe("Deprecated/ignored: the server always assigns and advances the canonical D1 exam test_number."),
         provider: z
           .string()
           .max(64)
@@ -261,7 +261,7 @@ export function createEveMcpServer(c: AppContext): McpServer {
         });
         if (!result.idempotentReplay) {
           try {
-            await purgeEdgeCache(c, ["/api/generated-tests"]);
+            await purgeEdgeCache(c, ["/api/generated-tests", "/api/exams"]);
           } catch {}
         }
         return formatToolSuccess(result);
