@@ -140,18 +140,4 @@ public final class EveAdminRevenueModels {
         }
         return out;
     }
-
-    public static EveAdminModels.TransactionReconciliation parseTransactionReconciliation(JSONObject o) {
-        if (o == null) {
-            return new EveAdminModels.TransactionReconciliation(0, 0, 0, 0, 0, 0);
-        }
-        return new EveAdminModels.TransactionReconciliation(
-                o.optInt("paid", 0),
-                o.optInt("pending", 0),
-                o.optInt("stalePending", 0),
-                o.optInt("failed", 0),
-                o.optInt("expired", 0),
-                o.optInt("refunded", 0)
-        );
-    }
 }
