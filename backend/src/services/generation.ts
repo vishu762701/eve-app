@@ -109,7 +109,7 @@ export async function computeAdaptiveExamScorePct(
   }
 }
 
-async function loadExistingExamQuestionContext(
+export async function loadExistingExamQuestionContext(
   db: D1Database,
   examId: string,
   includeRecentGeneratedTests: boolean = true
@@ -119,6 +119,7 @@ async function loadExistingExamQuestionContext(
   stems: string[];
   concepts: string[];
   dedupeEntries: ExistingQuestionDedupeEntry[];
+  bankEntryIds: Set<string>;
 }> {
   const normalized = new Set<string>();
   const hashes = new Set<string>();
@@ -126,6 +127,7 @@ async function loadExistingExamQuestionContext(
   const concepts: string[] = [];
   const conceptSet = new Set<string>();
   const dedupeEntries: ExistingQuestionDedupeEntry[] = [];
+  const bankEntryIds = new Set<string>();
 
   const [bankRes, recentTestsRes] = await Promise.all([
     db
@@ -140,10 +142,10 @@ async function loadExistingExamQuestionContext(
       : Promise.resolve({ results: [] as Array<{ id: string; questions_json: string }> }),
   ]);
 
-  const rawEntries: Array<{ id: string; text: string; topic?: string }> = [];
+  const rawEntries: Array<{ id: string; text: string; topic?: string; isBank?: boolean }> = [];
   for (const row of bankRes.results || []) {
     if (row.question_text) {
-      rawEntries.push({ id: row.id, text: row.question_text, topic: row.topic || "" });
+      rawEntries.push({ id: row.id, text: row.question_text, topic: row.topic || "", isBank: true });
     }
   }
   for (const testRow of recentTestsRes.results || []) {
@@ -180,10 +182,13 @@ async function loadExistingExamQuestionContext(
         questionText: entry.text,
         topic: entry.topic || "",
       });
+      if (entry.isBank) {
+        bankEntryIds.add(entry.id);
+      }
     }
   }
 
-  return { normalized, hashes, stems, concepts, dedupeEntries };
+  return { normalized, hashes, stems, concepts, dedupeEntries, bankEntryIds };
 }
 
 /** Manual and scheduled generation share one database lease and an atomic publish. */

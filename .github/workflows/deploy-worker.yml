@@ -110,6 +110,7 @@ jobs:
           PREMIUM_WEBHOOK_SECRET: ${{ secrets.PREMIUM_WEBHOOK_SECRET }}
           DIAGNOSTIC_KEY: ${{ secrets.DIAGNOSTIC_KEY }}
           OWNER_EMAILS: ${{ secrets.OWNER_EMAILS }}
+          EVE_MCP_SECRET: ${{ secrets.EVE_MCP_SECRET }}
         run: |
           if [ -n "$TELEGRAM_BOT_TOKEN" ]; then
             printf %s "$TELEGRAM_BOT_TOKEN" | npx --no-install wrangler secret put TELEGRAM_BOT_TOKEN
@@ -158,6 +159,9 @@ jobs:
           fi
           if [ -n "$OWNER_EMAILS" ]; then
             printf %s "$OWNER_EMAILS" | npx --no-install wrangler secret put OWNER_EMAILS
+          fi
+          if [ -n "$EVE_MCP_SECRET" ]; then
+            printf %s "$EVE_MCP_SECRET" | npx --no-install wrangler secret put EVE_MCP_SECRET
           fi
 
       - name: Deploy Cloudflare Worker
