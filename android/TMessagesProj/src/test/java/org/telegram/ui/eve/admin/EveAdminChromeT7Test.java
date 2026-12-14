@@ -1070,7 +1070,6 @@ public class EveAdminChromeT7Test {
                 "detail-1", "1st grade", "Teaching", 5, 10, "Test 1", "none", "live", "", "", "", "", "");
         EveAdminExamDetailFragment detailFragment = new EveAdminExamDetailFragment(
                 detailExam,
-                java.util.Collections.singletonList(detailExam),
                 java.util.Collections.emptyList(),
                 null);
         java.lang.reflect.Field gateField = EveAdminExamDetailFragment.class.getDeclaredField("initialRefreshGate");
