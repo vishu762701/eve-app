@@ -412,8 +412,14 @@ public class EveAdminRbacHardeningTest {
         EveBackendClient client = new EveBackendClient("https://eve-backend.anyqueairdrop.workers.dev", (method, url, token, body) -> {
             recordedBodies.put(method + " " + url, body != null ? body : "");
             if ("POST".equals(method) && url.endsWith("/api/admin/premium/orders/clear-test")) {
-                JSONObject req = new JSONObject(body != null ? body : "{}");
-                if (req.optBoolean("dryRun", false)) {
+                boolean isDryRun = false;
+                try {
+                    JSONObject req = new JSONObject(body != null ? body : "{}");
+                    isDryRun = req.optBoolean("dryRun", false);
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+                if (isDryRun) {
                     return new EveBackendClient.HttpResponse(200,
                             "{\"success\":true,\"data\":{\"dryRun\":true,\"wouldDeleteCount\":7}}");
                 }
