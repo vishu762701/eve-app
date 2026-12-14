@@ -67,6 +67,8 @@ public class EveAdminInsightsAndSystemFragment extends BaseFragment {
     private EveAdminModels.ContentGapsData contentGaps;
     private EveAdminModels.RevenueAnalyticsData revenue;
     private final EveAdminUiChrome.AutoSyncController autoSync = new EveAdminUiChrome.AutoSyncController(this::loadLiveHealth);
+    private final EveAdminUiChrome.TransitionRefreshGate initialRefreshGate =
+            new EveAdminUiChrome.TransitionRefreshGate(this::loadLiveHealth);
 
     public EveAdminInsightsAndSystemFragment(EveAdminModels.AdminProfile profile) {
         this.profile = profile;
@@ -133,8 +135,14 @@ public class EveAdminInsightsAndSystemFragment extends BaseFragment {
         listView = chrome.listView;
 
         fragmentView = chrome.rootView;
-        loadLiveHealth();
+        initialRefreshGate.scheduleAfterCreate(this);
         return chrome.rootView;
+    }
+
+    @Override
+    public void onTransitionAnimationEnd(boolean isOpen, boolean backward) {
+        super.onTransitionAnimationEnd(isOpen, backward);
+        initialRefreshGate.onTransitionAnimationEnd(isOpen, backward);
     }
 
     @Override
@@ -152,8 +160,16 @@ public class EveAdminInsightsAndSystemFragment extends BaseFragment {
     @Override
     public void onFragmentDestroy() {
         destroyed = true;
+        initialRefreshGate.cancel();
         autoSync.destroy();
+        EveAdminUiChrome.destroyEmojiFields(fragmentView);
         super.onFragmentDestroy();
+    }
+
+    private void updateList() {
+        if (listView != null && listView.adapter != null) {
+            listView.adapter.update(EveAdminUiChrome.shouldAnimateListUpdates(this));
+        }
     }
 
     private void loadLiveHealth() {
@@ -163,7 +179,7 @@ public class EveAdminInsightsAndSystemFragment extends BaseFragment {
             loading = true;
             errorText = "";
             if (chrome != null) chrome.hideEmptyState();
-            if (listView != null && listView.adapter != null) listView.adapter.update(true);
+            updateList();
         }
         repo.loadInsightsOverviewAsync(profile, new EveAdminRepository.ResultCallback<EveAdminRepository.InsightsBundle>() {
             @Override
@@ -181,9 +197,7 @@ public class EveAdminInsightsAndSystemFragment extends BaseFragment {
                     revenue = data.revenue;
                 }
                 if (chrome != null) chrome.hideEmptyState();
-                if (listView != null && listView.adapter != null) {
-                    listView.adapter.update(true);
-                }
+                updateList();
             }
 
             @Override

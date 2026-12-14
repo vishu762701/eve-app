@@ -92,6 +92,8 @@ public class EveAdminAuditLogFragment extends BaseFragment {
     private List<EveAdminModels.AuditLogEntry> entries = Collections.emptyList();
     private final List<EveAdminModels.AuditLogEntry> filteredEntries = new ArrayList<>();
     private final EveAdminUiChrome.AutoSyncController autoSync = new EveAdminUiChrome.AutoSyncController(this::reload);
+    private final EveAdminUiChrome.TransitionRefreshGate initialRefreshGate =
+            new EveAdminUiChrome.TransitionRefreshGate(this::reload);
 
     public EveAdminAuditLogFragment() {
         this(false);
@@ -243,8 +245,14 @@ public class EveAdminAuditLogFragment extends BaseFragment {
             applyFilter(searchQuery);
         }
         fragmentView = chrome.rootView;
-        reload();
+        initialRefreshGate.scheduleAfterCreate(this);
         return chrome.rootView;
+    }
+
+    @Override
+    public void onTransitionAnimationEnd(boolean isOpen, boolean backward) {
+        super.onTransitionAnimationEnd(isOpen, backward);
+        initialRefreshGate.onTransitionAnimationEnd(isOpen, backward);
     }
 
     @Override
@@ -262,7 +270,9 @@ public class EveAdminAuditLogFragment extends BaseFragment {
     @Override
     public void onFragmentDestroy() {
         destroyed = true;
+        initialRefreshGate.cancel();
         autoSync.destroy();
+        EveAdminUiChrome.destroyEmojiFields(fragmentView);
         super.onFragmentDestroy();
     }
 
@@ -371,7 +381,7 @@ public class EveAdminAuditLogFragment extends BaseFragment {
 
     private void updateList() {
         if (listView != null && listView.adapter != null) {
-            listView.adapter.update(true);
+            listView.adapter.update(EveAdminUiChrome.shouldAnimateListUpdates(this));
         }
         if (chrome != null) {
             if (!loading && entries.isEmpty() && !errorText.isEmpty()) {

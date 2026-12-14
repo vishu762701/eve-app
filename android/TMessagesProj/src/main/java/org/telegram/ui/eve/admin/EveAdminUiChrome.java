@@ -105,26 +105,44 @@ public final class EveAdminUiChrome {
         public final UniversalRecyclerView listView;
         public final View actionBarFadeView;
         private final Theme.ResourcesProvider resourcesProvider;
+        private final int baseListTopPadPx;
         private StickerEmptyView emptyView;
         private int topInset;
         private int extraTopInsetPx;
+        private int barCompensationPx;
         private int navigationBarHeight;
 
         private Chrome(
                 SizeNotifierFrameLayout rootView,
                 UniversalRecyclerView listView,
                 View actionBarFadeView,
-                Theme.ResourcesProvider resourcesProvider) {
+                Theme.ResourcesProvider resourcesProvider,
+                int baseListTopPadPx) {
             this.rootView = rootView;
             this.listView = listView;
             this.actionBarFadeView = actionBarFadeView;
             this.resourcesProvider = resourcesProvider;
+            this.baseListTopPadPx = Math.max(0, baseListTopPadPx);
         }
 
         public void setExtraTopInsetPx(int extraTopInsetPx) {
             this.extraTopInsetPx = Math.max(0, extraTopInsetPx);
             if (emptyView != null) {
                 emptyView.setPadding(0, topInset + ActionBar.getCurrentActionBarHeight() + this.extraTopInsetPx, 0, navigationBarHeight);
+            }
+        }
+
+        public void syncMeasuredActionBarHeight(int measuredBarHeightPx) {
+            if (measuredBarHeightPx <= 0) {
+                return;
+            }
+            int effectiveTop = Math.max(topInset, AndroidUtilities.statusBarHeight);
+            int baselineBarHeight = effectiveTop + ActionBar.getCurrentActionBarHeight() + dp(6);
+            int nextComp = Math.max(0, measuredBarHeightPx - baselineBarHeight);
+            if (this.barCompensationPx != nextComp) {
+                this.barCompensationPx = nextComp;
+                BaseFragmentSimpleGlass.setListViewParams(
+                        listView, effectiveTop, navigationBarHeight, baseListTopPadPx + barCompensationPx, 0);
             }
         }
 
@@ -228,9 +246,15 @@ public final class EveAdminUiChrome {
         public void syncInsets(int top, int bottom) {
             this.topInset = top;
             this.navigationBarHeight = bottom;
+            BaseFragmentSimpleGlass.setListViewParams(
+                    listView, top, bottom, baseListTopPadPx + barCompensationPx, 0);
             if (emptyView != null) {
                 emptyView.setPadding(0, top + ActionBar.getCurrentActionBarHeight() + extraTopInsetPx, 0, bottom);
             }
+        }
+
+        public int getEffectiveListTopPadPx() {
+            return baseListTopPadPx + barCompensationPx;
         }
     }
 
@@ -364,9 +388,7 @@ public final class EveAdminUiChrome {
                         simpleActionBar.updateColors();
                     }
                     listView.invalidate();
-                    if (glassEngine != null && !fragment.isFragmentFinishing()) {
-                        glassEngine.invalidate();
-                    }
+                    safeInvalidateGlass(fragment, glassEngine);
                     if (onUpdateColors != null) {
                         onUpdateColors.run();
                     }
@@ -385,24 +407,15 @@ public final class EveAdminUiChrome {
                 contentView.setBackgroundColor(ColorUtils.setAlphaComponent(Theme.getColor(bgColorKey, resourcesProvider), 255));
                 int insetTop = Math.max(holder[0] != null ? holder[0].topInset : 0, AndroidUtilities.statusBarHeight);
                 int insetBottom = holder[0] != null ? holder[0].navigationBarHeight : 0;
-                updateActionBarFadeHeight(actionBarFadeView, insetTop, simpleActionBar != null ? simpleActionBar.getMeasuredHeight() : 0);
-                BaseFragmentSimpleGlass.setListViewParams(listView, insetTop, insetBottom, horizontalPadTop, 0);
-                ViewCompat.requestApplyInsets(v);
-                if (glassEngine != null && !fragment.isFragmentFinishing()) {
-                    glassEngine.invalidate();
-                }
+                int barH = simpleActionBar != null ? simpleActionBar.getMeasuredHeight() : 0;
+                updateActionBarFadeHeight(actionBarFadeView, insetTop, barH);
+                int extraPad = holder[0] != null ? holder[0].barCompensationPx : 0;
+                BaseFragmentSimpleGlass.setListViewParams(listView, insetTop, insetBottom, horizontalPadTop + extraPad, 0);
+                safeInvalidateGlass(fragment, glassEngine);
             }
 
             @Override
             public void onViewDetachedFromWindow(@NonNull View v) {
-            }
-        });
-        listView.addOnScrollListener(new RecyclerView.OnScrollListener() {
-            @Override
-            public void onScrolled(@NonNull RecyclerView recyclerView, int dx, int dy) {
-                if (glassEngine != null && !fragment.isFragmentFinishing()) {
-                    glassEngine.invalidate();
-                }
             }
         });
 
@@ -422,10 +435,13 @@ public final class EveAdminUiChrome {
                 int measuredH = bottom - top;
                 int insetTop = Math.max(holder[0] != null ? holder[0].topInset : 0, AndroidUtilities.statusBarHeight);
                 updateActionBarFadeHeight(actionBarFadeView, insetTop, measuredH);
+                if (holder[0] != null) {
+                    holder[0].syncMeasuredActionBarHeight(measuredH);
+                }
             });
         }
 
-        final Chrome chrome = new Chrome(contentView, listView, actionBarFadeView, resourcesProvider);
+        final Chrome chrome = new Chrome(contentView, listView, actionBarFadeView, resourcesProvider, horizontalPadTop);
         holder[0] = chrome;
 
         updateActionBarFadeHeight(actionBarFadeView, AndroidUtilities.statusBarHeight, simpleActionBar != null ? simpleActionBar.getMeasuredHeight() : 0);
@@ -433,8 +449,9 @@ public final class EveAdminUiChrome {
             final Insets systemInsets = AndroidUtilities.getDefaultWindowInsets(insets, false);
             int effectiveTop = Math.max(systemInsets.top, AndroidUtilities.statusBarHeight);
             chrome.syncInsets(effectiveTop, systemInsets.bottom);
-            updateActionBarFadeHeight(actionBarFadeView, effectiveTop, simpleActionBar != null ? simpleActionBar.getMeasuredHeight() : 0);
-            BaseFragmentSimpleGlass.setListViewParams(listView, effectiveTop, systemInsets.bottom, horizontalPadTop, 0);
+            int measuredH = simpleActionBar != null ? simpleActionBar.getMeasuredHeight() : 0;
+            updateActionBarFadeHeight(actionBarFadeView, effectiveTop, measuredH);
+            chrome.syncMeasuredActionBarHeight(measuredH);
             return WindowInsetsCompat.CONSUMED;
         });
 
@@ -487,8 +504,132 @@ public final class EveAdminUiChrome {
         };
     }
 
+    public static boolean canInvalidateGlass(@Nullable BaseFragment fragment) {
+        if (fragment == null || fragment.isFragmentFinishing()) {
+            return false;
+        }
+        org.telegram.ui.ActionBar.INavigationLayout layout = fragment.getParentLayout();
+        return layout != null && !layout.isTransitionAnimationInProgress() && !layout.isSwipeInProgress();
+    }
+
+    public static void safeInvalidateGlass(@Nullable BaseFragment fragment, @Nullable GlassEngine glassEngine) {
+        if (glassEngine != null && canInvalidateGlass(fragment)) {
+            glassEngine.invalidate();
+        }
+    }
+
+    public static void destroyEmojiFields(@Nullable View rootView) {
+        if (rootView instanceof EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout) {
+            ((EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout) rootView).destroyEmojiFields();
+        }
+    }
+
+    public static boolean shouldAnimateListUpdates(@Nullable BaseFragment fragment) {
+        if (fragment == null || fragment.isFragmentFinishing()) {
+            return false;
+        }
+        org.telegram.ui.ActionBar.INavigationLayout layout = fragment.getParentLayout();
+        if (layout == null || layout.isTransitionAnimationInProgress() || layout.isSwipeInProgress()) {
+            return false;
+        }
+        View view = fragment.getFragmentView();
+        return view != null && view.isAttachedToWindow();
+    }
+
+    public static int computeTopSpacePx(int actionBarHeightPx, boolean hasSubtitle) {
+        return Math.max(0, actionBarHeightPx) + dp(hasSubtitle ? 18 : 12);
+    }
+
     public static void addTopSpace(ArrayList<UItem> items) {
-        items.add(UItem.asSpace(ActionBar.getCurrentActionBarHeight() + dp(6)));
+        items.add(UItem.asSpace(computeTopSpacePx(ActionBar.getCurrentActionBarHeight(), true)));
+    }
+
+    public static void addTopSpace(ArrayList<UItem> items, @Nullable SimpleActionBar simpleActionBar) {
+        boolean hasSub = simpleActionBar != null && !TextUtils.isEmpty(simpleActionBar.getSubtitle());
+        items.add(UItem.asSpace(computeTopSpacePx(ActionBar.getCurrentActionBarHeight(), hasSub)));
+    }
+
+    public static final class TransitionRefreshGate {
+        private final Runnable refreshAction;
+        private boolean pendingRefresh;
+        private boolean transitionCompleted;
+        @Nullable
+        private Runnable fallbackRunnable;
+
+        public TransitionRefreshGate(@NonNull Runnable refreshAction) {
+            this.refreshAction = refreshAction;
+        }
+
+        public void scheduleAfterCreate(@Nullable BaseFragment fragment) {
+            cancelFallback();
+            pendingRefresh = true;
+            transitionCompleted = false;
+            fallbackRunnable = () -> {
+                fallbackRunnable = null;
+                if (!pendingRefresh || transitionCompleted) {
+                    return;
+                }
+                if (fragment != null && fragment.isFragmentFinishing()) {
+                    pendingRefresh = false;
+                    return;
+                }
+                org.telegram.ui.ActionBar.INavigationLayout currentLayout = fragment != null ? fragment.getParentLayout() : null;
+                if (currentLayout == null || !currentLayout.isTransitionAnimationInProgress()) {
+                    flushIfPending();
+                } else {
+                    scheduleRetryFallback(fragment);
+                }
+            };
+            AndroidUtilities.runOnUIThread(fallbackRunnable, 240L);
+        }
+
+        private void scheduleRetryFallback(@Nullable BaseFragment fragment) {
+            cancelFallback();
+            fallbackRunnable = () -> {
+                fallbackRunnable = null;
+                if (!pendingRefresh || transitionCompleted) {
+                    return;
+                }
+                if (fragment != null && fragment.isFragmentFinishing()) {
+                    pendingRefresh = false;
+                    return;
+                }
+                flushIfPending();
+            };
+            AndroidUtilities.runOnUIThread(fallbackRunnable, 240L);
+        }
+
+        public void onTransitionAnimationEnd(boolean isOpen, boolean backward) {
+            if (isOpen && !backward) {
+                transitionCompleted = true;
+                cancelFallback();
+                flushIfPending();
+            }
+        }
+
+        public boolean isWaitingForInitialTransition() {
+            return pendingRefresh && !transitionCompleted;
+        }
+
+        public void cancel() {
+            pendingRefresh = false;
+            cancelFallback();
+        }
+
+        private void cancelFallback() {
+            if (fallbackRunnable != null) {
+                AndroidUtilities.cancelRunOnUIThread(fallbackRunnable);
+                fallbackRunnable = null;
+            }
+        }
+
+        private void flushIfPending() {
+            if (!pendingRefresh) {
+                return;
+            }
+            pendingRefresh = false;
+            refreshAction.run();
+        }
     }
 
     private static long lastFragmentNavUptimeMs;
@@ -502,15 +643,32 @@ public final class EveAdminUiChrome {
             return false;
         }
         org.telegram.ui.ActionBar.INavigationLayout layout = host.getParentLayout();
-        if (layout == null || layout.isTransitionAnimationInProgress()) {
+        if (layout == null || layout.isTransitionAnimationInProgress() || layout.isSwipeInProgress()) {
             return false;
         }
-        long now = android.os.SystemClock.uptimeMillis();
-        if (now - lastFragmentNavUptimeMs < 350L) {
-            return false;
+        if (!removeLast) {
+            long now = android.os.SystemClock.uptimeMillis();
+            if (now - lastFragmentNavUptimeMs < 350L) {
+                return false;
+            }
+            lastFragmentNavUptimeMs = now;
         }
-        lastFragmentNavUptimeMs = now;
         return host.presentFragment(target, removeLast);
+    }
+
+    public static boolean safeFinishFragment(@Nullable BaseFragment host) {
+        return safeFinishFragment(host, true);
+    }
+
+    public static boolean safeFinishFragment(@Nullable BaseFragment host, boolean animated) {
+        if (host == null || host.isFragmentFinishing()) {
+            return false;
+        }
+        org.telegram.ui.ActionBar.INavigationLayout layout = host.getParentLayout();
+        if (layout == null || layout.isTransitionAnimationInProgress() || layout.isSwipeInProgress()) {
+            return false;
+        }
+        return host.finishFragment(animated);
     }
 
     public static void safeFinishWithBulletin(@Nullable BaseFragment host, @NonNull String message) {
@@ -518,15 +676,20 @@ public final class EveAdminUiChrome {
             return;
         }
         org.telegram.ui.ActionBar.INavigationLayout layout = host.getParentLayout();
+        if (layout == null || layout.isTransitionAnimationInProgress() || layout.isSwipeInProgress()) {
+            return;
+        }
         BaseFragment parentHost = null;
-        if (layout != null && layout.getFragmentStack() != null) {
+        if (layout.getFragmentStack() != null) {
             java.util.List<BaseFragment> stack = layout.getFragmentStack();
             int idx = stack.indexOf(host);
             if (idx > 0) {
                 parentHost = stack.get(idx - 1);
             }
         }
-        host.finishFragment();
+        if (!host.finishFragment()) {
+            return;
+        }
         if (parentHost != null && !parentHost.isFragmentFinishing()) {
             final BaseFragment toastHost = parentHost;
             AndroidUtilities.runOnUIThread(() -> {
@@ -989,7 +1152,7 @@ public final class EveAdminUiChrome {
 
         FrameLayout.LayoutParams lp = LayoutHelper.createFrame(
                 LayoutHelper.MATCH_PARENT, TABS_BAR_HEIGHT_DP, Gravity.TOP, 0, 0, 0, 0);
-        int topMargin = AndroidUtilities.statusBarHeight + ActionBar.getCurrentActionBarHeight();
+        int topMargin = AndroidUtilities.statusBarHeight + ActionBar.getCurrentActionBarHeight() + dp(6);
         if (simpleActionBar != null && simpleActionBar.getBottom() > 0) {
             topMargin = simpleActionBar.getBottom();
         }
@@ -1552,13 +1715,13 @@ public final class EveAdminUiChrome {
                 avatarEmojiView.setVisibility(View.GONE);
                 avatarEmojiView.setText("");
                 if (!EveAdminAvatarChrome.bindTransparentAnimatedVisual(avatarView, seed, cleanEmoji, 44, resourcesProvider)) {
+                    EveAdminAvatarChrome.detachAnimatedVisual(avatarView);
                     avatarView.setImageDrawable(null);
                     avatarEmojiView.setVisibility(View.VISIBLE);
                     EveAnimatedEmojiHelper.bindText(avatarEmojiView, cleanEmoji);
                 }
             } else if (isInlineEmojiIcon) {
-                avatarView.setTag(null);
-                avatarView.getImageReceiver().setDelegate(null);
+                EveAdminAvatarChrome.detachAnimatedVisual(avatarView);
                 if (transparentVisual) {
                     avatarView.setRoundRadius(0);
                     avatarView.setClipToOutline(false);

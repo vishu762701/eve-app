@@ -396,7 +396,8 @@ public class EveTestPlayerFragment extends BaseFragment {
                 try {
                     View rebuilt = createPlayerViewInternal(getParentActivity());
                     if (rebuilt != null && getParentLayout() != null) {
-                        presentFragment(new EveTestPlayerFragment(exam, test, preferHindi), true);
+                        org.telegram.ui.eve.admin.EveAdminUiChrome.safePresentFragment(
+                                EveTestPlayerFragment.this, new EveTestPlayerFragment(exam, test, preferHindi), true);
                     }
                 } catch (Throwable t) {
                     FileLog.e("EveTestPlayerFragment fallback retry failed", t);
@@ -972,7 +973,8 @@ public class EveTestPlayerFragment extends BaseFragment {
             return;
         }
         try {
-            presentFragment(new EveTestResultFragment(exam, test, attemptKey, attemptResult), true);
+            org.telegram.ui.eve.admin.EveAdminUiChrome.safePresentFragment(
+                    this, new EveTestResultFragment(exam, test, attemptKey, attemptResult), true);
         } catch (Throwable t) {
             FileLog.e("EveTestPlayerFragment openResultSafely error", t);
             showErrorCard("Unable to Open Result", "Please reopen the test to view your saved result.", true);

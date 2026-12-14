@@ -55,6 +55,8 @@ public class EveAdminQuestionFreshnessFragment extends BaseFragment {
     private boolean busy = false;
     private String errorMessage = "";
     private boolean destroyed = false;
+    private final EveAdminUiChrome.TransitionRefreshGate initialRefreshGate =
+            new EveAdminUiChrome.TransitionRefreshGate(this::loadFreshness);
 
     public EveAdminQuestionFreshnessFragment(@NonNull EveAdminModels.AdminExamItem exam) {
         this.exam = exam;
@@ -146,13 +148,21 @@ public class EveAdminQuestionFreshnessFragment extends BaseFragment {
         );
         listView = chrome.listView;
         fragmentView = chrome.rootView;
-        loadFreshness();
+        initialRefreshGate.scheduleAfterCreate(this);
         return chrome.rootView;
+    }
+
+    @Override
+    public void onTransitionAnimationEnd(boolean isOpen, boolean backward) {
+        super.onTransitionAnimationEnd(isOpen, backward);
+        initialRefreshGate.onTransitionAnimationEnd(isOpen, backward);
     }
 
     @Override
     public void onFragmentDestroy() {
         destroyed = true;
+        initialRefreshGate.cancel();
+        EveAdminUiChrome.destroyEmojiFields(fragmentView);
         super.onFragmentDestroy();
     }
 
@@ -183,7 +193,7 @@ public class EveAdminQuestionFreshnessFragment extends BaseFragment {
 
     private void updateList() {
         if (listView != null && listView.adapter != null) {
-            listView.adapter.update(true);
+            listView.adapter.update(EveAdminUiChrome.shouldAnimateListUpdates(this));
         }
     }
 

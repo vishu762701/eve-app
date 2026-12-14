@@ -83,6 +83,8 @@ public class EveAdminQuestionsFragment extends BaseFragment {
     private final List<String> distinctTopics = new ArrayList<>();
     private final HashSet<String> selectedIds = new HashSet<>();
     private final EveAdminUiChrome.AutoSyncController autoSync = new EveAdminUiChrome.AutoSyncController(this::reload);
+    private final EveAdminUiChrome.TransitionRefreshGate initialRefreshGate =
+            new EveAdminUiChrome.TransitionRefreshGate(this::reload);
 
     public EveAdminQuestionsFragment(EveAdminModels.AdminExamItem exam) {
         this.exam = exam;
@@ -216,8 +218,14 @@ public class EveAdminQuestionsFragment extends BaseFragment {
         }
 
         fragmentView = chrome.rootView;
-        reload();
+        initialRefreshGate.scheduleAfterCreate(this);
         return chrome.rootView;
+    }
+
+    @Override
+    public void onTransitionAnimationEnd(boolean isOpen, boolean backward) {
+        super.onTransitionAnimationEnd(isOpen, backward);
+        initialRefreshGate.onTransitionAnimationEnd(isOpen, backward);
     }
 
     private void openQuestionEditor(@Nullable EveAdminModels.AdminQuestionItem q) {
@@ -239,7 +247,9 @@ public class EveAdminQuestionsFragment extends BaseFragment {
     @Override
     public void onFragmentDestroy() {
         destroyed = true;
+        initialRefreshGate.cancel();
         autoSync.destroy();
+        EveAdminUiChrome.destroyEmojiFields(fragmentView);
         super.onFragmentDestroy();
     }
 
@@ -371,7 +381,7 @@ public class EveAdminQuestionsFragment extends BaseFragment {
 
     private void updateList() {
         if (listView != null && listView.adapter != null) {
-            listView.adapter.update(true);
+            listView.adapter.update(EveAdminUiChrome.shouldAnimateListUpdates(this));
         }
         if (chrome != null) {
             if (!loading && allQuestions.isEmpty() && !errorText.isEmpty()) {

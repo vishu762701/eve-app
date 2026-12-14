@@ -114,6 +114,8 @@ public class EveExamTestsFragment extends BaseFragment {
     private int testKindFilter = TEST_FILTER_ALL;
     private boolean userPickedTab = false;
     private final EveAdminUiChrome.AutoSyncController autoSync = new EveAdminUiChrome.AutoSyncController(this::loadAll);
+    private final EveAdminUiChrome.TransitionRefreshGate initialRefreshGate =
+            new EveAdminUiChrome.TransitionRefreshGate(this::runInitialRefresh);
 
     public static final class TopicTestGroup {
         public final String topicKey;
@@ -384,9 +386,9 @@ public class EveExamTestsFragment extends BaseFragment {
                         } else if (id == SUB_LEADERBOARD) {
                             String target = exam != null && !exam.id.isEmpty() ? exam.id : "overall";
                             String lbTitle = exam != null && !exam.examName.isEmpty() ? exam.examName : LocaleController.getString(R.string.EveLeaderboard);
-                            presentFragment(new EveLeaderboardFragment(target, lbTitle));
+                            EveAdminUiChrome.safePresentFragment(EveExamTestsFragment.this, new EveLeaderboardFragment(target, lbTitle));
                         } else if (id == SUB_HISTORY) {
-                            presentFragment(new EveResultHistoryFragment());
+                            EveAdminUiChrome.safePresentFragment(EveExamTestsFragment.this, new EveResultHistoryFragment());
                         } else if (id == SUB_EXAM_INFO) {
                             showExamInfoDialog();
                         } else if (id == SUB_DOWNLOAD_SYLLABUS) {
@@ -503,6 +505,15 @@ public class EveExamTestsFragment extends BaseFragment {
         applyCleanTheme();
 
         hydrateAttemptHistory(EveExamRepository.getInstance().getCachedAttemptHistory());
+        fragmentView = chrome.rootView;
+        initialRefreshGate.scheduleAfterCreate(this);
+        return chrome.rootView;
+    }
+
+    private void runInitialRefresh() {
+        if (destroyed) {
+            return;
+        }
         if (EveAdminConfig.isAdminAvailable() && EveAdminRepository.getInstance().getCachedSnapshot() == null) {
             EveAdminRepository.getInstance().loadDashboardAsync(new EveAdminRepository.ResultCallback<EveAdminModels.DashboardSnapshot>() {
                 @Override
@@ -517,10 +528,13 @@ public class EveExamTestsFragment extends BaseFragment {
                 }
             });
         }
-
-        fragmentView = chrome.rootView;
         loadAll();
-        return chrome.rootView;
+    }
+
+    @Override
+    public void onTransitionAnimationEnd(boolean isOpen, boolean backward) {
+        super.onTransitionAnimationEnd(isOpen, backward);
+        initialRefreshGate.onTransitionAnimationEnd(isOpen, backward);
     }
 
     private void applyCleanTheme() {
@@ -559,7 +573,9 @@ public class EveExamTestsFragment extends BaseFragment {
     @Override
     public void onFragmentDestroy() {
         destroyed = true;
+        initialRefreshGate.cancel();
         autoSync.destroy();
+        EveAdminUiChrome.destroyEmojiFields(fragmentView);
         super.onFragmentDestroy();
     }
 
@@ -802,7 +818,7 @@ public class EveExamTestsFragment extends BaseFragment {
 
     private void updateList() {
         if (listView != null && listView.adapter != null) {
-            listView.adapter.update(true);
+            listView.adapter.update(EveAdminUiChrome.shouldAnimateListUpdates(this));
         }
     }
 
@@ -1040,7 +1056,7 @@ public class EveExamTestsFragment extends BaseFragment {
         EveAdminModels.AdminExamItem adminExam = EveAdminUiChrome.resolveAdminExamItem(exam);
         if (adminExam == null) return;
         EveAdminRepository.ExamsCatalogData catalog = EveAdminRepository.getInstance().getCachedExamsCatalog();
-        presentFragment(new EveAdminExamDetailFragment(
+        EveAdminUiChrome.safePresentFragment(this, new EveAdminExamDetailFragment(
                 adminExam,
                 catalog != null ? catalog.generatedTests : null,
                 this::loadAll));
@@ -1050,7 +1066,7 @@ public class EveExamTestsFragment extends BaseFragment {
         EveAdminModels.AdminExamItem adminExam = EveAdminUiChrome.resolveAdminExamItem(exam);
         if (adminExam == null) return;
         EveAdminRepository.ExamsCatalogData catalog = EveAdminRepository.getInstance().getCachedExamsCatalog();
-        presentFragment(new EveAdminExamPromptFragment(
+        EveAdminUiChrome.safePresentFragment(this, new EveAdminExamPromptFragment(
                 adminExam,
                 catalog != null ? catalog.exams : Collections.singletonList(adminExam),
                 this::loadAll));
@@ -1321,7 +1337,7 @@ public class EveExamTestsFragment extends BaseFragment {
         startCell.setIconColor(accentBlue);
         startCell.setOnClickListener(v -> {
             sheet.dismiss();
-            presentFragment(new EveTestPlayerFragment(exam, selected, "hindi".equals(pickedLang[0])));
+            EveAdminUiChrome.safePresentFragment(this, new EveTestPlayerFragment(exam, selected, "hindi".equals(pickedLang[0])));
         });
         sheetContainer.addView(startCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48));
 
@@ -1329,7 +1345,7 @@ public class EveExamTestsFragment extends BaseFragment {
         leaderboardCell.setTextAndIcon(LocaleController.getString(R.string.EveLeaderboard), R.drawable.msg_stats);
         leaderboardCell.setOnClickListener(v -> {
             sheet.dismiss();
-            presentFragment(new EveLeaderboardFragment(attemptKey, selected.getDisplayTitle()));
+            EveAdminUiChrome.safePresentFragment(this, new EveLeaderboardFragment(attemptKey, selected.getDisplayTitle()));
         });
         sheetContainer.addView(leaderboardCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48));
 

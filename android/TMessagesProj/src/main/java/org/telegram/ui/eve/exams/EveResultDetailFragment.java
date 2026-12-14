@@ -362,6 +362,8 @@ public class EveResultDetailFragment extends BaseFragment {
     private List<EveExamModels.AttemptResult> historyList = Collections.emptyList();
     private UniversalRecyclerView listView;
     private boolean destroyed = false;
+    private final EveAdminUiChrome.TransitionRefreshGate initialRefreshGate =
+            new EveAdminUiChrome.TransitionRefreshGate(this::loadDeferredPerformanceData);
 
     public EveResultDetailFragment(
             int mode,
@@ -450,38 +452,53 @@ public class EveResultDetailFragment extends BaseFragment {
                 historyList = EveExamRepository.getInstance().getCachedAttemptHistory();
             } catch (Throwable ignored) {
             }
-            if (leaderboardStats == null && !TextUtils.isEmpty(attemptKey)) {
-                EveExamRepository.getInstance().loadLeaderboard(attemptKey, (bundle, err) -> {
-                    if (destroyed) return;
-                    if (bundle != null && bundle.stats != null) {
-                        leaderboardStats = bundle.stats;
-                        updateList();
-                    }
-                });
-            }
-            if (historyList.isEmpty()) {
-                EveExamRepository.getInstance().loadAttemptHistory((list, err) -> {
-                    if (destroyed) return;
-                    if (list != null && !list.isEmpty()) {
-                        historyList = list;
-                        updateList();
-                    }
-                });
-            }
+            initialRefreshGate.scheduleAfterCreate(this);
         }
 
         return chrome.rootView;
     }
 
+    private void loadDeferredPerformanceData() {
+        if (destroyed || mode != MODE_PERFORMANCE) {
+            return;
+        }
+        if (leaderboardStats == null && !TextUtils.isEmpty(attemptKey)) {
+            EveExamRepository.getInstance().loadLeaderboard(attemptKey, (bundle, err) -> {
+                if (destroyed) return;
+                if (bundle != null && bundle.stats != null) {
+                    leaderboardStats = bundle.stats;
+                    updateList();
+                }
+            });
+        }
+        if (historyList.isEmpty()) {
+            EveExamRepository.getInstance().loadAttemptHistory((list, err) -> {
+                if (destroyed) return;
+                if (list != null && !list.isEmpty()) {
+                    historyList = list;
+                    updateList();
+                }
+            });
+        }
+    }
+
+    @Override
+    public void onTransitionAnimationEnd(boolean isOpen, boolean backward) {
+        super.onTransitionAnimationEnd(isOpen, backward);
+        initialRefreshGate.onTransitionAnimationEnd(isOpen, backward);
+    }
+
     @Override
     public void onFragmentDestroy() {
         destroyed = true;
+        initialRefreshGate.cancel();
+        EveAdminUiChrome.destroyEmojiFields(fragmentView);
         super.onFragmentDestroy();
     }
 
     private void updateList() {
         if (listView != null && listView.adapter != null) {
-            listView.adapter.update(true);
+            listView.adapter.update(EveAdminUiChrome.shouldAnimateListUpdates(this));
         }
     }
 

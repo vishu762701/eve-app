@@ -398,7 +398,7 @@ public final class EveTelegramSessionManager {
         final int account = UserConfig.selectedAccount;
         try {
             prepareFreeSlotForLogin(account);
-            host.presentFragment(new LoginActivity(account));
+            org.telegram.ui.eve.admin.EveAdminUiChrome.safePresentFragment(host, new LoginActivity(account));
         } catch (Throwable t) {
             FileLog.e("EveTelegramSessionManager: launchTelegramLogin failed", t);
         }
@@ -542,7 +542,7 @@ public final class EveTelegramSessionManager {
                 null,
                 0);
         Bundle args = EveVirtualPeerRegistry.buildAnnouncementsVirtualChatArgs(cfg);
-        host.presentFragment(new ChatActivity(args));
+        org.telegram.ui.eve.admin.EveAdminUiChrome.safePresentFragment(host, new ChatActivity(args));
     }
 
     public boolean openTelegramLinkExternal(@Nullable BaseFragment host, @Nullable String rawUsername) {

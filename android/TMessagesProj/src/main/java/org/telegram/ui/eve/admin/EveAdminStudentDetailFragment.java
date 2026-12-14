@@ -89,6 +89,8 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
     private String attemptsError = "";
     private boolean destroyed = false;
     private final EveAdminUiChrome.AutoSyncController autoSync = new EveAdminUiChrome.AutoSyncController(this::loadStudentData);
+    private final EveAdminUiChrome.TransitionRefreshGate initialRefreshGate =
+            new EveAdminUiChrome.TransitionRefreshGate(this::loadInitialData);
 
     public EveAdminStudentDetailFragment(EveAdminModels.AdminStudentItem student, Runnable onStudentMutated) {
         this.student = student;
@@ -164,6 +166,14 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
         listView = chrome.listView;
 
         fragmentView = chrome.rootView;
+        initialRefreshGate.scheduleAfterCreate(this);
+        return chrome.rootView;
+    }
+
+    private void loadInitialData() {
+        if (destroyed) {
+            return;
+        }
         if (adminProfile == null) {
             repo.loadDashboardAsync(new EveAdminRepository.ResultCallback<EveAdminModels.DashboardSnapshot>() {
                 @Override
@@ -181,7 +191,12 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
             });
         }
         loadStudentData();
-        return chrome.rootView;
+    }
+
+    @Override
+    public void onTransitionAnimationEnd(boolean isOpen, boolean backward) {
+        super.onTransitionAnimationEnd(isOpen, backward);
+        initialRefreshGate.onTransitionAnimationEnd(isOpen, backward);
     }
 
     @Override
@@ -199,7 +214,9 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
     @Override
     public void onFragmentDestroy() {
         destroyed = true;
+        initialRefreshGate.cancel();
         autoSync.destroy();
+        EveAdminUiChrome.destroyEmojiFields(fragmentView);
         super.onFragmentDestroy();
     }
 
@@ -274,7 +291,7 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
 
     private void updateList() {
         if (listView != null && listView.adapter != null) {
-            listView.adapter.update(true);
+            listView.adapter.update(EveAdminUiChrome.shouldAnimateListUpdates(this));
         }
     }
 

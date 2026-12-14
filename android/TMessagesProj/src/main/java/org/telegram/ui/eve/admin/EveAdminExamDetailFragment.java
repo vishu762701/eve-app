@@ -166,6 +166,8 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     private String catalogError = "";
     private boolean destroyed = false;
     private final EveAdminUiChrome.AutoSyncController autoSync = new EveAdminUiChrome.AutoSyncController(this::reloadCatalog);
+    private final EveAdminUiChrome.TransitionRefreshGate initialRefreshGate =
+            new EveAdminUiChrome.TransitionRefreshGate(this::reloadCatalog);
 
     public static final class ReadinessStatus {
         public final boolean hasAvatar;
@@ -575,8 +577,14 @@ public class EveAdminExamDetailFragment extends BaseFragment {
 
         syncParentOrLeafTabsChrome();
         fragmentView = setupChrome.rootView;
-        reloadCatalog();
+        initialRefreshGate.scheduleAfterCreate(this);
         return setupChrome.rootView;
+    }
+
+    @Override
+    public void onTransitionAnimationEnd(boolean isOpen, boolean backward) {
+        super.onTransitionAnimationEnd(isOpen, backward);
+        initialRefreshGate.onTransitionAnimationEnd(isOpen, backward);
     }
 
     @Override
@@ -600,7 +608,11 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     @Override
     public void onFragmentDestroy() {
         destroyed = true;
+        initialRefreshGate.cancel();
         autoSync.destroy();
+        if (chrome != null && chrome.rootView instanceof EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout) {
+            ((EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout) chrome.rootView).destroyEmojiFields();
+        }
         if (avatarPicker != null) {
             avatarPicker.destroy();
             avatarPicker = null;
@@ -846,7 +858,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     private void updateList() {
         syncParentOrLeafTabsChrome();
         if (listView != null && listView.adapter != null) {
-            listView.adapter.update(true);
+            listView.adapter.update(EveAdminUiChrome.shouldAnimateListUpdates(this));
         }
         if (chrome != null) {
             if (exam == null && !catalogError.isEmpty()) {

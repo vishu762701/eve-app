@@ -132,6 +132,7 @@ public final class EveExamRepository {
     private final Map<String, EveExamModels.AttemptResult> recentSubmittedAttempts = new java.util.concurrent.ConcurrentHashMap<>();
     private final AtomicBoolean loading = new AtomicBoolean(false);
     private final ConcurrentHashMap<String, String> swrMemoryCache = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Object> parsedMemoryCache = new ConcurrentHashMap<>();
     private final EveBackendClient backendClient;
     private final BackendGateway backendGateway;
     private final AsyncTokenProvider asyncTokenProvider;
@@ -366,13 +367,41 @@ public final class EveExamRepository {
         });
     }
 
+    private static boolean isMainThread() {
+        try {
+            Looper looper = Looper.myLooper();
+            return looper != null && looper == Looper.getMainLooper();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private void runOnBackgroundQueue(Runnable task) {
+        if (task == null) return;
+        try {
+            if (org.telegram.messenger.Utilities.globalQueue != null) {
+                org.telegram.messenger.Utilities.globalQueue.postRunnable(task);
+                return;
+            }
+        } catch (Throwable ignored) {
+        }
+        ioExecutor.execute(task);
+    }
+
     private void putSwrJson(String key, String raw) {
         if (key == null || raw == null) return;
         swrMemoryCache.put(key, raw);
-        try {
-            EveLocalDiskCache.getInstance().put("student_" + key, raw);
-        } catch (Throwable t) {
-            EveErrorReporter.report("EveExamRepository", "putSwrJson failed for " + key, t);
+        Runnable writeTask = () -> {
+            try {
+                EveLocalDiskCache.getInstance().put("student_" + key, raw);
+            } catch (Throwable t) {
+                EveErrorReporter.report("EveExamRepository", "putSwrJson failed for " + key, t);
+            }
+        };
+        if (isMainThread()) {
+            runOnBackgroundQueue(writeTask);
+        } else {
+            writeTask.run();
         }
     }
 
@@ -403,6 +432,7 @@ public final class EveExamRepository {
     private void invalidateSwrKey(String key) {
         if (key == null) return;
         swrMemoryCache.remove(key);
+        parsedMemoryCache.remove(key);
         try {
             EveLocalDiskCache.getInstance().invalidate("student_" + key);
         } catch (Throwable t) {
@@ -414,6 +444,7 @@ public final class EveExamRepository {
         swrMemoryCache.remove("catalog_v1");
         if (configMutated) {
             swrMemoryCache.remove("app_config");
+            parsedMemoryCache.remove("app_config");
             cachedAppConfig = null;
             cachedChannelSummary = null;
             lastAppConfigSuccessMs = 0L;
@@ -424,6 +455,11 @@ public final class EveExamRepository {
                     swrMemoryCache.remove(key);
                 }
             }
+            for (String key : parsedMemoryCache.keySet()) {
+                if (key.startsWith("exam_tests_")) {
+                    parsedMemoryCache.remove(key);
+                }
+            }
             lastSuccessLoadMs = 0L;
         }
     }
@@ -432,6 +468,7 @@ public final class EveExamRepository {
         swrMemoryCache.remove("banners_home");
         swrMemoryCache.remove("polls_active");
         swrMemoryCache.remove("broadcasts_all");
+        parsedMemoryCache.remove("broadcasts_all");
         cachedBanners = Collections.emptyList();
         cachedBroadcasts = Collections.emptyList();
         cachedActivePolls = Collections.emptyList();
@@ -450,6 +487,11 @@ public final class EveExamRepository {
         pinnedExamIds = Collections.emptySet();
         lastSuccessLoadMs = 0L;
         lastChannelSummarySuccessMs = 0L;
+        for (String key : parsedMemoryCache.keySet()) {
+            if (!"app_config".equals(key) && !"broadcasts_all".equals(key)) {
+                parsedMemoryCache.remove(key);
+            }
+        }
         try {
             EveLocalDiskCache.getInstance().invalidatePrefix("student_leaderboard_");
         } catch (Throwable t) {
@@ -475,6 +517,11 @@ public final class EveExamRepository {
                     && !"broadcasts_all".equals(key)
                     && !"polls_active".equals(key)) {
                 swrMemoryCache.remove(key);
+            }
+        }
+        for (String key : parsedMemoryCache.keySet()) {
+            if (!"app_config".equals(key) && !"broadcasts_all".equals(key)) {
+                parsedMemoryCache.remove(key);
             }
         }
         recentSubmittedAttempts.clear();
@@ -565,6 +612,7 @@ public final class EveExamRepository {
                 }
             });
             hydrateExamCatalogFromDisk();
+            hydrateAttemptHistoryFromDisk();
             try {
                 bannersFuture.get();
             } catch (Throwable ignored) {
@@ -813,16 +861,33 @@ public final class EveExamRepository {
         });
     }
 
+    @SuppressWarnings("unchecked")
     public List<EveExamModels.GeneratedTestSummary> getCachedTestsForExam(String examId) {
         if (examId == null || examId.trim().isEmpty()) {
             return Collections.emptyList();
         }
-        String raw = getSwrJson("exam_tests_" + examId.trim());
+        String cleanId = examId.trim();
+        String cacheKey = "exam_tests_" + cleanId;
+        Object mem = parsedMemoryCache.get(cacheKey);
+        if (mem instanceof List<?>) {
+            return (List<EveExamModels.GeneratedTestSummary>) mem;
+        }
+        if (isMainThread()) {
+            runOnBackgroundQueue(() -> hydrateTestsForExamFromDisk(cacheKey));
+            return Collections.emptyList();
+        }
+        return hydrateTestsForExamFromDisk(cacheKey);
+    }
+
+    private List<EveExamModels.GeneratedTestSummary> hydrateTestsForExamFromDisk(String cacheKey) {
+        String raw = getSwrJson(cacheKey);
         if (raw.isEmpty()) {
             return Collections.emptyList();
         }
         try {
-            return parseGeneratedTests(new JSONArray(raw));
+            List<EveExamModels.GeneratedTestSummary> parsed = Collections.unmodifiableList(parseGeneratedTests(new JSONArray(raw)));
+            parsedMemoryCache.put(cacheKey, parsed);
+            return parsed;
         } catch (Throwable t) {
             EveErrorReporter.report("EveExamRepository", "getCachedTestsForExam parse failed", t);
             return Collections.emptyList();
@@ -839,10 +904,12 @@ public final class EveExamRepository {
             }
         }, token -> {
             JSONArray arr = backendClient.fetchGeneratedTestsJson(token, examId);
-            if (examId != null && !examId.trim().isEmpty() && arr != null) {
-                putSwrJson("exam_tests_" + examId.trim(), arr.toString());
-            }
             List<EveExamModels.GeneratedTestSummary> parsed = parseGeneratedTests(arr);
+            if (examId != null && !examId.trim().isEmpty() && arr != null) {
+                String cacheKey = "exam_tests_" + examId.trim();
+                putSwrJson(cacheKey, arr.toString());
+                parsedMemoryCache.put(cacheKey, Collections.unmodifiableList(parsed));
+            }
             mainHandler.post(() -> {
                 if (callback != null) {
                     callback.onLoaded(parsed, "");
@@ -983,27 +1050,43 @@ public final class EveExamRepository {
     }
 
     @NonNull
+    @SuppressWarnings("unchecked")
     public List<EveExamModels.AttemptResult> getCachedAttemptHistory() {
+        Object mem = parsedMemoryCache.get("attempt_history");
+        if (mem instanceof List<?>) {
+            return mergeRecentAttempts((List<EveExamModels.AttemptResult>) mem);
+        }
+        if (isMainThread()) {
+            runOnBackgroundQueue(this::hydrateAttemptHistoryFromDisk);
+            return mergeRecentAttempts(Collections.emptyList());
+        }
+        return mergeRecentAttempts(hydrateAttemptHistoryFromDisk());
+    }
+
+    private List<EveExamModels.AttemptResult> hydrateAttemptHistoryFromDisk() {
         String raw = getSwrJson("attempt_history");
         List<EveExamModels.AttemptResult> cached = Collections.emptyList();
         if (!raw.isEmpty()) {
             try {
-                cached = parseAttemptHistory(new JSONArray(raw));
+                cached = Collections.unmodifiableList(parseAttemptHistory(new JSONArray(raw)));
+                parsedMemoryCache.put("attempt_history", cached);
             } catch (Throwable t) {
                 EveErrorReporter.report("EveExamRepository", "getCachedAttemptHistory parse failed", t);
             }
         }
-        return mergeRecentAttempts(cached);
+        return cached;
     }
 
     public void loadAttemptHistory(ApiCallback<List<EveExamModels.AttemptResult>> callback) {
         withFreshToken(callback, token -> {
             JSONObject root = backendClient.getJsonRoot("/api/attempts", token);
             JSONArray dataArr = root.optJSONArray("data");
+            List<EveExamModels.AttemptResult> parsed = parseAttemptHistory(dataArr);
             if (dataArr != null) {
                 putSwrJson("attempt_history", dataArr.toString());
+                parsedMemoryCache.put("attempt_history", Collections.unmodifiableList(parsed));
             }
-            List<EveExamModels.AttemptResult> list = mergeRecentAttempts(parseAttemptHistory(dataArr));
+            List<EveExamModels.AttemptResult> list = mergeRecentAttempts(parsed);
             postComplete(callback, list, "");
         });
     }
@@ -1055,10 +1138,21 @@ public final class EveExamRepository {
         if (cfg != null && cfg.leaderboardTheme != null && cfg.leaderboardTheme.hasCustomIcons()) {
             return cfg.leaderboardTheme;
         }
+        if (isMainThread()) {
+            runOnBackgroundQueue(this::hydrateAppConfigThemeFromDisk);
+            return EveExamModels.LeaderboardTheme.EMPTY;
+        }
+        return hydrateAppConfigThemeFromDisk();
+    }
+
+    private EveExamModels.LeaderboardTheme hydrateAppConfigThemeFromDisk() {
         String raw = getSwrJson("app_config");
         if (!raw.isEmpty()) {
             try {
                 EveBackendClient.AppConfigResult parsed = EveBackendClient.AppConfigResult.fromJson(new JSONObject(raw));
+                if (cachedAppConfig == null) {
+                    cachedAppConfig = parsed;
+                }
                 if (parsed.leaderboardTheme != null && parsed.leaderboardTheme.hasCustomIcons()) {
                     return parsed.leaderboardTheme;
                 }
@@ -1094,6 +1188,7 @@ public final class EveExamRepository {
                 if (key.startsWith("leaderboard_")) {
                     if (clearPerExamOverrides || "leaderboard_overall".equals(key)) {
                         swrMemoryCache.remove(key);
+                        parsedMemoryCache.remove(key);
                     }
                 }
             }
@@ -1110,6 +1205,7 @@ public final class EveExamRepository {
             for (String key : swrMemoryCache.keySet()) {
                 if (key.equals("leaderboard_" + cleanId) || key.startsWith("leaderboard_" + cleanId + "__")) {
                     swrMemoryCache.remove(key);
+                    parsedMemoryCache.remove(key);
                 }
             }
             try {
@@ -1125,7 +1221,21 @@ public final class EveExamRepository {
         final String target = (examIdOrOverall == null || examIdOrOverall.trim().isEmpty())
                 ? "overall"
                 : examIdOrOverall.trim();
-        String raw = getSwrJson("leaderboard_" + target);
+        final String cacheKey = "leaderboard_" + target;
+        Object mem = parsedMemoryCache.get(cacheKey);
+        if (mem instanceof EveExamModels.LeaderboardBundle) {
+            return (EveExamModels.LeaderboardBundle) mem;
+        }
+        if (isMainThread()) {
+            runOnBackgroundQueue(() -> hydrateLeaderboardFromDisk(target, cacheKey));
+            return null;
+        }
+        return hydrateLeaderboardFromDisk(target, cacheKey);
+    }
+
+    @Nullable
+    private EveExamModels.LeaderboardBundle hydrateLeaderboardFromDisk(String target, String cacheKey) {
+        String raw = getSwrJson(cacheKey);
         if (raw.isEmpty()) {
             return null;
         }
@@ -1157,7 +1267,9 @@ public final class EveExamRepository {
             EveExamModels.LeaderboardTheme theme = themeObj != null
                     ? EveExamModels.LeaderboardTheme.fromJson(themeObj)
                     : getCachedGlobalLeaderboardTheme();
-            return new EveExamModels.LeaderboardBundle(entries, stats, theme);
+            EveExamModels.LeaderboardBundle bundle = new EveExamModels.LeaderboardBundle(entries, stats, theme);
+            parsedMemoryCache.put(cacheKey, bundle);
+            return bundle;
         } catch (Throwable t) {
             EveErrorReporter.report("EveExamRepository", "getCachedLeaderboard parse failed", t);
             return null;
@@ -1223,7 +1335,9 @@ public final class EveExamRepository {
             } catch (Throwable t) {
                 EveErrorReporter.report("EveExamRepository", "loadLeaderboard cache write failed", t);
             }
-            postComplete(callback, new EveExamModels.LeaderboardBundle(entries, stats, theme), "");
+            EveExamModels.LeaderboardBundle bundle = new EveExamModels.LeaderboardBundle(entries, stats, theme);
+            parsedMemoryCache.put("leaderboard_" + target, bundle);
+            postComplete(callback, bundle, "");
         });
     }
 

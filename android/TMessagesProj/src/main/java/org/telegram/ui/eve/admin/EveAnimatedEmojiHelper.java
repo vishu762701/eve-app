@@ -1062,6 +1062,27 @@ public final class EveAnimatedEmojiHelper {
             }
             super.requestLayout();
         }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            hideAllPopups(false);
+            super.onDetachedFromWindow();
+        }
+
+        public void destroyEmojiFields() {
+            hideAllPopups(false);
+            for (int i = 0; i < emojiFields.size(); i++) {
+                EditTextEmoji f = emojiFields.get(i);
+                if (f != null) {
+                    try {
+                        f.onDestroy();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+            emojiFields.clear();
+            activePopupField = null;
+        }
     }
 
     /**

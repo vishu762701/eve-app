@@ -87,6 +87,8 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
     private boolean composerOpened = false;
     private String errorText = "";
     private final EveAdminUiChrome.AutoSyncController autoSync = new EveAdminUiChrome.AutoSyncController(this::reload);
+    private final EveAdminUiChrome.TransitionRefreshGate initialRefreshGate =
+            new EveAdminUiChrome.TransitionRefreshGate(this::reload);
 
     public EveAdminBroadcastsFragment() {
         this(false);
@@ -240,7 +242,7 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
         }
 
         fragmentView = chrome.rootView;
-        reload();
+        initialRefreshGate.scheduleAfterCreate(this);
         if (openComposerOnStart && !composerOpened) {
             composerOpened = true;
             AndroidUtilities.runOnUIThread(() -> {
@@ -250,6 +252,12 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
             }, 320);
         }
         return chrome.rootView;
+    }
+
+    @Override
+    public void onTransitionAnimationEnd(boolean isOpen, boolean backward) {
+        super.onTransitionAnimationEnd(isOpen, backward);
+        initialRefreshGate.onTransitionAnimationEnd(isOpen, backward);
     }
 
     @Override
@@ -273,7 +281,9 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
     @Override
     public void onFragmentDestroy() {
         destroyed = true;
+        initialRefreshGate.cancel();
         autoSync.destroy();
+        EveAdminUiChrome.destroyEmojiFields(fragmentView);
         if (channelAvatarPicker != null) {
             channelAvatarPicker.destroy();
             channelAvatarPicker = null;
@@ -375,7 +385,7 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
 
     private void updateList() {
         if (listView != null && listView.adapter != null) {
-            listView.adapter.update(true);
+            listView.adapter.update(EveAdminUiChrome.shouldAnimateListUpdates(this));
         }
     }
 
@@ -543,7 +553,7 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                     : filteredBroadcasts.size() + " matching");
         }
         if (listView != null && listView.adapter != null) {
-            listView.adapter.update(true);
+            listView.adapter.update(EveAdminUiChrome.shouldAnimateListUpdates(this));
         }
     }
 

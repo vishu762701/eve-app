@@ -281,9 +281,7 @@ public class EveAdminRoleEditFragment extends BaseFragment {
             fragmentView.setBackgroundColor(bg);
             fragmentView.invalidate();
         }
-        if (glassEngine != null && !isFragmentFinishing()) {
-            glassEngine.invalidate();
-        }
+        EveAdminUiChrome.safeInvalidateGlass(this, glassEngine);
     }
 
     @Override

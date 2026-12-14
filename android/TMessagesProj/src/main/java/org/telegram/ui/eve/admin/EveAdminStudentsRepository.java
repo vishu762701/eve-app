@@ -20,10 +20,26 @@ public final class EveAdminStudentsRepository {
     }
 
     public EveAdminRepository.StudentsPageResult getCachedStudentsDefault() {
+        Object mem = core.parsedMemoryCache.get("parsed:students_all_p1");
+        if (mem instanceof EveAdminRepository.StudentsPageResult) {
+            return (EveAdminRepository.StudentsPageResult) mem;
+        }
+        if (EveAdminRepoCore.isMainThread()) {
+            core.runOnBackgroundQueue(this::hydrateStudentsDefaultFromDisk);
+            return null;
+        }
+        return hydrateStudentsDefaultFromDisk();
+    }
+
+    private EveAdminRepository.StudentsPageResult hydrateStudentsDefaultFromDisk() {
         String raw = core.getSwrJson("students_all_p1");
         if (raw.isEmpty()) return null;
         try {
-            return parseStudentsPageResult(new JSONObject(raw));
+            EveAdminRepository.StudentsPageResult res = parseStudentsPageResult(new JSONObject(raw));
+            if (res != null) {
+                core.parsedMemoryCache.put("parsed:students_all_p1", res);
+            }
+            return res;
         } catch (Throwable t) {
             EveErrorReporter.report("EveAdminStudentsRepository", "getCachedStudentsDefault parse failed", t);
             return null;
@@ -73,10 +89,14 @@ public final class EveAdminStudentsRepository {
             path += "&sort=" + EveAdminRepoCore.encode(sort.trim().toLowerCase(Locale.US));
         }
         JSONObject root = core.client.getJsonRoot(path, token);
+        EveAdminRepository.StudentsPageResult res = parseStudentsPageResult(root);
         if (isDefaultPage && root != null) {
             core.putSwrJson("students_all_p1", root.toString());
+            if (res != null) {
+                core.parsedMemoryCache.put("parsed:students_all_p1", res);
+            }
         }
-        return parseStudentsPageResult(root);
+        return res;
     }
 
     public void setStudentDisabled(String token, String userId, boolean disabled) throws EveBackendClient.BackendException {

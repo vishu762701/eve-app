@@ -127,6 +127,7 @@ public final class EveAdminRepository {
 
     public void prewarmCacheAsync() {
         system.prewarmCacheAsync();
+        core.runOnBackgroundQueue(exams::getCachedExamsCatalog);
     }
 
     public EveAdminModels.DashboardSnapshot getCachedSnapshot() {

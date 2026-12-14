@@ -53,6 +53,8 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
     private boolean loadingCounts = true;
     private String countsError = "";
     private boolean destroyed = false;
+    private final EveAdminUiChrome.TransitionRefreshGate initialRefreshGate =
+            new EveAdminUiChrome.TransitionRefreshGate(this::loadLiveCounts);
     private boolean busyCleanup = false;
     private int activeSubscribersCount = -1;
     private int totalSubscribersCount = -1;
@@ -120,20 +122,36 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
         chrome = setupChrome;
         listView = setupChrome.listView;
         fragmentView = setupChrome.rootView;
-        loadLiveCounts();
+        initialRefreshGate.scheduleAfterCreate(this);
         return setupChrome.rootView;
+    }
+
+    @Override
+    public void onTransitionAnimationEnd(boolean isOpen, boolean backward) {
+        super.onTransitionAnimationEnd(isOpen, backward);
+        initialRefreshGate.onTransitionAnimationEnd(isOpen, backward);
     }
 
     @Override
     public void onResume() {
         super.onResume();
-        loadLiveCounts();
+        if (!initialRefreshGate.isWaitingForInitialTransition()) {
+            loadLiveCounts();
+        }
     }
 
     @Override
     public void onFragmentDestroy() {
         destroyed = true;
+        initialRefreshGate.cancel();
+        EveAdminUiChrome.destroyEmojiFields(fragmentView);
         super.onFragmentDestroy();
+    }
+
+    private void updateList() {
+        if (listView != null && listView.adapter != null) {
+            listView.adapter.update(EveAdminUiChrome.shouldAnimateListUpdates(this));
+        }
     }
 
     private static final class HubSummary {
@@ -156,7 +174,7 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
         loadingCounts = revenueData == null && activeSubscribersCount < 0;
         countsError = "";
         if (loadingCounts && listView != null && listView.adapter != null) {
-            listView.adapter.update(true);
+            listView.adapter.update(EveAdminUiChrome.shouldAnimateListUpdates(this));
         }
         EveAdminRepository.ResultCallback<HubSummary> cb = new EveAdminRepository.ResultCallback<HubSummary>() {
             @Override
@@ -175,7 +193,7 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
                     chrome.hideEmptyState();
                 }
                 if (listView != null && listView.adapter != null) {
-                    listView.adapter.update(true);
+                    listView.adapter.update(EveAdminUiChrome.shouldAnimateListUpdates(this));
                 }
             }
 
@@ -186,7 +204,7 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
                 countsError = !android.text.TextUtils.isEmpty(message) ? message : "Unable to load live revenue stats.";
                 EveErrorReporter.reportAsyncFailure("EveAdminPremiumHubFragment", "loadLiveCounts", countsError, httpStatus);
                 if (listView != null && listView.adapter != null) {
-                    listView.adapter.update(true);
+                    listView.adapter.update(EveAdminUiChrome.shouldAnimateListUpdates(this));
                 }
             }
         };
@@ -379,12 +397,12 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
                 .setMessage("Reset plan name to 'Eve Premium', set a neutral short description, and clear all listed benefits? Pricing and merchant VPA stay unchanged. This action is logged to the audit log.")
                 .setPositiveButton("Reset Plan", (d, w) -> {
                     busyCleanup = true;
-                    if (listView != null && listView.adapter != null) listView.adapter.update(true);
+                    updateList();
                     EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
                         @Override public void onSuccess(Void data) {
                             if (destroyed) return;
                             busyCleanup = false;
-                            if (listView != null && listView.adapter != null) listView.adapter.update(true);
+                            updateList();
                             BulletinFactory.of(EveAdminPremiumHubFragment.this)
                                     .createSimpleBulletin(R.raw.contact_check, "Premium plan reset to neutral defaults").show();
                         }
@@ -392,7 +410,7 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
                         @Override public void onError(String message, int httpStatus) {
                             if (destroyed) return;
                             busyCleanup = false;
-                            if (listView != null && listView.adapter != null) listView.adapter.update(true);
+                            updateList();
                             BulletinFactory.of(EveAdminPremiumHubFragment.this)
                                     .createErrorBulletin(message != null ? message : "Reset failed").show();
                         }
@@ -415,14 +433,14 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
                 .setMessage("Delete sandbox and incomplete (Created, Pending, Expired, Failed) test payment orders? Verified paid UPI orders will be preserved. This action is logged to the audit log.")
                 .setPositiveButton("Clear Orders", (d, w) -> {
                     busyCleanup = true;
-                    if (listView != null && listView.adapter != null) listView.adapter.update(true);
+                    updateList();
                     EveAdminRepository.ResultCallback<Integer> cb = new EveAdminRepository.ResultCallback<Integer>() {
                         @Override public void onSuccess(Integer deleted) {
                             if (destroyed) return;
                             busyCleanup = false;
                             int count = deleted != null ? deleted : 0;
                             loadLiveCounts();
-                            if (listView != null && listView.adapter != null) listView.adapter.update(true);
+                            updateList();
                             BulletinFactory.of(EveAdminPremiumHubFragment.this)
                                     .createSimpleBulletin(R.raw.ic_delete, "Cleared " + count + " test order(s)").show();
                         }
@@ -430,7 +448,7 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
                         @Override public void onError(String message, int httpStatus) {
                             if (destroyed) return;
                             busyCleanup = false;
-                            if (listView != null && listView.adapter != null) listView.adapter.update(true);
+                            updateList();
                             BulletinFactory.of(EveAdminPremiumHubFragment.this)
                                     .createErrorBulletin(message != null ? message : "Clear failed").show();
                         }

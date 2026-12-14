@@ -64,6 +64,8 @@ public class EveAdminMaintenanceConfigFragment extends BaseFragment {
     private boolean hasLoadedOnce = false;
     private String errorText = "";
     private boolean destroyed = false;
+    private final EveAdminUiChrome.TransitionRefreshGate initialRefreshGate =
+            new EveAdminUiChrome.TransitionRefreshGate(() -> reload(hasLoadedOnce));
     private boolean savingPublish = false;
 
     public EveAdminMaintenanceConfigFragment() {
@@ -172,14 +174,20 @@ public class EveAdminMaintenanceConfigFragment extends BaseFragment {
         );
         listView = chrome.listView;
         fragmentView = chrome.rootView;
-        reload(hasLoadedOnce);
+        initialRefreshGate.scheduleAfterCreate(this);
         return chrome.rootView;
+    }
+
+    @Override
+    public void onTransitionAnimationEnd(boolean isOpen, boolean backward) {
+        super.onTransitionAnimationEnd(isOpen, backward);
+        initialRefreshGate.onTransitionAnimationEnd(isOpen, backward);
     }
 
     @Override
     public void onResume() {
         super.onResume();
-        if (hasLoadedOnce && !skipNextResumeReload) {
+        if (!initialRefreshGate.isWaitingForInitialTransition() && hasLoadedOnce && !skipNextResumeReload) {
             reload(true);
         }
         skipNextResumeReload = false;
@@ -190,6 +198,8 @@ public class EveAdminMaintenanceConfigFragment extends BaseFragment {
     @Override
     public void onFragmentDestroy() {
         destroyed = true;
+        initialRefreshGate.cancel();
+        EveAdminUiChrome.destroyEmojiFields(fragmentView);
         super.onFragmentDestroy();
     }
 
@@ -232,7 +242,7 @@ public class EveAdminMaintenanceConfigFragment extends BaseFragment {
 
     private void updateList() {
         if (listView != null && listView.adapter != null) {
-            listView.adapter.update(true);
+            listView.adapter.update(EveAdminUiChrome.shouldAnimateListUpdates(this));
         }
         if (chrome != null) {
             if (!loading && !hasLoadedOnce && !errorText.isEmpty()) {

@@ -188,6 +188,8 @@ public class EveTestResultFragment extends BaseFragment {
     private List<EveExamModels.GeneratedTestSummary> examTests = Collections.emptyList();
     private boolean destroyed = false;
     private final Set<String> expandedExplanations = new HashSet<>();
+    private final EveAdminUiChrome.TransitionRefreshGate initialRefreshGate =
+            new EveAdminUiChrome.TransitionRefreshGate(this::loadRankBanner);
 
     private static boolean safeIsHindiSelected() {
         try {
@@ -336,8 +338,14 @@ public class EveTestResultFragment extends BaseFragment {
         }
 
         fragmentView = chrome.rootView;
-        loadRankBanner();
+        initialRefreshGate.scheduleAfterCreate(this);
         return chrome.rootView;
+    }
+
+    @Override
+    public void onTransitionAnimationEnd(boolean isOpen, boolean backward) {
+        super.onTransitionAnimationEnd(isOpen, backward);
+        initialRefreshGate.onTransitionAnimationEnd(isOpen, backward);
     }
 
     private void onThemeColorsUpdated() {
@@ -352,6 +360,8 @@ public class EveTestResultFragment extends BaseFragment {
     @Override
     public void onFragmentDestroy() {
         destroyed = true;
+        initialRefreshGate.cancel();
+        EveAdminUiChrome.destroyEmojiFields(fragmentView);
         super.onFragmentDestroy();
     }
 
@@ -487,7 +497,7 @@ public class EveTestResultFragment extends BaseFragment {
 
     private void updateList() {
         if (listView != null && listView.adapter != null) {
-            listView.adapter.update(true);
+            listView.adapter.update(EveAdminUiChrome.shouldAnimateListUpdates(this));
         }
     }
 
@@ -504,7 +514,7 @@ public class EveTestResultFragment extends BaseFragment {
             View firstChild = firstPos >= 0 ? llm.findViewByPosition(firstPos) : null;
             offset = firstChild != null ? firstChild.getTop() : 0;
         }
-        listView.adapter.update(true);
+        listView.adapter.update(EveAdminUiChrome.shouldAnimateListUpdates(this));
         if (firstPos != RecyclerView.NO_POSITION && lm instanceof LinearLayoutManager) {
             final int restorePos = firstPos;
             final int restoreOffset = offset;
@@ -744,7 +754,7 @@ public class EveTestResultFragment extends BaseFragment {
                 resolvedExam != null ? resolvedExam.id : target.test.examId,
                 target.test.id);
         String lang = EveExamRepository.getInstance().resolveInitialLanguageForExam(resolvedExam, aKey);
-        presentFragment(new EveTestPlayerFragment(resolvedExam, target.test, "hindi".equals(lang)));
+        EveAdminUiChrome.safePresentFragment(this, new EveTestPlayerFragment(resolvedExam, target.test, "hindi".equals(lang)));
     }
 
     private static void bindWeakTopicPracticeCard(
@@ -1111,7 +1121,8 @@ public class EveTestResultFragment extends BaseFragment {
                         BulletinFactory.of(this).createErrorBulletin(err).show();
                         return;
                     }
-                    presentFragment(new EveTestPlayerFragment(exam, test), true);
+                    EveAdminUiChrome.safePresentFragment(
+                            EveTestResultFragment.this, new EveTestPlayerFragment(exam, test), true);
                 }));
         builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
         showDialog(builder.create());
@@ -1120,7 +1131,7 @@ public class EveTestResultFragment extends BaseFragment {
     private void openLeaderboard() {
         String key = attemptKey.isEmpty() ? "overall" : attemptKey;
         String title = result != null && !result.examName.isEmpty() ? result.examName : LocaleController.getString(R.string.EveLeaderboard);
-        presentFragment(new EveLeaderboardFragment(key, title));
+        EveAdminUiChrome.safePresentFragment(this, new EveLeaderboardFragment(key, title));
     }
 
     private static String formatScore(double score) {

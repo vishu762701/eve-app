@@ -27,6 +27,19 @@ public final class EveAdminExamsRepository {
     }
 
     public EveAdminRepository.ExamsCatalogData getCachedExamsCatalog() {
+        Object mem = core.parsedMemoryCache.get("parsed:catalog");
+        if (mem instanceof EveAdminRepository.ExamsCatalogData) {
+            return (EveAdminRepository.ExamsCatalogData) mem;
+        }
+        if (EveAdminRepoCore.isMainThread()) {
+            core.runOnBackgroundQueue(this::hydrateExamsCatalogFromDisk);
+            return null;
+        }
+        return hydrateExamsCatalogFromDisk();
+    }
+
+    @Nullable
+    private EveAdminRepository.ExamsCatalogData hydrateExamsCatalogFromDisk() {
         String exRaw = core.getSwrJson("catalog_exams");
         String tsRaw = core.getSwrJson("catalog_tests");
         if (exRaw.isEmpty()) return null;
@@ -35,16 +48,32 @@ public final class EveAdminExamsRepository {
             List<EveAdminModels.AdminGeneratedTestItem> ts = tsRaw.isEmpty()
                     ? Collections.emptyList()
                     : EveAdminModels.AdminGeneratedTestItem.parseList(new JSONArray(tsRaw));
-            return new EveAdminRepository.ExamsCatalogData(ex, ts);
+            EveAdminRepository.ExamsCatalogData data = new EveAdminRepository.ExamsCatalogData(ex, ts);
+            core.parsedMemoryCache.put("parsed:catalog", data);
+            return data;
         } catch (Throwable t) {
             EveErrorReporter.report("EveAdminExamsRepository", "getCachedExamsCatalog parse failed", t);
             return null;
         }
     }
 
+    @SuppressWarnings("unchecked")
     public List<EveAdminModels.AdminGeneratedTestItem> getCachedGeneratedTests(String examId) {
-        String key = examId != null && !examId.trim().isEmpty()
-                ? "tests_" + examId.trim() : "catalog_tests";
+        String cleanExamId = examId != null ? examId.trim() : "";
+        String key = !cleanExamId.isEmpty() ? "tests_" + cleanExamId : "catalog_tests";
+        String parsedKey = "parsed:tests:" + key;
+        Object mem = core.parsedMemoryCache.get(parsedKey);
+        if (mem instanceof List<?>) {
+            return (List<EveAdminModels.AdminGeneratedTestItem>) mem;
+        }
+        if (EveAdminRepoCore.isMainThread()) {
+            core.runOnBackgroundQueue(() -> hydrateGeneratedTestsFromDisk(cleanExamId, key, parsedKey));
+            return Collections.emptyList();
+        }
+        return hydrateGeneratedTestsFromDisk(cleanExamId, key, parsedKey);
+    }
+
+    private List<EveAdminModels.AdminGeneratedTestItem> hydrateGeneratedTestsFromDisk(String cleanExamId, String key, String parsedKey) {
         String raw = core.getSwrJson(key);
         if (raw.isEmpty() && !"catalog_tests".equals(key)) {
             String allRaw = core.getSwrJson("catalog_tests");
@@ -52,8 +81,9 @@ public final class EveAdminExamsRepository {
                 try {
                     List<EveAdminModels.AdminGeneratedTestItem> out = new ArrayList<>();
                     for (EveAdminModels.AdminGeneratedTestItem t : EveAdminModels.AdminGeneratedTestItem.parseList(new JSONArray(allRaw))) {
-                        if (examId.trim().equals(t.examId)) out.add(t);
+                        if (cleanExamId.equals(t.examId)) out.add(t);
                     }
+                    core.parsedMemoryCache.put(parsedKey, Collections.unmodifiableList(out));
                     return out;
                 } catch (Throwable t) {
                     EveErrorReporter.report("EveAdminExamsRepository", "getCachedGeneratedTests fallback parse failed", t);
@@ -63,7 +93,10 @@ public final class EveAdminExamsRepository {
         }
         if (raw.isEmpty()) return Collections.emptyList();
         try {
-            return EveAdminModels.AdminGeneratedTestItem.parseList(new JSONArray(raw));
+            List<EveAdminModels.AdminGeneratedTestItem> parsed =
+                    Collections.unmodifiableList(EveAdminModels.AdminGeneratedTestItem.parseList(new JSONArray(raw)));
+            core.parsedMemoryCache.put(parsedKey, parsed);
+            return parsed;
         } catch (Throwable t) {
             EveErrorReporter.report("EveAdminExamsRepository", "getCachedGeneratedTests parse failed", t);
             return Collections.emptyList();
@@ -82,6 +115,7 @@ public final class EveAdminExamsRepository {
                 EveAdminRepository.ExamsCatalogData result = new EveAdminRepository.ExamsCatalogData(
                         EveAdminModels.AdminExamItem.parseList(exArr),
                         EveAdminModels.AdminGeneratedTestItem.parseList(tsArr));
+                core.parsedMemoryCache.put("parsed:catalog", result);
                 core.postSuccess(callback, result);
             } catch (Exception ex) {
                 throw EveAdminRepoCore.unwrapBackendException(ex, "/api/exams");
@@ -91,12 +125,14 @@ public final class EveAdminExamsRepository {
 
     public List<EveAdminModels.AdminGeneratedTestItem> fetchGeneratedTests(String token, String examId) throws EveBackendClient.BackendException {
         JSONArray arr = core.client.fetchGeneratedTestsJson(token, examId);
+        List<EveAdminModels.AdminGeneratedTestItem> parsed = EveAdminModels.AdminGeneratedTestItem.parseList(arr);
         if (arr != null) {
             String key = examId != null && !examId.trim().isEmpty()
                     ? "tests_" + examId.trim() : "catalog_tests";
             core.putSwrJson(key, arr.toString());
+            core.parsedMemoryCache.put("parsed:tests:" + key, Collections.unmodifiableList(parsed));
         }
-        return EveAdminModels.AdminGeneratedTestItem.parseList(arr);
+        return parsed;
     }
 
     public String createExamWithParent(
@@ -1013,12 +1049,31 @@ public final class EveAdminExamsRepository {
     }
 
     @Nullable
+    @SuppressWarnings("unchecked")
     public List<EveAdminModels.ExamTopicItem> getCachedExamTopics(@Nullable String examId) {
         if (examId == null || examId.trim().isEmpty()) return null;
-        String raw = core.getSwrJson("topics_" + examId.trim());
+        String cleanId = examId.trim();
+        String parsedKey = "parsed:topics:" + cleanId;
+        Object mem = core.parsedMemoryCache.get(parsedKey);
+        if (mem instanceof List<?>) {
+            return (List<EveAdminModels.ExamTopicItem>) mem;
+        }
+        if (EveAdminRepoCore.isMainThread()) {
+            core.runOnBackgroundQueue(() -> hydrateExamTopicsFromDisk(cleanId, parsedKey));
+            return null;
+        }
+        return hydrateExamTopicsFromDisk(cleanId, parsedKey);
+    }
+
+    @Nullable
+    private List<EveAdminModels.ExamTopicItem> hydrateExamTopicsFromDisk(String cleanId, String parsedKey) {
+        String raw = core.getSwrJson("topics_" + cleanId);
         if (raw.isEmpty()) return null;
         try {
-            return EveAdminExamModels.parseExamTopics(new JSONArray(raw));
+            List<EveAdminModels.ExamTopicItem> parsed =
+                    Collections.unmodifiableList(EveAdminExamModels.parseExamTopics(new JSONArray(raw)));
+            core.parsedMemoryCache.put(parsedKey, parsed);
+            return parsed;
         } catch (Throwable t) {
             EveErrorReporter.report("EveAdminExamsRepository", "getCachedExamTopics parse failed", t);
             return null;
@@ -1036,10 +1091,13 @@ public final class EveAdminExamsRepository {
                 token);
         JSONObject data = root != null ? root.optJSONObject("data") : null;
         JSONArray topicsArr = data != null ? data.optJSONArray("topics") : null;
+        List<EveAdminModels.ExamTopicItem> parsed = EveAdminExamModels.parseExamTopics(topicsArr);
         if (topicsArr != null && examId != null && !examId.trim().isEmpty()) {
-            core.putSwrJson("topics_" + examId.trim(), topicsArr.toString());
+            String cleanId = examId.trim();
+            core.putSwrJson("topics_" + cleanId, topicsArr.toString());
+            core.parsedMemoryCache.put("parsed:topics:" + cleanId, Collections.unmodifiableList(parsed));
         }
-        return EveAdminExamModels.parseExamTopics(topicsArr);
+        return parsed;
     }
 
     public List<EveAdminModels.ExamTopicItem> autoGenerateExamTopics(String token, String examId) throws EveBackendClient.BackendException {
@@ -1050,10 +1108,13 @@ public final class EveAdminExamsRepository {
         core.invalidateExamAndTestCaches(examId);
         JSONObject data = root != null ? root.optJSONObject("data") : null;
         JSONArray topicsArr = data != null ? data.optJSONArray("topics") : null;
+        List<EveAdminModels.ExamTopicItem> parsed = EveAdminExamModels.parseExamTopics(topicsArr);
         if (topicsArr != null && examId != null && !examId.trim().isEmpty()) {
-            core.putSwrJson("topics_" + examId.trim(), topicsArr.toString());
+            String cleanId = examId.trim();
+            core.putSwrJson("topics_" + cleanId, topicsArr.toString());
+            core.parsedMemoryCache.put("parsed:topics:" + cleanId, Collections.unmodifiableList(parsed));
         }
-        return EveAdminExamModels.parseExamTopics(topicsArr);
+        return parsed;
     }
 
     public EveAdminModels.ExamTopicItem createExamTopic(

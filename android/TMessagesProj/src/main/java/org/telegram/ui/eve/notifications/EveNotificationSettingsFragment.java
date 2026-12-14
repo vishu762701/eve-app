@@ -36,6 +36,7 @@ public class EveNotificationSettingsFragment extends BaseFragment {
 
     @Override
     public View createView(Context context) {
+        setHasOwnBackground(true);
         actionBar.setBackButtonImage(R.drawable.ic_ab_back);
         actionBar.setAllowOverlayTitle(true);
         actionBar.setTitle(LocaleController.getString(R.string.SettingsNotifications));

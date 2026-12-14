@@ -105,6 +105,8 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
     private UniversalRecyclerView listView;
     private LivePodiumPreviewView previewHeader;
     private EveTelegramAvatarPicker avatarPicker;
+    private final EveAdminUiChrome.TransitionRefreshGate initialRefreshGate =
+            new EveAdminUiChrome.TransitionRefreshGate(this::loadLatestConfig);
 
     public EveAdminLeaderboardThemeFragment() {
         this(null, null);
@@ -261,8 +263,14 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
 
         syncPreviewAndRows();
         fragmentView = chrome.rootView;
-        loadLatestConfig();
+        initialRefreshGate.scheduleAfterCreate(this);
         return chrome.rootView;
+    }
+
+    @Override
+    public void onTransitionAnimationEnd(boolean isOpen, boolean backward) {
+        super.onTransitionAnimationEnd(isOpen, backward);
+        initialRefreshGate.onTransitionAnimationEnd(isOpen, backward);
     }
 
     @Override
@@ -277,6 +285,9 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
     @Override
     public void onResume() {
         super.onResume();
+        if (previewHeader != null) {
+            previewHeader.setAnimationsPaused(false);
+        }
         if (avatarPicker != null) {
             avatarPicker.onResume();
         }
@@ -284,6 +295,9 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
 
     @Override
     public void onPause() {
+        if (previewHeader != null) {
+            previewHeader.setAnimationsPaused(true);
+        }
         if (avatarPicker != null) {
             avatarPicker.onPause();
         }
@@ -293,6 +307,14 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
     @Override
     public void onFragmentDestroy() {
         destroyed = true;
+        initialRefreshGate.cancel();
+        if (previewHeader != null) {
+            previewHeader.detachAnimatedVisuals();
+            previewHeader = null;
+        }
+        if (fragmentView instanceof EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout) {
+            ((EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout) fragmentView).destroyEmojiFields();
+        }
         if (avatarPicker != null) {
             avatarPicker.destroy();
             avatarPicker = null;
@@ -366,7 +388,7 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
                         }
                         syncPreviewAndRows();
                         if (listView != null && listView.adapter != null) {
-                            listView.adapter.update(true);
+                            listView.adapter.update(EveAdminUiChrome.shouldAnimateListUpdates(EveAdminLeaderboardThemeFragment.this));
                         }
                     }
 
@@ -384,7 +406,7 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
                         if (destroyed || data == null || data.exams.isEmpty()) return;
                         catalogExams = data.exams;
                         if (listView != null && listView.adapter != null) {
-                            listView.adapter.update(true);
+                            listView.adapter.update(EveAdminUiChrome.shouldAnimateListUpdates(EveAdminLeaderboardThemeFragment.this));
                         }
                     }
 
@@ -396,7 +418,7 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
     }
 
     private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
-        items.add(UItem.asSpace(ActionBar.getCurrentActionBarHeight() + dp(16)));
+        EveAdminUiChrome.addTopSpace(items, simpleActionBar);
         if (previewHeader != null) {
             items.add(UItem.asCustom(ID_PREVIEW_HEADER, previewHeader));
         }
@@ -1117,6 +1139,26 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
             EveAdminAvatarChrome.bindLeaderboardSlotIcon(rank1AnimView, rank1EmojiView, "lb_adm_r1", theme.rank1Icon, "\uD83E\uDD47", 52, 34, rp);
             EveAdminAvatarChrome.bindLeaderboardSlotIcon(rank2AnimView, rank2EmojiView, "lb_adm_r2", theme.rank2Icon, "\uD83E\uDD48", 44, 30, rp);
             EveAdminAvatarChrome.bindLeaderboardSlotIcon(rank3AnimView, rank3EmojiView, "lb_adm_r3", theme.rank3Icon, "\uD83E\uDD49", 44, 30, rp);
+        }
+
+        void setAnimationsPaused(boolean paused) {
+            EveAdminAvatarChrome.pauseAnimatedVisual(heroAnimView, paused);
+            EveAdminAvatarChrome.pauseAnimatedVisual(rank1AnimView, paused);
+            EveAdminAvatarChrome.pauseAnimatedVisual(rank2AnimView, paused);
+            EveAdminAvatarChrome.pauseAnimatedVisual(rank3AnimView, paused);
+        }
+
+        void detachAnimatedVisuals() {
+            EveAdminAvatarChrome.detachAnimatedVisual(heroAnimView);
+            EveAdminAvatarChrome.detachAnimatedVisual(rank1AnimView);
+            EveAdminAvatarChrome.detachAnimatedVisual(rank2AnimView);
+            EveAdminAvatarChrome.detachAnimatedVisual(rank3AnimView);
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            detachAnimatedVisuals();
+            super.onDetachedFromWindow();
         }
 
         void updateColors() {

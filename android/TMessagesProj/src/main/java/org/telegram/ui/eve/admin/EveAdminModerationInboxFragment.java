@@ -62,6 +62,8 @@ public class EveAdminModerationInboxFragment extends BaseFragment {
     private boolean destroyed = false;
     private String errorText = "";
     private final EveAdminUiChrome.AutoSyncController autoSync = new EveAdminUiChrome.AutoSyncController(this::reload);
+    private final EveAdminUiChrome.TransitionRefreshGate initialRefreshGate =
+            new EveAdminUiChrome.TransitionRefreshGate(this::reload);
 
     @Override
     public boolean onFragmentCreate() {
@@ -146,8 +148,14 @@ public class EveAdminModerationInboxFragment extends BaseFragment {
         }
 
         fragmentView = chrome.rootView;
-        reload();
+        initialRefreshGate.scheduleAfterCreate(this);
         return chrome.rootView;
+    }
+
+    @Override
+    public void onTransitionAnimationEnd(boolean isOpen, boolean backward) {
+        super.onTransitionAnimationEnd(isOpen, backward);
+        initialRefreshGate.onTransitionAnimationEnd(isOpen, backward);
     }
 
     @Override
@@ -165,7 +173,9 @@ public class EveAdminModerationInboxFragment extends BaseFragment {
     @Override
     public void onFragmentDestroy() {
         destroyed = true;
+        initialRefreshGate.cancel();
         autoSync.destroy();
+        EveAdminUiChrome.destroyEmojiFields(fragmentView);
         super.onFragmentDestroy();
     }
 
@@ -224,7 +234,7 @@ public class EveAdminModerationInboxFragment extends BaseFragment {
 
     private void updateList() {
         if (listView != null && listView.adapter != null) {
-            listView.adapter.update(true);
+            listView.adapter.update(EveAdminUiChrome.shouldAnimateListUpdates(this));
         }
         if (chrome != null) {
             if (!loading && items.isEmpty() && !errorText.isEmpty()) {

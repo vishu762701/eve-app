@@ -50,6 +50,8 @@ public class EveResultHistoryFragment extends BaseFragment {
     private boolean destroyed = false;
     private String errorMessage = "";
     private String searchQuery = "";
+    private final EveAdminUiChrome.TransitionRefreshGate initialRefreshGate =
+            new EveAdminUiChrome.TransitionRefreshGate(() -> loadHistory(true));
 
     @Override
     protected boolean useSimpleActionBar() {
@@ -142,8 +144,14 @@ public class EveResultHistoryFragment extends BaseFragment {
         }
 
         fragmentView = chrome.rootView;
-        loadHistory(true);
+        initialRefreshGate.scheduleAfterCreate(this);
         return chrome.rootView;
+    }
+
+    @Override
+    public void onTransitionAnimationEnd(boolean isOpen, boolean backward) {
+        super.onTransitionAnimationEnd(isOpen, backward);
+        initialRefreshGate.onTransitionAnimationEnd(isOpen, backward);
     }
 
     @Override
@@ -161,7 +169,9 @@ public class EveResultHistoryFragment extends BaseFragment {
     @Override
     public void onFragmentDestroy() {
         destroyed = true;
+        initialRefreshGate.cancel();
         autoSync.destroy();
+        EveAdminUiChrome.destroyEmojiFields(fragmentView);
         super.onFragmentDestroy();
     }
 
@@ -213,7 +223,7 @@ public class EveResultHistoryFragment extends BaseFragment {
 
     private void updateList() {
         if (listView != null && listView.adapter != null) {
-            listView.adapter.update(true);
+            listView.adapter.update(EveAdminUiChrome.shouldAnimateListUpdates(this));
         }
     }
 
@@ -277,7 +287,7 @@ public class EveResultHistoryFragment extends BaseFragment {
         int idx = item.id - BASE_ATTEMPT_ID;
         if (idx >= 0 && idx < filteredAttempts.size()) {
             EveExamModels.AttemptResult attempt = filteredAttempts.get(idx);
-            presentFragment(new EveTestResultFragment(null, null, attempt.examId, attempt));
+            EveAdminUiChrome.safePresentFragment(this, new EveTestResultFragment(null, null, attempt.examId, attempt));
         }
     }
 

@@ -66,6 +66,8 @@ public class EveAdminFlaggedQuestionFixFragment extends BaseFragment {
     private boolean loadingQuestion = true;
     private boolean saving = false;
     private boolean destroyed = false;
+    private final EveAdminUiChrome.TransitionRefreshGate initialRefreshGate =
+            new EveAdminUiChrome.TransitionRefreshGate(this::loadQuestion);
     private String loadError = "";
 
     public EveAdminFlaggedQuestionFixFragment(
@@ -141,13 +143,21 @@ public class EveAdminFlaggedQuestionFixFragment extends BaseFragment {
         );
         listView = chrome.listView;
         fragmentView = chrome.rootView;
-        loadQuestion();
+        initialRefreshGate.scheduleAfterCreate(this);
         return chrome.rootView;
+    }
+
+    @Override
+    public void onTransitionAnimationEnd(boolean isOpen, boolean backward) {
+        super.onTransitionAnimationEnd(isOpen, backward);
+        initialRefreshGate.onTransitionAnimationEnd(isOpen, backward);
     }
 
     @Override
     public void onFragmentDestroy() {
         destroyed = true;
+        initialRefreshGate.cancel();
+        EveAdminUiChrome.destroyEmojiFields(fragmentView);
         super.onFragmentDestroy();
     }
 
@@ -239,7 +249,7 @@ public class EveAdminFlaggedQuestionFixFragment extends BaseFragment {
 
     private void updateList() {
         if (listView != null && listView.adapter != null) {
-            listView.adapter.update(true);
+            listView.adapter.update(EveAdminUiChrome.shouldAnimateListUpdates(this));
         }
     }
 

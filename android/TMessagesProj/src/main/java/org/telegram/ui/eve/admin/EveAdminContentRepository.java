@@ -23,11 +23,27 @@ public final class EveAdminContentRepository {
         this.core = core;
     }
 
+    @SuppressWarnings("unchecked")
     public List<EveAdminModels.BannerItem> getCachedBanners() {
+        Object mem = core.parsedMemoryCache.get("parsed:banners");
+        if (mem instanceof List<?>) {
+            return (List<EveAdminModels.BannerItem>) mem;
+        }
+        if (EveAdminRepoCore.isMainThread()) {
+            core.runOnBackgroundQueue(this::hydrateBannersFromDisk);
+            return Collections.emptyList();
+        }
+        return hydrateBannersFromDisk();
+    }
+
+    private List<EveAdminModels.BannerItem> hydrateBannersFromDisk() {
         String raw = core.getSwrJson("banners");
         if (raw.isEmpty()) return Collections.emptyList();
         try {
-            return EveAdminModels.BannerItem.parseList(new JSONArray(raw));
+            List<EveAdminModels.BannerItem> parsed =
+                    Collections.unmodifiableList(EveAdminModels.BannerItem.parseList(new JSONArray(raw)));
+            core.parsedMemoryCache.put("parsed:banners", parsed);
+            return parsed;
         } catch (Throwable t) {
             EveErrorReporter.report("EveAdminContentRepository", "getCachedBanners parse failed", t);
             return Collections.emptyList();
@@ -38,8 +54,12 @@ public final class EveAdminContentRepository {
         try {
             JSONObject root = core.client.getJsonRoot("/api/banners/manage", token);
             JSONArray arr = root.optJSONArray("data");
-            if (arr != null) core.putSwrJson("banners", arr.toString());
-            return EveAdminModels.BannerItem.parseList(arr);
+            List<EveAdminModels.BannerItem> parsed = EveAdminModels.BannerItem.parseList(arr);
+            if (arr != null) {
+                core.putSwrJson("banners", arr.toString());
+                core.parsedMemoryCache.put("parsed:banners", Collections.unmodifiableList(parsed));
+            }
+            return parsed;
         } catch (EveBackendClient.BackendException e) {
             if (e.httpStatus != 404) {
                 throw e;
@@ -148,11 +168,27 @@ public final class EveAdminContentRepository {
         core.invalidateContentCaches();
     }
 
+    @SuppressWarnings("unchecked")
     public List<EveAdminModels.PollItem> getCachedPolls() {
+        Object mem = core.parsedMemoryCache.get("parsed:polls");
+        if (mem instanceof List<?>) {
+            return (List<EveAdminModels.PollItem>) mem;
+        }
+        if (EveAdminRepoCore.isMainThread()) {
+            core.runOnBackgroundQueue(this::hydratePollsFromDisk);
+            return Collections.emptyList();
+        }
+        return hydratePollsFromDisk();
+    }
+
+    private List<EveAdminModels.PollItem> hydratePollsFromDisk() {
         String raw = core.getSwrJson("polls");
         if (raw.isEmpty()) return Collections.emptyList();
         try {
-            return EveAdminModels.PollItem.parseList(new JSONArray(raw));
+            List<EveAdminModels.PollItem> parsed =
+                    Collections.unmodifiableList(EveAdminModels.PollItem.parseList(new JSONArray(raw)));
+            core.parsedMemoryCache.put("parsed:polls", parsed);
+            return parsed;
         } catch (Throwable t) {
             EveErrorReporter.report("EveAdminContentRepository", "getCachedPolls parse failed", t);
             return Collections.emptyList();
@@ -162,8 +198,12 @@ public final class EveAdminContentRepository {
     public List<EveAdminModels.PollItem> fetchPolls(String token) throws EveBackendClient.BackendException {
         JSONObject root = core.client.getJsonRoot("/api/polls", token);
         JSONArray arr = root.optJSONArray("data");
-        if (arr != null) core.putSwrJson("polls", arr.toString());
-        return EveAdminModels.PollItem.parseList(arr);
+        List<EveAdminModels.PollItem> parsed = EveAdminModels.PollItem.parseList(arr);
+        if (arr != null) {
+            core.putSwrJson("polls", arr.toString());
+            core.parsedMemoryCache.put("parsed:polls", Collections.unmodifiableList(parsed));
+        }
+        return parsed;
     }
 
     public void createPoll(
@@ -215,11 +255,27 @@ public final class EveAdminContentRepository {
         core.invalidateContentCaches();
     }
 
+    @SuppressWarnings("unchecked")
     public List<EveAdminModels.BroadcastItem> getCachedBroadcasts() {
+        Object mem = core.parsedMemoryCache.get("parsed:broadcasts");
+        if (mem instanceof List<?>) {
+            return (List<EveAdminModels.BroadcastItem>) mem;
+        }
+        if (EveAdminRepoCore.isMainThread()) {
+            core.runOnBackgroundQueue(this::hydrateBroadcastsFromDisk);
+            return Collections.emptyList();
+        }
+        return hydrateBroadcastsFromDisk();
+    }
+
+    private List<EveAdminModels.BroadcastItem> hydrateBroadcastsFromDisk() {
         String raw = core.getSwrJson("broadcasts");
         if (raw.isEmpty()) return Collections.emptyList();
         try {
-            return EveAdminModels.BroadcastItem.parseList(new JSONArray(raw));
+            List<EveAdminModels.BroadcastItem> parsed =
+                    Collections.unmodifiableList(EveAdminModels.BroadcastItem.parseList(new JSONArray(raw)));
+            core.parsedMemoryCache.put("parsed:broadcasts", parsed);
+            return parsed;
         } catch (Throwable t) {
             EveErrorReporter.report("EveAdminContentRepository", "getCachedBroadcasts parse failed", t);
             return Collections.emptyList();
@@ -229,8 +285,12 @@ public final class EveAdminContentRepository {
     public List<EveAdminModels.BroadcastItem> fetchBroadcasts(String token) throws EveBackendClient.BackendException {
         JSONObject root = core.client.getJsonRoot("/api/broadcasts?limit=50", token);
         JSONArray arr = root.optJSONArray("data");
-        if (arr != null) core.putSwrJson("broadcasts", arr.toString());
-        return EveAdminModels.BroadcastItem.parseList(arr);
+        List<EveAdminModels.BroadcastItem> parsed = EveAdminModels.BroadcastItem.parseList(arr);
+        if (arr != null) {
+            core.putSwrJson("broadcasts", arr.toString());
+            core.parsedMemoryCache.put("parsed:broadcasts", Collections.unmodifiableList(parsed));
+        }
+        return parsed;
     }
 
     public void sendBroadcast(
@@ -404,11 +464,29 @@ public final class EveAdminContentRepository {
         core.invalidateContentCaches();
     }
 
+    @SuppressWarnings("unchecked")
     public List<EveAdminModels.QuestionReportItem> getCachedReports(String type) {
-        String raw = core.getSwrJson("reports_" + (type != null ? type : ""));
+        String cleanType = type != null ? type : "";
+        String parsedKey = "parsed:reports:" + cleanType;
+        Object mem = core.parsedMemoryCache.get(parsedKey);
+        if (mem instanceof List<?>) {
+            return (List<EveAdminModels.QuestionReportItem>) mem;
+        }
+        if (EveAdminRepoCore.isMainThread()) {
+            core.runOnBackgroundQueue(() -> hydrateReportsFromDisk(cleanType, parsedKey));
+            return Collections.emptyList();
+        }
+        return hydrateReportsFromDisk(cleanType, parsedKey);
+    }
+
+    private List<EveAdminModels.QuestionReportItem> hydrateReportsFromDisk(String cleanType, String parsedKey) {
+        String raw = core.getSwrJson("reports_" + cleanType);
         if (raw.isEmpty()) return Collections.emptyList();
         try {
-            return EveAdminModels.QuestionReportItem.parseList(new JSONArray(raw));
+            List<EveAdminModels.QuestionReportItem> parsed =
+                    Collections.unmodifiableList(EveAdminModels.QuestionReportItem.parseList(new JSONArray(raw)));
+            core.parsedMemoryCache.put(parsedKey, parsed);
+            return parsed;
         } catch (Throwable t) {
             EveErrorReporter.report("EveAdminContentRepository", "getCachedReports parse failed", t);
             return Collections.emptyList();
@@ -416,11 +494,16 @@ public final class EveAdminContentRepository {
     }
 
     public List<EveAdminModels.QuestionReportItem> fetchReports(String token, String type) throws EveBackendClient.BackendException {
-        String path = "/api/admin/reports" + (type != null && !type.isEmpty() ? "?type=" + EveAdminRepoCore.encode(type) : "");
+        String cleanType = type != null ? type : "";
+        String path = "/api/admin/reports" + (!cleanType.isEmpty() ? "?type=" + EveAdminRepoCore.encode(cleanType) : "");
         JSONObject root = core.client.getJsonRoot(path, token);
         JSONArray arr = root.optJSONArray("data");
-        if (arr != null) core.putSwrJson("reports_" + (type != null ? type : ""), arr.toString());
-        return EveAdminModels.QuestionReportItem.parseList(arr);
+        List<EveAdminModels.QuestionReportItem> parsed = EveAdminModels.QuestionReportItem.parseList(arr);
+        if (arr != null) {
+            core.putSwrJson("reports_" + cleanType, arr.toString());
+            core.parsedMemoryCache.put("parsed:reports:" + cleanType, Collections.unmodifiableList(parsed));
+        }
+        return parsed;
     }
 
     public EveAdminModels.AdminQuestionItem fetchQuestionById(String token, String questionId) throws EveBackendClient.BackendException {

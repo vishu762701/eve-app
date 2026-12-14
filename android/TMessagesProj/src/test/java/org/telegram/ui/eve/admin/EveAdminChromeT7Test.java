@@ -928,4 +928,190 @@ public class EveAdminChromeT7Test {
                 testCounts, java.util.Collections.emptyMap());
         assertEquals(subExam.id, sortable.get(0).id);
     }
+
+    @Test
+    public void chromeTopSpace_accountsForTwoLineSubtitleAndMeasuredBarHeight() {
+        Context context = ApplicationProvider.getApplicationContext();
+        int barH = org.telegram.ui.ActionBar.ActionBar.getCurrentActionBarHeight();
+        int oneLineSpace = EveAdminUiChrome.computeTopSpacePx(barH, false);
+        int twoLineSpace = EveAdminUiChrome.computeTopSpacePx(barH, true);
+        assertTrue("2-line ActionBar top spacer must exceed 1-line top spacer", twoLineSpace > oneLineSpace);
+        assertEquals(barH + org.telegram.messenger.AndroidUtilities.dp(18), twoLineSpace);
+
+        org.telegram.ui.ActionBar.SimpleActionBar simpleBar =
+                new org.telegram.ui.ActionBar.SimpleActionBar(context, null);
+        simpleBar.setTitle("1st grade");
+        simpleBar.setSubtitle("Teaching \u2022 5 min \u2022 10 Qs \u2022 Live");
+
+        java.util.ArrayList<org.telegram.ui.Components.UItem> withSubItems = new java.util.ArrayList<>();
+        EveAdminUiChrome.addTopSpace(withSubItems, simpleBar);
+        assertEquals(1, withSubItems.size());
+        assertEquals(twoLineSpace, withSubItems.get(0).intValue);
+
+        simpleBar.setSubtitle("");
+        java.util.ArrayList<org.telegram.ui.Components.UItem> noSubItems = new java.util.ArrayList<>();
+        EveAdminUiChrome.addTopSpace(noSubItems, simpleBar);
+        assertEquals(1, noSubItems.size());
+        assertEquals(oneLineSpace, noSubItems.get(0).intValue);
+    }
+
+    @Test
+    public void navigationAndGlassGuards_blockTransitionsSwipesAndDoubleFinish() {
+        Context context = ApplicationProvider.getApplicationContext();
+        final java.util.concurrent.atomic.AtomicBoolean transitionInProgress = new java.util.concurrent.atomic.AtomicBoolean(false);
+        final java.util.concurrent.atomic.AtomicBoolean swipeInProgress = new java.util.concurrent.atomic.AtomicBoolean(false);
+        final View rootView = new View(context);
+
+        org.telegram.ui.ActionBar.INavigationLayout mockLayout =
+                (org.telegram.ui.ActionBar.INavigationLayout) java.lang.reflect.Proxy.newProxyInstance(
+                        org.telegram.ui.ActionBar.INavigationLayout.class.getClassLoader(),
+                        new Class<?>[] { org.telegram.ui.ActionBar.INavigationLayout.class },
+                        (proxy, method, args) -> {
+                            String name = method.getName();
+                            if ("isTransitionAnimationInProgress".equals(name)) {
+                                return transitionInProgress.get();
+                            }
+                            if ("isSwipeInProgress".equals(name)) {
+                                return swipeInProgress.get();
+                            }
+                            if ("getView".equals(name)) {
+                                return new android.widget.FrameLayout(context);
+                            }
+                            Class<?> rt = method.getReturnType();
+                            if (rt == boolean.class) return false;
+                            if (rt == int.class) return 0;
+                            if (rt == long.class) return 0L;
+                            if (rt == float.class) return 0f;
+                            return null;
+                        });
+
+        final java.util.concurrent.atomic.AtomicInteger presentCalls = new java.util.concurrent.atomic.AtomicInteger(0);
+        final java.util.concurrent.atomic.AtomicInteger finishCalls = new java.util.concurrent.atomic.AtomicInteger(0);
+        final java.util.concurrent.atomic.AtomicBoolean hostFinishing = new java.util.concurrent.atomic.AtomicBoolean(false);
+
+        BaseFragment host = new BaseFragment() {
+            @Override
+            public boolean isFragmentFinishing() {
+                return hostFinishing.get();
+            }
+
+            @Override
+            public boolean presentFragment(BaseFragment fragment, boolean removeLast) {
+                presentCalls.incrementAndGet();
+                return true;
+            }
+
+            @Override
+            public boolean finishFragment(boolean animated) {
+                finishCalls.incrementAndGet();
+                hostFinishing.set(true);
+                return true;
+            }
+        };
+        host.setParentLayout(mockLayout);
+        BaseFragment target = new BaseFragment() {};
+
+        transitionInProgress.set(true);
+        assertFalse(EveAdminUiChrome.canInvalidateGlass(host));
+        assertFalse(EveAdminUiChrome.shouldAnimateListUpdates(host));
+        assertFalse(EveAdminUiChrome.safePresentFragment(host, target));
+        assertFalse(EveAdminUiChrome.safeFinishFragment(host));
+        assertEquals(0, presentCalls.get());
+        assertEquals(0, finishCalls.get());
+
+        transitionInProgress.set(false);
+        swipeInProgress.set(true);
+        assertFalse(EveAdminUiChrome.canInvalidateGlass(host));
+        assertFalse(EveAdminUiChrome.safePresentFragment(host, target));
+        assertFalse(EveAdminUiChrome.safeFinishFragment(host));
+        assertEquals(0, presentCalls.get());
+        assertEquals(0, finishCalls.get());
+
+        swipeInProgress.set(false);
+        assertTrue(EveAdminUiChrome.canInvalidateGlass(host));
+        // Unattached fragmentView still suppresses animated DiffUtil updates
+        assertFalse(EveAdminUiChrome.shouldAnimateListUpdates(host));
+        assertNotNull(rootView);
+        // removeLast=true must bypass debounce and delegate cleanly when idle
+        assertTrue(EveAdminUiChrome.safePresentFragment(host, target, true));
+        assertEquals(1, presentCalls.get());
+        // Single finish succeeds; immediate retry is blocked because host is finishing
+        assertTrue(EveAdminUiChrome.safeFinishFragment(host));
+        assertFalse(EveAdminUiChrome.safeFinishFragment(host));
+        assertEquals(1, finishCalls.get());
+    }
+
+    @Test
+    public void transitionRefreshGate_andOffMainThreadCache_deferCreateViewWork() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+
+        // 1. TransitionRefreshGate only fires on forward open animation end and cancels cleanly
+        final java.util.concurrent.atomic.AtomicInteger gateRuns = new java.util.concurrent.atomic.AtomicInteger(0);
+        EveAdminUiChrome.TransitionRefreshGate gate = new EveAdminUiChrome.TransitionRefreshGate(gateRuns::incrementAndGet);
+        gate.scheduleAfterCreate(null);
+        assertTrue(gate.isWaitingForInitialTransition());
+        assertEquals(0, gateRuns.get());
+        gate.onTransitionAnimationEnd(true, true);
+        assertTrue("Backward transition end must not trigger open refresh", gate.isWaitingForInitialTransition());
+        assertEquals(0, gateRuns.get());
+        gate.onTransitionAnimationEnd(true, false);
+        assertFalse(gate.isWaitingForInitialTransition());
+        assertEquals(1, gateRuns.get());
+        gate.onTransitionAnimationEnd(true, false);
+        assertEquals("Gate must not double-fire after completion", 1, gateRuns.get());
+
+        gate.scheduleAfterCreate(null);
+        gate.cancel();
+        gate.onTransitionAnimationEnd(true, false);
+        assertEquals("Cancelled gate must not fire on animation end", 1, gateRuns.get());
+
+        // 2. EveAdminExamDetailFragment keeps initial refresh gated until transition completes
+        EveAdminModels.AdminExamItem detailExam = new EveAdminModels.AdminExamItem(
+                "detail-1", "1st grade", "Teaching", 5, 10, "Test 1", "none", "live", "", "", "", "", "");
+        EveAdminExamDetailFragment detailFragment = new EveAdminExamDetailFragment(
+                detailExam,
+                java.util.Collections.singletonList(detailExam),
+                java.util.Collections.emptyList(),
+                null);
+        java.lang.reflect.Field gateField = EveAdminExamDetailFragment.class.getDeclaredField("initialRefreshGate");
+        gateField.setAccessible(true);
+        try {
+            detailFragment.createSimpleActionBar(context);
+            assertNotNull(detailFragment.createView(context));
+            EveAdminUiChrome.TransitionRefreshGate fragGate =
+                    (EveAdminUiChrome.TransitionRefreshGate) gateField.get(detailFragment);
+            assertNotNull(fragGate);
+            assertTrue("createView() must defer network reload past transition",
+                    fragGate.isWaitingForInitialTransition());
+        } finally {
+            detailFragment.onFragmentDestroy();
+            EveAdminUiChrome.TransitionRefreshGate fragGateAfter =
+                    (EveAdminUiChrome.TransitionRefreshGate) gateField.get(detailFragment);
+            assertFalse("onFragmentDestroy() must cancel pending initial refresh gate",
+                    fragGateAfter.isWaitingForInitialTransition());
+        }
+
+        // 3. Off-main-thread SWR JSON parsing: main thread stays non-blocking when only raw JSON exists
+        assertTrue("Robolectric test runs on main looper", EveAdminRepoCore.isMainThread());
+        EveAdminRepoCore core = new EveAdminRepoCore(null);
+        core.swrMemory.put("catalog_exams", "[{\"id\":\"ex-1\",\"examName\":\"1st grade\",\"category\":\"Teaching\",\"timeLimitMinutes\":5,\"questionCount\":10,\"publishMode\":\"live\"}]");
+        core.swrMemory.put("catalog_tests", "[]");
+        EveAdminExamsRepository examsRepo = new EveAdminExamsRepository(core);
+
+        assertNull("Cold main-thread call must return null instead of parsing JSON synchronously",
+                examsRepo.getCachedExamsCatalog());
+        long deadline = System.currentTimeMillis() + 2000L;
+        EveAdminRepository.ExamsCatalogData warm = null;
+        while (System.currentTimeMillis() < deadline) {
+            Object mem = core.parsedMemoryCache.get("parsed:catalog");
+            if (mem instanceof EveAdminRepository.ExamsCatalogData) {
+                warm = examsRepo.getCachedExamsCatalog();
+                break;
+            }
+            Thread.sleep(10L);
+        }
+        assertNotNull("Background queue must hydrate parsed catalog snapshot for instant main-thread read", warm);
+        assertEquals(1, warm.exams.size());
+        assertEquals("1st grade", warm.exams.get(0).examName);
+    }
 }

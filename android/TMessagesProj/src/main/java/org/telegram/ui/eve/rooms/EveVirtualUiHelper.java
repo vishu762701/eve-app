@@ -108,7 +108,7 @@ public final class EveVirtualUiHelper {
         if (fragment == null) {
             return;
         }
-        fragment.presentFragment(new PremiumPreviewFragment("announcements"));
+        org.telegram.ui.eve.admin.EveAdminUiChrome.safePresentFragment(fragment, new PremiumPreviewFragment("announcements"));
     }
 
     /**

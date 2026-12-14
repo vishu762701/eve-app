@@ -66,6 +66,8 @@ public class EveAdminContentEditorFragment extends BaseFragment {
     private boolean hasLoadedOnce = false;
     private boolean saving = false;
     private boolean destroyed = false;
+    private final EveAdminUiChrome.TransitionRefreshGate initialRefreshGate =
+            new EveAdminUiChrome.TransitionRefreshGate(this::reload);
     private String errorText = "";
     private String initialTitle = "";
     private String initialBody = "";
@@ -155,8 +157,14 @@ public class EveAdminContentEditorFragment extends BaseFragment {
         }
 
         fragmentView = chrome.rootView;
-        reload();
+        initialRefreshGate.scheduleAfterCreate(this);
         return chrome.rootView;
+    }
+
+    @Override
+    public void onTransitionAnimationEnd(boolean isOpen, boolean backward) {
+        super.onTransitionAnimationEnd(isOpen, backward);
+        initialRefreshGate.onTransitionAnimationEnd(isOpen, backward);
     }
 
     @Override
@@ -186,6 +194,8 @@ public class EveAdminContentEditorFragment extends BaseFragment {
     @Override
     public void onFragmentDestroy() {
         destroyed = true;
+        initialRefreshGate.cancel();
+        EveAdminUiChrome.destroyEmojiFields(fragmentView);
         super.onFragmentDestroy();
     }
 
@@ -256,7 +266,7 @@ public class EveAdminContentEditorFragment extends BaseFragment {
 
     private void updateList() {
         if (listView != null && listView.adapter != null) {
-            listView.adapter.update(true);
+            listView.adapter.update(EveAdminUiChrome.shouldAnimateListUpdates(this));
         }
         if (chrome != null) {
             if (!loading && !hasLoadedOnce && !errorText.isEmpty()) {

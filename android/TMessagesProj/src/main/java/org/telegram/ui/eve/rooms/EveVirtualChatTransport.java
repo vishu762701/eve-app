@@ -1630,7 +1630,7 @@ public final class EveVirtualChatTransport {
                 parentMsgId);
         EveVirtualPeerRegistry.registerVirtualRoom(account, threadDesc);
         Bundle args = EveVirtualPeerRegistry.buildVirtualRoomChatArgs(threadDesc);
-        host.presentFragment(new ChatActivity(args));
+        org.telegram.ui.eve.admin.EveAdminUiChrome.safePresentFragment(host, new ChatActivity(args));
     }
 
     public static boolean hasVirtualSourceMessages(@Nullable ArrayList<MessageObject> messages) {

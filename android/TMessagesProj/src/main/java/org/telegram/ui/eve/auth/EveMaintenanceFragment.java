@@ -1260,7 +1260,7 @@ public class EveMaintenanceFragment extends BaseFragment {
             builder.setItems(labels, (d, which) -> {
                 if (canAddAccount && which == activatedSlots.size()) {
                     EveTelegramSessionManager.getInstance().prepareFreeSlotForLogin(freeSlot);
-                    presentFragment(new org.telegram.ui.LoginActivity(freeSlot));
+                    org.telegram.ui.eve.admin.EveAdminUiChrome.safePresentFragment(this, new org.telegram.ui.LoginActivity(freeSlot));
                 } else {
                     int targetSlot = activatedSlots.get(which);
                     if (targetSlot != currentAccount && getParentActivity() instanceof LaunchActivity) {
@@ -1274,7 +1274,7 @@ public class EveMaintenanceFragment extends BaseFragment {
         }
         if (canAddAccount) {
             EveTelegramSessionManager.getInstance().prepareFreeSlotForLogin(freeSlot);
-            presentFragment(new org.telegram.ui.LoginActivity(freeSlot));
+            org.telegram.ui.eve.admin.EveAdminUiChrome.safePresentFragment(this, new org.telegram.ui.LoginActivity(freeSlot));
         } else if (getParentLayout() != null) {
             BulletinFactory.of(this)
                     .createSimpleBulletin(R.raw.info, "No other Telegram account available.")

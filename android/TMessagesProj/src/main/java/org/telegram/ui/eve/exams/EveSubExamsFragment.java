@@ -66,6 +66,8 @@ public class EveSubExamsFragment extends BaseFragment {
     private String searchQuery = "";
     private boolean destroyed = false;
     private final EveAdminUiChrome.AutoSyncController autoSync = new EveAdminUiChrome.AutoSyncController(this::refreshFromRepo);
+    private final EveAdminUiChrome.TransitionRefreshGate initialRefreshGate =
+            new EveAdminUiChrome.TransitionRefreshGate(this::loadAdminSnapshotIfMissing);
 
     public EveSubExamsFragment(@NonNull EveExamModels.ExamSummary parentExam) {
         this.parentExam = parentExam;
@@ -137,7 +139,7 @@ public class EveSubExamsFragment extends BaseFragment {
                         } else if (id == SUB_LEADERBOARD) {
                             openParentLeaderboard();
                         } else if (id == SUB_HISTORY) {
-                            presentFragment(new EveResultHistoryFragment());
+                            EveAdminUiChrome.safePresentFragment(EveSubExamsFragment.this, new EveResultHistoryFragment());
                         } else if (id == SUB_EXAM_INFO) {
                             showExamInfoDialog();
                         } else if (id == SUB_DOWNLOAD_SYLLABUS) {
@@ -205,6 +207,15 @@ public class EveSubExamsFragment extends BaseFragment {
 
         applyCleanTheme();
 
+        fragmentView = chrome.rootView;
+        initialRefreshGate.scheduleAfterCreate(this);
+        return chrome.rootView;
+    }
+
+    private void loadAdminSnapshotIfMissing() {
+        if (destroyed) {
+            return;
+        }
         if (EveAdminConfig.isAdminAvailable() && EveAdminRepository.getInstance().getCachedSnapshot() == null) {
             EveAdminRepository.getInstance().loadDashboardAsync(new EveAdminRepository.ResultCallback<EveAdminModels.DashboardSnapshot>() {
                 @Override
@@ -216,9 +227,12 @@ public class EveSubExamsFragment extends BaseFragment {
                 }
             });
         }
+    }
 
-        fragmentView = chrome.rootView;
-        return chrome.rootView;
+    @Override
+    public void onTransitionAnimationEnd(boolean isOpen, boolean backward) {
+        super.onTransitionAnimationEnd(isOpen, backward);
+        initialRefreshGate.onTransitionAnimationEnd(isOpen, backward);
     }
 
     private void applyCleanTheme() {
@@ -250,7 +264,7 @@ public class EveSubExamsFragment extends BaseFragment {
         String lbTitle = !TextUtils.isEmpty(parentExam.examName)
                 ? parentExam.examName
                 : LocaleController.getString(R.string.EveLeaderboard);
-        presentFragment(new EveLeaderboardFragment(target, lbTitle));
+        EveAdminUiChrome.safePresentFragment(this, new EveLeaderboardFragment(target, lbTitle));
     }
 
     private void downloadParentSyllabus() {
@@ -268,7 +282,7 @@ public class EveSubExamsFragment extends BaseFragment {
         EveAdminModels.AdminExamItem adminExam = EveAdminUiChrome.resolveAdminExamItem(parentExam);
         if (adminExam != null) {
             EveAdminRepository.ExamsCatalogData catalog = EveAdminRepository.getInstance().getCachedExamsCatalog();
-            presentFragment(new EveAdminExamDetailFragment(
+            EveAdminUiChrome.safePresentFragment(this, new EveAdminExamDetailFragment(
                     adminExam,
                     catalog != null ? catalog.generatedTests : null,
                     this::refreshFromRepo));
@@ -318,7 +332,9 @@ public class EveSubExamsFragment extends BaseFragment {
     @Override
     public void onFragmentDestroy() {
         destroyed = true;
+        initialRefreshGate.cancel();
         autoSync.destroy();
+        EveAdminUiChrome.destroyEmojiFields(fragmentView);
         super.onFragmentDestroy();
     }
 
@@ -352,7 +368,7 @@ public class EveSubExamsFragment extends BaseFragment {
 
     private void updateList() {
         if (listView != null && listView.adapter != null) {
-            listView.adapter.update(true);
+            listView.adapter.update(EveAdminUiChrome.shouldAnimateListUpdates(this));
         }
     }
 
@@ -393,7 +409,7 @@ public class EveSubExamsFragment extends BaseFragment {
     private void onClick(UItem item, View view, int position, float x, float y) {
         int idx = item.id - BASE_SUB_ID;
         if (idx >= 0 && idx < filtered.size()) {
-            presentFragment(new EveExamTestsFragment(filtered.get(idx)));
+            EveAdminUiChrome.safePresentFragment(this, new EveExamTestsFragment(filtered.get(idx)));
         }
     }
 }

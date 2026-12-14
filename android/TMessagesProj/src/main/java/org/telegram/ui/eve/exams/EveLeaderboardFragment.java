@@ -82,6 +82,8 @@ public class EveLeaderboardFragment extends BaseFragment {
     private String errorMessage = "";
     private String currentUid = "";
     private final EveAdminUiChrome.AutoSyncController autoSync = new EveAdminUiChrome.AutoSyncController(this::loadData);
+    private final EveAdminUiChrome.TransitionRefreshGate initialRefreshGate =
+            new EveAdminUiChrome.TransitionRefreshGate(this::loadData);
 
     public EveLeaderboardFragment(String examIdOrOverall, String titleText) {
         this(examIdOrOverall, titleText, false);
@@ -178,8 +180,14 @@ public class EveLeaderboardFragment extends BaseFragment {
         listView = chrome.listView;
         listView.setDisableHighlightState(!isInspectionInteractive(adminInspectionMode, EveAdminConfig.isAdminAvailable()) && bundle != null);
         fragmentView = chrome.rootView;
-        loadData();
+        initialRefreshGate.scheduleAfterCreate(this);
         return chrome.rootView;
+    }
+
+    @Override
+    public void onTransitionAnimationEnd(boolean isOpen, boolean backward) {
+        super.onTransitionAnimationEnd(isOpen, backward);
+        initialRefreshGate.onTransitionAnimationEnd(isOpen, backward);
     }
 
     @Override
@@ -197,7 +205,9 @@ public class EveLeaderboardFragment extends BaseFragment {
     @Override
     public void onFragmentDestroy() {
         destroyed = true;
+        initialRefreshGate.cancel();
         autoSync.destroy();
+        EveAdminUiChrome.destroyEmojiFields(fragmentView);
         super.onFragmentDestroy();
     }
 
@@ -262,7 +272,7 @@ public class EveLeaderboardFragment extends BaseFragment {
             boolean canInspect = isInspectionInteractive(adminInspectionMode, EveAdminConfig.isAdminAvailable());
             listView.setDisableHighlightState(!canInspect && bundle != null);
             if (listView.adapter != null) {
-                listView.adapter.update(true);
+                listView.adapter.update(EveAdminUiChrome.shouldAnimateListUpdates(this));
             }
         }
     }
@@ -361,7 +371,7 @@ public class EveLeaderboardFragment extends BaseFragment {
                                     .createErrorBulletin("Student profile not found.").show();
                             return;
                         }
-                        presentFragment(new EveAdminStudentDetailFragment(student, EveLeaderboardFragment.this::loadData));
+                        EveAdminUiChrome.safePresentFragment(EveLeaderboardFragment.this, new EveAdminStudentDetailFragment(student, EveLeaderboardFragment.this::loadData));
                     }
 
                     @Override

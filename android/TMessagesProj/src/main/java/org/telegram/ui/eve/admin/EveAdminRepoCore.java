@@ -12,6 +12,7 @@ import com.google.firebase.auth.FirebaseUser;
 import org.json.JSONException;
 import org.json.JSONObject;
 import org.telegram.messenger.ApplicationLoader;
+import org.telegram.messenger.Utilities;
 import org.telegram.ui.eve.auth.EveAuthManager;
 import org.telegram.ui.eve.auth.EveBackendClient;
 import org.telegram.ui.eve.auth.EveLocalDiskCache;
@@ -41,6 +42,7 @@ final class EveAdminRepoCore {
     final ExecutorService executor = Executors.newFixedThreadPool(6);
     final Handler mainHandler = new Handler(Looper.getMainLooper());
     final ConcurrentHashMap<String, String> swrMemory = new ConcurrentHashMap<>();
+    final ConcurrentHashMap<String, Object> parsedMemoryCache = new ConcurrentHashMap<>();
     volatile EveAdminModels.DashboardSnapshot cachedSnapshot;
     volatile long cachedSnapshotAtMs;
     private volatile String cachedToken = "";
@@ -51,13 +53,41 @@ final class EveAdminRepoCore {
         this.client = client != null ? client : new EveBackendClient();
     }
 
+    static boolean isMainThread() {
+        try {
+            Looper looper = Looper.myLooper();
+            return looper != null && looper == Looper.getMainLooper();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    void runOnBackgroundQueue(Runnable task) {
+        if (task == null) return;
+        try {
+            if (Utilities.globalQueue != null) {
+                Utilities.globalQueue.postRunnable(task);
+                return;
+            }
+        } catch (Throwable ignored) {
+        }
+        executor.execute(task);
+    }
+
     void putSwrJson(String key, String raw) {
         if (key == null || raw == null) return;
         swrMemory.put(key, raw);
-        try {
-            EveLocalDiskCache.getInstance().put("admin_" + key, raw);
-        } catch (Throwable t) {
-            EveErrorReporter.report("EveAdminRepository", "putSwrJson failed for " + key, t);
+        Runnable writeTask = () -> {
+            try {
+                EveLocalDiskCache.getInstance().put("admin_" + key, raw);
+            } catch (Throwable t) {
+                EveErrorReporter.report("EveAdminRepository", "putSwrJson failed for " + key, t);
+            }
+        };
+        if (isMainThread()) {
+            runOnBackgroundQueue(writeTask);
+        } else {
+            writeTask.run();
         }
     }
 
@@ -88,10 +118,39 @@ final class EveAdminRepoCore {
     void invalidateSwrKey(String key) {
         if (key == null) return;
         swrMemory.remove(key);
+        removeParsedForSwrKey(key);
         try {
             EveLocalDiskCache.getInstance().invalidate("admin_" + key);
         } catch (Throwable t) {
             EveErrorReporter.report("EveAdminRepository", "invalidateSwrKey failed for " + key, t);
+        }
+    }
+
+    private void removeParsedForSwrKey(String key) {
+        if ("catalog_exams".equals(key) || "catalog_tests".equals(key)) {
+            parsedMemoryCache.remove("parsed:catalog");
+            if ("catalog_tests".equals(key)) {
+                removeParsedByPrefix("parsed:tests:");
+            }
+        } else if ("app_config".equals(key)) {
+            parsedMemoryCache.remove("parsed:app_config");
+        } else {
+            parsedMemoryCache.remove("parsed:" + key);
+            if (key.startsWith("tests_")) {
+                parsedMemoryCache.remove("parsed:tests:" + key.substring("tests_".length()));
+            } else if (key.startsWith("topics_")) {
+                parsedMemoryCache.remove("parsed:topics:" + key.substring("topics_".length()));
+            } else if (key.startsWith("reports_")) {
+                parsedMemoryCache.remove("parsed:reports:" + key.substring("reports_".length()));
+            }
+        }
+    }
+
+    private void removeParsedByPrefix(String parsedPrefix) {
+        for (String k : parsedMemoryCache.keySet()) {
+            if (k.startsWith(parsedPrefix)) {
+                parsedMemoryCache.remove(k);
+            }
         }
     }
 
@@ -100,7 +159,15 @@ final class EveAdminRepoCore {
         for (String k : swrMemory.keySet()) {
             if (k.startsWith(prefix)) {
                 swrMemory.remove(k);
+                removeParsedForSwrKey(k);
             }
+        }
+        if ("tests_".equals(prefix)) {
+            removeParsedByPrefix("parsed:tests:");
+        } else if ("topics_".equals(prefix)) {
+            removeParsedByPrefix("parsed:topics:");
+        } else if ("reports_".equals(prefix)) {
+            removeParsedByPrefix("parsed:reports:");
         }
         try {
             EveLocalDiskCache.getInstance().invalidatePrefix("admin_" + prefix);
@@ -186,6 +253,7 @@ final class EveAdminRepoCore {
     void invalidateMutationCaches() {
         markSnapshotStale();
         swrMemory.clear();
+        parsedMemoryCache.clear();
         try {
             EveLocalDiskCache.getInstance().invalidatePrefix("admin_");
         } catch (Throwable t) {
@@ -197,6 +265,7 @@ final class EveAdminRepoCore {
         cachedSnapshot = null;
         cachedSnapshotAtMs = 0L;
         swrMemory.clear();
+        parsedMemoryCache.clear();
         clearTokenCache();
     }
 
@@ -204,6 +273,7 @@ final class EveAdminRepoCore {
         cachedSnapshot = null;
         cachedSnapshotAtMs = 0L;
         swrMemory.clear();
+        parsedMemoryCache.clear();
         clearTokenCache();
         clearPersistedSnapshot();
         try {

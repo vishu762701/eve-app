@@ -583,6 +583,9 @@ public abstract class BaseFragment {
         if (isFinished || finishing || parentLayout == null) {
             return false;
         }
+        if (!inPreviewMode && (parentLayout.isTransitionAnimationInProgress() || parentLayout.isSwipeInProgress())) {
+            return false;
+        }
         finishing = true;
         parentLayout.closeLastFragment(animated);
         return true;

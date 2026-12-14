@@ -38,7 +38,7 @@ public final class EveAdminSystemRepository {
     }
 
     public void prewarmCacheAsync() {
-        core.executor.execute(() -> {
+        core.runOnBackgroundQueue(() -> {
             getCachedSnapshot();
             getCachedAppConfig();
         });
@@ -49,6 +49,10 @@ public final class EveAdminSystemRepository {
         if (memory != null) {
             boolean stale = (System.currentTimeMillis() - core.cachedSnapshotAtMs) > EveAdminRepoCore.DASHBOARD_STALE_AFTER_MS;
             return stale != memory.isStale || !memory.isFromCache ? memory.asCacheCopy(stale) : memory;
+        }
+        if (EveAdminRepoCore.isMainThread()) {
+            prewarmCacheAsync();
+            return null;
         }
         EveAdminModels.DashboardSnapshot disk = readPersistedSnapshot();
         if (disk != null) {
@@ -391,10 +395,22 @@ public final class EveAdminSystemRepository {
     }
 
     public EveAdminModels.AppConfigModel getCachedAppConfig() {
+        Object mem = core.parsedMemoryCache.get("parsed:app_config");
+        if (mem instanceof EveAdminModels.AppConfigModel) {
+            return (EveAdminModels.AppConfigModel) mem;
+        }
+        if (EveAdminRepoCore.isMainThread()) {
+            prewarmCacheAsync();
+            return null;
+        }
         String raw = core.getSwrJson("app_config");
         if (raw.isEmpty()) return null;
         try {
-            return EveAdminModels.AppConfigModel.fromJson(new JSONObject(raw));
+            EveAdminModels.AppConfigModel parsed = EveAdminModels.AppConfigModel.fromJson(new JSONObject(raw));
+            if (parsed != null) {
+                core.parsedMemoryCache.put("parsed:app_config", parsed);
+            }
+            return parsed;
         } catch (Throwable t) {
             EveErrorReporter.report("EveAdminSystemRepository", "getCachedAppConfig parse failed", t);
             return null;
@@ -405,7 +421,11 @@ public final class EveAdminSystemRepository {
         JSONObject root = core.client.getJsonRoot("/api/admin/app-config", token);
         JSONObject data = root.optJSONObject("data");
         if (data != null) core.putSwrJson("app_config", data.toString());
-        return EveAdminModels.AppConfigModel.fromJson(data);
+        EveAdminModels.AppConfigModel parsed = EveAdminModels.AppConfigModel.fromJson(data);
+        if (parsed != null) {
+            core.parsedMemoryCache.put("parsed:app_config", parsed);
+        }
+        return parsed;
     }
 
     public EveAdminModels.AppConfigModel updateAppConfigPatch(String token, JSONObject payload) throws EveBackendClient.BackendException {
@@ -417,7 +437,11 @@ public final class EveAdminSystemRepository {
             core.putSwrJson("app_config", data.toString());
             org.telegram.ui.eve.exams.EveExamRepository.getInstance().updateCachedAppConfig(data);
         }
-        return EveAdminModels.AppConfigModel.fromJson(data);
+        EveAdminModels.AppConfigModel parsed = EveAdminModels.AppConfigModel.fromJson(data);
+        if (parsed != null) {
+            core.parsedMemoryCache.put("parsed:app_config", parsed);
+        }
+        return parsed;
     }
 
     public org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme saveGlobalLeaderboardTheme(

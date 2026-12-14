@@ -172,6 +172,11 @@ public class EveAdminControlCenterActivity extends BaseFragment {
     private long lastAppConfigFetchUptimeMs = 0L;
     private final Runnable debouncedSearchRunnable = this::executeGlobalSearch;
     private final EveAdminUiChrome.AutoSyncController autoSync = new EveAdminUiChrome.AutoSyncController(this::refreshDashboard);
+    private final EveAdminUiChrome.TransitionRefreshGate initialRefreshGate =
+            new EveAdminUiChrome.TransitionRefreshGate(() -> {
+                refreshDashboard();
+                loadLiveAppConfig(true);
+            });
 
     @Override
     public boolean onBackPressed(boolean invoked) {
@@ -274,9 +279,14 @@ public class EveAdminControlCenterActivity extends BaseFragment {
         }
 
         fragmentView = chrome.rootView;
-        refreshDashboard();
-        loadLiveAppConfig(true);
+        initialRefreshGate.scheduleAfterCreate(this);
         return chrome.rootView;
+    }
+
+    @Override
+    public void onTransitionAnimationEnd(boolean isOpen, boolean backward) {
+        super.onTransitionAnimationEnd(isOpen, backward);
+        initialRefreshGate.onTransitionAnimationEnd(isOpen, backward);
     }
 
     @Override
@@ -290,10 +300,12 @@ public class EveAdminControlCenterActivity extends BaseFragment {
             updateHeaderSubtitle();
             updateList();
         }
-        if ((latestCached != null && latestCached.isStale) || repo.getCachedSnapshotAtMs() == 0L) {
-            refreshDashboard();
+        if (!initialRefreshGate.isWaitingForInitialTransition()) {
+            if ((latestCached != null && latestCached.isStale) || repo.getCachedSnapshotAtMs() == 0L) {
+                refreshDashboard();
+            }
+            loadLiveAppConfig(false);
         }
-        loadLiveAppConfig(false);
         autoSync.onResume();
     }
 
@@ -315,7 +327,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                                 || appConfig.minSupportedVersionCode != cfg.minSupportedVersionCode;
                         appConfig = cfg;
                         if (changed && listView != null && listView.adapter != null) {
-                            listView.adapter.update(true);
+                            listView.adapter.update(EveAdminUiChrome.shouldAnimateListUpdates(EveAdminControlCenterActivity.this));
                         }
                     }
 
@@ -337,8 +349,12 @@ public class EveAdminControlCenterActivity extends BaseFragment {
     @Override
     public void onFragmentDestroy() {
         destroyed = true;
+        initialRefreshGate.cancel();
         AndroidUtilities.cancelRunOnUIThread(debouncedSearchRunnable);
         autoSync.destroy();
+        if (chrome != null && chrome.rootView instanceof EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout) {
+            ((EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout) chrome.rootView).destroyEmojiFields();
+        }
         activeRequestSeq++;
         if (activeCallback != null) {
             repo.cancelDashboardCallback(activeCallback);
@@ -416,7 +432,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
 
     private void updateList() {
         if (listView != null && listView.adapter != null) {
-            listView.adapter.update(true);
+            listView.adapter.update(EveAdminUiChrome.shouldAnimateListUpdates(this));
         }
         if (chrome != null) {
             boolean authBlocked = lastHttpStatus == 401 || lastHttpStatus == 403;

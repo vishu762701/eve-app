@@ -1453,13 +1453,37 @@ public class ActionBarLayout extends FrameLayout implements INavigationLayout, F
             }
             layoutToIgnore = null;
         }
-        containerViewBack.setVisibility(View.INVISIBLE);
-        startedTracking = false;
-        animationInProgress = false;
-        containerView.setTranslationX(0);
-        containerViewBack.setTranslationX(0);
+        resetContainerTransformsAfterTransition(false);
         containerView.setLayerType(LAYER_TYPE_NONE, null);
         setInnerTranslationX(0);
+    }
+
+    private void resetContainerTransformsAfterTransition(boolean preserveBackVisibilityForPreview) {
+        startedTracking = false;
+        maybeStartTracking = false;
+        animationInProgress = false;
+        predictiveBackInProgress = false;
+        predictiveInput = false;
+        predictiveBackHasProgress = false;
+        if (containerView != null) {
+            containerView.setAlpha(1.0f);
+            containerView.setScaleX(1.0f);
+            containerView.setScaleY(1.0f);
+            containerView.setTranslationX(0f);
+            containerView.setTranslationY(0f);
+            containerView.setLayerType(LAYER_TYPE_NONE, null);
+        }
+        if (containerViewBack != null) {
+            if (!preserveBackVisibilityForPreview) {
+                containerViewBack.setVisibility(View.INVISIBLE);
+            }
+            containerViewBack.setAlpha(1.0f);
+            containerViewBack.setScaleX(1.0f);
+            containerViewBack.setScaleY(1.0f);
+            containerViewBack.setTranslationX(0f);
+            containerViewBack.setTranslationY(0f);
+            containerViewBack.setLayerType(LAYER_TYPE_NONE, null);
+        }
     }
 
     private void prepareForMoving() {
@@ -1608,11 +1632,23 @@ public class ActionBarLayout extends FrameLayout implements INavigationLayout, F
                         velocityTracker = null;
                     }
                 } else if (ev == null) {
-                    maybeStartTracking = false;
-                    startedTracking = false;
-                    layoutToIgnore = null;
-                    if (containerView != null) {
-                        containerView.setLayerType(LAYER_TYPE_NONE, null);
+                    if (startedTracking) {
+                        startedTracking = false;
+                        maybeStartTracking = false;
+                        if (containerView != null && fragmentsStack.size() >= 2 && !animationInProgress) {
+                            animateBackEndAnimation(true);
+                        } else {
+                            layoutToIgnore = null;
+                            resetContainerTransformsAfterTransition(inPreviewMode || transitionAnimationPreviewMode);
+                            setInnerTranslationX(0);
+                        }
+                    } else {
+                        maybeStartTracking = false;
+                        startedTracking = false;
+                        layoutToIgnore = null;
+                        if (containerView != null) {
+                            containerView.setLayerType(LAYER_TYPE_NONE, null);
+                        }
                     }
                     if (velocityTracker != null) {
                         velocityTracker.recycle();
@@ -1780,7 +1816,7 @@ public class ActionBarLayout extends FrameLayout implements INavigationLayout, F
 
     @Override
     public void onBackPressed() {
-        if (transitionAnimationPreviewMode || startedTracking || checkTransitionAnimation() || fragmentsStack.isEmpty()) {
+        if (transitionAnimationPreviewMode || startedTracking || animationInProgress || predictiveBackInProgress || checkTransitionAnimation() || fragmentsStack.isEmpty()) {
             return;
         }
         if (!storyViewerAttached() && currentActionBar != null && !currentActionBar.isActionModeShowed() && currentActionBar.isSearchFieldVisible) {
@@ -2060,7 +2096,7 @@ public class ActionBarLayout extends FrameLayout implements INavigationLayout, F
         boolean preview = params.preview;
         ActionBarPopupWindow.ActionBarPopupWindowLayout menu = params.menuView;
 
-        if (fragment == null || checkTransitionAnimation() || delegate != null && check && !delegate.needPresentFragment(this, params) || !fragment.onFragmentCreate()) {
+        if (fragment == null || checkTransitionAnimation() || (!forceWithoutAnimation && (animationInProgress || startedTracking || predictiveBackInProgress)) || delegate != null && check && !delegate.needPresentFragment(this, params) || !fragment.onFragmentCreate()) {
             return false;
         }
         final EdgeToEdgeSupportMode edgeToEdgeSupportMode = fragment.getEdgeToEdgeSupportMode();
@@ -2666,7 +2702,7 @@ public class ActionBarLayout extends FrameLayout implements INavigationLayout, F
         if (fragment != null && fragment.closeLastFragment()) {
             return;
         }
-        if (delegate != null && !delegate.needCloseLastFragment(this) || checkTransitionAnimation() || fragmentsStack.isEmpty()) {
+        if (delegate != null && !delegate.needCloseLastFragment(this) || checkTransitionAnimation() || (!forceNoAnimation && (animationInProgress || startedTracking || predictiveBackInProgress)) || fragmentsStack.isEmpty()) {
             return;
         }
         if (parentActivity.getCurrentFocus() != null) {
@@ -3318,6 +3354,8 @@ public class ActionBarLayout extends FrameLayout implements INavigationLayout, F
             if (endRunnable != null) {
                 endRunnable.run();
             }
+            resetContainerTransformsAfterTransition(inPreviewMode || transitionAnimationPreviewMode);
+            setInnerTranslationX(0);
             checkNeedRebuild();
             checkNeedRebuild();
         }
@@ -3349,6 +3387,8 @@ public class ActionBarLayout extends FrameLayout implements INavigationLayout, F
             Runnable endRunnable = onOpenAnimationEndRunnable;
             onOpenAnimationEndRunnable = null;
             endRunnable.run();
+            resetContainerTransformsAfterTransition(inPreviewMode || transitionAnimationPreviewMode);
+            setInnerTranslationX(0);
             checkNeedRebuild();
         }
     }
@@ -3537,6 +3577,15 @@ public class ActionBarLayout extends FrameLayout implements INavigationLayout, F
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
         attached = false;
+        if (backAnimator != null) {
+            backAnimator.cancel();
+            backAnimator = null;
+        }
+        if (startedTracking || predictiveBackInProgress || animationInProgress) {
+            layoutToIgnore = null;
+            resetContainerTransformsAfterTransition(inPreviewMode || transitionAnimationPreviewMode);
+            setInnerTranslationX(0);
+        }
     }
 
     public int measureKeyboardHeight() {

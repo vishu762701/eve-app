@@ -87,6 +87,8 @@ public class EveAdminStudentsFragment extends BaseFragment {
 
     private final Runnable pendingSearchRunnable = () -> loadPage(1, false);
     private final EveAdminUiChrome.AutoSyncController autoSync = new EveAdminUiChrome.AutoSyncController(this::reload);
+    private final EveAdminUiChrome.TransitionRefreshGate initialRefreshGate =
+            new EveAdminUiChrome.TransitionRefreshGate(this::reload);
 
     @Override
     public boolean onFragmentCreate() {
@@ -226,8 +228,14 @@ public class EveAdminStudentsFragment extends BaseFragment {
         }
 
         fragmentView = chrome.rootView;
-        loadPage(1, false);
+        initialRefreshGate.scheduleAfterCreate(this);
         return chrome.rootView;
+    }
+
+    @Override
+    public void onTransitionAnimationEnd(boolean isOpen, boolean backward) {
+        super.onTransitionAnimationEnd(isOpen, backward);
+        initialRefreshGate.onTransitionAnimationEnd(isOpen, backward);
     }
 
     @Override
@@ -245,7 +253,9 @@ public class EveAdminStudentsFragment extends BaseFragment {
     @Override
     public void onFragmentDestroy() {
         destroyed = true;
+        initialRefreshGate.cancel();
         autoSync.destroy();
+        EveAdminUiChrome.destroyEmojiFields(fragmentView);
         searchSeq++;
         AndroidUtilities.cancelRunOnUIThread(pendingSearchRunnable);
         super.onFragmentDestroy();
@@ -360,7 +370,7 @@ public class EveAdminStudentsFragment extends BaseFragment {
 
     private void updateList() {
         if (listView != null && listView.adapter != null) {
-            listView.adapter.update(true);
+            listView.adapter.update(EveAdminUiChrome.shouldAnimateListUpdates(this));
         }
         if (chrome != null) {
             if (!loading && students.isEmpty() && !errorText.isEmpty() && currentQuery.isEmpty() && FILTER_ALL.equals(currentFilter)) {

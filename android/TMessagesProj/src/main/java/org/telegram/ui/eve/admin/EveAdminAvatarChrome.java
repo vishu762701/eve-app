@@ -397,6 +397,52 @@ public final class EveAdminAvatarChrome {
         }
     }
 
+    public static void detachAnimatedVisual(@Nullable BackupImageView avatarView) {
+        if (avatarView == null) {
+            return;
+        }
+        View.OnAttachStateChangeListener prevListener = EXAM_AVATAR_ATTACH_LISTENERS.remove(avatarView);
+        if (prevListener != null) {
+            avatarView.removeOnAttachStateChangeListener(prevListener);
+        }
+        org.telegram.messenger.ImageReceiver ir = avatarView.getImageReceiver();
+        if (ir != null) {
+            android.graphics.drawable.Drawable thumb = ir.getStaticThumb();
+            if (thumb instanceof VectorAvatarThumbDrawable) {
+                VectorAvatarThumbDrawable vec = (VectorAvatarThumbDrawable) thumb;
+                vec.setOnVisualReady(null);
+                vec.setOnLoadFailed(null);
+                vec.onDetachedFromWindow(ir);
+            }
+            ir.setDelegate(null);
+            ir.onDetachedFromWindow();
+            ir.clearImage();
+        }
+        avatarView.setTag(null);
+    }
+
+    public static void pauseAnimatedVisual(@Nullable BackupImageView avatarView, boolean paused) {
+        if (avatarView == null) {
+            return;
+        }
+        org.telegram.messenger.ImageReceiver ir = avatarView.getImageReceiver();
+        if (ir == null) {
+            return;
+        }
+        android.graphics.drawable.Drawable thumb = ir.getStaticThumb();
+        if (thumb instanceof VectorAvatarThumbDrawable) {
+            VectorAvatarThumbDrawable vec = (VectorAvatarThumbDrawable) thumb;
+            if (paused) {
+                vec.onDetachedFromWindow(ir);
+            } else if (avatarView.isAttachedToWindow()) {
+                vec.setParent(ir);
+                ir.onAttachedToWindow();
+                vec.onAttachedToWindow(ir);
+                avatarView.invalidate();
+            }
+        }
+    }
+
     private static void bindVectorDrawable(
             @NonNull BackupImageView avatarView,
             @NonNull EveAnimatedEmojiHelper.AnimatedAvatarSpec animSpec,
@@ -439,11 +485,8 @@ public final class EveAdminAvatarChrome {
             existingVector.setParent(avatarView.getImageReceiver());
             return;
         }
+        detachAnimatedVisual(avatarView);
         avatarView.setTag(tag);
-        View.OnAttachStateChangeListener prevListener = EXAM_AVATAR_ATTACH_LISTENERS.remove(avatarView);
-        if (prevListener != null) {
-            avatarView.removeOnAttachStateChangeListener(prevListener);
-        }
         boolean animateEnabled = animSpec.isAnimationEnabled();
         int repeatCount = animSpec.getRepeatCount();
         int effectiveRepeat = repeatCount < 0 ? -1 : repeatCount;
@@ -571,11 +614,18 @@ public final class EveAdminAvatarChrome {
             return;
         }
 
-        avatarView.setTag(tag);
         View.OnAttachStateChangeListener prevListener = EXAM_AVATAR_ATTACH_LISTENERS.remove(avatarView);
         if (prevListener != null) {
             avatarView.removeOnAttachStateChangeListener(prevListener);
         }
+        android.graphics.drawable.Drawable prevThumb = avatarView.getImageReceiver().getStaticThumb();
+        if (prevThumb instanceof VectorAvatarThumbDrawable) {
+            VectorAvatarThumbDrawable prevVector = (VectorAvatarThumbDrawable) prevThumb;
+            prevVector.setOnVisualReady(null);
+            prevVector.setOnLoadFailed(null);
+            prevVector.onDetachedFromWindow(avatarView.getImageReceiver());
+        }
+        avatarView.setTag(tag);
 
         if (hasLoadableUrl) {
             installAvatarFallbackDelegate(avatarView.getImageReceiver(), avatarDrawable, () -> Objects.equals(avatarView.getTag(), tag));

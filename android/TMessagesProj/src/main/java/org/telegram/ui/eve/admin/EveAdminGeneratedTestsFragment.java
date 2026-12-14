@@ -88,6 +88,8 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
     private final List<EveAdminModels.AdminExamItem> filteredDirectoryExams = new ArrayList<>();
     private final List<EveAdminModels.AdminGeneratedTestItem> filteredTests = new ArrayList<>();
     private final EveAdminUiChrome.AutoSyncController autoSync = new EveAdminUiChrome.AutoSyncController(this::reload);
+    private final EveAdminUiChrome.TransitionRefreshGate initialRefreshGate =
+            new EveAdminUiChrome.TransitionRefreshGate(this::reload);
 
     public EveAdminGeneratedTestsFragment() {
         this(null, KIND_ALL);
@@ -299,8 +301,14 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
 
         applyFilter();
         fragmentView = chrome.rootView;
-        reload();
+        initialRefreshGate.scheduleAfterCreate(this);
         return chrome.rootView;
+    }
+
+    @Override
+    public void onTransitionAnimationEnd(boolean isOpen, boolean backward) {
+        super.onTransitionAnimationEnd(isOpen, backward);
+        initialRefreshGate.onTransitionAnimationEnd(isOpen, backward);
     }
 
     @Override
@@ -324,7 +332,11 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
     @Override
     public void onFragmentDestroy() {
         destroyed = true;
+        initialRefreshGate.cancel();
         autoSync.destroy();
+        if (chrome != null && chrome.rootView instanceof EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout) {
+            ((EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout) chrome.rootView).destroyEmojiFields();
+        }
         if (testAvatarPicker != null) {
             testAvatarPicker.destroy();
             testAvatarPicker = null;
@@ -439,7 +451,7 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
 
     private void updateList() {
         if (listView != null && listView.adapter != null) {
-            listView.adapter.update(true);
+            listView.adapter.update(EveAdminUiChrome.shouldAnimateListUpdates(this));
         }
         if (chrome != null) {
             boolean isEmptyData = scopedExam == null ? exams.isEmpty() : allTests.isEmpty();

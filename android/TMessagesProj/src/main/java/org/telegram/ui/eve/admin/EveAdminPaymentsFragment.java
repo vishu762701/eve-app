@@ -58,6 +58,8 @@ public class EveAdminPaymentsFragment extends BaseFragment {
     private List<EveAdminModels.PaymentTransactionItem> transactions = Collections.emptyList();
     private final List<EveAdminModels.PaymentTransactionItem> filteredTransactions = new ArrayList<>();
     private final EveAdminUiChrome.AutoSyncController autoSync = new EveAdminUiChrome.AutoSyncController(this::reload);
+    private final EveAdminUiChrome.TransitionRefreshGate initialRefreshGate =
+            new EveAdminUiChrome.TransitionRefreshGate(this::reload);
 
     @Override
     public boolean onFragmentCreate() {
@@ -161,8 +163,14 @@ public class EveAdminPaymentsFragment extends BaseFragment {
         }
 
         fragmentView = chrome.rootView;
-        reload();
+        initialRefreshGate.scheduleAfterCreate(this);
         return chrome.rootView;
+    }
+
+    @Override
+    public void onTransitionAnimationEnd(boolean isOpen, boolean backward) {
+        super.onTransitionAnimationEnd(isOpen, backward);
+        initialRefreshGate.onTransitionAnimationEnd(isOpen, backward);
     }
 
     @Override
@@ -180,7 +188,9 @@ public class EveAdminPaymentsFragment extends BaseFragment {
     @Override
     public void onFragmentDestroy() {
         destroyed = true;
+        initialRefreshGate.cancel();
         autoSync.destroy();
+        EveAdminUiChrome.destroyEmojiFields(fragmentView);
         super.onFragmentDestroy();
     }
 
@@ -252,7 +262,7 @@ public class EveAdminPaymentsFragment extends BaseFragment {
 
     private void updateList() {
         if (listView != null && listView.adapter != null) {
-            listView.adapter.update(true);
+            listView.adapter.update(EveAdminUiChrome.shouldAnimateListUpdates(this));
         }
         if (chrome != null) {
             if (!loading && transactions.isEmpty() && !errorText.isEmpty()) {

@@ -63,6 +63,8 @@ public class EveAdminExamPickerFragment extends BaseFragment {
 
     private boolean loading = false;
     private boolean destroyed = false;
+    private final EveAdminUiChrome.TransitionRefreshGate initialRefreshGate =
+            new EveAdminUiChrome.TransitionRefreshGate(this::refreshExams);
     private String errorText = "";
     private String searchQuery = "";
     private String lastUsedExamId = "";
@@ -184,13 +186,21 @@ public class EveAdminExamPickerFragment extends BaseFragment {
 
         applyFilter();
         fragmentView = chrome.rootView;
-        refreshExams();
+        initialRefreshGate.scheduleAfterCreate(this);
         return chrome.rootView;
+    }
+
+    @Override
+    public void onTransitionAnimationEnd(boolean isOpen, boolean backward) {
+        super.onTransitionAnimationEnd(isOpen, backward);
+        initialRefreshGate.onTransitionAnimationEnd(isOpen, backward);
     }
 
     @Override
     public void onFragmentDestroy() {
         destroyed = true;
+        initialRefreshGate.cancel();
+        EveAdminUiChrome.destroyEmojiFields(fragmentView);
         super.onFragmentDestroy();
     }
 
@@ -261,7 +271,7 @@ public class EveAdminExamPickerFragment extends BaseFragment {
 
     private void updateList() {
         if (listView != null && listView.adapter != null) {
-            listView.adapter.update(true);
+            listView.adapter.update(EveAdminUiChrome.shouldAnimateListUpdates(this));
         }
         if (chrome == null) return;
         if (!loading && allExams.isEmpty() && !errorText.isEmpty()) {
