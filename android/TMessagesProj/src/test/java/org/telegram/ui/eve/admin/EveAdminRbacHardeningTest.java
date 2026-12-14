@@ -394,7 +394,9 @@ public class EveAdminRbacHardeningTest {
         // Must NOT throw if onError or onSuccess executes after fragment destruction
         runPremiumAction.invoke(frag, "Revoking...",
                 (EveAdminRepository.TokenWork) token -> {
-                    throw new EveBackendClient.BackendException(500, "Simulated backend error");
+                    throw new EveBackendClient.BackendException(
+                            500, "/api/admin/premium", "SERVER_ERROR",
+                            EveBackendClient.ErrorKind.D1_OR_SERVER_ERROR, "Simulated backend error");
                 },
                 "Revoked");
         runPremiumAction.invoke(frag, "Granting...",
