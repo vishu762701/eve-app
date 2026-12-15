@@ -93,7 +93,6 @@ export function ipRateLimit() {
  * - General: 120 / 60 s
  * - POST /api/attempts/submit: 10 / 60 s
  * - POST /api/attempts/start: 20 / 60 s
- * - POST /api/generated-tests/generate-now: 5 / 60 s
  */
 export function userRateLimit() {
   return async (c: Context<{ Bindings: Env; Variables: { user?: AuthUser } }>, next: Next) => {
@@ -112,8 +111,6 @@ export function userRateLimit() {
       endpointBucket = { name: "submit", limit: 10 };
     } else if (method === "POST" && path === "/api/attempts/start") {
       endpointBucket = { name: "start", limit: 20 };
-    } else if (method === "POST" && (path === "/api/generated-tests/generate-now" || /\/system\/jobs\/.*\/retry/.test(path))) {
-      endpointBucket = { name: "generate-now", limit: 5 };
     }
 
     if (endpointBucket) {

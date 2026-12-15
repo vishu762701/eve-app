@@ -365,10 +365,10 @@ export const MINIAPP_SCRIPT = `
       setHeader('EVE Admin Control Center', 'Telegram Owner Workspace');
       return swrLoad('overview', '/overview', renderHub, opts);
     } else if (r.view === 'exams') {
-      setHeader('Exams & Sub-Exams', 'Catalog, Avatars & AI Factory');
+      setHeader('Exams & Sub-Exams', 'Catalog, Avatars & Question Banks');
       return swrLoad('exams', '/exams', renderExamsList, opts);
     } else if (r.view === 'examDetail') {
-      setHeader(p.examName || 'Exam Detail', 'Settings, AI Studio, Tests & Bank');
+      setHeader(p.examName || 'Exam Detail', 'Prompt Studio, Tests & Bank');
       return swrLoad('exams', '/exams', function (list) { renderExamDetail(list, p.id); }, opts);
     } else if (r.view === 'questionBank') {
       setHeader((p.examName || 'Exam') + ' · Question Bank', 'Verified Questions & Bulk JSON Import');
@@ -399,11 +399,11 @@ export const MINIAPP_SCRIPT = `
       setHeader('Premium Subscribers', 'Active & Lifetime Entitlements');
       return swrLoad('subscribers', '/premium/subscribers', renderSubscribers, opts);
     } else if (r.view === 'analyticsHealth') {
-      setHeader('Analytics & Health', 'Exams, Crashes, Security & AI Usage');
+      setHeader('Analytics & Health', 'Exams, Crashes, Security & Service Health');
       var atab = p.tab || 'exams';
       return swrLoad('analyticsHealth', '/analytics-health', function (data) { renderAnalyticsHealth(data, atab); }, opts);
     } else if (r.view === 'config') {
-      setHeader('Maintenance & AI Config', 'Global App State & Multi-Provider AI Router');
+      setHeader('Maintenance & App Config', 'Global App State & Publishing Defaults');
       return swrLoad('overview', '/overview', function (data) { renderConfigView(data.config || {}); }, opts);
     } else if (r.view === 'roles') {
       setHeader('Admin Roles', 'Team Access & Granular Permissions');
@@ -424,7 +424,7 @@ export const MINIAPP_SCRIPT = `
   function renderHub(data) {
     var k = (data && data.kpis) || {};
     var cfg = (data && data.config) || {};
-    var maintBadge = cfg.maintenanceMode ? 'Maintenance ON' : ('Gemini: ' + (cfg.aiModel || 'gemini-3.8-flash'));
+    var maintBadge = cfg.maintenanceMode ? 'Maintenance ON' : ('Publish: ' + (cfg.defaultPublishMode || 'paused'));
     setHeader('EVE Admin Control Center', maintBadge + ' · Owner Mode');
 
     var html = '';
@@ -445,7 +445,7 @@ export const MINIAPP_SCRIPT = `
     html += '<div class="tg-section-label">System &amp; Access</div>';
     html += '<div class="tg-card">';
     html += hubRow('ic-indigo', ICONS.analytics, 'Analytics &amp; Health', (k.totalAttempts || 0) + ' attempts · Avg ' + (k.avgScore || 0) + ' · ' + (k.openCrashes || 0) + ' crashes', (k.openCrashes || 0), 'nav-analytics');
-    html += hubRow('ic-slate', ICONS.config, 'Maintenance &amp; AI Config', (cfg.maintenanceMode ? '🔴 Maintenance ON' : '🟢 App Live') + ' · Gemini (' + esc(cfg.aiModel || 'gemini-3.8-flash') + ')', esc(cfg.aiThinkingLevel || 'medium'), 'nav-config');
+    html += hubRow('ic-slate', ICONS.config, 'Maintenance &amp; App Config', (cfg.maintenanceMode ? '🔴 Maintenance ON' : '🟢 App Live') + ' · Default: ' + esc(cfg.defaultPublishMode || 'paused'), 'v' + esc(cfg.minimumSupportedVersionCode || 1) + '+', 'nav-config');
     html += hubRow('ic-red', ICONS.roles, 'Admin Roles', 'Manage team &amp; permissions', (k.adminsCount || 1), 'nav-roles');
     html += hubRow('ic-blue', ICONS.audit, 'Audit Log', 'Categorized admin action history', 'History', 'nav-audit');
     html += '</div>';
@@ -535,32 +535,29 @@ export const MINIAPP_SCRIPT = `
       html += '</div>';
     }
 
-    // AI Prompt & Syllabus Studio
-    html += '<div class="tg-section-label">AI Prompt &amp; Syllabus Studio</div>';
+    // Prompt & Syllabus Studio
+    html += '<div class="tg-section-label">Exam Prompt &amp; Syllabus Studio</div>';
     html += '<div class="tg-card pad">' +
       '<div class="btn-row" style="margin-bottom:10px">' +
-      '<div style="flex:1"><div class="tg-field"><label>AI Language</label><select id="exLang" class="tg-select">' +
+      '<div style="flex:1"><div class="tg-field"><label>Paper Language</label><select id="exLang" class="tg-select">' +
         '<option value="english"' + (ex.aiLanguage === 'english' ? ' selected' : '') + '>English</option>' +
         '<option value="hindi"' + (ex.aiLanguage === 'hindi' ? ' selected' : '') + '>Hindi (Devanagari)</option>' +
         '<option value="bilingual"' + (ex.aiLanguage === 'bilingual' ? ' selected' : '') + '>Bilingual (EN + HI)</option>' +
       '</select></div></div>' +
-      '<div style="flex:1"><div class="tg-field"><label>AI Difficulty</label><select id="exDiff" class="tg-select">' +
+      '<div style="flex:1"><div class="tg-field"><label>Difficulty</label><select id="exDiff" class="tg-select">' +
         '<option value="mixed"' + (ex.aiDifficulty === 'mixed' ? ' selected' : '') + '>Mixed</option>' +
         '<option value="easy"' + (ex.aiDifficulty === 'easy' ? ' selected' : '') + '>Easy</option>' +
         '<option value="medium"' + (ex.aiDifficulty === 'medium' ? ' selected' : '') + '>Medium</option>' +
         '<option value="hard"' + (ex.aiDifficulty === 'hard' ? ' selected' : '') + '>Hard</option>' +
       '</select></div></div></div>' +
-      '<div class="tg-field"><label>Exam Custom AI Prompt &amp; Paper-Setter Notes</label>' +
+      '<div class="tg-field"><label>Exam Custom Prompt &amp; Paper-Setter Notes</label>' +
       '<textarea id="exPrompt" rows="3" class="tg-textarea" placeholder="Topic distribution, PYQ focus...">' + esc(ex.aiPrompt || '') + '</textarea></div>' +
       '<div class="tg-field"><label>Syllabus PDF: ' + (ex.syllabusFileName ? '<strong>' + esc(ex.syllabusFileName) + '</strong>' : 'None attached') + '</label>' +
       '<div class="btn-row">' +
       '<label class="tg-btn sec sm" style="cursor:pointer">Attach Syllabus PDF<input type="file" accept="application/pdf,.pdf" style="display:none" data-act="upload-syllabus" data-id="' + esc(ex.id) + '" /></label>' +
       (ex.syllabusUrl ? '<button class="tg-btn danger sm" data-act="delete-syllabus" data-id="' + esc(ex.id) + '">Remove PDF</button>' : '') +
       '</div></div>' +
-      '<div class="btn-row" style="margin-top:8px">' +
-      '<button class="tg-btn sec" style="flex:1" data-act="save-exam-prompt" data-id="' + esc(ex.id) + '">Save Studio</button>' +
-      '<button class="tg-btn" style="flex:1" data-act="gen-ai-test" data-id="' + esc(ex.id) + '">Generate AI Mock Test Now</button>' +
-      '</div>' +
+      '<div style="margin-top:8px"><button class="tg-btn full" data-act="save-exam-prompt" data-id="' + esc(ex.id) + '">Save Prompt Studio</button></div>' +
       '<div style="margin-top:8px"><button class="tg-btn ok full" data-act="assemble-bank-test" data-id="' + esc(ex.id) + '">Assemble Test from Question Bank (₹0 / 0ms)</button></div>' +
       '</div>';
 
@@ -953,7 +950,7 @@ export const MINIAPP_SCRIPT = `
     document.getElementById('viewRoot').innerHTML = html;
   }
 
-  // -------- 8. ANALYTICS, CRASHES, SECURITY, AI USAGE, HEALTH, LEADERBOARD --------
+  // -------- 8. ANALYTICS, CRASHES, SECURITY, HEALTH, LEADERBOARD --------
   function renderAnalyticsHealth(data, activeTab) {
     data = data || {};
     var exams = data.examAnalytics || [];
@@ -968,7 +965,7 @@ export const MINIAPP_SCRIPT = `
     var html = '<div class="pills">' +
       pillBtn('exams', 'Exam Stats', activeTab, 'analytics-tab') +
       pillBtn('crashes', 'Crashes &amp; Alerts (' + crashes.filter(function (c) { return c.status === 'open'; }).length + ')', activeTab, 'analytics-tab') +
-      pillBtn('usage', 'AI Usage &amp; Health', activeTab, 'analytics-tab') +
+      pillBtn('usage', 'Activity &amp; Health', activeTab, 'analytics-tab') +
       pillBtn('leaderboard', 'Leaderboard', activeTab, 'analytics-tab') +
       '</div>';
 
@@ -1027,17 +1024,11 @@ export const MINIAPP_SCRIPT = `
         }
       }
     } else if (activeTab === 'usage') {
-      var calls = Number(usage.geminiCalls || 0);
-      var okCalls = Number(usage.geminiSuccessfulCalls || 0);
-      var succPct = calls > 0 ? Math.round((okCalls * 100) / calls) + '%' : '100%';
-      html += '<div class="tg-section-label">' + esc(usage.monthDisplayName || 'Current Month') + ' AI Usage</div>';
-      html += '<div class="stat-grid four">' +
-        statBox(calls, 'AI Calls') +
-        statBox(succPct, 'Success %') +
-        statBox(usage.geminiFailedCalls || 0, 'Failed') +
+      html += '<div class="tg-section-label">' + esc(usage.monthDisplayName || 'Current Month') + ' Activity</div>';
+      html += '<div class="stat-grid">' +
         statBox(usage.testSubmissions || 0, 'Submissions') +
+        statBox(usage.documentsCreated || 0, 'Tests Created') +
         '</div>';
-      html += '<div class="tg-card pad"><div class="tg-row-sub">Documents Created This Month: <strong>' + esc(usage.documentsCreated || 0) + '</strong></div></div>';
 
       html += '<div class="tg-section-label">Service &amp; Infrastructure Health</div>';
       html += '<div class="tg-card full-dividers">';
@@ -1068,7 +1059,7 @@ export const MINIAPP_SCRIPT = `
     document.getElementById('viewRoot').innerHTML = html;
   }
 
-  // -------- 9. MAINTENANCE & AI CONFIG --------
+  // -------- 9. MAINTENANCE & APP CONFIG --------
   function renderConfigView(cfg) {
     cfg = cfg || {};
     var html = '<div class="tg-card pad">' +
@@ -1082,23 +1073,9 @@ export const MINIAPP_SCRIPT = `
         '<option value="live"' + (cfg.defaultPublishMode === 'live' ? ' selected' : '') + '>Live Immediately</option>' +
         '<option value="draft"' + (cfg.defaultPublishMode === 'draft' ? ' selected' : '') + '>Draft</option>' +
       '</select></div></div>' +
-      '<div class="tg-field"><label>Google Gemini Model</label><select id="cfgAiModelPreset" class="tg-select">' +
-        '<option value="gemini-3.8-flash"' + ((!cfg.aiModel || cfg.aiModel === 'gemini-3.8-flash') ? ' selected' : '') + '>gemini-3.8-flash (Recommended)</option>' +
-        '<option value="gemini-3.6-flash"' + (cfg.aiModel === 'gemini-3.6-flash' ? ' selected' : '') + '>gemini-3.6-flash</option>' +
-        '<option value="gemini-3.5-flash-lite"' + (cfg.aiModel === 'gemini-3.5-flash-lite' ? ' selected' : '') + '>gemini-3.5-flash-lite</option>' +
-        '<option value="gemini-3.1-flash-lite"' + (cfg.aiModel === 'gemini-3.1-flash-lite' ? ' selected' : '') + '>gemini-3.1-flash-lite</option>' +
-        '<option value="__custom__"' + (cfg.aiModel && ['gemini-3.8-flash','gemini-3.6-flash','gemini-3.5-flash-lite','gemini-3.1-flash-lite'].indexOf(cfg.aiModel) === -1 ? ' selected' : '') + '>Custom gemini-* model</option>' +
-      '</select></div>' +
-      '<div class="tg-field"><label>Custom Gemini Model ID (optional)</label><input id="cfgAiModel" class="tg-input" value="' + esc(cfg.aiModel || '') + '" placeholder="e.g. gemini-3.8-flash" /></div>' +
-      '<div class="tg-field"><label>Gemini Thinking Level</label><select id="cfgAiThinkingLevel" class="tg-select">' +
-        '<option value="minimal"' + (cfg.aiThinkingLevel === 'minimal' ? ' selected' : '') + '>minimal (not for 3.8-flash)</option>' +
-        '<option value="low"' + (cfg.aiThinkingLevel === 'low' ? ' selected' : '') + '>low</option>' +
-        '<option value="medium"' + ((!cfg.aiThinkingLevel || cfg.aiThinkingLevel === 'medium') ? ' selected' : '') + '>medium (Default)</option>' +
-        '<option value="high"' + (cfg.aiThinkingLevel === 'high' ? ' selected' : '') + '>high</option>' +
-      '</select></div>' +
       '<div class="tg-field"><label>Official Telegram Channel (@username)</label><input id="cfgTgCh" class="tg-input" value="' + esc(cfg.officialTelegramChannelUsername || '') + '" placeholder="@eve_channel" /></div>' +
       '<div class="tg-field"><label>Official Support (@username)</label><input id="cfgTgSup" class="tg-input" value="' + esc(cfg.officialTelegramSupportUsername || '') + '" placeholder="@eve_support" /></div>' +
-      '<button class="tg-btn full" data-act="save-system-config">Save Maintenance &amp; AI Settings</button>' +
+      '<button class="tg-btn full" data-act="save-system-config">Save Maintenance &amp; App Settings</button>' +
       '</div>';
     document.getElementById('viewRoot').innerHTML = html;
   }
@@ -1419,15 +1396,8 @@ export const MINIAPP_SCRIPT = `
           aiLanguage: document.getElementById('exLang').value,
           aiDifficulty: document.getElementById('exDiff').value
         })
-      }).then(function () { haptic('success'); swrInvalidate('exams'); toast('AI studio settings saved'); })
+      }).then(function () { haptic('success'); swrInvalidate('exams'); toast('Prompt studio settings saved'); })
         .catch(function (e) { haptic('error'); toast(e.message); });
-      return;
-    }
-    if (act === 'gen-ai-test') {
-      toast('Generating AI mock test...');
-      api('/exams/' + encodeURIComponent(id) + '/generate', { method: 'POST' }).then(function () {
-        haptic('success'); swrInvalidate(['exams', 'overview']); toast('AI Mock Test generated!'); reloadCurrentView();
-      }).catch(function (e) { haptic('error'); toast(e.message); });
       return;
     }
     if (act === 'assemble-bank-test') {
@@ -1803,10 +1773,6 @@ export const MINIAPP_SCRIPT = `
     }
     if (act === 'save-system-config') {
       var mBtn = document.querySelector('[data-id="cfgMaint"]');
-      var presetEl = document.getElementById('cfgAiModelPreset');
-      var customEl = document.getElementById('cfgAiModel');
-      var chosenModel = (customEl && customEl.value.trim()) ? customEl.value.trim() : (presetEl && presetEl.value !== '__custom__' ? presetEl.value : '');
-      var thinkEl = document.getElementById('cfgAiThinkingLevel');
       api('/config', {
         method: 'POST',
         body: JSON.stringify({
@@ -1814,13 +1780,10 @@ export const MINIAPP_SCRIPT = `
           maintenanceMessage: document.getElementById('cfgMaintMsg').value,
           minimumSupportedVersionCode: Number(document.getElementById('cfgMinVer').value),
           defaultPublishMode: document.getElementById('cfgPubMode').value,
-          aiProvider: 'gemini',
-          aiModel: chosenModel,
-          aiThinkingLevel: thinkEl ? thinkEl.value : 'medium',
           officialTelegramChannelUsername: document.getElementById('cfgTgCh').value,
           officialTelegramSupportUsername: document.getElementById('cfgTgSup').value
         })
-      }).then(function () { haptic('success'); swrInvalidate(['overview', 'content']); toast('System & AI config saved!'); reloadCurrentView(); })
+      }).then(function () { haptic('success'); swrInvalidate(['overview', 'content']); toast('Maintenance & app config saved!'); reloadCurrentView(); })
         .catch(function (e) { haptic('error'); toast(e.message); });
       return;
     }

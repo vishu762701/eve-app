@@ -1,6 +1,6 @@
 # EVE App Handoff (Authoritative Base = `android/` & `backend/`)
-- **Branch**: `main` — **Gemini Custom MCP OAuth 2.1 Compatibility Fix**.
-- **RFC 9207 (`backend/src/mcp/mcpOAuth.ts`)**: Added `authorization_response_iss_parameter_supported: true` metadata, `iss=origin` on success & error 302 redirects, and untrimmed `state` preservation.
-- **Persistent Linking (`backend/src/mcp/mcpOAuth.ts`)**: `grant_type=refresh_token` preserves `refresh_token` with sliding `refresh_expires_at`, atomic access-token batch insert, `resource` check, and full-family `/oauth/revoke`.
-- **Tests (`backend/test/eve_mcp_oauth21.test.mjs`)**: Added RFC 9207, Google prod/sandbox/test/vertexaisearch DCR, PKCE, concurrency, and `/mcp` regression tests; `tsc --noEmit` & `536/536` tests pass locally.
-- **Next for Owner**: Verify `Build Eve APK` CI green on `main`, manually run `Deploy Eve Worker & Apply D1 Migrations` when ready, then test live Gemini Custom MCP App linking (`UNVERIFIED` until live test).
+- **Branch**: `main` — **Phases 1–3 MCP-Only Architecture Cleanup Complete** (ready for Phase 4: MCP enhancement).
+- **Phase 1 (`9d902ac7`)**: Retired `backend/` external LLM HTTP clients and 5-minute cron autopilot (`*/5 * * * *`); legacy AI HTTP endpoints return `410 Gone`; `/mcp` + `/oauth/*` preserved.
+- **Phase 2 (`1e284a69`, CI `49567400492`)**: Cleaned `android/` Admin UI & repositories (removed `EveAdminApiUsageFragment`, `EveAdminExamDiscoverFragment`, `TAB_AUTOPILOT`, `AiFactorySubFragment`, AI probe/reformat/regenerate controls); `Tests` | `Topics` 2-tab workspace, Prompt Studio, Syllabus PDF, Review Queue, and Manual Topics preserved.
+- **Phase 3 (current)**: Removed retired LLM secrets from `.github/workflows/deploy-worker.yml`, retired AI UI from `backend/src/miniapp/script.ts`, retired rate-limiter bucket from `rateLimiter.ts`, and pruned/updated docs.
+- **Next for Owner**: Proceed to Phase 4 (EVE Remote MCP enhancements) and run `Deploy Eve Worker & Apply D1 Migrations` manually when ready to roll out backend updates.

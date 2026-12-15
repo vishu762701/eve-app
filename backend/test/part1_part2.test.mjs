@@ -262,14 +262,12 @@ test("rate limiter buckets and retry-after calculation", () => {
     "uid:general": 120,
     "uid:submit": 10,
     "uid:start": 20,
-    "uid:generate-now": 5,
   };
 
   assert.equal(limits["ip"], 300);
   assert.equal(limits["uid:general"], 120);
   assert.equal(limits["uid:submit"], 10);
   assert.equal(limits["uid:start"], 20);
-  assert.equal(limits["uid:generate-now"], 5);
 
   const now = 1000;
   const resetAt = 1060;
