@@ -193,6 +193,12 @@ async function isDiagnosticAuthorized(c: AppContext): Promise<boolean> {
   try {
     const identity = await verifyFirebaseIdToken(bearerToken, c.env.FIREBASE_PROJECT_ID);
     if (!identity.emailVerified || !identity.email) return false;
+    const cleanEmail = identity.email.toLowerCase().trim();
+    const profile = await c.env.DB
+      .prepare("SELECT disabled FROM users WHERE id = ? OR LOWER(TRIM(email)) = ? LIMIT 1")
+      .bind(identity.uid, cleanEmail)
+      .first<{ disabled?: number }>();
+    if (profile?.disabled === 1) return false;
     const permissions = await getAdminPermissions(c.env.DB, identity.email, c.env);
     return permissions?.rights.includes("view_analytics_logs") === true;
   } catch {

@@ -75,5 +75,15 @@ test("diagnostics require signed Firebase identity, verified email, D1 membershi
     const withKey = await request({ "X-Diagnostic-Key": env.DIAGNOSTIC_KEY });
     assert.equal(withKey.status, 200);
     assert.equal(JSON.stringify(await withKey.json()).includes(env.DIAGNOSTIC_KEY), false);
+
+    // Disabled admin accounts must fail closed on diagnostic endpoints just like /api/admin/*
+    sqlite.prepare(
+      "INSERT INTO users (id, email, display_name, dob, category, disabled, created_at, last_active) VALUES (?, ?, ?, '', 'General', 1, 1, 1)"
+    ).run("diag-user", email, "Disabled Admin");
+    assert.equal((await request({ Authorization: "Bearer " + verified })).status, 401,
+      "Disabled admin account must be rejected on diagnostic endpoints");
+    sqlite.prepare("UPDATE users SET disabled = 0 WHERE id = ?").run("diag-user");
+    assert.equal((await request({ Authorization: "Bearer " + verified })).status, 200,
+      "Re-enabled admin account restores diagnostic access");
   } finally { sqlite.close(); }
 });

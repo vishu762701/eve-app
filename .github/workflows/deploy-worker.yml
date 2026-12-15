@@ -27,16 +27,20 @@ concurrency:
 jobs:
   preflight:
     name: Read-Only Build, Tests & D1 Preflight
-    if: ${{ github.ref != 'refs/heads/main' || inputs.confirm_production == true }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
       - name: Enforce refs/heads/main branch guard
         if: ${{ github.ref != 'refs/heads/main' }}
+        env:
+          DISPATCH_REF: ${{ github.ref }}
         run: |
-          echo "::error::Production deployment workflow is restricted to refs/heads/main (dispatched from '${{ github.ref }}'). Feature branches and tags cannot run production preflight or deployment."
-          exit 1
+          SAFE_REF="${DISPATCH_REF//$'\n'/ }"
+          if [ "$DISPATCH_REF" != "refs/heads/main" ]; then
+            printf '::error::Production deployment workflow is restricted to refs/heads/main (dispatched from %s). Feature branches and tags cannot run production preflight or deployment.\n' "$SAFE_REF"
+            exit 1
+          fi
 
       - name: Checkout Code
         uses: actions/checkout@v4

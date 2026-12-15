@@ -12,6 +12,15 @@ export const schemaSql = `SELECT m.name AS table_name, p.name AS column_name,
    'user_presence_sessions','emoji_packs','emoji_items','feedback_admin_replies',
    'mcp_oauth_clients','mcp_oauth_codes','mcp_oauth_tokens')`;
 
+export const indexSql = `SELECT m.name AS table_name, il.name AS index_name,
+  il."unique" AS is_unique, il.origin AS origin, ii.seqno AS seqno, ii.name AS column_name
+  FROM sqlite_master m
+  JOIN pragma_index_list(m.name) il
+  JOIN pragma_index_info(il.name) ii
+  WHERE m.type = 'table' AND m.name IN
+  ('mcp_oauth_clients','mcp_oauth_codes','mcp_oauth_tokens')
+  ORDER BY m.name, il.name, ii.seqno`;
+
 const requiredColumns = {
   users: ['id', 'email', 'eve_id', 'username', 'phone', 'dob', 'category', 'disabled'],
   admins: ['email'], admin_rights: ['email'], app_content: ['id', 'body'],
@@ -63,7 +72,87 @@ const oauthSchema = {
   ],
 };
 
-export function assessPreflight({ local, applied, schema, bookmark, postMigration = false }) {
+const requiredOauthUniqueColumns = {
+  mcp_oauth_clients: [['client_id']],
+  mcp_oauth_codes: [['code_hash']],
+  mcp_oauth_tokens: [['id'], ['access_token_hash'], ['refresh_token_hash']],
+};
+
+const requiredOauthNamedIndexes = {
+  mcp_oauth_codes: {
+    idx_mcp_oauth_codes_client_id: ['client_id'],
+    idx_mcp_oauth_codes_expires_at: ['expires_at'],
+  },
+  mcp_oauth_tokens: {
+    idx_mcp_oauth_tokens_access_hash: ['access_token_hash'],
+    idx_mcp_oauth_tokens_refresh_hash: ['refresh_token_hash'],
+    idx_mcp_oauth_tokens_family: ['token_family_id'],
+    idx_mcp_oauth_tokens_user_email: ['user_email'],
+  },
+};
+
+function verifyOauthIndexes(indexes) {
+  if (!Array.isArray(indexes)) {
+    throw new Error('OAuth 2.1 index metadata is required after migration 0053_mcp_oauth21.sql.');
+  }
+
+  const byTable = new Map();
+  for (const row of indexes) {
+    if (!row || typeof row !== 'object') continue;
+    const table = String(row.table_name || '');
+    const indexName = String(row.index_name || '');
+    const colName = String(row.column_name || '');
+    if (!table || !indexName || !colName) continue;
+    if (!byTable.has(table)) byTable.set(table, new Map());
+    const tableIndexes = byTable.get(table);
+    if (!tableIndexes.has(indexName)) {
+      tableIndexes.set(indexName, {
+        isUnique: Number(row.is_unique) === 1,
+        cols: [],
+      });
+    }
+    tableIndexes.get(indexName).cols.push({
+      seqno: Number(row.seqno ?? 0),
+      name: colName,
+    });
+  }
+
+  const normalizedCols = (entry) =>
+    [...entry.cols].sort((a, b) => a.seqno - b.seqno).map((c) => c.name);
+
+  for (const [table, uniqueSpecs] of Object.entries(requiredOauthUniqueColumns)) {
+    const tableIndexes = byTable.get(table);
+    if (!tableIndexes || tableIndexes.size === 0) {
+      throw new Error(`Missing OAuth indexes on ${table}`);
+    }
+    for (const expectedCols of uniqueSpecs) {
+      const hasUnique = [...tableIndexes.values()].some((entry) => {
+        if (!entry.isUnique) return false;
+        const cols = normalizedCols(entry);
+        return cols.length === expectedCols.length && cols.every((c, i) => c === expectedCols[i]);
+      });
+      if (!hasUnique) {
+        throw new Error(`Missing or non-unique OAuth index on ${table}(${expectedCols.join(', ')})`);
+      }
+    }
+  }
+
+  for (const [table, namedSpecs] of Object.entries(requiredOauthNamedIndexes)) {
+    const tableIndexes = byTable.get(table) || new Map();
+    for (const [indexName, expectedCols] of Object.entries(namedSpecs)) {
+      const entry = tableIndexes.get(indexName);
+      if (!entry) {
+        throw new Error(`Missing required OAuth index ${indexName} on ${table}(${expectedCols.join(', ')})`);
+      }
+      const cols = normalizedCols(entry);
+      if (cols.length !== expectedCols.length || !cols.every((c, i) => c === expectedCols[i])) {
+        throw new Error(`Incompatible OAuth index ${indexName} on ${table}: expected (${expectedCols.join(', ')}), got (${cols.join(', ')})`);
+      }
+    }
+  }
+}
+
+export function assessPreflight({ local, applied, schema, indexes, bookmark, postMigration = false }) {
   if (typeof bookmark !== 'string' || !/^[a-zA-Z0-9-]+$/.test(bookmark)) {
     throw new Error('A valid current D1 Time Travel bookmark is required before migration.');
   }
@@ -120,7 +209,7 @@ export function assessPreflight({ local, applied, schema, bookmark, postMigratio
   if (postMigration && pending.length) throw new Error(`Migrations remain pending: ${pending.join(', ')}`);
   const oauthApplied = applied.includes('0053_mcp_oauth21.sql');
   const oauthTables = Object.keys(oauthSchema);
-  if (!oauthApplied && oauthTables.some(table => columns(table).size > 0)) {
+  if (!oauthApplied && (oauthTables.some(table => columns(table).size > 0) || (Array.isArray(indexes) && indexes.some(r => oauthTables.includes(r.table_name))))) {
     throw new Error('OAuth 2.1 tables exist before migration 0053_mcp_oauth21.sql is recorded; reconcile safely before rollout.');
   }
   if (oauthApplied || postMigration) {
@@ -143,6 +232,7 @@ export function assessPreflight({ local, applied, schema, bookmark, postMigratio
         }
       }
     }
+    verifyOauthIndexes(indexes);
   }
   return { pending, appliedCount: applied.length, bookmark };
 }
@@ -170,11 +260,12 @@ function main() {
   // Unlike `migrations list`, these SELECTs cannot create a migration table.
   const applied = readRows('SELECT name FROM d1_migrations ORDER BY id').map(row => row.name);
   const schema = readRows(schemaSql);
+  const indexes = readRows(indexSql);
   const recovery = wranglerJson(['d1', 'time-travel', 'info', 'eve-database', '--json']);
-  const report = assessPreflight({ local, applied, schema, bookmark: recovery.bookmark,
+  const report = assessPreflight({ local, applied, schema, indexes, bookmark: recovery.bookmark,
     postMigration: process.argv.includes('--post-migration') });
   const summary = { ...report, revision: process.env.GITHUB_SHA ?? 'local', checkedAt: new Date().toISOString(),
-    mode: process.argv.includes('--post-migration') ? 'post-migration' : 'read-only-preflight', schema };
+    mode: process.argv.includes('--post-migration') ? 'post-migration' : 'read-only-preflight', schema, indexes };
   console.log(JSON.stringify(summary, null, 2));
   if (process.env.GITHUB_STEP_SUMMARY) {
     appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\n### D1 ${summary.mode}\nRevision: ${summary.revision}\n\nApplied: ${report.appliedCount}; pending: ${report.pending.join(', ') || 'none'}\n\nTime Travel recovery bookmark: ${report.bookmark}\n\nNo account records or database dump exported. Bookmark recovery is retention-limited; do not restore without assessing writes since this point.\n`);
