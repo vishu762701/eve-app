@@ -52,7 +52,6 @@ public class EveAdminExamTopicsFragment extends BaseFragment {
 
     private static final int MENU_ADD = 1;
     private static final int MENU_MORE = 2;
-    private static final int SUB_AUTO_GEN = 11;
     private static final int SUB_REORDER = 12;
 
     private static final int ID_RETRY = 100;
@@ -174,8 +173,6 @@ public class EveAdminExamTopicsFragment extends BaseFragment {
                             }
                         } else if (id == MENU_ADD) {
                             showAddTopicDialog();
-                        } else if (id == SUB_AUTO_GEN) {
-                            triggerAutoGenerateTopics();
                         } else if (id == SUB_REORDER) {
                             toggleReorderMode(!reorderMode);
                         }
@@ -191,7 +188,6 @@ public class EveAdminExamTopicsFragment extends BaseFragment {
             SimpleActionBarMenu menu = simpleActionBar.createMenu();
             menu.addItem(MENU_ADD, R.drawable.msg_add, getResourceProvider());
             moreItem = menu.addItem(MENU_MORE, R.drawable.ic_ab_other, getResourceProvider());
-            moreItem.addSubItem(SUB_AUTO_GEN, R.drawable.msg_bot, "Auto-Generate Topics");
             moreItem.addSubItem(SUB_REORDER, R.drawable.msg_list, "Reorder Topics");
         }
 

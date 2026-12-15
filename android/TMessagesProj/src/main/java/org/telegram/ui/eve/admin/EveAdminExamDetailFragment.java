@@ -16,6 +16,7 @@ import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -1338,6 +1339,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 coveredCount++;
             }
         }
+        int missingCount = Math.max(0, activeTopicCount - coveredCount);
         String topicsSub;
         if (topicsLoading && examTopics.isEmpty()) {
             topicsSub = "Loading syllabus topics...";
