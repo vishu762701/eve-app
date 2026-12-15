@@ -1,9 +1,9 @@
 # EVE Project State
 
 ## Current Work Position
-**EXAMS & TOPIC-WISE AUTOPILOT OVERHAUL PART 2 (FINAL) READY (PUSHING FOR CI).**
-D1 `0052` counters/markers, Weighted Topic Autopilot, Adaptive/progressive difficulty, PDF ingest,
-exact-count top-up, 3-fail backoff+alert, Exam Health, Admin 3-tab polish, & Student pill tabs.
+**GEMINI CUSTOM MCP OAUTH 2.1 COMPATIBILITY FIX READY ON `main` (NO AUTO-DEPLOY).**
+Added RFC 9207 `iss` metadata/redirects, exact `state` preservation, Google Persistent
+Linking refresh (sliding expiry + D1 batch concurrency + family revocation), and 536/536 tests.
 
 ## A. Project Identity
 - Repo: https://github.com/vishu762701/eve-app (`main`). Upstream Telegram: `21f7d109da6ab3506c9e9577f98c6a38771ab335`.
@@ -13,6 +13,10 @@ exact-count top-up, 3-fail backoff+alert, Exam Health, Admin 3-tab polish, & Stu
 - Live Worker: https://eve-backend.anyqueairdrop.workers.dev (D1 `0001`–`0050`; needs Deploy Eve Worker run for new JWT endpoint).
 
 ## B. Recent Missions (max 6 lines each; older in docs/archive/EVE_PROJECT_STATE_ARCHIVE.md)
+- **`GEMINI CUSTOM MCP OAUTH 2.1 COMPATIBILITY FIX`**:
+  - RFC 9207 (`backend/src/mcp/mcpOAuth.ts`): added `authorization_response_iss_parameter_supported: true` metadata, `iss=origin` on success/error redirects, exact `state` preservation.
+  - Persistent Linking (`backend/src/mcp/mcpOAuth.ts`): preserves `refresh_token` across refreshes with D1 sliding `refresh_expires_at`, atomic access-token insert, and full-family `/oauth/revoke`.
+  - Verification (`backend/test/eve_mcp_oauth21.test.mjs`): added RFC 9207, Google prod/sandbox/test/vertexaisearch DCR, PKCE, concurrency, and `/mcp` tests; `536/536` backend pass (`build` OK).
 - **`EXAMS & TOPIC-WISE AUTOPILOT OVERHAUL PART 2 (FINAL)`**:
   - D1 `0052` + Engine: separate Full/Topic/Manual counters & markers, `ORDER BY rowid DESC LIMIT 1000` dedupe + 2x top-up/`needs_review`, `adaptive` & progressive difficulty, PDF text ingest.
   - Cron & Health: Weighted Round-Robin Topic Autopilot (`fill-missing`), 3-fail backoff (15m/60m/pause + Telegram alert), `/health` & `topicCount` in `/api/exams` & `/dashboard`.
@@ -76,11 +80,6 @@ exact-count top-up, 3-fail backoff+alert, Exam Health, Admin 3-tab polish, & Stu
   - Picker (`2713ba46`): hid `chooseBackgroundHint`, `backgroundSelectView`, & circle gradient for Maintenance & Leaderboard (`AvatarConstructorFragment`, `ImageUpdater`, `EveTelegramAvatarPicker`).
   - Maintenance (`f4a868ea`): `172dp`/`132dp` native `BackupImageView` stickers, 0 DP flash, centered `premiumEffectOverlay`, smart tap, `clockOffsetMs` cold-reopen continuity.
   - Admin & Tests (`29f3ffa9`): multi-visual pool UI (`MaintenanceSubFragment`), `EveMaintenancePoolAndClockTest`, `35/35` Python verifier (`PURITY_ERRORS: []`).
-- **`ANNOUNCEMENTS NATIVE POLISH` COMMITTED** (`38bf12e9`..`d95a6066`):
-  - `38bf12e9`: SWR fast-path now paints cached empty (`0`-msg) & in-memory snapshots immediately; reopens run silent `/events?after=` delta + `persistSwrState`.
-  - `955928de`: `ChatActivity` settles `endReached` on virtual `isEnd`, renames `Theme`/`Stamps`, shows native `Clear history` + `AlertsCreator`, adds student `dp(18)` bottom pad & hides `✓✓`.
-  - `f82622f1`+`d95a6066`: Added Robolectric & backend (`461/461`) tests; CI [47850822833](https://github.com/vishu762701/eve-app/actions/runs/47850822833) failed `JAVA_EVE`
-    (`EveVirtualRoomsPhaseATest.java:767` `sun.misc` absent); fixed via `createStatusDrawableParams(MessageObject)`.
 ## C. Deployment & Archive Policy
 - Secrets required in Cloudflare/Actions: `OWNER_EMAILS`, AI keys, `TELEGRAM_BOT_TOKEN`,
   `TELEGRAM_MEDIA_CHANNEL_ID`, `TELEGRAM_OWNER_ID`, webhook secrets, `DIAGNOSTIC_KEY`.

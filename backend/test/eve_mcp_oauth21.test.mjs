@@ -268,6 +268,7 @@ async function completeOAuthPkceFlow(
   const location = new URL(postRes.headers.get("Location"));
   assert.equal(location.origin + location.pathname, REDIRECT_URI);
   assert.equal(location.searchParams.get("state"), state);
+  assert.equal(location.searchParams.get("iss"), ORIGIN);
   const code = location.searchParams.get("code");
   assert.ok(code && code.startsWith("eve_code_"));
 
@@ -324,7 +325,14 @@ test("OAuth 2.1 discovery metadata and /mcp WWW-Authenticate resource_metadata",
   assert.equal(asJson.token_endpoint, `${ORIGIN}/oauth/token`);
   assert.equal(asJson.registration_endpoint, `${ORIGIN}/oauth/register`);
   assert.equal(asJson.revocation_endpoint, `${ORIGIN}/oauth/revoke`);
+  assert.equal(asJson.authorization_response_iss_parameter_supported, true);
   assert.deepEqual(asJson.code_challenge_methods_supported, ["S256"]);
+
+  const oidcRes = await worker.fetch(new Request(`${ORIGIN}/.well-known/openid-configuration`), env, {});
+  assert.equal(oidcRes.status, 200);
+  const oidcJson = await oidcRes.json();
+  assert.equal(oidcJson.issuer, asJson.issuer);
+  assert.equal(oidcJson.authorization_response_iss_parameter_supported, true);
 
   const unauthMcp = await worker.fetch(
     new Request(`${ORIGIN}/mcp`, {
@@ -382,7 +390,7 @@ test("Dynamic Client Registration enforces Google redirect URI allowlist and has
   assert.notEqual(row.client_secret_hash, regJson.client_secret);
 });
 
-test("OAuth 2.1 end-to-end: Firebase Admin auth, PKCE S256, code replay, refresh rotation, revocation, and /mcp scopes", async (t) => {
+test("OAuth 2.1 end-to-end: Firebase Admin auth, PKCE S256, code replay, persistent refresh, revocation, and /mcp scopes", async (t) => {
   const { sqlite, d1 } = isolatedD1();
   seedData(sqlite);
   const env = makeEnv(d1);
@@ -544,9 +552,10 @@ test("OAuth 2.1 end-to-end: Firebase Admin auth, PKCE S256, code replay, refresh
   );
   assert.equal(refresh1Res.status, 200);
   const refresh1Json = await refresh1Res.json();
-  assert.notEqual(refresh1Json.refresh_token, readFlow.tokenJson.refresh_token);
+  assert.equal(refresh1Json.refresh_token, readFlow.tokenJson.refresh_token);
+  assert.notEqual(refresh1Json.access_token, readAccessToken);
 
-  const replayRefreshRes = await worker.fetch(
+  const refresh2Res = await worker.fetch(
     new Request(`${ORIGIN}/oauth/token`, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -559,7 +568,53 @@ test("OAuth 2.1 end-to-end: Firebase Admin auth, PKCE S256, code replay, refresh
     env,
     {}
   );
-  assert.equal(replayRefreshRes.status, 400);
+  assert.equal(refresh2Res.status, 200);
+  const refresh2Json = await refresh2Res.json();
+  assert.equal(refresh2Json.refresh_token, readFlow.tokenJson.refresh_token);
+
+  const refreshedMcpRes = await worker.fetch(
+    new Request(`${ORIGIN}/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+        Authorization: `Bearer ${refresh2Json.access_token}`,
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/list", params: {} }),
+    }),
+    env,
+    {}
+  );
+  assert.equal(refreshedMcpRes.status, 200);
+
+  const revokeRefreshRes = await worker.fetch(
+    new Request(`${ORIGIN}/oauth/revoke`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        client_id: clientId,
+        token: readFlow.tokenJson.refresh_token,
+      }).toString(),
+    }),
+    env,
+    {}
+  );
+  assert.equal(revokeRefreshRes.status, 200);
+
+  const afterRevokeRefresh = await worker.fetch(
+    new Request(`${ORIGIN}/oauth/token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "refresh_token",
+        client_id: clientId,
+        refresh_token: readFlow.tokenJson.refresh_token,
+      }).toString(),
+    }),
+    env,
+    {}
+  );
+  assert.equal(afterRevokeRefresh.status, 400);
 
   const revokedMcpRes = await worker.fetch(
     new Request(`${ORIGIN}/mcp`, {
@@ -862,7 +917,7 @@ test("Security fix 2: CSRF secret hardening fails closed when both MCP_OAUTH_CSR
   assert.equal(okGet.status, 200);
 });
 
-test("Security fix 3: concurrent Promise.all refresh rotation revokes entire family and failed insert rolls back cleanly", async (t) => {
+test("Security fix 3: concurrent Promise.all persistent refreshes succeed safely, revocation revokes family, and failed insert rolls back cleanly", async (t) => {
   const { sqlite, d1 } = isolatedD1();
   seedData(sqlite);
   const env = makeEnv(d1);
@@ -872,7 +927,7 @@ test("Security fix 3: concurrent Promise.all refresh rotation revokes entire fam
   const { client_id: clientId } = await registerPublicClient(env);
   const ownerToken = await signIdToken({ uid: "uid-owner-1", email: "owner@eve.app" });
 
-  // Part A: Simultaneous refresh requests with Promise.all
+  // Part A: Simultaneous persistent refresh requests with Promise.all both succeed cleanly
   const flowA = await completeOAuthPkceFlow(env, { clientId, idToken: ownerToken });
   const sharedRefreshToken = flowA.tokenJson.refresh_token;
 
@@ -892,33 +947,67 @@ test("Security fix 3: concurrent Promise.all refresh rotation revokes entire fam
     );
 
   const [r1, r2] = await Promise.all([makeRefreshReq(), makeRefreshReq()]);
-  const statuses = [r1.status, r2.status].sort((a, b) => a - b);
-  assert.deepEqual(statuses, [200, 400]);
+  assert.equal(r1.status, 200);
+  assert.equal(r2.status, 200);
+  const [j1, j2] = await Promise.all([r1.json(), r2.json()]);
+  assert.equal(j1.refresh_token, sharedRefreshToken);
+  assert.equal(j2.refresh_token, sharedRefreshToken);
+  assert.notEqual(j1.access_token, j2.access_token);
 
-  const winnerRes = r1.status === 200 ? r1 : r2;
-  const winnerJson = await winnerRes.json();
-
-  // Entire token family (including the newly issued winner token) must now be revoked
-  const familyRows = sqlite.prepare("SELECT revoked_at FROM mcp_oauth_tokens WHERE client_id = ?").all(clientId);
-  assert.ok(familyRows.length >= 2);
-  for (const row of familyRows) {
-    assert.ok(row.revoked_at !== null, "Every token in the replayed family must be revoked");
+  for (const at of [j1.access_token, j2.access_token]) {
+    const mcpOk = await worker.fetch(
+      new Request(`${ORIGIN}/mcp`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+          Authorization: `Bearer ${at}`,
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+      }),
+      env,
+      {}
+    );
+    assert.equal(mcpOk.status, 200);
   }
 
-  const winnerMcpRes = await worker.fetch(
-    new Request(`${ORIGIN}/mcp`, {
+  // Revoking the persistent refresh token revokes the entire token family (all issued access tokens)
+  const revokeFamilyRes = await worker.fetch(
+    new Request(`${ORIGIN}/oauth/revoke`, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json, text/event-stream",
-        Authorization: `Bearer ${winnerJson.access_token}`,
-      },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        client_id: clientId,
+        token: sharedRefreshToken,
+      }).toString(),
     }),
     env,
     {}
   );
-  assert.equal(winnerMcpRes.status, 401);
+  assert.equal(revokeFamilyRes.status, 200);
+
+  const familyRows = sqlite.prepare("SELECT revoked_at FROM mcp_oauth_tokens WHERE client_id = ?").all(clientId);
+  assert.ok(familyRows.length >= 3);
+  for (const row of familyRows) {
+    assert.ok(row.revoked_at !== null, "Every token in the revoked persistent family must be revoked");
+  }
+
+  for (const at of [j1.access_token, j2.access_token]) {
+    const revokedMcpRes = await worker.fetch(
+      new Request(`${ORIGIN}/mcp`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+          Authorization: `Bearer ${at}`,
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+      }),
+      env,
+      {}
+    );
+    assert.equal(revokedMcpRes.status, 401);
+  }
 
   // Part B: Failure-injection test proving a failed token INSERT rolls back the old token rotation
   const flowB = await completeOAuthPkceFlow(env, { clientId, idToken: ownerToken });
@@ -1101,4 +1190,380 @@ test("OAuth consent fails closed when FIREBASE_WEB_API_KEY or FIREBASE_PROJECT_I
   assert.ok(missingProjectHtml.includes("Firebase Web Client configuration is unavailable on this server."));
   assert.ok(!missingProjectHtml.includes("firebase.initializeApp("));
   assert.ok(!missingProjectHtml.includes("eve-fb0e3"));
+});
+
+test("Google Gemini RFC 9207: metadata issuer, success redirect iss, error redirects iss, exact state preservation, and unvalidated redirect rejection", async (t) => {
+  const { sqlite, d1 } = isolatedD1();
+  seedData(sqlite);
+  const env = makeEnv(d1);
+  const { jwks, signIdToken } = await getTestFirebaseRsa();
+  mockGoogleJwks(t, jwks);
+
+  const asRes = await worker.fetch(new Request(`${ORIGIN}/.well-known/oauth-authorization-server`), env, {});
+  assert.equal(asRes.status, 200);
+  const asJson = await asRes.json();
+  assert.equal(asJson.issuer, ORIGIN);
+  assert.equal(asJson.authorization_response_iss_parameter_supported, true);
+
+  const { client_id: clientId } = await registerPublicClient(env, "198.51.100.40");
+  const codeVerifier = "verifier_gemini_rfc9207_0123456789_abcdefghijklmnopqrstuvwxyz";
+  const codeChallenge = await sha256Base64Url(codeVerifier);
+  const exactState = "  gemini_state+1/2=3~raw  ";
+
+  // 1. Unregistered / disallowed redirect_uri must NEVER redirect (returns 400 JSON)
+  const unregGet = await worker.fetch(
+    new Request(
+      `${ORIGIN}/oauth/authorize?response_type=code&client_id=${encodeURIComponent(clientId)}&redirect_uri=${encodeURIComponent("https://oauth-redirect.googleusercontent.com/r/other-client")}&state=${encodeURIComponent(exactState)}&code_challenge=${codeChallenge}&code_challenge_method=S256`,
+      { headers: { "CF-Connecting-IP": "198.51.100.40" } }
+    ),
+    env,
+    {}
+  );
+  assert.equal(unregGet.status, 400);
+  assert.equal(unregGet.headers.get("Location"), null);
+
+  // 2. OAuth error redirects on GET /oauth/authorize must include iss matching metadata issuer and exact state
+  for (const [badQuery, expectedError] of [
+    [`response_type=token&code_challenge=${codeChallenge}&code_challenge_method=S256`, "unsupported_response_type"],
+    [`response_type=code&code_challenge=${codeChallenge}&code_challenge_method=plain`, "invalid_request"],
+    [`response_type=code&code_challenge=${codeChallenge}&code_challenge_method=S256&scope=mcp`, "invalid_scope"],
+    [`response_type=code&code_challenge=${codeChallenge}&code_challenge_method=S256&resource=${encodeURIComponent("https://evil.example.com/mcp")}`, "invalid_target"],
+  ]) {
+    const errRes = await worker.fetch(
+      new Request(
+        `${ORIGIN}/oauth/authorize?client_id=${encodeURIComponent(clientId)}&redirect_uri=${encodeURIComponent(REDIRECT_URI)}&state=${encodeURIComponent(exactState)}&${badQuery}`,
+        { headers: { "CF-Connecting-IP": "198.51.100.41" } }
+      ),
+      env,
+      {}
+    );
+    assert.equal(errRes.status, 302);
+    const errLoc = new URL(errRes.headers.get("Location"));
+    assert.equal(errLoc.origin + errLoc.pathname, REDIRECT_URI);
+    assert.equal(errLoc.searchParams.get("error"), expectedError);
+    assert.equal(errLoc.searchParams.get("state"), exactState);
+    assert.equal(errLoc.searchParams.get("iss"), asJson.issuer);
+  }
+
+  // 3. Successful consent & deny redirects must include iss matching metadata issuer and exact state
+  const getAuth = await worker.fetch(
+    new Request(
+      `${ORIGIN}/oauth/authorize?response_type=code&client_id=${encodeURIComponent(clientId)}&redirect_uri=${encodeURIComponent(REDIRECT_URI)}&state=${encodeURIComponent(exactState)}&code_challenge=${codeChallenge}&code_challenge_method=S256&access_type=offline&prompt=consent`,
+      { headers: { "CF-Connecting-IP": "198.51.100.42" } }
+    ),
+    env,
+    {}
+  );
+  assert.equal(getAuth.status, 200);
+  const authHtml = await getAuth.text();
+  const { csrfToken, cookiePair } = extractCsrfAndCookie(getAuth, authHtml);
+
+  const denyRes = await worker.fetch(
+    new Request(`${ORIGIN}/oauth/authorize`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        Cookie: cookiePair,
+        "CF-Connecting-IP": "198.51.100.42",
+      },
+      body: new URLSearchParams({
+        client_id: clientId,
+        redirect_uri: REDIRECT_URI,
+        response_type: "code",
+        state: exactState,
+        code_challenge: codeChallenge,
+        code_challenge_method: "S256",
+        csrf_token: csrfToken,
+        action: "deny",
+      }).toString(),
+    }),
+    env,
+    {}
+  );
+  assert.equal(denyRes.status, 302);
+  const denyLoc = new URL(denyRes.headers.get("Location"));
+  assert.equal(denyLoc.searchParams.get("error"), "access_denied");
+  assert.equal(denyLoc.searchParams.get("state"), exactState);
+  assert.equal(denyLoc.searchParams.get("iss"), asJson.issuer);
+
+  const ownerToken = await signIdToken({ uid: "uid-owner-1", email: "owner@eve.app" });
+  const approveRes = await worker.fetch(
+    new Request(`${ORIGIN}/oauth/authorize`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        Cookie: cookiePair,
+        "CF-Connecting-IP": "198.51.100.42",
+      },
+      body: new URLSearchParams({
+        client_id: clientId,
+        redirect_uri: REDIRECT_URI,
+        response_type: "code",
+        state: exactState,
+        code_challenge: codeChallenge,
+        code_challenge_method: "S256",
+        scope: "mcp:exams.read mcp:tests.draft",
+        resource: `${ORIGIN}/mcp`,
+        csrf_token: csrfToken,
+        firebase_id_token: ownerToken,
+        action: "approve",
+      }).toString(),
+    }),
+    env,
+    {}
+  );
+  assert.equal(approveRes.status, 302);
+  const approveLoc = new URL(approveRes.headers.get("Location"));
+  assert.equal(approveLoc.origin + approveLoc.pathname, REDIRECT_URI);
+  assert.equal(approveLoc.searchParams.get("state"), exactState);
+  assert.equal(approveLoc.searchParams.get("iss"), asJson.issuer);
+  assert.ok(approveLoc.searchParams.get("code")?.startsWith("eve_code_"));
+});
+
+test("Google Gemini DCR, PKCE validation, Persistent Linking refresh, and authorized MCP access", async (t) => {
+  const { sqlite, d1 } = isolatedD1();
+  seedData(sqlite);
+  const env = makeEnv(d1);
+  const { jwks, signIdToken } = await getTestFirebaseRsa();
+  mockGoogleJwks(t, jwks);
+
+  // 1. Google production, sandbox, test, and vertexaisearch redirect URIs succeed as public PKCE clients
+  const googleRedirects = [
+    "https://oauth-redirect.googleusercontent.com/r/gemini-prod-app",
+    "https://oauth-redirect-sandbox.googleusercontent.com/r/gemini-sandbox-app",
+    "https://oauth-redirect-test.googleusercontent.com/a/gemini-test-app",
+    "https://vertexaisearch.cloud.google.com/oauth-redirect",
+  ];
+  const registeredClients = [];
+  for (let i = 0; i < googleRedirects.length; i++) {
+    const regRes = await worker.fetch(
+      new Request(`${ORIGIN}/oauth/register`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "CF-Connecting-IP": `198.51.100.${50 + i}` },
+        body: JSON.stringify({
+          client_name: `Gemini Client ${i}`,
+          redirect_uris: [googleRedirects[i]],
+          grant_types: ["authorization_code", "refresh_token"],
+          response_types: ["code"],
+          token_endpoint_auth_method: "none",
+        }),
+      }),
+      env,
+      {}
+    );
+    assert.equal(regRes.status, 201);
+    const regJson = await regRes.json();
+    assert.ok(regJson.client_id.startsWith("eve_mcp_"));
+    assert.equal(regJson.client_secret, undefined);
+    assert.equal(regJson.token_endpoint_auth_method, "none");
+    assert.equal(regJson.scope, "mcp:exams.read mcp:tests.draft");
+    registeredClients.push({ clientId: regJson.client_id, redirectUri: googleRedirects[i] });
+  }
+
+  // Generic "mcp" scope must remain rejected in DCR
+  const genericScopeDcr = await worker.fetch(
+    new Request(`${ORIGIN}/oauth/register`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "CF-Connecting-IP": "198.51.100.60" },
+      body: JSON.stringify({
+        client_name: "Generic Scope Client",
+        redirect_uris: [googleRedirects[0]],
+        scope: "mcp",
+      }),
+    }),
+    env,
+    {}
+  );
+  assert.equal(genericScopeDcr.status, 400);
+
+  // 2. PKCE token exchange validates code, client_id, redirect_uri, code_verifier, expiry, and resource
+  const { clientId, redirectUri } = registeredClients[0];
+  const ownerToken = await signIdToken({ uid: "uid-owner-1", email: "owner@eve.app" });
+  const verifier = "verifier_pkce_gemini_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  const challenge = await sha256Base64Url(verifier);
+  const state = "gemini_pkce_state_99";
+
+  const getAuth = await worker.fetch(
+    new Request(
+      `${ORIGIN}/oauth/authorize?response_type=code&client_id=${encodeURIComponent(clientId)}&redirect_uri=${encodeURIComponent(redirectUri)}&state=${state}&code_challenge=${challenge}&code_challenge_method=S256`,
+      { headers: { "CF-Connecting-IP": "198.51.100.61" } }
+    ),
+    env,
+    {}
+  );
+  const authHtml = await getAuth.text();
+  const { csrfToken, cookiePair } = extractCsrfAndCookie(getAuth, authHtml);
+
+  const postAuth = await worker.fetch(
+    new Request(`${ORIGIN}/oauth/authorize`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        Cookie: cookiePair,
+        "CF-Connecting-IP": "198.51.100.61",
+      },
+      body: new URLSearchParams({
+        client_id: clientId,
+        redirect_uri: redirectUri,
+        response_type: "code",
+        state,
+        code_challenge: challenge,
+        code_challenge_method: "S256",
+        scope: "mcp:exams.read mcp:tests.draft",
+        resource: `${ORIGIN}/mcp`,
+        csrf_token: csrfToken,
+        firebase_id_token: ownerToken,
+        action: "approve",
+      }).toString(),
+    }),
+    env,
+    {}
+  );
+  assert.equal(postAuth.status, 302);
+  const loc = new URL(postAuth.headers.get("Location"));
+  assert.equal(loc.searchParams.get("iss"), ORIGIN);
+  const code = loc.searchParams.get("code");
+
+  // Wrong verifier, wrong redirect_uri, wrong client_id, and wrong resource must fail
+  for (const [badParams, expectedStatus] of [
+    [{ client_id: clientId, redirect_uri: redirectUri, code_verifier: "wrong_verifier_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ" }, 400],
+    [{ client_id: clientId, redirect_uri: googleRedirects[1], code_verifier: verifier }, 400],
+    [{ client_id: registeredClients[1].clientId, redirect_uri: redirectUri, code_verifier: verifier }, 400],
+    [{ client_id: clientId, redirect_uri: redirectUri, code_verifier: verifier, resource: "https://other.example.com/mcp" }, 400],
+  ]) {
+    const badRes = await worker.fetch(
+      new Request(`${ORIGIN}/oauth/token`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded", "CF-Connecting-IP": "198.51.100.62" },
+        body: new URLSearchParams({ grant_type: "authorization_code", code, ...badParams }).toString(),
+      }),
+      env,
+      {}
+    );
+    assert.equal(badRes.status, expectedStatus);
+  }
+
+  // Valid PKCE exchange with trailing slash on resource succeeds
+  const okTokenRes = await worker.fetch(
+    new Request(`${ORIGIN}/oauth/token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", "CF-Connecting-IP": "198.51.100.62" },
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        client_id: clientId,
+        code,
+        redirect_uri: redirectUri,
+        code_verifier: verifier,
+        resource: `${ORIGIN}/mcp/`,
+      }).toString(),
+    }),
+    env,
+    {}
+  );
+  assert.equal(okTokenRes.status, 200);
+  const okTokenJson = await okTokenRes.json();
+  assert.ok(okTokenJson.access_token.startsWith("eve_at_"));
+  assert.ok(okTokenJson.refresh_token.startsWith("eve_rt_"));
+  assert.equal(okTokenJson.token_type, "Bearer");
+
+  // 3. Persistent Linking refresh extends refresh_expires_at and preserves refresh_token
+  const beforeRow = sqlite
+    .prepare("SELECT refresh_expires_at FROM mcp_oauth_tokens WHERE client_id = ? AND refresh_token_hash IS NOT NULL")
+    .get(clientId);
+  sqlite
+    .prepare("UPDATE mcp_oauth_tokens SET refresh_expires_at = ? WHERE client_id = ? AND refresh_token_hash IS NOT NULL")
+    .run(Date.now() + 60_000, clientId);
+
+  const badRefreshResource = await worker.fetch(
+    new Request(`${ORIGIN}/oauth/token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", "CF-Connecting-IP": "198.51.100.63" },
+      body: new URLSearchParams({
+        grant_type: "refresh_token",
+        client_id: clientId,
+        refresh_token: okTokenJson.refresh_token,
+        resource: "https://other.example.com/mcp",
+      }).toString(),
+    }),
+    env,
+    {}
+  );
+  assert.equal(badRefreshResource.status, 400);
+
+  const refreshRes = await worker.fetch(
+    new Request(`${ORIGIN}/oauth/token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", "CF-Connecting-IP": "198.51.100.63" },
+      body: new URLSearchParams({
+        grant_type: "refresh_token",
+        client_id: clientId,
+        refresh_token: okTokenJson.refresh_token,
+        resource: `${ORIGIN}/mcp`,
+      }).toString(),
+    }),
+    env,
+    {}
+  );
+  assert.equal(refreshRes.status, 200);
+  const refreshJson = await refreshRes.json();
+  assert.equal(refreshJson.refresh_token, okTokenJson.refresh_token);
+  assert.notEqual(refreshJson.access_token, okTokenJson.access_token);
+
+  const afterRow = sqlite
+    .prepare("SELECT refresh_expires_at FROM mcp_oauth_tokens WHERE client_id = ? AND refresh_token_hash IS NOT NULL")
+    .get(clientId);
+  assert.ok(afterRow.refresh_expires_at >= beforeRow.refresh_expires_at);
+
+  // Authorized /mcp access works with refreshed token
+  const mcpListRes = await worker.fetch(
+    new Request(`${ORIGIN}/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+        Authorization: `Bearer ${refreshJson.access_token}`,
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+    }),
+    env,
+    {}
+  );
+  assert.equal(mcpListRes.status, 200);
+  const mcpListJson = await mcpListRes.json();
+  const toolNames = mcpListJson.result.tools.map((tool) => tool.name);
+  assert.ok(toolNames.includes("eve_list_exams"));
+  assert.ok(toolNames.includes("eve_get_exam_generation_context"));
+  assert.ok(toolNames.includes("eve_upload_generated_test"));
+
+  // Disabling the admin account blocks both refresh and /mcp access
+  sqlite.prepare("UPDATE users SET disabled = 1 WHERE id = ?").run("uid-owner-1");
+  const disabledRefresh = await worker.fetch(
+    new Request(`${ORIGIN}/oauth/token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", "CF-Connecting-IP": "198.51.100.64" },
+      body: new URLSearchParams({
+        grant_type: "refresh_token",
+        client_id: clientId,
+        refresh_token: okTokenJson.refresh_token,
+      }).toString(),
+    }),
+    env,
+    {}
+  );
+  assert.equal(disabledRefresh.status, 403);
+
+  const disabledMcp = await worker.fetch(
+    new Request(`${ORIGIN}/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+        Authorization: `Bearer ${refreshJson.access_token}`,
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }),
+    }),
+    env,
+    {}
+  );
+  assert.equal(disabledMcp.status, 403);
 });

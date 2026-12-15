@@ -522,11 +522,18 @@ function renderAuthorizeHtml(params: {
 </html>`;
 }
 
-function redirectWithOAuthError(redirectUri: string, state: string, error: string, description: string): Response {
+function redirectWithOAuthError(
+  redirectUri: string,
+  state: string,
+  error: string,
+  description: string,
+  issuer: string
+): Response {
   const url = new URL(redirectUri);
   url.searchParams.set("error", error);
   url.searchParams.set("error_description", description);
   if (state) url.searchParams.set("state", state);
+  url.searchParams.set("iss", issuer);
   return new Response(null, {
     status: 302,
     headers: {
@@ -743,6 +750,7 @@ function handleAuthServerMetadata(requestUrl: string): Response {
       code_challenge_methods_supported: ["S256"],
       token_endpoint_auth_methods_supported: ["none", "client_secret_post", "client_secret_basic"],
       revocation_endpoint_auth_methods_supported: ["none", "client_secret_post", "client_secret_basic"],
+      authorization_response_iss_parameter_supported: true,
       scopes_supported: [...MCP_OAUTH_SCOPES],
       service_documentation: `${origin}/mcp`,
     }),
@@ -893,7 +901,7 @@ async function validateAuthorizeParams(
   const clientId = (raw.client_id || "").trim();
   const redirectUri = (raw.redirect_uri || "").trim();
   const responseType = (raw.response_type || "").trim();
-  const state = (raw.state || "").trim();
+  const state = typeof raw.state === "string" ? raw.state : "";
   const codeChallenge = (raw.code_challenge || "").trim();
   const codeChallengeMethod = (raw.code_challenge_method || "").trim();
   const resource = (raw.resource || "").trim() || getProtectedResourceUrl(origin);
@@ -923,7 +931,7 @@ async function validateAuthorizeParams(
   if (responseType !== "code") {
     return { ok: false, canRedirect: true, redirectUri, state, error: "unsupported_response_type", description: "Only response_type=code is supported." };
   }
-  if (!state || state.length > 512) {
+  if (!state.trim() || state.length > 512) {
     return { ok: false, canRedirect: true, redirectUri, state, error: "invalid_request", description: "state parameter is required." };
   }
   if (codeChallengeMethod !== "S256") {
@@ -967,7 +975,7 @@ mcpOAuthRoutes.get("/oauth/authorize", async (c) => {
   const validated = await validateAuthorizeParams(c.env.DB, origin, query);
   if (!validated.ok) {
     if (validated.canRedirect && validated.redirectUri) {
-      return redirectWithOAuthError(validated.redirectUri, validated.state || "", validated.error, validated.description);
+      return redirectWithOAuthError(validated.redirectUri, validated.state || "", validated.error, validated.description, origin);
     }
     return oauthJsonError(400, validated.error, validated.description);
   }
@@ -1024,7 +1032,7 @@ mcpOAuthRoutes.post("/oauth/authorize", async (c) => {
   const validated = await validateAuthorizeParams(c.env.DB, origin, body);
   if (!validated.ok) {
     if (validated.canRedirect && validated.redirectUri) {
-      return redirectWithOAuthError(validated.redirectUri, validated.state || "", validated.error, validated.description);
+      return redirectWithOAuthError(validated.redirectUri, validated.state || "", validated.error, validated.description, origin);
     }
     return oauthJsonError(400, validated.error, validated.description);
   }
@@ -1035,7 +1043,7 @@ mcpOAuthRoutes.post("/oauth/authorize", async (c) => {
   }
 
   if ((body.action || "").trim().toLowerCase() === "deny") {
-    return redirectWithOAuthError(validated.redirectUri, validated.state, "access_denied", "The administrator denied the request.");
+    return redirectWithOAuthError(validated.redirectUri, validated.state, "access_denied", "The administrator denied the request.", origin);
   }
 
   const authHeader = c.req.header("Authorization") || "";
@@ -1100,6 +1108,7 @@ mcpOAuthRoutes.post("/oauth/authorize", async (c) => {
   const redirectUrl = new URL(validated.redirectUri);
   redirectUrl.searchParams.set("code", code);
   redirectUrl.searchParams.set("state", validated.state);
+  redirectUrl.searchParams.set("iss", origin);
 
   return new Response(null, {
     status: 302,
@@ -1250,8 +1259,12 @@ mcpOAuthRoutes.post("/oauth/token", async (c) => {
 
   if (grantType === "refresh_token") {
     const refreshToken = (body.refresh_token || "").trim();
+    const resource = (body.resource || "").trim();
     if (!refreshToken) {
       return oauthJsonError(400, "invalid_request", "refresh_token is required.");
+    }
+    if (resource && !isValidResourceIndicator(resource, origin)) {
+      return oauthJsonError(400, "invalid_target", "Token resource mismatch.");
     }
 
     const refreshHash = await sha256Hex(refreshToken);
@@ -1266,13 +1279,8 @@ mcpOAuthRoutes.post("/oauth/token", async (c) => {
     if (existing.client_id !== client.client_id) {
       return oauthJsonError(400, "invalid_grant", "refresh_token belongs to another client.");
     }
-    if (existing.rotated_at !== null || existing.revoked_at !== null) {
-      // Refresh token reuse / replay detected: revoke the entire token family.
-      await c.env.DB
-        .prepare("UPDATE mcp_oauth_tokens SET revoked_at = COALESCE(revoked_at, ?) WHERE token_family_id = ?")
-        .bind(now, existing.token_family_id)
-        .run();
-      return oauthJsonError(400, "invalid_grant", "Refresh token has been revoked or already rotated.");
+    if (existing.revoked_at !== null) {
+      return oauthJsonError(400, "invalid_grant", "Refresh token has been revoked.");
     }
     if (existing.refresh_expires_at <= now) {
       return oauthJsonError(400, "invalid_grant", "Refresh token expired.");
@@ -1299,23 +1307,20 @@ mcpOAuthRoutes.post("/oauth/token", async (c) => {
     }
 
     const newAccessToken = generateOpaqueToken("eve_at_", 32);
-    const newRefreshToken = generateOpaqueToken("eve_rt_", 32);
-    const [newAccessHash, newRefreshHash] = await Promise.all([
-      sha256Hex(newAccessToken),
-      sha256Hex(newRefreshToken),
-    ]);
+    const newAccessHash = await sha256Hex(newAccessToken);
+    const extendedRefreshExpiry = now + REFRESH_TOKEN_TTL_MS;
 
-    // Atomically rotate the old token and insert its replacement in a single D1 transaction.
-    // `WHERE changes() = 1` guarantees no replacement row is inserted if another request
-    // won the rotation race, and any insert failure rolls back the UPDATE cleanly.
+    // Google Persistent Linking: preserve the persistent refresh_token and extend its
+    // sliding expiration window, while atomically minting a new access_token row in the same
+    // token_family_id only if the anchor row remains unrevoked and unexpired.
     let batchResults: D1Result[];
     try {
       batchResults = await c.env.DB.batch([
         c.env.DB
           .prepare(
-            "UPDATE mcp_oauth_tokens SET rotated_at = ?, revoked_at = ? WHERE id = ? AND rotated_at IS NULL AND revoked_at IS NULL"
+            "UPDATE mcp_oauth_tokens SET refresh_expires_at = ? WHERE id = ? AND revoked_at IS NULL AND refresh_expires_at > ?"
           )
-          .bind(now, now, existing.id),
+          .bind(extendedRefreshExpiry, existing.id, now),
         c.env.DB
           .prepare(
             `INSERT INTO mcp_oauth_tokens (
@@ -1323,7 +1328,7 @@ mcpOAuthRoutes.post("/oauth/token", async (c) => {
               access_token_hash, refresh_token_hash, access_expires_at, refresh_expires_at,
               rotated_at, revoked_at, created_at
             )
-            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?
+            SELECT ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, NULL, ?
             WHERE changes() = 1`
           )
           .bind(
@@ -1335,25 +1340,19 @@ mcpOAuthRoutes.post("/oauth/token", async (c) => {
             requestedScope.scopeString,
             existing.resource,
             newAccessHash,
-            newRefreshHash,
             now + ACCESS_TOKEN_TTL_MS,
-            now + REFRESH_TOKEN_TTL_MS,
+            extendedRefreshExpiry,
             now
           ),
       ]);
     } catch {
-      return oauthJsonError(503, "server_error", "Token rotation could not be completed. Please retry.");
+      return oauthJsonError(503, "server_error", "Token refresh could not be completed. Please retry.");
     }
 
-    const rotatedChanges = Number(batchResults?.[0]?.meta?.changes || 0);
+    const updatedChanges = Number(batchResults?.[0]?.meta?.changes || 0);
     const insertedChanges = Number(batchResults?.[1]?.meta?.changes || 0);
-    if (rotatedChanges !== 1 || insertedChanges !== 1) {
-      // Concurrent refresh / replay detected: revoke the entire token family, including any newly issued token.
-      await c.env.DB
-        .prepare("UPDATE mcp_oauth_tokens SET revoked_at = COALESCE(revoked_at, ?) WHERE token_family_id = ?")
-        .bind(now, existing.token_family_id)
-        .run();
-      return oauthJsonError(400, "invalid_grant", "Refresh token has been revoked or already rotated.");
+    if (updatedChanges !== 1 || insertedChanges !== 1) {
+      return oauthJsonError(400, "invalid_grant", "Refresh token has been revoked or expired.");
     }
 
     return new Response(
@@ -1361,7 +1360,7 @@ mcpOAuthRoutes.post("/oauth/token", async (c) => {
         access_token: newAccessToken,
         token_type: "Bearer",
         expires_in: Math.floor(ACCESS_TOKEN_TTL_MS / 1000),
-        refresh_token: newRefreshToken,
+        refresh_token: refreshToken,
         scope: requestedScope.scopeString,
       }),
       {
@@ -1392,12 +1391,27 @@ mcpOAuthRoutes.post("/oauth/revoke", async (c) => {
   if (token) {
     const tokenHash = await sha256Hex(token);
     const now = Date.now();
-    await c.env.DB
+    const matched = await c.env.DB
       .prepare(
-        "UPDATE mcp_oauth_tokens SET revoked_at = COALESCE(revoked_at, ?) WHERE client_id = ? AND (access_token_hash = ? OR refresh_token_hash = ?)"
+        "SELECT id, token_family_id, refresh_token_hash FROM mcp_oauth_tokens WHERE client_id = ? AND (access_token_hash = ? OR refresh_token_hash = ?) LIMIT 1"
       )
-      .bind(now, clientAuth.client.client_id, tokenHash, tokenHash)
-      .run();
+      .bind(clientAuth.client.client_id, tokenHash, tokenHash)
+      .first<{ id: string; token_family_id: string; refresh_token_hash: string | null }>();
+
+    if (matched) {
+      if (matched.refresh_token_hash === tokenHash) {
+        // Revoking a persistent refresh token revokes the entire token family (all derived access tokens).
+        await c.env.DB
+          .prepare("UPDATE mcp_oauth_tokens SET revoked_at = COALESCE(revoked_at, ?) WHERE client_id = ? AND token_family_id = ?")
+          .bind(now, clientAuth.client.client_id, matched.token_family_id)
+          .run();
+      } else {
+        await c.env.DB
+          .prepare("UPDATE mcp_oauth_tokens SET revoked_at = COALESCE(revoked_at, ?) WHERE client_id = ? AND id = ?")
+          .bind(now, clientAuth.client.client_id, matched.id)
+          .run();
+      }
+    }
   }
 
   return new Response(null, {

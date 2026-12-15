@@ -3,6 +3,10 @@
 > **Archive Notice:** Historical ledger prior to Mission R1 (plus archived post-R1 missions). Live project state lives in [`EVE_PROJECT_STATE.md`](../../EVE_PROJECT_STATE.md). Legacy root `app/`, `functions/`, and Firestore were retired in `2ce9dc94`; the authoritative stack is `android/` + Firebase Auth/FCM + `backend/` (Cloudflare Worker + D1).
 
 ## Archived Post-R1 Missions
+- **`ANNOUNCEMENTS NATIVE POLISH`** (`38bf12e9`..`d95a6066`, CI [47850822833](https://github.com/vishu762701/eve-app/actions/runs/47850822833)):
+  - `38bf12e9`: SWR fast-path paints cached empty (`0`-msg) & in-memory snapshots immediately; reopens run silent `/events?after=` delta + `persistSwrState`.
+  - `955928de`: `ChatActivity` settles `endReached` on virtual `isEnd`, renames `Theme`/`Stamps`, shows native `Clear history` + `AlertsCreator`, adds student `dp(18)` bottom pad & hides `✓✓`.
+  - `f82622f1`+`d95a6066`: Added Robolectric & backend (`461/461`) tests; fixed `JAVA_EVE` (`EveVirtualRoomsPhaseATest.java:767`) via `createStatusDrawableParams(MessageObject)`.
 - **`ANNOUNCEMENTS CHANNEL NATIVE PARITY`** (`f4411394`..`16527faa`, CI [47970215651](https://github.com/vishu762701/eve-app/actions/runs/47970215651)):
   - Channel bottom bar (`Search`+`Mute/Unmute`), hidden share arrow/MTProto forward guard, `ThanosEffect` clear history, multi-user reaction diff & optimistic `wasJustSent`.
 - **`ADMIN CONTROL CENTER & CONFIG SUITE POLISH`** (`9069c227`..`04d42e4c`):

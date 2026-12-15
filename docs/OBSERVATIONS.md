@@ -31,3 +31,5 @@ OBS-29 | android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminC
 OBS-30 | android/TMessagesProj/src/main/java/org/telegram/ui/Adapters/DialogsAdapter.java:168 | setHasStableIds(true) remains commented out while ItemInternal computes stableId | open | 7-Fix Polish
 OBS-31 | android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminConfigSubScreens.java:44 | Unused Switch import remains in EveAdminConfigSubScreens | open | Admin Page 1 Overhaul
 OBS-32 | android/TMessagesProj/src/main/AndroidManifest.xml:412 | NotificationImageProvider exists in messenger/ but has no <provider> manifest entry | open | Admin Page 1 Overhaul
+OBS-33 | backend/src/mcp/mcpHandler.ts:51 | Legacy verifyMcpSecret export has 0 callers after verifyMcpAuth replaced it | open | Gemini MCP OAuth Fix
+OBS-34 | backend/src/mcp/mcpOAuth.ts:1049-1079 | Browser consent POST failures (wrong Google account/unverified email) return JSON 401/403 instead of re-rendering HTML consent error | open | Gemini MCP OAuth Fix
