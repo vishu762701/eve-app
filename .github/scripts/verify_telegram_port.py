@@ -159,7 +159,7 @@ def validate_manifest_structure(manifest):
         if not eve_sha or len(eve_sha) != 64:
             errors.append(f"File '{path}' missing valid 64-char 'eve_sha256'")
 
-        if mode in ("VERBATIM", "CUT", "TRANSPLANT") or (mode == "SHIM" and f.get("upstream_path")):
+        if mode in ("VERBATIM", "CUT", "SHIM", "TRANSPLANT"):
             up_path = f.get("upstream_path")
             if not up_path or not isinstance(up_path, str):
                 errors.append(f"File '{path}' (mode {mode}) missing 'upstream_path'")
@@ -167,16 +167,51 @@ def validate_manifest_structure(manifest):
                 errors.append(f"File '{path}' upstream_path contains illegal traversal")
 
             up_sha = f.get("upstream_sha256")
-            if not up_sha or len(up_sha) != 64:
+            if not up_sha or not isinstance(up_sha, str) or len(up_sha) != 64:
                 errors.append(f"File '{path}' (mode {mode}) missing valid 'upstream_sha256'")
 
             if mode == "TRANSPLANT" and isinstance(up_path, str):
                 transplant_paths[path] = up_path
                 if not f.get("reason"):
                     errors.append(f"File '{path}' (mode {mode}) missing 'reason'")
-        elif mode in ("NEW", "COMPOSED") or (mode == "SHIM" and not f.get("upstream_path")):
+
+            if mode in ("CUT", "SHIM"):
+                if not f.get("reason"):
+                    errors.append(f"File '{path}' (mode {mode}) missing 'reason'")
+                prov_status = f.get("provenance_status")
+                if prov_status is not None and prov_status not in ("verified", "unverified"):
+                    errors.append(
+                        f"File '{path}' (mode {mode}) has invalid provenance_status '{prov_status}'"
+                    )
+                source_blocks = f.get("source_blocks")
+                if prov_status != "unverified":
+                    if not isinstance(source_blocks, list) or len(source_blocks) == 0:
+                        errors.append(
+                            f"File '{path}' (mode {mode}) missing non-empty 'source_blocks' provenance evidence"
+                        )
+                    else:
+                        for sb_idx, sb in enumerate(source_blocks):
+                            if not isinstance(sb, dict):
+                                errors.append(f"File '{path}' source_blocks[{sb_idx}] is not an object")
+                                continue
+                            for req in ("upstream_lines", "target_lines", "sha256"):
+                                val = sb.get(req)
+                                if not val or not isinstance(val, str):
+                                    errors.append(
+                                        f"File '{path}' source_blocks[{sb_idx}] missing valid '{req}'"
+                                    )
+                            sb_sha = sb.get("sha256")
+                            if isinstance(sb_sha, str) and not re.fullmatch(r"[0-9a-f]{64}", sb_sha):
+                                errors.append(
+                                    f"File '{path}' source_blocks[{sb_idx}] has invalid 'sha256'"
+                                )
+        elif mode in ("NEW", "COMPOSED"):
             if not f.get("reason"):
                 errors.append(f"File '{path}' (mode {mode}) missing 'reason'")
+            if f.get("upstream_path") is not None or f.get("upstream_sha256") is not None or f.get("source_blocks") is not None:
+                errors.append(
+                    f"File '{path}' (mode {mode}) must remain separate from upstream-derived provenance fields"
+                )
 
     blocks = manifest.get("blocks")
     if not isinstance(blocks, list):
@@ -246,11 +281,16 @@ def verify_manifest_files(repo_root, upstream_root, manifest):
                 f"actual={actual_eve_sha}, expected={expected_eve_sha}"
             )
 
-        if mode in ("NEW", "COMPOSED") or not f.get("upstream_path"):
+        if mode in ("NEW", "COMPOSED"):
             continue
 
-        up_rel = f["upstream_path"]
-        expected_up_sha = f["upstream_sha256"]
+        up_rel = f.get("upstream_path")
+        expected_up_sha = f.get("upstream_sha256")
+        if not up_rel or not expected_up_sha:
+            errors.append(
+                f"File '{rel_path}' (mode {mode}) missing upstream reference ('upstream_path' / 'upstream_sha256')"
+            )
+            continue
         up_abs = os.path.join(upstream_root, up_rel)
 
         if not os.path.isfile(up_abs):
@@ -277,10 +317,167 @@ def verify_manifest_files(repo_root, upstream_root, manifest):
                 )
 
         elif mode in ("CUT", "SHIM", "TRANSPLANT"):
-            # Verify difference exists and is recorded
             if actual_eve_sha == actual_up_sha:
                 errors.append(
                     f"File labeled as '{mode}' is byte-identical to upstream (should be VERBATIM): '{rel_path}'"
+                )
+            if mode in ("CUT", "SHIM"):
+                if f.get("provenance_status") == "unverified":
+                    errors.append(
+                        f"Unverified source provenance for {mode} file '{rel_path}': cannot accept unmapped file"
+                    )
+                elif not isinstance(f.get("source_blocks"), list) or len(f.get("source_blocks")) == 0:
+                    errors.append(
+                        f"{mode} file '{rel_path}' lacks 'source_blocks' evidence (hash difference alone does not prove derivation)"
+                    )
+
+    return errors
+
+
+def _parse_line_range(lines_spec, total_lines):
+    """Parse a 1-based inclusive 'start-end' or 'line' spec and validate bounds."""
+    if not isinstance(lines_spec, str) or not re.fullmatch(r"\d+(?:-\d+)?", lines_spec):
+        return None, f"malformed lines specification: '{lines_spec}'"
+    parts = lines_spec.split("-")
+    start = int(parts[0])
+    end = int(parts[1]) if len(parts) > 1 else start
+    if start < 1 or end > total_lines or start > end:
+        return None, f"line range out of bounds: {lines_spec} (file has {total_lines} lines)"
+    return (start, end), None
+
+
+def verify_cut_shim_provenance(repo_root, upstream_root, manifest):
+    """Verify exact retained upstream source blocks, ranges, hashes, and sufficiency for CUT/SHIM files."""
+    errors = []
+    for f in manifest.get("files", []):
+        if not isinstance(f, dict):
+            continue
+        mode = f.get("mode")
+        if mode not in ("CUT", "SHIM"):
+            continue
+
+        rel_path = f.get("path", "<unknown>")
+        if f.get("provenance_status") == "unverified":
+            errors.append(
+                f"Unverified source provenance for {mode} file '{rel_path}': explicit source mapping could not be established"
+            )
+            continue
+        if f.get("provenance_status") not in (None, "verified"):
+            errors.append(
+                f"{mode} file '{rel_path}' has invalid provenance_status '{f.get('provenance_status')}'"
+            )
+            continue
+
+        up_rel = f.get("upstream_path")
+        if not up_rel or not isinstance(up_rel, str):
+            errors.append(f"{mode} file '{rel_path}' missing 'upstream_path'")
+            continue
+
+        target_path = os.path.join(repo_root, rel_path)
+        up_path = os.path.join(upstream_root, up_rel)
+        if not os.path.isfile(target_path):
+            errors.append(f"{mode} target file missing: '{rel_path}'")
+            continue
+        if not os.path.isfile(up_path):
+            errors.append(f"{mode} upstream file missing: '{up_rel}' (for '{rel_path}')")
+            continue
+
+        source_blocks = f.get("source_blocks")
+        if not isinstance(source_blocks, list) or len(source_blocks) == 0:
+            errors.append(f"{mode} file '{rel_path}' missing 'source_blocks' provenance evidence")
+            continue
+
+        with open(up_path, "rb") as uf:
+            u_lines = uf.readlines()
+        with open(target_path, "rb") as tf:
+            t_lines = tf.readlines()
+
+        target_non_ws = sum(1 for ln in t_lines if ln.strip())
+        if target_non_ws == 0:
+            errors.append(f"{mode} file '{rel_path}' has no non-whitespace content")
+            continue
+
+        min_block_non_ws = min(3, target_non_ws)
+        seen_target_ranges = []
+        retained_non_ws = 0
+        max_block_non_ws = 0
+        file_has_error = False
+
+        for sb_idx, sb in enumerate(source_blocks):
+            if not isinstance(sb, dict):
+                errors.append(f"{mode} '{rel_path}' source_blocks[{sb_idx}] is not an object")
+                file_has_error = True
+                continue
+
+            u_range, u_err = _parse_line_range(sb.get("upstream_lines"), len(u_lines))
+            if u_err:
+                errors.append(f"{mode} '{rel_path}' source_blocks[{sb_idx}] upstream {u_err}")
+                file_has_error = True
+                continue
+
+            t_range, t_err = _parse_line_range(sb.get("target_lines"), len(t_lines))
+            if t_err:
+                errors.append(f"{mode} '{rel_path}' source_blocks[{sb_idx}] target {t_err}")
+                file_has_error = True
+                continue
+
+            u_start, u_end = u_range
+            t_start, t_end = t_range
+            if (u_end - u_start) != (t_end - t_start):
+                errors.append(
+                    f"{mode} '{rel_path}' source_blocks[{sb_idx}] line count mismatch: "
+                    f"upstream {sb['upstream_lines']} vs target {sb['target_lines']}"
+                )
+                file_has_error = True
+                continue
+
+            if any(not (t_end < prev_s or t_start > prev_e) for prev_s, prev_e in seen_target_ranges):
+                errors.append(
+                    f"{mode} '{rel_path}' source_blocks[{sb_idx}] overlaps earlier target range {sb['target_lines']}"
+                )
+                file_has_error = True
+                continue
+            seen_target_ranges.append((t_start, t_end))
+
+            u_bytes = b"".join(u_lines[u_start - 1 : u_end])
+            t_bytes = b"".join(t_lines[t_start - 1 : t_end])
+            actual_hash = hashlib.sha256(u_bytes).hexdigest()
+            expected_hash = sb.get("sha256")
+            if actual_hash != expected_hash:
+                errors.append(
+                    f"{mode} '{rel_path}' source_blocks[{sb_idx}] ({up_rel}:{sb['upstream_lines']}) "
+                    f"hash mismatch: actual={actual_hash}, expected={expected_hash}"
+                )
+                file_has_error = True
+                continue
+
+            if t_bytes != u_bytes:
+                errors.append(
+                    f"{mode} '{rel_path}' source_blocks[{sb_idx}] retained bytes at target:{sb['target_lines']} "
+                    f"do not match upstream {up_rel}:{sb['upstream_lines']}"
+                )
+                file_has_error = True
+                continue
+
+            blk_non_ws = sum(1 for ln in u_lines[u_start - 1 : u_end] if ln.strip())
+            if blk_non_ws < min_block_non_ws:
+                errors.append(
+                    f"{mode} '{rel_path}' source_blocks[{sb_idx}] is too trivial ({blk_non_ws} non-whitespace lines < {min_block_non_ws})"
+                )
+                file_has_error = True
+                continue
+
+            retained_non_ws += blk_non_ws
+            if blk_non_ws > max_block_non_ws:
+                max_block_non_ws = blk_non_ws
+
+        if not file_has_error:
+            min_retained = min(5, target_non_ws)
+            retained_ratio = retained_non_ws / target_non_ws
+            if retained_non_ws < min_retained or max_block_non_ws < min_block_non_ws or retained_ratio < 0.15:
+                errors.append(
+                    f"{mode} '{rel_path}' fails derivation sufficiency: retained={retained_non_ws}/{target_non_ws} "
+                    f"non-whitespace lines ({retained_ratio:.1%}), max_block={max_block_non_ws}"
                 )
 
     return errors
@@ -304,22 +501,14 @@ def verify_blocks(repo_root, upstream_root, manifest):
             errors.append(f"Block #{idx} target file missing: '{b['target_path']}'")
             continue
 
-        try:
-            parts = lines_spec.split("-")
-            start = int(parts[0])
-            end = int(parts[1]) if len(parts) > 1 else start
-        except ValueError:
-            errors.append(f"Block #{idx} malformed lines specification: '{lines_spec}'")
-            continue
-
         with open(up_path, "rb") as uf:
             ulines = uf.readlines()
 
-        if start < 1 or end > len(ulines) or start > end:
-            errors.append(
-                f"Block #{idx} line range out of bounds: {lines_spec} (file has {len(ulines)} lines)"
-            )
+        parsed, err = _parse_line_range(lines_spec, len(ulines))
+        if err:
+            errors.append(f"Block #{idx} {err}")
             continue
+        start, end = parsed
 
         block_bytes = b"".join(ulines[start - 1:end])
         actual_block_hash = hashlib.sha256(block_bytes).hexdigest()
@@ -609,6 +798,32 @@ def run_verification(repo_root, upstream_root):
             print(f"  - {err}")
         return 1
     print(f"✓ Verified {len(manifest.get('blocks', []))} transplanted blocks byte-identically.")
+
+    # 4b. CUT/SHIM source-block provenance check
+    cut_shim_errors = verify_cut_shim_provenance(repo_root, upstream_root, manifest)
+    if cut_shim_errors:
+        print(f"ERROR: CUT/SHIM provenance verification failed with {len(cut_shim_errors)} error(s):")
+        for err in cut_shim_errors:
+            print(f"  - {err}")
+        return 1
+    cut_shim_files = [
+        f for f in manifest.get("files", [])
+        if isinstance(f, dict) and f.get("mode") in ("CUT", "SHIM")
+    ]
+    total_source_blocks = sum(len(f.get("source_blocks", [])) for f in cut_shim_files)
+    verbatim_count = sum(
+        1 for f in manifest.get("files", [])
+        if isinstance(f, dict) and f.get("mode") == "VERBATIM"
+    )
+    transplant_count = sum(
+        1 for f in manifest.get("files", [])
+        if isinstance(f, dict) and f.get("mode") == "TRANSPLANT"
+    )
+    print(
+        f"✓ Verified CUT/SHIM source-block provenance for {len(cut_shim_files)} files "
+        f"({total_source_blocks} retained blocks); total source-derived files verified: "
+        f"{verbatim_count + len(cut_shim_files) + transplant_count}."
+    )
 
     # 5. Coverage check
     cov_errors = verify_repo_coverage(repo_root, manifest)

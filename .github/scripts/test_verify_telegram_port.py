@@ -20,6 +20,7 @@ from verify_telegram_port import (
     validate_manifest_structure,
     verify_admin_ui_purity,
     verify_blocks,
+    verify_cut_shim_provenance,
     verify_manifest_files,
     verify_repo_coverage,
 )
@@ -447,6 +448,192 @@ class TestTelegramPortVerifier(unittest.TestCase):
         self.assertIn("UI debt regression for 'custom_view_subclass_count'", joined)
         self.assertIn("android.widget.ProgressBar", joined)
         self.assertIn("UI debt regression for 'legacy_progress_bar_files'", joined)
+
+    def _add_cut_or_shim_fixture(self, mode, rel_name, up_content, target_content, source_blocks, provenance_status="verified", base_manifest=None):
+        up_rel = f"TMessagesProj/src/main/java/org/telegram/{rel_name}"
+        repo_rel = f"android/{up_rel}"
+        up_abs = os.path.join(self.upstream_root, up_rel)
+        repo_abs = os.path.join(self.repo_root, repo_rel)
+        os.makedirs(os.path.dirname(up_abs), exist_ok=True)
+        os.makedirs(os.path.dirname(repo_abs), exist_ok=True)
+        with open(up_abs, "w", encoding="utf-8") as f:
+            f.write(up_content)
+        with open(repo_abs, "w", encoding="utf-8") as f:
+            f.write(target_content)
+
+        manifest = json.loads(json.dumps(base_manifest if base_manifest is not None else self.valid_manifest))
+        rec = {
+            "path": repo_rel,
+            "upstream_path": up_rel,
+            "upstream_sha256": sha256_text(up_content),
+            "mode": mode,
+            "reason": f"{mode} test fixture",
+            "eve_sha256": sha256_text(target_content),
+        }
+        if provenance_status is not None:
+            rec["provenance_status"] = provenance_status
+        if source_blocks is not None:
+            rec["source_blocks"] = source_blocks
+        manifest["files"].append(rec)
+        with open(os.path.join(self.repo_root, "PORT_MANIFEST.json"), "w", encoding="utf-8") as f:
+            json.dump(manifest, f)
+        return manifest, repo_rel
+
+    def test_valid_cut_and_shim_source_blocks_pass(self):
+        up_lines = [
+            "package org.telegram;\n",
+            "public class Derived {\n",
+            "    private final int a = 1;\n",
+            "    private final int b = 2;\n",
+            "    private final int c = 3;\n",
+            "    public int sum() {\n",
+            "        return a + b + c;\n",
+            "    }\n",
+            "}\n",
+        ]
+        up_content = "".join(up_lines)
+        cut_content = "".join(up_lines[:5] + ["}\n"])
+        block_bytes = "".join(up_lines[:5]).encode("utf-8")
+        cut_blocks = [
+            {
+                "upstream_lines": "1-5",
+                "target_lines": "1-5",
+                "sha256": hashlib.sha256(block_bytes).hexdigest(),
+            }
+        ]
+        manifest, _ = self._add_cut_or_shim_fixture("CUT", "DerivedCut.java", up_content, cut_content, cut_blocks)
+        self.assertEqual(validate_manifest_structure(manifest), [])
+        self.assertEqual(verify_manifest_files(self.repo_root, self.upstream_root, manifest), [])
+        self.assertEqual(verify_cut_shim_provenance(self.repo_root, self.upstream_root, manifest), [])
+        self.assertEqual(run_verification(self.repo_root, self.upstream_root), 0)
+
+        shim_content = "".join(up_lines[:5] + ["    public int eveHook() { return 99; }\n", "}\n"])
+        manifest2, _ = self._add_cut_or_shim_fixture(
+            "SHIM", "DerivedShim.java", up_content, shim_content, cut_blocks, base_manifest=manifest
+        )
+        self.assertEqual(validate_manifest_structure(manifest2), [])
+        self.assertEqual(verify_manifest_files(self.repo_root, self.upstream_root, manifest2), [])
+        self.assertEqual(verify_cut_shim_provenance(self.repo_root, self.upstream_root, manifest2), [])
+        self.assertEqual(run_verification(self.repo_root, self.upstream_root), 0)
+
+    def test_unrelated_replacement_content_cannot_pass_as_cut_or_shim(self):
+        up_lines = [
+            "package org.telegram;\n",
+            "public class UpstreamOrig {\n",
+            "    private int x = 10;\n",
+            "    private int y = 20;\n",
+            "    private int z = 30;\n",
+            "    public int compute() { return x + y + z; }\n",
+            "}\n",
+        ]
+        up_content = "".join(up_lines)
+        unrelated_content = (
+            "package org.telegram;\n"
+            "public class CompletelyUnrelated {\n"
+            "    public String hello() { return \"unrelated\"; }\n"
+            "    public int other() { return 12345; }\n"
+            "    public void noop() {}\n"
+            "}\n"
+        )
+        valid_up_block_hash = hashlib.sha256("".join(up_lines[1:6]).encode("utf-8")).hexdigest()
+
+        for mode in ("CUT", "SHIM"):
+            # 1. Merely differing hashes without source_blocks fails structure, file, provenance, and full run
+            manifest_no_blocks, _ = self._add_cut_or_shim_fixture(
+                mode, f"NoBlocks{mode}.java", up_content, unrelated_content, None, provenance_status=None
+            )
+            self.assertTrue(any("source_blocks" in e for e in validate_manifest_structure(manifest_no_blocks)))
+            self.assertTrue(any("source_blocks" in e for e in verify_manifest_files(self.repo_root, self.upstream_root, manifest_no_blocks)))
+            self.assertTrue(any("source_blocks" in e for e in verify_cut_shim_provenance(self.repo_root, self.upstream_root, manifest_no_blocks)))
+            self.assertNotEqual(run_verification(self.repo_root, self.upstream_root), 0)
+
+            # 2. Forged source_blocks pointing to real upstream hash fails target byte comparison
+            forged_blocks = [
+                {
+                    "upstream_lines": "2-6",
+                    "target_lines": "2-6",
+                    "sha256": valid_up_block_hash,
+                }
+            ]
+            manifest_forged, _ = self._add_cut_or_shim_fixture(
+                mode, f"Forged{mode}.java", up_content, unrelated_content, forged_blocks
+            )
+            errs = verify_cut_shim_provenance(self.repo_root, self.upstream_root, manifest_forged)
+            self.assertTrue(any("do not match upstream" in e for e in errs))
+            self.assertNotEqual(run_verification(self.repo_root, self.upstream_root), 0)
+
+            # 3. Trivial 1-line boilerplate match ('package org.telegram;') fails derivation sufficiency
+            trivial_blocks = [
+                {
+                    "upstream_lines": "1-1",
+                    "target_lines": "1-1",
+                    "sha256": hashlib.sha256(up_lines[0].encode("utf-8")).hexdigest(),
+                }
+            ]
+            manifest_trivial, _ = self._add_cut_or_shim_fixture(
+                mode, f"Trivial{mode}.java", up_content, unrelated_content, trivial_blocks
+            )
+            errs = verify_cut_shim_provenance(self.repo_root, self.upstream_root, manifest_trivial)
+            self.assertTrue(any("too trivial" in e for e in errs))
+            self.assertNotEqual(run_verification(self.repo_root, self.upstream_root), 0)
+
+    def test_unverified_and_overlapping_and_insufficient_ratio_cut_shim_fail(self):
+        up_lines = [f"    int line{i} = {i};\n" for i in range(1, 31)]
+        up_content = "".join(up_lines)
+        # Target has 5 retained lines and 35 unrelated lines (5/40 = 12.5% < 15%)
+        target_lines = up_lines[:5] + [f"    int custom{i} = {i};\n" for i in range(1, 36)]
+        target_content = "".join(target_lines)
+        blk_hash = hashlib.sha256("".join(up_lines[:5]).encode("utf-8")).hexdigest()
+
+        # Insufficient ratio fails
+        manifest_low_ratio, _ = self._add_cut_or_shim_fixture(
+            "SHIM",
+            "LowRatio.java",
+            up_content,
+            target_content,
+            [{"upstream_lines": "1-5", "target_lines": "1-5", "sha256": blk_hash}],
+        )
+        errs = verify_cut_shim_provenance(self.repo_root, self.upstream_root, manifest_low_ratio)
+        self.assertTrue(any("derivation sufficiency" in e for e in errs))
+
+        # Overlapping target ranges cannot inflate retention
+        manifest_overlap, _ = self._add_cut_or_shim_fixture(
+            "SHIM",
+            "Overlap.java",
+            up_content,
+            target_content,
+            [
+                {"upstream_lines": "1-5", "target_lines": "1-5", "sha256": blk_hash},
+                {"upstream_lines": "1-5", "target_lines": "1-5", "sha256": blk_hash},
+            ],
+        )
+        errs = verify_cut_shim_provenance(self.repo_root, self.upstream_root, manifest_overlap)
+        self.assertTrue(any("overlaps earlier target range" in e for e in errs))
+
+        # Explicitly unverified file is rejected and never accepted as complete provenance
+        manifest_unverified, _ = self._add_cut_or_shim_fixture(
+            "CUT",
+            "Unverified.java",
+            up_content,
+            target_content,
+            [],
+            provenance_status="unverified",
+        )
+        self.assertTrue(any("Unverified source provenance" in e for e in verify_cut_shim_provenance(self.repo_root, self.upstream_root, manifest_unverified)))
+        self.assertNotEqual(run_verification(self.repo_root, self.upstream_root), 0)
+
+    def test_shim_requires_upstream_and_new_composed_stay_separate(self):
+        # SHIM without upstream_path must fail structure validation
+        bad_shim = json.loads(json.dumps(self.valid_manifest))
+        bad_shim["files"][1]["mode"] = "SHIM"
+        self.assertTrue(any("missing 'upstream_path'" in e for e in validate_manifest_structure(bad_shim)))
+
+        # COMPOSED / NEW with upstream_path or source_blocks must fail structure validation
+        for mode in ("COMPOSED", "NEW"):
+            bad = json.loads(json.dumps(self.valid_manifest))
+            bad["files"][1]["mode"] = mode
+            bad["files"][1]["upstream_path"] = self.up_file_rel
+            self.assertTrue(any("separate from upstream-derived provenance" in e for e in validate_manifest_structure(bad)))
 
 
 if __name__ == "__main__":
