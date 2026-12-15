@@ -1567,3 +1567,54 @@ test("Google Gemini DCR, PKCE validation, Persistent Linking refresh, and author
   );
   assert.equal(disabledMcp.status, 403);
 });
+
+test("Google Gemini long OAuth state (>512 chars) renders consent page instead of 302 error", async () => {
+  const { env } = createOAuthTestEnv();
+  const redirectUri = "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-a13b9dd84672ff1e2b84f21b";
+
+  const regRes = await worker.fetch(
+    new Request(`${ORIGIN}/oauth/register`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "CF-Connecting-IP": "198.51.100.70" },
+      body: JSON.stringify({
+        client_name: "Gemini Long State Client",
+        redirect_uris: [redirectUri],
+        token_endpoint_auth_method: "none",
+      }),
+    }),
+    env,
+    {}
+  );
+  assert.equal(regRes.status, 201);
+  const { client_id: clientId } = await regRes.json();
+
+  const verifier = "long-state-pkce-verifier-0123456789abcdefghijklmnopqrstuvwxyz";
+  const challenge = await sha256Base64Url(verifier);
+  const longState = "gstate_".concat("a".repeat(1024));
+
+  const okAuth = await worker.fetch(
+    new Request(
+      `${ORIGIN}/oauth/authorize?client_id=${encodeURIComponent(clientId)}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=code&state=${encodeURIComponent(longState)}&code_challenge=${encodeURIComponent(challenge)}&code_challenge_method=S256&scope=${encodeURIComponent("mcp:exams.read mcp:tests.draft")}&resource=${encodeURIComponent(`${ORIGIN}/mcp`)}`,
+      { headers: { "CF-Connecting-IP": "198.51.100.71" } }
+    ),
+    env,
+    {}
+  );
+  assert.equal(okAuth.status, 200);
+  const html = await okAuth.text();
+  assert.ok(html.includes(longState));
+
+  const oversizedState = "x".repeat(4097);
+  const tooLongAuth = await worker.fetch(
+    new Request(
+      `${ORIGIN}/oauth/authorize?client_id=${encodeURIComponent(clientId)}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=code&state=${encodeURIComponent(oversizedState)}&code_challenge=${encodeURIComponent(challenge)}&code_challenge_method=S256`,
+      { headers: { "CF-Connecting-IP": "198.51.100.72" } }
+    ),
+    env,
+    {}
+  );
+  assert.equal(tooLongAuth.status, 302);
+  const errLoc = new URL(tooLongAuth.headers.get("location"));
+  assert.equal(errLoc.searchParams.get("error"), "invalid_request");
+  assert.equal(errLoc.searchParams.get("iss"), ORIGIN);
+});
