@@ -146,7 +146,7 @@ export function getProtectedResourceMetadataUrl(origin: string): string {
 export function isAllowedGoogleRedirectUri(rawUri: string): boolean {
   if (typeof rawUri !== "string") return false;
   const trimmed = rawUri.trim();
-  if (!trimmed || trimmed.length > 512 || trimmed.includes("*")) return false;
+  if (!trimmed || trimmed.length > 1024 || trimmed.includes("*")) return false;
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
@@ -923,7 +923,7 @@ async function validateAuthorizeParams(
   if (responseType !== "code") {
     return { ok: false, canRedirect: true, redirectUri, state, error: "unsupported_response_type", description: "Only response_type=code is supported." };
   }
-  if (!state || state.length > 512) {
+  if (!state || state.length > 4096) {
     return { ok: false, canRedirect: true, redirectUri, state, error: "invalid_request", description: "state parameter is required." };
   }
   if (codeChallengeMethod !== "S256") {
