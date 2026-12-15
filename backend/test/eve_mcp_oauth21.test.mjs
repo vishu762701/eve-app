@@ -1102,3 +1102,77 @@ test("OAuth consent fails closed when FIREBASE_WEB_API_KEY or FIREBASE_PROJECT_I
   assert.ok(!missingProjectHtml.includes("firebase.initializeApp("));
   assert.ok(!missingProjectHtml.includes("eve-fb0e3"));
 });
+
+test("Google Account Linking compatibility: accepts long OAuth state (>512 chars) and rejects >4096 chars", async (t) => {
+  const { sqlite, d1 } = isolatedD1();
+  seedData(sqlite);
+  const env = makeEnv(d1);
+  const { jwks, signIdToken } = await getTestFirebaseRsa();
+  mockGoogleJwks(t, jwks);
+
+  const { client_id: clientId } = await registerPublicClient(env, "198.51.100.40");
+  const ownerToken = await signIdToken({ uid: "uid-owner-1", email: "owner@eve.app" });
+
+  const codeVerifier = "verifier_long_state_google_account_linking_0123456789_ABC";
+  const codeChallenge = await sha256Base64Url(codeVerifier);
+  const longState = "gstate_" + "A".repeat(1200);
+
+  const authUrl = new URL(`${ORIGIN}/oauth/authorize`);
+  authUrl.searchParams.set("response_type", "code");
+  authUrl.searchParams.set("client_id", clientId);
+  authUrl.searchParams.set("redirect_uri", REDIRECT_URI);
+  authUrl.searchParams.set("state", longState);
+  authUrl.searchParams.set("code_challenge", codeChallenge);
+  authUrl.searchParams.set("code_challenge_method", "S256");
+  authUrl.searchParams.set("scope", "mcp:exams.read mcp:tests.draft");
+
+  const getRes = await worker.fetch(
+    new Request(authUrl.toString(), { headers: { "CF-Connecting-IP": "198.51.100.40" } }),
+    env,
+    {}
+  );
+  assert.equal(getRes.status, 200);
+  const html = await getRes.text();
+  const { csrfToken, cookiePair } = extractCsrfAndCookie(getRes, html);
+
+  const postRes = await worker.fetch(
+    new Request(`${ORIGIN}/oauth/authorize`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        Cookie: cookiePair,
+        "CF-Connecting-IP": "198.51.100.40",
+      },
+      body: new URLSearchParams({
+        client_id: clientId,
+        redirect_uri: REDIRECT_URI,
+        response_type: "code",
+        state: longState,
+        code_challenge: codeChallenge,
+        code_challenge_method: "S256",
+        scope: "mcp:exams.read mcp:tests.draft",
+        resource: `${ORIGIN}/mcp`,
+        csrf_token: csrfToken,
+        firebase_id_token: ownerToken,
+        action: "approve",
+      }).toString(),
+    }),
+    env,
+    {}
+  );
+  assert.equal(postRes.status, 302);
+  const location = new URL(postRes.headers.get("Location"));
+  assert.equal(location.searchParams.get("state"), longState);
+  assert.ok(location.searchParams.get("code")?.startsWith("eve_code_"));
+
+  // State exceeding 4096 chars is still rejected
+  authUrl.searchParams.set("state", "x".repeat(4097));
+  const tooLongRes = await worker.fetch(
+    new Request(authUrl.toString(), { headers: { "CF-Connecting-IP": "198.51.100.40" } }),
+    env,
+    {}
+  );
+  assert.equal(tooLongRes.status, 302);
+  const errLoc = new URL(tooLongRes.headers.get("Location"));
+  assert.equal(errLoc.searchParams.get("error"), "invalid_request");
+});
