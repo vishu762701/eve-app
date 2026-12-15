@@ -68,8 +68,8 @@ public class EveAdminExamPromptFragment extends BaseFragment {
 
     private static final String[] LANG_VALUES = new String[] { "bilingual", "hindi", "english" };
     private static final String[] LANG_LABELS = new String[] { "Bilingual", "Hindi", "English" };
-    private static final String[] DIFF_VALUES = new String[] { "mixed", "easy", "medium", "hard", "adaptive" };
-    private static final String[] DIFF_LABELS = new String[] { "Mixed", "Easy", "Medium", "Hard", "Adaptive" };
+    static final String[] DIFF_VALUES = new String[] { "easy", "medium", "hard", "extra_hard", "mixed", "adaptive" };
+    static final String[] DIFF_LABELS = new String[] { "Easy", "Medium", "Hard", "Extra Hard", "Mixed", "Adaptive" };
 
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
     private final List<EveAdminModels.AdminExamItem> availableExams;
@@ -703,25 +703,33 @@ public class EveAdminExamPromptFragment extends BaseFragment {
             view.addView(langRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
             addLabel(context, "Difficulty Calibration");
-            LinearLayout diffRow = new LinearLayout(context);
-            diffRow.setOrientation(LinearLayout.HORIZONTAL);
-            for (int i = 0; i < DIFF_VALUES.length; i++) {
-                final int idx = i;
-                TextView chip = new TextView(context);
-                chip.setText(DIFF_LABELS[i]);
-                chip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13f);
-                chip.setTypeface(AndroidUtilities.bold());
-                chip.setGravity(Gravity.CENTER);
-                chip.setPadding(dp(6), dp(9), dp(6), dp(9));
-                chip.setOnClickListener(v -> {
-                    selectedDiff = DIFF_VALUES[idx];
-                    updateChipStyles();
-                    if (onDirtyChanged != null) onDirtyChanged.run();
-                });
-                diffChips[i] = chip;
-                diffRow.addView(chip, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, i == 0 ? 0 : 3, 0, i == DIFF_VALUES.length - 1 ? 0 : 3, 0));
+            for (int rowStart = 0; rowStart < DIFF_VALUES.length; rowStart += 3) {
+                LinearLayout diffRow = new LinearLayout(context);
+                diffRow.setOrientation(LinearLayout.HORIZONTAL);
+                int rowEnd = Math.min(rowStart + 3, DIFF_VALUES.length);
+                for (int i = rowStart; i < rowEnd; i++) {
+                    final int idx = i;
+                    TextView chip = new TextView(context);
+                    chip.setText(DIFF_LABELS[i]);
+                    chip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13f);
+                    chip.setTypeface(AndroidUtilities.bold());
+                    chip.setGravity(Gravity.CENTER);
+                    chip.setSingleLine(true);
+                    chip.setPadding(dp(6), dp(9), dp(6), dp(9));
+                    chip.setOnClickListener(v -> {
+                        selectedDiff = DIFF_VALUES[idx];
+                        updateChipStyles();
+                        if (onDirtyChanged != null) onDirtyChanged.run();
+                    });
+                    diffChips[i] = chip;
+                    diffRow.addView(chip, LayoutHelper.createLinear(
+                            0, LayoutHelper.WRAP_CONTENT, 1f,
+                            i == rowStart ? 0 : 3, 0, i == rowEnd - 1 ? 0 : 3, 0));
+                }
+                view.addView(diffRow, LayoutHelper.createLinear(
+                        LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT,
+                        0, rowStart == 0 ? 0 : 6, 0, 0));
             }
-            view.addView(diffRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
             addLabel(context, "Easy Booster Cycle");
             LinearLayout cycleRow = new LinearLayout(context);

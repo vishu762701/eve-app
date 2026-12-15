@@ -274,6 +274,48 @@ public class EveAdminPart2OverhaulTest {
     }
 
     @Test
+    public void extraHardDifficulty_supportedAcrossModelsPickersAndFormatters() throws Exception {
+        assertEquals("Extra Hard", EveAdminExamDetailFragment.formatDifficultyDisplayLabel("extra_hard"));
+        assertEquals("Extra Hard", EveAdminExamDetailFragment.formatDifficultyDisplayLabel(" EXTRA_HARD "));
+        assertEquals(
+                "Next Test (#5): Extra Hard",
+                EveAdminExamDetailFragment.formatNextTestDifficultyPreview("extra_hard", 0, "Test 5"));
+        assertEquals(
+                "Next Test (#3): Extra Hard \u2022 Easy in 1",
+                EveAdminExamDetailFragment.formatNextTestDifficultyPreview("extra_hard", 4, "Test 3"));
+
+        JSONArray examArr = new JSONArray().put(new JSONObject()
+                .put("id", "ex-xh")
+                .put("examName", "UPSC CSE")
+                .put("aiDifficulty", "extra_hard"));
+        List<EveAdminModels.AdminExamItem> exams = EveAdminExamModels.parseExamList(examArr);
+        assertEquals(1, exams.size());
+        assertEquals("extra_hard", exams.get(0).aiDifficulty);
+        assertEquals("extra_hard", exams.get(0).withDifficulty("extra_hard").aiDifficulty);
+        assertEquals("extra_hard", exams.get(0).withAiSettings("Deep PYQ", "english", "extra_hard").aiDifficulty);
+
+        EveAdminModels.ExamTopicItem topic = new EveAdminModels.ExamTopicItem(
+                "top-xh", "ex-xh", "Quantum Mechanics", "Physics", 10, 1, true, 0, 20, "extra_hard", 0L);
+        assertEquals("extra_hard", topic.difficultyOverride);
+        assertEquals("Extra Hard", topic.getDifficultyDisplayLabel());
+
+        assertEquals(EveAdminExamPromptFragment.DIFF_VALUES.length, EveAdminExamPromptFragment.DIFF_LABELS.length);
+        int promptIdx = Arrays.asList(EveAdminExamPromptFragment.DIFF_VALUES).indexOf("extra_hard");
+        assertTrue(promptIdx >= 0);
+        assertEquals("Extra Hard", EveAdminExamPromptFragment.DIFF_LABELS[promptIdx]);
+
+        assertEquals(EveAdminExamDetailFragment.EXAM_DIFFICULTY_VALUES.length, EveAdminExamDetailFragment.EXAM_DIFFICULTY_LABELS.length);
+        int detailIdx = Arrays.asList(EveAdminExamDetailFragment.EXAM_DIFFICULTY_VALUES).indexOf("extra_hard");
+        assertTrue(detailIdx >= 0);
+        assertEquals("Extra Hard", EveAdminExamDetailFragment.EXAM_DIFFICULTY_LABELS[detailIdx]);
+
+        assertEquals(EveAdminExamTopicsFragment.TOPIC_DIFFICULTY_VALUES.length, EveAdminExamTopicsFragment.TOPIC_DIFFICULTY_LABELS.length);
+        int topicIdx = Arrays.asList(EveAdminExamTopicsFragment.TOPIC_DIFFICULTY_VALUES).indexOf("extra_hard");
+        assertTrue(topicIdx >= 0);
+        assertEquals("Extra Hard", EveAdminExamTopicsFragment.TOPIC_DIFFICULTY_LABELS[topicIdx]);
+    }
+
+    @Test
     public void weakTopicPracticeTarget_resolvesWeakestBelow75PercentWithMatchingTopicTest() {
         List<EveExamModels.AttemptAnswerReview> answers = new ArrayList<>();
         answers.add(new EveExamModels.AttemptAnswerReview(

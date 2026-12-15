@@ -548,7 +548,8 @@ public final class EveAdminModels {
 
         private static String normalizeDifficulty(String raw) {
             String val = raw != null ? raw.trim().toLowerCase(Locale.US) : "";
-            if ("easy".equals(val) || "medium".equals(val) || "hard".equals(val) || "mixed".equals(val) || "adaptive".equals(val)) return val;
+            if ("easy".equals(val) || "medium".equals(val) || "hard".equals(val)
+                    || "extra_hard".equals(val) || "mixed".equals(val) || "adaptive".equals(val)) return val;
             return "mixed";
         }
 
@@ -1126,7 +1127,7 @@ public final class EveAdminModels {
             this.questionCount = Math.max(0, questionCount);
             String d = difficultyOverride != null ? difficultyOverride.trim().toLowerCase(Locale.US) : "";
             this.difficultyOverride = ("easy".equals(d) || "medium".equals(d) || "hard".equals(d)
-                    || "mixed".equals(d) || "adaptive".equals(d)) ? d : "";
+                    || "extra_hard".equals(d) || "mixed".equals(d) || "adaptive".equals(d)) ? d : "";
             this.lastGeneratedAtMs = Math.max(0L, lastGeneratedAtMs);
         }
 
@@ -1134,6 +1135,7 @@ public final class EveAdminModels {
             if ("easy".equals(difficultyOverride)) return "Easy";
             if ("medium".equals(difficultyOverride)) return "Medium";
             if ("hard".equals(difficultyOverride)) return "Hard";
+            if ("extra_hard".equals(difficultyOverride)) return "Extra Hard";
             if ("mixed".equals(difficultyOverride)) return "Mixed";
             if ("adaptive".equals(difficultyOverride)) return "Adaptive";
             return "Inherit";

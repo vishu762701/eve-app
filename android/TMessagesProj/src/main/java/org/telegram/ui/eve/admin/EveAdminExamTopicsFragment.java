@@ -471,25 +471,29 @@ public class EveAdminExamTopicsFragment extends BaseFragment {
         return sb;
     }
 
+    static final String[] TOPIC_DIFFICULTY_LABELS = new String[] {
+            "Inherit (Progressive: Part 1 Easy \u2192 Medium \u2192 Hard)",
+            "Easy",
+            "Medium",
+            "Hard",
+            "Extra Hard",
+            "Mixed",
+            "Adaptive (from Student Scores)"
+    };
+    static final String[] TOPIC_DIFFICULTY_VALUES = new String[] {
+            "", "easy", "medium", "hard", "extra_hard", "mixed", "adaptive"
+    };
+
     private void showTopicDifficultyPicker(@NonNull EveAdminModels.ExamTopicItem topic) {
         Activity act = getParentActivity();
         if (act == null) return;
-        final String[] labels = new String[] {
-                "Inherit (Progressive: Part 1 Easy \u2192 Medium \u2192 Hard)",
-                "Easy",
-                "Medium",
-                "Hard",
-                "Mixed",
-                "Adaptive (from Student Scores)"
-        };
-        final String[] values = new String[] { "", "easy", "medium", "hard", "mixed", "adaptive" };
         int[] icons = new int[] {
                 R.drawable.msg_retry, R.drawable.msg_select, R.drawable.msg_list,
-                R.drawable.msg_warning, R.drawable.msg_settings, R.drawable.msg_bot
+                R.drawable.msg_warning, R.drawable.msg_stats, R.drawable.msg_settings, R.drawable.msg_bot
         };
-        EveAdminDialogUi.showIconActionSheet(this, "Difficulty: " + topic.title, labels, icons, which -> {
-            if (which < 0 || which >= values.length) return;
-            String nextDiff = values[which];
+        EveAdminDialogUi.showIconActionSheet(this, "Difficulty: " + topic.title, TOPIC_DIFFICULTY_LABELS, icons, which -> {
+            if (which < 0 || which >= TOPIC_DIFFICULTY_VALUES.length) return;
+            String nextDiff = TOPIC_DIFFICULTY_VALUES[which];
             busy = true;
             updateList();
             EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {

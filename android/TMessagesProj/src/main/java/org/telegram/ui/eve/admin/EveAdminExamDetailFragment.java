@@ -1644,6 +1644,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
         if ("easy".equals(d)) return "Easy";
         if ("medium".equals(d)) return "Medium";
         if ("hard".equals(d)) return "Hard";
+        if ("extra_hard".equals(d)) return "Extra Hard";
         if ("adaptive".equals(d)) return "Adaptive";
         return "Mixed";
     }
@@ -1841,24 +1842,28 @@ public class EveAdminExamDetailFragment extends BaseFragment {
         showDialog(sheet);
     }
 
+    static final String[] EXAM_DIFFICULTY_LABELS = new String[] {
+            "Mixed (Balanced)",
+            "Easy",
+            "Medium",
+            "Hard",
+            "Extra Hard",
+            "Adaptive (Auto from Student Scores)"
+    };
+    static final String[] EXAM_DIFFICULTY_VALUES = new String[] {
+            "mixed", "easy", "medium", "hard", "extra_hard", "adaptive"
+    };
+
     private void openExamDifficultyPicker() {
         Activity act = getParentActivity();
         if (act == null || exam == null) return;
-        final String[] labels = new String[] {
-                "Mixed (Balanced)",
-                "Easy",
-                "Medium",
-                "Hard",
-                "Adaptive (Auto from Student Scores)"
-        };
-        final String[] values = new String[] { "mixed", "easy", "medium", "hard", "adaptive" };
         int[] icons = new int[] {
                 R.drawable.msg_settings, R.drawable.msg_select, R.drawable.msg_list,
-                R.drawable.msg_warning, R.drawable.msg_bot
+                R.drawable.msg_warning, R.drawable.msg_stats, R.drawable.msg_bot
         };
-        EveAdminDialogUi.showIconActionSheet(this, "Difficulty Calibration", labels, icons, which -> {
-            if (which < 0 || which >= values.length) return;
-            String nextDiff = values[which];
+        EveAdminDialogUi.showIconActionSheet(this, "Difficulty Calibration", EXAM_DIFFICULTY_LABELS, icons, which -> {
+            if (which < 0 || which >= EXAM_DIFFICULTY_VALUES.length) return;
+            String nextDiff = EXAM_DIFFICULTY_VALUES[which];
             EveAdminRepository.ResultCallback<String> cb = new EveAdminRepository.ResultCallback<String>() {
                 @Override
                 public void onSuccess(String msg) {
