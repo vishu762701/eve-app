@@ -689,10 +689,6 @@ public final class EveAdminSystemRepository {
         );
     }
 
-    public JSONObject fetchApiUsage(String token) throws EveBackendClient.BackendException {
-        return core.client.getJsonRoot("/api/admin/api-usage", token).optJSONObject("data");
-    }
-
     public JSONObject exportExams(String token) throws EveBackendClient.BackendException {
         return core.client.getJsonRoot("/api/admin/export/exams?limit=50&offset=0", token).optJSONObject("data");
     }
@@ -735,45 +731,6 @@ public final class EveAdminSystemRepository {
     public List<EveAdminModels.GenerationJobItem> fetchFailedJobs(String token) throws EveBackendClient.BackendException {
         JSONObject data = core.client.getJsonRoot("/api/admin/system/operations?offset=0", token).optJSONObject("data");
         return EveAdminModels.GenerationJobItem.parseList(data != null ? data.optJSONArray("jobs") : null);
-    }
-
-    public void retryGenerationJob(String token, String jobId) throws EveBackendClient.BackendException {
-        core.client.postJsonRoot("/api/admin/system/jobs/" + EveAdminRepoCore.encode(jobId) + "/retry", token, new JSONObject());
-    }
-
-    public JSONObject checkAiHealth(String token) throws EveBackendClient.BackendException {
-        return checkAiHealth(token, "gemini", null, null);
-    }
-
-    public JSONObject checkAiHealth(String token, String provider, String model) throws EveBackendClient.BackendException {
-        return checkAiHealth(token, provider, model, null);
-    }
-
-    public JSONObject checkAiHealth(String token, String provider, String model, String thinkingLevel) throws EveBackendClient.BackendException {
-        JSONObject payload = new JSONObject();
-        try {
-            payload.put("provider", "gemini");
-            if (model != null && !model.trim().isEmpty()) {
-                payload.put("model", model.trim());
-            }
-            if (thinkingLevel != null && !thinkingLevel.trim().isEmpty()) {
-                payload.put("thinkingLevel", thinkingLevel.trim().toLowerCase(Locale.US));
-            }
-        } catch (JSONException ignored) {
-        }
-        return core.client.postJsonRoot("/api/admin/ai-health", token, payload).optJSONObject("data");
-    }
-
-    public String reformatExplanation(String token, String questionText, String explanation) throws EveBackendClient.BackendException {
-        JSONObject payload = new JSONObject();
-        try {
-            payload.put("questionText", questionText);
-            payload.put("explanation", explanation);
-        } catch (JSONException ignored) {
-            // Literal JSON keys with String values cannot throw JSONException.
-        }
-        JSONObject data = core.client.postJsonRoot("/api/admin/questions/reformat-explanation", token, payload).optJSONObject("data");
-        return data != null ? data.optString("explanation", explanation) : explanation;
     }
 
     public EveAdminModels.GlobalSearchResult globalAdminSearch(String token, String query) throws EveBackendClient.BackendException {

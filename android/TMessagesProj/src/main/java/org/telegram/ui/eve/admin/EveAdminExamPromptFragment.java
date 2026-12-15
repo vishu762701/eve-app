@@ -35,7 +35,6 @@ import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.EditTextBoldCursor;
 import org.telegram.ui.Components.IconBackgroundColors;
 import org.telegram.ui.Components.LayoutHelper;
-import org.telegram.ui.Components.LineProgressView;
 import org.telegram.ui.Components.OutlineTextContainerView;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.UItem;
@@ -48,13 +47,11 @@ import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Full-screen Telegram-native AI Exam Prompt Studio.
+ * Full-screen Telegram-native Exam Prompt Studio.
  * Single top-bar save for Prompt Settings (with Discard Changes guard),
- * dedicated "Generate now" section with progress & cancel, Review Queue deep link,
- * and Syllabus PDF metadata (filename, size, upload date).
+ * Review Queue deep link, and Syllabus PDF metadata (filename, size, upload date).
  */
 public class EveAdminExamPromptFragment extends BaseFragment {
 
@@ -67,9 +64,6 @@ public class EveAdminExamPromptFragment extends BaseFragment {
     private static final int ID_SELECT_EXAM = 101;
     private static final int ID_SYLLABUS_UPLOAD = 201;
     private static final int ID_SYLLABUS_REMOVE = 202;
-    private static final int ID_LAST_GEN_STATUS = 250;
-    private static final int ID_GENERATE_NOW = 302;
-    private static final int ID_CANCEL_GENERATE = 303;
     private static final int ID_OPEN_REVIEW_QUEUE = 304;
 
     private static final String[] LANG_VALUES = new String[] { "bilingual", "hindi", "english" };
@@ -85,16 +79,11 @@ public class EveAdminExamPromptFragment extends BaseFragment {
     private EveAdminModels.AdminExamItem exam;
     private UniversalRecyclerView listView;
     private PromptSettingsHolder promptForm;
-    private GenerateNowHolder generateForm;
     @Nullable private EveAdminUiChrome.DoneButtonHandle saveMenuItem;
 
     private boolean savingPrompt = false;
-    private boolean generatingNow = false;
     private boolean syllabusBusy = false;
     private boolean destroyed = false;
-    @Nullable private AtomicBoolean activeGenCancelFlag;
-    private String recentGenResultTitle = "";
-    private String recentGenResultStatus = "";
 
     public static void openPicker(
             @Nullable BaseFragment fragment,
@@ -171,8 +160,6 @@ public class EveAdminExamPromptFragment extends BaseFragment {
 
         promptForm = new PromptSettingsHolder(context, getResourceProvider(), this::syncSaveIcon, () -> openCustomCycleDialog());
         promptForm.bindExam(exam);
-        generateForm = new GenerateNowHolder(context, getResourceProvider());
-        generateForm.bindExam(exam);
 
         EveAdminUiChrome.Chrome chrome = EveAdminUiChrome.setup(
                 this,
@@ -205,7 +192,6 @@ public class EveAdminExamPromptFragment extends BaseFragment {
                 },
                 () -> {
                     if (promptForm != null) promptForm.updateColors();
-                    if (generateForm != null) generateForm.updateColors();
                     if (saveMenuItem != null) saveMenuItem.updateColors(getResourceProvider());
                 }
         );
@@ -225,9 +211,6 @@ public class EveAdminExamPromptFragment extends BaseFragment {
     @Override
     public void onFragmentDestroy() {
         destroyed = true;
-        if (activeGenCancelFlag != null) {
-            activeGenCancelFlag.set(true);
-        }
         super.onFragmentDestroy();
     }
 
@@ -260,9 +243,6 @@ public class EveAdminExamPromptFragment extends BaseFragment {
                     simpleActionBar,
                     "AI Prompt Studio",
                     EveAnimatedEmojiHelper.stripMarkupToPlainText(exam.examName) + " \u2022 " + exam.questionCount + " Qs");
-        }
-        if (generateForm != null) {
-            generateForm.setProgressVisible(generatingNow);
         }
         syncSaveIcon();
         if (listView != null && listView.adapter != null) {
@@ -317,73 +297,20 @@ public class EveAdminExamPromptFragment extends BaseFragment {
         }
         items.add(UItem.asShadow(null));
 
-        items.add(UItem.asHeader("Generate now"));
-        if (generateForm != null) {
-            items.add(UItem.asCustom(generateForm.view));
-        }
-        if (!generatingNow) {
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_GENERATE_NOW,
-                    IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
-                    R.drawable.msg_send,
-                    "Generate AI Mock Test Now",
-                    "Generates with the configured AI provider; new tests wait in Review Queue",
-                    null));
-        } else {
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_CANCEL_GENERATE,
-                    IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
-                    R.drawable.msg_block,
-                    "Cancel Generation Request",
-                    "Generating test on EVE Cloud — tap to stop waiting",
-                    "Running"));
-        }
-
-        String lastStatus = !TextUtils.isEmpty(exam.lastGenerationStatus) ? exam.lastGenerationStatus : "idle";
-        String lastTimeText = exam.lastGenerationTimeMs > 0L
-                ? EveAdminUiChrome.formatDateTime(exam.lastGenerationTimeMs)
-                : exam.lastGeneratedDate;
-        String lastSub;
-        if ("failed".equalsIgnoreCase(lastStatus) && !TextUtils.isEmpty(exam.lastGenerationError)) {
-            lastSub = exam.lastGenerationError + (!TextUtils.isEmpty(lastTimeText) ? (" \u2022 " + lastTimeText) : "");
-        } else if (!TextUtils.isEmpty(lastTimeText)) {
-            lastSub = "Recorded " + lastTimeText;
-        } else {
-            lastSub = "No generation run recorded yet for this exam";
-        }
+        items.add(UItem.asHeader("Draft Review Queue"));
         items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_LAST_GEN_STATUS,
-                "failed".equalsIgnoreCase(lastStatus) ? IconBackgroundColors.RED.top : IconBackgroundColors.BLUE.top,
-                "failed".equalsIgnoreCase(lastStatus) ? IconBackgroundColors.RED.bottom : IconBackgroundColors.BLUE.bottom,
-                "failed".equalsIgnoreCase(lastStatus) ? R.drawable.msg_warning : R.drawable.msg_info,
-                "Last Generation Result",
-                lastSub,
-                lastStatus.toUpperCase(Locale.US)));
-
-        if (!TextUtils.isEmpty(recentGenResultTitle)) {
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_OPEN_REVIEW_QUEUE,
-                    IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                    R.drawable.msg_list,
-                    "Open Test Review Queue",
-                    "Created \"" + EveAnimatedEmojiHelper.stripMarkupToPlainText(recentGenResultTitle)
-                            + "\" (" + recentGenResultStatus + ") \u2022 pending approval",
-                    "Review"));
-        } else {
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_OPEN_REVIEW_QUEUE,
-                    IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                    R.drawable.msg_list,
-                    "Open Test Review Queue",
-                    "Generated tests stay pending in Review Queue until approved",
-                    null));
-        }
+                ID_OPEN_REVIEW_QUEUE,
+                IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
+                R.drawable.msg_list,
+                "Open Test Review Queue",
+                "Review and approve draft tests uploaded via EVE Remote MCP",
+                null));
         items.add(UItem.asShadow(null));
     }
 
     private static String buildSyllabusSubtitle(@NonNull EveAdminModels.AdminExamItem exam) {
         if (TextUtils.isEmpty(exam.syllabusFileName)) {
-            return "No PDF attached \u2014 attach syllabus for grounded AI questions";
+            return "No PDF attached \u2014 attach syllabus for exam context";
         }
         StringBuilder sb = new StringBuilder(exam.syllabusFileName);
         if (exam.syllabusSizeBytes > 0L) {
@@ -403,10 +330,6 @@ public class EveAdminExamPromptFragment extends BaseFragment {
             EveAdminUiChrome.safePresentFragment(this, new EveAdminGeneratedTestsReviewFragment());
             return;
         }
-        if (item.id == ID_CANCEL_GENERATE) {
-            cancelGenerationWait();
-            return;
-        }
         if (isBusy()) return;
         if (item.id == ID_SELECT_EXAM) {
             openSharedExamSwitcher();
@@ -414,10 +337,6 @@ public class EveAdminExamPromptFragment extends BaseFragment {
             launchSyllabusPdfPicker();
         } else if (item.id == ID_SYLLABUS_REMOVE) {
             confirmRemoveSyllabus();
-        } else if (item.id == ID_GENERATE_NOW) {
-            triggerGenerateNow();
-        } else if (item.id == ID_LAST_GEN_STATUS && "failed".equalsIgnoreCase(exam.lastGenerationStatus)) {
-            EveAdminUiChrome.safePresentFragment(this, new EveAdminGeneratedTestsReviewFragment(EveAdminGeneratedTestsReviewFragment.TAB_FAILED));
         }
     }
 
@@ -430,10 +349,7 @@ public class EveAdminExamPromptFragment extends BaseFragment {
                 availableExams,
                 (pickerFragment, picked, all) -> {
                     this.exam = picked;
-                    this.recentGenResultTitle = "";
-                    this.recentGenResultStatus = "";
                     if (promptForm != null) promptForm.bindExam(picked);
-                    if (generateForm != null) generateForm.bindExam(picked);
                     updateList();
                     pickerFragment.finishFragment();
                 }));
@@ -611,83 +527,6 @@ public class EveAdminExamPromptFragment extends BaseFragment {
                         repo.postSuccess(cb, null);
                     });
                 });
-    }
-
-    private void triggerGenerateNow() {
-        if (generatingNow || savingPrompt || promptForm == null || generateForm == null) {
-            return;
-        }
-        final String prompt = promptForm.getPromptText();
-        if (prompt.length() > MAX_PROMPT_CHARS) {
-            BulletinFactory.of(this).createErrorBulletin("Master AI Prompt cannot exceed " + MAX_PROMPT_CHARS + " characters.").show();
-            return;
-        }
-        final String lang = promptForm.getSelectedLanguage();
-        final String diff = promptForm.getSelectedDifficulty();
-        final String label = generateForm.getTestLabel();
-        if (!generateForm.validateQuestionCount()) {
-            BulletinFactory.of(this).createErrorBulletin("Question count must be between 1 and 200.").show();
-            return;
-        }
-        final int count = generateForm.getQuestionCount(exam.questionCount);
-
-        generatingNow = true;
-        recentGenResultTitle = "";
-        recentGenResultStatus = "";
-        final AtomicBoolean cancelledFlag = new AtomicBoolean(false);
-        activeGenCancelFlag = cancelledFlag;
-        updateList();
-
-        EveAdminRepository.ResultCallback<JSONObject> cb = new EveAdminRepository.ResultCallback<JSONObject>() {
-            @Override
-            public void onSuccess(JSONObject res) {
-                if (destroyed || cancelledFlag.get()) return;
-                generatingNow = false;
-                JSONObject data = res != null ? res.optJSONObject("data") : null;
-                String title = data != null ? data.optString("title", label) : label;
-                String status = data != null ? data.optString("status", "draft") : "draft";
-                recentGenResultTitle = title;
-                recentGenResultStatus = status;
-                if (hasUnsavedPromptChanges()) {
-                    replaceCurrentExam(exam.withAiSettings(prompt, lang, diff, promptForm.getSelectedEasyCycle()));
-                }
-                repo.invalidateCache();
-                BulletinFactory.of(EveAdminExamPromptFragment.this)
-                        .createSimpleBulletin(
-                                R.raw.contact_check,
-                                "Generated \"" + EveAnimatedEmojiHelper.stripMarkupToPlainText(title)
-                                        + "\" (pending in Review Queue)").show();
-                if (onChanged != null) onChanged.run();
-                updateList();
-            }
-
-            @Override
-            public void onError(String message, int httpStatus) {
-                if (destroyed || cancelledFlag.get()) return;
-                generatingNow = false;
-                updateList();
-                BulletinFactory.of(EveAdminExamPromptFragment.this)
-                        .createErrorBulletin(message != null ? message : "Generation failed.").show();
-            }
-        };
-        repo.runWithAdminToken(cb, token -> {
-            if (cancelledFlag.get()) return;
-            JSONObject res = repo.generateTestNow(token, exam.id, count, label, prompt, lang, diff);
-            if (!cancelledFlag.get()) {
-                repo.postSuccess(cb, res);
-            }
-        });
-    }
-
-    private void cancelGenerationWait() {
-        if (!generatingNow) return;
-        if (activeGenCancelFlag != null) {
-            activeGenCancelFlag.set(true);
-        }
-        generatingNow = false;
-        BulletinFactory.of(this).createSimpleBulletin(R.raw.info,
-                "Stopped waiting. If the server job completes, it will appear in Review Queue.").show();
-        updateList();
     }
 
     private void replaceCurrentExam(EveAdminModels.AdminExamItem updated) {
@@ -1031,136 +870,6 @@ public class EveAdminExamPromptFragment extends BaseFragment {
                 if (v.equals(clean)) return v;
             }
             return fallback;
-        }
-    }
-
-    private static final class GenerateNowHolder {
-        final LinearLayout view;
-        private final Theme.ResourcesProvider rp;
-        private final OutlineTextContainerView testNameOutline;
-        private final OutlineTextContainerView countOutline;
-        private final EditTextBoldCursor testNameInput;
-        private final EditTextBoldCursor countInput;
-        private final LineProgressView progressView;
-
-        GenerateNowHolder(Context context, Theme.ResourcesProvider rp) {
-            this.rp = rp;
-            view = new LinearLayout(context);
-            view.setOrientation(LinearLayout.VERTICAL);
-            view.setPadding(dp(16), dp(12), dp(16), dp(14));
-
-            LinearLayout genRow = new LinearLayout(context);
-            genRow.setOrientation(LinearLayout.HORIZONTAL);
-
-            testNameOutline = new OutlineTextContainerView(context, rp);
-            testNameOutline.setText("Test name");
-            testNameInput = new EditTextBoldCursor(context);
-            testNameInput.setHint("e.g. Test 4");
-            testNameInput.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15f);
-            testNameInput.setPadding(dp(14), dp(14), dp(14), dp(12));
-            testNameInput.setCursorSize(dp(20));
-            testNameInput.setCursorWidth(1.5f);
-            testNameInput.setSingleLine(true);
-            testNameInput.setBackground(null);
-            testNameInput.setOnFocusChangeListener((v, hasFocus) -> testNameOutline.animateSelection(hasFocus ? 1f : 0f));
-            testNameOutline.attachEditText(testNameInput);
-            testNameOutline.addView(testNameInput, LayoutHelper.createFrame(
-                    LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL));
-            testNameOutline.animateSelection(false, true, false);
-
-            countOutline = new OutlineTextContainerView(context, rp);
-            countOutline.setText("Questions (1–200)");
-            countInput = new EditTextBoldCursor(context);
-            countInput.setHint("25");
-            countInput.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15f);
-            countInput.setPadding(dp(14), dp(14), dp(14), dp(12));
-            countInput.setCursorSize(dp(20));
-            countInput.setCursorWidth(1.5f);
-            countInput.setSingleLine(true);
-            countInput.setBackground(null);
-            countInput.setInputType(InputType.TYPE_CLASS_NUMBER);
-            countInput.setOnFocusChangeListener((v, hasFocus) -> countOutline.animateSelection(hasFocus ? 1f : 0f));
-            countInput.addTextChangedListener(new TextWatcher() {
-                @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-                @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
-                @Override public void afterTextChanged(Editable s) {
-                    countOutline.animateError(0f);
-                }
-            });
-            countOutline.attachEditText(countInput);
-            countOutline.addView(countInput, LayoutHelper.createFrame(
-                    LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL));
-            countOutline.animateSelection(false, true, false);
-
-            genRow.addView(testNameOutline, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1.7f, 0, 0, 8, 0));
-            genRow.addView(countOutline, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1.3f));
-            view.addView(genRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-
-            progressView = new LineProgressView(context);
-            progressView.setVisibility(View.GONE);
-            view.addView(progressView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 4, 0, 12, 0, 0));
-
-            updateColors();
-        }
-
-        boolean validateQuestionCount() {
-            String raw = countInput.getText() != null ? countInput.getText().toString().trim() : "";
-            try {
-                int val = Integer.parseInt(raw);
-                boolean ok = val >= 1 && val <= 200;
-                countOutline.animateError(ok ? 0f : 1f);
-                return ok;
-            } catch (Throwable ignored) {
-                countOutline.animateError(1f);
-                return false;
-            }
-        }
-
-        void bindExam(EveAdminModels.AdminExamItem exam) {
-            if (exam == null) return;
-            testNameInput.setText(!TextUtils.isEmpty(exam.testNumber) ? exam.testNumber : "Test 1");
-            int q = exam.questionCount > 0 ? Math.max(1, Math.min(200, exam.questionCount)) : 25;
-            countInput.setText(String.valueOf(q));
-        }
-
-        void setProgressVisible(boolean visible) {
-            progressView.setVisibility(visible ? View.VISIBLE : View.GONE);
-            if (visible) {
-                progressView.setProgress(0.65f, true);
-            } else {
-                progressView.setProgress(0f, false);
-            }
-        }
-
-        void updateColors() {
-            view.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite, rp));
-            int text = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
-            int hint = Theme.getColor(Theme.key_windowBackgroundWhiteHintText, rp);
-            int cursor = Theme.getColor(Theme.key_windowBackgroundWhiteValueText, rp);
-
-            testNameOutline.updateColor();
-            countOutline.updateColor();
-            for (EditTextBoldCursor et : new EditTextBoldCursor[] { testNameInput, countInput }) {
-                et.setTextColor(text);
-                et.setHintTextColor(hint);
-                et.setCursorColor(cursor);
-            }
-            progressView.setProgressColor(Theme.getColor(Theme.key_featuredStickers_addButton, rp));
-        }
-
-        String getTestLabel() {
-            String v = testNameInput.getText() != null ? testNameInput.getText().toString().trim() : "";
-            return v.isEmpty() ? "Test 1" : v;
-        }
-
-        int getQuestionCount(int fallback) {
-            try {
-                String raw = countInput.getText() != null ? countInput.getText().toString().trim() : "";
-                int val = Integer.parseInt(raw);
-                return Math.max(1, Math.min(200, val));
-            } catch (Throwable ignored) {
-                return Math.max(1, Math.min(200, fallback > 0 ? fallback : 25));
-            }
         }
     }
 }

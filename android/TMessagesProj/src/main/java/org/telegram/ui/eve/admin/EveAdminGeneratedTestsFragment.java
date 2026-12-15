@@ -462,9 +462,9 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
                 chrome.showEmptyState(
                         searching ? "No Mock Tests Found" : "No Mock Tests Yet",
                         searching ? ("No mock tests matched \"" + searchQuery.trim() + "\".")
-                                : "Generate an AI mock test for this exam to populate the catalog.",
+                                : "Upload draft mock tests via EVE Remote MCP for this exam.",
                         searching ? StickerEmptyView.STICKER_TYPE_SEARCH : StickerEmptyView.STICKER_TYPE_NO_CONTACTS,
-                        searching ? null : "Generate Test",
+                        searching ? null : "Exam Prompt & Setup",
                         searching ? null : () -> EveAdminUiChrome.safePresentFragment(
                                 this, new EveAdminExamPromptFragment(scopedExam, exams, this::reload)));
             } else {
@@ -492,7 +492,7 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
                     IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
                     R.drawable.msg_recent,
                     "Open Review Queue",
-                    "Approve, reject, regenerate & inspect AI errors",
+                    "Approve, reject & review draft mock tests",
                     null));
 
             if (loading && exams.isEmpty()) {
@@ -552,7 +552,7 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
 
         if (filteredTests.isEmpty()) {
             items.add(UItem.asShadow(searchQuery.trim().isEmpty()
-                    ? "No mock tests for this exam yet. Tap + above to generate one."
+                    ? "No mock tests for this exam yet."
                     : "No mock tests matched \"" + searchQuery.trim() + "\"."));
             return;
         }

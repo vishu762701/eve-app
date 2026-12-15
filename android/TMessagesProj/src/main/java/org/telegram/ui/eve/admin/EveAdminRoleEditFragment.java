@@ -556,7 +556,7 @@ public class EveAdminRoleEditFragment extends BaseFragment {
 
         if (rConfig) {
             modules += 2; // Maintenance/App Config + Leaderboard Appearance
-            allowed.add("Maintenance & App Config, AI Health & Change History [Sensitive]");
+            allowed.add("Maintenance & App Config & Change History [Sensitive]");
             allowed.add("Leaderboard Appearance");
         } else {
             restricted.add("Maintenance, App Config & Leaderboard Appearance");

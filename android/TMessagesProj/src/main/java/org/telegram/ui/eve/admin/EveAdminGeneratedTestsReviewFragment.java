@@ -631,41 +631,13 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
         EveAdminDialogUi.showIconActionSheet(
                 this,
                 "Generation Error: " + safeExam + "\n" + detailText,
-                new CharSequence[] { "Retry Generation", "Open AI Prompt", LocaleController.getString(R.string.Close) },
-                new int[] { R.drawable.msg_retry, R.drawable.msg_edit, R.drawable.msg_close },
+                new CharSequence[] { "Open Prompt Settings", LocaleController.getString(R.string.Close) },
+                new int[] { R.drawable.msg_edit, R.drawable.msg_close },
                 which -> {
                     if (which == 0) {
-                        retryFailedGeneration(ex);
-                    } else if (which == 1) {
                         EveAdminUiChrome.safePresentFragment(this, new EveAdminExamPromptFragment(ex, exams, this::reload));
                     }
                 });
-    }
-
-    private void retryFailedGeneration(@NonNull EveAdminModels.AdminExamItem ex) {
-        BulletinFactory.of(this).createSimpleBulletin(R.raw.info, "Retrying AI generation...").show();
-        EveAdminRepository.ResultCallback<JSONObject> cb = new EveAdminRepository.ResultCallback<JSONObject>() {
-            @Override
-            public void onSuccess(JSONObject res) {
-                if (destroyed) return;
-                BulletinFactory.of(EveAdminGeneratedTestsReviewFragment.this)
-                        .createSimpleBulletin(R.raw.contact_check, "Generated draft! Check Pending tab.").show();
-                activeTab = TAB_PENDING;
-                reload();
-            }
-
-            @Override
-            public void onError(String message, int httpStatus) {
-                if (destroyed) return;
-                BulletinFactory.of(EveAdminGeneratedTestsReviewFragment.this)
-                        .createErrorBulletin(message != null ? message : "Retry failed.").show();
-                reload();
-            }
-        };
-        repo.runWithAdminToken(cb, token -> {
-            String prompt = !TextUtils.isEmpty(ex.aiPrompt) ? ex.aiPrompt : ex.generationPrompt;
-            repo.postSuccess(cb, repo.generateTestNow(token, ex.id, ex.questionCount, ex.testNumber, prompt, ex.aiLanguage, ex.aiDifficulty));
-        });
     }
 
     private static final class ReviewLoadBundle {

@@ -94,10 +94,6 @@ public class EveAdminControlCenterTest {
                 return new EveBackendClient.HttpResponse(200,
                         "{\"success\":true,\"data\":[{\"orderId\":\"ord1\",\"userEmail\":\"s1@test.com\",\"planName\":\"EVE Premium\",\"amount\":199,\"currency\":\"INR\",\"paymentMethod\":\"UPI\",\"status\":\"PAID\",\"createdAt\":1700000300000},{\"orderId\":\"ord2\",\"userEmail\":\"s2@test.com\",\"planName\":\"EVE Premium\",\"amount\":199,\"currency\":\"INR\",\"paymentMethod\":\"QR\",\"status\":\"PENDING\",\"createdAt\":1700000400000}]}");
             }
-            if ("POST".equals(method) && url.endsWith("/api/generated-tests/generate-now")) {
-                return new EveBackendClient.HttpResponse(200,
-                        "{\"success\":true,\"data\":{\"id\":\"gt3\",\"title\":\"SSC Full Mock 3\",\"status\":\"draft\"}}");
-            }
             return new EveBackendClient.HttpResponse(200, "{\"success\":true}");
         });
 
@@ -118,10 +114,6 @@ public class EveAdminControlCenterTest {
         assertEquals(1, snapshot.paidTransactions);
         assertEquals(2, snapshot.totalTransactions);
         assertEquals(1, snapshot.recentActions.size());
-
-        JSONObject gen = repo.generateTestNow("admin-jwt", "ex1", 50, "Mock 3", "Focus Polity");
-        assertTrue(gen.optBoolean("success"));
-        assertEquals("SSC Full Mock 3", gen.optJSONObject("data").optString("title"));
         assertEquals(1, snapshot.pendingTransactions);
         assertTrue(org.telegram.ui.eve.exams.EveExamDialogsMapper.filterExams(
                 Collections.singletonList(new org.telegram.ui.eve.exams.EveExamModels.ExamSummary(
@@ -319,7 +311,6 @@ public class EveAdminControlCenterTest {
                 "org.telegram.ui.eve.admin.EveAdminSystemHealthFragment",
                 "org.telegram.ui.eve.admin.EveAdminExamAnalyticsFragment",
                 "org.telegram.ui.eve.admin.EveAdminCrashReportsFragment",
-                "org.telegram.ui.eve.admin.EveAdminApiUsageFragment",
                 "org.telegram.ui.eve.admin.EveAdminMaintenanceConfigFragment",
                 "org.telegram.ui.eve.admin.EveAdminBannerEditorFragment",
                 "org.telegram.ui.eve.admin.EveAdminStudentDetailFragment$AttemptHistoryFragment",
@@ -549,15 +540,12 @@ public class EveAdminControlCenterTest {
                         + "\"announcementChannelName\":\"EVE Official\","
                         + "\"announcementChannelAvatarUrl\":\"/api/announcement-channel/avatar?v=2\"}}");
             }
-            if (url.endsWith("/api/generated-tests/generate-now")) {
-                return new EveBackendClient.HttpResponse(200, "{\"success\":true,\"data\":{\"title\":\"SSC Bilingual 1\",\"status\":\"draft\"}}");
-            }
             return new EveBackendClient.HttpResponse(200, "{\"success\":true,\"data\":{}}");
         });
 
         EveAdminRepository repo = new EveAdminRepository(client);
 
-        // 1. AI Exam Prompt Studio contracts
+        // 1. Exam Prompt Studio contracts
         org.json.JSONArray examArr = new org.json.JSONArray("[{"
                 + "\"id\":\"ex-9\",\"examName\":\"SSC GD\",\"category\":\"SSC\","
                 + "\"aiPrompt\":\"Focus on PYQs\",\"aiLanguage\":\"bilingual\",\"aiDifficulty\":\"hard\""
@@ -578,12 +566,6 @@ public class EveAdminControlCenterTest {
         assertEquals("Hindi focus", aiPayload.getString("aiPrompt"));
         assertEquals("hindi", aiPayload.getString("aiLanguage"));
         assertEquals("medium", aiPayload.getString("aiDifficulty"));
-
-        JSONObject genRes = repo.generateTestNow("admin-jwt", "ex-9", 25, "Mock 9", "Hindi focus", "bilingual", "hard");
-        assertEquals("SSC Bilingual 1", genRes.getJSONObject("data").getString("title"));
-        JSONObject genBody = new JSONObject(bodies.get("POST https://eve-backend.anyqueairdrop.workers.dev/api/generated-tests/generate-now"));
-        assertEquals("bilingual", genBody.getString("aiLanguage"));
-        assertEquals("hard", genBody.getString("aiDifficulty"));
 
         // 2. Mock Test avatar fields + delete route
         org.json.JSONArray testArr = new org.json.JSONArray("[{"

@@ -285,23 +285,8 @@ public final class EveAdminRepository {
                 negativeMarkingText, publishMode, cutoffs, autoGenEnabled, autoGenTime, aiLanguage);
     }
 
-    public void updateExamAutoGenCount(String token, String examId, int autoGenCount) throws EveBackendClient.BackendException {
-        exams.updateExamAutoGenCount(token, examId, autoGenCount);
-    }
-
     public EveAdminModels.ExamHealthSummary fetchExamHealth(String token, String examId) throws EveBackendClient.BackendException {
         return exams.fetchExamHealth(token, examId);
-    }
-
-    public void updateTopicAutopilotSettings(
-            String token, String examId, boolean enabled, int questionsPerTest, int targetSetsPerTopic, int dailyCount)
-            throws EveBackendClient.BackendException {
-        exams.updateTopicAutopilotSettings(token, examId, enabled, questionsPerTest, targetSetsPerTopic, dailyCount);
-    }
-
-    public void resumeExamAutoGeneration(String token, String examId, boolean resumeFull, boolean resumeTopic)
-            throws EveBackendClient.BackendException {
-        exams.resumeExamAutoGeneration(token, examId, resumeFull, resumeTopic);
     }
 
     public void updateExamSyllabusOutline(String token, String examId, String syllabusOutline) throws EveBackendClient.BackendException {
@@ -314,10 +299,6 @@ public final class EveAdminRepository {
 
     public JSONObject ingestExamSyllabusPdf(String token, String examId) throws EveBackendClient.BackendException {
         return exams.ingestExamSyllabusPdf(token, examId);
-    }
-
-    public JSONObject fillMissingExamTopics(String token, String examId) throws EveBackendClient.BackendException {
-        return exams.fillMissingExamTopics(token, examId);
     }
 
     public void updateExamTopic(
@@ -344,17 +325,6 @@ public final class EveAdminRepository {
         return exams.saveExamLeaderboardTheme(token, examId, theme, resetToGlobal, selectedExamIds);
     }
 
-    public JSONObject generateTestNow(
-            String token, String examId, int questionCount, String testNumber, String customPromptNotes) throws EveBackendClient.BackendException {
-        return exams.generateTestNow(token, examId, questionCount, testNumber, customPromptNotes, null, null);
-    }
-
-    public JSONObject generateTestNow(
-            String token, String examId, int questionCount, String testNumber, String customPromptNotes,
-            String aiLanguage, String aiDifficulty) throws EveBackendClient.BackendException {
-        return exams.generateTestNow(token, examId, questionCount, testNumber, customPromptNotes, aiLanguage, aiDifficulty);
-    }
-
     public JSONObject assembleTestFromBank(String token, String examId, int questionCount, String testNumber) throws EveBackendClient.BackendException {
         return exams.assembleTestFromBank(token, examId, questionCount, testNumber);
     }
@@ -371,28 +341,8 @@ public final class EveAdminRepository {
         exams.updateExamEasyEveryNTests(token, examId, easyEveryNTests);
     }
 
-    public JSONObject generateTopicTestNow(
-            String token, String examId, String topicId, int questionCount, String testNumber,
-            String aiLanguage, String aiDifficulty) throws EveBackendClient.BackendException {
-        return exams.generateTopicTestNow(token, examId, topicId, questionCount, testNumber, aiLanguage, aiDifficulty);
-    }
-
-    public List<EveAdminModels.DiscoveredExamBlueprint> discoverIndianExams(
-            String token, String query, String category, int count) throws EveBackendClient.BackendException {
-        return exams.discoverIndianExams(token, query, category, count);
-    }
-
-    public JSONObject importDiscoveredExams(
-            String token, List<EveAdminModels.DiscoveredExamBlueprint> blueprints) throws EveBackendClient.BackendException {
-        return exams.importDiscoveredExams(token, blueprints);
-    }
-
     public List<EveAdminModels.ExamTopicItem> fetchExamTopics(String token, String examId) throws EveBackendClient.BackendException {
         return exams.fetchExamTopics(token, examId);
-    }
-
-    public List<EveAdminModels.ExamTopicItem> autoGenerateExamTopics(String token, String examId) throws EveBackendClient.BackendException {
-        return exams.autoGenerateExamTopics(token, examId);
     }
 
     public EveAdminModels.ExamTopicItem createExamTopic(
@@ -906,14 +856,6 @@ public final class EveAdminRepository {
         return system.saveGlobalLeaderboardTheme(token, theme, applyToAllExams, selectedExamIds, updateGlobal);
     }
 
-    public JSONObject checkAiHealth(String token, String provider, String model) throws EveBackendClient.BackendException {
-        return system.checkAiHealth(token, provider, model);
-    }
-
-    public JSONObject checkAiHealth(String token, String provider, String model, String thinkingLevel) throws EveBackendClient.BackendException {
-        return system.checkAiHealth(token, provider, model, thinkingLevel);
-    }
-
     public List<EveAdminModels.ExamAnalyticsItem> getCachedExamAnalytics() {
         return system.getCachedExamAnalytics();
     }
@@ -974,10 +916,6 @@ public final class EveAdminRepository {
         return system.fetchSecurityEvents(token);
     }
 
-    public JSONObject fetchApiUsage(String token) throws EveBackendClient.BackendException {
-        return system.fetchApiUsage(token);
-    }
-
     public JSONObject exportExams(String token) throws EveBackendClient.BackendException {
         return system.exportExams(token);
     }
@@ -996,18 +934,6 @@ public final class EveAdminRepository {
 
     public List<EveAdminModels.GenerationJobItem> fetchFailedJobs(String token) throws EveBackendClient.BackendException {
         return system.fetchFailedJobs(token);
-    }
-
-    public void retryGenerationJob(String token, String jobId) throws EveBackendClient.BackendException {
-        system.retryGenerationJob(token, jobId);
-    }
-
-    public JSONObject checkAiHealth(String token) throws EveBackendClient.BackendException {
-        return system.checkAiHealth(token);
-    }
-
-    public String reformatExplanation(String token, String questionText, String explanation) throws EveBackendClient.BackendException {
-        return system.reformatExplanation(token, questionText, explanation);
     }
 
     public EveAdminModels.GlobalSearchResult globalAdminSearch(String token, String query) throws EveBackendClient.BackendException {
@@ -1060,10 +986,6 @@ public final class EveAdminRepository {
 
     public int bulkUpdateGeneratedTestsStatus(String token, List<String> ids, String status) throws EveBackendClient.BackendException {
         return exams.bulkUpdateGeneratedTestsStatus(token, ids, status);
-    }
-
-    public JSONObject regenerateGeneratedTest(String token, String testId) throws EveBackendClient.BackendException {
-        return exams.regenerateGeneratedTest(token, testId);
     }
 
     public int bulkSetStudentsDisabled(String token, List<String> userIds, boolean disabled) throws EveBackendClient.BackendException {

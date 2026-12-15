@@ -16,7 +16,6 @@ import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
-import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -36,7 +35,6 @@ import org.telegram.ui.ActionBar.BottomSheet;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
 import org.telegram.ui.ActionBar.SimpleActionBarMenuItem;
 import org.telegram.ui.ActionBar.Theme;
-import org.telegram.ui.Cells.NotificationsCheckCell;
 import org.telegram.ui.Components.AnimatedEmojiSpan;
 import org.telegram.ui.Components.AvatarDrawable;
 import org.telegram.ui.Components.BackupImageView;
@@ -55,25 +53,22 @@ import org.telegram.ui.eve.exams.EveExamModels;
 import org.telegram.ui.eve.exams.EveExamTestsFragment;
 
 import java.util.ArrayList;
-import java.util.Calendar;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.TimeZone;
 
 /**
  * Clean Exam / Sub-Exam Management Workspace:
  * <ul>
  *     <li>Parent Container Exam (has >= 1 Sub-Exam): ultra-clean folder view (no tabs).</li>
- *     <li>Leaf Exam / Sub-Exam: 3 clean Telegram pill tabs ({@code Tests} | {@code Topics} | {@code Autopilot}).</li>
+ *     <li>Leaf Exam / Sub-Exam: 2 clean Telegram pill tabs ({@code Tests} | {@code Topics}).</li>
  * </ul>
  */
 public class EveAdminExamDetailFragment extends BaseFragment {
 
     public static final int TAB_TESTS = 0;
     public static final int TAB_TOPICS = 1;
-    public static final int TAB_AUTOPILOT = 2;
 
     private static final int INLINE_TEST_LIMIT = 8;
     private static final int INLINE_TOPIC_LIMIT = 8;
@@ -93,7 +88,6 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     private static final int ID_PLAYBACK_MODE = 98;
     private static final int ID_RETRY_CATALOG = 99;
     private static final int ID_HEALTH_CARD = 111;
-    private static final int ID_AUTO_PAUSED_BANNER = 112;
     private static final int ID_READINESS_CARD = 100;
 
     private static final int ID_MOCK_TESTS = 101;
@@ -107,22 +101,13 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     private static final int ID_FULL_MOCKS_ROW = 107;
     private static final int ID_TOPIC_TESTS_ROW = 108;
     private static final int ID_PENDING_REVIEW_ROW = 109;
-    private static final int ID_AUTO_GEN_TOPICS = 110;
-    private static final int ID_TOPIC_AUTOPILOT = 115;
-    private static final int ID_FILL_MISSING_TOPICS = 116;
     private static final int ID_DIFFICULTY_CALIBRATION = 217;
     private static final int ID_EDIT_SETTINGS = 201;
     private static final int ID_LEADERBOARD_APPEARANCE = 213;
     private static final int ID_EXAM_INSIGHTS = 214;
 
-    private static final int ID_AUTO_GEN_SWITCH = 208;
-    private static final int ID_PICK_DAILY_TIME = 209;
-    private static final int ID_AUTO_GEN_COUNT = 212;
     private static final int ID_EASY_BOOSTER_CYCLE = 216;
-    private static final int ID_LAST_RUN_STATUS = 210;
-    private static final int ID_VIEW_JOBS = 215;
     private static final int ID_GENERATE_TEST = 202;
-    private static final int ID_GENERATE_TEST_NOW = 203;
 
     private static final int ID_ADD_SUB_EXAM = 350;
     private static final int ID_REORDER_SUB_EXAMS = 351;
@@ -158,8 +143,6 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     private boolean loadingCatalog = false;
     private boolean topicsLoadedOnce = false;
     private boolean topicsLoading = false;
-    private boolean autoGenTopicsBusy = false;
-    private boolean fillMissingBusy = false;
     private boolean ingestPdfBusy = false;
     private boolean freshnessRequested = false;
     private boolean healthRequested = false;
@@ -205,58 +188,12 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     }
 
     @NonNull
-    public static String formatNextRunCountdown(@Nullable String hhmmIst, long nowUtcMs) {
-        int hour = 0;
-        int min = 0;
-        if (!TextUtils.isEmpty(hhmmIst)) {
-            String[] parts = hhmmIst.trim().split(":");
-            try {
-                if (parts.length >= 1) hour = Math.max(0, Math.min(23, Integer.parseInt(parts[0].trim())));
-                if (parts.length >= 2) min = Math.max(0, Math.min(59, Integer.parseInt(parts[1].trim())));
-            } catch (Throwable ignored) {
-            }
-        }
-        Calendar target = Calendar.getInstance(TimeZone.getTimeZone("Asia/Kolkata"), Locale.US);
-        target.setTimeInMillis(nowUtcMs);
-        target.set(Calendar.HOUR_OF_DAY, hour);
-        target.set(Calendar.MINUTE, min);
-        target.set(Calendar.SECOND, 0);
-        target.set(Calendar.MILLISECOND, 0);
-        if (target.getTimeInMillis() <= nowUtcMs) {
-            target.add(Calendar.DAY_OF_YEAR, 1);
-        }
-        long diffMins = Math.max(1L, (target.getTimeInMillis() - nowUtcMs + 59_999L) / 60_000L);
-        long h = diffMins / 60L;
-        long m = diffMins % 60L;
-        if (h <= 0L) {
-            return String.format(Locale.US, "Next run in %dm", m);
-        }
-        return String.format(Locale.US, "Next run in %dh %dm", h, m);
-    }
-
-    @NonNull
-    public static String formatDailyAutoGenSubtitle(@NonNull EveAdminModels.AdminExamItem exam, long nowUtcMs) {
-        if (!exam.autoGenerationEnabled) {
-            return "Off \u2022 Tap switch to enable";
-        }
-        String timeStr = !TextUtils.isEmpty(exam.autoGenTime) ? exam.autoGenTime.trim() : "00:00";
-        String countdown = formatNextRunCountdown(timeStr, nowUtcMs);
-        String shortCountdown = countdown.startsWith("Next run in ")
-                ? ("Next in " + countdown.substring("Next run in ".length()))
-                : countdown;
-        return "Daily " + timeStr + " IST \u2022 " + formatAutoGenCountLabel(exam.autoGenCount) + " \u2022 " + shortCountdown;
-    }
-
-    @NonNull
     public static String buildSubExamSubtitle(@NonNull EveAdminModels.AdminExamItem sub) {
         StringBuilder sb = new StringBuilder();
         sb.append(String.format(Locale.US, "%d min \u2022 %d Qs \u2022 %s",
                 sub.timeLimitMinutes, sub.questionCount, formatNegativeMarkingRule(sub.negativeMarkingText)));
         boolean hasSyllabus = !TextUtils.isEmpty(sub.syllabusFileName) || !TextUtils.isEmpty(sub.syllabusUrl);
         sb.append(hasSyllabus ? " \u2022 Syllabus \u2713" : " \u2022 No Syllabus");
-        if (sub.autoGenerationEnabled) {
-            sb.append(" \u2022 Auto \u26A1");
-        }
         return sb.toString();
     }
 
@@ -334,18 +271,6 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 : ("-" + exam.negativeMarkingText + " neg");
         return String.format(Locale.US, "%d min \u2022 %d Qs \u2022 %s \u2022 %s",
                 exam.timeLimitMinutes, exam.questionCount, neg, mode);
-    }
-
-    @NonNull
-    public static String buildAutopilotExamRulesSummary(@NonNull EveAdminModels.AdminExamItem exam) {
-        String neg = TextUtils.isEmpty(exam.negativeMarkingText) || "0".equals(exam.negativeMarkingText)
-                ? "No neg"
-                : ("-" + exam.negativeMarkingText);
-        String lang = "hindi".equalsIgnoreCase(exam.aiLanguage)
-                ? "Hindi"
-                : ("english".equalsIgnoreCase(exam.aiLanguage) ? "English" : "Bilingual");
-        return String.format(Locale.US, "%d min \u2022 %d Qs \u2022 %s \u2022 %s",
-                exam.timeLimitMinutes, exam.questionCount, neg, lang);
     }
 
     public static boolean doesDeleteConfirmationMatch(@Nullable String examName, @Nullable String typedInput) {
@@ -536,14 +461,15 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 chrome,
                 simpleActionBar,
                 getResourceProvider(),
-                new String[]{"Tests", "Topics", "Autopilot"},
+                new String[]{"Tests", "Topics"},
                 activeTab,
                 page -> {
-                    if (page != null && page >= TAB_TESTS && page <= TAB_AUTOPILOT && activeTab != page) {
+                    if (page != null && page >= TAB_TESTS && page <= TAB_TOPICS && activeTab != page) {
                         activeTab = page;
                         if (activeTab == TAB_TOPICS && !topicsLoadedOnce && !topicsLoading) {
                             loadExamTopicsSilently();
-                        } else if (activeTab == TAB_AUTOPILOT && !freshnessRequested) {
+                        }
+                        if (activeTab == TAB_TESTS && !freshnessRequested) {
                             loadExamFreshnessSilently();
                         }
                         updateList();
@@ -678,6 +604,9 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                     if (!healthRequested) {
                         loadExamHealthSilently();
                     }
+                    if (!freshnessRequested) {
+                        loadExamFreshnessSilently();
+                    }
                 }
             }
 
@@ -753,7 +682,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                     public void onSuccess(EveAdminModels.QuestionFreshnessSummary data) {
                         if (destroyed || data == null) return;
                         freshnessSummary = data;
-                        if (!isParentContainer(childSubExams) && activeTab == TAB_AUTOPILOT) {
+                        if (!isParentContainer(childSubExams) && activeTab == TAB_TESTS) {
                             updateList();
                         }
                     }
@@ -799,60 +728,9 @@ public class EveAdminExamDetailFragment extends BaseFragment {
         String weak = health != null && !TextUtils.isEmpty(health.weakestTopicTitle)
                 ? (health.weakestTopicTitle + " (" + Math.round(health.weakestTopicAvgPct) + "%)")
                 : "\u2014";
-        String nextRun;
-        if (exam.autoGenerationEnabled) {
-            String countdown = formatNextRunCountdown(exam.autoGenTime, nowUtcMs);
-            nextRun = countdown.startsWith("Next run in ")
-                    ? countdown.substring("Next run in ".length())
-                    : countdown;
-        } else {
-            nextRun = "Off";
-        }
         return String.format(Locale.US,
-                "Bank: %d Qs \u2022 Topics: %d/%d \u2022 Weakest: %s \u2022 Next Run: %s",
-                bank, covered, totalTopics, weak, nextRun);
-    }
-
-    @NonNull
-    public static String formatTopicAutopilotSummary(@NonNull EveAdminModels.AdminExamItem exam) {
-        return (exam.topicAutoGenEnabled ? "ON" : "OFF")
-                + " \u2022 " + exam.topicQuestionsPerTest + " Qs"
-                + " \u2022 " + exam.topicTargetSetsPerTopic + " sets/topic"
-                + " \u2022 " + exam.topicDailyCount + "/day";
-    }
-
-    private void autoGenerateTopicsNow() {
-        if (destroyed || exam == null || autoGenTopicsBusy) return;
-        autoGenTopicsBusy = true;
-        updateList();
-        BulletinFactory.of(this).createSimpleBulletin(R.raw.info, "Generating syllabus topics...").show();
-        EveAdminRepository.ResultCallback<List<EveAdminModels.ExamTopicItem>> cb =
-                new EveAdminRepository.ResultCallback<List<EveAdminModels.ExamTopicItem>>() {
-                    @Override
-                    public void onSuccess(List<EveAdminModels.ExamTopicItem> data) {
-                        if (destroyed) return;
-                        autoGenTopicsBusy = false;
-                        topicsLoadedOnce = true;
-                        examTopics = data != null ? data : Collections.emptyList();
-                        updateList();
-                        BulletinFactory.of(EveAdminExamDetailFragment.this)
-                                .createSimpleBulletin(R.raw.contact_check,
-                                        "Generated " + examTopics.size() + " syllabus topics").show();
-                        if (onExamMutated != null) {
-                            onExamMutated.run();
-                        }
-                    }
-
-                    @Override
-                    public void onError(String message, int httpStatus) {
-                        if (destroyed) return;
-                        autoGenTopicsBusy = false;
-                        updateList();
-                        BulletinFactory.of(EveAdminExamDetailFragment.this)
-                                .createErrorBulletin(!TextUtils.isEmpty(message) ? message : "Failed to auto-generate topics.").show();
-                    }
-                };
-        repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.exams.autoGenerateExamTopics(token, exam.id)));
+                "Bank: %d Qs \u2022 Topics: %d/%d \u2022 Weakest: %s",
+                bank, covered, totalTopics, weak);
     }
 
     private void updateList() {
@@ -1049,9 +927,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 String countLabel = subTests + (subTests == 1 ? " test" : " tests");
                 String statusBadge = sub.isArchived()
                         ? "Archived"
-                        : (sub.isPaused()
-                                ? "Paused"
-                                : (sub.autoGenerationEnabled ? (countLabel + " \u2022 Auto") : countLabel));
+                        : (sub.isPaused() ? "Paused" : countLabel);
                 items.add(EveAdminUiChrome.AvatarRowCell.Factory.of(
                         BASE_SUB_EXAM_ID + i,
                         sub,
@@ -1130,7 +1006,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
             return;
         }
 
-        // Leaf Exam / Sub-Exam: 3 Clean Telegram Pill Tabs (Tests | Topics | Autopilot)
+        // Leaf Exam / Sub-Exam: 2 Clean Telegram Pill Tabs (Tests | Topics)
         items.add(UItem.asSpace(dp(EveAdminUiChrome.TABS_BAR_HEIGHT_DP)));
         if (!catalogError.isEmpty() && allExams.isEmpty()) {
             items.add(SettingsActivity.SettingCell.Factory.of(
@@ -1144,11 +1020,9 @@ public class EveAdminExamDetailFragment extends BaseFragment {
         }
 
         if (activeTab == TAB_TESTS) {
-            fillLeafTestsTab(items, testSummary);
-        } else if (activeTab == TAB_TOPICS) {
-            fillLeafTopicsTab(items);
+            fillLeafTestsTab(items, testSummary, examAnimSpec);
         } else {
-            fillLeafAutopilotTab(items, examAnimSpec);
+            fillLeafTopicsTab(items);
         }
     }
 
@@ -1192,21 +1066,10 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
     }
 
-    private void fillLeafTestsTab(ArrayList<UItem> items, ExamTestCountSummary testSummary) {
-        boolean anyAutoPaused = (healthSummary != null && (healthSummary.autoPaused || healthSummary.topicAutoPaused))
-                || exam.isFullAutoPaused()
-                || exam.isTopicAutoPaused();
-        if (anyAutoPaused) {
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_AUTO_PAUSED_BANNER,
-                    IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
-                    R.drawable.msg_warning,
-                    "Auto-paused after 3 failures \u2014 tap to resume",
-                    !TextUtils.isEmpty(exam.lastGenerationError) ? exam.lastGenerationError : "Schedule paused for safety",
-                    "Resume"));
-            items.add(UItem.asShadow(null));
-        }
-
+    private void fillLeafTestsTab(
+            ArrayList<UItem> items,
+            ExamTestCountSummary testSummary,
+            @Nullable EveAnimatedEmojiHelper.AnimatedAvatarSpec examAnimSpec) {
         if (healthCardView != null) {
             bindHealthCard(exam);
             items.add(UItem.asCustom(ID_HEALTH_CARD, healthCardView));
@@ -1219,15 +1082,6 @@ public class EveAdminExamDetailFragment extends BaseFragment {
             items.add(UItem.asCustom(ID_READINESS_CARD, readinessCardView));
             items.add(UItem.asShadow(null));
         }
-
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_GENERATE_TEST_NOW,
-                IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
-                R.drawable.msg_bot,
-                "+ Generate Test Now",
-                "Instant AI mock test or custom prompt run",
-                "Generate"));
-        items.add(UItem.asShadow(null));
 
         visibleInlineTests.clear();
         int fullMockCount = 0;
@@ -1324,150 +1178,17 @@ public class EveAdminExamDetailFragment extends BaseFragment {
             items.add(UItem.asFlicker(FlickerLoadingView.DIALOG_CELL_TYPE));
             items.add(UItem.asFlicker(FlickerLoadingView.DIALOG_CELL_TYPE));
         } else {
-            items.add(UItem.asShadow("No tests generated yet. Tap + Generate Test Now above."));
-        }
-    }
-
-    private void fillLeafTopicsTab(ArrayList<UItem> items) {
-        items.add(UItem.asHeader("Syllabus & Outline"));
-        boolean hasPdf = !TextUtils.isEmpty(exam.syllabusFileName) || !TextUtils.isEmpty(exam.syllabusUrl);
-        boolean hasOutline = !TextUtils.isEmpty(exam.syllabusOutline);
-        String syllabusSub;
-        String syllabusBadge;
-        if (hasPdf) {
-            syllabusSub = buildSyllabusSummary();
-            syllabusBadge = "PDF \u2713";
-        } else if (hasOutline) {
-            String outline = exam.syllabusOutline.trim();
-            syllabusSub = "AI Outline: " + (outline.length() > 90 ? outline.substring(0, 87) + "..." : outline);
-            syllabusBadge = "Outline";
-        } else {
-            syllabusSub = "No syllabus PDF attached \u2014 tap to upload";
-            syllabusBadge = "Upload";
-        }
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_SYLLABUS,
-                IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
-                R.drawable.msg_folders,
-                "Syllabus PDF",
-                syllabusSub,
-                syllabusBadge));
-        String outlineSnippet = hasOutline
-                ? (exam.syllabusOutline.trim().length() > 90
-                        ? exam.syllabusOutline.trim().substring(0, 87) + "..."
-                        : exam.syllabusOutline.trim())
-                : "Review or paste structured syllabus text for AI & Topic extraction";
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_EDIT_SYLLABUS_OUTLINE,
-                IconBackgroundColors.BLUE_ALT.top, IconBackgroundColors.BLUE_ALT.bottom,
-                R.drawable.msg_edit,
-                "Edit Syllabus Outline",
-                outlineSnippet,
-                hasOutline ? (exam.syllabusOutline.trim().length() + " ch") : "Edit"));
-        if (hasPdf) {
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_INGEST_SYLLABUS_PDF,
-                    IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                    R.drawable.msg_view_file,
-                    ingestPdfBusy ? "Ingesting PDF Text..." : "Ingest PDF Text",
-                    "Extract readable syllabus text into editable outline",
-                    ingestPdfBusy ? "Wait" : "Extract"));
-        }
-        items.add(UItem.asShadow(null));
-
-        HashSet<String> coveredTopicIds = new HashSet<>();
-        for (EveAdminModels.AdminGeneratedTestItem t : allTests) {
-            if (t != null && exam.id.equals(t.examId) && !TextUtils.isEmpty(t.topicId)) {
-                coveredTopicIds.add(t.topicId);
-            }
-        }
-        int activeTopicCount = 0;
-        int coveredCount = 0;
-        for (EveAdminModels.ExamTopicItem topic : examTopics) {
-            if (topic == null || !topic.isActive) continue;
-            activeTopicCount++;
-            if (topic.testCount > 0 || coveredTopicIds.contains(topic.id)) {
-                coveredCount++;
-            }
-        }
-        int missingCount = Math.max(0, activeTopicCount - coveredCount);
-        String topicsSub;
-        if (topicsLoading && examTopics.isEmpty()) {
-            topicsSub = "Loading syllabus topics...";
-        } else if (examTopics.isEmpty()) {
-            topicsSub = "No topics yet \u2014 tap Auto-Generate Topics below";
-        } else {
-            topicsSub = activeTopicCount + " active \u2022 " + coveredCount + " covered \u2022 " + missingCount + " missing";
+            items.add(UItem.asShadow("No tests uploaded yet. Upload mock tests via EVE Remote MCP."));
         }
 
-        items.add(UItem.asHeader("Topic Autopilot"));
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_TOPIC_AUTOPILOT,
-                exam.topicAutoGenEnabled ? IconBackgroundColors.GREEN.top : IconBackgroundColors.GRAY.top,
-                exam.topicAutoGenEnabled ? IconBackgroundColors.GREEN.bottom : IconBackgroundColors.GRAY.bottom,
-                R.drawable.msg_bot,
-                "Topic Autopilot",
-                formatTopicAutopilotSummary(exam),
-                exam.topicAutoGenEnabled ? "ON" : "OFF"));
-        if (missingCount > 0) {
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_FILL_MISSING_TOPICS,
-                    IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
-                    R.drawable.msg_add,
-                    fillMissingBusy ? "Filling Missing Topics..." : "Fill Missing Topics (" + missingCount + ")",
-                    "Generate Part 1 (up to 3 uncovered topics per tap)",
-                    fillMissingBusy ? "Wait" : "Fill"));
-        }
-        items.add(UItem.asShadow(null));
-
-        items.add(UItem.asHeader("Topics & Topic-Wise Tests"));
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_TOPICS_HUB,
-                IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
-                R.drawable.msg_folders,
-                "Manage Topics & Topic-Wise Tests",
-                topicsSub,
-                examTopics.isEmpty() ? "Open" : String.valueOf(activeTopicCount)));
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_AUTO_GEN_TOPICS,
-                IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                R.drawable.msg_bot,
-                autoGenTopicsBusy ? "Auto-Generating Topics..." : "Auto-Generate Topics",
-                "Extract structured topics from syllabus using AI",
-                autoGenTopicsBusy ? "Wait" : "AI"));
-
-        visibleTopicPreviews.clear();
-        if (!examTopics.isEmpty()) {
-            int cap = Math.min(INLINE_TOPIC_LIMIT, examTopics.size());
-            for (int i = 0; i < cap; i++) {
-                EveAdminModels.ExamTopicItem topic = examTopics.get(i);
-                visibleTopicPreviews.add(topic);
-                boolean covered = topic.testCount > 0 || coveredTopicIds.contains(topic.id);
-                items.add(SettingsActivity.SettingCell.Factory.of(
-                        BASE_TOPIC_PREVIEW_ID + i,
-                        covered ? IconBackgroundColors.GREEN.top : IconBackgroundColors.ORANGE.top,
-                        covered ? IconBackgroundColors.GREEN.bottom : IconBackgroundColors.ORANGE.bottom,
-                        R.drawable.msg_list,
-                        topic.title,
-                        EveAdminExamTopicsFragment.formatTopicSubtitle(topic),
-                        covered ? "Covered" : "Missing"));
-            }
-        }
-        items.add(UItem.asShadow(null));
-    }
-
-    private void fillLeafAutopilotTab(
-            ArrayList<UItem> items,
-            @Nullable EveAnimatedEmojiHelper.AnimatedAvatarSpec examAnimSpec) {
-        // Card 1: Master Prompt & Quality
-        items.add(UItem.asHeader("Master Prompt & Quality"));
+        items.add(UItem.asHeader("Prompt & Quality"));
         boolean hasPrompt = !TextUtils.isEmpty(exam.aiPrompt);
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_GENERATE_TEST,
                 IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
                 R.drawable.msg_bot,
-                "AI Prompt Studio",
-                hasPrompt ? "Custom prompt set" : "Prompt empty \u2014 tap to write",
+                "Master Prompt Studio",
+                hasPrompt ? "Custom prompt set" : "Prompt empty \u2014 tap to configure",
                 hasPrompt ? "Set" : "Empty"));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_DIFFICULTY_CALIBRATION,
@@ -1476,7 +1197,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 "Difficulty Calibration",
                 "adaptive".equalsIgnoreCase(exam.aiDifficulty)
                         ? "Auto-adjusts from recent student scores"
-                        : "Base difficulty for AI mock generation",
+                        : "Base difficulty setting for mock tests",
                 formatDifficultyDisplayLabel(exam.aiDifficulty)));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_EASY_BOOSTER_CYCLE,
@@ -1498,62 +1219,13 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                         : "Scan"));
         items.add(UItem.asShadow(null));
 
-        // Card 2: Daily Schedule
-        long nowMs = System.currentTimeMillis();
-        items.add(UItem.asHeader("Daily Schedule"));
-        items.add(UItem.asButtonCheck(
-                ID_AUTO_GEN_SWITCH,
-                "Daily Auto-Generation",
-                formatDailyAutoGenSubtitle(exam, nowMs))
-                .setChecked(exam.autoGenerationEnabled));
-        if (exam.autoGenerationEnabled) {
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_PICK_DAILY_TIME,
-                    IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
-                    R.drawable.msg_calendar2,
-                    "Next Daily Run Time",
-                    formatNextRunCountdown(exam.autoGenTime, nowMs),
-                    exam.autoGenTime + " IST"));
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_AUTO_GEN_COUNT,
-                    IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                    R.drawable.msg_list,
-                    "Tests per Run",
-                    "Back-to-back daily tests",
-                    formatAutoGenCountLabel(exam.autoGenCount)));
-        }
-        String lastRunLabel = !TextUtils.isEmpty(exam.lastGenerationStatus) ? exam.lastGenerationStatus : "idle";
-        String lastRunTime = exam.lastGenerationTimeMs > 0L
-                ? EveAdminUiChrome.formatDateTime(exam.lastGenerationTimeMs)
-                : exam.lastGeneratedDate;
-        String lastRunSub = !TextUtils.isEmpty(exam.lastGenerationError)
-                ? (exam.lastGenerationError + (!TextUtils.isEmpty(lastRunTime) ? (" \u2022 " + lastRunTime) : ""))
-                : (!TextUtils.isEmpty(lastRunTime) ? ("Recorded " + lastRunTime) : "No run recorded yet");
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_LAST_RUN_STATUS,
-                "failed".equalsIgnoreCase(lastRunLabel) ? IconBackgroundColors.RED.top : IconBackgroundColors.GREEN.top,
-                "failed".equalsIgnoreCase(lastRunLabel) ? IconBackgroundColors.RED.bottom : IconBackgroundColors.GREEN.bottom,
-                "failed".equalsIgnoreCase(lastRunLabel) ? R.drawable.msg_warning : R.drawable.msg_stats,
-                "Last Run Result",
-                lastRunSub,
-                lastRunLabel.toUpperCase(Locale.US)));
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_VIEW_JOBS,
-                IconBackgroundColors.BLUE_ALT.top, IconBackgroundColors.BLUE_ALT.bottom,
-                R.drawable.msg_recent,
-                "View Generation Jobs",
-                "Inspect & retry recent generation jobs",
-                null));
-        items.add(UItem.asShadow(null));
-
-        // Card 3: Exam Rules & Insights
         items.add(UItem.asHeader("Exam Rules & Insights"));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_EDIT_SETTINGS,
                 IconBackgroundColors.BLUE_DEEP.top, IconBackgroundColors.BLUE_DEEP.bottom,
                 R.drawable.msg_settings,
                 "Exam Settings",
-                buildAutopilotExamRulesSummary(exam),
+                buildExamSettingsSummary(exam),
                 "Edit"));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_EXAM_INSIGHTS,
@@ -1564,7 +1236,6 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 null));
         items.add(UItem.asShadow(null));
 
-        // Card 4: Appearance
         items.add(UItem.asHeader("Appearance"));
         items.add(EveAdminUiChrome.AvatarRowCell.Factory.of(
                 ID_EXAM_HEADER,
@@ -1602,6 +1273,106 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 "Leaderboard Appearance",
                 hasLbOverride ? "Custom podium icons active for this exam" : "Inheriting global leaderboard appearance",
                 hasLbOverride ? "Custom" : "Global"));
+        items.add(UItem.asShadow(null));
+    }
+
+    private void fillLeafTopicsTab(ArrayList<UItem> items) {
+        items.add(UItem.asHeader("Syllabus & Outline"));
+        boolean hasPdf = !TextUtils.isEmpty(exam.syllabusFileName) || !TextUtils.isEmpty(exam.syllabusUrl);
+        boolean hasOutline = !TextUtils.isEmpty(exam.syllabusOutline);
+        String syllabusSub;
+        String syllabusBadge;
+        if (hasPdf) {
+            syllabusSub = buildSyllabusSummary();
+            syllabusBadge = "PDF \u2713";
+        } else if (hasOutline) {
+            String outline = exam.syllabusOutline.trim();
+            syllabusSub = "Outline: " + (outline.length() > 90 ? outline.substring(0, 87) + "..." : outline);
+            syllabusBadge = "Outline";
+        } else {
+            syllabusSub = "No syllabus PDF attached \u2014 tap to upload";
+            syllabusBadge = "Upload";
+        }
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_SYLLABUS,
+                IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
+                R.drawable.msg_folders,
+                "Syllabus PDF",
+                syllabusSub,
+                syllabusBadge));
+        String outlineSnippet = hasOutline
+                ? (exam.syllabusOutline.trim().length() > 90
+                        ? exam.syllabusOutline.trim().substring(0, 87) + "..."
+                        : exam.syllabusOutline.trim())
+                : "Review or paste structured syllabus text";
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_EDIT_SYLLABUS_OUTLINE,
+                IconBackgroundColors.BLUE_ALT.top, IconBackgroundColors.BLUE_ALT.bottom,
+                R.drawable.msg_edit,
+                "Edit Syllabus Outline",
+                outlineSnippet,
+                hasOutline ? (exam.syllabusOutline.trim().length() + " ch") : "Edit"));
+        if (hasPdf) {
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_INGEST_SYLLABUS_PDF,
+                    IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
+                    R.drawable.msg_view_file,
+                    ingestPdfBusy ? "Ingesting PDF Text..." : "Ingest PDF Text",
+                    "Extract readable syllabus text into editable outline",
+                    ingestPdfBusy ? "Wait" : "Extract"));
+        }
+        items.add(UItem.asShadow(null));
+
+        HashSet<String> coveredTopicIds = new HashSet<>();
+        for (EveAdminModels.AdminGeneratedTestItem t : allTests) {
+            if (t != null && exam.id.equals(t.examId) && !TextUtils.isEmpty(t.topicId)) {
+                coveredTopicIds.add(t.topicId);
+            }
+        }
+        int activeTopicCount = 0;
+        int coveredCount = 0;
+        for (EveAdminModels.ExamTopicItem topic : examTopics) {
+            if (topic == null || !topic.isActive) continue;
+            activeTopicCount++;
+            if (topic.testCount > 0 || coveredTopicIds.contains(topic.id)) {
+                coveredCount++;
+            }
+        }
+        String topicsSub;
+        if (topicsLoading && examTopics.isEmpty()) {
+            topicsSub = "Loading syllabus topics...";
+        } else if (examTopics.isEmpty()) {
+            topicsSub = "No topics yet \u2014 tap Manage Topics below to add manually";
+        } else {
+            topicsSub = activeTopicCount + " active \u2022 " + coveredCount + " covered \u2022 " + missingCount + " missing";
+        }
+
+        items.add(UItem.asHeader("Topics & Topic-Wise Tests"));
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_TOPICS_HUB,
+                IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
+                R.drawable.msg_folders,
+                "Manage Topics & Topic-Wise Tests",
+                topicsSub,
+                examTopics.isEmpty() ? "Open" : String.valueOf(activeTopicCount)));
+
+        visibleTopicPreviews.clear();
+        if (!examTopics.isEmpty()) {
+            int cap = Math.min(INLINE_TOPIC_LIMIT, examTopics.size());
+            for (int i = 0; i < cap; i++) {
+                EveAdminModels.ExamTopicItem topic = examTopics.get(i);
+                visibleTopicPreviews.add(topic);
+                boolean covered = topic.testCount > 0 || coveredTopicIds.contains(topic.id);
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        BASE_TOPIC_PREVIEW_ID + i,
+                        covered ? IconBackgroundColors.GREEN.top : IconBackgroundColors.ORANGE.top,
+                        covered ? IconBackgroundColors.GREEN.bottom : IconBackgroundColors.ORANGE.bottom,
+                        R.drawable.msg_list,
+                        topic.title,
+                        EveAdminExamTopicsFragment.formatTopicSubtitle(topic),
+                        covered ? "Covered" : "Missing"));
+            }
+        }
         items.add(UItem.asShadow(null));
     }
 
@@ -1646,18 +1417,6 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 EveAdminUiChrome.safePresentFragment(
                         this, new EveAdminExamTopicsFragment(exam, allTests, this::notifyParentAndReload));
                 break;
-            case ID_AUTO_GEN_TOPICS:
-                autoGenerateTopicsNow();
-                break;
-            case ID_TOPIC_AUTOPILOT:
-                showTopicAutopilotBottomSheet();
-                break;
-            case ID_FILL_MISSING_TOPICS:
-                fillMissingTopicsNow();
-                break;
-            case ID_AUTO_PAUSED_BANNER:
-                resumeAutoPausedSchedules();
-                break;
             case ID_EDIT_SYLLABUS_OUTLINE:
                 showEditSyllabusOutlineDialog();
                 break;
@@ -1686,36 +1445,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                         this,
                         new EveAdminExamAnalyticsFragment(isParentContainer(childSubExams) ? null : exam));
                 break;
-            case ID_AUTO_GEN_SWITCH:
-                if (EveAdminDialogUi.isNotificationsSwitchTap(view, x)) {
-                    saveAutoGenSchedule(!exam.autoGenerationEnabled, exam.autoGenTime);
-                } else if (exam.autoGenerationEnabled) {
-                    openDailyTimePicker();
-                } else {
-                    EveAdminDialogUi.showInfo(this, "Tap the switch on the right to enable Daily Auto-Generation.");
-                }
-                break;
-            case ID_PICK_DAILY_TIME:
-                openDailyTimePicker();
-                break;
-            case ID_AUTO_GEN_COUNT:
-                openTestsPerRunPicker();
-                break;
-            case ID_LAST_RUN_STATUS:
-                if ("failed".equalsIgnoreCase(exam.lastGenerationStatus)) {
-                    EveAdminUiChrome.safePresentFragment(this, new EveAdminGeneratedTestsReviewFragment(EveAdminGeneratedTestsReviewFragment.TAB_FAILED));
-                } else {
-                    BulletinFactory.of(this).createSimpleBulletin(
-                            R.raw.info,
-                            "Last status: " + exam.lastGenerationStatus
-                                    + (!TextUtils.isEmpty(exam.lastGeneratedDate) ? (" on " + exam.lastGeneratedDate) : "")).show();
-                }
-                break;
-            case ID_VIEW_JOBS:
-                openExamGenerationJobs();
-                break;
             case ID_GENERATE_TEST:
-            case ID_GENERATE_TEST_NOW:
                 EveAdminUiChrome.safePresentFragment(this, new EveAdminExamPromptFragment(exam, allExams, this::notifyParentAndReload));
                 break;
             case ID_LEADERBOARD_APPEARANCE:
@@ -1820,42 +1550,6 @@ public class EveAdminExamDetailFragment extends BaseFragment {
         });
     }
 
-    private void openExamGenerationJobs() {
-        if (destroyed || exam == null) return;
-        BulletinFactory.of(this).createSimpleBulletin(R.raw.info, "Loading generation jobs...").show();
-        EveAdminRepository.ResultCallback<List<EveAdminModels.GenerationJobItem>> cb =
-                new EveAdminRepository.ResultCallback<List<EveAdminModels.GenerationJobItem>>() {
-                    @Override
-                    public void onSuccess(List<EveAdminModels.GenerationJobItem> jobs) {
-                        if (destroyed) return;
-                        List<EveAdminModels.GenerationJobItem> filtered = new ArrayList<>();
-                        if (jobs != null) {
-                            for (EveAdminModels.GenerationJobItem j : jobs) {
-                                if (j != null && exam.id.equals(j.examId)) {
-                                    filtered.add(j);
-                                }
-                            }
-                        }
-                        List<EveAdminModels.GenerationJobItem> display = !filtered.isEmpty()
-                                ? filtered
-                                : (jobs != null ? jobs : Collections.emptyList());
-                        EveAdminDialogUi.showGenerationJobsSheet(
-                                EveAdminExamDetailFragment.this,
-                                repo,
-                                display,
-                                EveAdminExamDetailFragment.this::notifyParentAndReload);
-                    }
-
-                    @Override
-                    public void onError(String message, int httpStatus) {
-                        if (destroyed) return;
-                        BulletinFactory.of(EveAdminExamDetailFragment.this)
-                                .createErrorBulletin(!TextUtils.isEmpty(message) ? message : "Could not load generation jobs.").show();
-                    }
-                };
-        repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.fetchFailedJobs(token)));
-    }
-
     private void syncOverflowMenuItems() {
         if (moreMenuItem == null) {
             return;
@@ -1917,59 +1611,6 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                     exam.questionCount, exam.negativeMarkingText, mode);
             repo.postSuccess(cb, "Exam set to " + mode);
         });
-    }
-
-    private void saveAutoGenSchedule(boolean nextEnabled, String nextTime) {
-        if (destroyed || exam == null) return;
-        EveAdminRepository.ResultCallback<String> cb = new EveAdminRepository.ResultCallback<String>() {
-            @Override
-            public void onSuccess(String msg) {
-                if (destroyed) return;
-                exam = exam.withExtendedSettings(
-                        exam.examName, exam.category, exam.timeLimitMinutes, exam.questionCount,
-                        exam.negativeMarkingText, exam.publishMode, exam.cutoffs, nextEnabled, nextTime);
-                updateList();
-                BulletinFactory.of(EveAdminExamDetailFragment.this)
-                        .createSimpleBulletin(R.raw.contact_check, msg).show();
-                notifyParentAndReload();
-            }
-
-            @Override
-            public void onError(String message, int httpStatus) {
-                if (destroyed) return;
-                BulletinFactory.of(EveAdminExamDetailFragment.this)
-                        .createErrorBulletin(!TextUtils.isEmpty(message) ? message : "Failed to save schedule.").show();
-                updateList();
-            }
-        };
-        repo.runWithAdminToken(cb, token -> {
-            repo.updateExamSettings(token, exam.id, exam.examName, exam.category, exam.timeLimitMinutes,
-                    exam.questionCount, exam.negativeMarkingText, exam.publishMode, exam.cutoffs, nextEnabled, nextTime);
-            repo.postSuccess(cb, (nextEnabled ? "Daily auto-generation enabled at " : "Daily auto-generation paused (") + nextTime + (nextEnabled ? " IST" : ")"));
-        });
-    }
-
-    private void openDailyTimePicker() {
-        Activity act = getParentActivity();
-        if (act == null || exam == null) return;
-        int hour = 6;
-        int min = 0;
-        try {
-            String[] parts = (exam.autoGenTime != null ? exam.autoGenTime : "06:00").split(":");
-            if (parts.length >= 2) {
-                hour = Math.max(0, Math.min(23, Integer.parseInt(parts[0].trim())));
-                min = Math.max(0, Math.min(59, Integer.parseInt(parts[1].trim())));
-            }
-        } catch (Throwable ignored) {}
-        new android.app.TimePickerDialog(act, (view, h, m) -> {
-            String formatted = String.format(Locale.US, "%02d:%02d", h, m);
-            saveAutoGenSchedule(exam.autoGenerationEnabled, formatted);
-        }, hour, min, true).show();
-    }
-
-    public static String formatAutoGenCountLabel(int count) {
-        int clamped = Math.max(1, Math.min(10, count));
-        return clamped + " / day";
     }
 
     @NonNull
@@ -2124,108 +1765,6 @@ public class EveAdminExamDetailFragment extends BaseFragment {
         });
     }
 
-    private void openTestsPerRunPicker() {
-        Activity act = getParentActivity();
-        if (act == null || exam == null) return;
-        final CharSequence[] options = new CharSequence[] {
-                "1 test",
-                "2 tests (back-to-back)",
-                "3 tests (back-to-back)",
-                "4 tests (back-to-back)",
-                "5 tests (back-to-back)",
-                "Custom (1–10)..."
-        };
-        int[] icons = new int[] {
-                R.drawable.msg_list, R.drawable.msg_list, R.drawable.msg_list,
-                R.drawable.msg_list, R.drawable.msg_list, R.drawable.msg_edit
-        };
-        EveAdminDialogUi.showIconActionSheet(
-                this,
-                "Tests per Run",
-                options,
-                icons,
-                which -> {
-                    if (which >= 0 && which <= 4) {
-                        saveAutoGenCount(which + 1);
-                    } else if (which == 5) {
-                        openCustomTestsPerRunDialog();
-                    }
-                });
-    }
-
-    private void openCustomTestsPerRunDialog() {
-        Activity act = getParentActivity();
-        if (act == null || exam == null) return;
-        Theme.ResourcesProvider rp = getResourceProvider();
-        LinearLayout container = new LinearLayout(act);
-        container.setOrientation(LinearLayout.VERTICAL);
-        container.setPadding(dp(24), dp(8), dp(24), dp(4));
-
-        EditTextBoldCursor input = new EditTextBoldCursor(act);
-        input.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
-        input.setText(String.valueOf(exam.autoGenCount));
-        input.setSelection(input.getText() != null ? input.getText().length() : 0);
-        input.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
-        input.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, rp));
-        input.setHintTextColor(Theme.getColor(Theme.key_dialogTextHint, rp));
-        input.setHint("Enter 1 to 10");
-        input.setLineColors(
-                Theme.getColor(Theme.key_windowBackgroundWhiteInputField, rp),
-                Theme.getColor(Theme.key_windowBackgroundWhiteInputFieldActivated, rp),
-                Theme.getColor(Theme.key_text_RedRegular, rp));
-        container.addView(input, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-
-        AlertDialog dialog = new AlertDialog.Builder(act, rp)
-                .setTitle("Custom Tests per Run (1–10)")
-                .setView(container)
-                .setPositiveButton("Save", (d, w) -> {
-                    String raw = input.getText() != null ? input.getText().toString().trim() : "";
-                    int parsed;
-                    try {
-                        parsed = Integer.parseInt(raw);
-                    } catch (Throwable ignored) {
-                        BulletinFactory.of(this).createErrorBulletin("Enter a number between 1 and 10.").show();
-                        return;
-                    }
-                    if (parsed < 1 || parsed > 10) {
-                        BulletinFactory.of(this).createErrorBulletin("Enter a number between 1 and 10.").show();
-                        return;
-                    }
-                    saveAutoGenCount(parsed);
-                })
-                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
-                .create();
-        dialog.setOnDismissListener(d -> AndroidUtilities.hideKeyboard(input));
-        showDialog(dialog);
-    }
-
-    private void saveAutoGenCount(int nextCount) {
-        if (destroyed || exam == null) return;
-        int clamped = Math.max(1, Math.min(10, nextCount));
-        EveAdminRepository.ResultCallback<String> cb = new EveAdminRepository.ResultCallback<String>() {
-            @Override
-            public void onSuccess(String msg) {
-                if (destroyed) return;
-                exam = exam.withAutoGenCount(clamped);
-                updateList();
-                BulletinFactory.of(EveAdminExamDetailFragment.this)
-                        .createSimpleBulletin(R.raw.contact_check, msg).show();
-                notifyParentAndReload();
-            }
-
-            @Override
-            public void onError(String message, int httpStatus) {
-                if (destroyed) return;
-                BulletinFactory.of(EveAdminExamDetailFragment.this)
-                        .createErrorBulletin(!TextUtils.isEmpty(message) ? message : "Failed to save Tests per Run.").show();
-            }
-        };
-        repo.runWithAdminToken(cb, token -> {
-            repo.updateExamAutoGenCount(token, exam.id, clamped);
-            repo.postSuccess(cb, "Tests per run: " + formatAutoGenCountLabel(clamped));
-        });
-    }
-
     private void showSyllabusActions() {
         Activity act = getParentActivity();
         if (act == null || exam == null) return;
@@ -2343,37 +1882,6 @@ public class EveAdminExamDetailFragment extends BaseFragment {
         });
     }
 
-    private void resumeAutoPausedSchedules() {
-        if (destroyed || exam == null) return;
-        boolean resumeFull = (healthSummary != null && healthSummary.autoPaused) || exam.isFullAutoPaused();
-        boolean resumeTopic = (healthSummary != null && healthSummary.topicAutoPaused) || exam.isTopicAutoPaused();
-        if (!resumeFull && !resumeTopic) {
-            resumeFull = true;
-        }
-        final boolean doFull = resumeFull;
-        final boolean doTopic = resumeTopic;
-        EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
-            @Override
-            public void onSuccess(Void data) {
-                if (destroyed) return;
-                BulletinFactory.of(EveAdminExamDetailFragment.this)
-                        .createSimpleBulletin(R.raw.contact_check, "Autopilot resumed").show();
-                notifyParentAndReload();
-            }
-
-            @Override
-            public void onError(String message, int httpStatus) {
-                if (destroyed) return;
-                BulletinFactory.of(EveAdminExamDetailFragment.this)
-                        .createErrorBulletin(!TextUtils.isEmpty(message) ? message : "Failed to resume autopilot.").show();
-            }
-        };
-        repo.runWithAdminToken(cb, token -> {
-            repo.resumeExamAutoGeneration(token, exam.id, doFull, doTopic);
-            repo.postSuccess(cb, null);
-        });
-    }
-
     private void showEditSyllabusOutlineDialog() {
         Activity act = getParentActivity();
         if (act == null || exam == null) return;
@@ -2383,7 +1891,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
         container.setPadding(dp(20), dp(12), dp(20), dp(8));
 
         TextView hintTv = new TextView(act);
-        hintTv.setText("Review or edit syllabus text used for AI test & topic generation (max 4000 chars):");
+        hintTv.setText("Review or edit syllabus text (max 4000 chars):");
         hintTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
         hintTv.setTextColor(Theme.getColor(Theme.key_dialogTextGray3, rp));
         container.addView(hintTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
@@ -2471,199 +1979,6 @@ public class EveAdminExamDetailFragment extends BaseFragment {
             }
         };
         repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.ingestExamSyllabusPdf(token, exam.id)));
-    }
-
-    private void fillMissingTopicsNow() {
-        if (destroyed || exam == null || fillMissingBusy) return;
-        fillMissingBusy = true;
-        updateList();
-        BulletinFactory.of(this).createSimpleBulletin(R.raw.info, "Generating Part 1 for missing topics...").show();
-        EveAdminRepository.ResultCallback<JSONObject> cb = new EveAdminRepository.ResultCallback<JSONObject>() {
-            @Override
-            public void onSuccess(JSONObject data) {
-                if (destroyed) return;
-                fillMissingBusy = false;
-                int genCount = data != null ? data.optInt("generatedCount", 0) : 0;
-                int remaining = data != null ? data.optInt("remainingMissing", 0) : 0;
-                BulletinFactory.of(EveAdminExamDetailFragment.this)
-                        .createSimpleBulletin(R.raw.contact_check,
-                                "Generated " + genCount + " topic test" + (genCount == 1 ? "" : "s")
-                                        + (remaining > 0 ? (" \u2022 " + remaining + " remaining") : ""))
-                        .show();
-                topicsLoadedOnce = false;
-                notifyParentAndReload();
-            }
-
-            @Override
-            public void onError(String message, int httpStatus) {
-                if (destroyed) return;
-                fillMissingBusy = false;
-                updateList();
-                BulletinFactory.of(EveAdminExamDetailFragment.this)
-                        .createErrorBulletin(!TextUtils.isEmpty(message) ? message : "Fill missing topics failed.").show();
-            }
-        };
-        repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.fillMissingExamTopics(token, exam.id)));
-    }
-
-    private void showTopicAutopilotBottomSheet() {
-        Activity act = getParentActivity();
-        if (act == null || exam == null) return;
-        Theme.ResourcesProvider rp = getResourceProvider();
-
-        final boolean[] enabledState = new boolean[] { exam.topicAutoGenEnabled };
-        final int[] qsState = new int[] { exam.topicQuestionsPerTest > 0 ? exam.topicQuestionsPerTest : 20 };
-        final int[] setsState = new int[] { exam.topicTargetSetsPerTopic > 0 ? exam.topicTargetSetsPerTopic : 3 };
-        final int[] paceState = new int[] { exam.topicDailyCount > 0 ? exam.topicDailyCount : 1 };
-
-        LinearLayout container = new LinearLayout(act);
-        container.setOrientation(LinearLayout.VERTICAL);
-        container.setPadding(0, dp(12), 0, dp(10));
-
-        TextView titleTv = new TextView(act);
-        titleTv.setText("Topic Autopilot");
-        titleTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18);
-        titleTv.setTypeface(AndroidUtilities.bold());
-        titleTv.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, rp));
-        titleTv.setPadding(dp(20), 0, dp(20), dp(4));
-        container.addView(titleTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-
-        NotificationsCheckCell toggleCell = new NotificationsCheckCell(act, 21, 60, false, rp);
-        toggleCell.setDrawLine(false);
-        Runnable syncToggle = () -> toggleCell.setTextAndValueAndCheck(
-                "Weighted Round-Robin Topic Autopilot",
-                enabledState[0] ? "Generates topic tests daily in weighted round-robin" : "Off \u2022 Tap to enable nightly topic generation",
-                enabledState[0],
-                false);
-        syncToggle.run();
-        toggleCell.setOnClickListener(v -> {
-            enabledState[0] = !enabledState[0];
-            syncToggle.run();
-        });
-        container.addView(toggleCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-
-        addChipGroup(act, rp, container, "Questions per Topic Test",
-                new int[] { 10, 15, 20, 25, 30, 50 },
-                new String[] { "10", "15", "20", "25", "30", "50" },
-                qsState);
-        addChipGroup(act, rp, container, "Target Sets per Topic",
-                new int[] { 1, 2, 3, 5, 8 },
-                new String[] { "1", "2", "3", "5", "8" },
-                setsState);
-        addChipGroup(act, rp, container, "Daily Pace (Topic Tests / Day)",
-                new int[] { 1, 2, 3, 5 },
-                new String[] { "1/day", "2/day", "3/day", "5/day" },
-                paceState);
-
-        ScrollView scroll = new ScrollView(act);
-        scroll.addView(container);
-
-        BottomSheet sheet = new BottomSheet.Builder(act, false, rp)
-                .setApplyTopPadding(false)
-                .setCustomView(scroll)
-                .create();
-
-        int accentBlue = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
-        BottomSheet.BottomSheetCell saveCell = new BottomSheet.BottomSheetCell(act, 0, rp);
-        saveCell.setTextAndIcon("Save Topic Autopilot Settings", R.drawable.msg_select);
-        saveCell.setTextColor(accentBlue);
-        saveCell.setIconColor(accentBlue);
-        saveCell.setOnClickListener(v -> {
-            sheet.dismiss();
-            saveTopicAutopilotSettings(enabledState[0], qsState[0], setsState[0], paceState[0]);
-        });
-        container.addView(saveCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48));
-
-        BottomSheet.BottomSheetCell fillCell = new BottomSheet.BottomSheetCell(act, 0, rp);
-        fillCell.setTextAndIcon("Fill Missing Topics Now", R.drawable.msg_bot);
-        fillCell.setOnClickListener(v -> {
-            sheet.dismiss();
-            fillMissingTopicsNow();
-        });
-        container.addView(fillCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48));
-
-        showDialog(sheet);
-    }
-
-    private void addChipGroup(
-            Context ctx,
-            Theme.ResourcesProvider rp,
-            LinearLayout parent,
-            String label,
-            int[] values,
-            String[] labels,
-            int[] stateRef) {
-        TextView hdr = new TextView(ctx);
-        hdr.setText(label);
-        hdr.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
-        hdr.setTypeface(AndroidUtilities.bold());
-        hdr.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueHeader, rp));
-        hdr.setPadding(dp(20), dp(10), dp(20), dp(6));
-        parent.addView(hdr, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-
-        LinearLayout row = new LinearLayout(ctx);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setPadding(dp(20), 0, dp(20), dp(4));
-
-        final TextView[] chipViews = new TextView[values.length];
-        Runnable syncChips = () -> {
-            int blue = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
-            int gray = Theme.getColor(Theme.key_windowBackgroundGray, rp);
-            int text = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
-            for (int i = 0; i < values.length; i++) {
-                boolean active = values[i] == stateRef[0];
-                chipViews[i].setTextColor(active ? blue : text);
-                chipViews[i].setBackground(Theme.createRoundRectDrawable(
-                        dp(8), active ? Theme.multAlpha(blue, 0.16f) : gray));
-            }
-        };
-
-        for (int i = 0; i < values.length; i++) {
-            final int val = values[i];
-            TextView chip = new TextView(ctx);
-            chip.setText(labels[i]);
-            chip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13f);
-            chip.setTypeface(AndroidUtilities.bold());
-            chip.setGravity(Gravity.CENTER);
-            chip.setPadding(dp(6), dp(8), dp(6), dp(8));
-            chip.setOnClickListener(v -> {
-                stateRef[0] = val;
-                syncChips.run();
-            });
-            chipViews[i] = chip;
-            row.addView(chip, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f,
-                    i == 0 ? 0 : 3, 0, i == values.length - 1 ? 0 : 3, 0));
-        }
-        syncChips.run();
-        parent.addView(row, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-    }
-
-    private void saveTopicAutopilotSettings(boolean enabled, int qsPerTest, int targetSets, int dailyCount) {
-        if (destroyed || exam == null) return;
-        EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
-            @Override
-            public void onSuccess(Void data) {
-                if (destroyed) return;
-                exam = exam.withTopicAutopilot(enabled, qsPerTest, targetSets, dailyCount);
-                updateList();
-                BulletinFactory.of(EveAdminExamDetailFragment.this)
-                        .createSimpleBulletin(R.raw.contact_check,
-                                "Topic Autopilot " + (enabled ? "ON" : "OFF") + " (" + qsPerTest + " Qs, " + dailyCount + "/day)")
-                        .show();
-                notifyParentAndReload();
-            }
-
-            @Override
-            public void onError(String message, int httpStatus) {
-                if (destroyed) return;
-                BulletinFactory.of(EveAdminExamDetailFragment.this)
-                        .createErrorBulletin(!TextUtils.isEmpty(message) ? message : "Failed to save Topic Autopilot.").show();
-            }
-        };
-        repo.runWithAdminToken(cb, token -> {
-            repo.updateTopicAutopilotSettings(token, exam.id, enabled, qsPerTest, targetSets, dailyCount);
-            repo.postSuccess(cb, null);
-        });
     }
 
     private void addSyllabusSheetRow(

@@ -296,11 +296,6 @@ public class EveAdminRbacHardeningTest {
         assertTrue(EveAdminBroadcastsFragment.canSendBroadcasts(broadcastsOnly));
         assertTrue(EveAdminBroadcastsFragment.canModerateQuizzes(broadcastsOnly));
 
-        // AI Health Probe helper matches Prompt 1 backend permissions (config | analytics | questions)
-        assertTrue(EveAdminSystemHealthFragment.canRunAiHealthProbe(configOnly));
-        assertTrue(EveAdminSystemHealthFragment.canRunAiHealthProbe(questionsOnly));
-        assertFalse(EveAdminSystemHealthFragment.canRunAiHealthProbe(moderatorOnly));
-
         // Fragment UI checks with signed-in cached snapshot
         EveUserProfile modUser = new EveUserProfile(
                 "m1", "EV-M1", "Moderator", "mod@example.com", "", "google.com",
@@ -339,7 +334,7 @@ public class EveAdminRbacHardeningTest {
             examsFrag.onFragmentDestroy();
         });
 
-        // Insights fragment exposes AI Health for config-only and Generation Jobs for tests-only admins
+        // Insights fragment hides analytics-gated System Health rows (301/302/304) for config-only admins
         EveAdminInsightsAndSystemFragment cfgInsights = new EveAdminInsightsAndSystemFragment(configOnly);
         cfgInsights.createSimpleActionBar(context);
         cfgInsights.createView(context);
@@ -349,7 +344,7 @@ public class EveAdminRbacHardeningTest {
         fillInsights.setAccessible(true);
         ArrayList<UItem> cfgInsightItems = new ArrayList<>();
         fillInsights.invoke(cfgInsights, cfgInsightItems, null);
-        assertTrue("Config admin must see AI Health Probe (302)", cfgInsightItems.stream().anyMatch(u -> u.id == 302));
+        assertFalse("Config admin must NOT see retired AI Health Probe (302)", cfgInsightItems.stream().anyMatch(u -> u.id == 302));
         assertFalse("Config admin must NOT see Service Health (301)", cfgInsightItems.stream().anyMatch(u -> u.id == 301));
         cfgInsights.onFragmentDestroy();
 

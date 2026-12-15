@@ -48,7 +48,6 @@ public class EveAdminMaintenanceConfigFragment extends BaseFragment {
     private static final int ID_HUB_MAINTENANCE = 101;
     private static final int ID_HUB_UPDATES = 102;
     private static final int ID_HUB_PUBLISHING = 103;
-    private static final int ID_HUB_AI_FACTORY = 104;
     private static final int ID_HUB_TELEGRAM_LINKS = 105;
     private static final int ID_HUB_LEGAL_COPY = 106;
     private static final int ID_HUB_CHANGE_HISTORY = 107;
@@ -334,15 +333,6 @@ public class EveAdminMaintenanceConfigFragment extends BaseFragment {
         items.add(UItem.asShadow(null));
 
         items.add(UItem.asHeader("Services & Integrations"));
-        String activeModelLabel = !TextUtils.isEmpty(config.aiModel) ? config.aiModel : "gemini-3.8-flash";
-        String thinkingLabel = formatThinkingLevelLabel(config.aiThinkingLevel);
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_HUB_AI_FACTORY,
-                IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
-                R.drawable.msg_bot,
-                "AI Test Factory",
-                activeModelLabel + " • " + thinkingLabel + " • " + (config.aiTimeoutMs / 1000) + "s",
-                "Gemini"));
         String cleanSup = EveAdminConfigSubScreens.normalizeTelegramUsername(config.officialTelegramSupportUsername);
         String supSummary = !TextUtils.isEmpty(cleanSup) ? ("Support @" + cleanSup) : "Official support username";
         items.add(SettingsActivity.SettingCell.Factory.of(
@@ -385,8 +375,6 @@ public class EveAdminMaintenanceConfigFragment extends BaseFragment {
             EveAdminUiChrome.safePresentFragment(this, new EveAdminConfigSubScreens.AppUpdatesSubFragment(config, this::onSubConfigSaved));
         } else if (item.id == ID_HUB_PUBLISHING) {
             showExamPublishingSheet();
-        } else if (item.id == ID_HUB_AI_FACTORY) {
-            EveAdminUiChrome.safePresentFragment(this, new EveAdminConfigSubScreens.AiFactorySubFragment(config, this::onSubConfigSaved));
         } else if (item.id == ID_HUB_TELEGRAM_LINKS) {
             EveAdminUiChrome.safePresentFragment(this, new EveAdminConfigSubScreens.TelegramLinksSubFragment(config, this::onSubConfigSaved));
         } else if (item.id == ID_HUB_LEGAL_COPY) {
@@ -499,12 +487,5 @@ public class EveAdminMaintenanceConfigFragment extends BaseFragment {
                     }
                 };
         repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.updateAppConfigPatch(token, patch)));
-    }
-
-    private static String formatThinkingLevelLabel(String level) {
-        if ("minimal".equalsIgnoreCase(level)) return "Minimal";
-        if ("low".equalsIgnoreCase(level)) return "Low";
-        if ("high".equalsIgnoreCase(level)) return "High";
-        return "Medium";
     }
 }

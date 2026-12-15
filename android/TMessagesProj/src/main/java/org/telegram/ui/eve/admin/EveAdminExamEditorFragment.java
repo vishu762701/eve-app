@@ -65,8 +65,6 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     private static final int ID_LANGUAGE_MODE = 202;
     private static final int ID_CUTOFF_MODE = 301;
     private static final int ID_CUTOFF_CARD = 302;
-    private static final int ID_AUTO_GEN_SWITCH = 401;
-    private static final int ID_AUTO_GEN_TIME = 402;
     private static final int ID_PROMPT_CARD = 501;
     private static final int ID_LIVE_SUMMARY_CARD = 601;
 
@@ -234,10 +232,6 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     private String selectedLanguage = "bilingual";
     private boolean initialManualCutoff = false;
     private boolean manualCutoffEnabled = false;
-    private boolean initialAutoGenEnabled = false;
-    private boolean autoGenEnabled = false;
-    private String initialAutoGenTime = "06:00";
-    private String autoGenTime = "06:00";
 
     private boolean saving = false;
     private boolean destroyed = false;
@@ -270,8 +264,6 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                     ? lang
                     : "bilingual";
             initialManualCutoff = !existing.cutoffs.isEmpty();
-            initialAutoGenEnabled = existing.autoGenerationEnabled;
-            initialAutoGenTime = !TextUtils.isEmpty(existing.autoGenTime) ? existing.autoGenTime : "06:00";
         } else if (mode == MODE_CLONE_EXAM && existing != null) {
             String baseName = existing.examName != null ? existing.examName.trim() : "Exam";
             initialName = baseName.isEmpty() ? "Exam (Copy)" : (baseName + " (Copy)");
@@ -283,8 +275,6 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             initialPublishMode = "archived".equals(normMode) ? "draft" : normMode;
             initialLanguage = "bilingual";
             initialManualCutoff = !existing.cutoffs.isEmpty();
-            initialAutoGenEnabled = false;
-            initialAutoGenTime = !TextUtils.isEmpty(existing.autoGenTime) ? existing.autoGenTime : "06:00";
         } else if (mode == MODE_CREATE_SUB_EXAM && parentExam != null) {
             initialName = "";
             initialCategory = !TextUtils.isEmpty(parentExam.category) ? parentExam.category : "SSC";
@@ -307,8 +297,6 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         selectedPublishMode = initialPublishMode;
         selectedLanguage = initialLanguage;
         manualCutoffEnabled = initialManualCutoff;
-        autoGenEnabled = initialAutoGenEnabled;
-        autoGenTime = initialAutoGenTime;
     }
 
     private static boolean isPresetNegValue(@Nullable String val) {
@@ -1062,8 +1050,6 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 || !TextUtils.equals(selectedPublishMode, initialPublishMode)
                 || !TextUtils.equals(selectedLanguage, initialLanguage)
                 || manualCutoffEnabled != initialManualCutoff
-                || autoGenEnabled != initialAutoGenEnabled
-                || !TextUtils.equals(autoGenTime, initialAutoGenTime)
                 || !curPrompt.isEmpty();
     }
 
@@ -1103,13 +1089,13 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                     IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
                     R.drawable.msg_translate,
                     "Default Paper Language",
-                    "Used by AI test generator & student pre-test selector",
+                    "Used for mock tests & student pre-test selector",
                     formatLanguagePickerLabel(selectedLanguage)));
         }
         items.add(UItem.asShadow(null));
 
         if (mode != MODE_CREATE_SUB_EXAM) {
-            items.add(UItem.asHeader("Cutoff & Daily Auto-Generation"));
+            items.add(UItem.asHeader("Cutoff Settings"));
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_CUTOFF_MODE,
                     IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
@@ -1120,27 +1106,13 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             if (manualCutoffEnabled && cutoffsCard != null) {
                 items.add(UItem.asCustom(ID_CUTOFF_CARD, cutoffsCard));
             }
-            items.add(UItem.asButtonCheck(
-                    ID_AUTO_GEN_SWITCH,
-                    "Daily Auto-Generation",
-                    autoGenEnabled ? ("Scheduled daily at " + autoGenTime + " IST") : "Off • Tap switch to enable")
-                    .setChecked(autoGenEnabled));
-            if (autoGenEnabled) {
-                items.add(SettingsActivity.SettingCell.Factory.of(
-                        ID_AUTO_GEN_TIME,
-                        IconBackgroundColors.BLUE_ALT.top, IconBackgroundColors.BLUE_ALT.bottom,
-                        R.drawable.msg_calendar2,
-                        "Daily Generation Time",
-                        "Server triggers generation daily (IST)",
-                        autoGenTime + " IST"));
-            }
             items.add(UItem.asShadow(null));
         }
 
         if (mode != MODE_EDIT_EXAM && promptCard != null) {
-            items.add(UItem.asHeader("AI Generation Notes"));
+            items.add(UItem.asHeader("Generation Prompt Notes"));
             items.add(UItem.asCustom(ID_PROMPT_CARD, promptCard));
-            items.add(UItem.asShadow("Optional prompt context passed when generating mock tests for this exam."));
+            items.add(UItem.asShadow("Optional prompt context passed when preparing mock tests for this exam."));
         }
 
         if (liveSummaryCard != null) {
@@ -1159,11 +1131,6 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             openLanguagePicker();
         } else if (item.id == ID_CUTOFF_MODE) {
             openCutoffModePicker();
-        } else if (item.id == ID_AUTO_GEN_SWITCH) {
-            autoGenEnabled = !autoGenEnabled;
-            updateList();
-        } else if (item.id == ID_AUTO_GEN_TIME) {
-            openTimePicker();
         }
     }
 
@@ -1235,25 +1202,6 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                     refreshCutoffSanityHint();
                     updateList();
                 });
-    }
-
-    private void openTimePicker() {
-        Activity act = getParentActivity();
-        if (act == null) return;
-        int hour = 6;
-        int min = 0;
-        try {
-            String[] parts = autoGenTime.split(":");
-            if (parts.length >= 2) {
-                hour = Math.max(0, Math.min(23, Integer.parseInt(parts[0].trim())));
-                min = Math.max(0, Math.min(59, Integer.parseInt(parts[1].trim())));
-            }
-        } catch (Throwable ignored) {
-        }
-        new android.app.TimePickerDialog(act, (view, h, m) -> {
-            autoGenTime = String.format(Locale.US, "%02d:%02d", h, m);
-            updateList();
-        }, hour, min, true).show();
     }
 
     public boolean saveExam() {
@@ -1394,16 +1342,16 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                             : repo.createExam(
                                     token, name, category, minutes, qCount, "Mock 1",
                                     neg, selectedPublishMode, prompt, selectedLanguage);
-                    if (!cutoffsMap.isEmpty() || autoGenEnabled || !"00:00".equals(autoGenTime)) {
+                    if (!cutoffsMap.isEmpty()) {
                         repo.updateExamSettings(
                                 token, id, name, category, minutes, qCount,
-                                neg, selectedPublishMode, cutoffsMap, autoGenEnabled, autoGenTime, selectedLanguage);
+                                neg, selectedPublishMode, cutoffsMap, null, null, selectedLanguage);
                     }
                     repo.postSuccess(cb, mode == MODE_CLONE_EXAM ? "Exam cloned (" + id + ")." : "Exam created (" + id + ").");
                 } else {
                     repo.updateExamSettings(
                             token, existing.id, name, category, minutes, qCount,
-                            neg, selectedPublishMode, cutoffsMap, autoGenEnabled, autoGenTime, selectedLanguage);
+                            neg, selectedPublishMode, cutoffsMap, null, null, selectedLanguage);
                     repo.postSuccess(cb, "Exam settings saved.");
                 }
             });

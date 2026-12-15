@@ -150,18 +150,13 @@ public class EveAdminMasteryT7Test {
                         + "\"type\":\"students\",\"filename\":\"eve_students.csv\","
                         + "\"csv\":\"uid,name\\nu-1,Aarav\",\"rowCount\":1}}");
             }
-            if (url.endsWith("/regenerate")) {
-                return new EveBackendClient.HttpResponse(200, "{\"success\":true,\"data\":{\"regeneratedId\":\"gt-2\"}}");
-            }
             return new EveBackendClient.HttpResponse(200, "{\"success\":true}");
         });
         EveAdminRepository repo = new EveAdminRepository(client);
 
-        // Generated Test Review Queue: approve + regenerate
+        // Generated Test Review Queue: approve
         repo.updateGeneratedTestStatus("admin-jwt", "gt-1", "approved");
         assertTrue(payloads.get("PUT https://eve-backend.anyqueairdrop.workers.dev/api/generated-tests/gt-1/status").contains("approved"));
-        JSONObject regen = repo.regenerateGeneratedTest("admin-jwt", "gt-1");
-        assertEquals("gt-2", regen.getString("regeneratedId"));
 
         // Scheduled Broadcasts: send scheduled, edit, cancel, parse states
         long futureMs = 1890000000000L;

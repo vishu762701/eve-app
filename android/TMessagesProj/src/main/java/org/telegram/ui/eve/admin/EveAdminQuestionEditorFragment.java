@@ -44,13 +44,12 @@ import java.util.Locale;
 /**
  * Telegram-native Add / Edit Question fragment replacing legacy AlertDialog forms.
  * Features native A/B/C/D selector, empty initial Topic with exam topic chips,
- * inline AI Format Explanation action, conditional Hindi fields, PYQ toggle/year/paper,
+ * conditional Hindi fields, PYQ toggle/year/paper,
  * inline validation matching backend/src/routes/questions.ts, and Live Student Preview.
  */
 public class EveAdminQuestionEditorFragment extends BaseFragment {
 
     private static final int MENU_SAVE = 1;
-    private static final int ID_AI_FORMAT_EXP = 101;
     private static final int ID_PYQ_TOGGLE = 102;
     private static final int ID_TOGGLE_HINDI = 103;
     private static final int ID_DELETE_QUESTION = 201;
@@ -72,7 +71,6 @@ public class EveAdminQuestionEditorFragment extends BaseFragment {
     private boolean isPyq;
     private boolean showHindiFields;
     private boolean saving = false;
-    private boolean formattingAi = false;
     private boolean destroyed = false;
 
     private String initialSnapshotKey = "";
@@ -250,13 +248,6 @@ public class EveAdminQuestionEditorFragment extends BaseFragment {
 
         items.add(UItem.asHeader("Question & Options (English)"));
         items.add(UItem.asCustom(editorForm.view));
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_AI_FORMAT_EXP,
-                IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                R.drawable.msg_bot,
-                formattingAi ? "Formatting Explanation with AI..." : "AI Format Explanation",
-                "Uses EVE AI to polish or draft the step-by-step solution above",
-                null));
         items.add(UItem.asShadow(null));
 
         items.add(UItem.asHeader("Hindi Translation (" + exam.aiLanguage.toUpperCase(Locale.US) + " Exam Mode)"));
@@ -291,9 +282,7 @@ public class EveAdminQuestionEditorFragment extends BaseFragment {
     }
 
     private void onClick(UItem item, View view, int position, float x, float y) {
-        if (item.id == ID_AI_FORMAT_EXP) {
-            runAiFormatExplanation();
-        } else if (item.id == ID_PYQ_TOGGLE) {
+        if (item.id == ID_PYQ_TOGGLE) {
             isPyq = !isPyq;
             refreshLivePreview();
             if (listView != null && listView.adapter != null) listView.adapter.update(true);
@@ -304,47 +293,6 @@ public class EveAdminQuestionEditorFragment extends BaseFragment {
         } else if (item.id == ID_DELETE_QUESTION && existing != null) {
             confirmDeleteQuestion();
         }
-    }
-
-    private void runAiFormatExplanation() {
-        if (formattingAi || editorForm == null) return;
-        String qText = editorForm.getQuestionText();
-        String expText = editorForm.getExplanation();
-        if (qText.isEmpty()) {
-            editorForm.showErrors(EveAdminQuestionDialogs.validateQuestionFields(
-                    qText, editorForm.getOptionA(), editorForm.getOptionB(), editorForm.getOptionC(), editorForm.getOptionD(),
-                    editorForm.getCorrectAnswer(), editorForm.getTopic(), expText, false, ""));
-            BulletinFactory.of(this).createErrorBulletin("Enter Question Text first.").show();
-            return;
-        }
-        formattingAi = true;
-        if (listView != null && listView.adapter != null) listView.adapter.update(true);
-        EveAdminRepository.ResultCallback<String> cb = new EveAdminRepository.ResultCallback<String>() {
-            @Override
-            public void onSuccess(String formatted) {
-                if (destroyed) return;
-                formattingAi = false;
-                if (listView != null && listView.adapter != null) listView.adapter.update(true);
-                String clean = formatted != null ? formatted.trim() : "";
-                if (clean.isEmpty()) {
-                    BulletinFactory.of(EveAdminQuestionEditorFragment.this).createErrorBulletin("AI returned an empty explanation.").show();
-                    return;
-                }
-                editorForm.setExplanation(clean);
-                BulletinFactory.of(EveAdminQuestionEditorFragment.this)
-                        .createSimpleBulletin(R.raw.contact_check, "Explanation updated by AI").show();
-            }
-
-            @Override
-            public void onError(String message, int httpStatus) {
-                if (destroyed) return;
-                formattingAi = false;
-                if (listView != null && listView.adapter != null) listView.adapter.update(true);
-                BulletinFactory.of(EveAdminQuestionEditorFragment.this)
-                        .createErrorBulletin(message != null ? message : "AI formatting failed.").show();
-            }
-        };
-        repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.reformatExplanation(token, qText, expText)));
     }
 
     private void validateAndSave() {

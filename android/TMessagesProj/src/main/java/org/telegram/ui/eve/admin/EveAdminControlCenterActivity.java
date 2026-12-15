@@ -88,7 +88,6 @@ public class EveAdminControlCenterActivity extends BaseFragment {
 
     // 5. System
     private static final int ID_MOD_INSIGHTS_SYSTEM = 1701;
-    private static final int ID_MOD_API_USAGE = 1702;
     private static final int ID_MOD_APP_CONFIG = 1703;
     private static final int ID_MOD_AUDIT = 1704;
     private static final int ID_MOD_INCIDENTS_BOARD = 1705;
@@ -590,7 +589,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                         IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
                         R.drawable.msg_folders,
                         "Exams",
-                        activeExamsCount + " active \u2022 " + snapshot.totalTests + " tests \u2022 Topics & Autopilot",
+                        activeExamsCount + " active \u2022 " + snapshot.totalTests + " tests \u2022 Topics & Bank",
                         String.valueOf(snapshot.totalExams)));
             }
             if (canGeneratedTests) {
@@ -704,7 +703,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                         "Analytics & Health",
                         hasSnapshot
                                 ? (snapshot.completedAttempts + " attempts \u2022 Avg " + String.format(Locale.US, "%.1f", snapshot.averageScorePct))
-                                : "Weak topics, crashes & API health",
+                                : "Weak topics, crashes & health",
                         hasSnapshot ? String.valueOf(snapshot.completedAttempts) : null));
             }
             if (canAnalytics) {
@@ -782,9 +781,6 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                 break;
             case ID_MOD_INSIGHTS_SYSTEM:
                 EveAdminUiChrome.safePresentFragment(this, new EveAdminInsightsAndSystemFragment(profile));
-                break;
-            case ID_MOD_API_USAGE:
-                EveAdminUiChrome.safePresentFragment(this, new EveAdminApiUsageFragment());
                 break;
             case ID_MOD_APP_CONFIG:
                 openMaintenanceEditor();
@@ -868,7 +864,6 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                 { ID_MOD_INSIGHTS_SYSTEM, "Analytics & Health", "Quality & System" },
                 { ID_MOD_INCIDENTS_BOARD, "Health & Incidents Board", "Quality & System" },
                 { ID_MOD_CRASHES, "Crash Reports", "Quality & System" },
-                { ID_MOD_API_USAGE, "API Usage", "Quality & System" },
                 { ID_STATUS_CHIP_ROW, "Maintenance & Config", "Quality & System" },
                 { ID_MOD_AUDIT, "Audit Log", "Quality & System" },
         };
@@ -1017,7 +1012,6 @@ public class EveAdminControlCenterActivity extends BaseFragment {
             case ID_MOD_CRASHES:
             case ID_MOD_INSIGHTS_SYSTEM:
             case ID_MOD_INCIDENTS_BOARD:
-            case ID_MOD_API_USAGE:
             case ID_MOD_AUDIT:
                 return EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_VIEW_ANALYTICS_LOGS);
             default:

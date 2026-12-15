@@ -348,7 +348,7 @@ public class EveAdminLeaderboardThemeTest {
     }
 
     @Test
-    public void examDetailCompactLayout_subExamsAtTopAndAutoGenConditionalRows() throws Exception {
+    public void examDetailCompactLayout_leafTestsTabHasSettingsAndHidesAutoGenRows() throws Exception {
         Context context = ApplicationProvider.getApplicationContext();
         EveAdminModels.AdminExamItem autoOffExam = new EveAdminModels.AdminExamItem(
                 "ex-compact", "1st Grade", "Teaching", 90, 150, "Test 1", "0.33", "live", "",
@@ -356,55 +356,33 @@ public class EveAdminLeaderboardThemeTest {
                 Collections.emptyMap(), false, "06:00", "", "idle", "", 0L, 0L, 0L, 0, 1,
                 EveExamModels.LeaderboardTheme.EMPTY, 42);
 
-        EveAdminExamDetailFragment offFragment = new EveAdminExamDetailFragment(
+        EveAdminExamDetailFragment leafFragment = new EveAdminExamDetailFragment(
                 autoOffExam, Collections.emptyList(), null);
-        offFragment.createSimpleActionBar(context);
-        assertNotNull(offFragment.createView(context));
-
-        java.lang.reflect.Field activeTabField = EveAdminExamDetailFragment.class.getDeclaredField("activeTab");
-        activeTabField.setAccessible(true);
-        activeTabField.setInt(offFragment, EveAdminExamDetailFragment.TAB_AUTOPILOT);
+        leafFragment.createSimpleActionBar(context);
+        assertNotNull(leafFragment.createView(context));
 
         Method fillItems = EveAdminExamDetailFragment.class.getDeclaredMethod(
                 "fillItems", ArrayList.class, org.telegram.ui.Components.UniversalAdapter.class);
         fillItems.setAccessible(true);
-        ArrayList<UItem> offItems = new ArrayList<>();
-        fillItems.invoke(offFragment, offItems, null);
+        ArrayList<UItem> leafItems = new ArrayList<>();
+        fillItems.invoke(leafFragment, leafItems, null);
 
         boolean hasPickTime = false;
         boolean hasTestsPerRun = false;
         boolean hasCapitalizedSettings = false;
-        for (int i = 0; i < offItems.size(); i++) {
-            UItem u = offItems.get(i);
+        boolean hasLeaderboardTheme = false;
+        for (int i = 0; i < leafItems.size(); i++) {
+            UItem u = leafItems.get(i);
             if (u.id == 209) hasPickTime = true;
             if (u.id == 212) hasTestsPerRun = true;
             if (u.id == 201) hasCapitalizedSettings = true;
+            if (u.id == 213) hasLeaderboardTheme = true;
         }
-        assertTrue("Exam Settings row (id=201) must exist on Autopilot tab", hasCapitalizedSettings);
-        assertFalse("Next Daily Run Time must hide when autoGen is OFF", hasPickTime);
-        assertFalse("Tests per Run must hide when autoGen is OFF", hasTestsPerRun);
-        offFragment.onFragmentDestroy();
-
-        EveAdminModels.AdminExamItem autoOnExam = autoOffExam.withExtendedSettings(
-                autoOffExam.examName, autoOffExam.category, autoOffExam.timeLimitMinutes,
-                autoOffExam.questionCount, autoOffExam.negativeMarkingText, autoOffExam.publishMode,
-                autoOffExam.cutoffs, true, "07:30");
-        EveAdminExamDetailFragment onFragment = new EveAdminExamDetailFragment(
-                autoOnExam, Collections.emptyList(), null);
-        onFragment.createSimpleActionBar(context);
-        assertNotNull(onFragment.createView(context));
-        activeTabField.setInt(onFragment, EveAdminExamDetailFragment.TAB_AUTOPILOT);
-        ArrayList<UItem> onItems = new ArrayList<>();
-        fillItems.invoke(onFragment, onItems, null);
-        boolean onPickTime = false;
-        boolean onTestsPerRun = false;
-        for (UItem u : onItems) {
-            if (u.id == 209) onPickTime = true;
-            if (u.id == 212) onTestsPerRun = true;
-        }
-        assertTrue("Next Daily Run Time must show when autoGen is ON", onPickTime);
-        assertTrue("Tests per Run must show when autoGen is ON", onTestsPerRun);
-        onFragment.onFragmentDestroy();
+        assertTrue("Exam Settings row (id=201) must exist on Tests tab", hasCapitalizedSettings);
+        assertTrue("Leaderboard Appearance row (id=213) must exist on Tests tab", hasLeaderboardTheme);
+        assertFalse("Retired Next Daily Run Time must stay absent", hasPickTime);
+        assertFalse("Retired Tests per Run must stay absent", hasTestsPerRun);
+        leafFragment.onFragmentDestroy();
     }
 
     @Test

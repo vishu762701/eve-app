@@ -42,13 +42,12 @@ import java.util.Locale;
  * Full-screen Detail Preview for a Generated Mock Test inside Test Review Queue.
  * Shows AI provider, Prompt used, Syllabus used, validation diagnostics, and
  * full list of questions with options, keyed answers, and explanations, plus
- * Approve Live (explicit live confirmation), Reject (optional reason), and Regenerate.
+ * Approve Live (explicit live confirmation) and Reject (optional reason).
  */
 public class EveAdminGeneratedTestDetailFragment extends BaseFragment {
 
     private static final int ID_APPROVE = 101;
     private static final int ID_REJECT = 102;
-    private static final int ID_REGENERATE = 103;
     private static final int ID_RETRY_LOAD = 104;
     private static final int BASE_QUESTION_ID = 1000;
 
@@ -248,13 +247,6 @@ public class EveAdminGeneratedTestDetailFragment extends BaseFragment {
                     "Move out of pending review queue with optional reason",
                     null));
         }
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_REGENERATE,
-                IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                R.drawable.msg_retry,
-                "Regenerate New Draft",
-                "Generates a fresh replacement draft for this exam",
-                null));
         items.add(UItem.asShadow(null));
 
         items.add(UItem.asHeader("Questions (" + questions.size() + ")"));
@@ -303,8 +295,6 @@ public class EveAdminGeneratedTestDetailFragment extends BaseFragment {
             confirmApproveLive();
         } else if (item.id == ID_REJECT) {
             promptRejectReason();
-        } else if (item.id == ID_REGENERATE) {
-            confirmRegenerate();
         } else if (item.id >= BASE_QUESTION_ID) {
             int idx = item.id - BASE_QUESTION_ID;
             if (idx >= 0 && idx < questions.size()) {
@@ -385,42 +375,6 @@ public class EveAdminGeneratedTestDetailFragment extends BaseFragment {
                     : (TextUtils.isEmpty(reason) ? "Test rejected" : ("Test rejected: " + reason));
             repo.postSuccess(cb, note);
         });
-    }
-
-    private void confirmRegenerate() {
-        Activity act = getParentActivity();
-        if (act == null) return;
-        showDialog(new AlertDialog.Builder(act, getResourceProvider())
-                .setTitle("Regenerate Mock Test?")
-                .setMessage("Generate a fresh draft for \""
-                        + EveAnimatedEmojiHelper.stripMarkupToPlainText(test.title) + "\"?")
-                .setPositiveButton("Regenerate", (d, w) -> {
-                    busy = true;
-                    updateList();
-                    EveAdminRepository.ResultCallback<JSONObject> cb = new EveAdminRepository.ResultCallback<JSONObject>() {
-                        @Override
-                        public void onSuccess(JSONObject data) {
-                            if (destroyed) return;
-                            busy = false;
-                            BulletinFactory.of(EveAdminGeneratedTestDetailFragment.this)
-                                    .createSimpleBulletin(R.raw.contact_check, "Created new draft in Pending tab").show();
-                            if (onMutated != null) onMutated.run();
-                            finishFragment();
-                        }
-
-                        @Override
-                        public void onError(String message, int httpStatus) {
-                            if (destroyed) return;
-                            busy = false;
-                            updateList();
-                            BulletinFactory.of(EveAdminGeneratedTestDetailFragment.this)
-                                    .createErrorBulletin(message != null ? message : "Regeneration failed.").show();
-                        }
-                    };
-                    repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.regenerateGeneratedTest(token, test.id)));
-                })
-                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
-                .create());
     }
 
     private void showQuestionDetailDialog(int number, EveAdminModels.AdminQuestionItem q) {

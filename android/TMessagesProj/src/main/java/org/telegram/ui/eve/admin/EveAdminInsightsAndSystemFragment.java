@@ -49,8 +49,6 @@ public class EveAdminInsightsAndSystemFragment extends BaseFragment {
     private static final int ID_EXPORT_CSV_QUESTIONS = 108;
 
     private static final int ID_SERVICE_HEALTH = 301;
-    private static final int ID_AI_HEALTH = 302;
-    private static final int ID_FAILED_JOBS = 303;
     private static final int ID_INCIDENTS_BOARD = 304;
 
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
@@ -378,51 +376,23 @@ public class EveAdminInsightsAndSystemFragment extends BaseFragment {
         }
 
         boolean canViewAnalytics = EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_VIEW_ANALYTICS_LOGS);
-        boolean canRunAiHealth = EveAdminUiChrome.hasAnyRight(profile,
-                EveAdminModels.RIGHT_MANAGE_CONFIG,
-                EveAdminModels.RIGHT_VIEW_ANALYTICS_LOGS,
-                EveAdminModels.RIGHT_MANAGE_QUESTIONS);
-        boolean canViewJobs = EveAdminUiChrome.hasAnyRight(profile,
-                EveAdminModels.RIGHT_MANAGE_GENERATED_TESTS,
-                EveAdminModels.RIGHT_VIEW_ANALYTICS_LOGS,
-                EveAdminModels.RIGHT_MANAGE_EXAMS);
 
-        if (canViewAnalytics || canRunAiHealth || canViewJobs) {
+        if (canViewAnalytics) {
             items.add(UItem.asHeader("System Health"));
-            if (canViewAnalytics) {
-                items.add(SettingsActivity.SettingCell.Factory.of(
-                        ID_INCIDENTS_BOARD,
-                        IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
-                        R.drawable.msg_warning,
-                        "Health & Incidents Board",
-                        "Crashes, API usage, cron & AI generation errors",
-                        "Open"));
-                items.add(SettingsActivity.SettingCell.Factory.of(
-                        ID_SERVICE_HEALTH,
-                        IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
-                        R.drawable.msg_select,
-                        "Service & Infrastructure Health",
-                        EveAdminSystemHealthFragment.buildSummarySubtitle(serviceStatuses),
-                        serviceStatuses.isEmpty() ? null : String.valueOf(serviceStatuses.size())));
-            }
-            if (canRunAiHealth) {
-                items.add(SettingsActivity.SettingCell.Factory.of(
-                        ID_AI_HEALTH,
-                        IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                        R.drawable.msg_stats,
-                        "AI Provider Health Probe",
-                        "Check live AI generation connectivity",
-                        null));
-            }
-            if (canViewJobs) {
-                items.add(SettingsActivity.SettingCell.Factory.of(
-                        ID_FAILED_JOBS,
-                        IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
-                        R.drawable.msg_list,
-                        "Generation Jobs & Retry",
-                        "Inspect failed or queued AI generation jobs",
-                        generationJobs.size() + " jobs"));
-            }
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_INCIDENTS_BOARD,
+                    IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
+                    R.drawable.msg_warning,
+                    "Health & Incidents Board",
+                    "Crashes & system diagnostics",
+                    "Open"));
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_SERVICE_HEALTH,
+                    IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
+                    R.drawable.msg_select,
+                    "Service & Infrastructure Health",
+                    EveAdminSystemHealthFragment.buildSummarySubtitle(serviceStatuses),
+                    serviceStatuses.isEmpty() ? null : String.valueOf(serviceStatuses.size())));
             items.add(UItem.asShadow(null));
         }
     }
@@ -467,22 +437,6 @@ public class EveAdminInsightsAndSystemFragment extends BaseFragment {
                 break;
             case ID_SERVICE_HEALTH:
                 EveAdminUiChrome.safePresentFragment(this, new EveAdminSystemHealthFragment(serviceStatuses));
-                break;
-            case ID_AI_HEALTH:
-                if (EveAdminUiChrome.hasAnyRight(profile,
-                        EveAdminModels.RIGHT_MANAGE_CONFIG,
-                        EveAdminModels.RIGHT_VIEW_ANALYTICS_LOGS,
-                        EveAdminModels.RIGHT_MANAGE_QUESTIONS)) {
-                    runAiProbe();
-                }
-                break;
-            case ID_FAILED_JOBS:
-                if (EveAdminUiChrome.hasAnyRight(profile,
-                        EveAdminModels.RIGHT_MANAGE_GENERATED_TESTS,
-                        EveAdminModels.RIGHT_VIEW_ANALYTICS_LOGS,
-                        EveAdminModels.RIGHT_MANAGE_EXAMS)) {
-                    EveAdminDialogUi.showGenerationJobsSheet(this, repo, generationJobs, this::loadLiveHealth);
-                }
                 break;
             default:
                 if (item.id >= BASE_GAP_EXAM_ID && contentGaps != null) {
@@ -536,21 +490,6 @@ public class EveAdminInsightsAndSystemFragment extends BaseFragment {
                     errCb().onError(message, httpStatus);
                 }
             }, data);
-        });
-    }
-
-    private void runAiProbe() {
-        repo.runWithAdminToken(errCb(), token -> {
-            JSONObject res = repo.checkAiHealth(token);
-            repo.postSuccess(new EveAdminRepository.ResultCallback<JSONObject>() {
-                @Override
-                public void onSuccess(JSONObject obj) {
-                    showAlert("AI Health Probe", obj != null ? obj.toString() : "OK");
-                }
-                @Override public void onError(String message, int httpStatus) {
-                    errCb().onError(message, httpStatus);
-                }
-            }, res);
         });
     }
 

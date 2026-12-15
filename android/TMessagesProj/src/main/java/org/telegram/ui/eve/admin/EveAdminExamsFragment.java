@@ -600,7 +600,6 @@ public class EveAdminExamsFragment extends BaseFragment {
             boolean hasSyllabus = !exam.syllabusFileName.trim().isEmpty() || !exam.syllabusUrl.trim().isEmpty();
             sub.append(hasSyllabus ? " \u2022 Syllabus \u2713" : " \u2022 No Syllabus");
         }
-        sub.append(exam.autoGenerationEnabled ? " \u2022 Auto ON" : " \u2022 Auto OFF");
         return sub.toString();
     }
 
@@ -865,20 +864,8 @@ public class EveAdminExamsFragment extends BaseFragment {
     }
 
     private void showAddExamChooser() {
-        View anchor = addMenuItem != null ? addMenuItem : listView;
-        if (anchor == null) {
-            EveAdminUiChrome.safePresentFragment(
-                    this, EveAdminExamEditorFragment.forCreateExam(this::reload));
-            return;
-        }
-        ItemOptions options = ItemOptions.makeOptions(this, anchor);
-        options.add(R.drawable.msg_add, "Create Custom Exam", () ->
-                EveAdminUiChrome.safePresentFragment(
-                        this, EveAdminExamEditorFragment.forCreateExam(this::reload)));
-        options.add(R.drawable.msg_bot, "Auto-Discover Indian Exams (AI)", () ->
-                EveAdminUiChrome.safePresentFragment(
-                        this, new EveAdminExamDiscoverFragment(this::reload)));
-        options.show();
+        EveAdminUiChrome.safePresentFragment(
+                this, EveAdminExamEditorFragment.forCreateExam(this::reload));
     }
 
     private void openFreshnessPicker() {

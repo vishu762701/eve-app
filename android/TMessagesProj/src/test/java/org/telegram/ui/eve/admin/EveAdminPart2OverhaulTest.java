@@ -117,35 +117,6 @@ public class EveAdminPart2OverhaulTest {
     }
 
     @Test
-    public void discoverBlueprintParsing_enforcesEmptyPromptAndBilingualDefault() throws Exception {
-        JSONArray arr = new JSONArray();
-        arr.put(new JSONObject()
-                .put("examName", "RPSC 2nd Grade Teacher")
-                .put("category", "RPSC")
-                .put("timeLimitMinutes", 120)
-                .put("questionCount", 100)
-                .put("negativeMarkingText", "1/3")
-                .put("aiLanguage", "english")
-                .put("customPrompt", "INJECTED PROMPT SHOULD BE IGNORED")
-                .put("syllabusOutline", "Unit 1: Rajasthan GK")
-                .put("cutoffs", new JSONObject().put("General", 64.5).put("OBC", 61.0))
-                .put("topics", new JSONArray()
-                        .put(new JSONObject().put("title", "Rajasthan Geography").put("unitName", "GK").put("weight", 25))));
-
-        List<EveAdminModels.DiscoveredExamBlueprint> bps = EveAdminExamDiscoverFragment.parseBlueprintArray(arr);
-        assertEquals(1, bps.size());
-        EveAdminModels.DiscoveredExamBlueprint bp = bps.get(0);
-        assertEquals("RPSC 2nd Grade Teacher", bp.examName);
-        assertEquals("bilingual", bp.aiLanguage);
-        assertEquals("", bp.customPrompt);
-        assertEquals("", bp.toJson().optString("customPrompt", "non-empty"));
-        assertEquals("bilingual", bp.toJson().optString("aiLanguage"));
-        assertEquals(1, bp.topics.size());
-        assertTrue(EveAdminExamDiscoverFragment.formatBlueprintCardSubtitle(bp).contains("Prompt: Empty (Owner Controlled)"));
-        assertTrue(EveAdminExamDiscoverFragment.formatCutoffsLine(bp.cutoffs).contains("General 64.5%"));
-    }
-
-    @Test
     public void questionFreshness_parsesAndFormatsSummaryAndPairs() throws Exception {
         JSONObject payload = new JSONObject()
                 .put("examId", "ex1")
@@ -191,8 +162,8 @@ public class EveAdminPart2OverhaulTest {
         assertTrue(EveAdminExamDetailFragment.isParentContainer(Arrays.asList(exams.get(0))));
         assertFalse(EveAdminExamDetailFragment.isParentContainer(Collections.emptyList()));
         assertEquals(
-                "5 min \u2022 10 Qs \u2022 -0.25 \u2022 Bilingual",
-                EveAdminExamDetailFragment.buildAutopilotExamRulesSummary(
+                "5 min \u2022 10 Qs \u2022 -0.25 neg \u2022 Live",
+                EveAdminExamDetailFragment.buildExamSettingsSummary(
                         new EveAdminModels.AdminExamItem(
                                 "ex-r", "Quick", "SSC", 5, 10, "Test 1", "0.25", "live", "")));
     }
@@ -282,8 +253,6 @@ public class EveAdminPart2OverhaulTest {
         assertEquals(25, exam.topicQuestionsPerTest);
         assertEquals(4, exam.topicTargetSetsPerTopic);
         assertEquals(2, exam.topicDailyCount);
-        assertEquals("ON \u2022 25 Qs \u2022 4 sets/topic \u2022 2/day",
-                EveAdminExamDetailFragment.formatTopicAutopilotSummary(exam));
 
         EveAdminModels.ExamHealthSummary health = EveAdminExamModels.parseExamHealthSummary(new JSONObject()
                 .put("examId", "ex-ap")

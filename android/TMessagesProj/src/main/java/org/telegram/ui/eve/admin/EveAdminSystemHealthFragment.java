@@ -42,10 +42,8 @@ public class EveAdminSystemHealthFragment extends BaseFragment {
 
     private static final int MENU_SEARCH = 1;
     private static final int ID_RETRY = 101;
-    private static final int ID_AI_PROBE = 201;
     private static final int ID_DEPLOYMENT_VERSION = 301;
     private static final int ID_DEPLOYMENT_MIGRATION = 302;
-    private static final int ID_DEPLOYMENT_AI = 303;
     private static final int BASE_SERVICE_ID = 1000;
     private static final int BASE_TIMELINE_ID = 2000;
 
@@ -58,7 +56,6 @@ public class EveAdminSystemHealthFragment extends BaseFragment {
     private int timelineFilterIndex = TIMELINE_ALL;
     private String searchQuery = "";
     private boolean loading;
-    private boolean probingAi;
     private boolean forbidden;
     private boolean destroyed;
     private String errorText = "";
@@ -69,20 +66,6 @@ public class EveAdminSystemHealthFragment extends BaseFragment {
     public EveAdminSystemHealthFragment(@Nullable List<EveAdminModels.SystemServiceStatus> initialStatuses) {
         this.serviceStatuses = initialStatuses != null ? new ArrayList<>(initialStatuses) : new ArrayList<>();
         this.loading = this.serviceStatuses.isEmpty();
-    }
-
-    public static boolean canRunAiHealthProbe(@Nullable EveAdminModels.AdminProfile profile) {
-        return EveAdminUiChrome.hasAnyRight(profile,
-                EveAdminModels.RIGHT_MANAGE_CONFIG,
-                EveAdminModels.RIGHT_VIEW_ANALYTICS_LOGS,
-                EveAdminModels.RIGHT_MANAGE_QUESTIONS);
-    }
-
-    private boolean canProbeAi() {
-        return EveAdminUiChrome.hasAnyCachedAdminRight(
-                EveAdminModels.RIGHT_MANAGE_CONFIG,
-                EveAdminModels.RIGHT_VIEW_ANALYTICS_LOGS,
-                EveAdminModels.RIGHT_MANAGE_QUESTIONS);
     }
 
     @Override
@@ -365,27 +348,6 @@ public class EveAdminSystemHealthFragment extends BaseFragment {
                     "D1 Schema Migration",
                     migTitle,
                     deploymentStatus.appliedMigrationsCount + " applied"));
-            String modelLabel = !TextUtils.isEmpty(deploymentStatus.activeAiModel)
-                    ? deploymentStatus.activeAiModel : "gemini-3.8-flash";
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_DEPLOYMENT_AI,
-                    IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                    R.drawable.msg_bot,
-                    "Active AI Engine",
-                    "Thinking level: " + EveAdminUiChrome.formatActionTitle(deploymentStatus.activeAiThinkingLevel),
-                    modelLabel));
-            items.add(UItem.asShadow(null));
-        }
-
-        if (canProbeAi()) {
-            items.add(UItem.asHeader("Live Diagnostics"));
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_AI_PROBE,
-                    IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                    R.drawable.msg_stats,
-                    probingAi ? "Probing AI Provider..." : "Run AI Provider Health Probe",
-                    "Test live Gemini key slots and model fallback chain",
-                    null));
             items.add(UItem.asShadow(null));
         }
 
@@ -516,17 +478,11 @@ public class EveAdminSystemHealthFragment extends BaseFragment {
     private void onClick(UItem item, View view, int position, float x, float y) {
         if (item.id == ID_RETRY) {
             reload();
-        } else if (item.id == ID_AI_PROBE) {
-            if (canProbeAi()) {
-                runAiProbe();
-            }
-        } else if ((item.id == ID_DEPLOYMENT_VERSION || item.id == ID_DEPLOYMENT_MIGRATION || item.id == ID_DEPLOYMENT_AI) && deploymentStatus != null) {
+        } else if ((item.id == ID_DEPLOYMENT_VERSION || item.id == ID_DEPLOYMENT_MIGRATION) && deploymentStatus != null) {
             showAlert("Live Deployment Status",
                     "Worker Version: " + deploymentStatus.workerVersion
                     + "\nLatest Migration: " + (!TextUtils.isEmpty(deploymentStatus.latestMigration) ? deploymentStatus.latestMigration : "None")
-                    + "\nApplied Migrations: " + deploymentStatus.appliedMigrationsCount
-                    + "\nActive AI Model: " + deploymentStatus.activeAiModel
-                    + "\nThinking Level: " + deploymentStatus.activeAiThinkingLevel);
+                    + "\nApplied Migrations: " + deploymentStatus.appliedMigrationsCount);
         } else if (item.id >= BASE_TIMELINE_ID) {
             int tIdx = item.id - BASE_TIMELINE_ID;
             List<EveAdminModels.OperationTimelineEntry> visibleTimeline = getFilteredTimeline();
@@ -549,54 +505,6 @@ public class EveAdminSystemHealthFragment extends BaseFragment {
         }
     }
 
-    private void runAiProbe() {
-        if (probingAi || destroyed) return;
-        probingAi = true;
-        updateList();
-        EveAdminRepository.ResultCallback<JSONObject> cb = new EveAdminRepository.ResultCallback<JSONObject>() {
-            @Override
-            public void onSuccess(JSONObject obj) {
-                if (destroyed) return;
-                probingAi = false;
-                updateList();
-                if (obj == null) {
-                    showAlert("AI Provider Probe", "No response received from AI health endpoint.");
-                    return;
-                }
-                StringBuilder sb = new StringBuilder();
-                sb.append("Primary Model: ").append(obj.optString("primaryModel", "-")).append('\n');
-                String working = obj.optString("workingModel", "");
-                sb.append("Working Model: ").append(working.isEmpty() || "null".equals(working) ? "None available" : working).append('\n');
-                JSONArray slots = obj.optJSONArray("slots");
-                if (slots != null && slots.length() > 0) {
-                    sb.append('\n');
-                    for (int i = 0; i < slots.length(); i++) {
-                        JSONObject slot = slots.optJSONObject(i);
-                        if (slot == null) continue;
-                        sb.append("• ").append(slot.optString("slot", "Key"))
-                                .append(": ").append(slot.optBoolean("ok", false) ? "Healthy" : slot.optString("providerStatus", "Failed"))
-                                .append(" (").append(slot.optInt("latencyMs", 0)).append(" ms)");
-                        String msg = slot.optString("message", "");
-                        if (!msg.isEmpty() && !"Healthy".equalsIgnoreCase(msg)) {
-                            sb.append(" — ").append(msg);
-                        }
-                        sb.append('\n');
-                    }
-                }
-                showAlert("AI Provider Health Probe", sb.toString().trim());
-            }
-
-            @Override
-            public void onError(String message, int httpStatus) {
-                if (destroyed) return;
-                probingAi = false;
-                updateList();
-                BulletinFactory.of(EveAdminSystemHealthFragment.this).createErrorBulletin(message).show();
-            }
-        };
-        repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.checkAiHealth(token)));
-    }
-
     private static String friendlyServiceName(String raw) {
         if (raw == null) return "Service";
         switch (raw.toLowerCase(Locale.US)) {
@@ -607,7 +515,6 @@ public class EveAdminSystemHealthFragment extends BaseFragment {
             case "messaging": return "FCM Push Messaging";
             case "media": return "Media Storage";
             case "r2": return "Cloudflare R2 Bucket";
-            case "ai": return "AI Generation Engine";
             default: return EveAdminUiChrome.formatActionTitle(raw);
         }
     }

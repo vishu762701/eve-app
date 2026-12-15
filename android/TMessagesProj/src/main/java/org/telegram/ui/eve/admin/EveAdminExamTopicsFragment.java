@@ -57,7 +57,6 @@ public class EveAdminExamTopicsFragment extends BaseFragment {
 
     private static final int ID_RETRY = 100;
     private static final int ID_ADD_TOPIC = 101;
-    private static final int ID_AUTO_GEN_TOPICS = 102;
     private static final int ID_REORDER_TOGGLE = 103;
     private static final int BASE_TOPIC_ID = 1000;
 
@@ -272,13 +271,6 @@ public class EveAdminExamTopicsFragment extends BaseFragment {
                 "Add Syllabus Topic",
                 "Create a topic manually with unit & weight",
                 null));
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_AUTO_GEN_TOPICS,
-                IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                R.drawable.msg_bot,
-                busy ? "Auto-Generating Topics..." : "Auto-Generate Topics",
-                "Uses AI Test Factory & exam syllabus to extract structured topics",
-                busy ? "Wait" : "AI"));
         if (topics.size() > 1) {
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_REORDER_TOGGLE,
@@ -311,7 +303,7 @@ public class EveAdminExamTopicsFragment extends BaseFragment {
 
         items.add(UItem.asHeader("Syllabus Topics (" + topics.size() + ")"));
         if (topics.isEmpty()) {
-            items.add(UItem.asShadow("No topics yet. Tap Auto-Generate Topics or Add Syllabus Topic above."));
+            items.add(UItem.asShadow("No topics yet. Tap Add Syllabus Topic above."));
             return;
         }
         if (reorderMode && adapter != null) {
@@ -333,7 +325,7 @@ public class EveAdminExamTopicsFragment extends BaseFragment {
         if (reorderMode && adapter != null) {
             adapter.reorderSectionEnd();
         }
-        items.add(UItem.asShadow("Tap any topic to view its tests, set difficulty, or generate the next part."));
+        items.add(UItem.asShadow("Tap any topic to view its tests, edit, or adjust difficulty."));
     }
 
     private void onClick(UItem item, View view, int position, float x, float y) {
@@ -342,8 +334,6 @@ public class EveAdminExamTopicsFragment extends BaseFragment {
             loadTopics();
         } else if (item.id == ID_ADD_TOPIC) {
             showAddTopicDialog();
-        } else if (item.id == ID_AUTO_GEN_TOPICS) {
-            triggerAutoGenerateTopics();
         } else if (item.id == ID_REORDER_TOGGLE) {
             toggleReorderMode(!reorderMode);
         } else if (!reorderMode && item.id >= BASE_TOPIC_ID) {
@@ -431,10 +421,6 @@ public class EveAdminExamTopicsFragment extends BaseFragment {
             }
         }
 
-        int nextPart = Math.max(matchingTests.size(), topic.testCount) + 1;
-        String nextPartLabel = nextPart <= 1 ? "+ Generate Set 1" : ("+ Generate Next Part (Part " + nextPart + ")");
-        addTopicSheetRow(act, rp, container, sheet, nextPartLabel, null, R.drawable.msg_bot, false,
-                () -> generateTopicTest(topic));
         addTopicSheetRow(act, rp, container, sheet, "Per-Topic Difficulty", topic.getDifficultyDisplayLabel(),
                 R.drawable.msg_settings, false, () -> showTopicDifficultyPicker(topic));
         addTopicSheetRow(act, rp, container, sheet, "Rename & Edit Topic", null,
@@ -619,69 +605,6 @@ public class EveAdminExamTopicsFragment extends BaseFragment {
             repo.updateExamTopic(token, exam.id, topic.id, null, null, null, nextActive, null);
             repo.postSuccess(cb, null);
         });
-    }
-
-    private void generateTopicTest(@NonNull EveAdminModels.ExamTopicItem topic) {
-        if (busy) return;
-        busy = true;
-        updateList();
-        BulletinFactory.of(this).createSimpleBulletin(
-                R.raw.info, "Generating topic test for \"" + topic.title + "\"...").show();
-
-        final int qCount = Math.max(5, Math.min(50, exam.topicQuestionsPerTest > 0 ? exam.topicQuestionsPerTest : 20));
-        final String effectiveDiff = !topic.difficultyOverride.isEmpty() ? topic.difficultyOverride : null;
-        EveAdminRepository.ResultCallback<JSONObject> cb = new EveAdminRepository.ResultCallback<JSONObject>() {
-            @Override
-            public void onSuccess(JSONObject res) {
-                if (destroyed) return;
-                busy = false;
-                repo.invalidateCache();
-                BulletinFactory.of(EveAdminExamTopicsFragment.this)
-                        .createSimpleBulletin(R.raw.contact_check, "Topic test generated for " + topic.title).show();
-                if (onChanged != null) onChanged.run();
-                loadTopics();
-            }
-
-            @Override
-            public void onError(String message, int httpStatus) {
-                if (destroyed) return;
-                busy = false;
-                BulletinFactory.of(EveAdminExamTopicsFragment.this)
-                        .createErrorBulletin(message != null ? message : "Topic test generation failed.").show();
-                updateList();
-            }
-        };
-        repo.runWithAdminToken(cb, token -> repo.postSuccess(cb,
-                repo.generateTopicTestNow(token, exam.id, topic.id, qCount, exam.testNumber, exam.aiLanguage, effectiveDiff)));
-    }
-
-    private void triggerAutoGenerateTopics() {
-        if (busy) return;
-        busy = true;
-        updateList();
-        EveAdminRepository.ResultCallback<List<EveAdminModels.ExamTopicItem>> cb =
-                new EveAdminRepository.ResultCallback<List<EveAdminModels.ExamTopicItem>>() {
-                    @Override
-                    public void onSuccess(List<EveAdminModels.ExamTopicItem> data) {
-                        if (destroyed) return;
-                        busy = false;
-                        topics = data != null ? data : Collections.emptyList();
-                        BulletinFactory.of(EveAdminExamTopicsFragment.this)
-                                .createSimpleBulletin(R.raw.contact_check, "Topics synced (" + topics.size() + ")").show();
-                        if (onChanged != null) onChanged.run();
-                        loadTopics();
-                    }
-
-                    @Override
-                    public void onError(String message, int httpStatus) {
-                        if (destroyed) return;
-                        busy = false;
-                        BulletinFactory.of(EveAdminExamTopicsFragment.this)
-                                .createErrorBulletin(message != null ? message : "Auto-generate failed.").show();
-                        updateList();
-                    }
-                };
-        repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.autoGenerateExamTopics(token, exam.id)));
     }
 
     private void showAddTopicDialog() {

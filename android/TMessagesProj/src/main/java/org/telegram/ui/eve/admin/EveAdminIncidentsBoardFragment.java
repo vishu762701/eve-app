@@ -24,19 +24,17 @@ import java.util.ArrayList;
 import java.util.Locale;
 
 /**
- * Health & Incidents Board consolidating open crashes, monthly AI API usage,
- * cron scheduler state, and exam AI generation errors, each with "Open details".
+ * Health & Incidents Board consolidating open crashes, scheduled tasks,
+ * and test review items.
  */
 public class EveAdminIncidentsBoardFragment extends BaseFragment {
 
     private static final int MENU_SEARCH = 1;
     private static final int ID_RETRY = 101;
     private static final int ID_OPEN_CRASHES = 201;
-    private static final int ID_OPEN_API_USAGE = 202;
-    private static final int ID_OPEN_CRON_DETAILS = 203;
+    private static final int ID_OPEN_SERVICE_HEALTH = 203;
     private static final int ID_OPEN_GEN_QUEUE = 204;
     private static final int BASE_CRASH_ID = 1000;
-    private static final int BASE_GEN_ERR_ID = 2000;
 
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
     @Nullable
@@ -276,71 +274,40 @@ public class EveAdminIncidentsBoardFragment extends BaseFragment {
         }
         items.add(UItem.asShadow(null));
 
-        // 2. API Usage
-        items.add(UItem.asHeader("AI API Usage"));
-        String usageMonth = !TextUtils.isEmpty(board.apiYearMonth) ? board.apiYearMonth : "This month";
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_OPEN_API_USAGE,
-                IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                R.drawable.msg_recent,
-                "Monthly Gemini API Usage (" + usageMonth + ")",
-                board.apiCalls + " calls • " + board.apiSuccessCalls + " ok • " + board.apiFailedCalls + " failed",
-                "Open details"));
-        items.add(UItem.asShadow(null));
-
-        // 3. Cron & Scheduler Health
-        items.add(UItem.asHeader("Cron & Scheduled Tasks"));
-        String cronSub = "Last run: " + (board.cronLastRunAt > 0 ? EveAdminUiChrome.formatDateTime(board.cronLastRunAt) : "Not recorded")
-                + " • " + board.autoGenExamsCount + " auto-gen exams"
-                + " • " + board.pendingScheduledBroadcasts + " scheduled broadcasts"
+        // 2. Service Health & Scheduled Broadcasts
+        items.add(UItem.asHeader("System & Scheduled Broadcasts"));
+        String sysSub = board.pendingScheduledBroadcasts + " scheduled broadcasts"
                 + (board.staleLeasesCount > 0 ? (" • " + board.staleLeasesCount + " stale locks") : "");
-        IconBackgroundColors cronBg = board.staleLeasesCount > 0 || "failed".equalsIgnoreCase(board.cronLastStatus)
-                ? IconBackgroundColors.ORANGE : IconBackgroundColors.BLUE;
+        IconBackgroundColors sysBg = board.staleLeasesCount > 0 ? IconBackgroundColors.ORANGE : IconBackgroundColors.BLUE;
         items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_OPEN_CRON_DETAILS,
-                cronBg.top, cronBg.bottom,
+                ID_OPEN_SERVICE_HEALTH,
+                sysBg.top, sysBg.bottom,
                 R.drawable.msg_stats,
-                "Worker Cron Status (" + board.cronLastStatus + ")",
-                cronSub,
+                "Worker & Infrastructure Health",
+                sysSub,
                 "Open details"));
         items.add(UItem.asShadow(null));
 
-        // 4. Generation Errors
-        items.add(UItem.asHeader("AI Generation Errors (" + board.generationErrors.size() + ")"));
+        // 3. Test Review Queue
+        items.add(UItem.asHeader("Test Review Queue"));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_OPEN_GEN_QUEUE,
                 IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
                 R.drawable.msg_list,
-                "Generated-Test Review & Errors",
-                board.generationErrors.size() + " exam errors • " + board.failedJobs.size() + " failed jobs",
+                "Generated-Test Review Queue",
+                "Inspect pending and rejected draft tests",
                 "Open details"));
-        for (int i = 0; i < board.generationErrors.size(); i++) {
-            EveAdminModels.GenerationErrorItem err = board.generationErrors.get(i);
-            if (!q.isEmpty() && !err.examName.toLowerCase(Locale.US).contains(q)
-                    && !err.error.toLowerCase(Locale.US).contains(q)) {
-                continue;
-            }
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    BASE_GEN_ERR_ID + i,
-                    IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
-                    R.drawable.msg_warning,
-                    EveAnimatedEmojiHelper.decode(err.examName, null),
-                    err.error + (err.timestamp > 0 ? (" • " + EveAdminUiChrome.formatDateTime(err.timestamp)) : ""),
-                    "Open details"));
-        }
         items.add(UItem.asShadow(null));
     }
 
     private void onClick(UItem item, View view, int position, float x, float y) {
         if (item.id == ID_RETRY) {
             reload();
-        } else if (item.id == ID_OPEN_CRASHES || (item.id >= BASE_CRASH_ID && item.id < BASE_GEN_ERR_ID)) {
+        } else if (item.id == ID_OPEN_CRASHES || item.id >= BASE_CRASH_ID) {
             EveAdminUiChrome.safePresentFragment(this, new EveAdminCrashReportsFragment(profile));
-        } else if (item.id == ID_OPEN_API_USAGE) {
-            EveAdminUiChrome.safePresentFragment(this, new EveAdminApiUsageFragment());
-        } else if (item.id == ID_OPEN_CRON_DETAILS) {
-            EveAdminUiChrome.safePresentFragment(this, new EveAdminInsightsAndSystemFragment(profile));
-        } else if (item.id == ID_OPEN_GEN_QUEUE || item.id >= BASE_GEN_ERR_ID) {
+        } else if (item.id == ID_OPEN_SERVICE_HEALTH) {
+            EveAdminUiChrome.safePresentFragment(this, new EveAdminSystemHealthFragment(null));
+        } else if (item.id == ID_OPEN_GEN_QUEUE) {
             EveAdminUiChrome.safePresentFragment(this, new EveAdminGeneratedTestsReviewFragment());
         }
     }

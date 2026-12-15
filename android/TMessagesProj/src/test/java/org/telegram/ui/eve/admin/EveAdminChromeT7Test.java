@@ -516,53 +516,7 @@ public class EveAdminChromeT7Test {
         assertTrue("Admin preview must allow back navigation", preview.onBackPressed(true));
         assertTrue("Admin preview must allow swipe-back", preview.isSwipeBackEnabled(null));
 
-        // 6. AI Test Factory Gemini-only compact layout (5 rows: Gemini Model, Thinking Level, Fallback Chain, Timeout, Test Connection)
-        EveAdminConfigSubScreens.AiFactorySubFragment aiSub =
-                new EveAdminConfigSubScreens.AiFactorySubFragment(expiredMaint, null);
-        try {
-            aiSub.createSimpleActionBar(context);
-            assertNotNull(aiSub.createView(context));
-            java.util.ArrayList<org.telegram.ui.Components.UItem> aiItems = new java.util.ArrayList<>();
-            java.lang.reflect.Method fillAi = EveAdminConfigSubScreens.AiFactorySubFragment.class.getDeclaredMethod(
-                    "fillItems", java.util.ArrayList.class, org.telegram.ui.Components.UniversalAdapter.class);
-            fillAi.setAccessible(true);
-            fillAi.invoke(aiSub, aiItems, null);
-            int contentRows = 0;
-            boolean hasModelRow = false;
-            boolean hasThinkingRow = false;
-            boolean hasFallbackRow = false;
-            boolean hasTestGeminiRow = false;
-            boolean hasLegacyProvider = false;
-            for (org.telegram.ui.Components.UItem item : aiItems) {
-                if (item.id > 0) contentRows++;
-                String title = item.text != null ? item.text.toString() : "";
-                if (item.id == 401 && title.contains("Gemini Model")) {
-                    hasModelRow = true;
-                }
-                if (item.id == 402 && title.contains("Thinking Level")) {
-                    hasThinkingRow = true;
-                }
-                if (item.id == 403 && title.contains("Automatic Fallback Chain")) {
-                    hasFallbackRow = true;
-                }
-                if (item.id == 450 && title.contains("Test Gemini Connection")) {
-                    hasTestGeminiRow = true;
-                }
-                if (title.contains("OpenRouter") || title.contains("Groq") || title.contains("OpenAI") || title.startsWith("#1 ")) {
-                    hasLegacyProvider = true;
-                }
-            }
-            assertEquals("AI Test Factory must render 5 Gemini-only compact rows", 5, contentRows);
-            assertTrue("AI Test Factory must include Gemini Model row", hasModelRow);
-            assertTrue("AI Test Factory must include Thinking Level row", hasThinkingRow);
-            assertTrue("AI Test Factory must include Automatic Fallback Chain row", hasFallbackRow);
-            assertTrue("AI Test Factory must include Test Gemini Connection row", hasTestGeminiRow);
-            assertFalse("AI Test Factory must not render legacy non-Gemini providers", hasLegacyProvider);
-        } finally {
-            aiSub.onFragmentDestroy();
-        }
-
-        // 7. Telegram Links dynamic verify row
+        // 6. Telegram Links dynamic verify row
         EveAdminModels.AppConfigModel linksModel = EveAdminModels.AppConfigModel.fromJson(new JSONObject()
                 .put("officialTelegramSupportUsername", "@eve_help"));
         EveAdminConfigSubScreens.TelegramLinksSubFragment linksSub =
@@ -757,7 +711,7 @@ public class EveAdminChromeT7Test {
             parentWithLegacy.onFragmentDestroy();
         }
 
-        // Leaf exam shows 3 PinnedTabs (Tests | Topics | Autopilot) and routes items per tab cleanly
+        // Leaf exam shows 2 PinnedTabs (Tests | Topics) and routes items per tab cleanly
         EveAdminExamDetailFragment leafFrag = new EveAdminExamDetailFragment(
                 subExam, java.util.Collections.emptyList(), null);
         try {
@@ -769,10 +723,9 @@ public class EveAdminChromeT7Test {
             assertNotNull(leafTabs);
             assertEquals(View.VISIBLE, leafTabs.tabsContainer.getVisibility());
             assertEquals(View.GONE, leafTabs.dividerView.getVisibility());
-            assertEquals(3, leafTabs.getTabCount());
+            assertEquals(2, leafTabs.getTabCount());
             assertEquals("Tests", leafTabs.getLabels()[0]);
             assertEquals("Topics", leafTabs.getLabels()[1]);
-            assertEquals("Autopilot", leafTabs.getLabels()[2]);
 
             java.lang.reflect.Method fillDetail = EveAdminExamDetailFragment.class.getDeclaredMethod(
                     "fillItems", java.util.ArrayList.class, org.telegram.ui.Components.UniversalAdapter.class);
@@ -780,11 +733,20 @@ public class EveAdminChromeT7Test {
             java.util.ArrayList<org.telegram.ui.Components.UItem> tab0Items = new java.util.ArrayList<>();
             fillDetail.invoke(leafFrag, tab0Items, null);
             assertTrue("Tab 0 shows Readiness strip (100) when incomplete", tab0Items.stream().anyMatch(u -> u.id == 100));
-            assertTrue("Tab 0 shows + Generate Test Now (203)", tab0Items.stream().anyMatch(u -> u.id == 203));
+            assertFalse("Tab 0 hides retired + Generate Test Now (203)", tab0Items.stream().anyMatch(u -> u.id == 203));
             assertTrue("Tab 0 shows Full Mocks (107)", tab0Items.stream().anyMatch(u -> u.id == 107));
             assertTrue("Tab 0 shows Topic-Wise Tests (108)", tab0Items.stream().anyMatch(u -> u.id == 108));
             assertTrue("Tab 0 shows Pending Review (109)", tab0Items.stream().anyMatch(u -> u.id == 109));
             assertTrue("Tab 0 shows Question Bank (102)", tab0Items.stream().anyMatch(u -> u.id == 102));
+            assertTrue("Tab 0 shows Master Prompt Studio (202)", tab0Items.stream().anyMatch(u -> u.id == 202));
+            assertTrue("Tab 0 shows Easy Booster Cycle (216)", tab0Items.stream().anyMatch(u -> u.id == 216));
+            assertTrue("Tab 0 shows Question Freshness (106)", tab0Items.stream().anyMatch(u -> u.id == 106));
+            assertFalse("Tab 0 hides retired Daily Auto-Generation (208)", tab0Items.stream().anyMatch(u -> u.id == 208));
+            assertFalse("Tab 0 hides retired View Generation Jobs (215)", tab0Items.stream().anyMatch(u -> u.id == 215));
+            assertTrue("Tab 0 shows Exam Settings (201)", tab0Items.stream().anyMatch(u -> u.id == 201));
+            assertTrue("Tab 0 shows Exam Insights (214)", tab0Items.stream().anyMatch(u -> u.id == 214));
+            assertTrue("Tab 0 shows Appearance Avatar header (96)", tab0Items.stream().anyMatch(u -> u.id == 96));
+            assertTrue("Tab 0 shows Leaderboard Appearance (213)", tab0Items.stream().anyMatch(u -> u.id == 213));
 
             java.lang.reflect.Field activeTabF = EveAdminExamDetailFragment.class.getDeclaredField("activeTab");
             activeTabF.setAccessible(true);
@@ -793,20 +755,7 @@ public class EveAdminChromeT7Test {
             fillDetail.invoke(leafFrag, tab1Items, null);
             assertTrue("Tab 1 shows Syllabus PDF (103)", tab1Items.stream().anyMatch(u -> u.id == 103));
             assertTrue("Tab 1 shows Manage Topics (105)", tab1Items.stream().anyMatch(u -> u.id == 105));
-            assertTrue("Tab 1 shows Auto-Generate Topics (110)", tab1Items.stream().anyMatch(u -> u.id == 110));
-
-            activeTabF.setInt(leafFrag, EveAdminExamDetailFragment.TAB_AUTOPILOT);
-            java.util.ArrayList<org.telegram.ui.Components.UItem> tab2Items = new java.util.ArrayList<>();
-            fillDetail.invoke(leafFrag, tab2Items, null);
-            assertTrue("Tab 2 shows AI Prompt Studio (202)", tab2Items.stream().anyMatch(u -> u.id == 202));
-            assertTrue("Tab 2 shows Easy Booster Cycle (216)", tab2Items.stream().anyMatch(u -> u.id == 216));
-            assertTrue("Tab 2 shows Question Freshness (106)", tab2Items.stream().anyMatch(u -> u.id == 106));
-            assertTrue("Tab 2 shows Daily Auto-Generation (208)", tab2Items.stream().anyMatch(u -> u.id == 208));
-            assertTrue("Tab 2 shows View Generation Jobs (215)", tab2Items.stream().anyMatch(u -> u.id == 215));
-            assertTrue("Tab 2 shows Exam Settings (201)", tab2Items.stream().anyMatch(u -> u.id == 201));
-            assertTrue("Tab 2 shows Exam Insights (214)", tab2Items.stream().anyMatch(u -> u.id == 214));
-            assertTrue("Tab 2 shows Appearance Avatar header (96)", tab2Items.stream().anyMatch(u -> u.id == 96));
-            assertTrue("Tab 2 shows Leaderboard Appearance (213)", tab2Items.stream().anyMatch(u -> u.id == 213));
+            assertFalse("Tab 1 hides retired Auto-Generate Topics (110)", tab1Items.stream().anyMatch(u -> u.id == 110));
         } finally {
             leafFrag.onFragmentDestroy();
         }
@@ -834,16 +783,6 @@ public class EveAdminChromeT7Test {
         } finally {
             readyFrag.onFragmentDestroy();
         }
-
-        // 4. Auto-Gen countdown & Tests per Run label
-        assertEquals("2 / day", EveAdminExamDetailFragment.formatAutoGenCountLabel(2));
-        String countdown = EveAdminExamDetailFragment.formatNextRunCountdown("00:00", 1_700_000_000_000L);
-        assertTrue("Countdown must start with 'Next run in ': " + countdown, countdown.startsWith("Next run in "));
-        EveAdminModels.AdminExamItem autoOn = defaultExam.withExtendedSettings(
-                defaultExam.examName, defaultExam.category, 180, 150, "1/3", "live",
-                java.util.Collections.emptyMap(), true, "00:00", "bilingual").withAutoGenCount(2);
-        String autoSub = EveAdminExamDetailFragment.formatDailyAutoGenSubtitle(autoOn, 1_700_000_000_000L);
-        assertTrue(autoSub.contains("Daily 00:00 IST \u2022 2 / day \u2022 Next in "));
 
         // 5. forCloneExam (empty prompt, " (Copy)", bilingual) & Indian Exam Presets + Sanity Hints + Live Summary
         EveAdminExamEditorFragment cloneFrag = EveAdminExamEditorFragment.forCloneExam(defaultExam, null);
@@ -899,7 +838,7 @@ public class EveAdminChromeT7Test {
         // 6. Directory Health Signals & Smart Sort
         assertEquals("3 sub-exams \u2022 14 tests",
                 EveAdminExamsFragment.buildExamRowSubtitle(parentExam, 3, 14));
-        assertEquals("Sub-exam \u2022 14 tests \u2022 Syllabus \u2713 \u2022 Auto ON",
+        assertEquals("Sub-exam \u2022 14 tests \u2022 Syllabus \u2713",
                 EveAdminExamsFragment.buildExamRowSubtitle(
                         subExam.withExtendedSettings("English", "Teaching", 180, 150, "1/3", "live",
                                 java.util.Collections.emptyMap(), true, "00:00", "bilingual"),
@@ -909,11 +848,11 @@ public class EveAdminChromeT7Test {
                 "paper1.pdf", "/api/exams/leaf-1/syllabus", "")
                 .withExtendedSettings("2nd Grade Paper 1", "Teaching", 180, 150, "1/3", "live",
                         java.util.Collections.emptyMap(), true, "00:00", "bilingual");
-        assertEquals("14 tests \u2022 6 topics \u2022 Auto ON",
+        assertEquals("14 tests \u2022 6 topics",
                 EveAdminExamsFragment.buildExamRowSubtitle(leafWithSyllabusAndAuto, 0, 14, 6));
-        assertEquals("14 tests \u2022 Syllabus \u2713 \u2022 Auto ON",
+        assertEquals("14 tests \u2022 Syllabus \u2713",
                 EveAdminExamsFragment.buildExamRowSubtitle(leafWithSyllabusAndAuto, 0, 14));
-        assertEquals("0 tests \u2022 No Syllabus \u2022 Auto OFF",
+        assertEquals("0 tests \u2022 No Syllabus",
                 EveAdminExamsFragment.buildExamRowSubtitle(defaultExam, 0, 0));
 
         java.util.List<EveAdminModels.AdminExamItem> sortable = new java.util.ArrayList<>(
