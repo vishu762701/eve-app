@@ -19,7 +19,7 @@ import {
 import { retiredAiEndpointResponse } from "../../util/retiredAi";
 import { AdminAppEnv, adminError } from "./common";
 
-const VALID_TOPIC_DIFFICULTY_OVERRIDES = new Set(["", "easy", "medium", "hard", "mixed", "adaptive"]);
+const VALID_TOPIC_DIFFICULTY_OVERRIDES = new Set(["", "easy", "medium", "hard", "extra_hard", "mixed", "adaptive"]);
 
 function computeNextRunTimestampMs(autoGenTime: string, alreadyRanToday: boolean, nextRetryAfter: number): number {
   const now = Date.now();
@@ -489,7 +489,7 @@ adminExamsOverhaulRoutes.put("/exams/:id/topics/:topicId", requireAnyPermission(
         c,
         400,
         "INVALID_DIFFICULTY",
-        "difficultyOverride must be '', 'easy', 'medium', 'hard', 'mixed', or 'adaptive'"
+        "difficultyOverride must be '', 'easy', 'medium', 'hard', 'extra_hard', 'mixed', or 'adaptive'"
       );
     }
     difficultyOverride = normDiff;

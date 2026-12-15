@@ -10,10 +10,25 @@ import { z } from "zod";
 import { AuthUser, Env } from "../types";
 import { purgeEdgeCache } from "../util/edgeCache";
 import {
+  createExamForMcp,
+  deleteTestForMcp,
+  deleteTopicForMcp,
+  editQuestionForMcp,
   getExamGenerationContextForMcp,
+  getExamStatsForMcp,
+  getTestForMcp,
   listExamsForMcp,
+  listReportsForMcp,
+  listTestsForMcp,
+  listTopicsForMcp,
   McpDomainError,
+  publishTestForMcp,
+  resolveReportForMcp,
+  unpublishTestForMcp,
+  updateExamPromptForMcp,
+  updateExamSyllabusForMcp,
   uploadGeneratedTestForMcp,
+  upsertTopicForMcp,
 } from "./eveMcpService";
 import {
   getProtectedResourceMetadataUrl,
@@ -87,7 +102,13 @@ export async function verifyMcpSecret(
 }
 
 export type McpAuthResult =
-  | { ok: true; authType: "static_secret" | "oauth"; scopes: Set<string>; userEmail?: string }
+  | {
+      ok: true;
+      authType: "static_secret" | "oauth";
+      scopes: Set<string>;
+      userEmail?: string;
+      userUid?: string;
+    }
   | { ok: false; status: 401 | 403 | 503; error: string; oauthError?: string };
 
 export async function verifyMcpAuth(request: Request, env: Env): Promise<McpAuthResult> {
@@ -137,6 +158,7 @@ export async function verifyMcpAuth(request: Request, env: Env): Promise<McpAuth
       authType: "oauth",
       scopes: oauth.scopes,
       userEmail: oauth.userEmail,
+      userUid: oauth.userUid,
     };
   }
 
@@ -221,6 +243,15 @@ function formatInsufficientScopeError(requiredScope: string) {
   };
 }
 
+async function purgeStudentCatalogCache(
+  c: AppContext,
+  prefixes: string[] = ["/api/generated-tests", "/api/exams"]
+) {
+  try {
+    await purgeEdgeCache(c, prefixes);
+  } catch {}
+}
+
 const McpQuestionInputSchema = z.object({
   questionText: z.string().min(1),
   optionA: z.string().min(1),
@@ -238,26 +269,73 @@ const McpQuestionInputSchema = z.object({
   explanationHi: z.string().optional(),
 });
 
+const McpQuestionPatchFields = {
+  questionText: z.string().min(1).optional(),
+  optionA: z.string().min(1).optional(),
+  optionB: z.string().min(1).optional(),
+  optionC: z.string().min(1).optional(),
+  optionD: z.string().min(1).optional(),
+  correctAnswer: z.string().min(1).optional(),
+  explanation: z.string().min(1).optional(),
+  topic: z.string().optional(),
+  questionTextHi: z.string().optional(),
+  optionAHi: z.string().optional(),
+  optionBHi: z.string().optional(),
+  optionCHi: z.string().optional(),
+  optionDHi: z.string().optional(),
+  explanationHi: z.string().optional(),
+};
+
+export interface McpSessionIdentity {
+  scopes: Set<string>;
+  authType?: "static_secret" | "oauth";
+  userEmail?: string;
+  userUid?: string;
+}
+
+function buildMcpActor(identity?: McpSessionIdentity): AuthUser | undefined {
+  const email = String(identity?.userEmail || "").trim().toLowerCase();
+  if (identity?.authType === "oauth" && email) {
+    return {
+      uid: String(identity.userUid || "").trim() || `mcp:oauth:${email}`,
+      email,
+      displayName: email,
+      isAdmin: true,
+      emailVerified: true,
+    };
+  }
+  return undefined;
+}
+
 export function createEveMcpServer(
   c: AppContext,
-  grantedScopes: Set<string> = new Set(MCP_OAUTH_SCOPES)
+  authOrScopes: Set<string> | McpSessionIdentity = new Set(MCP_OAUTH_SCOPES)
 ): McpServer {
+  const identity: McpSessionIdentity =
+    authOrScopes instanceof Set ? { scopes: authOrScopes } : authOrScopes;
+  const grantedScopes = identity.scopes;
+  const actor = buildMcpActor(identity);
+
   const server = new McpServer(
     {
       name: "eve-remote-mcp",
-      version: "1.0.0",
+      version: "2.0.0",
     },
     {
       jsonSchemaValidator: new CfWorkerJsonSchemaValidator(),
     }
   );
 
+  // --------------------------------------------------------------------------
+  // Read Tools (mcp:exams.read)
+  // --------------------------------------------------------------------------
+
   server.registerTool(
     "eve_list_exams",
     {
       title: "List EVE Exams",
       description:
-        "Return available EVE exam IDs, names, and basic exam configuration from D1 (including hasSavedPrompt). Does not expose saved generation prompts; call eve_get_exam_generation_context for the chosen exam before generating a test.",
+        "Return available EVE exam IDs, names, and basic exam configuration from D1 (including hasSavedPrompt and publishMode). Does not expose saved generation prompts; call eve_get_exam_generation_context for the chosen exam before generating a test.",
       inputSchema: {
         category: z.string().optional().describe("Optional category filter."),
         includeFolders: z
@@ -287,7 +365,7 @@ export function createEveMcpServer(
     {
       title: "Get Exam Generation Context",
       description:
-        "MUST be called directly before every mock test generation. Reads the selected exam live from D1 and returns hasSavedPrompt, its current saved generation prompt, syllabus, syllabus outline, question count, time limit, negative marking, language, difficulty, test number, and promptFingerprint. If hasSavedPrompt is false, do not generate or upload a test. Never reuse old prompts, conversation memory, GitHub copies, or cached exam settings.",
+        "MUST be called directly before every mock test generation. Reads the selected exam live from D1 and returns hasSavedPrompt, saved generation prompt, syllabus, syllabus outline, question count, time limit, negative marking, language, difficulty (including extra_hard), publishMode, effectivePublishStatus, test number, and promptFingerprint. If hasSavedPrompt is false, do not generate or upload a test.",
       inputSchema: {
         examId: z.string().min(1).describe("The exact EVE exam ID from eve_list_exams."),
       },
@@ -306,11 +384,219 @@ export function createEveMcpServer(
   );
 
   server.registerTool(
+    "eve_list_tests",
+    {
+      title: "List Generated Tests",
+      description:
+        "List mock tests from D1 generated_tests with optional filters for examId, status (live, draft, paused, rejected, all), reviewStatus (pending, approved, rejected, all), and limit.",
+      inputSchema: {
+        examId: z.string().optional().describe("Optional EVE exam ID filter."),
+        status: z
+          .enum(["all", "live", "published", "draft", "paused", "rejected"])
+          .optional()
+          .describe("Filter by test status (default 'all')."),
+        reviewStatus: z
+          .enum(["all", "pending", "approved", "rejected"])
+          .optional()
+          .describe("Filter by review status (default 'all')."),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(200)
+          .optional()
+          .describe("Maximum number of tests to return (default 50, max 200)."),
+      },
+    },
+    async (args) => {
+      try {
+        if (!grantedScopes.has("mcp:exams.read")) {
+          return formatInsufficientScopeError("mcp:exams.read");
+        }
+        const result = await listTestsForMcp(c.env.DB, {
+          examId: args.examId,
+          status: args.status,
+          reviewStatus: args.reviewStatus,
+          limit: args.limit,
+        });
+        return formatToolSuccess(result);
+      } catch (err) {
+        return formatToolError(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    "eve_get_test",
+    {
+      title: "Get Generated Test Details",
+      description:
+        "Fetch a single generated mock test by testId with full metadata and all parsed questions, options, correctAnswer, and explanations.",
+      inputSchema: {
+        testId: z.string().min(1).describe("Generated test ID."),
+      },
+    },
+    async (args) => {
+      try {
+        if (!grantedScopes.has("mcp:exams.read")) {
+          return formatInsufficientScopeError("mcp:exams.read");
+        }
+        const result = await getTestForMcp(c.env.DB, args.testId);
+        return formatToolSuccess(result);
+      } catch (err) {
+        return formatToolError(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    "eve_exam_stats",
+    {
+      title: "Get Exam Statistics",
+      description:
+        "Return summary statistics for an exam: published test count, pending draft count, paused count, total bank questions, attempt count, open content vs technical report counts, and topic counts.",
+      inputSchema: {
+        examId: z.string().min(1).describe("Target EVE exam ID."),
+      },
+    },
+    async (args) => {
+      try {
+        if (!grantedScopes.has("mcp:exams.read")) {
+          return formatInsufficientScopeError("mcp:exams.read");
+        }
+        const result = await getExamStatsForMcp(c.env.DB, args.examId);
+        return formatToolSuccess(result);
+      } catch (err) {
+        return formatToolError(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    "eve_list_reports",
+    {
+      title: "List Student Question Reports",
+      description:
+        "List student question reports from D1 (default pending), enriched with issue category (content vs technical), student note, source test/bank metadata, and the full current question payload for auditing and auto-fix triage.",
+      inputSchema: {
+        status: z
+          .enum(["pending", "dismissed", "resolved", "all"])
+          .optional()
+          .describe("Report status filter (default 'pending')."),
+        examId: z.string().optional().describe("Optional exam ID filter."),
+        category: z
+          .enum(["content", "technical", "all"])
+          .optional()
+          .describe("Issue category filter (default 'all')."),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(100)
+          .optional()
+          .describe("Maximum number of reports to return (default 50, max 100)."),
+      },
+    },
+    async (args) => {
+      try {
+        if (!grantedScopes.has("mcp:exams.read")) {
+          return formatInsufficientScopeError("mcp:exams.read");
+        }
+        const result = await listReportsForMcp(c.env.DB, {
+          status: args.status,
+          examId: args.examId,
+          category: args.category,
+          limit: args.limit,
+        });
+        return formatToolSuccess(result);
+      } catch (err) {
+        return formatToolError(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    "eve_manage_topics",
+    {
+      title: "Manage Exam Syllabus Topics",
+      description:
+        "List, add, update, or delete exam syllabus topics in D1 exam_topics. 'list' requires mcp:exams.read; 'add', 'update', and 'delete' require mcp:admin.write, purge student edge cache, and record an admin audit entry.",
+      inputSchema: {
+        examId: z.string().min(1).describe("Target EVE exam ID."),
+        action: z
+          .enum(["list", "add", "update", "delete"])
+          .describe("Operation to perform on exam_topics."),
+        topicId: z.string().optional().describe("Topic ID (required for 'update' and 'delete')."),
+        title: z.string().min(1).max(160).optional().describe("Topic title (required for 'add')."),
+        unitName: z.string().max(120).optional(),
+        syllabusWeight: z.number().min(0).max(100).optional(),
+        isActive: z.boolean().optional(),
+        difficultyOverride: z
+          .enum(["", "inherit", "easy", "medium", "hard", "extra_hard", "mixed", "adaptive"])
+          .optional(),
+        sortOrder: z.number().int().min(0).max(1000).optional(),
+      },
+    },
+    async (args) => {
+      try {
+        if (args.action === "list") {
+          if (!grantedScopes.has("mcp:exams.read")) {
+            return formatInsufficientScopeError("mcp:exams.read");
+          }
+          const result = await listTopicsForMcp(c.env.DB, args.examId);
+          return formatToolSuccess(result);
+        }
+
+        if (!grantedScopes.has("mcp:admin.write")) {
+          return formatInsufficientScopeError("mcp:admin.write");
+        }
+        if (args.action === "delete") {
+          if (!args.topicId) {
+            throw new McpDomainError("INVALID_INPUT", "topicId is required when action is 'delete'");
+          }
+          const result = await deleteTopicForMcp(
+            c.env.DB,
+            { examId: args.examId, topicId: args.topicId },
+            actor
+          );
+          await purgeStudentCatalogCache(c, ["/api/exams", "/api/generated-tests"]);
+          return formatToolSuccess(result);
+        }
+        if (args.action === "update" && !args.topicId) {
+          throw new McpDomainError("INVALID_INPUT", "topicId is required when action is 'update'");
+        }
+        const result = await upsertTopicForMcp(
+          c.env.DB,
+          {
+            examId: args.examId,
+            topicId: args.action === "add" ? undefined : args.topicId,
+            title: args.title,
+            unitName: args.unitName,
+            syllabusWeight: args.syllabusWeight,
+            isActive: args.isActive,
+            difficultyOverride: args.difficultyOverride,
+            sortOrder: args.sortOrder,
+          },
+          actor
+        );
+        await purgeStudentCatalogCache(c, ["/api/exams", "/api/generated-tests"]);
+        return formatToolSuccess(result);
+      } catch (err) {
+        return formatToolError(err);
+      }
+    }
+  );
+
+  // --------------------------------------------------------------------------
+  // Test Upload Tool (mcp:tests.draft, plus mcp:admin.write when publishing live)
+  // --------------------------------------------------------------------------
+
+  server.registerTool(
     "eve_upload_generated_test",
     {
-      title: "Upload Generated Mock Test Draft",
+      title: "Upload Generated Mock Test",
       description:
-        "Validate and save a complete generated mock test directly into D1 generated_tests as a draft (review_status='pending'). Requires a non-empty saved exam prompt in D1, the exact promptFingerprint from eve_get_exam_generation_context, a unique idempotent requestId, and exactly the configured exam question_count. Deduplicates against the exam's Question Bank, most recent 10 generated tests, and incoming questions, and atomically assigns and advances exams.test_number from D1. Never publishes automatically and never modifies the Question Bank.",
+        "Validate and save a complete generated mock test into D1 generated_tests. Honors the exam's configured publish_mode automatically (publishes 'live' with review_status='approved' when effectivePublishStatus='live', or saves as 'draft'/'pending' otherwise), unless publishModeOverride ('live' | 'draft') is explicitly given. Requires a non-empty saved exam prompt, exact promptFingerprint, unique requestId, and exact question_count. Publishing live requires mcp:admin.write scope.",
       inputSchema: {
         examId: z.string().min(1).describe("Target EVE exam ID."),
         promptFingerprint: z
@@ -342,6 +628,10 @@ export function createEveMcpServer(
           .max(128)
           .optional()
           .describe("Model identifier used to generate the test (e.g. 'gemini-2.5-pro')."),
+        publishModeOverride: z
+          .enum(["live", "draft"])
+          .optional()
+          .describe("Optional explicit publish override: 'live' or 'draft'. Defaults to the exam's configured publish_mode."),
         questions: z
           .array(McpQuestionInputSchema)
           .min(1)
@@ -353,6 +643,9 @@ export function createEveMcpServer(
         if (!grantedScopes.has("mcp:tests.draft")) {
           return formatInsufficientScopeError("mcp:tests.draft");
         }
+        if (args.publishModeOverride === "live" && !grantedScopes.has("mcp:admin.write")) {
+          return formatInsufficientScopeError("mcp:admin.write");
+        }
         const result = await uploadGeneratedTestForMcp(c.env.DB, {
           examId: args.examId,
           promptFingerprint: args.promptFingerprint,
@@ -361,13 +654,287 @@ export function createEveMcpServer(
           testNumber: args.testNumber,
           provider: args.provider,
           model: args.model,
+          publishModeOverride: args.publishModeOverride,
           questions: args.questions,
+          actor,
+          canPublishLive: grantedScopes.has("mcp:admin.write"),
         });
         if (!result.idempotentReplay) {
-          try {
-            await purgeEdgeCache(c, ["/api/generated-tests", "/api/exams"]);
-          } catch {}
+          await purgeStudentCatalogCache(c, ["/api/generated-tests", "/api/exams"]);
         }
+        return formatToolSuccess(result);
+      } catch (err) {
+        return formatToolError(err);
+      }
+    }
+  );
+
+  // --------------------------------------------------------------------------
+  // Admin Write Tools (mcp:admin.write)
+  // --------------------------------------------------------------------------
+
+  server.registerTool(
+    "eve_publish_test",
+    {
+      title: "Publish Generated Test",
+      description:
+        "Publish a draft or paused generated test to live (status='live', review_status='approved') after validating all questions, purge student edge cache, and record an admin audit entry.",
+      inputSchema: {
+        testId: z.string().min(1).describe("Generated test ID to publish."),
+        reviewNote: z.string().max(500).optional().describe("Optional review note."),
+      },
+    },
+    async (args) => {
+      try {
+        if (!grantedScopes.has("mcp:admin.write")) {
+          return formatInsufficientScopeError("mcp:admin.write");
+        }
+        const result = await publishTestForMcp(
+          c.env.DB,
+          { testId: args.testId, reviewNote: args.reviewNote },
+          actor
+        );
+        await purgeStudentCatalogCache(c, ["/api/generated-tests", "/api/exams"]);
+        return formatToolSuccess(result);
+      } catch (err) {
+        return formatToolError(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    "eve_unpublish_test",
+    {
+      title: "Unpublish Generated Test",
+      description:
+        "Move a live generated test back to draft (default) or paused status, purge student edge cache, and record an admin audit entry.",
+      inputSchema: {
+        testId: z.string().min(1).describe("Generated test ID to unpublish."),
+        targetStatus: z
+          .enum(["draft", "paused"])
+          .optional()
+          .describe("Target non-live status ('draft' or 'paused', default 'draft')."),
+        reviewNote: z.string().max(500).optional().describe("Optional review note."),
+      },
+    },
+    async (args) => {
+      try {
+        if (!grantedScopes.has("mcp:admin.write")) {
+          return formatInsufficientScopeError("mcp:admin.write");
+        }
+        const result = await unpublishTestForMcp(
+          c.env.DB,
+          {
+            testId: args.testId,
+            targetStatus: args.targetStatus,
+            reviewNote: args.reviewNote,
+          },
+          actor
+        );
+        await purgeStudentCatalogCache(c, ["/api/generated-tests", "/api/exams"]);
+        return formatToolSuccess(result);
+      } catch (err) {
+        return formatToolError(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    "eve_delete_test",
+    {
+      title: "Delete Generated Test",
+      description:
+        "Safely cascade-delete a generated test (reusing canonical deletion logic with audit logging), purge student edge cache, and clean up stored test avatars.",
+      inputSchema: {
+        testId: z.string().min(1).describe("Generated test ID to delete."),
+      },
+    },
+    async (args) => {
+      try {
+        if (!grantedScopes.has("mcp:admin.write")) {
+          return formatInsufficientScopeError("mcp:admin.write");
+        }
+        const result = await deleteTestForMcp(c.env.DB, c.env, args.testId, actor);
+        await purgeStudentCatalogCache(c, ["/api/generated-tests", "/api/exams"]);
+        return formatToolSuccess(result);
+      } catch (err) {
+        return formatToolError(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    "eve_update_exam_prompt",
+    {
+      title: "Update Exam Prompt & Settings",
+      description:
+        "Update an exam's saved AI generation prompt, customPromptNotes, aiLanguage, aiDifficulty (easy, medium, hard, extra_hard, mixed, adaptive), questionCount, timeLimitMinutes, negativeMarkingText/negativeMarkingValue, publishMode (live, draft, paused, inherit), and/or syllabus. Purges student edge cache and records an audit log.",
+      inputSchema: {
+        examId: z.string().min(1).describe("Target EVE exam ID."),
+        aiPrompt: z.string().max(4000).optional().describe("Primary saved AI generation prompt."),
+        generationPrompt: z.string().max(4000).optional().describe("Alias for aiPrompt."),
+        customPromptNotes: z.string().max(4000).optional().describe("Additional prompt guidance notes."),
+        aiLanguage: z.enum(["english", "hindi", "bilingual"]).optional(),
+        aiDifficulty: z
+          .enum(["easy", "medium", "hard", "extra_hard", "mixed", "adaptive"])
+          .optional(),
+        questionCount: z.number().int().min(1).max(200).optional(),
+        timeLimitMinutes: z.number().int().min(1).max(600).optional(),
+        negativeMarkingText: z.string().max(32).optional().describe("e.g. '1/3', '0.25', or '0'."),
+        negativeMarkingValue: z.number().min(0).max(10).optional(),
+        publishMode: z.enum(["live", "draft", "paused", "inherit"]).optional(),
+        syllabus: z.string().max(10000).optional(),
+        syllabusOutline: z.string().max(4000).optional(),
+      },
+    },
+    async (args) => {
+      try {
+        if (!grantedScopes.has("mcp:admin.write")) {
+          return formatInsufficientScopeError("mcp:admin.write");
+        }
+        const result = await updateExamPromptForMcp(c.env.DB, args, actor);
+        await purgeStudentCatalogCache(c, ["/api/exams", "/api/generated-tests"]);
+        return formatToolSuccess(result);
+      } catch (err) {
+        return formatToolError(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    "eve_update_exam_syllabus",
+    {
+      title: "Update Exam Syllabus",
+      description:
+        "Update an exam's syllabus and/or syllabusOutline in D1, purge student edge cache, and record an audit log.",
+      inputSchema: {
+        examId: z.string().min(1).describe("Target EVE exam ID."),
+        syllabus: z.string().max(10000).optional().describe("Exam syllabus summary text."),
+        syllabusOutline: z.string().max(4000).optional().describe("Structured unit/topic outline."),
+      },
+    },
+    async (args) => {
+      try {
+        if (!grantedScopes.has("mcp:admin.write")) {
+          return formatInsufficientScopeError("mcp:admin.write");
+        }
+        const result = await updateExamSyllabusForMcp(c.env.DB, args, actor);
+        await purgeStudentCatalogCache(c, ["/api/exams", "/api/generated-tests"]);
+        return formatToolSuccess(result);
+      } catch (err) {
+        return formatToolError(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    "eve_create_exam",
+    {
+      title: "Create Exam or Sub-Exam",
+      description:
+        "Create a new parent exam or sub-exam in D1 with validated fields (name, category, parentExamId, questionCount, timeLimitMinutes, negativeMarking, publishMode, aiLanguage, aiDifficulty including extra_hard, prompt, syllabus), purge student edge cache, and record an admin audit entry.",
+      inputSchema: {
+        examName: z.string().min(1).max(160).optional().describe("Exam display name."),
+        name: z.string().min(1).max(160).optional().describe("Alias for examName."),
+        category: z.string().max(120).optional().describe("Exam category (e.g. 'SSC', 'UPSC')."),
+        parentExamId: z.string().optional().describe("Optional parent exam ID for a sub-exam."),
+        questionCount: z.number().int().min(1).max(200).optional(),
+        timeLimitMinutes: z.number().int().min(1).max(600).optional(),
+        negativeMarkingText: z.string().max(32).optional(),
+        negativeMarking: z.string().max(32).optional().describe("Alias for negativeMarkingText."),
+        negativeMarkingValue: z.number().min(0).max(10).optional(),
+        publishMode: z.enum(["live", "draft", "paused", "inherit"]).optional(),
+        aiLanguage: z.enum(["english", "hindi", "bilingual"]).optional(),
+        aiDifficulty: z
+          .enum(["easy", "medium", "hard", "extra_hard", "mixed", "adaptive"])
+          .optional(),
+        aiPrompt: z.string().max(4000).optional(),
+        generationPrompt: z.string().max(4000).optional(),
+        prompt: z.string().max(4000).optional().describe("Alias for aiPrompt."),
+        customPromptNotes: z.string().max(4000).optional(),
+        syllabus: z.string().max(10000).optional(),
+        syllabusOutline: z.string().max(4000).optional(),
+      },
+    },
+    async (args) => {
+      try {
+        if (!grantedScopes.has("mcp:admin.write")) {
+          return formatInsufficientScopeError("mcp:admin.write");
+        }
+        const result = await createExamForMcp(c.env.DB, args, actor);
+        await purgeStudentCatalogCache(c, ["/api/exams"]);
+        return formatToolSuccess(result);
+      } catch (err) {
+        return formatToolError(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    "eve_update_question",
+    {
+      title: "Update Single Question",
+      description:
+        "Edit a single question either in the Question Bank (by questionId) or inside a generated mock test (by questionId '<testId>_<index>' or by testId + questionIndex). Supports partial field updates, validates options/answers/explanation, purges student edge cache, and writes an audit log.",
+      inputSchema: {
+        questionId: z
+          .string()
+          .optional()
+          .describe("Bank question ID or generated question ID ('<testId>_<index>')."),
+        testId: z.string().optional().describe("Generated test ID (use with questionIndex)."),
+        questionIndex: z
+          .number()
+          .int()
+          .min(0)
+          .optional()
+          .describe("0-based question index inside the generated test."),
+        ...McpQuestionPatchFields,
+      },
+    },
+    async (args) => {
+      try {
+        if (!grantedScopes.has("mcp:admin.write")) {
+          return formatInsufficientScopeError("mcp:admin.write");
+        }
+        const result = await editQuestionForMcp(c.env.DB, args, actor);
+        await purgeStudentCatalogCache(c, ["/api/generated-tests", "/api/exams"]);
+        return formatToolSuccess(result);
+      } catch (err) {
+        return formatToolError(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    "eve_resolve_report",
+    {
+      title: "Triage or Auto-Fix Question Report",
+      description:
+        "Resolve a student question report by either (a) fixing the underlying question (validated via parseAndValidateQuestions) and marking pending reports 'resolved' with resolutionNote ('fix_and_resolve'), (b) dismissing an invalid/technical report with a reason ('dismiss', status='dismissed'), or (c) deleting a bad question ('delete_question'). Always purges student edge cache and writes an admin audit entry.",
+      inputSchema: {
+        reportId: z.string().min(1).describe("Report ID from eve_list_reports."),
+        action: z.enum(["fix_and_resolve", "dismiss", "delete_question"]),
+        resolutionNote: z
+          .string()
+          .max(500)
+          .optional()
+          .describe("Resolution note stored on the report."),
+        reason: z
+          .string()
+          .max(500)
+          .optional()
+          .describe("Dismissal or resolution reason (alias for resolutionNote)."),
+        adminReply: z.string().max(500).optional().describe("Optional moderation note/reply."),
+        ...McpQuestionPatchFields,
+      },
+    },
+    async (args) => {
+      try {
+        if (!grantedScopes.has("mcp:admin.write")) {
+          return formatInsufficientScopeError("mcp:admin.write");
+        }
+        const result = await resolveReportForMcp(c.env.DB, args, actor);
+        await purgeStudentCatalogCache(c, ["/api/generated-tests", "/api/exams"]);
         return formatToolSuccess(result);
       } catch (err) {
         return formatToolError(err);
@@ -398,7 +965,12 @@ export async function handleMcpRequest(c: AppContext): Promise<Response> {
     });
   }
 
-  const server = createEveMcpServer(c, auth.scopes);
+  const server = createEveMcpServer(c, {
+    scopes: auth.scopes,
+    authType: auth.authType,
+    userEmail: auth.userEmail,
+    userUid: auth.userUid,
+  });
   const transport = new WebStandardStreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
     enableJsonResponse: true,

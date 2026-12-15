@@ -8,9 +8,9 @@ import { getAdminPermissions, verifyFirebaseIdToken } from "../auth";
 import { checkRateLimit } from "../middleware/rateLimiter";
 import { AuthUser, Env } from "../types";
 
-export const MCP_OAUTH_SCOPES = ["mcp:exams.read", "mcp:tests.draft"] as const;
+export const MCP_OAUTH_SCOPES = ["mcp:exams.read", "mcp:tests.draft", "mcp:admin.write"] as const;
 export type McpOAuthScope = (typeof MCP_OAUTH_SCOPES)[number];
-export const DEFAULT_MCP_OAUTH_SCOPE = "mcp:exams.read mcp:tests.draft";
+export const DEFAULT_MCP_OAUTH_SCOPE = "mcp:exams.read mcp:tests.draft mcp:admin.write";
 
 const ACCESS_TOKEN_TTL_MS = 3600 * 1000; // 1 hour
 const REFRESH_TOKEN_TTL_MS = 30 * 24 * 3600 * 1000; // 30 days
@@ -213,11 +213,25 @@ export async function verifyAdminRightsForScopes(
   }
   const needsRead = scopes.includes("mcp:exams.read");
   const needsDraft = scopes.includes("mcp:tests.draft");
+  const needsAdminWrite = scopes.includes("mcp:admin.write");
   if (needsRead && !perms.rights.includes("manage_exams") && !perms.rights.includes("manage_generated_tests")) {
     return { ok: false, error: "Missing required EVE admin right: manage_exams or manage_generated_tests." };
   }
   if (needsDraft && !perms.rights.includes("manage_generated_tests")) {
     return { ok: false, error: "Missing required EVE admin right: manage_generated_tests." };
+  }
+  if (
+    needsAdminWrite &&
+    (!perms.rights.includes("manage_exams") ||
+      !perms.rights.includes("manage_generated_tests") ||
+      !perms.rights.includes("manage_questions") ||
+      !perms.rights.includes("moderate_feedback"))
+  ) {
+    return {
+      ok: false,
+      error:
+        "Missing required EVE admin rights for mcp:admin.write (requires owner or manage_exams, manage_generated_tests, manage_questions, moderate_feedback).",
+    };
   }
   return { ok: true, isOwner: false, rights: perms.rights };
 }
@@ -361,8 +375,9 @@ function renderAuthorizeHtml(params: {
 }): string {
   const scopeList = params.scope.split(/\s+/).filter(Boolean);
   const scopeDescriptions: Record<string, string> = {
-    "mcp:exams.read": "Read EVE exam list, saved generation prompts, and syllabus context",
-    "mcp:tests.draft": "Upload AI-generated mock tests as Drafts only (never auto-published)",
+    "mcp:exams.read": "Read EVE exam list, prompts, syllabus, tests, stats, and student question reports",
+    "mcp:tests.draft": "Upload AI-generated mock tests (saved as Drafts unless exam publish_mode is live)",
+    "mcp:admin.write": "Publish/unpublish/delete tests, edit exam prompts/syllabus/topics/questions, and resolve reports",
   };
   const scopeItemsHtml = scopeList
     .map(

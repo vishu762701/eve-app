@@ -657,7 +657,7 @@ telegramMiniAppApi.put("/exams/:id/prompt", async (c) => {
   const aiLanguage = String(body.aiLanguage || exam.ai_language || "english").trim().toLowerCase();
   const aiDifficulty = String(body.aiDifficulty || exam.ai_difficulty || "mixed").trim().toLowerCase();
   if (!["english", "hindi", "bilingual"].includes(aiLanguage)) return c.json({ success: false, error: "Invalid aiLanguage" }, 400);
-  if (!["easy", "medium", "hard", "mixed"].includes(aiDifficulty)) return c.json({ success: false, error: "Invalid aiDifficulty" }, 400);
+  if (!["easy", "medium", "hard", "extra_hard", "mixed", "adaptive"].includes(aiDifficulty)) return c.json({ success: false, error: "Invalid aiDifficulty" }, 400);
 
   const updateStmt = db
     .prepare("UPDATE exams SET ai_prompt = ?, generation_prompt = ?, ai_language = ?, ai_difficulty = ? WHERE id = ?")

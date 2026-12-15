@@ -425,6 +425,8 @@ export interface QuestionReportRow {
   timestamp: number;
   status: string;
   report_type: string;
+  admin_reply?: string;
+  updated_at?: number;
 }
 
 export interface AdminAuditLogRow {

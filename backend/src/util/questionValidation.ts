@@ -27,13 +27,21 @@ export interface GeneratedQuestionItem {
 }
 
 export interface EffectiveDifficultyResult {
-  difficulty: "easy" | "medium" | "hard" | "mixed";
+  difficulty: "easy" | "medium" | "hard" | "extra_hard" | "mixed";
   cycleTag: "easy_booster" | "base" | "adaptive";
 }
 
-function normalizeDifficultyOption(difficulty?: string): "easy" | "medium" | "hard" | "mixed" {
+function normalizeDifficultyOption(difficulty?: string): "easy" | "medium" | "hard" | "extra_hard" | "mixed" {
   const value = String(difficulty || "mixed").trim().toLowerCase();
-  if (value === "easy" || value === "medium" || value === "hard" || value === "mixed") return value;
+  if (
+    value === "easy" ||
+    value === "medium" ||
+    value === "hard" ||
+    value === "extra_hard" ||
+    value === "mixed"
+  ) {
+    return value;
+  }
   return "mixed";
 }
 
@@ -62,18 +70,19 @@ export function resolveAdaptiveDifficulty(
 
 /**
  * Resolves topic-wise test difficulty:
- * - Explicit `difficultyOverride` (`easy` | `medium` | `hard` | `mixed` | `adaptive`) wins.
+ * - Explicit `difficultyOverride` (`easy` | `medium` | `hard` | `extra_hard` | `mixed` | `adaptive`) wins.
  * - Otherwise progressive default by set number: Part 1 = easy, Part 2 = medium, Part 3+ = hard.
  */
 export function resolveTopicProgressiveDifficulty(
   partNumber: number,
   difficultyOverride?: string | null
-): "easy" | "medium" | "hard" | "mixed" | "adaptive" {
+): "easy" | "medium" | "hard" | "extra_hard" | "mixed" | "adaptive" {
   const override = String(difficultyOverride || "").trim().toLowerCase();
   if (
     override === "easy" ||
     override === "medium" ||
     override === "hard" ||
+    override === "extra_hard" ||
     override === "mixed" ||
     override === "adaptive"
   ) {

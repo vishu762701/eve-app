@@ -315,7 +315,7 @@ test("OAuth 2.1 discovery metadata and /mcp WWW-Authenticate resource_metadata",
   const prJson = await prRes.json();
   assert.equal(prJson.resource, `${ORIGIN}/mcp`);
   assert.deepEqual(prJson.authorization_servers, [ORIGIN]);
-  assert.deepEqual(prJson.scopes_supported, ["mcp:exams.read", "mcp:tests.draft"]);
+  assert.deepEqual(prJson.scopes_supported, ["mcp:exams.read", "mcp:tests.draft", "mcp:admin.write"]);
 
   const asRes = await worker.fetch(new Request(`${ORIGIN}/.well-known/oauth-authorization-server`), env, {});
   assert.equal(asRes.status, 200);
@@ -1356,7 +1356,7 @@ test("Google Gemini DCR, PKCE validation, Persistent Linking refresh, and author
     assert.ok(regJson.client_id.startsWith("eve_mcp_"));
     assert.equal(regJson.client_secret, undefined);
     assert.equal(regJson.token_endpoint_auth_method, "none");
-    assert.equal(regJson.scope, "mcp:exams.read mcp:tests.draft");
+    assert.equal(regJson.scope, "mcp:exams.read mcp:tests.draft mcp:admin.write");
     registeredClients.push({ clientId: regJson.client_id, redirectUri: googleRedirects[i] });
   }
 
@@ -1619,4 +1619,168 @@ test("Google Gemini long OAuth state (>512 chars) renders consent page instead o
   const errLoc = new URL(tooLongAuth.headers.get("location"));
   assert.equal(errLoc.searchParams.get("error"), "invalid_request");
   assert.equal(errLoc.searchParams.get("iss"), ORIGIN);
+});
+
+test("OAuth 2.1 owner email audit attribution and mcp:admin.write scope enforcement", async (t) => {
+  const { sqlite, d1 } = isolatedD1();
+  seedData(sqlite);
+  const env = makeEnv(d1);
+  const { jwks, signIdToken } = await getTestFirebaseRsa();
+  mockGoogleJwks(t, jwks);
+
+  const { client_id: clientId } = await registerPublicClient(env, "198.51.100.80");
+  const ownerToken = await signIdToken({ uid: "uid-owner-1", email: "owner@eve.app" });
+  const partialAdminToken = await signIdToken({ uid: "uid-noprofile-99", email: "noprofile@eve.app" });
+
+  // 1. Partial admin without manage_questions/moderate_feedback cannot obtain mcp:admin.write
+  const challenge = await sha256Base64Url("verifier_partial_admin_scope_check_0123456789_abcdef");
+  const getAuth = await worker.fetch(
+    new Request(
+      `${ORIGIN}/oauth/authorize?response_type=code&client_id=${encodeURIComponent(clientId)}&redirect_uri=${encodeURIComponent(REDIRECT_URI)}&state=st_partial&code_challenge=${challenge}&code_challenge_method=S256&scope=${encodeURIComponent("mcp:exams.read mcp:tests.draft mcp:admin.write")}`,
+      { headers: { "CF-Connecting-IP": "198.51.100.81" } }
+    ),
+    env,
+    {}
+  );
+  const html = await getAuth.text();
+  const { csrfToken, cookiePair } = extractCsrfAndCookie(getAuth, html);
+  const deniedAdminWrite = await worker.fetch(
+    new Request(`${ORIGIN}/oauth/authorize`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        Cookie: cookiePair,
+        "CF-Connecting-IP": "198.51.100.81",
+      },
+      body: new URLSearchParams({
+        client_id: clientId,
+        redirect_uri: REDIRECT_URI,
+        response_type: "code",
+        state: "st_partial",
+        code_challenge: challenge,
+        code_challenge_method: "S256",
+        scope: "mcp:exams.read mcp:tests.draft mcp:admin.write",
+        csrf_token: csrfToken,
+        firebase_id_token: partialAdminToken,
+        action: "approve",
+      }).toString(),
+    }),
+    env,
+    {}
+  );
+  assert.equal(deniedAdminWrite.status, 403);
+
+  // 2. Token with only mcp:exams.read + mcp:tests.draft cannot call mcp:admin.write tools or publish live
+  const draftOnlyFlow = await completeOAuthPkceFlow(env, {
+    clientId,
+    idToken: ownerToken,
+    scope: "mcp:exams.read mcp:tests.draft",
+    ip: "198.51.100.82",
+  });
+  const draftAccessToken = draftOnlyFlow.tokenJson.access_token;
+
+  const callOAuthTool = async (accessToken, name, args) => {
+    const res = await worker.fetch(
+      new Request(`${ORIGIN}/mcp`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name, arguments: args },
+        }),
+      }),
+      env,
+      {}
+    );
+    assert.equal(res.status, 200);
+    const json = await res.json();
+    return {
+      isError: Boolean(json.result.isError),
+      data: JSON.parse(json.result.content[0].text),
+    };
+  };
+
+  const ctx = await callOAuthTool(draftAccessToken, "eve_get_exam_generation_context", {
+    examId: "exam-oauth-1",
+  });
+  assert.equal(ctx.isError, false);
+
+  const blockedOverrideLive = await callOAuthTool(draftAccessToken, "eve_upload_generated_test", {
+    examId: "exam-oauth-1",
+    promptFingerprint: ctx.data.promptFingerprint,
+    requestId: "req-blocked-live-override",
+    publishModeOverride: "live",
+    questions: [
+      {
+        questionText: "Who is known as the Father of the Indian Constitution?",
+        optionA: "Mahatma Gandhi",
+        optionB: "B. R. Ambedkar",
+        optionC: "Rajendra Prasad",
+        optionD: "Sardar Patel",
+        correctAnswer: "B",
+        explanation: "Dr. B. R. Ambedkar chaired the Drafting Committee.",
+      },
+    ],
+  });
+  assert.equal(blockedOverrideLive.isError, true);
+  assert.equal(blockedOverrideLive.data.code, "INSUFFICIENT_SCOPE");
+
+  const blockedPromptUpdate = await callOAuthTool(draftAccessToken, "eve_update_exam_prompt", {
+    examId: "exam-oauth-1",
+    aiDifficulty: "extra_hard",
+  });
+  assert.equal(blockedPromptUpdate.isError, true);
+  assert.equal(blockedPromptUpdate.data.code, "INSUFFICIENT_SCOPE");
+
+  // 3. Full OAuth owner token records real owner email & uid in admin_audit_log across all mutations
+  const fullOwnerFlow = await completeOAuthPkceFlow(env, {
+    clientId,
+    idToken: ownerToken,
+    scope: "mcp:exams.read mcp:tests.draft mcp:admin.write",
+    ip: "198.51.100.83",
+  });
+  const ownerAccessToken = fullOwnerFlow.tokenJson.access_token;
+
+  const liveUpload = await callOAuthTool(ownerAccessToken, "eve_upload_generated_test", {
+    examId: "exam-oauth-1",
+    promptFingerprint: ctx.data.promptFingerprint,
+    requestId: "req-oauth-owner-live-1",
+    publishModeOverride: "live",
+    questions: [
+      {
+        questionText: "Which schedule of the Indian Constitution lists official languages?",
+        optionA: "Seventh Schedule",
+        optionB: "Eighth Schedule",
+        optionC: "Ninth Schedule",
+        optionD: "Tenth Schedule",
+        correctAnswer: "B",
+        explanation: "The Eighth Schedule lists the 22 recognized languages.",
+      },
+    ],
+  });
+  assert.equal(liveUpload.isError, false);
+  assert.equal(liveUpload.data.status, "live");
+
+  const promptEdit = await callOAuthTool(ownerAccessToken, "eve_update_exam_prompt", {
+    examId: "exam-oauth-1",
+    aiDifficulty: "extra_hard",
+    publishMode: "live",
+  });
+  assert.equal(promptEdit.isError, false);
+  assert.equal(promptEdit.data.difficulty, "extra_hard");
+
+  const auditRows = sqlite
+    .prepare("SELECT action_type, admin_email, actor_uid FROM admin_audit_log ORDER BY timestamp ASC")
+    .all();
+  assert.ok(auditRows.length >= 2);
+  for (const row of auditRows) {
+    assert.equal(row.admin_email, "owner@eve.app");
+    assert.equal(row.actor_uid, "uid-owner-1");
+  }
 });

@@ -31,7 +31,7 @@ import { extractTextFromPdfBytes } from "../util/pdfText";
 export { parseNegativeMarking };
 
 const VALID_AI_LANGUAGES = new Set(["english", "hindi", "bilingual"]);
-const VALID_AI_DIFFICULTIES = new Set(["easy", "medium", "hard", "mixed", "adaptive"]);
+const VALID_AI_DIFFICULTIES = new Set(["easy", "medium", "hard", "extra_hard", "mixed", "adaptive"]);
 
 export function parseEasyEveryNTests(raw: unknown): { provided: boolean; value: number; valid: boolean } {
   if (raw === undefined || raw === null || raw === "") {
@@ -444,7 +444,7 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
   if (body.aiDifficulty !== undefined && body.aiDifficulty !== null && String(body.aiDifficulty).trim() !== "") {
     const diff = String(body.aiDifficulty).trim().toLowerCase();
     if (!VALID_AI_DIFFICULTIES.has(diff)) {
-      return c.json({ success: false, error: "aiDifficulty must be 'easy', 'medium', 'hard', 'mixed', or 'adaptive'" }, 400);
+      return c.json({ success: false, error: "aiDifficulty must be 'easy', 'medium', 'hard', 'extra_hard', 'mixed', or 'adaptive'" }, 400);
     }
     aiDifficulty = diff;
   }
@@ -761,7 +761,7 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
   let aiDifficulty = normalizeAiDifficulty(existing.ai_difficulty);
   if (body.aiDifficulty !== undefined && body.aiDifficulty !== null) {
     if (typeof body.aiDifficulty !== "string" || !VALID_AI_DIFFICULTIES.has(body.aiDifficulty.trim().toLowerCase())) {
-      return c.json({ success: false, error: "aiDifficulty must be 'easy', 'medium', 'hard', 'mixed', or 'adaptive'" }, 400);
+      return c.json({ success: false, error: "aiDifficulty must be 'easy', 'medium', 'hard', 'extra_hard', 'mixed', or 'adaptive'" }, 400);
     }
     aiDifficulty = body.aiDifficulty.trim().toLowerCase();
   }

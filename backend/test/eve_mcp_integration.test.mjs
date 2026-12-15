@@ -5,6 +5,11 @@ import workerMod from "../src/index.ts";
 const worker = workerMod.default ?? workerMod;
 import { examRoutes } from "../src/routes/exams.ts";
 import { generatedTestRoutes } from "../src/routes/generatedTests.ts";
+import { adminExamsOverhaulRoutes } from "../src/routes/admin/adminExamsOverhaul.ts";
+import {
+  resolveEffectiveDifficulty,
+  resolveTopicProgressiveDifficulty,
+} from "../src/util/questionValidation.ts";
 import { isolatedD1 } from "./support/sqliteD1.mjs";
 
 const MCP_SECRET = "eve-mcp-test-secret-9f8e7d6c5b4a3210";
@@ -271,6 +276,7 @@ function buildAuthenticatedRouteApp(d1, user, envOverrides = {}) {
   });
   app.route("/api/exams", examRoutes);
   app.route("/api/generated-tests", generatedTestRoutes);
+  app.route("/api/admin", adminExamsOverhaulRoutes);
   return app;
 }
 
@@ -338,8 +344,21 @@ test("MCP auth: fails closed when unconfigured, rejects missing/wrong secret and
   const toolsJson = await resHeader.json();
   const toolNames = toolsJson.result.tools.map((t) => t.name).sort();
   assert.deepEqual(toolNames, [
+    "eve_create_exam",
+    "eve_delete_test",
+    "eve_exam_stats",
     "eve_get_exam_generation_context",
+    "eve_get_test",
     "eve_list_exams",
+    "eve_list_reports",
+    "eve_list_tests",
+    "eve_manage_topics",
+    "eve_publish_test",
+    "eve_resolve_report",
+    "eve_unpublish_test",
+    "eve_update_exam_prompt",
+    "eve_update_exam_syllabus",
+    "eve_update_question",
     "eve_upload_generated_test",
   ]);
   assert.ok(!JSON.stringify(toolsJson).includes(MCP_SECRET));
@@ -989,4 +1008,514 @@ test("Security: GET /api/exams and GET /api/exams/:id hide saved prompts from st
   assert.equal(adminDetailJson.data.generationPrompt, exam.generation_prompt);
   assert.equal(adminDetailJson.data.aiPrompt, exam.ai_prompt);
   assert.equal(adminDetailJson.data.customPromptNotes, exam.custom_prompt_notes);
+});
+
+test("MCP publish_mode awareness: honors exam publish_mode, app_config inherit, publishModeOverride, and purges student edge cache", async (t) => {
+  const { sqlite, d1 } = isolatedD1();
+  const liveExam = seedExamAndAdmins(sqlite, {
+    id: "exam-live-mode",
+    exam_name: "UPSC Prelims GS",
+    test_number: "Test 1",
+  });
+  sqlite.prepare("UPDATE exams SET publish_mode = 'live' WHERE id = ?").run(liveExam.id);
+
+  const inheritExam = seedExamAndAdmins(sqlite, {
+    id: "exam-inherit-mode",
+    exam_name: "BPSC Prelims",
+    test_number: "Test 1",
+  });
+  sqlite.prepare("UPDATE exams SET publish_mode = 'inherit' WHERE id = ?").run(inheritExam.id);
+  sqlite
+    .prepare("INSERT INTO app_content (id, title, body, updated_at, updated_by) VALUES ('app_config', 'Config', ?, ?, 'owner@eve.app')")
+    .run(JSON.stringify({ default_publish_mode: "live" }), Date.now());
+
+  const pausedExam = seedExamAndAdmins(sqlite, {
+    id: "exam-paused-mode",
+    exam_name: "UPPSC Mains",
+    test_number: "Test 1",
+  });
+  sqlite.prepare("UPDATE exams SET publish_mode = 'paused' WHERE id = ?").run(pausedExam.id);
+
+  // Mock Cloudflare edge cache to verify cache purge calls
+  const cacheStore = new Map();
+  const deletedUrls = [];
+  const origCaches = globalThis.caches;
+  globalThis.caches = {
+    default: {
+      async match(req) {
+        return cacheStore.get(req.url) || undefined;
+      },
+      async put(req, res) {
+        cacheStore.set(req.url, res);
+      },
+      async delete(req) {
+        deletedUrls.push(req.url);
+        return cacheStore.delete(req.url);
+      },
+    },
+  };
+  t.after(() => {
+    globalThis.caches = origCaches;
+  });
+
+  const env = makeEnv(d1);
+
+  // Warm student edge cache before upload
+  const studentApp = buildAuthenticatedRouteApp(d1, {
+    uid: "stu-1",
+    email: "student@eve.app",
+    displayName: "Student",
+    isAdmin: false,
+    emailVerified: true,
+  });
+  const warmTests = await (await studentApp.request("http://localhost/api/generated-tests")).json();
+  assert.equal(warmTests.data.length, 0);
+  assert.ok(cacheStore.has("https://eve-edge-cache.internal/api/generated-tests"));
+
+  // 1. Live exam context exposes publishMode='live' & effectivePublishStatus='live'
+  const liveCtx = await callMcpTool(env, "eve_get_exam_generation_context", { examId: liveExam.id });
+  assert.equal(liveCtx.isError, false);
+  assert.equal(liveCtx.data.publishMode, "live");
+  assert.equal(liveCtx.data.effectivePublishStatus, "live");
+
+  const liveUpload = await callMcpTool(env, "eve_upload_generated_test", {
+    examId: liveExam.id,
+    promptFingerprint: liveCtx.data.promptFingerprint,
+    requestId: "req-pub-live-1",
+    questions: makeBilingualQuestions(2, 0),
+  });
+  assert.equal(liveUpload.isError, false);
+  assert.equal(liveUpload.data.status, "live");
+  assert.equal(liveUpload.data.reviewStatus, "approved");
+  assert.equal(liveUpload.data.effectivePublishStatus, "live");
+  assert.ok(deletedUrls.some((u) => u.includes("/api/generated-tests")));
+
+  // Student immediately sees the live test (cache was purged!)
+  const afterLiveStudent = await (await studentApp.request("http://localhost/api/generated-tests")).json();
+  assert.equal(afterLiveStudent.data.length, 1);
+  assert.equal(afterLiveStudent.data[0].id, liveUpload.data.testId);
+
+  // 2. Inherit exam with global default_publish_mode='live' also auto-publishes
+  const inheritCtx = await callMcpTool(env, "eve_get_exam_generation_context", { examId: inheritExam.id });
+  assert.equal(inheritCtx.data.publishMode, "inherit");
+  assert.equal(inheritCtx.data.effectivePublishStatus, "live");
+
+  const inheritUpload = await callMcpTool(env, "eve_upload_generated_test", {
+    examId: inheritExam.id,
+    promptFingerprint: inheritCtx.data.promptFingerprint,
+    requestId: "req-pub-inherit-1",
+    questions: makeBilingualQuestions(2, 2),
+  });
+  assert.equal(inheritUpload.isError, false);
+  assert.equal(inheritUpload.data.status, "live");
+  assert.equal(inheritUpload.data.reviewStatus, "approved");
+
+  // 3. Explicit publishModeOverride='draft' holds a live exam's upload as draft/pending
+  const overrideDraft = await callMcpTool(env, "eve_upload_generated_test", {
+    examId: liveExam.id,
+    promptFingerprint: liveCtx.data.promptFingerprint,
+    requestId: "req-pub-override-draft",
+    publishModeOverride: "draft",
+    questions: makeBilingualQuestions(2, 4),
+  });
+  assert.equal(overrideDraft.isError, false);
+  assert.equal(overrideDraft.data.status, "draft");
+  assert.equal(overrideDraft.data.reviewStatus, "pending");
+
+  // 4. Paused exam defaults to draft/pending, but publishModeOverride='live' publishes it live
+  const pausedCtx = await callMcpTool(env, "eve_get_exam_generation_context", { examId: pausedExam.id });
+  assert.equal(pausedCtx.data.publishMode, "paused");
+  assert.equal(pausedCtx.data.effectivePublishStatus, "paused");
+
+  const pausedDefaultUpload = await callMcpTool(env, "eve_upload_generated_test", {
+    examId: pausedExam.id,
+    promptFingerprint: pausedCtx.data.promptFingerprint,
+    requestId: "req-pub-paused-default",
+    questions: makeBilingualQuestions(2, 0),
+  });
+  assert.equal(pausedDefaultUpload.isError, false);
+  assert.equal(pausedDefaultUpload.data.status, "draft");
+  assert.equal(pausedDefaultUpload.data.reviewStatus, "pending");
+
+  const pausedOverrideLive = await callMcpTool(env, "eve_upload_generated_test", {
+    examId: pausedExam.id,
+    promptFingerprint: pausedCtx.data.promptFingerprint,
+    requestId: "req-pub-paused-live",
+    publishModeOverride: "live",
+    questions: makeBilingualQuestions(2, 2),
+  });
+  assert.equal(pausedOverrideLive.isError, false);
+  assert.equal(pausedOverrideLive.data.status, "live");
+  assert.equal(pausedOverrideLive.data.reviewStatus, "approved");
+});
+
+test("Difficulty scale: supports extra_hard across MCP, exams HTTP routes, topic overrides, and questionValidation helpers", async () => {
+  const { sqlite, d1 } = isolatedD1();
+  const exam = seedExamAndAdmins(sqlite, { id: "exam-extra-hard" });
+  const env = makeEnv(d1);
+
+  assert.deepEqual(resolveEffectiveDifficulty("extra_hard", 0, "Test 1"), {
+    difficulty: "extra_hard",
+    cycleTag: "base",
+  });
+  assert.equal(resolveTopicProgressiveDifficulty(1, "extra_hard"), "extra_hard");
+
+  // Update via MCP to extra_hard
+  const updRes = await callMcpTool(env, "eve_update_exam_prompt", {
+    examId: exam.id,
+    aiDifficulty: "extra_hard",
+  });
+  assert.equal(updRes.isError, false);
+  assert.equal(updRes.data.difficulty, "extra_hard");
+
+  const ctxRes = await callMcpTool(env, "eve_get_exam_generation_context", { examId: exam.id });
+  assert.equal(ctxRes.data.difficulty, "extra_hard");
+
+  // Topic override via MCP accepts extra_hard
+  const topicRes = await callMcpTool(env, "eve_manage_topics", {
+    examId: exam.id,
+    action: "add",
+    title: "Constitutional Benchmarks",
+    difficultyOverride: "extra_hard",
+  });
+  assert.equal(topicRes.isError, false);
+  assert.equal(topicRes.data.difficultyOverride, "extra_hard");
+
+  // HTTP routes in exams.ts and adminExamsOverhaul.ts accept extra_hard
+  const adminApp = buildAuthenticatedRouteApp(d1, {
+    uid: "own-1",
+    email: "owner@eve.app",
+    displayName: "Owner",
+    isAdmin: true,
+    emailVerified: true,
+  });
+
+  const createHttpRes = await adminApp.request("http://localhost/api/exams", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      examName: "GATE CS Extra Hard",
+      timeLimitMinutes: 180,
+      questionCount: 65,
+      aiDifficulty: "extra_hard",
+    }),
+  });
+  assert.equal(createHttpRes.status, 201);
+  const createHttpJson = await createHttpRes.json();
+  const newExamId = createHttpJson.data.id;
+
+  const getNewExam = await (await adminApp.request(`http://localhost/api/exams/${newExamId}`)).json();
+  assert.equal(getNewExam.data.aiDifficulty, "extra_hard");
+
+  const putTopicHttp = await adminApp.request(
+    `http://localhost/api/admin/exams/${exam.id}/topics/${topicRes.data.id}`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ difficultyOverride: "extra_hard" }),
+    }
+  );
+  assert.equal(putTopicHttp.status, 200);
+  const putTopicJson = await putTopicHttp.json();
+  assert.equal(putTopicJson.data.difficultyOverride, "extra_hard");
+});
+
+test("MCP test lifecycle & exam management: list/get/publish/unpublish/delete tests, stats, prompt, syllabus, and topics", async () => {
+  const { sqlite, d1 } = isolatedD1();
+  const exam = seedExamAndAdmins(sqlite, { id: "exam-ctrl-1", test_number: "Test 1" });
+  const env = makeEnv(d1);
+
+  const ctx = await callMcpTool(env, "eve_get_exam_generation_context", { examId: exam.id });
+  const uploadRes = await callMcpTool(env, "eve_upload_generated_test", {
+    examId: exam.id,
+    promptFingerprint: ctx.data.promptFingerprint,
+    requestId: "req-lifecycle-1",
+    questions: makeBilingualQuestions(2, 0),
+  });
+  assert.equal(uploadRes.isError, false);
+  const testId = uploadRes.data.testId;
+
+  // List & Get test
+  const listTests = await callMcpTool(env, "eve_list_tests", {
+    examId: exam.id,
+    status: "draft",
+    reviewStatus: "pending",
+  });
+  assert.equal(listTests.isError, false);
+  assert.equal(listTests.data.total, 1);
+  assert.equal(listTests.data.tests[0].id, testId);
+
+  const getTest = await callMcpTool(env, "eve_get_test", { testId });
+  assert.equal(getTest.isError, false);
+  assert.equal(getTest.data.questions.length, 2);
+  assert.equal(getTest.data.questions[0].questionId, `${testId}_0`);
+
+  // Publish -> Unpublish (paused -> draft)
+  const pubRes = await callMcpTool(env, "eve_publish_test", {
+    testId,
+    reviewNote: "Verified all answers",
+  });
+  assert.equal(pubRes.isError, false);
+  assert.equal(pubRes.data.status, "live");
+  assert.equal(pubRes.data.reviewStatus, "approved");
+
+  const unpubPaused = await callMcpTool(env, "eve_unpublish_test", {
+    testId,
+    targetStatus: "paused",
+  });
+  assert.equal(unpubPaused.isError, false);
+  assert.equal(unpubPaused.data.status, "paused");
+
+  const unpubDraft = await callMcpTool(env, "eve_unpublish_test", { testId });
+  assert.equal(unpubDraft.isError, false);
+  assert.equal(unpubDraft.data.status, "draft");
+  assert.equal(unpubDraft.data.reviewStatus, "pending");
+
+  // Update exam prompt, settings & syllabus
+  const promptUpd = await callMcpTool(env, "eve_update_exam_prompt", {
+    examId: exam.id,
+    aiPrompt: "Updated 2026 Tier 1 prompt",
+    customPromptNotes: "Include assertion-reason items",
+    aiLanguage: "english",
+    aiDifficulty: "hard",
+    questionCount: 5,
+    timeLimitMinutes: 45,
+    negativeMarkingText: "1/3",
+    publishMode: "live",
+  });
+  assert.equal(promptUpd.isError, false);
+  assert.equal(promptUpd.data.aiPrompt, "Updated 2026 Tier 1 prompt");
+  assert.equal(promptUpd.data.language, "english");
+  assert.equal(promptUpd.data.difficulty, "hard");
+  assert.equal(promptUpd.data.questionCount, 5);
+  assert.equal(promptUpd.data.timeLimitMinutes, 45);
+  assert.equal(promptUpd.data.publishMode, "live");
+  assert.equal(promptUpd.data.effectivePublishStatus, "live");
+  assert.notEqual(promptUpd.data.promptFingerprint, ctx.data.promptFingerprint);
+
+  const sylUpd = await callMcpTool(env, "eve_update_exam_syllabus", {
+    examId: exam.id,
+    syllabus: "Polity, Economy, Science",
+    syllabusOutline: "Unit 1: Preamble\nUnit 2: Parliament",
+  });
+  assert.equal(sylUpd.isError, false);
+  assert.equal(sylUpd.data.syllabus, "Polity, Economy, Science");
+
+  // Create parent exam & sub-exam via eve_create_exam
+  const createdParent = await callMcpTool(env, "eve_create_exam", {
+    examName: "UPSC CSE Mains",
+    category: "UPSC",
+    questionCount: 20,
+    timeLimitMinutes: 120,
+    negativeMarkingText: "1/3",
+    publishMode: "live",
+    aiLanguage: "english",
+    aiDifficulty: "extra_hard",
+    aiPrompt: "Generate analytical UPSC GS questions.",
+    syllabus: "Ethics, Governance, Economy",
+  });
+  assert.equal(createdParent.isError, false);
+  assert.equal(createdParent.data.examName, "UPSC CSE Mains");
+  assert.equal(createdParent.data.difficulty, "extra_hard");
+  assert.equal(createdParent.data.publishMode, "live");
+  assert.equal(createdParent.data.effectivePublishStatus, "live");
+
+  const createdSub = await callMcpTool(env, "eve_create_exam", {
+    examName: "GS Paper IV",
+    category: "UPSC",
+    parentExamId: createdParent.data.id,
+    questionCount: 10,
+    timeLimitMinutes: 60,
+    publishMode: "draft",
+  });
+  assert.equal(createdSub.isError, false);
+  assert.equal(createdSub.data.parentExamId, createdParent.data.id);
+
+  const dupParent = await callMcpTool(env, "eve_create_exam", {
+    examName: "UPSC CSE Mains",
+    category: "UPSC",
+  });
+  assert.equal(dupParent.isError, true);
+  assert.equal(dupParent.data.code, "INVALID_INPUT");
+
+  // Topic CRUD via eve_manage_topics
+  const createTopic = await callMcpTool(env, "eve_manage_topics", {
+    examId: exam.id,
+    action: "add",
+    title: "Fundamental Rights",
+    unitName: "Polity",
+    syllabusWeight: 20,
+    difficultyOverride: "hard",
+  });
+  assert.equal(createTopic.isError, false);
+  assert.equal(createTopic.data.created, true);
+  const topicId = createTopic.data.id;
+
+  const listTopics = await callMcpTool(env, "eve_manage_topics", {
+    examId: exam.id,
+    action: "list",
+  });
+  assert.equal(listTopics.isError, false);
+  assert.equal(listTopics.data.total, 1);
+  assert.equal(listTopics.data.topics[0].title, "Fundamental Rights");
+
+  const updateTopic = await callMcpTool(env, "eve_manage_topics", {
+    examId: exam.id,
+    action: "update",
+    topicId,
+    syllabusWeight: 35,
+    difficultyOverride: "extra_hard",
+  });
+  assert.equal(updateTopic.isError, false);
+  assert.equal(updateTopic.data.created, false);
+  assert.equal(updateTopic.data.syllabusWeight, 35);
+  assert.equal(updateTopic.data.difficultyOverride, "extra_hard");
+
+  // Exam stats
+  const statsRes = await callMcpTool(env, "eve_exam_stats", { examId: exam.id });
+  assert.equal(statsRes.isError, false);
+  assert.equal(statsRes.data.pendingDraftCount, 1);
+  assert.equal(statsRes.data.totalTestCount, 1);
+  assert.equal(statsRes.data.totalTopics, 1);
+  assert.equal(statsRes.data.activeTopics, 1);
+
+  // Delete topic & delete test
+  const delTopic = await callMcpTool(env, "eve_manage_topics", {
+    examId: exam.id,
+    action: "delete",
+    topicId,
+  });
+  assert.equal(delTopic.isError, false);
+  assert.equal(delTopic.data.deleted, true);
+
+  const delTest = await callMcpTool(env, "eve_delete_test", { testId });
+  assert.equal(delTest.isError, false);
+  assert.equal(delTest.data.deleted, true);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS cnt FROM generated_tests WHERE id = ?").get(testId).cnt, 0);
+});
+
+test("MCP single-question edit & student report triage/auto-fix across Question Bank and Generated Tests", async () => {
+  const { sqlite, d1 } = isolatedD1();
+  const exam = seedExamAndAdmins(sqlite, { id: "exam-rep-1" });
+  const now = Date.now();
+
+  // Seed 1 bank question and 1 generated test with 2 questions
+  sqlite
+    .prepare(
+      `INSERT INTO questions (id, exam_id, question_text, option_a, option_b, option_c, option_d, correct_answer, explanation, topic)
+       VALUES ('q-bank-fix', ?, 'What is 7 + 8?', '12', '14', '15', '16', 'A', 'Old wrong key', 'Arithmetic')`
+    )
+    .run(exam.id);
+
+  const testId = "gt-report-test-1";
+  sqlite
+    .prepare(
+      `INSERT INTO generated_tests (id, exam_id, exam_name, test_number, title, generated_at, status, question_count, syllabus_used, prompt_used, questions_json, review_status)
+       VALUES (?, ?, ?, 'Test 1', 'SSC Mock 1', ?, 'live', 2, 'Polity', 'Prompt', ?, 'approved')`
+    )
+    .run(testId, exam.id, exam.exam_name, now, JSON.stringify(makeBilingualQuestions(2, 0)));
+
+  // Seed reports: 1 content report on bank question, 1 content report on generated test question, 1 technical report
+  sqlite
+    .prepare(
+      `INSERT INTO question_reports (id, question_id, exam_id, exam_name, question_text, reason, comment, student_id, student_email, timestamp, status, report_type)
+       VALUES
+       ('rep-bank-1', 'q-bank-fix', ?, ?, 'What is 7 + 8?', 'Wrong Question', 'Answer should be C (15)', 's1', 's1@test.com', 1000, 'pending', 'content'),
+       ('rep-gen-1', ?, ?, ?, 'Which constitutional amendment...', 'Wrong Translation', 'Check Hindi explanation', 's2', 's2@test.com', 2000, 'pending', 'content'),
+       ('rep-tech-1', ?, ?, ?, 'Who presided...', 'Formatting Issues', 'Looks fine now', 's3', 's3@test.com', 3000, 'pending', 'technical')`
+    )
+    .run(
+      exam.id,
+      exam.exam_name,
+      `${testId}_0`,
+      `${exam.id}__${testId}`,
+      exam.exam_name,
+      `${testId}_1`,
+      `${exam.id}__${testId}`,
+      exam.exam_name
+    );
+
+  const env = makeEnv(d1);
+
+  // Check exam stats report counts
+  const stats = await callMcpTool(env, "eve_exam_stats", { examId: exam.id });
+  assert.equal(stats.data.openContentReports, 2);
+  assert.equal(stats.data.openTechnicalReports, 1);
+  assert.equal(stats.data.totalOpenReports, 3);
+
+  // List content reports and verify hydrated question payloads
+  const contentReports = await callMcpTool(env, "eve_list_reports", {
+    examId: exam.id,
+    category: "content",
+    status: "pending",
+  });
+  assert.equal(contentReports.isError, false);
+  assert.equal(contentReports.data.total, 2);
+
+  const genRep = contentReports.data.reports.find((r) => r.id === "rep-gen-1");
+  assert.equal(genRep.sourceType, "generated_test");
+  assert.equal(genRep.questionFound, true);
+  assert.equal(genRep.sourceTest.testId, testId);
+  assert.equal(genRep.question.correctAnswer, "B");
+
+  const bankRep = contentReports.data.reports.find((r) => r.id === "rep-bank-1");
+  assert.equal(bankRep.sourceType, "bank");
+  assert.equal(bankRep.question.correctAnswer, "A");
+
+  // Fix bank question via eve_resolve_report
+  const fixBank = await callMcpTool(env, "eve_resolve_report", {
+    reportId: "rep-bank-1",
+    action: "fix_and_resolve",
+    correctAnswer: "C",
+    explanation: "7 + 8 = 15, which is option C.",
+    resolutionNote: "Fixed answer key to C.",
+  });
+  assert.equal(fixBank.isError, false);
+  assert.equal(fixBank.data.status, "resolved");
+  assert.equal(fixBank.data.sourceType, "bank");
+  assert.equal(fixBank.data.resolvedReportsCount, 1);
+  assert.equal(sqlite.prepare("SELECT correct_answer FROM questions WHERE id = 'q-bank-fix'").get().correct_answer, "C");
+  assert.equal(sqlite.prepare("SELECT status, admin_reply FROM question_reports WHERE id = 'rep-bank-1'").get().status, "resolved");
+  assert.equal(sqlite.prepare("SELECT status, admin_reply FROM question_reports WHERE id = 'rep-bank-1'").get().admin_reply, "Fixed answer key to C.");
+
+  // Fix generated test question via eve_resolve_report
+  const fixGen = await callMcpTool(env, "eve_resolve_report", {
+    reportId: "rep-gen-1",
+    action: "fix_and_resolve",
+    explanationHi: "1988 के 61वें संविधान संशोधन ने मतदान की आयु 21 से घटाकर 18 वर्ष की।",
+    resolutionNote: "Updated Hindi explanation.",
+  });
+  assert.equal(fixGen.isError, false);
+  assert.equal(fixGen.data.status, "resolved");
+  assert.equal(fixGen.data.sourceType, "generated_test");
+  const updatedGenQ = JSON.parse(sqlite.prepare("SELECT questions_json FROM generated_tests WHERE id = ?").get(testId).questions_json);
+  assert.match(updatedGenQ[0].explanationHi, /61वें/);
+  assert.equal(sqlite.prepare("SELECT status FROM question_reports WHERE id = 'rep-gen-1'").get().status, "resolved");
+
+  // Dismiss technical report
+  const dismissTech = await callMcpTool(env, "eve_resolve_report", {
+    reportId: "rep-tech-1",
+    action: "dismiss",
+    reason: "Verified formatting is intact.",
+  });
+  assert.equal(dismissTech.isError, false);
+  assert.equal(dismissTech.data.status, "dismissed");
+  assert.equal(sqlite.prepare("SELECT status, admin_reply FROM question_reports WHERE id = 'rep-tech-1'").get().status, "dismissed");
+  assert.equal(sqlite.prepare("SELECT status, admin_reply FROM question_reports WHERE id = 'rep-tech-1'").get().admin_reply, "Verified formatting is intact.");
+
+  // Direct single-question edit via eve_update_question (both generated_test and bank)
+  const editGen = await callMcpTool(env, "eve_update_question", {
+    testId,
+    questionIndex: 1,
+    explanation: "Jawaharlal Nehru presided over the 1929 Lahore INC session.",
+  });
+  assert.equal(editGen.isError, false);
+  assert.equal(editGen.data.sourceType, "generated_test");
+
+  const editBank = await callMcpTool(env, "eve_update_question", {
+    questionId: "q-bank-fix",
+    questionText: "Calculate the exact sum: 7 + 8 = ?",
+  });
+  assert.equal(editBank.isError, false);
+  assert.equal(sqlite.prepare("SELECT question_text FROM questions WHERE id = 'q-bank-fix'").get().question_text, "Calculate the exact sum: 7 + 8 = ?");
 });
