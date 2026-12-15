@@ -55,6 +55,7 @@ async function createTestFirebaseRsa() {
           email_verified: emailVerified,
           name,
           iat: now,
+          auth_time: now,
           exp: now + 3600,
         })
       )

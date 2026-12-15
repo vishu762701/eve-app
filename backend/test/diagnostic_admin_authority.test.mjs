@@ -19,11 +19,12 @@ test("diagnostics require signed Firebase identity, verified email, D1 membershi
     new Response(JSON.stringify({ keys: [jwk] }), { headers: { "Cache-Control": "max-age=300" } }));
 
   const token = async (claims = {}) => {
+    const now = Math.floor(Date.now() / 1000);
     const header = Buffer.from(JSON.stringify({ alg: "RS256", kid: jwk.kid })).toString("base64url");
     const payload = Buffer.from(JSON.stringify({
       iss: "https://securetoken.google.com/test-project",
       aud: "test-project", sub: "diag-user", email, email_verified: true,
-      exp: Math.floor(Date.now() / 1000) + 3600, ...claims,
+      iat: now, auth_time: now, exp: now + 3600, ...claims,
     })).toString("base64url");
     const signature = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", pair.privateKey,
       new TextEncoder().encode(header + "." + payload));
