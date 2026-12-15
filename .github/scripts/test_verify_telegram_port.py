@@ -8,20 +8,20 @@ import hashlib
 import json
 import os
 import shutil
-import subprocess
 import tempfile
 import unittest
 
 from verify_telegram_port import (
-    PINNED_UPSTREAM_REVISION,
     EVE_UI_PACKAGES,
-    validate_manifest_structure,
-    verify_manifest_files,
-    verify_blocks,
-    verify_repo_coverage,
-    verify_admin_ui_purity,
+    EVE_UI_ROOT_REL,
+    PINNED_UPSTREAM_REVISION,
     measure_eve_ui_debt,
     run_verification,
+    validate_manifest_structure,
+    verify_admin_ui_purity,
+    verify_blocks,
+    verify_manifest_files,
+    verify_repo_coverage,
 )
 
 
@@ -44,9 +44,9 @@ class TestTelegramPortVerifier(unittest.TestCase):
         with open(os.path.join(git_dir, "HEAD"), "w") as f:
             f.write(PINNED_UPSTREAM_REVISION + "\n")
 
-        # Standard file fixtures
+        # Actual Android module path fixtures
         self.up_file_rel = "TMessagesProj/src/main/java/org/telegram/Sample.java"
-        self.repo_file_rel = "app/src/main/java/org/telegram/Sample.java"
+        self.repo_file_rel = "android/TMessagesProj/src/main/java/org/telegram/Sample.java"
 
         up_file_abs = os.path.join(self.upstream_root, self.up_file_rel)
         os.makedirs(os.path.dirname(up_file_abs), exist_ok=True)
@@ -56,12 +56,12 @@ class TestTelegramPortVerifier(unittest.TestCase):
             "    public static final int CONSTANT = 42;\n"
             "}\n"
         )
-        with open(up_file_abs, "w") as f:
+        with open(up_file_abs, "w", encoding="utf-8") as f:
             f.write(self.sample_content)
 
         repo_file_abs = os.path.join(self.repo_root, self.repo_file_rel)
         os.makedirs(os.path.dirname(repo_file_abs), exist_ok=True)
-        with open(repo_file_abs, "w") as f:
+        with open(repo_file_abs, "w", encoding="utf-8") as f:
             f.write(self.sample_content)
 
         self.sample_hash = sha256_text(self.sample_content)
@@ -70,18 +70,53 @@ class TestTelegramPortVerifier(unittest.TestCase):
         block_bytes = "    public static final int CONSTANT = 42;\n".encode("utf-8")
         self.block_hash = hashlib.sha256(block_bytes).hexdigest()
 
+        manifest_files = [
+            {
+                "path": self.repo_file_rel,
+                "upstream_path": self.up_file_rel,
+                "upstream_sha256": self.sample_hash,
+                "mode": "VERBATIM",
+                "eve_sha256": self.sample_hash,
+            }
+        ]
+
+        # Populate all 8 EVE UI packages so baseline fixture satisfies full package coverage
+        for pkg in EVE_UI_PACKAGES:
+            pkg_file_rel = f"{EVE_UI_ROOT_REL}/{pkg}/Sample_{pkg}_Fragment.java"
+            pkg_content = (
+                f"package org.telegram.ui.eve.{pkg};\n"
+                f"public class Sample_{pkg}_Fragment extends BaseFragment {{}}\n"
+            )
+            self._write_eve_ui_file(pkg, f"Sample_{pkg}_Fragment.java", pkg_content)
+            manifest_files.append(
+                {
+                    "path": pkg_file_rel,
+                    "upstream_path": None,
+                    "upstream_sha256": None,
+                    "mode": "COMPOSED",
+                    "reason": f"EVE {pkg} fragment",
+                    "eve_sha256": sha256_text(pkg_content),
+                }
+            )
+
         self.valid_manifest = {
             "pinned_revision": PINNED_UPSTREAM_REVISION,
             "schema_version": 2,
-            "files": [
-                {
-                    "path": self.repo_file_rel,
-                    "upstream_path": self.up_file_rel,
-                    "upstream_sha256": self.sample_hash,
-                    "mode": "VERBATIM",
-                    "eve_sha256": self.sample_hash,
-                }
-            ],
+            "ui_purity_baseline": {
+                "gradient_drawable_count": 0,
+                "hardcoded_hex_color_count": 0,
+                "custom_view_subclass_count": 0,
+                "legacy_progress_bar_files": [],
+                "per_package": {
+                    pkg: {
+                        "gradient_drawable": 0,
+                        "hardcoded_hex_color": 0,
+                        "custom_view_subclass": 0,
+                    }
+                    for pkg in EVE_UI_PACKAGES
+                },
+            },
+            "files": manifest_files,
             "blocks": [
                 {
                     "target_path": self.repo_file_rel,
@@ -92,11 +127,21 @@ class TestTelegramPortVerifier(unittest.TestCase):
             ],
         }
 
-        with open(os.path.join(self.repo_root, "PORT_MANIFEST.json"), "w") as f:
+        with open(os.path.join(self.repo_root, "PORT_MANIFEST.json"), "w", encoding="utf-8") as f:
             json.dump(self.valid_manifest, f)
 
     def tearDown(self):
         shutil.rmtree(self.test_dir)
+
+    def _write_admin_ui_file(self, rel_name, content):
+        return self._write_eve_ui_file("admin", rel_name, content)
+
+    def _write_eve_ui_file(self, pkg, rel_name, content):
+        target = os.path.join(self.repo_root, EVE_UI_ROOT_REL, pkg, rel_name)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(target, "w", encoding="utf-8") as f:
+            f.write(content)
+        return target
 
     def test_valid_manifest_and_files_pass(self):
         code = run_verification(self.repo_root, self.upstream_root)
@@ -107,6 +152,15 @@ class TestTelegramPortVerifier(unittest.TestCase):
             f.write("0000000000000000000000000000000000000000\n")
         code = run_verification(self.repo_root, self.upstream_root)
         self.assertNotEqual(code, 0)
+
+    def test_empty_files_or_blocks_fail_validation(self):
+        no_files = json.loads(json.dumps(self.valid_manifest))
+        no_files["files"] = []
+        self.assertTrue(any("cannot be empty" in e for e in validate_manifest_structure(no_files)))
+
+        no_blocks = json.loads(json.dumps(self.valid_manifest))
+        no_blocks["blocks"] = []
+        self.assertTrue(any("cannot be empty" in e for e in validate_manifest_structure(no_blocks)))
 
     def test_missing_upstream_file_fails(self):
         os.remove(os.path.join(self.upstream_root, self.up_file_rel))
@@ -125,65 +179,134 @@ class TestTelegramPortVerifier(unittest.TestCase):
         self.assertTrue(any("hash mismatch" in e for e in errors))
 
     def test_stale_eve_or_upstream_sha_fails(self):
-        bad_manifest = dict(self.valid_manifest)
+        bad_manifest = json.loads(json.dumps(self.valid_manifest))
         bad_manifest["files"][0]["eve_sha256"] = "a" * 64
         errors = verify_manifest_files(self.repo_root, self.upstream_root, bad_manifest)
         self.assertTrue(any("Target file hash mismatch" in e for e in errors))
 
+        bad_up_manifest = json.loads(json.dumps(self.valid_manifest))
+        bad_up_manifest["files"][0]["upstream_sha256"] = "b" * 64
+        errors = verify_manifest_files(self.repo_root, self.upstream_root, bad_up_manifest)
+        self.assertTrue(any("Upstream file hash mismatch" in e for e in errors))
+
     def test_wrong_source_line_range_or_hash_fails(self):
-        bad_manifest = dict(self.valid_manifest)
+        bad_manifest = json.loads(json.dumps(self.valid_manifest))
         bad_manifest["blocks"][0]["upstream_lines"] = "99-100"
         errors = verify_blocks(self.repo_root, self.upstream_root, bad_manifest)
         self.assertTrue(any("out of bounds" in e for e in errors))
 
+        bad_hash = json.loads(json.dumps(self.valid_manifest))
+        bad_hash["blocks"][0]["sha256"] = "c" * 64
+        errors = verify_blocks(self.repo_root, self.upstream_root, bad_hash)
+        self.assertTrue(any("hash mismatch" in e for e in errors))
+
+    def test_transplant_mode_requires_upstream_and_matching_block(self):
+        transplant_manifest = json.loads(json.dumps(self.valid_manifest))
+        transplant_rel = "android/TMessagesProj/src/main/java/org/telegram/Extracted.java"
+        extracted_content = (
+            "package org.telegram;\n"
+            "public class Extracted {\n"
+            "    public static final int CONSTANT = 42;\n"
+            "}\n"
+        )
+        abs_path = os.path.join(self.repo_root, transplant_rel)
+        with open(abs_path, "w", encoding="utf-8") as f:
+            f.write(extracted_content)
+
+        transplant_manifest["files"].append(
+            {
+                "path": transplant_rel,
+                "upstream_path": self.up_file_rel,
+                "upstream_sha256": self.sample_hash,
+                "mode": "TRANSPLANT",
+                "reason": "Extracted class",
+                "eve_sha256": sha256_text(extracted_content),
+            }
+        )
+        # Missing block for TRANSPLANT must fail structure validation
+        struct_errs = validate_manifest_structure(transplant_manifest)
+        self.assertTrue(any("missing corresponding block entry" in e for e in struct_errs))
+
+        # Adding valid block passes structure, file, and block checks
+        transplant_manifest["blocks"].append(
+            {
+                "target_path": transplant_rel,
+                "upstream_path": self.up_file_rel,
+                "upstream_lines": "3-3",
+                "sha256": self.block_hash,
+            }
+        )
+        self.assertEqual(validate_manifest_structure(transplant_manifest), [])
+        self.assertEqual(verify_manifest_files(self.repo_root, self.upstream_root, transplant_manifest), [])
+        self.assertEqual(verify_blocks(self.repo_root, self.upstream_root, transplant_manifest), [])
+
     def test_transplant_target_bytes_differ_fails(self):
-        # Change target file so block is no longer present
         with open(os.path.join(self.repo_root, self.repo_file_rel), "w") as f:
             f.write("class CompletelyDifferent {}\n")
         errors = verify_blocks(self.repo_root, self.upstream_root, self.valid_manifest)
         self.assertTrue(any("not found verbatim" in e for e in errors))
 
-    def test_untracked_telegram_file_fails_coverage(self):
-        extra_file = os.path.join(self.repo_root, "app/src/main/java/org/telegram/Extra.java")
+    def test_untracked_telegram_file_in_actual_android_tree_fails_coverage(self):
+        extra_file = os.path.join(
+            self.repo_root, "android/TMessagesProj/src/main/java/org/telegram/Extra.java"
+        )
         with open(extra_file, "w") as f:
             f.write("package org.telegram;\n")
         errors = verify_repo_coverage(self.repo_root, self.valid_manifest)
         self.assertTrue(any("Untracked Telegram source file" in e for e in errors))
 
-    def test_untracked_eve_importing_telegram_fails_coverage(self):
-        extra_eve = os.path.join(self.repo_root, "app/src/main/java/com/eve/MyActivity.kt")
-        os.makedirs(os.path.dirname(extra_eve), exist_ok=True)
-        with open(extra_eve, "w") as f:
-            f.write("package com.eve\nimport org.telegram.Sample\n")
+        app_extra = os.path.join(
+            self.repo_root, "android/TMessagesProj_App/src/main/java/org/telegram/AppExtra.java"
+        )
+        os.makedirs(os.path.dirname(app_extra), exist_ok=True)
+        with open(app_extra, "w") as f:
+            f.write("package org.telegram;\n")
         errors = verify_repo_coverage(self.repo_root, self.valid_manifest)
-        self.assertTrue(any("Untracked EVE file importing org.telegram" in e for e in errors))
+        self.assertTrue(any("TMessagesProj_App/src/main/java/org/telegram/AppExtra.java" in e for e in errors))
+
+    def test_untracked_external_android_file_importing_telegram_fails_coverage(self):
+        extra_ext = os.path.join(
+            self.repo_root, "android/TMessagesProj/src/main/java/androidx/MyHelper.java"
+        )
+        os.makedirs(os.path.dirname(extra_ext), exist_ok=True)
+        with open(extra_ext, "w") as f:
+            f.write("package androidx;\nimport org.telegram.Sample;\n")
+        errors = verify_repo_coverage(self.repo_root, self.valid_manifest)
+        self.assertTrue(any("Untracked Android file importing org.telegram" in e for e in errors))
+
+    def test_missing_or_unlisted_eve_package_coverage_fails(self):
+        # Removing one of the 8 EVE UI packages must fail coverage
+        shutil.rmtree(os.path.join(self.repo_root, EVE_UI_ROOT_REL, "rooms"))
+        errors = verify_repo_coverage(self.repo_root, self.valid_manifest)
+        self.assertTrue(any("Missing EVE UI package coverage: 'rooms'" in e for e in errors))
+
+        # Empty package directory also fails
+        os.makedirs(os.path.join(self.repo_root, EVE_UI_ROOT_REL, "rooms"))
+        errors = verify_repo_coverage(self.repo_root, self.valid_manifest)
+        self.assertTrue(any("contains no source files" in e for e in errors))
+
+        # Unlisted 9th package directory fails
+        os.makedirs(os.path.join(self.repo_root, EVE_UI_ROOT_REL, "rogue"))
+        errors = verify_repo_coverage(self.repo_root, self.valid_manifest)
+        self.assertTrue(any("Unlisted EVE UI package directory: 'rogue'" in e for e in errors))
+
+        # Missing package in ui_purity_baseline.per_package fails schema validation
+        bad_baseline = json.loads(json.dumps(self.valid_manifest))
+        del bad_baseline["ui_purity_baseline"]["per_package"]["notifications"]
+        struct_errs = validate_manifest_structure(bad_baseline)
+        self.assertTrue(any("missing package 'notifications'" in e for e in struct_errs))
 
     def test_path_traversal_fails(self):
-        bad_manifest = dict(self.valid_manifest)
-        bad_manifest["files"][0]["path"] = "app/../../secret"
+        bad_manifest = json.loads(json.dumps(self.valid_manifest))
+        bad_manifest["files"][0]["path"] = "android/../../secret"
         errors = validate_manifest_structure(bad_manifest)
         self.assertTrue(any("illegal path traversal" in e for e in errors))
 
     def test_duplicate_paths_fail(self):
-        bad_manifest = dict(self.valid_manifest)
+        bad_manifest = json.loads(json.dumps(self.valid_manifest))
         bad_manifest["files"].append(dict(bad_manifest["files"][0]))
         errors = validate_manifest_structure(bad_manifest)
         self.assertTrue(any("Duplicate path" in e for e in errors))
-
-    def _write_admin_ui_file(self, rel_name, content):
-        return self._write_eve_ui_file("admin", rel_name, content)
-
-    def _write_eve_ui_file(self, pkg, rel_name, content):
-        target = os.path.join(
-            self.repo_root,
-            "android/TMessagesProj/src/main/java/org/telegram/ui/eve",
-            pkg,
-            rel_name,
-        )
-        os.makedirs(os.path.dirname(target), exist_ok=True)
-        with open(target, "w", encoding="utf-8") as f:
-            f.write(content)
-        return target
 
     def test_admin_ui_guard_passes_pure_telegram_fragment(self):
         self._write_admin_ui_file(
@@ -224,8 +347,11 @@ class TestTelegramPortVerifier(unittest.TestCase):
         self.assertIn("XML setContentView", joined)
         self.assertIn("XML R.layout reference", joined)
 
-    def test_eve_ui_guard_scans_all_six_packages_for_forbidden_ui_and_base_classes(self):
-        self.assertEqual(set(EVE_UI_PACKAGES), {"admin", "exams", "auth", "polls", "media", "premium"})
+    def test_eve_ui_guard_scans_all_eight_packages_for_forbidden_ui_and_base_classes(self):
+        self.assertEqual(
+            set(EVE_UI_PACKAGES),
+            {"admin", "auth", "exams", "media", "notifications", "polls", "premium", "rooms"},
+        )
         for pkg in EVE_UI_PACKAGES:
             self._write_eve_ui_file(
                 pkg,
@@ -285,7 +411,7 @@ class TestTelegramPortVerifier(unittest.TestCase):
             ["android/TMessagesProj/src/main/java/org/telegram/ui/eve/auth/LegacyAuthFragment.java"],
         )
 
-        baseline_manifest = dict(self.valid_manifest)
+        baseline_manifest = json.loads(json.dumps(self.valid_manifest))
         baseline_manifest["ui_purity_baseline"] = {
             "gradient_drawable_count": 1,
             "hardcoded_hex_color_count": 1,
@@ -295,7 +421,7 @@ class TestTelegramPortVerifier(unittest.TestCase):
         self.assertEqual(verify_admin_ui_purity(self.repo_root, baseline_manifest), [])
 
         # Burning debt down passes
-        higher_cap_manifest = dict(self.valid_manifest)
+        higher_cap_manifest = json.loads(json.dumps(self.valid_manifest))
         higher_cap_manifest["ui_purity_baseline"] = {
             "gradient_drawable_count": 2,
             "hardcoded_hex_color_count": 2,

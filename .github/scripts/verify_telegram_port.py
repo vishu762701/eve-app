@@ -17,7 +17,15 @@ PINNED_UPSTREAM_REVISION = "21f7d109da6ab3506c9e9577f98c6a38771ab335"
 VALID_MODES = {"VERBATIM", "CUT", "SHIM", "COMPOSED", "TRANSPLANT", "NEW", "REFERENCE"}
 
 EVE_UI_ROOT_REL = "android/TMessagesProj/src/main/java/org/telegram/ui/eve"
-EVE_UI_PACKAGES = ("admin", "exams", "auth", "polls", "media", "premium")
+EVE_UI_PACKAGES = ("admin", "auth", "exams", "media", "notifications", "polls", "premium", "rooms")
+TELEGRAM_SOURCE_ROOTS = (
+    "android/TMessagesProj/src/main/java/org/telegram",
+    "android/TMessagesProj_App/src/main/java/org/telegram",
+)
+ANDROID_JAVA_ROOTS = (
+    "android/TMessagesProj/src/main/java",
+    "android/TMessagesProj_App/src/main/java",
+)
 
 ALLOWED_ADMIN_SUPERCLASSES = {
     "BaseFragment",
@@ -121,8 +129,11 @@ def validate_manifest_structure(manifest):
     if not isinstance(files, list):
         errors.append("'files' field must be a list")
         return errors
+    if len(files) == 0:
+        errors.append("'files' list cannot be empty")
 
     seen_paths = set()
+    transplant_paths = {}
     for idx, f in enumerate(files):
         if not isinstance(f, dict):
             errors.append(f"File record #{idx} is not an object")
@@ -148,7 +159,7 @@ def validate_manifest_structure(manifest):
         if not eve_sha or len(eve_sha) != 64:
             errors.append(f"File '{path}' missing valid 64-char 'eve_sha256'")
 
-        if mode in ("VERBATIM", "CUT") or (mode == "SHIM" and f.get("upstream_path")):
+        if mode in ("VERBATIM", "CUT", "TRANSPLANT") or (mode == "SHIM" and f.get("upstream_path")):
             up_path = f.get("upstream_path")
             if not up_path or not isinstance(up_path, str):
                 errors.append(f"File '{path}' (mode {mode}) missing 'upstream_path'")
@@ -158,14 +169,22 @@ def validate_manifest_structure(manifest):
             up_sha = f.get("upstream_sha256")
             if not up_sha or len(up_sha) != 64:
                 errors.append(f"File '{path}' (mode {mode}) missing valid 'upstream_sha256'")
+
+            if mode == "TRANSPLANT" and isinstance(up_path, str):
+                transplant_paths[path] = up_path
+                if not f.get("reason"):
+                    errors.append(f"File '{path}' (mode {mode}) missing 'reason'")
         elif mode in ("NEW", "COMPOSED") or (mode == "SHIM" and not f.get("upstream_path")):
             if not f.get("reason"):
                 errors.append(f"File '{path}' (mode {mode}) missing 'reason'")
 
-    blocks = manifest.get("blocks", [])
+    blocks = manifest.get("blocks")
     if not isinstance(blocks, list):
         errors.append("'blocks' field must be a list")
     else:
+        if len(blocks) == 0:
+            errors.append("'blocks' list cannot be empty")
+        block_targets = set()
         for b_idx, b in enumerate(blocks):
             if not isinstance(b, dict):
                 errors.append(f"Block #{b_idx} is not an object")
@@ -174,6 +193,13 @@ def validate_manifest_structure(manifest):
                 val = b.get(req)
                 if not val or not isinstance(val, str):
                     errors.append(f"Block #{b_idx} missing valid '{req}'")
+            if isinstance(b.get("target_path"), str) and isinstance(b.get("upstream_path"), str):
+                block_targets.add((b["target_path"], b["upstream_path"]))
+        for t_path, u_path in transplant_paths.items():
+            if (t_path, u_path) not in block_targets:
+                errors.append(
+                    f"TRANSPLANT file '{t_path}' missing corresponding block entry for '{u_path}'"
+                )
 
     baseline = manifest.get("ui_purity_baseline")
     if baseline is not None:
@@ -187,6 +213,14 @@ def validate_manifest_structure(manifest):
             pb_files = baseline.get("legacy_progress_bar_files", [])
             if not isinstance(pb_files, list) or any(not isinstance(p, str) or not p for p in pb_files):
                 errors.append("ui_purity_baseline.legacy_progress_bar_files must be a list of file paths")
+            per_package = baseline.get("per_package")
+            if per_package is not None:
+                if not isinstance(per_package, dict):
+                    errors.append("ui_purity_baseline.per_package must be an object")
+                else:
+                    for pkg in EVE_UI_PACKAGES:
+                        if pkg not in per_package:
+                            errors.append(f"ui_purity_baseline.per_package missing package '{pkg}'")
 
     return errors
 
@@ -242,7 +276,7 @@ def verify_manifest_files(repo_root, upstream_root, manifest):
                     f"VERBATIM manifest record hashes differ for '{rel_path}'"
                 )
 
-        elif mode in ("CUT", "SHIM"):
+        elif mode in ("CUT", "SHIM", "TRANSPLANT"):
             # Verify difference exists and is recorded
             if actual_eve_sha == actual_up_sha:
                 errors.append(
@@ -310,33 +344,81 @@ def verify_blocks(repo_root, upstream_root, manifest):
 
 def verify_repo_coverage(repo_root, manifest):
     errors = []
-    manifest_paths = {f["path"] for f in manifest.get("files", [])}
+    manifest_paths = {
+        f["path"].replace("\\", "/")
+        for f in manifest.get("files", [])
+        if isinstance(f, dict) and isinstance(f.get("path"), str)
+    }
 
-    # 1. Every file in app/src/main/java/org/telegram/** must be tracked
-    org_tg_dir = os.path.join(repo_root, "app/src/main/java/org/telegram")
-    if os.path.isdir(org_tg_dir):
-        for root, dirs, fnames in os.walk(org_tg_dir):
-            for fname in fnames:
+    primary_tg_dir = os.path.join(repo_root, TELEGRAM_SOURCE_ROOTS[0])
+    if not os.path.isdir(primary_tg_dir):
+        errors.append(f"Missing primary Telegram source directory: '{TELEGRAM_SOURCE_ROOTS[0]}'")
+        return errors
+
+    # 1. Every file under the actual Android org/telegram source trees must be tracked
+    for tg_rel in TELEGRAM_SOURCE_ROOTS:
+        org_tg_dir = os.path.join(repo_root, tg_rel)
+        if not os.path.isdir(org_tg_dir):
+            continue
+        for root, _, fnames in os.walk(org_tg_dir):
+            for fname in sorted(fnames):
                 full_path = os.path.join(root, fname)
-                rel_path = os.path.relpath(full_path, repo_root)
+                rel_path = os.path.relpath(full_path, repo_root).replace(os.sep, "/")
                 if rel_path not in manifest_paths:
                     errors.append(f"Untracked Telegram source file: '{rel_path}'")
 
-    # 2. Every file in com/eve/** that imports or directly references org.telegram.*
-    eve_dir = os.path.join(repo_root, "app/src/main/java/com/eve")
-    if os.path.isdir(eve_dir):
-        for root, dirs, fnames in os.walk(eve_dir):
-            for fname in fnames:
+    # 2. Every Android Java/Kotlin file outside org/telegram/** importing org.telegram.* must be tracked
+    for java_root_rel in ANDROID_JAVA_ROOTS:
+        java_root = os.path.join(repo_root, java_root_rel)
+        if not os.path.isdir(java_root):
+            continue
+        tg_prefix = f"{java_root_rel}/org/telegram/"
+        for root, _, fnames in os.walk(java_root):
+            for fname in sorted(fnames):
+                if not (fname.endswith(".java") or fname.endswith(".kt")):
+                    continue
+                full_path = os.path.join(root, fname)
+                rel_path = os.path.relpath(full_path, repo_root).replace(os.sep, "/")
+                if rel_path.startswith(tg_prefix):
+                    continue
+                with open(full_path, "r", encoding="utf-8", errors="ignore") as f:
+                    content = f.read()
+                if "org.telegram." in content and rel_path not in manifest_paths:
+                    errors.append(
+                        f"Untracked Android file importing org.telegram: '{rel_path}'"
+                    )
+
+    # 3. Verify complete package coverage across all 8 EVE UI packages
+    eve_root = os.path.join(repo_root, EVE_UI_ROOT_REL)
+    if not os.path.isdir(eve_root):
+        errors.append(f"Missing EVE UI root directory: '{EVE_UI_ROOT_REL}'")
+        return errors
+
+    for entry in sorted(os.listdir(eve_root)):
+        entry_path = os.path.join(eve_root, entry)
+        if os.path.isdir(entry_path) and entry not in EVE_UI_PACKAGES:
+            errors.append(
+                f"Unlisted EVE UI package directory: '{entry}' (expected only {list(EVE_UI_PACKAGES)})"
+            )
+
+    for pkg in EVE_UI_PACKAGES:
+        pkg_dir = os.path.join(eve_root, pkg)
+        if not os.path.isdir(pkg_dir):
+            errors.append(f"Missing EVE UI package coverage: '{pkg}' directory not found")
+            continue
+        pkg_files = []
+        for root, _, fnames in os.walk(pkg_dir):
+            for fname in sorted(fnames):
                 if fname.endswith(".java") or fname.endswith(".kt"):
-                    full_path = os.path.join(root, fname)
-                    rel_path = os.path.relpath(full_path, repo_root)
-                    with open(full_path, "r", errors="ignore") as f:
-                        content = f.read()
-                    if "org.telegram." in content:
-                        if rel_path not in manifest_paths:
-                            errors.append(
-                                f"Untracked EVE file importing org.telegram: '{rel_path}'"
-                            )
+                    pkg_files.append(os.path.relpath(os.path.join(root, fname), repo_root).replace(os.sep, "/"))
+        if not pkg_files:
+            errors.append(f"Missing EVE UI package coverage: '{pkg}' contains no source files")
+            continue
+        tracked_in_pkg = [p for p in pkg_files if p in manifest_paths]
+        if len(tracked_in_pkg) != len(pkg_files):
+            # Already reported per-file above, keep explicit package summary if zero tracked
+            if not tracked_in_pkg:
+                errors.append(f"Missing EVE UI package coverage in manifest: '{pkg}'")
 
     return errors
 
@@ -537,14 +619,14 @@ def run_verification(repo_root, upstream_root):
         return 1
     print("✓ Complete repository coverage verified (0 unlisted files).")
 
-    # 6. EVE UI Telegram-native purity & debt-ratchet check across all 6 packages
+    # 6. EVE UI Telegram-native purity & debt-ratchet check across all 8 packages
     admin_ui_errors = verify_admin_ui_purity(repo_root, manifest)
     if admin_ui_errors:
         print(f"ERROR: EVE UI purity check failed with {len(admin_ui_errors)} error(s):")
         for err in admin_ui_errors:
             print(f"  - {err}")
         return 1
-    print("✓ EVE UI purity verified across all 6 packages (Telegram Java components only; 0 regressions).")
+    print(f"✓ EVE UI purity verified across all {len(EVE_UI_PACKAGES)} packages (Telegram Java components only; 0 regressions).")
 
     print("\n✓ ALL INTEGRITY GATES PASSED SUCCESSFULLY.")
     return 0
