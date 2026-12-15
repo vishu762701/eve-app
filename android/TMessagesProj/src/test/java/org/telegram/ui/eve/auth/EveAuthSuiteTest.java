@@ -128,7 +128,7 @@ public class EveAuthSuiteTest {
     @Test
     public void googleSignIn_webClientIdValidationLinkingAndErrors() {
         assertTrue(EveAuthValidator.isValidWebOAuthClientId(
-                "118032999217-nijut9hsj7te9276b1ire3jerk03os9v.apps.googleusercontent.com"));
+                "124008784124-51pscp3r57pe5t88i59ph8ujj8frjuce.apps.googleusercontent.com"));
         assertFalse(EveAuthValidator.isValidWebOAuthClientId(""));
         assertFalse(EveAuthValidator.isValidWebOAuthClientId("com.eve.app"));
 
@@ -339,11 +339,11 @@ public class EveAuthSuiteTest {
     @Test
     public void firebaseJwtContract_validatesAlgAudIssExpAndSub() throws Exception {
         long now = System.currentTimeMillis() / 1000L;
-        assertTrue(verifyJwtClaimsContract(buildUnsignedJwt("RS256", "kid-1", "eve-fb0e3", "https://securetoken.google.com/eve-fb0e3", "uid_1", now + 3600), now));
-        assertFalse(verifyJwtClaimsContract(buildUnsignedJwt("RS256", "kid-1", "eve-fb0e3", "https://securetoken.google.com/eve-fb0e3", "uid_1", now - 120), now));
-        assertFalse(verifyJwtClaimsContract(buildUnsignedJwt("HS256", "kid-1", "eve-fb0e3", "https://securetoken.google.com/eve-fb0e3", "uid_1", now + 3600), now));
-        assertFalse(verifyJwtClaimsContract(buildUnsignedJwt("RS256", "kid-1", "other-project", "https://securetoken.google.com/eve-fb0e3", "uid_1", now + 3600), now));
-        assertFalse(verifyJwtClaimsContract(buildUnsignedJwt("RS256", "kid-1", "eve-fb0e3", "https://evil.example.com/eve-fb0e3", "uid_1", now + 3600), now));
+        assertTrue(verifyJwtClaimsContract(buildUnsignedJwt("RS256", "kid-1", "eve-mock-test", "https://securetoken.google.com/eve-mock-test", "uid_1", now + 3600), now));
+        assertFalse(verifyJwtClaimsContract(buildUnsignedJwt("RS256", "kid-1", "eve-mock-test", "https://securetoken.google.com/eve-mock-test", "uid_1", now - 120), now));
+        assertFalse(verifyJwtClaimsContract(buildUnsignedJwt("HS256", "kid-1", "eve-mock-test", "https://securetoken.google.com/eve-mock-test", "uid_1", now + 3600), now));
+        assertFalse(verifyJwtClaimsContract(buildUnsignedJwt("RS256", "kid-1", "other-project", "https://securetoken.google.com/eve-mock-test", "uid_1", now + 3600), now));
+        assertFalse(verifyJwtClaimsContract(buildUnsignedJwt("RS256", "kid-1", "eve-mock-test", "https://evil.example.com/eve-mock-test", "uid_1", now + 3600), now));
         assertFalse(verifyJwtClaimsContract("not-a-jwt", now));
     }
 
@@ -366,10 +366,10 @@ public class EveAuthSuiteTest {
             if (header.optString("kid").isEmpty()) return false;
             if (payload.optLong("exp", 0) < nowSeconds - 60) return false;
             String aud = payload.optString("aud");
-            if (!"eve-fb0e3".equals(aud) && !"118032999217".equals(aud)) return false;
+            if (!"eve-mock-test".equals(aud) && !"124008784124".equals(aud)) return false;
             String iss = payload.optString("iss");
-            if (!"https://securetoken.google.com/eve-fb0e3".equals(iss)
-                    && !"https://securetoken.google.com/118032999217".equals(iss)) return false;
+            if (!"https://securetoken.google.com/eve-mock-test".equals(iss)
+                    && !"https://securetoken.google.com/124008784124".equals(iss)) return false;
             return !payload.optString("sub").isEmpty();
         } catch (Exception e) {
             return false;

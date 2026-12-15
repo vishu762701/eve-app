@@ -90,7 +90,7 @@ function createApp(d1, user, r2Bucket = null) {
     c.env = {
       DB: d1,
       ...(r2Bucket ? { EMOJI_BUCKET: r2Bucket } : {}),
-      FIREBASE_PROJECT_ID: "eve-fb0e3",
+      FIREBASE_PROJECT_ID: "eve-mock-test",
       TELEGRAM_BOT_TOKEN: "test-bot-secret",
       TELEGRAM_MEDIA_CHANNEL_ID: "-1001234567890",
     };

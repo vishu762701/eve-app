@@ -509,8 +509,8 @@ test("EVE Rooms Phase A: media upload via AssetStorage, cron promotion, and FCM 
   const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const pem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
   const saJson = JSON.stringify({
-    project_id: "eve-fb0e3",
-    client_email: "fcm@eve-fb0e3.iam.gserviceaccount.com",
+    project_id: "eve-mock-test",
+    client_email: "fcm@eve-mock-test.iam.gserviceaccount.com",
     private_key: pem,
   });
 
@@ -521,7 +521,7 @@ test("EVE Rooms Phase A: media upload via AssetStorage, cron promotion, and FCM 
     if (String(url).includes("oauth2.googleapis.com/token")) {
       return new Response(JSON.stringify({ access_token: "mock-oauth-token", expires_in: 3600 }), { status: 200 });
     }
-    return new Response(JSON.stringify({ name: "projects/eve-fb0e3/messages/1" }), { status: 200 });
+    return new Response(JSON.stringify({ name: "projects/eve-mock-test/messages/1" }), { status: 200 });
   };
 
   const fcmRes = await dispatchRoomMessagePush(
@@ -533,7 +533,7 @@ test("EVE Rooms Phase A: media upload via AssetStorage, cron promotion, and FCM 
   assert.equal(fcmRes.sent, 1);
   assert.equal(fcmRes.failed, 0);
   assert.equal(fetchCalls.length, 2);
-  assert.ok(fetchCalls[1].url.includes("fcm.googleapis.com/v1/projects/eve-fb0e3/messages:send"));
+  assert.ok(fetchCalls[1].url.includes("fcm.googleapis.com/v1/projects/eve-mock-test/messages:send"));
   assert.ok(fetchCalls[1].body.includes("fcm-token-abc"));
 });
 
@@ -604,7 +604,7 @@ test("EVE Rooms Phase A: POST /media & public GET /media support HTTP Range 206 
   const publicApp = new Hono();
   publicApp.use("/api/*", authMiddleware);
   publicApp.route("/api/rooms", roomRoutes);
-  const publicEnv = { DB: d1, OWNER_EMAILS: OWNER_EMAIL, EMOJI_BUCKET: mockBucket, FIREBASE_PROJECT_ID: "eve-fb0e3" };
+  const publicEnv = { DB: d1, OWNER_EMAILS: OWNER_EMAIL, EMOJI_BUCKET: mockBucket, FIREBASE_PROJECT_ID: "eve-mock-test" };
 
   const rangeRes = await publicApp.fetch(
     new Request(`https://example.test${uploadJson.url}`, {

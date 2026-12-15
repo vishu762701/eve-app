@@ -342,11 +342,8 @@ export async function verifyFirebaseIdToken(token: string, projectId: string): P
     throw new Error("Token authentication time is in the future (invalid auth_time claim)");
   }
 
-  const configuredProjectId =
-    typeof projectId === "string" && projectId.trim().length > 0
-      ? projectId.trim()
-      : "eve-fb0e3";
-  if (/^\d+$/.test(configuredProjectId)) {
+  const configuredProjectId = typeof projectId === "string" ? projectId.trim() : "";
+  if (!configuredProjectId || /^\d+$/.test(configuredProjectId)) {
     throw new Error("Invalid Firebase project ID configuration");
   }
 

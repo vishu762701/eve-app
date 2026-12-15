@@ -28,11 +28,6 @@ export const OAUTH_RATE_LIMITS = {
   revoke: { limit: 30, windowSeconds: 60 },
 } as const;
 
-// Default Firebase Web API key from android/TMessagesProj/google-services.json for eve-fb0e3.
-// Firebase Web API keys are public project identifiers; security is enforced server-side
-// via verifyFirebaseIdToken() + D1 admins/admin_rights checks.
-const DEFAULT_EVE_FIREBASE_WEB_API_KEY = "AIzaSyDU4mfiVHg0YOm74VorHUOTXkgguWTfg_Y";
-
 const ALLOWED_GOOGLE_REDIRECT_HOSTS = new Set([
   "oauth-redirect.googleusercontent.com",
   "oauth-redirect-sandbox.googleusercontent.com",
@@ -345,13 +340,7 @@ function escapeHtml(text: string): string {
 }
 
 function resolveFirebaseWebApiKey(env: Env): string {
-  const configured = typeof env.FIREBASE_WEB_API_KEY === "string" ? env.FIREBASE_WEB_API_KEY.trim() : "";
-  if (configured) return configured;
-  const projectId = String(env.FIREBASE_PROJECT_ID || "").trim();
-  if (!projectId || projectId === "eve-fb0e3") {
-    return DEFAULT_EVE_FIREBASE_WEB_API_KEY;
-  }
-  return "";
+  return typeof env.FIREBASE_WEB_API_KEY === "string" ? env.FIREBASE_WEB_API_KEY.trim() : "";
 }
 
 function renderAuthorizeHtml(params: {
@@ -994,6 +983,8 @@ mcpOAuthRoutes.get("/oauth/authorize", async (c) => {
     ...(isHttps ? ["Secure"] : []),
   ].join("; ");
 
+  const projectId = typeof c.env.FIREBASE_PROJECT_ID === "string" ? c.env.FIREBASE_PROJECT_ID.trim() : "";
+
   const html = renderAuthorizeHtml({
     clientName: validated.client.client_name,
     redirectHost: new URL(validated.redirectUri).hostname,
@@ -1006,7 +997,7 @@ mcpOAuthRoutes.get("/oauth/authorize", async (c) => {
     scope: validated.scopeString,
     resource: validated.resource,
     csrfToken,
-    projectId: c.env.FIREBASE_PROJECT_ID || "eve-fb0e3",
+    projectId,
     firebaseApiKey: resolveFirebaseWebApiKey(c.env),
   });
 
