@@ -619,7 +619,7 @@ public class EveAdminRbacHardeningTest {
         fillHealth.invoke(frag, healthItems, null);
         assertTrue("Deployment worker row (301) must render", healthItems.stream().anyMatch(u -> u.id == 301));
         assertTrue("Deployment migration row (302) must render", healthItems.stream().anyMatch(u -> u.id == 302));
-        assertTrue("Deployment AI row (303) must render", healthItems.stream().anyMatch(u -> u.id == 303));
+        assertFalse("Retired Deployment AI row (303) must stay hidden", healthItems.stream().anyMatch(u -> u.id == 303));
         assertTrue("Timeline rows (2000+) must render", healthItems.stream().anyMatch(u -> u.id >= 2000));
         frag.onFragmentDestroy();
     }
