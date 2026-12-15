@@ -9,7 +9,8 @@ workers_dev = true
 mode = "smart"
 
 [vars]
-FIREBASE_PROJECT_ID = "eve-fb0e3"
+FIREBASE_PROJECT_ID = "eve-mock-test"
+FIREBASE_WEB_API_KEY = "AIzaSyD2c5avus_egdF7maXVI9GOUvGuGh5mdP4"
 GEMINI_MODEL = "gemini-3.8-flash"
 GEMINI_FALLBACK_MODELS = "gemini-3.6-flash,gemini-3.5-flash-lite"
 # Required secret (do not hardcode owner emails in source):

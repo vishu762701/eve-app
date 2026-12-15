@@ -15,7 +15,7 @@ import { isolatedD1 } from "./support/sqliteD1.mjs";
 
 function makeEnv(extra = {}) {
   return {
-    FIREBASE_PROJECT_ID: "eve-fb0e3",
+    FIREBASE_PROJECT_ID: "eve-mock-test",
     TELEGRAM_BOT_TOKEN: "123456:test-bot-token",
     TELEGRAM_MEDIA_CHANNEL_ID: "-1009876543210",
     ...extra,

@@ -6,7 +6,8 @@ import { OAUTH_RATE_LIMITS, sha256Base64Url } from "../src/mcp/mcpOAuth.ts";
 import { isolatedD1 } from "./support/sqliteD1.mjs";
 
 const ORIGIN = "https://eve-backend.anyqueairdrop.workers.dev";
-const PROJECT_ID = "eve-fb0e3";
+const PROJECT_ID = "eve-mock-test";
+const FIREBASE_WEB_API_KEY = "AIzaSyD2c5avus_egdF7maXVI9GOUvGuGh5mdP4";
 const REDIRECT_URI = "https://oauth-redirect.googleusercontent.com/r/gemini-eve-test";
 const MCP_SECRET = "eve-mcp-static-secret-9f8e7d6c5b4a3210";
 
@@ -156,6 +157,7 @@ function makeEnv(d1, overrides = {}) {
   return {
     DB: d1,
     FIREBASE_PROJECT_ID: PROJECT_ID,
+    FIREBASE_WEB_API_KEY,
     EVE_MCP_SECRET: MCP_SECRET,
     OWNER_EMAILS: "owner@eve.app",
     ...overrides,
@@ -398,7 +400,13 @@ test("OAuth 2.1 end-to-end: Firebase Admin auth, PKCE S256, code replay, refresh
     {}
   );
   assert.equal(getAuth.status, 200);
-  const { csrfToken, cookiePair } = extractCsrfAndCookie(getAuth, await getAuth.text());
+  const authHtml = await getAuth.text();
+  assert.ok(authHtml.includes('authDomain: "eve-mock-test.firebaseapp.com"'));
+  assert.ok(authHtml.includes(`apiKey: "${FIREBASE_WEB_API_KEY}"`));
+  assert.ok(authHtml.includes('projectId: "eve-mock-test"'));
+  assert.ok(!authHtml.includes("eve-fb0e3"));
+  assert.ok(!authHtml.includes("AIzaSyDU4mfiVHg0YOm74VorHUOTXkgguWTfg_Y"));
+  const { csrfToken, cookiePair } = extractCsrfAndCookie(getAuth, authHtml);
 
   const studentToken = await signIdToken({ uid: "uid-student-1", email: "student@eve.app" });
   const limitedToken = await signIdToken({ uid: "uid-limited-1", email: "limited@eve.app" });
@@ -726,7 +734,13 @@ test("Security fix 1: isUserDisabled fails closed on DB errors while allowing ad
     {}
   );
   assert.equal(getAuth.status, 200);
-  const { csrfToken, cookiePair } = extractCsrfAndCookie(getAuth, await getAuth.text());
+  const authHtml = await getAuth.text();
+  assert.ok(authHtml.includes('authDomain: "eve-mock-test.firebaseapp.com"'));
+  assert.ok(authHtml.includes(`apiKey: "${FIREBASE_WEB_API_KEY}"`));
+  assert.ok(authHtml.includes('projectId: "eve-mock-test"'));
+  assert.ok(!authHtml.includes("eve-fb0e3"));
+  assert.ok(!authHtml.includes("AIzaSyDU4mfiVHg0YOm74VorHUOTXkgguWTfg_Y"));
+  const { csrfToken, cookiePair } = extractCsrfAndCookie(getAuth, authHtml);
 
   const ownerToken = await signIdToken({ uid: "uid-owner-1", email: "owner@eve.app" });
   const authPostRes = await worker.fetch(
@@ -1053,4 +1067,38 @@ test("Security fix 4: D1-backed per-IP rate limiting protects /oauth/register, /
     assert.equal(res.status, 429, `Expected 429 on ${path}`);
     assert.ok(Number(res.headers.get("Retry-After")) >= 1);
   }
+});
+
+test("OAuth consent fails closed when FIREBASE_WEB_API_KEY or FIREBASE_PROJECT_ID is missing", async () => {
+  const { sqlite, d1 } = isolatedD1();
+  seedData(sqlite);
+
+  const envWithoutApiKey = makeEnv(d1, { FIREBASE_WEB_API_KEY: "" });
+  const { client_id: clientId } = await registerPublicClient(envWithoutApiKey, "198.51.100.30");
+  const codeChallenge = await sha256Base64Url("verifier_missing_api_key_0123456789_abcdefghijklmnop");
+
+  const authorizeUrl = `${ORIGIN}/oauth/authorize?response_type=code&client_id=${encodeURIComponent(clientId)}&redirect_uri=${encodeURIComponent(REDIRECT_URI)}&state=st_no_key&code_challenge=${codeChallenge}&code_challenge_method=S256`;
+  const missingKeyRes = await worker.fetch(
+    new Request(authorizeUrl, { headers: { "CF-Connecting-IP": "198.51.100.30" } }),
+    envWithoutApiKey,
+    {}
+  );
+  assert.equal(missingKeyRes.status, 200);
+  const missingKeyHtml = await missingKeyRes.text();
+  assert.ok(missingKeyHtml.includes("Firebase Web Client configuration is unavailable on this server."));
+  assert.ok(!missingKeyHtml.includes("firebase.initializeApp("));
+  assert.ok(!missingKeyHtml.includes("AIzaSyDU4mfiVHg0YOm74VorHUOTXkgguWTfg_Y"));
+  assert.ok(!missingKeyHtml.includes("eve-fb0e3"));
+
+  const envWithoutProject = makeEnv(d1, { FIREBASE_PROJECT_ID: "" });
+  const missingProjectRes = await worker.fetch(
+    new Request(authorizeUrl, { headers: { "CF-Connecting-IP": "198.51.100.31" } }),
+    envWithoutProject,
+    {}
+  );
+  assert.equal(missingProjectRes.status, 200);
+  const missingProjectHtml = await missingProjectRes.text();
+  assert.ok(missingProjectHtml.includes("Firebase Web Client configuration is unavailable on this server."));
+  assert.ok(!missingProjectHtml.includes("firebase.initializeApp("));
+  assert.ok(!missingProjectHtml.includes("eve-fb0e3"));
 });

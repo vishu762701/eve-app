@@ -5,8 +5,8 @@ import { verifyFirebaseIdToken } from "../src/auth.ts";
 import { isolatedD1 } from "./support/sqliteD1.mjs";
 
 const worker = workerMod.default ?? workerMod;
-const PROJECT_ID = "eve-fb0e3";
-const PROJECT_NUMBER = "118032999217";
+const PROJECT_ID = "eve-mock-test";
+const PROJECT_NUMBER = "124008784124";
 const KID = "test-kid-firebase-verify";
 
 function base64Url(bytes) {
@@ -159,8 +159,9 @@ test("verifyFirebaseIdToken rejects project number and invalid audience or issue
   await assert.rejects(verifyFirebaseIdToken(await signToken({}, ["iss"]), PROJECT_ID), /issuer/i);
   await assert.rejects(verifyFirebaseIdToken(await signToken({ iss: 12345 }), PROJECT_ID), /issuer/i);
 
-  // Reject purely numeric project number if passed as projectId configuration
+  // Reject purely numeric project number or missing project ID if passed as projectId configuration
   await assert.rejects(verifyFirebaseIdToken(await signToken({ aud: PROJECT_NUMBER, iss: `https://securetoken.google.com/${PROJECT_NUMBER}` }), PROJECT_NUMBER), /project ID/i);
+  await assert.rejects(verifyFirebaseIdToken(await signToken(), ""), /project ID/i);
 });
 
 test("verifyFirebaseIdToken rejects expired, missing, non-numeric, and future time claims (exp, iat, auth_time)", async (t) => {
