@@ -14,6 +14,14 @@
       },
       "oauth_client": [
         {
+          "client_id": "124008784124-1tqbbuoc6eu2tfgsp3sbhvjl708q7m63.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.eve.app",
+            "certificate_hash": "e679079da37d281139cd31efaacce993cc44813f"
+          }
+        },
+        {
           "client_id": "124008784124-51pscp3r57pe5t88i59ph8ujj8frjuce.apps.googleusercontent.com",
           "client_type": 3
         }
