@@ -8,9 +8,9 @@ import {
   incrementTestNumber,
   normalizeQuestionText,
   parseAndValidateQuestions,
-} from "../ai/generator";
+} from "../util/questionValidation";
 import { classifyQuestionMatch, ExistingQuestionDedupeEntry } from "../ai/dedupe";
-import { loadExistingExamQuestionContext } from "../services/generation";
+import { loadExistingExamQuestionContext } from "../services/questionBank";
 import { AuthUser, ExamRow, GeneratedTestRow } from "../types";
 import { prepareAdminAuditLog, runBatch } from "../util/auditLog";
 import { getTableColumns } from "../util/avatarMedia";

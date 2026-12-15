@@ -11,8 +11,6 @@ mode = "smart"
 [vars]
 FIREBASE_PROJECT_ID = "eve-mock-test"
 FIREBASE_WEB_API_KEY = "AIzaSyD2c5avus_egdF7maXVI9GOUvGuGh5mdP4"
-GEMINI_MODEL = "gemini-3.8-flash"
-GEMINI_FALLBACK_MODELS = "gemini-3.6-flash,gemini-3.5-flash-lite"
 # Required secret (do not hardcode owner emails in source):
 # Configure comma-separated owner emails via `wrangler secret put OWNER_EMAILS`
 # or GitHub Actions secret `OWNER_EMAILS` before deploying the Worker.
@@ -22,6 +20,3 @@ binding = "DB"
 database_name = "eve-database"
 database_id = "6e112e5e-2d1f-4702-97f4-6050f4b0f3fd"
 migrations_dir = "migrations"
-
-[triggers]
-crons = ["*/5 * * * *"]

@@ -3,20 +3,11 @@
 // ============================================================================
 
 import { Context, Hono } from "hono";
-import { validateReformatInput, reformatExplanationWithAi } from "../../ai/explanationReformat";
-import {
-  buildGeminiThinkingConfig,
-  classifyGeminiError,
-  getGeminiApiKeys,
-  getModelChain,
-  resolveEffectiveThinkingLevel,
-} from "../../ai/generator";
 import { requireAnyPermission, requirePermission } from "../../middleware/authMiddleware";
 import { checkRateLimit } from "../../middleware/rateLimiter";
 import { AssetStorage } from "../../storage";
 import {
   DEFAULT_AI_TIMEOUT_MS,
-  DEFAULT_GEMINI_MODEL,
   hasCustomLeaderboardTheme,
   MAX_AI_TIMEOUT_MS,
   MAX_MAINTENANCE_MESSAGE_CHARS,
@@ -47,7 +38,8 @@ import {
   parseAvatarUploadPayload,
 } from "../../util/avatarMedia";
 import { purgeEdgeCache } from "../../util/edgeCache";
-import { getMonthlyApiUsage, trackGeminiCall } from "../../util/usageTracker";
+import { retiredAiEndpointResponse } from "../../util/retiredAi";
+import { getMonthlyApiUsage } from "../../util/usageTracker";
 import {
   AdminAppEnv,
   adminError,
@@ -66,7 +58,8 @@ adminConfigRoutes.get("/app-config", requirePermission("manage_config_maintenanc
       data: {
         ...config,
         configuredSecrets: {
-          gemini: getGeminiApiKeys(c.env).length > 0,
+          gemini: false,
+          mcp: Boolean(c.env.EVE_MCP_SECRET?.trim()),
         },
       },
     });
@@ -1259,206 +1252,12 @@ adminConfigRoutes.put("/floating-link", requirePermission("manage_content"), asy
   }
 });
 
-// POST /api/admin/ai-health - Test Google Gemini key slots & active model/thinkingLevel (Rate-limited)
+// POST /api/admin/ai-health - Retired (external server-side AI replaced by EVE Remote MCP)
 adminConfigRoutes.post(
   "/ai-health",
   requireAnyPermission("manage_config_maintenance", "view_analytics_logs", "manage_questions"),
-  async (c) => {
-  const db = c.env.DB;
-  const reqBody = await c.req.json().catch(() => ({})) as Record<string, unknown>;
-  const targetProviderRaw = typeof reqBody?.provider === "string" ? reqBody.provider.trim().toLowerCase() : "";
-  if (targetProviderRaw && targetProviderRaw !== "gemini") {
-    return adminError(c, 400, "INVALID_AI_PROVIDER", "Only 'gemini' AI provider is supported");
-  }
-
-  const storedCfg = await readAppConfig(db).catch(() => null);
-  const rawOverrideModel = typeof reqBody?.model === "string" ? reqBody.model.trim() : "";
-  if (rawOverrideModel) {
-    const check = validateGeminiModel(rawOverrideModel);
-    if (!check.valid) {
-      return adminError(c, 400, "INVALID_AI_MODEL", check.error || "Invalid Gemini model format");
-    }
-  }
-  const reqTimeout = Number(reqBody?.timeoutMs);
-  const timeoutMs =
-    Number.isInteger(reqTimeout) && reqTimeout >= MIN_AI_TIMEOUT_MS && reqTimeout <= MAX_AI_TIMEOUT_MS
-      ? reqTimeout
-      : (storedCfg?.aiTimeoutMs || 15_000);
-
-  const { limited, retryAfter } = await checkRateLimit(db, "rate:admin:ai-health", 4, 10);
-  if (limited) {
-    c.header("Retry-After", String(retryAfter));
-    return adminError(c, 429, "AI_HEALTH_RATE_LIMITED", `AI health check rate limit exceeded. Please wait ${retryAfter}s before testing again.`);
-  }
-
-  const candidateKeys = getGeminiApiKeys(c.env);
-  const modelChain = getModelChain(c.env);
-  const primaryModel = rawOverrideModel || storedCfg?.aiModel || modelChain[0] || DEFAULT_GEMINI_MODEL;
-
-  const rawThinking = typeof reqBody?.thinkingLevel === "string" ? reqBody.thinkingLevel.trim().toLowerCase() : "";
-  if (rawThinking && !(VALID_AI_THINKING_LEVELS as readonly string[]).includes(rawThinking)) {
-    return adminError(
-      c,
-      400,
-      "INVALID_AI_THINKING_LEVEL",
-      `thinkingLevel must be one of: ${VALID_AI_THINKING_LEVELS.join(", ")}`
-    );
-  }
-  const requestedThinking = normalizeAiThinkingLevel(rawThinking || storedCfg?.aiThinkingLevel);
-  const effectiveThinking = resolveEffectiveThinkingLevel(primaryModel, requestedThinking);
-  const testedAt = Date.now();
-
-  if (candidateKeys.length === 0) {
-    return c.json({
-      success: true,
-      data: {
-        provider: "gemini",
-        model: primaryModel,
-        thinkingLevel: requestedThinking,
-        effectiveThinkingLevel: effectiveThinking,
-        ok: false,
-        reachable: false,
-        latencyMs: 0,
-        providerStatus: "MISSING_SECRET",
-        message: "GEMINI_API_KEY secret is not configured.",
-        testedAt,
-        primaryModel,
-        workingModel: null,
-        slots: [],
-      },
-    });
-  }
-
-  const slots: Array<{
-    slot: string;
-    ok: boolean;
-    latencyMs: number;
-    providerStatus: string;
-    message: string;
-  }> = [];
-
-  let primaryWorked = false;
-
-  for (let i = 0; i < candidateKeys.length; i++) {
-    const key = candidateKeys[i];
-    const slotLabel = `Key ${i + 1}`;
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(primaryModel)}:generateContent`;
-    const start = Date.now();
-    let ok = false;
-    let latencyMs = 0;
-    let providerStatus = "UNKNOWN";
-    let message = "";
-
-    try {
-      const res = await fetch(endpoint, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-goog-api-key": key,
-        },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: "ping" }] }],
-          generationConfig: {
-            thinkingConfig: buildGeminiThinkingConfig(primaryModel, effectiveThinking),
-          },
-        }),
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-      latencyMs = Date.now() - start;
-
-      if (res.ok) {
-        ok = true;
-        providerStatus = "OK";
-        message = "Healthy";
-        primaryWorked = true;
-      } else {
-        const errText = await res.text();
-        const classified = classifyGeminiError(res.status, errText, { keysToRedact: candidateKeys });
-        providerStatus = classified.providerStatus || (res.status === 429 ? "RESOURCE_EXHAUSTED" : res.status === 404 ? "NOT_FOUND" : `HTTP_${res.status}`);
-        message = classified.userFacingMessage;
-      }
-    } catch {
-      latencyMs = Date.now() - start;
-      providerStatus = "NETWORK_ERROR";
-      message = "Network connection failed";
-    }
-
-    slots.push({
-      slot: slotLabel,
-      ok,
-      latencyMs,
-      providerStatus,
-      message,
-    });
-    if (db) {
-      await trackGeminiCall(db, ok).catch(() => {});
-    }
-  }
-
-  let workingModel: string | null = null;
-  if (primaryWorked) {
-    workingModel = primaryModel;
-  } else {
-    const fallbackModels = modelChain.filter((m) => m !== primaryModel);
-    fallbackSearch: for (const testModel of fallbackModels) {
-      for (const key of candidateKeys) {
-        try {
-          const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(testModel)}:generateContent`;
-          const res = await fetch(endpoint, {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "x-goog-api-key": key,
-            },
-            body: JSON.stringify({
-              contents: [{ parts: [{ text: "ping" }] }],
-              generationConfig: {
-                thinkingConfig: buildGeminiThinkingConfig(testModel, effectiveThinking),
-              },
-            }),
-            signal: AbortSignal.timeout(timeoutMs),
-          });
-          if (res.ok) {
-            workingModel = testModel;
-            if (db) {
-              await trackGeminiCall(db, true).catch(() => {});
-            }
-            break fallbackSearch;
-          } else if (db) {
-            await trackGeminiCall(db, false).catch(() => {});
-          }
-        } catch {
-          if (db) {
-            await trackGeminiCall(db, false).catch(() => {});
-          }
-        }
-      }
-    }
-  }
-
-  const firstSlot = slots[0];
-  const isOk = Boolean(workingModel);
-  const finalModel = workingModel || primaryModel;
-  const finalEffectiveThinking = resolveEffectiveThinkingLevel(finalModel, requestedThinking);
-  return c.json({
-    success: true,
-    data: {
-      provider: "gemini",
-      model: finalModel,
-      thinkingLevel: requestedThinking,
-      effectiveThinkingLevel: finalEffectiveThinking,
-      ok: isOk,
-      reachable: isOk,
-      latencyMs: firstSlot ? firstSlot.latencyMs : 0,
-      providerStatus: isOk ? "OK" : (firstSlot ? firstSlot.providerStatus : "UNAVAILABLE"),
-      message: isOk ? "Connected" : (firstSlot ? firstSlot.message : "Gemini check failed"),
-      testedAt,
-      primaryModel,
-      workingModel,
-      slots,
-    },
-  });
-});
+  async (c) => retiredAiEndpointResponse(c, "Server-side AI health probe")
+);
 
 // GET /api/admin/api-usage - Truthful server-side API usage & cost monitor metrics
 adminConfigRoutes.get("/api-usage", requirePermission("view_analytics_logs"), async (c) => {
@@ -1476,43 +1275,7 @@ adminConfigRoutes.get("/api-usage", requirePermission("view_analytics_logs"), as
   }
 });
 
-// POST /api/admin/questions/reformat-explanation - Reformat question explanation with Gemini AI
+// POST /api/admin/questions/reformat-explanation - Retired (external server-side AI replaced by EVE Remote MCP)
 adminConfigRoutes.post("/questions/reformat-explanation", requirePermission("manage_questions"), async (c) => {
-  const user = c.get("user");
-  const ip = c.req.header("cf-connecting-ip") || c.req.header("x-forwarded-for") || "unknown";
-
-  const rl = await checkRateLimit(c.env.DB, `reformat:${user.uid || ip}`, 20, 60);
-  if (rl.limited) {
-    return adminError(c, 429, "REFORMAT_RATE_LIMITED", "Too many reformat requests. Please try again in a few moments.");
-  }
-
-  const rawBody = await c.req.json().catch(() => ({}));
-  const validation = validateReformatInput(rawBody);
-  if (!validation.valid || !validation.input) {
-    return adminError(c, 400, "INVALID_REFORMAT_INPUT", validation.error || "Invalid reformat input");
-  }
-
-  try {
-    const reformattedExplanation = await reformatExplanationWithAi(c.env, validation.input);
-    return c.json({
-      success: true,
-      data: { reformattedExplanation },
-    });
-  } catch (err: any) {
-    console.error("[admin/questions/reformat-explanation] failed:", err);
-    const rawStatus = Number(err?.statusCode);
-    const status = (rawStatus === 400 || rawStatus === 429 || rawStatus === 502 || rawStatus === 503 ? rawStatus : 502) as
-      | 400
-      | 429
-      | 502
-      | 503;
-    const code = err?.code || "REFORMAT_FAILED";
-    return adminError(
-      c,
-      status,
-      code,
-      err?.userFacingMessage || "AI reformat service is temporarily unavailable",
-      { errorCode: code }
-    );
-  }
+  return retiredAiEndpointResponse(c, "AI explanation reformat");
 });

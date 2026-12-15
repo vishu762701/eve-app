@@ -52,10 +52,8 @@ adminTelegramRoutes.post("/telegram/setup-webhook", async (c) => {
     callTelegramBotApi(c.env, "setMyCommands", {
       commands: [
         { command: "admin", description: "Open Admin Control Center menu" },
-        { command: "status", description: "Live stats & AI provider status" },
-        { command: "generate", description: "AI generate draft test (/generate <exam>)" },
+        { command: "status", description: "Live stats & MCP status" },
         { command: "assemble", description: "0ms assemble bank test (/assemble <exam>)" },
-        { command: "model", description: "Set AI provider & model (/model <p> <m>)" },
         { command: "maintenance", description: "Toggle maintenance (/maintenance on|off)" },
         { command: "broadcast", description: "Send broadcast (/broadcast Title | Msg)" },
       ],

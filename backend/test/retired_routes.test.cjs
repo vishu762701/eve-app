@@ -14,10 +14,15 @@ auth.verifyFirebaseIdToken = async () => ({ uid: 'test-admin', email: 'admin@exa
 auth.isUserAdmin = async () => true;
 const worker = require('../src/index').default;
 const queries = [];
-const env = { DB: { prepare(sql) {
-  queries.push(sql);
-  return { bind() { return this; }, async first() { return { count: 1, reset_at: 9999999999 }; } };
-} } };
+const env = {
+  OWNER_EMAILS: 'admin@example.com',
+  DB: {
+    prepare(sql) {
+      queries.push(sql);
+      return { bind() { return this; }, async first() { return { count: 1, reset_at: 9999999999 }; } };
+    },
+  },
+};
 
 test('retired presentation routes return 404 without touching stored configuration', async () => {
   for (const [path, method] of [
@@ -37,4 +42,36 @@ test('retired presentation routes return 404 without touching stored configurati
 test('retired public route no longer bypasses authentication', async () => {
   const response = await worker.fetch(new Request('https://example.com/api/ui-studio/published'), env, {});
   assert.equal(response.status, 401);
+});
+
+test('retired legacy server-side AI endpoints return 410 Gone JSON', async () => {
+  for (const path of [
+    '/api/generated-tests/generate-now',
+    '/api/generated-tests/generate',
+    '/api/generated-tests/test-1/regenerate',
+    '/api/admin/ai-health',
+    '/api/admin/questions/reformat-explanation',
+    '/api/admin/exams/ai-discover',
+    '/api/admin/exams/ex-1/topics/auto-generate',
+    '/api/admin/exams/ex-1/topics/fill-missing',
+    '/api/admin/system/jobs/job-1/retry',
+  ]) {
+    const response = await worker.fetch(new Request(`https://example.com${path}`, {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer test-token',
+        'Content-Type': 'application/json',
+      },
+      body: '{}',
+    }), env, {});
+    assert.equal(response.status, 410, `POST ${path}`);
+    const payload = await response.json();
+    assert.equal(payload.success, false);
+    assert.equal(payload.code, 'AI_GENERATION_RETIRED');
+    assert.ok(String(payload.error || '').includes('EVE Remote MCP'));
+  }
+});
+
+test('worker no longer exports scheduled cron handler', () => {
+  assert.equal(worker.scheduled, undefined);
 });

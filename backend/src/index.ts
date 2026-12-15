@@ -6,9 +6,8 @@ import { monitoringRoutes } from "./routes/monitoring";
 import { apiErrorContract, adminJsonContract } from "./middleware/apiContract";
 import { HTTPException } from "hono/http-exception";
 import { operationMonitor } from "./middleware/operationMonitor";
-import { Context, Hono } from "hono";
+import { Hono, Context } from "hono";
 import { cors } from "hono/cors";
-import { handleScheduledTestGeneration } from "./cron/scheduledTestGeneration";
 import { isMaintenanceWindowActive, readAppConfig, toPublicAppConfig } from "./util/appConfig";
 import { serveStoredAvatarResponse } from "./util/avatarMedia";
 import { getReadDb } from "./util/d1Session";
@@ -380,5 +379,4 @@ app.onError((err, c) => {
 
 export default {
   fetch: app.fetch,
-  scheduled: handleScheduledTestGeneration,
 };

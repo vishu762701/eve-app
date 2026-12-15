@@ -3,11 +3,9 @@ import assert from "node:assert/strict";
 import { Hono } from "hono";
 import { isolatedD1 } from "./support/sqliteD1.mjs";
 import {
-  buildPrompt,
   filterDuplicateQuestions,
   normalizeQuestionText,
-} from "../src/ai/generator.ts";
-import { generateQuestionsWithRouter } from "../src/services/aiProviderRouter.ts";
+} from "../src/util/questionValidation.ts";
 import { authMiddleware } from "../src/middleware/authMiddleware.ts";
 import { generatedTestRoutes } from "../src/routes/generatedTests.ts";
 import {
@@ -136,50 +134,7 @@ test("edgeCache caches student GETs, isolates admins, and purges on mutation", a
   assert.equal(mockCache.store.size, 0);
 });
 
-test("aiProviderRouter routes exclusively to Gemini with thinkingConfig and key rotation", async () => {
-  const calls = [];
-  const mockFetch = async (url, init) => {
-    const body = JSON.parse(String(init?.body || "{}"));
-    const headers = init?.headers || {};
-    calls.push({ url: String(url), key: headers["x-goog-api-key"], body });
-    if (headers["x-goog-api-key"] === "bad-gem-key") {
-      return new Response("invalid api key", { status: 401 });
-    }
-    return new Response(
-      JSON.stringify({
-        candidates: [{ content: { parts: [{ text: createSampleMcqJson("GeminiDirect", 2) }] } }],
-      }),
-      { status: 200, headers: { "Content-Type": "application/json" } }
-    );
-  };
-
-  const env = {
-    GEMINI_API_KEY: "bad-gem-key",
-    GEMINI_API_KEY_1: "good-gem-key",
-  };
-
-  const gemRes = await generateQuestionsWithRouter(env, "SSC CGL", "Polity", 2, "", mockFetch, {
-    aiModel: "gemini-3.8-flash",
-    aiThinkingLevel: "high",
-  });
-  assert.equal(gemRes.provider, "gemini");
-  assert.equal(gemRes.model, "gemini-3.8-flash");
-  assert.equal(gemRes.questions.length, 2);
-  assert.ok(calls.some((c) => c.url.includes("gemini-3.8-flash") && c.key === "bad-gem-key"));
-  assert.ok(calls.some((c) => c.url.includes("gemini-3.8-flash") && c.key === "good-gem-key"));
-  assert.equal(calls[1].body.generationConfig.thinkingConfig.thinkingLevel, "HIGH");
-});
-
-test("Paper-Setter prompt rubric and filterDuplicateQuestions deduplicate normalized & hashed stems", async () => {
-  const prompt = buildPrompt("UPSC Prelims", "Indian Polity Articles", 5, "Focus on Fundamental Rights", {
-    language: "bilingual",
-    difficulty: "hard",
-  });
-  assert.ok(prompt.includes("Senior Paper-Setter"));
-  assert.ok(prompt.includes("Bilingual"));
-  assert.ok(prompt.includes("HARD"));
-  assert.ok(prompt.includes("questionTextHi"));
-
+test("filterDuplicateQuestions deduplicates normalized & hashed stems", async () => {
   const existing = new Set([normalizeQuestionText("What is the capital of India?")]);
   const { unique, skippedCount } = await filterDuplicateQuestions(
     [
@@ -414,7 +369,16 @@ test("telegramWebhook verifies secret & owner ID, runs commands, uploads banner 
       assert.equal(cfg.aiModel, "gemini-3.8-flash");
       assert.equal(cfg.aiThinkingLevel, "high");
 
-      // 4. Owner /assemble Railway NTPC -> draft with Publish button -> callback publishes live
+      // 4. Owner /generate returns retirement notice while /assemble Railway NTPC works
+      const tgCallsBeforeGen = tgCalls.length;
+      const genBotRes = await app.request("/api/telegram/webhook", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": "secret-abc-999" },
+        body: JSON.stringify({ message: { from: { id: 9001 }, chat: { id: 9001 }, text: "/generate Railway NTPC" } }),
+      });
+      assert.equal(genBotRes.status, 200);
+      assert.ok(tgCalls.slice(tgCallsBeforeGen).some((c) => String(c.body?.text || "").includes("EVE Remote MCP")));
+
       await app.request("/api/telegram/webhook", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": "secret-abc-999" },
@@ -776,6 +740,13 @@ test("Mini App modular JS compiles cleanly with zero syntax errors and all parit
     assert.equal(ahRes.status, 200);
     const ah = (await ahRes.json()).data;
     assert.ok(ah.infraHealth.backend.status === "verified");
+
+    const miniGenRes = await app.request(`/api/telegram/miniapp/exams/${parentId}/generate`, {
+      method: "POST",
+      headers: h,
+    });
+    assert.equal(miniGenRes.status, 410);
+    assert.equal((await miniGenRes.json()).code, "AI_GENERATION_RETIRED");
   });
 });
 

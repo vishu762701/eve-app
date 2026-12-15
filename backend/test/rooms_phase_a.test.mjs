@@ -4,7 +4,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { Hono } from "hono";
 import { authMiddleware } from "../src/middleware/authMiddleware.ts";
 import { roomRoutes } from "../src/routes/rooms.ts";
-import { promoteDueScheduledRoomMessages } from "../src/cron/scheduledTestGeneration.ts";
+import { promoteDueScheduledRoomMessages } from "../src/services/roomScheduler.ts";
 import { dispatchRoomMessagePush, resetFcmAccessTokenCacheForTests } from "../src/util/fcmPush.ts";
 import { isolatedD1 } from "./support/sqliteD1.mjs";
 

@@ -11,7 +11,7 @@ import { adminReportRoutes } from "../src/routes/reports.ts";
 import { pollRoutes } from "../src/routes/polls.ts";
 import { readAppConfig } from "../src/util/appConfig.ts";
 import { serveStoredAvatarResponse } from "../src/util/avatarMedia.ts";
-import { buildPrompt, parseAndValidateQuestions } from "../src/ai/generator.ts";
+import { incrementTestNumber, parseAndValidateQuestions } from "../src/util/questionValidation.ts";
 
 function createMockR2Bucket() {
   const objects = new Map();
@@ -352,7 +352,7 @@ test("Generated test avatar upload, list metadata, public GET, delete, and pre-0
   assert.equal(fallbackJson.data[0].avatarUrl, "");
 });
 
-test("Exam AI Prompt Studio fields persist cleanly, inject into buildPrompt, and degrade safely pre-0035", async () => {
+test("Exam AI Prompt Studio fields persist cleanly and parseAndValidateQuestions validates bilingual payloads", async () => {
   const { sqlite, d1 } = isolatedD1();
   seedAdminsAndCatalog(sqlite);
   const ownerApp = buildTestWorker(d1, { user: { uid: "own-1", email: "pronlike9@gmail.com", isAdmin: true } });
@@ -372,15 +372,6 @@ test("Exam AI Prompt Studio fields persist cleanly, inject into buildPrompt, and
   assert.equal(examJson.data.aiPrompt, "Focus 40% on Indian Polity Articles and PYQ trends.");
   assert.equal(examJson.data.aiLanguage, "bilingual");
   assert.equal(examJson.data.aiDifficulty, "hard");
-
-  const prompt = buildPrompt("SSC CGL", "Polity & Economy", 25, examJson.data.aiPrompt, {
-    language: examJson.data.aiLanguage,
-    difficulty: examJson.data.aiDifficulty,
-  });
-  assert.ok(prompt.includes("Bilingual"));
-  assert.ok(prompt.includes("questionTextHi"));
-  assert.ok(prompt.includes("HARD"));
-  assert.ok(prompt.includes("Indian Polity Articles"));
 
   const parsedBilingual = parseAndValidateQuestions(
     JSON.stringify([
@@ -402,6 +393,8 @@ test("Exam AI Prompt Studio fields persist cleanly, inject into buildPrompt, and
     ])
   );
   assert.equal(parsedBilingual[0].questionTextHi, "अनुच्छेद 21 क्या है?");
+  assert.equal(incrementTestNumber("Test 1"), "Test 2");
+  assert.equal(incrementTestNumber("Mock Exam 9"), "Mock Exam 10");
 
   // Pre-0035 schema fallback on exams
   sqlite.exec("ALTER TABLE exams DROP COLUMN ai_prompt");

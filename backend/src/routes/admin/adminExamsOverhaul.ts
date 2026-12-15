@@ -4,23 +4,20 @@
 
 import { Hono } from "hono";
 import { requireAnyPermission, requirePermission } from "../../middleware/authMiddleware";
-import { GeminiProviderError } from "../../ai/generator";
 import { findNearDuplicatePairs, NearDuplicatePair } from "../../ai/dedupe";
-import { parseNegativeMarking } from "../exams";
-import {
-  autoGenerateTopicsForExam,
-  DiscoveredExamBlueprint,
-  discoverIndianExamsWithAi,
-  normalizeExamBlueprint,
-} from "../../services/examDiscoveryAndTopics";
 import { ExamRow, ExamTopicRow, GeneratedTestRow, QuestionRow } from "../../types";
 import { prepareAdminAuditLog } from "../../util/auditLog";
 import { getTableColumns } from "../../util/avatarMedia";
 import { purgeEdgeCache } from "../../util/edgeCache";
+import { ingestStoredSyllabusPdfLocally } from "../../util/pdfText";
+import {
+  DiscoveredExamBlueprint,
+  getIstTimeAndDate,
+  normalizeExamBlueprint,
+  parseNegativeMarking,
+} from "../../util/questionValidation";
+import { retiredAiEndpointResponse } from "../../util/retiredAi";
 import { AdminAppEnv, adminError } from "./common";
-import { runGeneration, GenerationBusyError } from "../../services/generation";
-import { ingestStoredSyllabusPdfForExam } from "../../services/pdfSyllabusIngest";
-import { getIstTimeAndDate } from "../../ai/generator";
 
 const VALID_TOPIC_DIFFICULTY_OVERRIDES = new Set(["", "easy", "medium", "hard", "mixed", "adaptive"]);
 
@@ -160,32 +157,9 @@ function parseGeneratedQuestionKey(questionId: string): { testId: string; index:
   return { testId, index: qIndex };
 }
 
-// POST /api/admin/exams/ai-discover
+// POST /api/admin/exams/ai-discover - Retired
 adminExamsOverhaulRoutes.post("/exams/ai-discover", requirePermission("manage_exams"), async (c) => {
-  const body = await c.req.json().catch(() => ({}));
-  const query = typeof body?.query === "string" ? body.query.trim() : "";
-  const category = typeof body?.category === "string" ? body.category.trim() : "";
-  const count = body?.count !== undefined ? Number(body.count) : 5;
-  if (!Number.isFinite(count) || count < 1 || count > 8) {
-    return adminError(c, 400, "INVALID_COUNT", "count must be between 1 and 8");
-  }
-
-  try {
-    const result = await discoverIndianExamsWithAi(c.env, { query, category, count });
-    return c.json({
-      success: true,
-      data: {
-        blueprints: result.blueprints,
-        provider: result.provider,
-        model: result.model,
-      },
-    });
-  } catch (err: any) {
-    if (err instanceof GeminiProviderError) {
-      return adminError(c, err.httpStatus === 400 ? 400 : 502, err.code, err.userFacingMessage);
-    }
-    return adminError(c, 500, "AI_DISCOVER_FAILED", err?.message || "Failed to discover Indian exams");
-  }
+  return retiredAiEndpointResponse(c, "AI exam discovery");
 });
 
 // POST /api/admin/exams/ai-import
@@ -433,45 +407,9 @@ adminExamsOverhaulRoutes.get(
   return c.json({ success: true, data: { examId, topics } });
 });
 
-// POST /api/admin/exams/:id/topics/auto-generate
+// POST /api/admin/exams/:id/topics/auto-generate - Retired
 adminExamsOverhaulRoutes.post("/exams/:id/topics/auto-generate", requireAnyPermission("manage_exams", "manage_syllabus"), async (c) => {
-  const examId = c.req.param("id") || "";
-  const db = c.env.DB;
-  const exam = await db.prepare("SELECT * FROM exams WHERE id = ?").bind(examId).first<ExamRow>();
-  if (!exam) return adminError(c, 404, "EXAM_NOT_FOUND", "Exam not found");
-
-  try {
-    const result = await autoGenerateTopicsForExam(c.env, exam);
-    if (result.skippedReason === "no_ai_secrets") {
-      return adminError(c, 400, "AI_NOT_CONFIGURED", "Configure an AI provider key in AI Test Factory first");
-    }
-    const { results: allRows } = await db
-      .prepare("SELECT * FROM exam_topics WHERE exam_id = ? ORDER BY sort_order ASC, created_at ASC")
-      .bind(examId)
-      .all<ExamTopicRow>();
-    await purgeEdgeCache(c, ["/api/exams"]);
-    return c.json({
-      success: true,
-      data: {
-        insertedCount: result.insertedTopics.length,
-        totalTopics: (allRows || []).length,
-        topics: (allRows || []).map((row) => ({
-          id: row.id,
-          examId: row.exam_id,
-          title: row.title,
-          unitName: String(row.unit_name || ""),
-          syllabusWeight: Number(row.syllabus_weight || 0),
-          sortOrder: Number(row.sort_order || 0),
-          isActive: Boolean(row.is_active ?? 1),
-        })),
-      },
-    });
-  } catch (err: any) {
-    if (err instanceof GeminiProviderError) {
-      return adminError(c, err.httpStatus === 400 ? 400 : 502, err.code, err.userFacingMessage);
-    }
-    return adminError(c, 500, "TOPICS_AUTOGEN_FAILED", err?.message || "Failed to auto-generate topics");
-  }
+  return retiredAiEndpointResponse(c, "AI topic auto-generation");
 });
 
 // POST /api/admin/exams/:id/topics
@@ -576,7 +514,7 @@ adminExamsOverhaulRoutes.put("/exams/:id/topics/:topicId", requireAnyPermission(
   return c.json({ success: true, data: { id: topicId, difficultyOverride } });
 });
 
-// POST /api/admin/exams/:id/syllabus/ingest - Extract syllabus PDF text into editable syllabus_outline
+// POST /api/admin/exams/:id/syllabus/ingest - Extract syllabus PDF text locally into editable syllabus_outline
 adminExamsOverhaulRoutes.post(
   "/exams/:id/syllabus/ingest",
   requireAnyPermission("manage_exams", "manage_syllabus"),
@@ -586,7 +524,7 @@ adminExamsOverhaulRoutes.post(
   const exam = await db.prepare("SELECT * FROM exams WHERE id = ?").bind(examId).first<ExamRow>();
   if (!exam) return adminError(c, 404, "EXAM_NOT_FOUND", "Exam not found");
 
-  const result = await ingestStoredSyllabusPdfForExam(c.env, exam);
+  const result = await ingestStoredSyllabusPdfLocally(c.env, exam);
   if (result.updated) {
     await purgeEdgeCache(c, ["/api/exams"]);
   }
@@ -603,99 +541,9 @@ adminExamsOverhaulRoutes.post(
   });
 });
 
-// POST /api/admin/exams/:id/topics/fill-missing - Generate Set 1 for up to 3 uncovered topics
+// POST /api/admin/exams/:id/topics/fill-missing - Retired
 adminExamsOverhaulRoutes.post("/exams/:id/topics/fill-missing", requirePermission("manage_exams"), async (c) => {
-  const user = c.get("user");
-  const examId = c.req.param("id") || "";
-  const db = c.env.DB;
-  const exam = await db.prepare("SELECT * FROM exams WHERE id = ?").bind(examId).first<ExamRow>();
-  if (!exam) return adminError(c, 404, "EXAM_NOT_FOUND", "Exam not found");
-
-  const [{ results: topicRows }, { results: topicTests }] = await Promise.all([
-    db
-      .prepare("SELECT * FROM exam_topics WHERE exam_id = ? ORDER BY syllabus_weight DESC, sort_order ASC")
-      .bind(examId)
-      .all<ExamTopicRow>(),
-    db
-      .prepare("SELECT topic_id FROM generated_tests WHERE exam_id = ? AND topic_id IS NOT NULL AND topic_id != ''")
-      .bind(examId)
-      .all<{ topic_id: string }>(),
-  ]);
-
-  const coveredSet = new Set((topicTests || []).map((r) => String(r?.topic_id || "").trim()).filter(Boolean));
-  const missingTopics = (topicRows || []).filter((t) => {
-    const active = t.is_active === undefined || t.is_active === null ? true : Number(t.is_active) !== 0;
-    return active && !coveredSet.has(t.id);
-  });
-
-  if (missingTopics.length === 0) {
-    return c.json({
-      success: true,
-      data: {
-        generatedCount: 0,
-        generated: [],
-        remainingMissing: 0,
-        totalMissingBefore: 0,
-      },
-    });
-  }
-
-  const batch = missingTopics.slice(0, 3);
-  const qsPerTest = Math.max(5, Math.min(50, Number(exam.topic_questions_per_test ?? 20) || 20));
-  const prompt = exam.ai_prompt || exam.generation_prompt || exam.custom_prompt_notes || "";
-  const generated: Array<{ topicId: string; title: string; testId: string; testTitle: string; questionCount: number }> = [];
-  const errors: Array<{ topicId: string; title: string; code: string }> = [];
-
-  for (const topic of batch) {
-    try {
-      const res = await runGeneration(
-        c.env,
-        exam,
-        qsPerTest,
-        "Part 1",
-        prompt,
-        "manual",
-        undefined,
-        user,
-        {
-          topicId: topic.id,
-          topicTitle: topic.title,
-          topicUnitName: topic.unit_name || "",
-          topicDifficultyOverride: topic.difficulty_override || "",
-          testKind: "topic",
-        }
-      );
-      generated.push({
-        topicId: topic.id,
-        title: topic.title,
-        testId: res.testId,
-        testTitle: res.title || topic.title,
-        questionCount: res.questionCount,
-      });
-    } catch (err: any) {
-      const code =
-        err instanceof GenerationBusyError
-          ? "GENERATION_BUSY"
-          : err instanceof GeminiProviderError
-          ? err.code
-          : "GENERATION_FAILED";
-      errors.push({ topicId: topic.id, title: topic.title, code });
-      if (err instanceof GenerationBusyError) break;
-    }
-  }
-
-  await purgeEdgeCache(c, ["/api/generated-tests", "/api/exams"]);
-  const remainingMissing = Math.max(0, missingTopics.length - generated.length);
-  return c.json({
-    success: true,
-    data: {
-      generatedCount: generated.length,
-      generated,
-      remainingMissing,
-      totalMissingBefore: missingTopics.length,
-      errors,
-    },
-  });
+  return retiredAiEndpointResponse(c, "Server-side topic-wise AI test generation");
 });
 
 // GET /api/admin/exams/:id/health - Per-Exam Health Summary

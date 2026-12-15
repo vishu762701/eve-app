@@ -1,11 +1,10 @@
 import { Hono } from 'hono';
 import { getAdminPermissions } from '../auth';
 import { requireAnyPermission, requirePermission } from '../middleware/authMiddleware';
-import { getGeminiApiKeys, getModelChain, resolveEffectiveThinkingLevel } from '../ai/generator';
-import { runGeneration, GenerationBusyError } from '../services/generation';
-import { AuthUser, Env, ExamRow } from '../types';
-import { readAppConfig } from '../util/appConfig';
-import { prepareAdminAuditLog, recordAdminAction, runBatch } from '../util/auditLog';
+import { AuthUser, Env } from '../types';
+import { isMinimalThinkingUnsupportedModel, readAppConfig } from '../util/appConfig';
+import { prepareAdminAuditLog, runBatch } from '../util/auditLog';
+import { retiredAiEndpointResponse } from '../util/retiredAi';
 import { getMonthlyApiUsage } from '../util/usageTracker';
 
 export const monitoringRoutes = new Hono<{ Bindings: Env; Variables: { user: AuthUser } }>();
@@ -46,7 +45,10 @@ monitoringRoutes.get('/health', requirePermission("view_analytics_logs"), async 
         ? 'Cloudflare R2 EMOJI_BUCKET binding configured for emoji/sticker assets'
         : 'R2 EMOJI_BUCKET not bound in wrangler.toml; Telegram Media Vault active',
     },
-    ai: { status: getGeminiApiKeys(c.env).length ? 'configured' : 'unconfigured', detail: 'Configuration check only; use the existing AI connection test to verify provider access' },
+    ai: {
+      status: c.env.EVE_MCP_SECRET?.trim() ? 'configured' : 'retired',
+      detail: 'Server-side AI generation is retired; mock tests are generated via EVE Remote MCP (/mcp)',
+    },
   };
   if (c.env.DB) {
     try {
@@ -75,8 +77,8 @@ monitoringRoutes.get('/health', requirePermission("view_analytics_logs"), async 
   }
   let latestMigration: string | null = null;
   let appliedMigrationsCount = 0;
-  let activeAiModel = getModelChain(c.env)[0] || 'gemini-3.8-flash';
-  let activeAiThinkingLevel: string = resolveEffectiveThinkingLevel(activeAiModel);
+  let activeAiModel = 'mcp';
+  let activeAiThinkingLevel = 'medium';
   if (c.env.DB) {
     try {
       const [latestRow, countRow] = await Promise.all([
@@ -90,11 +92,11 @@ monitoringRoutes.get('/health', requirePermission("view_analytics_logs"), async 
     }
     try {
       const cfg = await readAppConfig(c.env.DB);
-      const chain = getModelChain(c.env);
-      activeAiModel = (cfg.aiModel || '').trim() || chain[0] || 'gemini-3.8-flash';
-      activeAiThinkingLevel = resolveEffectiveThinkingLevel(activeAiModel, cfg.aiThinkingLevel);
+      activeAiModel = (cfg.aiModel || '').trim() || 'mcp';
+      const rawThinking = String(cfg.aiThinkingLevel || 'medium').trim().toLowerCase();
+      activeAiThinkingLevel = isMinimalThinkingUnsupportedModel(activeAiModel) && rawThinking === 'minimal' ? 'low' : rawThinking;
     } catch {
-      // Fall back to worker env defaults when app_config row is absent
+      // Fall back to defaults when app_config row is absent
     }
   }
   const workerVersion = String(c.env.CF_VERSION_METADATA?.id || c.env.APP_VERSION || 'live').trim() || 'live';
@@ -123,26 +125,7 @@ monitoringRoutes.get('/operations', requireAnyPermission("manage_generated_tests
 });
 
 monitoringRoutes.post('/jobs/:id/retry', requirePermission("manage_generated_tests"), async (c) => {
-  const user = c.get('user');
-  const job = await c.env.DB.prepare('SELECT * FROM generation_jobs WHERE id = ?').bind(c.req.param('id')).first<any>();
-  if (!job) return c.json({ success: false, error: 'Generation job not found' }, 404);
-  if (job.status !== 'failed' || !job.retryable) return c.json({ success: false, error: 'This job is not retryable' }, 409);
-  const exam = await c.env.DB.prepare('SELECT * FROM exams WHERE id = ?').bind(job.exam_id).first<ExamRow>();
-  if (!exam) return c.json({ success: false, error: 'Exam no longer exists' }, 404);
-  try {
-    // A retry uses current syllabus/settings and the failed job's requested count.
-    const data = await runGeneration(c.env, exam, job.requested_count, exam.test_number || 'Test 1', exam.generation_prompt || exam.custom_prompt_notes || '', 'retry', `retry:${job.id}`);
-    await recordAdminAction(c.env.DB, user, {
-      actionType: "JOB_RETRIED",
-      description: `Retried generation job '${job.id}' for exam '${exam.exam_name}'`,
-      targetType: "generation_job",
-      targetId: job.id,
-      metadata: { examId: exam.id, examName: exam.exam_name },
-    });
-    return c.json({ success: true, data });
-  } catch (err) {
-    return c.json({ success: false, error: err instanceof GenerationBusyError ? err.message : 'Generation retry failed; refresh operations for the safe category' }, err instanceof GenerationBusyError ? 409 : 502);
-  }
+  return retiredAiEndpointResponse(c, 'Server-side AI generation job retry');
 });
 
 // ----------------------------------------------------------------------------

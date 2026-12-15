@@ -4,14 +4,12 @@
 // ============================================================================
 
 import { Hono } from "hono";
-import { parseAndValidateQuestions, resolveEffectiveThinkingLevel } from "../ai/generator";
+import { parseAndValidateQuestions } from "../util/questionValidation";
 import { cascadeDeleteRecord } from "../services/deletion";
 import {
   assembleTestFromBank,
-  GenerationBusyError,
   InsufficientBankQuestionsError,
-  runGeneration,
-} from "../services/generation";
+} from "../services/questionBank";
 import {
   callTelegramBotApi,
   escapeTelegramHtml,
@@ -22,6 +20,7 @@ import { AssetStorage } from "../storage";
 import { AuthUser, Env, ExamRow, GeneratedTestRow, PremiumOrderRow } from "../types";
 import {
   DEFAULT_GEMINI_MODEL,
+  isMinimalThinkingUnsupportedModel,
   normalizeAiThinkingLevel,
   normalizeAppConfigObject,
   readAppConfig,
@@ -746,57 +745,11 @@ telegramWebhookRoutes.post("/", async (c) => {
   }
 
   if (cmd === "/generate") {
-    const exam = await findExamByQuery(db, args);
-    if (!exam) {
-      await replyMessage(
-        c.env,
-        chatId,
-        `❌ Exam not found: <b>${escapeTelegramHtml(args || "(provide exam name)")}</b>`
-      );
-      return c.json({ ok: true });
-    }
-    try {
-      const count = exam.question_count || 20;
-      const testNumber = exam.test_number || "Test 1";
-      const prompt = (exam.ai_prompt || exam.generation_prompt || exam.custom_prompt_notes || "").trim();
-      const res = await runGeneration(
-        c.env,
-        exam,
-        count,
-        testNumber,
-        prompt,
-        "telegram_bot",
-        undefined,
-        actor,
-        { forceStatus: "draft" }
-      );
-      await purgeEdgeCache(c, ["/api/generated-tests", "/api/exams"]);
-      await replyMessage(
-        c.env,
-        chatId,
-        `✨ <b>AI Draft Test Ready!</b>\n` +
-          `📚 <b>Exam:</b> ${escapeTelegramHtml(exam.exam_name)}\n` +
-          `📝 <b>Test:</b> ${escapeTelegramHtml(testNumber)} (${res.questionCount} Qs)\n` +
-          `🤖 <b>Provider:</b> <code>${escapeTelegramHtml(res.provider || "ai")}:${escapeTelegramHtml(res.model || "")}</code>\n` +
-          `📌 <b>Status:</b> draft\n🆔 <code>${escapeTelegramHtml(res.testId)}</code>`,
-        [
-          [
-            { text: "🚀 Publish Live", callback_data: `cb:publish:${res.testId}` },
-            { text: "🗑 Delete", callback_data: `cb:delete_test:${res.testId}` },
-          ],
-        ]
-      );
-    } catch (err: any) {
-      if (err instanceof GenerationBusyError) {
-        await replyMessage(c.env, chatId, `⏳ Generation already running for <b>${escapeTelegramHtml(exam.exam_name)}</b>.`);
-      } else {
-        await replyMessage(
-          c.env,
-          chatId,
-          `❌ Generation failed: ${escapeTelegramHtml(err?.userFacingMessage || err?.message || "Unknown error")}`
-        );
-      }
-    }
+    await replyMessage(
+      c.env,
+      chatId,
+      `ℹ️ <b>Server-side AI generation is retired.</b>\nUse <b>EVE Remote MCP</b> (<code>/mcp</code>) to generate &amp; upload tests, or run <code>/assemble &lt;Exam Name&gt;</code> to assemble from Question Bank.`
+    );
     return c.json({ ok: true });
   }
 
@@ -934,7 +887,7 @@ telegramWebhookRoutes.post("/", async (c) => {
     const targetModel = modelCheck.value || DEFAULT_GEMINI_MODEL;
     const prevCfg = await readAppConfig(db).catch(() => normalizeAppConfigObject({}));
     const nextThinking = normalizeAiThinkingLevel(rawThinking || prevCfg.aiThinkingLevel);
-    const effectiveThinking = resolveEffectiveThinkingLevel(targetModel, nextThinking);
+    const effectiveThinking = isMinimalThinkingUnsupportedModel(targetModel) && nextThinking === "minimal" ? "low" : nextThinking;
 
     await patchAppConfigFields(
       db,

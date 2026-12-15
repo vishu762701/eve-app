@@ -6,14 +6,6 @@ export interface Env {
   DB: D1Database;
   EMOJI_BUCKET?: R2Bucket;
   FIREBASE_PROJECT_ID: string;
-  GEMINI_API_KEY?: string;           // Cloudflare secret
-  GEMINI_API_KEY_1?: string;         // Cloudflare secret slot 1
-  GEMINI_API_KEY_2?: string;         // Cloudflare secret slot 2
-  GEMINI_API_KEY_3?: string;         // Cloudflare secret slot 3
-  GEMINI_API_KEY_4?: string;         // Cloudflare secret slot 4
-  GEMINI_API_KEYS?: string;          // Comma-separated list of Cloudflare secrets
-  GEMINI_MODEL?: string;
-  GEMINI_FALLBACK_MODELS?: string;
   DIAGNOSTIC_KEY?: string;           // Cloudflare secret or environment variable
   EVE_MCP_SECRET?: string;           // Dedicated Cloudflare secret for /mcp remote MCP server
   FIREBASE_WEB_API_KEY?: string;     // Optional Firebase Web API key for /oauth/authorize sign-in UI

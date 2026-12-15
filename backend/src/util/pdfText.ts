@@ -1,14 +1,13 @@
 // ============================================================================
-// Syllabus PDF Text Extraction & Safe Worker Ingestion Service
+// Pure Local PDF Syllabus Text Extractor (Zero External AI Calls)
 // ============================================================================
 
-import { getGeminiApiKeys, getModelChain } from "../ai/generator";
 import { AssetStorage } from "../storage";
 import { Env, ExamRow } from "../types";
 
 export interface PdfExtractionResult {
   text: string;
-  method: "pdf_text_streams" | "pdf_deflate_streams" | "ai_pdf_fallback" | "sparse";
+  method: "pdf_text_streams" | "pdf_deflate_streams" | "sparse";
   extractedChars: number;
 }
 
@@ -58,7 +57,6 @@ function unescapePdfLiteral(raw: string): string {
       out += esc;
     }
   }
-  // Handle UTF-16BE BOM inside PDF string literal if present
   if (out.length >= 2 && out.charCodeAt(0) === 0xfe && out.charCodeAt(1) === 0xff) {
     let decoded = "";
     for (let i = 2; i + 1 < out.length; i += 2) {
@@ -72,7 +70,6 @@ function unescapePdfLiteral(raw: string): string {
 
 function extractPdfOperatorsText(content: string): string[] {
   const chunks: string[] = [];
-  // Match Tj and TJ operators inside content streams
   let i = 0;
   while (i < content.length) {
     const ch = content[i];
@@ -157,7 +154,7 @@ function isReadableSyllabusText(text: string): boolean {
 
 /**
  * Extracts readable text safely from PDF bytes in Cloudflare Worker / Node
- * without crashing on compressed or scanned/image PDFs.
+ * without external API calls.
  */
 export async function extractTextFromPdfBytes(bytes: Uint8Array): Promise<PdfExtractionResult> {
   if (!bytes || bytes.length === 0) {
@@ -168,7 +165,6 @@ export async function extractTextFromPdfBytes(bytes: Uint8Array): Promise<PdfExt
   const directParts: string[] = [];
   const inflatedParts: string[] = [];
 
-  // 1. Scan uncompressed BT ... ET or direct Tj/TJ literals
   const btMatches = latin.match(/BT[\s\S]{1,12000}?ET/g) || [];
   for (const block of btMatches.slice(0, 200)) {
     directParts.push(...extractPdfOperatorsText(block));
@@ -177,7 +173,6 @@ export async function extractTextFromPdfBytes(bytes: Uint8Array): Promise<PdfExt
     directParts.push(...extractPdfOperatorsText(latin.slice(0, 512 * 1024)).slice(0, 400));
   }
 
-  // 2. Scan FlateDecode streams (bounded to keep Worker CPU predictable)
   let streamCursor = 0;
   let streamsInspected = 0;
   while (streamsInspected < 24) {
@@ -228,90 +223,13 @@ export async function extractTextFromPdfBytes(bytes: Uint8Array): Promise<PdfExt
   return { text: "", method: "sparse", extractedChars: 0 };
 }
 
-function bytesToBase64(bytes: Uint8Array): string {
-  let binary = "";
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
-  }
-  return btoa(binary);
-}
-
-async function tryGeminiPdfMultimodalExtract(
+/**
+ * Extracts syllabus outline locally from a stored PDF attachment in AssetStorage.
+ * Scanned/image-only PDFs return `method: "sparse"` without external AI calls.
+ */
+export async function ingestStoredSyllabusPdfLocally(
   env: Env,
-  examName: string,
-  bytes: Uint8Array,
-  fetchFn: typeof fetch = fetch
-): Promise<string> {
-  const keys = getGeminiApiKeys(env);
-  if (keys.length === 0 || bytes.length === 0 || bytes.length > 4 * 1024 * 1024) {
-    return "";
-  }
-  const model = getModelChain(env)[0] || "gemini-3.8-flash";
-  const b64 = bytesToBase64(bytes);
-  try {
-    const res = await fetchFn(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(keys[0])}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [
-            {
-              parts: [
-                {
-                  text: `Extract a clean, structured plain-text syllabus outline (units, topics, weightage) for "${examName}" from this syllabus PDF. Max 3800 characters. Output plain text only.`,
-                },
-                {
-                  inlineData: {
-                    mimeType: "application/pdf",
-                    data: b64,
-                  },
-                },
-              ],
-            },
-          ],
-          generationConfig: { temperature: 0.1, maxOutputTokens: 2048 },
-        }),
-        signal: AbortSignal.timeout(20_000),
-      }
-    );
-    if (!res.ok) return "";
-    const payload = (await res.json().catch(() => null)) as any;
-    const text = String(
-      payload?.candidates?.[0]?.content?.parts?.map((p: any) => p?.text || "").join("\n") || ""
-    );
-    return normalizeExtractedText(text);
-  } catch {
-    return "";
-  }
-}
-
-export async function extractSyllabusOutlineFromPdf(
-  env: Env,
-  examName: string,
-  bytes: Uint8Array,
-  fetchFn: typeof fetch = fetch
-): Promise<PdfExtractionResult> {
-  const direct = await extractTextFromPdfBytes(bytes);
-  if (direct.extractedChars >= 40) {
-    return direct;
-  }
-  const aiText = await tryGeminiPdfMultimodalExtract(env, examName, bytes, fetchFn);
-  if (isReadableSyllabusText(aiText)) {
-    return {
-      text: aiText,
-      method: "ai_pdf_fallback",
-      extractedChars: aiText.length,
-    };
-  }
-  return direct;
-}
-
-export async function ingestStoredSyllabusPdfForExam(
-  env: Env,
-  exam: ExamRow,
-  fetchFn: typeof fetch = fetch
+  exam: ExamRow
 ): Promise<{
   syllabusOutline: string;
   extractedChars: number;
@@ -341,7 +259,7 @@ export async function ingestStoredSyllabusPdfForExam(
     };
   }
 
-  const result = await extractSyllabusOutlineFromPdf(env, exam.exam_name, obj.body, fetchFn);
+  const result = await extractTextFromPdfBytes(obj.body);
   if (result.extractedChars >= 40) {
     await env.DB.prepare("UPDATE exams SET syllabus_outline = ? WHERE id = ?")
       .bind(result.text, exam.id)

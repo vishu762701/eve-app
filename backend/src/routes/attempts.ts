@@ -2,7 +2,7 @@
 // Attempt Submission, Results History, Mistakes, Streak, and Anti-Cheat Locking
 // ============================================================================
 
-import { parseAndValidateQuestions } from "../ai/generator";
+import { parseAndValidateQuestions } from "../util/questionValidation";
 import { Hono } from "hono";
 import { AttemptAnswerRow, AttemptRow, AttemptSessionRow, AuthUser, Env, ExamRow, GeneratedTestRow, QuestionRow } from "../types";
 import { hideAnswers } from "../util/clientProtocol";

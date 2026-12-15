@@ -23,11 +23,12 @@ import { matchStudentEdgeCache, purgeEdgeCache, storeStudentEdgeCache } from "..
 import { getReadDb } from "../util/d1Session";
 import { getActiveEmojiPlacements } from "./emoji";
 import { hasCustomLeaderboardTheme, normalizeLeaderboardTheme, serializeLeaderboardTheme } from "../util/appConfig";
-import { normalizeDiscoveredTopics, scheduleBackgroundTopicAutoGeneration } from "../services/examDiscoveryAndTopics";
 import { getAdminPermissions } from "../auth";
-import { parseAndValidateQuestions } from "../ai/generator";
+import { normalizeDiscoveredTopics, parseAndValidateQuestions, parseNegativeMarking } from "../util/questionValidation";
 import { GeneratedTestRow } from "../types";
-import { extractTextFromPdfBytes } from "../services/pdfSyllabusIngest";
+import { extractTextFromPdfBytes } from "../util/pdfText";
+
+export { parseNegativeMarking };
 
 const VALID_AI_LANGUAGES = new Set(["english", "hindi", "bilingual"]);
 const VALID_AI_DIFFICULTIES = new Set(["easy", "medium", "hard", "mixed", "adaptive"]);
@@ -89,29 +90,6 @@ export function validSyllabusPdf(bytes: Uint8Array): boolean {
 export function safeSyllabusFilename(value: unknown): string {
   const clean = String(value || "syllabus.pdf").replace(/[\\/\x00-\x1f\x7f]/g, "_").trim().slice(0, 180);
   return clean || "syllabus.pdf";
-}
-
-
-export function parseNegativeMarking(raw: string): { text: string; value: number } | null {
-  const trimmed = (raw ?? "").toString().trim();
-  if (!trimmed || trimmed.includes(" ")) return null;
-  if (trimmed === "0" || trimmed === "0.0" || trimmed === "0.00") {
-    return { text: trimmed, value: 0 };
-  }
-  if (trimmed.includes("/")) {
-    const parts = trimmed.split("/");
-    if (parts.length !== 2) return null;
-    if (!/^\d+$/.test(parts[0]) || !/^\d+$/.test(parts[1])) return null;
-    const a = parseInt(parts[0], 10);
-    const b = parseInt(parts[1], 10);
-    if (isNaN(a) || isNaN(b)) return null;
-    if (a < 1 || b < 1 || a > b || b > 100) return null;
-    return { text: trimmed, value: a / b };
-  }
-  if (!/^\d+(\.\d+)?$/.test(trimmed)) return null;
-  const num = Number(trimmed);
-  if (isNaN(num) || num < 0 || num > 1) return null;
-  return { text: trimmed, value: num };
 }
 
 const cutoffCategories = new Set(["General", "OBC", "SC", "ST", "EWS"]);
@@ -626,17 +604,7 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
   await db.batch([insertStmt, auditStmt, ...topicStmts]);
   await purgeEdgeCache(c, ["/api/exams"]);
 
-  let topicAutoGenScheduled = false;
-  const isParentContainer = body.isParentContainer === true;
-  if (suppliedTopics.length === 0 && !isParentContainer) {
-    topicAutoGenScheduled = scheduleBackgroundTopicAutoGeneration(c, {
-      id,
-      exam_name: name,
-      category,
-      syllabus: "",
-      syllabus_outline: syllabusOutline,
-    });
-  }
+  const topicAutoGenScheduled = false;
 
   return c.json(
     {

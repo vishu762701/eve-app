@@ -626,7 +626,6 @@ test("System health includes deployment metadata and timeline merges crashes, ge
   const activeUserRef = { current: owner };
   const app = buildApp(d1, activeUserRef, {
     CF_VERSION_METADATA: { id: "v-2026-12-14" },
-    GEMINI_MODEL: "gemini-3.8-flash",
   });
 
   // Create synthetic d1_migrations table + app_content config override

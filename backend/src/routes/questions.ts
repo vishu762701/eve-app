@@ -2,7 +2,7 @@
 // Question Bank Routes
 // ============================================================================
 
-import { parseAndValidateQuestions } from "../ai/generator";
+import { parseAndValidateQuestions } from "../util/questionValidation";
 import { Hono } from "hono";
 import { requireAdmin, requirePermission } from "../middleware/authMiddleware";
 import { AuthUser, Env, GeneratedTestRow, QuestionRow } from "../types";

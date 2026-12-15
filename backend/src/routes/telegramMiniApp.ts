@@ -6,16 +6,15 @@
 // ============================================================================
 
 import { Hono } from "hono";
-import { getGeminiApiKeys, parseAndValidateQuestions } from "../ai/generator";
+import { parseAndValidateQuestions } from "../util/questionValidation";
 import { ALL_ADMIN_RIGHTS, AdminRight, getOwnerEmails, isOwnerEmail } from "../auth";
 import { renderMiniAppHtml } from "../miniapp/template";
 import { cascadeDeleteRecord, deletionInfo } from "../services/deletion";
 import {
   assembleTestFromBank,
-  GenerationBusyError,
   InsufficientBankQuestionsError,
-  runGeneration,
-} from "../services/generation";
+} from "../services/questionBank";
+import { retiredAiEndpointResponse } from "../util/retiredAi";
 import { cleanupMedia } from "../services/mediaCleanup";
 import { isTelegramOwner } from "../services/telegramAdminAlerts";
 import { AssetStorage } from "../storage";
@@ -675,20 +674,7 @@ telegramMiniAppApi.put("/exams/:id/prompt", async (c) => {
 });
 
 telegramMiniAppApi.post("/exams/:id/generate", async (c) => {
-  const user = c.get("user");
-  const examId = c.req.param("id");
-  const db = c.env.DB;
-  const exam = await db.prepare("SELECT * FROM exams WHERE id = ?").bind(examId).first<ExamRow>();
-  if (!exam) return c.json({ success: false, error: "Exam not found" }, 404);
-  try {
-    const prompt = (exam.ai_prompt || exam.generation_prompt || exam.custom_prompt_notes || "").trim();
-    const data = await runGeneration(c.env, exam, exam.question_count || 20, exam.test_number || "Test 1", prompt, "telegram_miniapp", undefined, user);
-    await purgeEdgeCache(c, ["/api/generated-tests", "/api/exams"]);
-    return c.json({ success: true, data });
-  } catch (err: any) {
-    if (err instanceof GenerationBusyError) return c.json({ success: false, error: err.message }, 409);
-    return c.json({ success: false, error: err?.userFacingMessage || err?.message || "Generation failed" }, 500);
-  }
+  return retiredAiEndpointResponse(c, "Server-side AI test generation");
 });
 
 telegramMiniAppApi.post("/exams/:id/assemble", async (c) => {
@@ -1895,7 +1881,7 @@ telegramMiniAppApi.get("/analytics-health", async (c) => {
 
   const uRow = usageRows?.[0] || {};
   const hasVault = Boolean(c.env.TELEGRAM_BOT_TOKEN?.trim() && c.env.TELEGRAM_MEDIA_CHANNEL_ID?.trim());
-  const hasAi = getGeminiApiKeys(c.env).length > 0;
+  const hasMcp = Boolean(c.env.EVE_MCP_SECRET?.trim());
 
   return c.json({
     success: true,
@@ -1942,7 +1928,7 @@ telegramMiniAppApi.get("/analytics-health", async (c) => {
         database: { label: "DATABASE", status: "verified", detail: "D1 SQL + Read Replication session ready" },
         firebase: { label: "FIREBASE", status: c.env.FIREBASE_PROJECT_ID ? "configured" : "unavailable", detail: c.env.FIREBASE_PROJECT_ID || "Missing FIREBASE_PROJECT_ID" },
         media: { label: "MEDIA (Telegram Vault)", status: hasVault || c.env.EMOJI_BUCKET ? "configured" : "unavailable", detail: hasVault ? "Telegram Bot Media Vault active" : "R2 Bucket / Vault fallback" },
-        ai: { label: "AI FACTORY", status: hasAi ? "configured" : "unconfigured", detail: hasAi ? "Multi-Provider AI credentials configured" : "No AI keys found" },
+        ai: { label: "TEST PIPELINE", status: hasMcp ? "configured" : "active", detail: "EVE Remote MCP (/mcp) active; server-side AI retired" },
       },
       leaderboard: (lbRows || []).map((r: any) => ({
         userId: r.user_id,

@@ -5,21 +5,19 @@ import { cascadeDeleteRecord, deletionInfo } from '../services/deletion';
 
 import {
   assembleTestFromBank,
-  GenerationBusyError,
   InsufficientBankQuestionsError,
-  runGeneration,
-} from "../services/generation";
-import { parseAndValidateQuestions } from "../ai/generator";
+} from "../services/questionBank";
+import { parseAndValidateQuestions } from "../util/questionValidation";
 import { hideAnswers } from "../util/clientProtocol";
 import { getAdminPermissions } from "../auth";
-import { Context, Hono } from "hono";
-import { GeminiProviderError } from "../ai/generator";
+import { Hono } from "hono";
 import { requireAdmin, requireAnyPermission, requirePermission } from "../middleware/authMiddleware";
 import { AuthUser, Env, ExamRow, GeneratedTestRow } from "../types";
 import { prepareAdminAuditLog } from "../util/auditLog";
 import { AssetStorage } from "../storage";
 import { matchStudentEdgeCache, purgeEdgeCache, storeStudentEdgeCache } from "../util/edgeCache";
 import { getReadDb } from "../util/d1Session";
+import { retiredAiEndpointResponse } from "../util/retiredAi";
 import {
   buildAvatarProxyUrl,
   detectAvatarImage,
@@ -646,136 +644,15 @@ generatedTestRoutes.post("/assemble-from-bank", requirePermission("manage_genera
   }
 });
 
-// POST /api/generated-tests/generate-now (and alias /generate) - On-demand AI test generation (Admin)
-async function handleGenerateNow(c: Context<{ Bindings: Env; Variables: { user: AuthUser } }>) {
-  const user = c.get("user");
-  const body = await c.req.json().catch(() => ({}));
-  const examId = String(body.examId || "").trim();
-  const db = c.env.DB;
+// POST /api/generated-tests/generate-now (and alias /generate) - Retired
+generatedTestRoutes.post("/generate-now", requirePermission("manage_generated_tests"), async (c) => {
+  return retiredAiEndpointResponse(c, "On-demand server-side AI test generation");
+});
+generatedTestRoutes.post("/generate", requirePermission("manage_generated_tests"), async (c) => {
+  return retiredAiEndpointResponse(c, "On-demand server-side AI test generation");
+});
 
-  if (!examId) {
-    return c.json({ success: false, error: "examId is required" }, 400);
-  }
-
-  const exam = await db.prepare("SELECT * FROM exams WHERE id = ?").bind(examId).first<ExamRow>();
-  if (!exam) {
-    return c.json({ success: false, error: "Exam not found" }, 404);
-  }
-
-  const targetCount = Number(body.questionCount ?? exam.question_count ?? 20);
-  if (!Number.isInteger(targetCount) || targetCount < 1 || targetCount > 200) return c.json({ success: false, error: "questionCount must be an integer between 1 and 200" }, 400);
-  const testNumber = String(body.testNumber || exam.test_number || "Test 1").trim();
-  const customPrompt = String(
-    body.aiPrompt || body.customPromptNotes || exam.ai_prompt || exam.generation_prompt || exam.custom_prompt_notes || ""
-  ).trim();
-
-  const rawTopicId = typeof body.topicId === "string" ? body.topicId.trim() : "";
-  const rawTestKind = typeof body.testKind === "string" ? body.testKind.trim().toLowerCase() : "";
-  if (rawTestKind && rawTestKind !== "full" && rawTestKind !== "topic") {
-    return c.json({ success: false, error: "testKind must be 'full' or 'topic'" }, 400);
-  }
-  let topicTitle = "";
-  let topicUnitName = "";
-  let topicDifficultyOverride = "";
-  if (rawTopicId) {
-    const topicRow = await db
-      .prepare("SELECT id, title, unit_name, difficulty_override FROM exam_topics WHERE id = ? AND exam_id = ?")
-      .bind(rawTopicId, examId)
-      .first<{ id: string; title: string; unit_name?: string; difficulty_override?: string }>()
-      .catch(async () =>
-        db
-          .prepare("SELECT id, title, unit_name FROM exam_topics WHERE id = ? AND exam_id = ?")
-          .bind(rawTopicId, examId)
-          .first<{ id: string; title: string; unit_name?: string }>()
-      );
-    if (!topicRow) {
-      return c.json({ success: false, error: "Topic not found for this exam" }, 404);
-    }
-    topicTitle = String(topicRow.title || "").trim();
-    topicUnitName = String(topicRow.unit_name || "").trim();
-    topicDifficultyOverride = String((topicRow as any).difficulty_override || "").trim().toLowerCase();
-  }
-  const testKind: "full" | "topic" = rawTopicId || rawTestKind === "topic" ? "topic" : "full";
-
-  let effectiveExam = exam;
-  if (body.aiLanguage !== undefined && body.aiLanguage !== null && String(body.aiLanguage).trim() !== "") {
-    const lang = String(body.aiLanguage).trim().toLowerCase();
-    if (lang !== "english" && lang !== "hindi" && lang !== "bilingual") {
-      return c.json({ success: false, error: "aiLanguage must be 'english', 'hindi', or 'bilingual'" }, 400);
-    }
-    effectiveExam = { ...effectiveExam, ai_language: lang };
-  }
-  let overrideDifficulty = false;
-  if (body.aiDifficulty !== undefined && body.aiDifficulty !== null && String(body.aiDifficulty).trim() !== "") {
-    const diff = String(body.aiDifficulty).trim().toLowerCase();
-    if (diff !== "easy" && diff !== "medium" && diff !== "hard" && diff !== "mixed" && diff !== "adaptive") {
-      return c.json({ success: false, error: "aiDifficulty must be 'easy', 'medium', 'hard', 'mixed', or 'adaptive'" }, 400);
-    }
-    if (body.overrideDifficulty === true || (testKind === "full" && diff !== String(exam.ai_difficulty || "mixed").trim().toLowerCase())) {
-      overrideDifficulty = true;
-    }
-    effectiveExam = { ...effectiveExam, ai_difficulty: diff };
-  }
-
-  try {
-    // Generation and its admin audit commit together before acknowledgment.
-    const data = await runGeneration(c.env, effectiveExam, targetCount, testNumber, customPrompt,
-      "manual", body.requestId ? String(body.requestId).slice(0, 100) : undefined, user, {
-        topicId: rawTopicId || undefined,
-        topicTitle: topicTitle || undefined,
-        topicUnitName: topicUnitName || undefined,
-        topicDifficultyOverride: topicDifficultyOverride || undefined,
-        testKind,
-        overrideDifficulty,
-      });
-    await purgeEdgeCache(c, ["/api/generated-tests", "/api/exams"]);
-    return c.json({ success: true, data });
-  } catch (err: any) {
-    if (err instanceof GenerationBusyError) return c.json({ success: false, error: err.message, code: "GENERATION_BUSY" }, 409);
-    const provider = err instanceof GeminiProviderError;
-    return c.json({ success: false, error: provider ? err.userFacingMessage : "Generation could not be completed. Check the system monitor and retry.", code: provider ? err.code : "GENERATION_FAILED" }, provider ? 502 : 500);
-  }
-}
-
-generatedTestRoutes.post("/generate-now", requirePermission("manage_generated_tests"), handleGenerateNow);
-generatedTestRoutes.post("/generate", requirePermission("manage_generated_tests"), handleGenerateNow);
-
-// POST /api/generated-tests/:id/regenerate - Regenerate a generated test using its exam's prompt/settings (Admin)
+// POST /api/generated-tests/:id/regenerate - Retired
 generatedTestRoutes.post("/:id/regenerate", requirePermission("manage_generated_tests"), async (c) => {
-  const user = c.get("user");
-  const id = c.req.param("id") || "";
-  const db = c.env.DB;
-  const test = await db.prepare("SELECT * FROM generated_tests WHERE id = ?").bind(id).first<GeneratedTestRow>();
-  if (!test) {
-    return c.json({ success: false, error: "Generated test not found" }, 404);
-  }
-  const exam = await db.prepare("SELECT * FROM exams WHERE id = ?").bind(test.exam_id).first<ExamRow>();
-  if (!exam) {
-    return c.json({ success: false, error: "Parent exam not found" }, 404);
-  }
-  const targetCount = Math.max(1, Math.min(200, Number(test.question_count || exam.question_count || 20)));
-  const testNumber = String(test.test_number || exam.test_number || "Test 1").trim();
-  const customPrompt = String(
-    exam.ai_prompt || test.prompt_used || exam.generation_prompt || exam.custom_prompt_notes || ""
-  ).trim();
-  try {
-    const data = await runGeneration(c.env, exam, targetCount, testNumber, customPrompt, "regenerate", undefined, user, {
-      forceStatus: "draft",
-    });
-    await purgeEdgeCache(c, ["/api/generated-tests", "/api/exams"]);
-    return c.json({ success: true, data });
-  } catch (err: any) {
-    if (err instanceof GenerationBusyError) {
-      return c.json({ success: false, error: err.message, code: "GENERATION_BUSY" }, 409);
-    }
-    const provider = err instanceof GeminiProviderError;
-    return c.json(
-      {
-        success: false,
-        error: provider ? err.userFacingMessage : "Regeneration failed. Check Incidents Board and retry.",
-        code: provider ? err.code : "GENERATION_FAILED",
-      },
-      provider ? 502 : 500
-    );
-  }
+  return retiredAiEndpointResponse(c, "Server-side AI test regeneration");
 });

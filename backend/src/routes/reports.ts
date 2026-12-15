@@ -3,7 +3,7 @@
 // ============================================================================
 
 import { Hono } from "hono";
-import { parseAndValidateQuestions } from "../ai/generator";
+import { parseAndValidateQuestions } from "../util/questionValidation";
 import { getAdminPermissions } from "../auth";
 import { requireAdmin, requireAnyPermission, requirePermission } from "../middleware/authMiddleware";
 import { checkRateLimit } from "../middleware/rateLimiter";

@@ -42,28 +42,6 @@ export function getUtcMonthDetails(yearMonth: string): { startMs: number; endMs:
   return { startMs, endMs, displayName };
 }
 
-export async function trackGeminiCall(db: D1Database, success: boolean, nowMs: number = Date.now()): Promise<void> {
-  const ym = getUtcYearMonth(new Date(nowMs));
-  const successVal = success ? 1 : 0;
-  const failVal = success ? 0 : 1;
-
-  await db.prepare(`
-    INSERT INTO api_usage_monthly (
-      year_month,
-      gemini_calls,
-      gemini_successful_calls,
-      gemini_failed_calls,
-      first_recorded_at,
-      last_updated_at
-    ) VALUES (?1, 1, ?2, ?3, ?4, ?4)
-    ON CONFLICT(year_month) DO UPDATE SET
-      gemini_calls = gemini_calls + 1,
-      gemini_successful_calls = gemini_successful_calls + ?2,
-      gemini_failed_calls = gemini_failed_calls + ?3,
-      last_updated_at = ?4
-  `).bind(ym, successVal, failVal, nowMs).run();
-}
-
 /** Failed/malformed aggregates must never impersonate confirmed zero usage. */
 function requireUsageCount(value: unknown): number {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {

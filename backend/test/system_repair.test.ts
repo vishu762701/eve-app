@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync, readdirSync } from 'node:fs';
 import { Hono } from 'hono';
-import { parseAndValidateQuestions, generateQuestions } from '../src/ai/generator';
+import { parseAndValidateQuestions } from '../src/util/questionValidation';
 import { generatedTestRoutes } from '../src/routes/generatedTests';
 import { bannerRoutes } from '../src/routes/banners';
 import { examRoutes, validSyllabusPdf, safeSyllabusFilename } from '../src/routes/exams';
@@ -12,8 +12,6 @@ import { adminRoutes } from '../src/routes/admin';
 import { questionRoutes } from '../src/routes/questions';
 import { monitoringRoutes } from '../src/routes/monitoring';
 import { operationMonitor } from '../src/middleware/operationMonitor';
-import { runGeneration } from '../src/services/generation';
-import { handleScheduledTestGeneration } from '../src/cron/scheduledTestGeneration';
 import worker from '../src/index';
 
 const TEST_OWNER_EMAIL = 'owner@eve.test';
@@ -55,7 +53,7 @@ class LocalD1 {
   count(table: string) { return Number(this.sqlite.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get()!.n); }
 }
 const q = (i = 0) => ({ questionText: `Question ${i}`, optionA: 'one', optionB: 'two', optionC: 'three', optionD: 'four', correctAnswer: 'B', explanation: 'Two is correct.' });
-const envFor = (DB: LocalD1) => ({ DB, GEMINI_API_KEY: 'test-only-key', GEMINI_MODEL: 'test-model', GEMINI_FALLBACK_MODELS: 'test-model', FIREBASE_PROJECT_ID: 'test-project', OWNER_EMAILS: TEST_OWNER_EMAIL }) as any;
+const envFor = (DB: LocalD1) => ({ DB, FIREBASE_PROJECT_ID: 'test-project', OWNER_EMAILS: TEST_OWNER_EMAIL }) as any;
 function harness(db: LocalD1, admin = false, overrides: Record<string, unknown> = {}) {
   const app = new Hono();
   app.use('*', operationMonitor);
@@ -74,85 +72,14 @@ function seed(db: LocalD1, n = 3, status = 'published') {
   db.sqlite.prepare('INSERT INTO generated_tests (id, exam_id, exam_name, test_number, title, generated_at, status, question_count, questions_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run('test', 'exam', 'Exam', 'Test 1', 'Exam Test 1', Date.now(), status, n, JSON.stringify(Array.from({ length: n }, (_, i) => q(i))));
 }
 const picks = (n = 3) => ({ examId: 'exam__test', clientAttemptId: 'attempt-one', answers: Array.from({ length: n }, (_, i) => ({ questionId: `test_${i}`, selected: i === 0 ? 'B' : i === 1 ? 'A' : '', number: i + 1, timeTakenSeconds: 1 })) });
-const ai = (questions: any[]) => new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(questions) }] } }] }), { status: 200 });
-
 for (const [label, value] of [['malformed', 'broken'], ['empty', '[]'], ['invalid answer', JSON.stringify([{ ...q(), correctAnswer: '9' }])], ['duplicates', JSON.stringify([q(), q()])], ['missing fields', '[{"questionText":"Missing"}]'], ['duplicate options', JSON.stringify([{ ...q(), optionB: 'one' }])]]) test(`real parser rejects ${label}`, () => assert.throws(() => parseAndValidateQuestions(value)));
 test('real parser accepts fences and recognized answer aliases', () => assert.equal(parseAndValidateQuestions('```json\n' + JSON.stringify([{ ...q(), correctAnswer: '2' }]) + '\n```')[0].correctAnswer, 'B'));
-test('generation completes more than three chunks and attaches abort deadline', async () => {
-  let i = 0;
-  assert.equal((await generateQuestions(envFor(new LocalD1()), 'Exam', '', 40, '', async (_url, options) => { assert.ok(options?.signal); return ai(Array.from({ length: 10 }, () => q(i++))); })).length, 40);
-});
-test('partial and repeated AI output never publish incomplete tests', async () => assert.rejects(generateQuestions(envFor(new LocalD1()), 'Exam', '', 20, '', async () => ai([q()])), /No test was published/));
-test('network timeout produces retryable provider error', async () => assert.rejects(generateQuestions(envFor(new LocalD1()), 'Exam', '', 1, '', async (_url, options) => { assert.ok(options?.signal); throw new DOMException('timeout', 'TimeoutError'); }), (e: any) => e.code === 'NETWORK_ERROR' && e.isTransient));
-test('generation database failure rolls back publication and tracks failure', async () => {
-  const db = new LocalD1(); db.failPattern = 'INSERT INTO generated_tests'; const original = globalThis.fetch; globalThis.fetch = async () => ai([q()]);
-  try { await assert.rejects(runGeneration(envFor(db), { id: 'exam', exam_name: 'Exam' } as any, 1, 'Test 1', '', 'manual')); } finally { globalThis.fetch = original; }
-  assert.equal(db.count('generated_tests'), 0); assert.equal(db.sqlite.prepare('SELECT status FROM generation_jobs').get()!.status, 'failed');
-});
-test('generation validates counts, deduplicates request keys and rejects concurrent lease', async () => {
-  const db = new LocalD1(); const request = harness(db, true);
-  assert.equal((await request('/api/generated-tests/generate-now', { examId: 'exam', questionCount: 'bad' })).status, 400);
-  const original = globalThis.fetch; globalThis.fetch = async () => ai([q()]);
-  try {
-    const body = { examId: 'exam', questionCount: 1, requestId: 'generate-one' };
-    const a = await (await request('/api/generated-tests/generate-now', body)).json(); const b = await (await request('/api/generated-tests/generate-now', body)).json();
-    assert.equal(a.success, true); assert.equal(a.data.testId, b.data.testId);
-    db.sqlite.exec("UPDATE exams SET generating_lock_until = 9999999999999 WHERE id = 'exam'");
-    assert.equal((await request('/api/generated-tests/generate-now', { examId: 'exam', questionCount: 1 })).status, 409);
-  } finally { globalThis.fetch = original; }
-  assert.equal(db.count('generated_tests'), 1);
-});
-
-test('Generate Now commits one test, job, log and admin audit with idempotent retry', async () => {
-  const db = new LocalD1(); const request = harness(db, true);
-  const original = globalThis.fetch; globalThis.fetch = async () => ai([q()]);
-  try {
-    const body = { examId: 'exam', questionCount: 1, testNumber: 'Test 1', requestId: 'once-with-audit' };
-    const first = await request('/api/generated-tests/generate-now', body);
-    assert.equal(first.status, 200);
-    const data = (await first.json()).data;
-    assert.ok(data.testId && data.jobId);
-    assert.equal(data.questionCount, 1);
-    assert.equal(db.count('generated_tests'), 1);
-    assert.equal(db.count('generation_logs'), 1);
-    assert.equal(Number(db.sqlite.prepare("SELECT COUNT(*) AS n FROM admin_audit_log WHERE action_type='GENERATE_NOW_TRIGGERED'").get()!.n), 1);
-    const second = (await (await request('/api/generated-tests/generate-now', body)).json()).data;
-    assert.equal(second.testId, data.testId);
-    assert.equal(db.count('generated_tests'), 1);
-    assert.equal(Number(db.sqlite.prepare("SELECT COUNT(*) AS n FROM admin_audit_log WHERE action_type='GENERATE_NOW_TRIGGERED'").get()!.n), 1);
-  } finally { globalThis.fetch = original; }
-});
-test('replaced generation lease immediately before D1 batch cannot publish a test', async () => {
-  const db = new LocalD1(); const original = globalThis.fetch; globalThis.fetch = async () => ai([q()]);
-  db.beforeBatch = () => {
-    db.beforeBatch = null;
-    db.sqlite.exec("UPDATE exams SET generating_lock_until = 0 WHERE id='exam'");
-  };
-  try {
-    await assert.rejects(runGeneration(envFor(db), { id: 'exam', exam_name: 'Exam' } as any,
-      1, 'Test 1', '', 'scheduled'), /not fully acknowledged/);
-  } finally { globalThis.fetch = original; }
-  assert.equal(db.count('generated_tests'), 0);
-  assert.equal(db.count('generation_logs'), 0);
-  assert.equal(db.sqlite.prepare('SELECT status FROM generation_jobs').get()!.status, 'failed');
-});
-test('missing manual audit migration rolls publication back before success response', async () => {
-  const db = new LocalD1(); const request = harness(db, true);
-  db.sqlite.exec('DROP TABLE admin_audit_log');
-  const original = globalThis.fetch; globalThis.fetch = async () => ai([q()]);
-  try {
-    const response = await request('/api/generated-tests/generate-now',
-      { examId: 'exam', questionCount: 1, requestId: 'missing-audit' });
-    assert.equal(response.status, 500);
-    assert.equal((await response.json()).success, false);
-  } finally { globalThis.fetch = original; }
-  assert.equal(db.count('generated_tests'), 0);
-  assert.equal(db.count('generation_logs'), 0);
-  assert.equal(db.sqlite.prepare('SELECT status FROM generation_jobs').get()!.status, 'failed');
-});
-
-test('analytics viewers cannot retry generation without generation permission', async () => {
+test('retired generate-now and job retry routes return 410 Gone for permitted admins while blocking unpermitted callers with 403', async () => {
   const db = new LocalD1();
+  const adminReq = harness(db, true);
+  assert.equal((await adminReq('/api/generated-tests/generate-now', { examId: 'exam', questionCount: 1 })).status, 410);
+  assert.equal((await adminReq('/api/generated-tests/generate', { examId: 'exam', questionCount: 1 })).status, 410);
+
   const email = 'readonly-monitor@example.test';
   db.sqlite.prepare('INSERT INTO admins (email, created_at) VALUES (?, ?)').run(email, 1);
   db.sqlite.prepare('INSERT INTO admin_rights (email, rights, updated_at) VALUES (?, ?, ?)')
@@ -167,14 +94,9 @@ test('analytics viewers cannot retry generation without generation permission', 
   assert.equal((await app.request('/api/admin/system/operations', {}, env)).status, 200);
   const retry = () => app.request('/api/admin/system/jobs/missing/retry', { method: 'POST' }, env);
   assert.equal((await retry()).status, 403);
-  assert.equal(db.count('generation_jobs'), 0);
   db.sqlite.prepare('UPDATE admin_rights SET rights = ? WHERE email = ?')
     .run(JSON.stringify(['view_analytics_logs', 'manage_generated_tests']), email);
-  // A permitted caller reaches the real job lookup without starting an AI request.
-  assert.equal((await retry()).status, 404);
-  db.sqlite.prepare('UPDATE admin_rights SET rights = ? WHERE email = ?')
-    .run(JSON.stringify(['manage_generated_tests']), email);
-  assert.equal((await retry()).status, 404);
+  assert.equal((await retry()).status, 410);
   db.sqlite.prepare('UPDATE admin_rights SET rights = ? WHERE email = ?')
     .run(JSON.stringify(['manage_exams']), email);
   assert.equal((await retry()).status, 403);
@@ -235,27 +157,15 @@ test('dashboard returns real aggregates, submission activity, safe failures and 
   assert.ok(!JSON.stringify(result).includes('private-token')); assert.ok(!JSON.stringify(result).includes('selected'));
   assert.equal((await admin('/api/admin/system/operations?offset=-1')).status, 400);
 });
-test('health distinguishes schema failure, unavailable Firebase and configured-only AI', async () => {
+test('health distinguishes schema failure, unavailable Firebase and retired AI', async () => {
   const db = new LocalD1(); const admin = harness(db, true); db.sqlite.exec('DROP TABLE generation_jobs'); const original = globalThis.fetch; globalThis.fetch = async () => { throw new Error('offline'); };
-  try { const data = (await (await admin('/api/admin/system/health')).json()).data; assert.equal(data.database.status, 'degraded'); assert.equal(data.firebase.status, 'unavailable'); assert.equal(data.ai.status, 'configured'); assert.equal(data.r2.status, 'unconfigured'); } finally { globalThis.fetch = original; }
+  try { const data = (await (await admin('/api/admin/system/health')).json()).data; assert.equal(data.database.status, 'degraded'); assert.equal(data.firebase.status, 'unavailable'); assert.equal(data.ai.status, 'retired'); assert.equal(data.r2.status, 'unconfigured'); } finally { globalThis.fetch = original; }
 });
 
 test('queued submission cannot be reassigned by an account switch', async () => {
   const db = new LocalD1(); seed(db); const request = harness(db);
   assert.equal((await request('/api/attempts/submit', { ...picks(), expectedUid: 'other-student' })).status, 403);
   assert.equal(db.count('attempts'), 0);
-});
-test('generation monitor shows committed counts and only retries retryable jobs', async () => {
-  const db = new LocalD1(); const request = harness(db, true); const original = globalThis.fetch; globalThis.fetch = async () => ai([q()]);
-  try {
-    await runGeneration(envFor(db), { id: 'exam', exam_name: 'Exam' } as any, 1, 'Test 1', '', 'manual');
-    const jobs = (await (await request('/api/admin/system/operations')).json()).data.jobs;
-    assert.equal(jobs[0].status, 'success'); assert.equal(jobs[0].generated_count, 1); assert.ok(jobs[0].completed_at >= jobs[0].started_at);
-    assert.equal((await request(`/api/admin/system/jobs/${jobs[0].id}/retry`, {})).status, 409);
-    db.sqlite.exec("UPDATE generation_jobs SET status = 'failed', retryable = 1, failed_count = 1");
-    assert.equal((await request(`/api/admin/system/jobs/${jobs[0].id}/retry`, {})).status, 200);
-    assert.equal(db.count('generation_jobs'), 2);
-  } finally { globalThis.fetch = original; }
 });
 
 test('real Firebase signature verification rejects expired/forged JWTs and unverified admin email', async () => {
@@ -421,25 +331,6 @@ test('reopening a saved session after a lost successful response does not start 
   assert.equal(db.count('attempt_sessions'), 0); assert.equal(db.count('attempts'), 1);
   const next = (await (await request('/api/attempts/start', { examId: 'exam__test' })).json()).data;
   assert.notEqual(next.clientAttemptId, started.clientAttemptId);
-});
-
-
-test('an expired generation job becomes retryable before its repeated request key is rejected', async () => {
-  const db = new LocalD1();
-  db.sqlite.prepare("INSERT INTO generation_jobs (id, exam_id, exam_name, source, requested_count, status, started_at, request_key) VALUES ('stale', 'exam', 'Exam', 'scheduled', 1, 'running', ?, 'same-key')").run(Date.now() - 241000);
-  await assert.rejects(runGeneration(envFor(db), { id: 'exam', exam_name: 'Exam' } as any, 1, 'Test 1', '', 'scheduled', 'same-key'));
-  const job = db.sqlite.prepare("SELECT * FROM generation_jobs WHERE id = 'stale'").get()!;
-  assert.equal(job.status, 'failed'); assert.equal(job.retryable, 1); assert.equal(job.error_category, 'TIMEOUT');
-});
-
-
-test('scheduled cleanup expires orphaned jobs even when automatic generation is disabled', async () => {
-  const db = new LocalD1(); const old = Date.now() - 241000;
-  db.sqlite.prepare("INSERT INTO generation_jobs (id, exam_id, exam_name, source, requested_count, status, started_at) VALUES ('orphan', 'exam', 'Exam', 'manual', 1, 'running', ?)").run(old);
-  db.sqlite.prepare("UPDATE exams SET last_generation_status = 'running', generating_lock_until = ? WHERE id = 'exam'").run(old + 240000);
-  await handleScheduledTestGeneration({} as any, envFor(db), {} as any);
-  assert.equal(db.sqlite.prepare('SELECT status FROM generation_jobs').get()!.status, 'failed');
-  assert.equal(db.sqlite.prepare('SELECT last_generation_status FROM exams').get()!.last_generation_status, 'failed');
 });
 
 

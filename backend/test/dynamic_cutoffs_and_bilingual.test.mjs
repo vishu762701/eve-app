@@ -1,7 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Hono } from "hono";
-import { buildPrompt } from "../src/ai/generator.ts";
 import { examRoutes } from "../src/routes/exams.ts";
 import { computeDynamicCategoryCutoffs, leaderboardRoutes } from "../src/routes/leaderboard.ts";
 import { isolatedD1 } from "./support/sqliteD1.mjs";
@@ -141,11 +140,7 @@ test("GET /api/leaderboard/stats returns live category auto-cutoffs and POST /ap
   });
 });
 
-test("buildPrompt defaults unset language to bilingual and share-sub-exams copies parent syllabus cleanly", async () => {
-  const prompt = buildPrompt("RPSC 1st Grade", "Indian History", 50, "");
-  assert.ok(prompt.includes("Bilingual (English + Hindi)"));
-  assert.ok(prompt.includes("questionTextHi"));
-
+test("share-sub-exams copies parent syllabus cleanly and defaults unset language to bilingual", async () => {
   await isolatedD1(async ({ db }) => {
     await db
       .prepare("INSERT INTO admins (email, role, custom_title, added_by, added_at) VALUES (?, 'owner', 'Owner', ?, ?)")
