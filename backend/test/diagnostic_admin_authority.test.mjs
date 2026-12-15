@@ -19,11 +19,12 @@ test("diagnostics require signed Firebase identity, verified email, D1 membershi
     new Response(JSON.stringify({ keys: [jwk] }), { headers: { "Cache-Control": "max-age=300" } }));
 
   const token = async (claims = {}) => {
+    const now = Math.floor(Date.now() / 1000);
     const header = Buffer.from(JSON.stringify({ alg: "RS256", kid: jwk.kid })).toString("base64url");
     const payload = Buffer.from(JSON.stringify({
       iss: "https://securetoken.google.com/test-project",
       aud: "test-project", sub: "diag-user", email, email_verified: true,
-      exp: Math.floor(Date.now() / 1000) + 3600, ...claims,
+      iat: now, auth_time: now, exp: now + 3600, ...claims,
     })).toString("base64url");
     const signature = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", pair.privateKey,
       new TextEncoder().encode(header + "." + payload));
@@ -74,5 +75,15 @@ test("diagnostics require signed Firebase identity, verified email, D1 membershi
     const withKey = await request({ "X-Diagnostic-Key": env.DIAGNOSTIC_KEY });
     assert.equal(withKey.status, 200);
     assert.equal(JSON.stringify(await withKey.json()).includes(env.DIAGNOSTIC_KEY), false);
+
+    // Disabled admin accounts must fail closed on diagnostic endpoints just like /api/admin/*
+    sqlite.prepare(
+      "INSERT INTO users (id, email, display_name, dob, category, disabled, created_at, last_active) VALUES (?, ?, ?, '', 'General', 1, 1, 1)"
+    ).run("diag-user", email, "Disabled Admin");
+    assert.equal((await request({ Authorization: "Bearer " + verified })).status, 401,
+      "Disabled admin account must be rejected on diagnostic endpoints");
+    sqlite.prepare("UPDATE users SET disabled = 0 WHERE id = ?").run("diag-user");
+    assert.equal((await request({ Authorization: "Bearer " + verified })).status, 200,
+      "Re-enabled admin account restores diagnostic access");
   } finally { sqlite.close(); }
 });

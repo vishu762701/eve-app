@@ -16,6 +16,8 @@ export interface Env {
   GEMINI_FALLBACK_MODELS?: string;
   DIAGNOSTIC_KEY?: string;           // Cloudflare secret or environment variable
   EVE_MCP_SECRET?: string;           // Dedicated Cloudflare secret for /mcp remote MCP server
+  FIREBASE_WEB_API_KEY?: string;     // Optional Firebase Web API key for /oauth/authorize sign-in UI
+  MCP_OAUTH_CSRF_SECRET?: string;    // Optional dedicated HMAC secret for OAuth consent CSRF tokens
   PREMIUM_WEBHOOK_SECRET?: string;   // Cloudflare Worker secret; required to accept payments
   PREMIUM_SANDBOX_ENABLED?: string; // Explicit "true" only on isolated admin test environments
   TELEGRAM_BOT_TOKEN?: string;      // Cloudflare Worker secret for Telegram Media Vault & emoji import

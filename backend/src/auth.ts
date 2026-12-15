@@ -236,18 +236,33 @@ export function peekJwtAlgorithm(token: string): string {
   }
 }
 
+const FIREBASE_CLOCK_SKEW_SECONDS = 60;
+
+function parseFirebaseNumericClaim(value: unknown, claimName: string): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+    throw new Error(`Invalid or missing token ${claimName} claim`);
+  }
+  return value;
+}
+
 export async function verifyFirebaseIdToken(token: string, projectId: string): Promise<AuthUser> {
+  if (typeof token !== "string") {
+    throw new Error("Invalid token format");
+  }
   const parts = token.split(".");
   if (parts.length !== 3) {
     throw new Error("Invalid token format");
   }
 
   const [headerB64, payloadB64, signatureB64] = parts;
-  const header = base64UrlDecodeJson<{ kid: string; alg: string }>(headerB64);
-  if (header.alg !== "RS256") {
-    throw new Error(`Unsupported algorithm: ${header.alg}`);
+  const header = base64UrlDecodeJson<{ kid?: unknown; alg?: unknown }>(headerB64);
+  if (!header || typeof header !== "object" || Array.isArray(header)) {
+    throw new Error("Invalid token header");
   }
-  if (!header.kid) {
+  if (header.alg !== "RS256") {
+    throw new Error(`Unsupported algorithm: ${String(header.alg || "unknown")}`);
+  }
+  if (typeof header.kid !== "string" || !header.kid.trim()) {
     throw new Error("Token header missing kid");
   }
 
@@ -288,58 +303,83 @@ export async function verifyFirebaseIdToken(token: string, projectId: string): P
   }
 
   const payload = base64UrlDecodeJson<{
-    iss: string;
-    aud: string;
-    sub: string;
-    exp: number;
-    email?: string;
-    email_verified?: boolean;
-    name?: string;
+    iss?: unknown;
+    aud?: unknown;
+    sub?: unknown;
+    exp?: unknown;
+    iat?: unknown;
+    auth_time?: unknown;
+    email?: unknown;
+    email_verified?: unknown;
+    name?: unknown;
     firebase?: {
       identities?: {
-        email?: string[];
+        email?: unknown[];
       };
     };
   }>(payloadB64);
 
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    throw new Error("Invalid token payload");
+  }
+
   const nowSeconds = Math.floor(Date.now() / 1000);
-  // Allow 60 seconds of clock skew tolerance
-  if (!Number.isFinite(payload.exp) || payload.exp < nowSeconds - 60) {
+  // Allow 60 seconds of clock skew tolerance across exp, iat, and auth_time.
+  if (typeof payload.exp !== "number" || !Number.isFinite(payload.exp) || payload.exp <= 0) {
+    throw new Error("Token expired or missing valid exp claim");
+  }
+  if (payload.exp <= nowSeconds - FIREBASE_CLOCK_SKEW_SECONDS) {
     throw new Error("Token expired");
   }
 
-  const allowedProjectIds = (projectId || "eve-fb0e3")
-    .split(",")
-    .map((p) => p.trim())
-    .filter(Boolean);
-  if (!allowedProjectIds.includes("eve-fb0e3")) {
-    allowedProjectIds.push("eve-fb0e3");
-  }
-  if (!allowedProjectIds.includes("118032999217")) {
-    allowedProjectIds.push("118032999217");
+  const iat = parseFirebaseNumericClaim(payload.iat, "iat");
+  if (iat > nowSeconds + FIREBASE_CLOCK_SKEW_SECONDS) {
+    throw new Error("Token issued in the future (invalid iat claim)");
   }
 
-  if (!allowedProjectIds.includes(payload.aud)) {
-    throw new Error(`Invalid audience: expected one of [${allowedProjectIds.join(", ")}], got ${payload.aud}`);
+  const authTime = parseFirebaseNumericClaim(payload.auth_time, "auth_time");
+  if (authTime > nowSeconds + FIREBASE_CLOCK_SKEW_SECONDS) {
+    throw new Error("Token authentication time is in the future (invalid auth_time claim)");
   }
 
-  const validIssuer = allowedProjectIds.some(
-    (pid) => payload.iss === `https://securetoken.google.com/${pid}`
-  );
-  if (!validIssuer) {
-    throw new Error(`Invalid issuer: got ${payload.iss}`);
+  const configuredProjectId =
+    typeof projectId === "string" && projectId.trim().length > 0
+      ? projectId.trim()
+      : "eve-fb0e3";
+  if (/^\d+$/.test(configuredProjectId)) {
+    throw new Error("Invalid Firebase project ID configuration");
   }
 
-  if (!payload.sub || typeof payload.sub !== "string") {
+  if (typeof payload.aud !== "string" || payload.aud !== configuredProjectId) {
+    throw new Error(`Invalid audience: expected ${configuredProjectId}, got ${String(payload.aud)}`);
+  }
+
+  const expectedIssuer = `https://securetoken.google.com/${configuredProjectId}`;
+  if (typeof payload.iss !== "string" || payload.iss !== expectedIssuer) {
+    throw new Error(`Invalid issuer: expected ${expectedIssuer}, got ${String(payload.iss)}`);
+  }
+
+  if (typeof payload.sub !== "string" || payload.sub.trim().length === 0) {
     throw new Error("Invalid subject in token");
   }
 
-  const email = (payload.email || payload.firebase?.identities?.email?.[0] || "").toLowerCase().trim();
+  const rawEmail =
+    typeof payload.email === "string"
+      ? payload.email
+      : typeof payload.firebase?.identities?.email?.[0] === "string"
+        ? payload.firebase.identities.email[0]
+        : "";
+  const email = rawEmail.toLowerCase().trim();
+
+  const displayName =
+    typeof payload.name === "string" && payload.name.length > 0
+      ? payload.name
+      : "Student";
 
   return {
     uid: payload.sub,
     email,
-    displayName: payload.name || "Student",
+    displayName,
     emailVerified: payload.email_verified === true,
     isAdmin: false, // D1 membership, resolved by middleware, alone grants admin authority.
   };
