@@ -1569,7 +1569,9 @@ test("Google Gemini DCR, PKCE validation, Persistent Linking refresh, and author
 });
 
 test("Google Gemini long OAuth state (>512 chars) renders consent page instead of 302 error", async () => {
-  const { env } = createOAuthTestEnv();
+  const { sqlite, d1 } = isolatedD1();
+  seedData(sqlite);
+  const env = makeEnv(d1);
   const redirectUri = "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-a13b9dd84672ff1e2b84f21b";
 
   const regRes = await worker.fetch(
