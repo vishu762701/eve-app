@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import workerMod from "../src/index.ts";
 const worker = workerMod.default ?? workerMod;
-import { sha256Base64Url } from "../src/mcp/mcpOAuth.ts";
+import { OAUTH_RATE_LIMITS, sha256Base64Url } from "../src/mcp/mcpOAuth.ts";
 import { isolatedD1 } from "./support/sqliteD1.mjs";
 
 const ORIGIN = "https://eve-backend.anyqueairdrop.workers.dev";
@@ -103,6 +103,15 @@ function seedData(sqlite) {
     now
   );
 
+  // Admin without a `users` profile row (must still be allowed)
+  sqlite.prepare("INSERT INTO admins (email, created_at) VALUES (?, ?)").run("noprofile@eve.app", now);
+  sqlite.prepare("INSERT INTO admin_rights (email, rights, custom_title, updated_at) VALUES (?, ?, ?, ?)").run(
+    "noprofile@eve.app",
+    JSON.stringify(["manage_exams", "manage_generated_tests"]),
+    "Content Admin",
+    now
+  );
+
   sqlite.prepare("INSERT INTO admins (email, created_at) VALUES (?, ?)").run("limited@eve.app", now);
   sqlite.prepare("INSERT INTO admin_rights (email, rights, custom_title, updated_at) VALUES (?, ?, ?, ?)").run(
     "limited@eve.app",
@@ -153,7 +162,48 @@ function extractCsrfAndCookie(getAuthRes, html) {
   return { csrfToken: match[1], cookiePair };
 }
 
-async function completeOAuthPkceFlow(env, { clientId, clientSecret, authMethod = "none", idToken, scope = "mcp:exams.read mcp:tests.draft" }) {
+function mockGoogleJwks(t, jwks) {
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const url = typeof input === "string" ? input : input.url;
+    if (url.startsWith("https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com")) {
+      return new Response(JSON.stringify(jwks), {
+        status: 200,
+        headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=3600" },
+      });
+    }
+    return origFetch(input, init);
+  };
+  t.after(() => {
+    globalThis.fetch = origFetch;
+  });
+}
+
+async function registerPublicClient(env, ip = "203.0.113.10") {
+  const regRes = await worker.fetch(
+    new Request(`${ORIGIN}/oauth/register`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "CF-Connecting-IP": ip,
+      },
+      body: JSON.stringify({
+        client_name: "Gemini Developer Mode",
+        redirect_uris: [REDIRECT_URI],
+        token_endpoint_auth_method: "none",
+      }),
+    }),
+    env,
+    {}
+  );
+  assert.equal(regRes.status, 201);
+  return regRes.json();
+}
+
+async function completeOAuthPkceFlow(
+  env,
+  { clientId, clientSecret, authMethod = "none", idToken, scope = "mcp:exams.read mcp:tests.draft", ip = "203.0.113.10" }
+) {
   const codeVerifier = "verifier_abcdefghijklmnopqrstuvwxyz_0123456789_ABCDEF";
   const codeChallenge = await sha256Base64Url(codeVerifier);
   const state = "state_random_12345678";
@@ -167,7 +217,11 @@ async function completeOAuthPkceFlow(env, { clientId, clientSecret, authMethod =
   authUrl.searchParams.set("code_challenge_method", "S256");
   authUrl.searchParams.set("scope", scope);
 
-  const getRes = await worker.fetch(new Request(authUrl.toString()), env, {});
+  const getRes = await worker.fetch(
+    new Request(authUrl.toString(), { headers: { "CF-Connecting-IP": ip } }),
+    env,
+    {}
+  );
   assert.equal(getRes.status, 200);
   const html = await getRes.text();
   const { csrfToken, cookiePair } = extractCsrfAndCookie(getRes, html);
@@ -192,6 +246,7 @@ async function completeOAuthPkceFlow(env, { clientId, clientSecret, authMethod =
       headers: {
         "Content-Type": "application/x-www-form-urlencoded",
         Cookie: cookiePair,
+        "CF-Connecting-IP": ip,
       },
       body: form.toString(),
     }),
@@ -211,7 +266,10 @@ async function completeOAuthPkceFlow(env, { clientId, clientSecret, authMethod =
     redirect_uri: REDIRECT_URI,
     code_verifier: codeVerifier,
   });
-  const tokenHeaders = { "Content-Type": "application/x-www-form-urlencoded" };
+  const tokenHeaders = {
+    "Content-Type": "application/x-www-form-urlencoded",
+    "CF-Connecting-IP": ip,
+  };
   if (authMethod === "client_secret_basic") {
     tokenHeaders["Authorization"] = `Basic ${btoa(`${encodeURIComponent(clientId)}:${encodeURIComponent(clientSecret)}`)}`;
   } else {
@@ -276,7 +334,6 @@ test("Dynamic Client Registration enforces Google redirect URI allowlist and has
   seedData(sqlite);
   const env = makeEnv(d1);
 
-  // Reject arbitrary external redirect_uri
   const badRedirect = await worker.fetch(
     new Request(`${ORIGIN}/oauth/register`, {
       method: "POST",
@@ -291,7 +348,6 @@ test("Dynamic Client Registration enforces Google redirect URI allowlist and has
   );
   assert.equal(badRedirect.status, 400);
 
-  // Accept valid confidential registration on sandbox googleusercontent.com
   const regRes = await worker.fetch(
     new Request(`${ORIGIN}/oauth/register`, {
       method: "POST",
@@ -320,40 +376,10 @@ test("OAuth 2.1 end-to-end: Firebase Admin auth, PKCE S256, code replay, refresh
   seedData(sqlite);
   const env = makeEnv(d1);
   const { jwks, signIdToken } = await createTestFirebaseRsa();
+  mockGoogleJwks(t, jwks);
 
-  const origFetch = globalThis.fetch;
-  globalThis.fetch = async (input, init) => {
-    const url = typeof input === "string" ? input : input.url;
-    if (url.startsWith("https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com")) {
-      return new Response(JSON.stringify(jwks), {
-        status: 200,
-        headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=3600" },
-      });
-    }
-    return origFetch(input, init);
-  };
-  t.after(() => {
-    globalThis.fetch = origFetch;
-  });
+  const { client_id: clientId } = await registerPublicClient(env);
 
-  // 1. Register public PKCE client
-  const regRes = await worker.fetch(
-    new Request(`${ORIGIN}/oauth/register`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        client_name: "Gemini Developer Mode",
-        redirect_uris: [REDIRECT_URI],
-        token_endpoint_auth_method: "none",
-      }),
-    }),
-    env,
-    {}
-  );
-  assert.equal(regRes.status, 201);
-  const { client_id: clientId } = await regRes.json();
-
-  // 2. Reject non-admin & limited-admin Firebase tokens on POST /oauth/authorize
   const codeChallenge = await sha256Base64Url("verifier_abcdefghijklmnopqrstuvwxyz_0123456789_ABCDEF");
   const getAuth = await worker.fetch(
     new Request(
@@ -393,7 +419,6 @@ test("OAuth 2.1 end-to-end: Firebase Admin auth, PKCE S256, code replay, refresh
     assert.equal(res.status, 403);
   }
 
-  // 3. Complete full PKCE flow with read-only scope first
   const ownerToken = await signIdToken({ uid: "uid-owner-1", email: "owner@eve.app", emailVerified: true });
   const readFlow = await completeOAuthPkceFlow(env, {
     clientId,
@@ -403,12 +428,10 @@ test("OAuth 2.1 end-to-end: Firebase Admin auth, PKCE S256, code replay, refresh
   const readAccessToken = readFlow.tokenJson.access_token;
   assert.ok(readAccessToken.startsWith("eve_at_"));
 
-  // Verify raw code/tokens are never stored in D1
   const codeRow = sqlite.prepare("SELECT code_hash, used_at FROM mcp_oauth_codes WHERE client_id = ?").get(clientId);
   assert.ok(codeRow && codeRow.used_at !== null);
   assert.notEqual(codeRow.code_hash, readFlow.code);
 
-  // Replay authorization code -> must fail
   const replayCodeRes = await worker.fetch(
     new Request(`${ORIGIN}/oauth/token`, {
       method: "POST",
@@ -426,7 +449,6 @@ test("OAuth 2.1 end-to-end: Firebase Admin auth, PKCE S256, code replay, refresh
   );
   assert.equal(replayCodeRes.status, 400);
 
-  // Read-only OAuth token can call eve_list_exams, blocked on eve_upload_generated_test
   const listRes = await worker.fetch(
     new Request(`${ORIGIN}/mcp`, {
       method: "POST",
@@ -490,7 +512,6 @@ test("OAuth 2.1 end-to-end: Firebase Admin auth, PKCE S256, code replay, refresh
   assert.equal(blockedUploadJson.result.isError, true);
   assert.equal(JSON.parse(blockedUploadJson.result.content[0].text).code, "INSUFFICIENT_SCOPE");
 
-  // 4. Refresh token rotation + replay detection revokes token family
   const refresh1Res = await worker.fetch(
     new Request(`${ORIGIN}/oauth/token`, {
       method: "POST",
@@ -508,7 +529,6 @@ test("OAuth 2.1 end-to-end: Firebase Admin auth, PKCE S256, code replay, refresh
   const refresh1Json = await refresh1Res.json();
   assert.notEqual(refresh1Json.refresh_token, readFlow.tokenJson.refresh_token);
 
-  // Replaying old refresh token revokes the entire family
   const replayRefreshRes = await worker.fetch(
     new Request(`${ORIGIN}/oauth/token`, {
       method: "POST",
@@ -539,7 +559,6 @@ test("OAuth 2.1 end-to-end: Firebase Admin auth, PKCE S256, code replay, refresh
   );
   assert.equal(revokedMcpRes.status, 401);
 
-  // 5. Full scope flow + draft upload + revocation
   const fullFlow = await completeOAuthPkceFlow(env, {
     clientId,
     idToken: ownerToken,
@@ -610,7 +629,6 @@ test("OAuth 2.1 end-to-end: Firebase Admin auth, PKCE S256, code replay, refresh
   const uploadData = JSON.parse(uploadJson.result.content[0].text);
   assert.equal(uploadData.status, "draft");
 
-  // Revoke token -> /mcp returns 401
   const revokeRes = await worker.fetch(
     new Request(`${ORIGIN}/oauth/revoke`, {
       method: "POST",
@@ -636,4 +654,394 @@ test("OAuth 2.1 end-to-end: Firebase Admin auth, PKCE S256, code replay, refresh
     {}
   );
   assert.equal(afterRevoke.status, 401);
+});
+
+test("Security fix 1: isUserDisabled fails closed on DB errors while allowing admins without a users profile row", async (t) => {
+  const { sqlite, d1 } = isolatedD1();
+  seedData(sqlite);
+  const env = makeEnv(d1);
+  const { jwks, signIdToken } = await createTestFirebaseRsa();
+  mockGoogleJwks(t, jwks);
+
+  const { client_id: clientId } = await registerPublicClient(env);
+
+  // 1. Admin without a `users` profile row is still allowed through full flow & /mcp
+  const noProfileToken = await signIdToken({ uid: "uid-noprofile-99", email: "noprofile@eve.app" });
+  const okFlow = await completeOAuthPkceFlow(env, { clientId, idToken: noProfileToken });
+  const mcpOk = await worker.fetch(
+    new Request(`${ORIGIN}/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+        Authorization: `Bearer ${okFlow.tokenJson.access_token}`,
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+    }),
+    env,
+    {}
+  );
+  assert.equal(mcpOk.status, 200);
+
+  // 2. Wrap D1 so `SELECT disabled FROM users` throws a DB error
+  let failUsersLookup = true;
+  const failingD1 = {
+    prepare(sql) {
+      if (failUsersLookup && sql.includes("SELECT disabled FROM users")) {
+        const failStmt = {
+          bind() {
+            return failStmt;
+          },
+          async first() {
+            throw new Error("D1_USERS_LOOKUP_UNAVAILABLE");
+          },
+        };
+        return failStmt;
+      }
+      return d1.prepare(sql);
+    },
+    batch(stmts) {
+      return d1.batch(stmts);
+    },
+  };
+  const failingEnv = makeEnv(failingD1);
+
+  // 2a. POST /oauth/authorize fails closed with 503
+  const codeVerifier = "verifier_failclosed_0123456789_abcdefghijklmnopqrstuvwxyz";
+  const codeChallenge = await sha256Base64Url(codeVerifier);
+  const getAuth = await worker.fetch(
+    new Request(
+      `${ORIGIN}/oauth/authorize?response_type=code&client_id=${encodeURIComponent(clientId)}&redirect_uri=${encodeURIComponent(REDIRECT_URI)}&state=st_fail&code_challenge=${codeChallenge}&code_challenge_method=S256`
+    ),
+    failingEnv,
+    {}
+  );
+  assert.equal(getAuth.status, 200);
+  const { csrfToken, cookiePair } = extractCsrfAndCookie(getAuth, await getAuth.text());
+
+  const ownerToken = await signIdToken({ uid: "uid-owner-1", email: "owner@eve.app" });
+  const authPostRes = await worker.fetch(
+    new Request(`${ORIGIN}/oauth/authorize`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", Cookie: cookiePair },
+      body: new URLSearchParams({
+        client_id: clientId,
+        redirect_uri: REDIRECT_URI,
+        response_type: "code",
+        state: "st_fail",
+        code_challenge: codeChallenge,
+        code_challenge_method: "S256",
+        scope: "mcp:exams.read",
+        csrf_token: csrfToken,
+        firebase_id_token: ownerToken,
+        action: "approve",
+      }).toString(),
+    }),
+    failingEnv,
+    {}
+  );
+  assert.equal(authPostRes.status, 503);
+  const authPostJson = await authPostRes.json();
+  assert.equal(authPostJson.error, "server_error");
+
+  // 2b. POST /oauth/token (refresh_token) fails closed with 503 and does NOT rotate token
+  const refreshFailRes = await worker.fetch(
+    new Request(`${ORIGIN}/oauth/token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "refresh_token",
+        client_id: clientId,
+        refresh_token: okFlow.tokenJson.refresh_token,
+      }).toString(),
+    }),
+    failingEnv,
+    {}
+  );
+  assert.equal(refreshFailRes.status, 503);
+
+  // 2c. /mcp access token verification fails closed with 503
+  const mcpFailRes = await worker.fetch(
+    new Request(`${ORIGIN}/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+        Authorization: `Bearer ${okFlow.tokenJson.access_token}`,
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }),
+    }),
+    failingEnv,
+    {}
+  );
+  assert.equal(mcpFailRes.status, 503);
+});
+
+test("Security fix 2: CSRF secret hardening fails closed when both MCP_OAUTH_CSRF_SECRET and EVE_MCP_SECRET are missing", async () => {
+  const { sqlite, d1 } = isolatedD1();
+  seedData(sqlite);
+
+  // Unrelated secrets + FIREBASE_PROJECT_ID must NEVER be used as CSRF fallback
+  const noCsrfEnv = makeEnv(d1, {
+    MCP_OAUTH_CSRF_SECRET: "",
+    EVE_MCP_SECRET: "",
+    STUDENT_JWT_SECRET: "unrelated-student-secret",
+    DIAGNOSTIC_KEY: "unrelated-diag-key",
+    TELEGRAM_BOT_TOKEN: "unrelated-bot-token",
+    FIREBASE_PROJECT_ID: PROJECT_ID,
+  });
+
+  const { client_id: clientId } = await registerPublicClient(noCsrfEnv);
+  const codeChallenge = await sha256Base64Url("verifier_csrf_0123456789_abcdefghijklmnopqrstuvwxyz_A");
+
+  const getRes = await worker.fetch(
+    new Request(
+      `${ORIGIN}/oauth/authorize?response_type=code&client_id=${encodeURIComponent(clientId)}&redirect_uri=${encodeURIComponent(REDIRECT_URI)}&state=st_csrf&code_challenge=${codeChallenge}&code_challenge_method=S256`
+    ),
+    noCsrfEnv,
+    {}
+  );
+  assert.equal(getRes.status, 503);
+  const getJson = await getRes.json();
+  assert.equal(getJson.error, "server_error");
+
+  const postRes = await worker.fetch(
+    new Request(`${ORIGIN}/oauth/authorize`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        client_id: clientId,
+        redirect_uri: REDIRECT_URI,
+        response_type: "code",
+        state: "st_csrf",
+        code_challenge: codeChallenge,
+        code_challenge_method: "S256",
+        action: "approve",
+      }).toString(),
+    }),
+    noCsrfEnv,
+    {}
+  );
+  assert.equal(postRes.status, 503);
+
+  // Dedicated MCP_OAUTH_CSRF_SECRET alone succeeds even when EVE_MCP_SECRET is unset
+  const dedicatedCsrfEnv = makeEnv(d1, {
+    MCP_OAUTH_CSRF_SECRET: "dedicated-strong-csrf-secret-1234567890",
+    EVE_MCP_SECRET: "",
+  });
+  const okGet = await worker.fetch(
+    new Request(
+      `${ORIGIN}/oauth/authorize?response_type=code&client_id=${encodeURIComponent(clientId)}&redirect_uri=${encodeURIComponent(REDIRECT_URI)}&state=st_csrf_ok&code_challenge=${codeChallenge}&code_challenge_method=S256`
+    ),
+    dedicatedCsrfEnv,
+    {}
+  );
+  assert.equal(okGet.status, 200);
+});
+
+test("Security fix 3: concurrent Promise.all refresh rotation revokes entire family and failed insert rolls back cleanly", async (t) => {
+  const { sqlite, d1 } = isolatedD1();
+  seedData(sqlite);
+  const env = makeEnv(d1);
+  const { jwks, signIdToken } = await createTestFirebaseRsa();
+  mockGoogleJwks(t, jwks);
+
+  const { client_id: clientId } = await registerPublicClient(env);
+  const ownerToken = await signIdToken({ uid: "uid-owner-1", email: "owner@eve.app" });
+
+  // Part A: Simultaneous refresh requests with Promise.all
+  const flowA = await completeOAuthPkceFlow(env, { clientId, idToken: ownerToken });
+  const sharedRefreshToken = flowA.tokenJson.refresh_token;
+
+  const makeRefreshReq = () =>
+    worker.fetch(
+      new Request(`${ORIGIN}/oauth/token`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "refresh_token",
+          client_id: clientId,
+          refresh_token: sharedRefreshToken,
+        }).toString(),
+      }),
+      env,
+      {}
+    );
+
+  const [r1, r2] = await Promise.all([makeRefreshReq(), makeRefreshReq()]);
+  const statuses = [r1.status, r2.status].sort((a, b) => a - b);
+  assert.deepEqual(statuses, [200, 400]);
+
+  const winnerRes = r1.status === 200 ? r1 : r2;
+  const winnerJson = await winnerRes.json();
+
+  // Entire token family (including the newly issued winner token) must now be revoked
+  const familyRows = sqlite.prepare("SELECT revoked_at FROM mcp_oauth_tokens WHERE client_id = ?").all(clientId);
+  assert.ok(familyRows.length >= 2);
+  for (const row of familyRows) {
+    assert.ok(row.revoked_at !== null, "Every token in the replayed family must be revoked");
+  }
+
+  const winnerMcpRes = await worker.fetch(
+    new Request(`${ORIGIN}/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+        Authorization: `Bearer ${winnerJson.access_token}`,
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+    }),
+    env,
+    {}
+  );
+  assert.equal(winnerMcpRes.status, 401);
+
+  // Part B: Failure-injection test proving a failed token INSERT rolls back the old token rotation
+  const flowB = await completeOAuthPkceFlow(env, { clientId, idToken: ownerToken });
+  let injectInsertFailure = true;
+  const flakyD1 = {
+    prepare(sql) {
+      const stmt = d1.prepare(sql);
+      if (injectInsertFailure && sql.includes("INSERT INTO mcp_oauth_tokens")) {
+        const wrap = (bound) => ({
+          bind(...args) {
+            return wrap(bound.bind(...args));
+          },
+          execute() {
+            throw new Error("INJECTED_D1_INSERT_FAILURE");
+          },
+          async run() {
+            throw new Error("INJECTED_D1_INSERT_FAILURE");
+          },
+        });
+        return wrap(stmt);
+      }
+      return stmt;
+    },
+    batch(stmts) {
+      return d1.batch(stmts);
+    },
+  };
+
+  const failedRotateRes = await worker.fetch(
+    new Request(`${ORIGIN}/oauth/token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "refresh_token",
+        client_id: clientId,
+        refresh_token: flowB.tokenJson.refresh_token,
+      }).toString(),
+    }),
+    makeEnv(flakyD1),
+    {}
+  );
+  assert.equal(failedRotateRes.status, 503);
+
+  // Recovery: old refresh token must remain unrotated and usable after the rolled-back failure
+  injectInsertFailure = false;
+  const recoveredRes = await worker.fetch(
+    new Request(`${ORIGIN}/oauth/token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "refresh_token",
+        client_id: clientId,
+        refresh_token: flowB.tokenJson.refresh_token,
+      }).toString(),
+    }),
+    env,
+    {}
+  );
+  assert.equal(recoveredRes.status, 200);
+  const recoveredJson = await recoveredRes.json();
+  assert.ok(recoveredJson.access_token.startsWith("eve_at_"));
+});
+
+test("Security fix 4: D1-backed per-IP rate limiting protects /oauth/register, /oauth/authorize, /oauth/token, and /oauth/revoke", async () => {
+  const { sqlite, d1 } = isolatedD1();
+  seedData(sqlite);
+  const env = makeEnv(d1);
+
+  const ip1 = "198.51.100.10";
+  const ip2 = "198.51.100.20";
+
+  // 1. Exhaust /oauth/register limit for ip1
+  for (let i = 0; i < OAUTH_RATE_LIMITS.register.limit; i++) {
+    const res = await worker.fetch(
+      new Request(`${ORIGIN}/oauth/register`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "CF-Connecting-IP": ip1 },
+        body: JSON.stringify({
+          client_name: `Client ${i}`,
+          redirect_uris: [REDIRECT_URI],
+        }),
+      }),
+      env,
+      {}
+    );
+    assert.equal(res.status, 201);
+  }
+
+  const limitedReg = await worker.fetch(
+    new Request(`${ORIGIN}/oauth/register`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "CF-Connecting-IP": ip1 },
+      body: JSON.stringify({
+        client_name: "Over Limit",
+        redirect_uris: [REDIRECT_URI],
+      }),
+    }),
+    env,
+    {}
+  );
+  assert.equal(limitedReg.status, 429);
+  assert.ok(Number(limitedReg.headers.get("Retry-After")) >= 1);
+
+  // Confirm rate limit counter is persisted in D1 rate_limits table
+  const rlRow = sqlite.prepare("SELECT count FROM rate_limits WHERE key = ?").get(`oauth:register:ip:${ip1}`);
+  assert.ok(rlRow && rlRow.count > OAUTH_RATE_LIMITS.register.limit);
+
+  // Different IP is unaffected
+  const otherIpReg = await worker.fetch(
+    new Request(`${ORIGIN}/oauth/register`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "CF-Connecting-IP": ip2 },
+      body: JSON.stringify({
+        client_name: "Legitimate Gemini Client",
+        redirect_uris: [REDIRECT_URI],
+      }),
+    }),
+    env,
+    {}
+  );
+  assert.equal(otherIpReg.status, 201);
+
+  // 2. Verify /oauth/authorize, /oauth/token, and /oauth/revoke also enforce D1 rate limits
+  const nowSec = Math.floor(Date.now() / 1000);
+  for (const [bucket, path, method] of [
+    ["authorize", "/oauth/authorize", "GET"],
+    ["token", "/oauth/token", "POST"],
+    ["revoke", "/oauth/revoke", "POST"],
+  ]) {
+    sqlite
+      .prepare("INSERT OR REPLACE INTO rate_limits (key, count, reset_at) VALUES (?, ?, ?)")
+      .run(`oauth:${bucket}:ip:${ip1}`, OAUTH_RATE_LIMITS[bucket].limit, nowSec + 60);
+
+    const res = await worker.fetch(
+      new Request(`${ORIGIN}${path}`, {
+        method,
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          "CF-Connecting-IP": ip1,
+        },
+        ...(method === "POST" ? { body: "" } : {}),
+      }),
+      env,
+      {}
+    );
+    assert.equal(res.status, 429, `Expected 429 on ${path}`);
+    assert.ok(Number(res.headers.get("Retry-After")) >= 1);
+  }
 });

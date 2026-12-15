@@ -3,8 +3,9 @@
 // Compatible with Google Gemini Apps Developer Mode / Connected Apps
 // ============================================================================
 
-import { Hono } from "hono";
+import { Context, Hono, Next } from "hono";
 import { getAdminPermissions, verifyFirebaseIdToken } from "../auth";
+import { checkRateLimit } from "../middleware/rateLimiter";
 import { AuthUser, Env } from "../types";
 
 export const MCP_OAUTH_SCOPES = ["mcp:exams.read", "mcp:tests.draft"] as const;
@@ -17,6 +18,16 @@ const AUTH_CODE_TTL_MS = 5 * 60 * 1000; // 5 minutes
 const CSRF_TTL_MS = 15 * 60 * 1000; // 15 minutes
 const CSRF_COOKIE_NAME = "eve_mcp_oauth_csrf";
 
+// Per-IP D1 rate limits (60-second window) for public OAuth endpoints.
+// Sized to allow legitimate Gemini DCR, authorization, and refresh traffic
+// while protecting against registration spam and brute-force attacks.
+export const OAUTH_RATE_LIMITS = {
+  register: { limit: 15, windowSeconds: 60 },
+  authorize: { limit: 30, windowSeconds: 60 },
+  token: { limit: 60, windowSeconds: 60 },
+  revoke: { limit: 30, windowSeconds: 60 },
+} as const;
+
 // Default Firebase Web API key from android/TMessagesProj/google-services.json for eve-fb0e3.
 // Firebase Web API keys are public project identifiers; security is enforced server-side
 // via verifyFirebaseIdToken() + D1 admins/admin_rights checks.
@@ -27,6 +38,8 @@ const ALLOWED_GOOGLE_REDIRECT_HOSTS = new Set([
   "oauth-redirect-sandbox.googleusercontent.com",
   "oauth-redirect-test.googleusercontent.com",
 ]);
+
+type OAuthContext = Context<{ Bindings: Env; Variables: { user: AuthUser } }>;
 
 interface OAuthClientRow {
   client_id: string;
@@ -83,9 +96,9 @@ export interface VerifiedMcpOAuthToken {
 
 export interface FailedMcpOAuthToken {
   ok: false;
-  status: 401 | 403;
+  status: 401 | 403 | 503;
   error: string;
-  oauthError: "invalid_token" | "insufficient_scope";
+  oauthError?: "invalid_token" | "insufficient_scope";
 }
 
 function base64UrlEncode(bytes: Uint8Array): string {
@@ -214,35 +227,42 @@ export async function verifyAdminRightsForScopes(
   return { ok: true, isOwner: false, rights: perms.rights };
 }
 
-async function isUserDisabled(db: D1Database, uid: string): Promise<boolean> {
-  try {
-    const row = await db.prepare("SELECT disabled FROM users WHERE id = ?").bind(uid).first<{ disabled?: number }>();
-    return row?.disabled === 1;
-  } catch {
+/**
+ * Checks whether a user account is disabled in D1.
+ * Accounts without a `users` profile row are treated as not disabled (`false`).
+ * Any database lookup error is propagated so callers fail closed.
+ */
+export async function isUserDisabled(db: D1Database, uid: string): Promise<boolean> {
+  const row = await db
+    .prepare("SELECT disabled FROM users WHERE id = ?")
+    .bind(uid)
+    .first<{ disabled?: number | null }>();
+  if (!row) {
     return false;
   }
+  return Number(row.disabled) === 1;
 }
 
-function resolveCsrfSecret(env: Env): string {
-  const candidates = [
-    env.MCP_OAUTH_CSRF_SECRET,
-    env.EVE_MCP_SECRET,
-    env.STUDENT_JWT_SECRET,
-    env.DIAGNOSTIC_KEY,
-    env.TELEGRAM_BOT_TOKEN,
-    env.FIREBASE_PROJECT_ID,
-  ];
-  for (const val of candidates) {
-    if (typeof val === "string" && val.trim()) return val.trim();
-  }
-  return "eve-mcp-oauth-csrf-fallback";
+/**
+ * Resolves the HMAC secret for OAuth authorization CSRF tokens.
+ * Only accepts dedicated MCP_OAUTH_CSRF_SECRET or the strong EVE_MCP_SECRET.
+ * Fails closed (returns null) if neither is configured; never falls back to public or unrelated values.
+ */
+export function resolveCsrfSecret(
+  env: Pick<Env, "MCP_OAUTH_CSRF_SECRET" | "EVE_MCP_SECRET">
+): string | null {
+  const dedicated = typeof env.MCP_OAUTH_CSRF_SECRET === "string" ? env.MCP_OAUTH_CSRF_SECRET.trim() : "";
+  if (dedicated) return dedicated;
+  const mcpSecret = typeof env.EVE_MCP_SECRET === "string" ? env.EVE_MCP_SECRET.trim() : "";
+  if (mcpSecret) return mcpSecret;
+  return null;
 }
 
-async function signCsrfToken(env: Env, nonce: string, issuedAt: number): Promise<string> {
+async function signCsrfToken(secret: string, nonce: string, issuedAt: number): Promise<string> {
   const payload = `${nonce}.${issuedAt}`;
   const key = await crypto.subtle.importKey(
     "raw",
-    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`eve-mcp-csrf-v1:${resolveCsrfSecret(env)}`)),
+    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`eve-mcp-csrf-v1:${secret}`)),
     { name: "HMAC", hash: "SHA-256" },
     false,
     ["sign"]
@@ -251,18 +271,18 @@ async function signCsrfToken(env: Env, nonce: string, issuedAt: number): Promise
   return `${payload}.${base64UrlEncode(new Uint8Array(sig))}`;
 }
 
-async function verifyCsrfToken(env: Env, token: string, cookieValue: string | null): Promise<boolean> {
+async function verifyCsrfToken(secret: string, token: string, cookieValue: string | null): Promise<boolean> {
   if (!token || !cookieValue || !timingSafeEqualStrings(token, cookieValue)) {
     return false;
   }
   const parts = token.split(".");
   if (parts.length !== 3) return false;
-  const [nonce, issuedAtStr, sig] = parts;
+  const [nonce, issuedAtStr] = parts;
   const issuedAt = Number(issuedAtStr);
   if (!nonce || !Number.isFinite(issuedAt) || Date.now() - issuedAt > CSRF_TTL_MS || issuedAt > Date.now() + 60_000) {
     return false;
   }
-  const expected = await signCsrfToken(env, nonce, issuedAt);
+  const expected = await signCsrfToken(secret, nonce, issuedAt);
   return timingSafeEqualStrings(token, expected);
 }
 
@@ -277,6 +297,42 @@ function getCookie(request: Request, name: string): string | null {
     }
   }
   return null;
+}
+
+function getClientIp(c: OAuthContext): string {
+  const cfIp = c.req.header("cf-connecting-ip");
+  if (cfIp && cfIp.trim()) return cfIp.trim();
+  const xff = c.req.header("x-forwarded-for");
+  if (xff && xff.trim()) {
+    const first = xff.split(",")[0].trim();
+    if (first) return first;
+  }
+  return "unknown";
+}
+
+function oauthIpRateLimit(bucket: keyof typeof OAUTH_RATE_LIMITS) {
+  const { limit, windowSeconds } = OAUTH_RATE_LIMITS[bucket];
+  return async (c: OAuthContext, next: Next) => {
+    if (!c.env.DB) {
+      return oauthJsonError(503, "temporarily_unavailable", "Request protection is temporarily unavailable. Please retry.");
+    }
+    const ip = getClientIp(c);
+    const key = `oauth:${bucket}:ip:${ip}`;
+    try {
+      const { limited, retryAfter } = await checkRateLimit(c.env.DB, key, limit, windowSeconds);
+      if (limited) {
+        return oauthJsonError(
+          429,
+          "temporarily_unavailable",
+          "Too many OAuth requests. Please wait before retrying.",
+          { "Retry-After": String(retryAfter) }
+        );
+      }
+    } catch {
+      return oauthJsonError(503, "temporarily_unavailable", "Request protection is temporarily unavailable. Please retry.");
+    }
+    return next();
+  };
 }
 
 function escapeHtml(text: string): string {
@@ -492,7 +548,7 @@ function redirectWithOAuthError(redirectUri: string, state: string, error: strin
 }
 
 function oauthJsonError(
-  status: 400 | 401 | 403,
+  status: 400 | 401 | 403 | 429 | 503,
   error: string,
   errorDescription: string,
   extraHeaders: Record<string, string> = {}
@@ -601,7 +657,7 @@ export async function verifyMcpOAuthAccessToken(
   env: Env
 ): Promise<VerifiedMcpOAuthToken | FailedMcpOAuthToken> {
   if (!env.DB) {
-    return { ok: false, status: 401, oauthError: "invalid_token", error: "OAuth token store unavailable." };
+    return { ok: false, status: 503, error: "OAuth token store unavailable." };
   }
 
   const tokenHash = await sha256Hex(token);
@@ -625,7 +681,13 @@ export async function verifyMcpOAuthAccessToken(
     return { ok: false, status: 401, oauthError: "invalid_token", error: "OAuth token audience/resource mismatch." };
   }
 
-  if (await isUserDisabled(env.DB, row.user_uid)) {
+  let disabled: boolean;
+  try {
+    disabled = await isUserDisabled(env.DB, row.user_uid);
+  } catch {
+    return { ok: false, status: 503, error: "Unable to verify administrator account status. Please retry." };
+  }
+  if (disabled) {
     return { ok: false, status: 403, oauthError: "invalid_token", error: "Admin account is disabled." };
   }
 
@@ -645,6 +707,12 @@ export async function verifyMcpOAuthAccessToken(
 }
 
 export const mcpOAuthRoutes = new Hono<{ Bindings: Env; Variables: { user: AuthUser } }>();
+
+// Apply D1-backed per-IP rate limiting to public OAuth endpoints
+mcpOAuthRoutes.use("/oauth/register", oauthIpRateLimit("register"));
+mcpOAuthRoutes.use("/oauth/authorize", oauthIpRateLimit("authorize"));
+mcpOAuthRoutes.use("/oauth/token", oauthIpRateLimit("token"));
+mcpOAuthRoutes.use("/oauth/revoke", oauthIpRateLimit("revoke"));
 
 // 1. Protected Resource Metadata (RFC 9728)
 function handleProtectedResourceMetadata(requestUrl: string): Response {
@@ -900,6 +968,11 @@ async function validateAuthorizeParams(
 
 // 4. Authorization Endpoint (GET consent page)
 mcpOAuthRoutes.get("/oauth/authorize", async (c) => {
+  const csrfSecret = resolveCsrfSecret(c.env);
+  if (!csrfSecret) {
+    return oauthJsonError(503, "server_error", "OAuth authorization CSRF protection is not configured.");
+  }
+
   const origin = getRequestOrigin(c.req.url);
   const query = c.req.query();
   const validated = await validateAuthorizeParams(c.env.DB, origin, query);
@@ -910,7 +983,7 @@ mcpOAuthRoutes.get("/oauth/authorize", async (c) => {
     return oauthJsonError(400, validated.error, validated.description);
   }
 
-  const csrfToken = await signCsrfToken(c.env, generateOpaqueToken("csrf_", 16), Date.now());
+  const csrfToken = await signCsrfToken(csrfSecret, generateOpaqueToken("csrf_", 16), Date.now());
   const isHttps = new URL(c.req.url).protocol === "https:";
   const cookieFlags = [
     `${CSRF_COOKIE_NAME}=${encodeURIComponent(csrfToken)}`,
@@ -950,6 +1023,11 @@ mcpOAuthRoutes.get("/oauth/authorize", async (c) => {
 
 // 5. Authorization Endpoint (POST consent submission)
 mcpOAuthRoutes.post("/oauth/authorize", async (c) => {
+  const csrfSecret = resolveCsrfSecret(c.env);
+  if (!csrfSecret) {
+    return oauthJsonError(503, "server_error", "OAuth authorization CSRF protection is not configured.");
+  }
+
   const origin = getRequestOrigin(c.req.url);
   const body = await parseTokenOrRevokeParams(c.req.raw);
   const validated = await validateAuthorizeParams(c.env.DB, origin, body);
@@ -961,7 +1039,7 @@ mcpOAuthRoutes.post("/oauth/authorize", async (c) => {
   }
 
   const csrfCookie = getCookie(c.req.raw, CSRF_COOKIE_NAME);
-  if (!(await verifyCsrfToken(c.env, body.csrf_token || "", csrfCookie))) {
+  if (!(await verifyCsrfToken(csrfSecret, body.csrf_token || "", csrfCookie))) {
     return oauthJsonError(403, "access_denied", "Invalid or expired authorization session. Please reload and try again.");
   }
 
@@ -987,7 +1065,13 @@ mcpOAuthRoutes.post("/oauth/authorize", async (c) => {
     return oauthJsonError(403, "access_denied", "A verified Firebase admin email is required.");
   }
 
-  if (await isUserDisabled(c.env.DB, authUser.uid)) {
+  let disabled: boolean;
+  try {
+    disabled = await isUserDisabled(c.env.DB, authUser.uid);
+  } catch {
+    return oauthJsonError(503, "server_error", "Unable to verify administrator account status. Please retry.");
+  }
+  if (disabled) {
     return oauthJsonError(403, "access_denied", "This administrator account is disabled.");
   }
 
@@ -1035,7 +1119,7 @@ mcpOAuthRoutes.post("/oauth/authorize", async (c) => {
   });
 });
 
-// 6. Token Endpoint (authorization_code + PKCE S256 & refresh_token rotation)
+// 6. Token Endpoint (authorization_code + PKCE S256 & atomic refresh_token rotation)
 mcpOAuthRoutes.post("/oauth/token", async (c) => {
   const origin = getRequestOrigin(c.req.url);
   const body = await parseTokenOrRevokeParams(c.req.raw);
@@ -1101,21 +1185,27 @@ mcpOAuthRoutes.post("/oauth/token", async (c) => {
       return oauthJsonError(400, "invalid_grant", "PKCE code_verifier verification failed.");
     }
 
-    const consumeRes = await c.env.DB
-      .prepare("UPDATE mcp_oauth_codes SET used_at = ? WHERE code_hash = ? AND used_at IS NULL")
-      .bind(now, codeHash)
-      .run();
-    if (!consumeRes.meta?.changes || consumeRes.meta.changes !== 1) {
-      return oauthJsonError(400, "invalid_grant", "Authorization code already consumed.");
+    let disabled: boolean;
+    try {
+      disabled = await isUserDisabled(c.env.DB, codeRow.user_uid);
+    } catch {
+      return oauthJsonError(503, "server_error", "Unable to verify administrator account status. Please retry.");
     }
-
-    if (await isUserDisabled(c.env.DB, codeRow.user_uid)) {
+    if (disabled) {
       return oauthJsonError(403, "invalid_grant", "Admin account is disabled.");
     }
     const grantedScopes = codeRow.scope.split(/\s+/).filter(Boolean);
     const rightsCheck = await verifyAdminRightsForScopes(c.env.DB, codeRow.user_email, c.env, grantedScopes);
     if (!rightsCheck.ok) {
       return oauthJsonError(403, "invalid_grant", rightsCheck.error);
+    }
+
+    const consumeRes = await c.env.DB
+      .prepare("UPDATE mcp_oauth_codes SET used_at = ? WHERE code_hash = ? AND used_at IS NULL")
+      .bind(now, codeHash)
+      .run();
+    if (!consumeRes.meta?.changes || consumeRes.meta.changes !== 1) {
+      return oauthJsonError(400, "invalid_grant", "Authorization code already consumed.");
     }
 
     const accessToken = generateOpaqueToken("eve_at_", 32);
@@ -1203,22 +1293,18 @@ mcpOAuthRoutes.post("/oauth/token", async (c) => {
       return oauthJsonError(400, "invalid_scope", requestedScope.error);
     }
 
-    if (await isUserDisabled(c.env.DB, existing.user_uid)) {
+    let disabled: boolean;
+    try {
+      disabled = await isUserDisabled(c.env.DB, existing.user_uid);
+    } catch {
+      return oauthJsonError(503, "server_error", "Unable to verify administrator account status. Please retry.");
+    }
+    if (disabled) {
       return oauthJsonError(403, "invalid_grant", "Admin account is disabled.");
     }
     const rightsCheck = await verifyAdminRightsForScopes(c.env.DB, existing.user_email, c.env, requestedScope.scopes);
     if (!rightsCheck.ok) {
       return oauthJsonError(403, "invalid_grant", rightsCheck.error);
-    }
-
-    const rotateRes = await c.env.DB
-      .prepare(
-        "UPDATE mcp_oauth_tokens SET rotated_at = ?, revoked_at = ? WHERE id = ? AND rotated_at IS NULL AND revoked_at IS NULL"
-      )
-      .bind(now, now, existing.id)
-      .run();
-    if (!rotateRes.meta?.changes || rotateRes.meta.changes !== 1) {
-      return oauthJsonError(400, "invalid_grant", "Refresh token already rotated.");
     }
 
     const newAccessToken = generateOpaqueToken("eve_at_", 32);
@@ -1228,29 +1314,56 @@ mcpOAuthRoutes.post("/oauth/token", async (c) => {
       sha256Hex(newRefreshToken),
     ]);
 
-    await c.env.DB
-      .prepare(
-        `INSERT INTO mcp_oauth_tokens (
-          id, token_family_id, client_id, user_uid, user_email, scope, resource,
-          access_token_hash, refresh_token_hash, access_expires_at, refresh_expires_at,
-          rotated_at, revoked_at, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)`
-      )
-      .bind(
-        crypto.randomUUID(),
-        existing.token_family_id,
-        client.client_id,
-        existing.user_uid,
-        existing.user_email,
-        requestedScope.scopeString,
-        existing.resource,
-        newAccessHash,
-        newRefreshHash,
-        now + ACCESS_TOKEN_TTL_MS,
-        now + REFRESH_TOKEN_TTL_MS,
-        now
-      )
-      .run();
+    // Atomically rotate the old token and insert its replacement in a single D1 transaction.
+    // `WHERE changes() = 1` guarantees no replacement row is inserted if another request
+    // won the rotation race, and any insert failure rolls back the UPDATE cleanly.
+    let batchResults: D1Result[];
+    try {
+      batchResults = await c.env.DB.batch([
+        c.env.DB
+          .prepare(
+            "UPDATE mcp_oauth_tokens SET rotated_at = ?, revoked_at = ? WHERE id = ? AND rotated_at IS NULL AND revoked_at IS NULL"
+          )
+          .bind(now, now, existing.id),
+        c.env.DB
+          .prepare(
+            `INSERT INTO mcp_oauth_tokens (
+              id, token_family_id, client_id, user_uid, user_email, scope, resource,
+              access_token_hash, refresh_token_hash, access_expires_at, refresh_expires_at,
+              rotated_at, revoked_at, created_at
+            )
+            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?
+            WHERE changes() = 1`
+          )
+          .bind(
+            crypto.randomUUID(),
+            existing.token_family_id,
+            client.client_id,
+            existing.user_uid,
+            existing.user_email,
+            requestedScope.scopeString,
+            existing.resource,
+            newAccessHash,
+            newRefreshHash,
+            now + ACCESS_TOKEN_TTL_MS,
+            now + REFRESH_TOKEN_TTL_MS,
+            now
+          ),
+      ]);
+    } catch {
+      return oauthJsonError(503, "server_error", "Token rotation could not be completed. Please retry.");
+    }
+
+    const rotatedChanges = Number(batchResults?.[0]?.meta?.changes || 0);
+    const insertedChanges = Number(batchResults?.[1]?.meta?.changes || 0);
+    if (rotatedChanges !== 1 || insertedChanges !== 1) {
+      // Concurrent refresh / replay detected: revoke the entire token family, including any newly issued token.
+      await c.env.DB
+        .prepare("UPDATE mcp_oauth_tokens SET revoked_at = COALESCE(revoked_at, ?) WHERE token_family_id = ?")
+        .bind(now, existing.token_family_id)
+        .run();
+      return oauthJsonError(400, "invalid_grant", "Refresh token has been revoked or already rotated.");
+    }
 
     return new Response(
       JSON.stringify({
