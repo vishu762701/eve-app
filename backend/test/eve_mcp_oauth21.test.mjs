@@ -71,6 +71,14 @@ async function createTestFirebaseRsa() {
   return { jwks, signIdToken };
 }
 
+let cachedTestRsaPromise = null;
+function getTestFirebaseRsa() {
+  if (!cachedTestRsaPromise) {
+    cachedTestRsaPromise = createTestFirebaseRsa();
+  }
+  return cachedTestRsaPromise;
+}
+
 function seedData(sqlite) {
   const now = Date.now();
   sqlite.prepare("INSERT INTO users (id, email, display_name, created_at, last_active) VALUES (?, ?, ?, ?, ?)").run(
@@ -375,7 +383,7 @@ test("OAuth 2.1 end-to-end: Firebase Admin auth, PKCE S256, code replay, refresh
   const { sqlite, d1 } = isolatedD1();
   seedData(sqlite);
   const env = makeEnv(d1);
-  const { jwks, signIdToken } = await createTestFirebaseRsa();
+  const { jwks, signIdToken } = await getTestFirebaseRsa();
   mockGoogleJwks(t, jwks);
 
   const { client_id: clientId } = await registerPublicClient(env);
@@ -660,7 +668,7 @@ test("Security fix 1: isUserDisabled fails closed on DB errors while allowing ad
   const { sqlite, d1 } = isolatedD1();
   seedData(sqlite);
   const env = makeEnv(d1);
-  const { jwks, signIdToken } = await createTestFirebaseRsa();
+  const { jwks, signIdToken } = await getTestFirebaseRsa();
   mockGoogleJwks(t, jwks);
 
   const { client_id: clientId } = await registerPublicClient(env);
@@ -843,7 +851,7 @@ test("Security fix 3: concurrent Promise.all refresh rotation revokes entire fam
   const { sqlite, d1 } = isolatedD1();
   seedData(sqlite);
   const env = makeEnv(d1);
-  const { jwks, signIdToken } = await createTestFirebaseRsa();
+  const { jwks, signIdToken } = await getTestFirebaseRsa();
   mockGoogleJwks(t, jwks);
 
   const { client_id: clientId } = await registerPublicClient(env);
