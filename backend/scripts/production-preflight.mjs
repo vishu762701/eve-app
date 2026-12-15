@@ -9,12 +9,58 @@ export const schemaSql = `SELECT m.name AS table_name, p.name AS column_name,
   FROM sqlite_master m JOIN pragma_table_info(m.name) p
   WHERE m.type = 'table' AND m.name IN
   ('users','admins','admin_rights','app_content','admin_audit_log',
-   'user_presence_sessions','emoji_packs','emoji_items','feedback_admin_replies')`;
+   'user_presence_sessions','emoji_packs','emoji_items','feedback_admin_replies',
+   'mcp_oauth_clients','mcp_oauth_codes','mcp_oauth_tokens')`;
 
 const requiredColumns = {
-  users: ['id', 'email', 'eve_id', 'username', 'phone', 'dob', 'category'],
+  users: ['id', 'email', 'eve_id', 'username', 'phone', 'dob', 'category', 'disabled'],
   admins: ['email'], admin_rights: ['email'], app_content: ['id', 'body'],
   admin_audit_log: ['id'], emoji_packs: ['id'], emoji_items: ['id', 'pack_id'],
+};
+
+const oauthSchema = {
+  mcp_oauth_clients: [
+    ['client_id', 'TEXT', 0, 1, null],
+    ['client_name', 'TEXT', 1, 0, null],
+    ['client_secret_hash', 'TEXT', 0, 0, null],
+    ['redirect_uris_json', 'TEXT', 1, 0, null],
+    ['grant_types_json', 'TEXT', 1, 0, null],
+    ['response_types_json', 'TEXT', 1, 0, null],
+    ['token_endpoint_auth_method', 'TEXT', 1, 0, "'none'"],
+    ['scope', 'TEXT', 1, 0, null],
+    ['created_at', 'INTEGER', 1, 0, null],
+    ['revoked_at', 'INTEGER', 0, 0, null],
+  ],
+  mcp_oauth_codes: [
+    ['code_hash', 'TEXT', 0, 1, null],
+    ['client_id', 'TEXT', 1, 0, null],
+    ['user_uid', 'TEXT', 1, 0, null],
+    ['user_email', 'TEXT', 1, 0, null],
+    ['redirect_uri', 'TEXT', 1, 0, null],
+    ['scope', 'TEXT', 1, 0, null],
+    ['resource', 'TEXT', 1, 0, null],
+    ['code_challenge', 'TEXT', 1, 0, null],
+    ['code_challenge_method', 'TEXT', 1, 0, null],
+    ['expires_at', 'INTEGER', 1, 0, null],
+    ['used_at', 'INTEGER', 0, 0, null],
+    ['created_at', 'INTEGER', 1, 0, null],
+  ],
+  mcp_oauth_tokens: [
+    ['id', 'TEXT', 0, 1, null],
+    ['token_family_id', 'TEXT', 1, 0, null],
+    ['client_id', 'TEXT', 1, 0, null],
+    ['user_uid', 'TEXT', 1, 0, null],
+    ['user_email', 'TEXT', 1, 0, null],
+    ['scope', 'TEXT', 1, 0, null],
+    ['resource', 'TEXT', 1, 0, null],
+    ['access_token_hash', 'TEXT', 1, 0, null],
+    ['refresh_token_hash', 'TEXT', 0, 0, null],
+    ['access_expires_at', 'INTEGER', 1, 0, null],
+    ['refresh_expires_at', 'INTEGER', 1, 0, null],
+    ['rotated_at', 'INTEGER', 0, 0, null],
+    ['revoked_at', 'INTEGER', 0, 0, null],
+    ['created_at', 'INTEGER', 1, 0, null],
+  ],
 };
 
 export function assessPreflight({ local, applied, schema, bookmark, postMigration = false }) {
@@ -72,6 +118,32 @@ export function assessPreflight({ local, applied, schema, bookmark, postMigratio
     }
   }
   if (postMigration && pending.length) throw new Error(`Migrations remain pending: ${pending.join(', ')}`);
+  const oauthApplied = applied.includes('0053_mcp_oauth21.sql');
+  const oauthTables = Object.keys(oauthSchema);
+  if (!oauthApplied && oauthTables.some(table => columns(table).size > 0)) {
+    throw new Error('OAuth 2.1 tables exist before migration 0053_mcp_oauth21.sql is recorded; reconcile safely before rollout.');
+  }
+  if (oauthApplied || postMigration) {
+    for (const [table, spec] of Object.entries(oauthSchema)) {
+      if (!columns(table).size) {
+        throw new Error(`Missing post-migration OAuth table ${table}`);
+      }
+      for (const [field, type, req, pk, dflt] of spec) {
+        const col = schema.find(row => row.table_name === table && row.column_name === field);
+        if (!col) {
+          throw new Error(`Incompatible OAuth schema: missing ${table}.${field}`);
+        }
+        if (
+          String(col.column_type || '').toUpperCase() !== type ||
+          Number(col.required) !== req ||
+          Number(col.primary_key) !== pk ||
+          (dflt !== null && col.default_value !== dflt)
+        ) {
+          throw new Error(`Incompatible OAuth schema constraint on ${table}.${field}`);
+        }
+      }
+    }
+  }
   return { pending, appliedCount: applied.length, bookmark };
 }
 

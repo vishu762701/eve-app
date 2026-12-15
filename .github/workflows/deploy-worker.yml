@@ -2,8 +2,7 @@ name: Deploy Eve Worker & Apply D1 Migrations
 
 # Fast Batch Engineering v6: backend/API/D1 changes can be staged together on main
 # with Android callers and tests, but normal pushes NEVER deploy production.
-# Explicit owner-approved manual dispatch is required for live D1 + Worker release.
-# Keep this gate intact; a green batch FAST/FULL does not migrate remote D1.
+# Explicit owner-approved manual dispatch on refs/heads/main is required for live D1 + Worker release.
 on:
   workflow_dispatch:
     inputs:
@@ -18,15 +17,27 @@ on:
         type: boolean
         default: true
 
+permissions:
+  contents: read
+
 concurrency:
   group: eve-production-worker
   cancel-in-progress: false
 
 jobs:
-  deploy:
-    if: ${{ inputs.confirm_production == true }}
+  preflight:
+    name: Read-Only Build, Tests & D1 Preflight
+    if: ${{ github.ref != 'refs/heads/main' || inputs.confirm_production == true }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
+      - name: Enforce refs/heads/main branch guard
+        if: ${{ github.ref != 'refs/heads/main' }}
+        run: |
+          echo "::error::Production deployment workflow is restricted to refs/heads/main (dispatched from '${{ github.ref }}'). Feature branches and tags cannot run production preflight or deployment."
+          exit 1
+
       - name: Checkout Code
         uses: actions/checkout@v4
         with:
@@ -41,7 +52,7 @@ jobs:
 
       - name: Install Dependencies
         working-directory: backend
-        run: npm install
+        run: npm install --no-package-lock
 
       - name: Typecheck TypeScript Code
         working-directory: backend
@@ -51,15 +62,45 @@ jobs:
         working-directory: backend
         run: npm test
 
-      - name: Inspect remote schema, pending migrations and recovery bookmark
+      - name: Inspect remote schema, pending migrations and recovery bookmark (read-only)
         working-directory: backend
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: a50b9cf54c5e84de0183a5d3a4b38844
         run: node scripts/production-preflight.mjs
 
+  deploy:
+    name: Apply D1 Migrations & Deploy Production Worker
+    needs: [preflight]
+    if: ${{ github.ref == 'refs/heads/main' && inputs.confirm_production == true && inputs.preflight_only == false }}
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+    steps:
+      - name: Verify live deployment gate
+        if: ${{ github.ref != 'refs/heads/main' || inputs.confirm_production != true || inputs.preflight_only != false }}
+        run: |
+          echo "::error::Live production deployment requires refs/heads/main, confirm_production=true, and preflight_only=false."
+          exit 1
+
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          filter: blob:none
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+          cache-dependency-path: 'backend/package.json'
+
+      - name: Install Dependencies
+        working-directory: backend
+        run: npm install --no-package-lock
+
       - name: Apply D1 Migrations
-        if: ${{ inputs.preflight_only == false }}
         working-directory: backend
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -81,7 +122,6 @@ jobs:
           echo "$OUTPUT"
 
       - name: Verify migrated remote schema before Worker deployment
-        if: ${{ inputs.preflight_only == false }}
         working-directory: backend
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -89,7 +129,6 @@ jobs:
         run: node scripts/production-preflight.mjs --post-migration
 
       - name: Configure Worker Secrets (if present)
-        if: ${{ inputs.preflight_only == false }}
         working-directory: backend
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -134,25 +173,25 @@ jobs:
             printf %s "$OPENAI_API_KEY" | npx --no-install wrangler secret put OPENAI_API_KEY
           fi
           if [ -n "$DIAGNOSTIC_KEY" ]; then
-            echo "$DIAGNOSTIC_KEY" | npx --no-install wrangler secret put DIAGNOSTIC_KEY
+            printf %s "$DIAGNOSTIC_KEY" | npx --no-install wrangler secret put DIAGNOSTIC_KEY
           fi
           if [ -n "$GEMINI_API_KEY" ]; then
-            echo "$GEMINI_API_KEY" | npx --no-install wrangler secret put GEMINI_API_KEY
+            printf %s "$GEMINI_API_KEY" | npx --no-install wrangler secret put GEMINI_API_KEY
           fi
           if [ -n "$GEMINI_API_KEY_1" ]; then
-            echo "$GEMINI_API_KEY_1" | npx --no-install wrangler secret put GEMINI_API_KEY_1
+            printf %s "$GEMINI_API_KEY_1" | npx --no-install wrangler secret put GEMINI_API_KEY_1
           fi
           if [ -n "$GEMINI_API_KEY_2" ]; then
-            echo "$GEMINI_API_KEY_2" | npx --no-install wrangler secret put GEMINI_API_KEY_2
+            printf %s "$GEMINI_API_KEY_2" | npx --no-install wrangler secret put GEMINI_API_KEY_2
           fi
           if [ -n "$GEMINI_API_KEY_3" ]; then
-            echo "$GEMINI_API_KEY_3" | npx --no-install wrangler secret put GEMINI_API_KEY_3
+            printf %s "$GEMINI_API_KEY_3" | npx --no-install wrangler secret put GEMINI_API_KEY_3
           fi
           if [ -n "$GEMINI_API_KEY_4" ]; then
-            echo "$GEMINI_API_KEY_4" | npx --no-install wrangler secret put GEMINI_API_KEY_4
+            printf %s "$GEMINI_API_KEY_4" | npx --no-install wrangler secret put GEMINI_API_KEY_4
           fi
           if [ -n "$GEMINI_API_KEYS" ]; then
-            echo "$GEMINI_API_KEYS" | npx --no-install wrangler secret put GEMINI_API_KEYS
+            printf %s "$GEMINI_API_KEYS" | npx --no-install wrangler secret put GEMINI_API_KEYS
           fi
           if [ -n "$PREMIUM_WEBHOOK_SECRET" ]; then
             printf %s "$PREMIUM_WEBHOOK_SECRET" | npx --no-install wrangler secret put PREMIUM_WEBHOOK_SECRET
@@ -165,7 +204,6 @@ jobs:
           fi
 
       - name: Deploy Cloudflare Worker
-        if: ${{ inputs.preflight_only == false }}
         id: deploy
         uses: cloudflare/wrangler-action@v3
         with:
@@ -175,7 +213,6 @@ jobs:
           wranglerVersion: '4.83.0'
 
       - name: Run Live Production Smoke Tests
-        if: ${{ inputs.preflight_only == false }}
         working-directory: backend
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

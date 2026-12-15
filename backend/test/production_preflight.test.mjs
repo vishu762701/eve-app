@@ -23,7 +23,7 @@ test('read-only preflight identifies exactly reviewed pending production migrati
   } finally { db.close(); }
 });
 
-test('all real migrations satisfy post-migration identity/bio/presence contracts', () => {
+test('all real migrations satisfy post-migration identity/bio/presence/OAuth contracts', () => {
   const { db, input } = fixture(local.length);
   try { assert.deepEqual(assessPreflight({ ...input, postMigration: true }).pending, []); }
   finally { db.close(); }
@@ -55,10 +55,11 @@ test('missing recovery bookmark and unconfirmed post-migration inventory fail cl
   } finally { db.close(); }
 });
 
-test('missing legacy identity and incompatible existing presence schema stop rollout', () => {
+test('missing users.disabled, legacy identity, and incompatible presence schema stop rollout', () => {
   const { db, input } = fixture();
   try {
     assert.throws(() => assessPreflight({ ...input, schema: input.schema.filter(r => r.column_name !== 'eve_id') }), /users.eve_id/);
+    assert.throws(() => assessPreflight({ ...input, schema: input.schema.filter(r => !(r.table_name === 'users' && r.column_name === 'disabled')) }), /users.disabled/);
     db.exec('CREATE TABLE user_presence_sessions(user_id TEXT)');
     assert.throws(() => assessPreflight({ ...input, schema: db.prepare(schemaSql).all() }), /user_presence_sessions.session_id/);
   } finally { db.close(); }
@@ -78,4 +79,59 @@ test('presence requires composite per-device ownership key, not just matching fi
     const schema = input.schema.map(r => r.table_name === 'user_presence_sessions' && r.column_name === 'session_id' ? { ...r, primary_key: 0 } : r);
     assert.throws(() => assessPreflight({ ...input, schema }), /per-device lease constraint/);
   } finally { db.close(); }
+});
+
+test('migration 0053_mcp_oauth21.sql is recognized as pending before deployment and validated after migration', () => {
+  const beforeIdx = local.indexOf('0053_mcp_oauth21.sql');
+  assert.ok(beforeIdx > 0, '0053_mcp_oauth21.sql must exist in local migrations');
+
+  // 1. Before migration 0053 is applied remotely, read-only preflight accepts missing OAuth tables and lists 0053 as pending
+  const { db: preDb, input: preInput } = fixture(beforeIdx);
+  try {
+    const preReport = assessPreflight(preInput);
+    assert.deepEqual(preReport.pending, ['0053_mcp_oauth21.sql']);
+    // Drift: OAuth table created out-of-band before 0053 is recorded must fail preflight
+    preDb.exec('CREATE TABLE mcp_oauth_clients (client_id TEXT PRIMARY KEY)');
+    assert.throws(() => assessPreflight({ ...preInput, schema: preDb.prepare(schemaSql).all() }), /0053_mcp_oauth21\.sql/);
+  } finally { preDb.close(); }
+
+  // 2. Post-migration requires all three OAuth tables and exact columns/constraints
+  const { db: postDb, input: postInput } = fixture(local.length);
+  try {
+    assert.deepEqual(assessPreflight({ ...postInput, postMigration: true }).pending, []);
+
+    // Missing OAuth table after migration fails
+    for (const table of ['mcp_oauth_clients', 'mcp_oauth_codes', 'mcp_oauth_tokens']) {
+      const missingTableSchema = postInput.schema.filter(r => r.table_name !== table);
+      assert.throws(() => assessPreflight({ ...postInput, schema: missingTableSchema, postMigration: true }), new RegExp(`Missing post-migration OAuth table ${table}`));
+    }
+
+    // Missing column fails
+    const missingColSchema = postInput.schema.filter(r => !(r.table_name === 'mcp_oauth_tokens' && r.column_name === 'access_token_hash'));
+    assert.throws(() => assessPreflight({ ...postInput, schema: missingColSchema, postMigration: true }), /mcp_oauth_tokens\.access_token_hash/);
+
+    // Incorrect constraint / type / default fails
+    const badTypeSchema = postInput.schema.map(r =>
+      r.table_name === 'mcp_oauth_codes' && r.column_name === 'expires_at' ? { ...r, column_type: 'TEXT' } : r
+    );
+    assert.throws(() => assessPreflight({ ...postInput, schema: badTypeSchema, postMigration: true }), /Incompatible OAuth schema constraint on mcp_oauth_codes\.expires_at/);
+
+    const badDefaultSchema = postInput.schema.map(r =>
+      r.table_name === 'mcp_oauth_clients' && r.column_name === 'token_endpoint_auth_method' ? { ...r, default_value: null } : r
+    );
+    assert.throws(() => assessPreflight({ ...postInput, schema: badDefaultSchema, postMigration: true }), /Incompatible OAuth schema constraint on mcp_oauth_clients\.token_endpoint_auth_method/);
+  } finally { postDb.close(); }
+});
+
+test('deploy-worker.yml enforces main-only branch guard, read-only preflight separation, and production environment gate', () => {
+  const workflow = readFileSync(new URL('../../.github/workflows/deploy-worker.yml', import.meta.url), 'utf8');
+  assert.match(workflow, /^on:\s*\n\s*workflow_dispatch:/m);
+  assert.doesNotMatch(workflow, /^\s*(push|pull_request):/m);
+  assert.match(workflow, /permissions:\s*\n\s*contents:\s*read/);
+  assert.match(workflow, /github\.ref != 'refs\/heads\/main'/);
+  assert.match(workflow, /needs:\s*\[preflight\]/);
+  assert.match(workflow, /environment:\s*production/);
+  assert.match(workflow, /github\.ref == 'refs\/heads\/main' && inputs\.confirm_production == true && inputs\.preflight_only == false/);
+  assert.match(workflow, /node scripts\/production-preflight\.mjs --post-migration/);
+  assert.doesNotMatch(workflow, /echo "\$(?:GEMINI|DIAGNOSTIC|TELEGRAM|PREMIUM|OWNER|EVE_MCP)/);
 });
