@@ -17,7 +17,15 @@ PINNED_UPSTREAM_REVISION = "21f7d109da6ab3506c9e9577f98c6a38771ab335"
 VALID_MODES = {"VERBATIM", "CUT", "SHIM", "COMPOSED", "TRANSPLANT", "NEW", "REFERENCE"}
 
 EVE_UI_ROOT_REL = "android/TMessagesProj/src/main/java/org/telegram/ui/eve"
-EVE_UI_PACKAGES = ("admin", "exams", "auth", "polls", "media", "premium")
+EVE_UI_PACKAGES = ("admin", "auth", "exams", "media", "notifications", "polls", "premium", "rooms")
+TELEGRAM_SOURCE_ROOTS = (
+    "android/TMessagesProj/src/main/java/org/telegram",
+    "android/TMessagesProj_App/src/main/java/org/telegram",
+)
+ANDROID_JAVA_ROOTS = (
+    "android/TMessagesProj/src/main/java",
+    "android/TMessagesProj_App/src/main/java",
+)
 
 ALLOWED_ADMIN_SUPERCLASSES = {
     "BaseFragment",
@@ -121,8 +129,11 @@ def validate_manifest_structure(manifest):
     if not isinstance(files, list):
         errors.append("'files' field must be a list")
         return errors
+    if len(files) == 0:
+        errors.append("'files' list cannot be empty")
 
     seen_paths = set()
+    transplant_paths = {}
     for idx, f in enumerate(files):
         if not isinstance(f, dict):
             errors.append(f"File record #{idx} is not an object")
@@ -148,7 +159,7 @@ def validate_manifest_structure(manifest):
         if not eve_sha or len(eve_sha) != 64:
             errors.append(f"File '{path}' missing valid 64-char 'eve_sha256'")
 
-        if mode in ("VERBATIM", "CUT") or (mode == "SHIM" and f.get("upstream_path")):
+        if mode in ("VERBATIM", "CUT", "SHIM", "TRANSPLANT"):
             up_path = f.get("upstream_path")
             if not up_path or not isinstance(up_path, str):
                 errors.append(f"File '{path}' (mode {mode}) missing 'upstream_path'")
@@ -156,16 +167,59 @@ def validate_manifest_structure(manifest):
                 errors.append(f"File '{path}' upstream_path contains illegal traversal")
 
             up_sha = f.get("upstream_sha256")
-            if not up_sha or len(up_sha) != 64:
+            if not up_sha or not isinstance(up_sha, str) or len(up_sha) != 64:
                 errors.append(f"File '{path}' (mode {mode}) missing valid 'upstream_sha256'")
-        elif mode in ("NEW", "COMPOSED") or (mode == "SHIM" and not f.get("upstream_path")):
+
+            if mode == "TRANSPLANT" and isinstance(up_path, str):
+                transplant_paths[path] = up_path
+                if not f.get("reason"):
+                    errors.append(f"File '{path}' (mode {mode}) missing 'reason'")
+
+            if mode in ("CUT", "SHIM"):
+                if not f.get("reason"):
+                    errors.append(f"File '{path}' (mode {mode}) missing 'reason'")
+                prov_status = f.get("provenance_status")
+                if prov_status is not None and prov_status not in ("verified", "unverified"):
+                    errors.append(
+                        f"File '{path}' (mode {mode}) has invalid provenance_status '{prov_status}'"
+                    )
+                source_blocks = f.get("source_blocks")
+                if prov_status != "unverified":
+                    if not isinstance(source_blocks, list) or len(source_blocks) == 0:
+                        errors.append(
+                            f"File '{path}' (mode {mode}) missing non-empty 'source_blocks' provenance evidence"
+                        )
+                    else:
+                        for sb_idx, sb in enumerate(source_blocks):
+                            if not isinstance(sb, dict):
+                                errors.append(f"File '{path}' source_blocks[{sb_idx}] is not an object")
+                                continue
+                            for req in ("upstream_lines", "target_lines", "sha256"):
+                                val = sb.get(req)
+                                if not val or not isinstance(val, str):
+                                    errors.append(
+                                        f"File '{path}' source_blocks[{sb_idx}] missing valid '{req}'"
+                                    )
+                            sb_sha = sb.get("sha256")
+                            if isinstance(sb_sha, str) and not re.fullmatch(r"[0-9a-f]{64}", sb_sha):
+                                errors.append(
+                                    f"File '{path}' source_blocks[{sb_idx}] has invalid 'sha256'"
+                                )
+        elif mode in ("NEW", "COMPOSED"):
             if not f.get("reason"):
                 errors.append(f"File '{path}' (mode {mode}) missing 'reason'")
+            if f.get("upstream_path") is not None or f.get("upstream_sha256") is not None or f.get("source_blocks") is not None:
+                errors.append(
+                    f"File '{path}' (mode {mode}) must remain separate from upstream-derived provenance fields"
+                )
 
-    blocks = manifest.get("blocks", [])
+    blocks = manifest.get("blocks")
     if not isinstance(blocks, list):
         errors.append("'blocks' field must be a list")
     else:
+        if len(blocks) == 0:
+            errors.append("'blocks' list cannot be empty")
+        block_targets = set()
         for b_idx, b in enumerate(blocks):
             if not isinstance(b, dict):
                 errors.append(f"Block #{b_idx} is not an object")
@@ -174,6 +228,13 @@ def validate_manifest_structure(manifest):
                 val = b.get(req)
                 if not val or not isinstance(val, str):
                     errors.append(f"Block #{b_idx} missing valid '{req}'")
+            if isinstance(b.get("target_path"), str) and isinstance(b.get("upstream_path"), str):
+                block_targets.add((b["target_path"], b["upstream_path"]))
+        for t_path, u_path in transplant_paths.items():
+            if (t_path, u_path) not in block_targets:
+                errors.append(
+                    f"TRANSPLANT file '{t_path}' missing corresponding block entry for '{u_path}'"
+                )
 
     baseline = manifest.get("ui_purity_baseline")
     if baseline is not None:
@@ -187,6 +248,14 @@ def validate_manifest_structure(manifest):
             pb_files = baseline.get("legacy_progress_bar_files", [])
             if not isinstance(pb_files, list) or any(not isinstance(p, str) or not p for p in pb_files):
                 errors.append("ui_purity_baseline.legacy_progress_bar_files must be a list of file paths")
+            per_package = baseline.get("per_package")
+            if per_package is not None:
+                if not isinstance(per_package, dict):
+                    errors.append("ui_purity_baseline.per_package must be an object")
+                else:
+                    for pkg in EVE_UI_PACKAGES:
+                        if pkg not in per_package:
+                            errors.append(f"ui_purity_baseline.per_package missing package '{pkg}'")
 
     return errors
 
@@ -212,11 +281,16 @@ def verify_manifest_files(repo_root, upstream_root, manifest):
                 f"actual={actual_eve_sha}, expected={expected_eve_sha}"
             )
 
-        if mode in ("NEW", "COMPOSED") or not f.get("upstream_path"):
+        if mode in ("NEW", "COMPOSED"):
             continue
 
-        up_rel = f["upstream_path"]
-        expected_up_sha = f["upstream_sha256"]
+        up_rel = f.get("upstream_path")
+        expected_up_sha = f.get("upstream_sha256")
+        if not up_rel or not expected_up_sha:
+            errors.append(
+                f"File '{rel_path}' (mode {mode}) missing upstream reference ('upstream_path' / 'upstream_sha256')"
+            )
+            continue
         up_abs = os.path.join(upstream_root, up_rel)
 
         if not os.path.isfile(up_abs):
@@ -242,11 +316,168 @@ def verify_manifest_files(repo_root, upstream_root, manifest):
                     f"VERBATIM manifest record hashes differ for '{rel_path}'"
                 )
 
-        elif mode in ("CUT", "SHIM"):
-            # Verify difference exists and is recorded
+        elif mode in ("CUT", "SHIM", "TRANSPLANT"):
             if actual_eve_sha == actual_up_sha:
                 errors.append(
                     f"File labeled as '{mode}' is byte-identical to upstream (should be VERBATIM): '{rel_path}'"
+                )
+            if mode in ("CUT", "SHIM"):
+                if f.get("provenance_status") == "unverified":
+                    errors.append(
+                        f"Unverified source provenance for {mode} file '{rel_path}': cannot accept unmapped file"
+                    )
+                elif not isinstance(f.get("source_blocks"), list) or len(f.get("source_blocks")) == 0:
+                    errors.append(
+                        f"{mode} file '{rel_path}' lacks 'source_blocks' evidence (hash difference alone does not prove derivation)"
+                    )
+
+    return errors
+
+
+def _parse_line_range(lines_spec, total_lines):
+    """Parse a 1-based inclusive 'start-end' or 'line' spec and validate bounds."""
+    if not isinstance(lines_spec, str) or not re.fullmatch(r"\d+(?:-\d+)?", lines_spec):
+        return None, f"malformed lines specification: '{lines_spec}'"
+    parts = lines_spec.split("-")
+    start = int(parts[0])
+    end = int(parts[1]) if len(parts) > 1 else start
+    if start < 1 or end > total_lines or start > end:
+        return None, f"line range out of bounds: {lines_spec} (file has {total_lines} lines)"
+    return (start, end), None
+
+
+def verify_cut_shim_provenance(repo_root, upstream_root, manifest):
+    """Verify exact retained upstream source blocks, ranges, hashes, and sufficiency for CUT/SHIM files."""
+    errors = []
+    for f in manifest.get("files", []):
+        if not isinstance(f, dict):
+            continue
+        mode = f.get("mode")
+        if mode not in ("CUT", "SHIM"):
+            continue
+
+        rel_path = f.get("path", "<unknown>")
+        if f.get("provenance_status") == "unverified":
+            errors.append(
+                f"Unverified source provenance for {mode} file '{rel_path}': explicit source mapping could not be established"
+            )
+            continue
+        if f.get("provenance_status") not in (None, "verified"):
+            errors.append(
+                f"{mode} file '{rel_path}' has invalid provenance_status '{f.get('provenance_status')}'"
+            )
+            continue
+
+        up_rel = f.get("upstream_path")
+        if not up_rel or not isinstance(up_rel, str):
+            errors.append(f"{mode} file '{rel_path}' missing 'upstream_path'")
+            continue
+
+        target_path = os.path.join(repo_root, rel_path)
+        up_path = os.path.join(upstream_root, up_rel)
+        if not os.path.isfile(target_path):
+            errors.append(f"{mode} target file missing: '{rel_path}'")
+            continue
+        if not os.path.isfile(up_path):
+            errors.append(f"{mode} upstream file missing: '{up_rel}' (for '{rel_path}')")
+            continue
+
+        source_blocks = f.get("source_blocks")
+        if not isinstance(source_blocks, list) or len(source_blocks) == 0:
+            errors.append(f"{mode} file '{rel_path}' missing 'source_blocks' provenance evidence")
+            continue
+
+        with open(up_path, "rb") as uf:
+            u_lines = uf.readlines()
+        with open(target_path, "rb") as tf:
+            t_lines = tf.readlines()
+
+        target_non_ws = sum(1 for ln in t_lines if ln.strip())
+        if target_non_ws == 0:
+            errors.append(f"{mode} file '{rel_path}' has no non-whitespace content")
+            continue
+
+        min_block_non_ws = min(3, target_non_ws)
+        seen_target_ranges = []
+        retained_non_ws = 0
+        max_block_non_ws = 0
+        file_has_error = False
+
+        for sb_idx, sb in enumerate(source_blocks):
+            if not isinstance(sb, dict):
+                errors.append(f"{mode} '{rel_path}' source_blocks[{sb_idx}] is not an object")
+                file_has_error = True
+                continue
+
+            u_range, u_err = _parse_line_range(sb.get("upstream_lines"), len(u_lines))
+            if u_err:
+                errors.append(f"{mode} '{rel_path}' source_blocks[{sb_idx}] upstream {u_err}")
+                file_has_error = True
+                continue
+
+            t_range, t_err = _parse_line_range(sb.get("target_lines"), len(t_lines))
+            if t_err:
+                errors.append(f"{mode} '{rel_path}' source_blocks[{sb_idx}] target {t_err}")
+                file_has_error = True
+                continue
+
+            u_start, u_end = u_range
+            t_start, t_end = t_range
+            if (u_end - u_start) != (t_end - t_start):
+                errors.append(
+                    f"{mode} '{rel_path}' source_blocks[{sb_idx}] line count mismatch: "
+                    f"upstream {sb['upstream_lines']} vs target {sb['target_lines']}"
+                )
+                file_has_error = True
+                continue
+
+            if any(not (t_end < prev_s or t_start > prev_e) for prev_s, prev_e in seen_target_ranges):
+                errors.append(
+                    f"{mode} '{rel_path}' source_blocks[{sb_idx}] overlaps earlier target range {sb['target_lines']}"
+                )
+                file_has_error = True
+                continue
+            seen_target_ranges.append((t_start, t_end))
+
+            u_bytes = b"".join(u_lines[u_start - 1 : u_end])
+            t_bytes = b"".join(t_lines[t_start - 1 : t_end])
+            actual_hash = hashlib.sha256(u_bytes).hexdigest()
+            expected_hash = sb.get("sha256")
+            if actual_hash != expected_hash:
+                errors.append(
+                    f"{mode} '{rel_path}' source_blocks[{sb_idx}] ({up_rel}:{sb['upstream_lines']}) "
+                    f"hash mismatch: actual={actual_hash}, expected={expected_hash}"
+                )
+                file_has_error = True
+                continue
+
+            if t_bytes != u_bytes:
+                errors.append(
+                    f"{mode} '{rel_path}' source_blocks[{sb_idx}] retained bytes at target:{sb['target_lines']} "
+                    f"do not match upstream {up_rel}:{sb['upstream_lines']}"
+                )
+                file_has_error = True
+                continue
+
+            blk_non_ws = sum(1 for ln in u_lines[u_start - 1 : u_end] if ln.strip())
+            if blk_non_ws < min_block_non_ws:
+                errors.append(
+                    f"{mode} '{rel_path}' source_blocks[{sb_idx}] is too trivial ({blk_non_ws} non-whitespace lines < {min_block_non_ws})"
+                )
+                file_has_error = True
+                continue
+
+            retained_non_ws += blk_non_ws
+            if blk_non_ws > max_block_non_ws:
+                max_block_non_ws = blk_non_ws
+
+        if not file_has_error:
+            min_retained = min(5, target_non_ws)
+            retained_ratio = retained_non_ws / target_non_ws
+            if retained_non_ws < min_retained or max_block_non_ws < min_block_non_ws or retained_ratio < 0.15:
+                errors.append(
+                    f"{mode} '{rel_path}' fails derivation sufficiency: retained={retained_non_ws}/{target_non_ws} "
+                    f"non-whitespace lines ({retained_ratio:.1%}), max_block={max_block_non_ws}"
                 )
 
     return errors
@@ -270,22 +501,14 @@ def verify_blocks(repo_root, upstream_root, manifest):
             errors.append(f"Block #{idx} target file missing: '{b['target_path']}'")
             continue
 
-        try:
-            parts = lines_spec.split("-")
-            start = int(parts[0])
-            end = int(parts[1]) if len(parts) > 1 else start
-        except ValueError:
-            errors.append(f"Block #{idx} malformed lines specification: '{lines_spec}'")
-            continue
-
         with open(up_path, "rb") as uf:
             ulines = uf.readlines()
 
-        if start < 1 or end > len(ulines) or start > end:
-            errors.append(
-                f"Block #{idx} line range out of bounds: {lines_spec} (file has {len(ulines)} lines)"
-            )
+        parsed, err = _parse_line_range(lines_spec, len(ulines))
+        if err:
+            errors.append(f"Block #{idx} {err}")
             continue
+        start, end = parsed
 
         block_bytes = b"".join(ulines[start - 1:end])
         actual_block_hash = hashlib.sha256(block_bytes).hexdigest()
@@ -310,33 +533,81 @@ def verify_blocks(repo_root, upstream_root, manifest):
 
 def verify_repo_coverage(repo_root, manifest):
     errors = []
-    manifest_paths = {f["path"] for f in manifest.get("files", [])}
+    manifest_paths = {
+        f["path"].replace("\\", "/")
+        for f in manifest.get("files", [])
+        if isinstance(f, dict) and isinstance(f.get("path"), str)
+    }
 
-    # 1. Every file in app/src/main/java/org/telegram/** must be tracked
-    org_tg_dir = os.path.join(repo_root, "app/src/main/java/org/telegram")
-    if os.path.isdir(org_tg_dir):
-        for root, dirs, fnames in os.walk(org_tg_dir):
-            for fname in fnames:
+    primary_tg_dir = os.path.join(repo_root, TELEGRAM_SOURCE_ROOTS[0])
+    if not os.path.isdir(primary_tg_dir):
+        errors.append(f"Missing primary Telegram source directory: '{TELEGRAM_SOURCE_ROOTS[0]}'")
+        return errors
+
+    # 1. Every file under the actual Android org/telegram source trees must be tracked
+    for tg_rel in TELEGRAM_SOURCE_ROOTS:
+        org_tg_dir = os.path.join(repo_root, tg_rel)
+        if not os.path.isdir(org_tg_dir):
+            continue
+        for root, _, fnames in os.walk(org_tg_dir):
+            for fname in sorted(fnames):
                 full_path = os.path.join(root, fname)
-                rel_path = os.path.relpath(full_path, repo_root)
+                rel_path = os.path.relpath(full_path, repo_root).replace(os.sep, "/")
                 if rel_path not in manifest_paths:
                     errors.append(f"Untracked Telegram source file: '{rel_path}'")
 
-    # 2. Every file in com/eve/** that imports or directly references org.telegram.*
-    eve_dir = os.path.join(repo_root, "app/src/main/java/com/eve")
-    if os.path.isdir(eve_dir):
-        for root, dirs, fnames in os.walk(eve_dir):
-            for fname in fnames:
+    # 2. Every Android Java/Kotlin file outside org/telegram/** importing org.telegram.* must be tracked
+    for java_root_rel in ANDROID_JAVA_ROOTS:
+        java_root = os.path.join(repo_root, java_root_rel)
+        if not os.path.isdir(java_root):
+            continue
+        tg_prefix = f"{java_root_rel}/org/telegram/"
+        for root, _, fnames in os.walk(java_root):
+            for fname in sorted(fnames):
+                if not (fname.endswith(".java") or fname.endswith(".kt")):
+                    continue
+                full_path = os.path.join(root, fname)
+                rel_path = os.path.relpath(full_path, repo_root).replace(os.sep, "/")
+                if rel_path.startswith(tg_prefix):
+                    continue
+                with open(full_path, "r", encoding="utf-8", errors="ignore") as f:
+                    content = f.read()
+                if "org.telegram." in content and rel_path not in manifest_paths:
+                    errors.append(
+                        f"Untracked Android file importing org.telegram: '{rel_path}'"
+                    )
+
+    # 3. Verify complete package coverage across all 8 EVE UI packages
+    eve_root = os.path.join(repo_root, EVE_UI_ROOT_REL)
+    if not os.path.isdir(eve_root):
+        errors.append(f"Missing EVE UI root directory: '{EVE_UI_ROOT_REL}'")
+        return errors
+
+    for entry in sorted(os.listdir(eve_root)):
+        entry_path = os.path.join(eve_root, entry)
+        if os.path.isdir(entry_path) and entry not in EVE_UI_PACKAGES:
+            errors.append(
+                f"Unlisted EVE UI package directory: '{entry}' (expected only {list(EVE_UI_PACKAGES)})"
+            )
+
+    for pkg in EVE_UI_PACKAGES:
+        pkg_dir = os.path.join(eve_root, pkg)
+        if not os.path.isdir(pkg_dir):
+            errors.append(f"Missing EVE UI package coverage: '{pkg}' directory not found")
+            continue
+        pkg_files = []
+        for root, _, fnames in os.walk(pkg_dir):
+            for fname in sorted(fnames):
                 if fname.endswith(".java") or fname.endswith(".kt"):
-                    full_path = os.path.join(root, fname)
-                    rel_path = os.path.relpath(full_path, repo_root)
-                    with open(full_path, "r", errors="ignore") as f:
-                        content = f.read()
-                    if "org.telegram." in content:
-                        if rel_path not in manifest_paths:
-                            errors.append(
-                                f"Untracked EVE file importing org.telegram: '{rel_path}'"
-                            )
+                    pkg_files.append(os.path.relpath(os.path.join(root, fname), repo_root).replace(os.sep, "/"))
+        if not pkg_files:
+            errors.append(f"Missing EVE UI package coverage: '{pkg}' contains no source files")
+            continue
+        tracked_in_pkg = [p for p in pkg_files if p in manifest_paths]
+        if len(tracked_in_pkg) != len(pkg_files):
+            # Already reported per-file above, keep explicit package summary if zero tracked
+            if not tracked_in_pkg:
+                errors.append(f"Missing EVE UI package coverage in manifest: '{pkg}'")
 
     return errors
 
@@ -528,6 +799,32 @@ def run_verification(repo_root, upstream_root):
         return 1
     print(f"✓ Verified {len(manifest.get('blocks', []))} transplanted blocks byte-identically.")
 
+    # 4b. CUT/SHIM source-block provenance check
+    cut_shim_errors = verify_cut_shim_provenance(repo_root, upstream_root, manifest)
+    if cut_shim_errors:
+        print(f"ERROR: CUT/SHIM provenance verification failed with {len(cut_shim_errors)} error(s):")
+        for err in cut_shim_errors:
+            print(f"  - {err}")
+        return 1
+    cut_shim_files = [
+        f for f in manifest.get("files", [])
+        if isinstance(f, dict) and f.get("mode") in ("CUT", "SHIM")
+    ]
+    total_source_blocks = sum(len(f.get("source_blocks", [])) for f in cut_shim_files)
+    verbatim_count = sum(
+        1 for f in manifest.get("files", [])
+        if isinstance(f, dict) and f.get("mode") == "VERBATIM"
+    )
+    transplant_count = sum(
+        1 for f in manifest.get("files", [])
+        if isinstance(f, dict) and f.get("mode") == "TRANSPLANT"
+    )
+    print(
+        f"✓ Verified CUT/SHIM source-block provenance for {len(cut_shim_files)} files "
+        f"({total_source_blocks} retained blocks); total source-derived files verified: "
+        f"{verbatim_count + len(cut_shim_files) + transplant_count}."
+    )
+
     # 5. Coverage check
     cov_errors = verify_repo_coverage(repo_root, manifest)
     if cov_errors:
@@ -537,14 +834,14 @@ def run_verification(repo_root, upstream_root):
         return 1
     print("✓ Complete repository coverage verified (0 unlisted files).")
 
-    # 6. EVE UI Telegram-native purity & debt-ratchet check across all 6 packages
+    # 6. EVE UI Telegram-native purity & debt-ratchet check across all 8 packages
     admin_ui_errors = verify_admin_ui_purity(repo_root, manifest)
     if admin_ui_errors:
         print(f"ERROR: EVE UI purity check failed with {len(admin_ui_errors)} error(s):")
         for err in admin_ui_errors:
             print(f"  - {err}")
         return 1
-    print("✓ EVE UI purity verified across all 6 packages (Telegram Java components only; 0 regressions).")
+    print(f"✓ EVE UI purity verified across all {len(EVE_UI_PACKAGES)} packages (Telegram Java components only; 0 regressions).")
 
     print("\n✓ ALL INTEGRITY GATES PASSED SUCCESSFULLY.")
     return 0
