@@ -388,7 +388,7 @@ export function createEveMcpServer(
     {
       title: "List Generated Tests",
       description:
-        "List mock tests from D1 generated_tests with optional filters for examId, status (live, draft, paused, rejected, all), reviewStatus (pending, approved, rejected, all), and limit.",
+        "List mock tests from D1 generated_tests with optional filters for examId, status (live, draft, paused, rejected, all), reviewStatus (pending, approved, rejected, all), testKind (full, topic, pyq, all), and limit.",
       inputSchema: {
         examId: z.string().optional().describe("Optional EVE exam ID filter."),
         status: z
@@ -399,6 +399,10 @@ export function createEveMcpServer(
           .enum(["all", "pending", "approved", "rejected"])
           .optional()
           .describe("Filter by review status (default 'all')."),
+        testKind: z
+          .enum(["all", "full", "topic", "pyq"])
+          .optional()
+          .describe("Filter by test kind ('full', 'topic', 'pyq', or 'all')."),
         limit: z
           .number()
           .int()
@@ -417,6 +421,7 @@ export function createEveMcpServer(
           examId: args.examId,
           status: args.status,
           reviewStatus: args.reviewStatus,
+          testKind: args.testKind,
           limit: args.limit,
         });
         return formatToolSuccess(result);
@@ -618,6 +623,15 @@ export function createEveMcpServer(
           .max(64)
           .optional()
           .describe("Deprecated/ignored: the server always assigns and advances the canonical D1 exam test_number."),
+        testKind: z
+          .enum(["full", "topic", "pyq"])
+          .optional()
+          .describe("Optional test category: 'full' (default), 'topic', or 'pyq' (Previous Year Questions)."),
+        topicId: z
+          .string()
+          .max(128)
+          .optional()
+          .describe("Optional exam topic ID when testKind is 'topic'."),
         provider: z
           .string()
           .max(64)
@@ -652,6 +666,8 @@ export function createEveMcpServer(
           requestId: args.requestId,
           title: args.title,
           testNumber: args.testNumber,
+          testKind: args.testKind,
+          topicId: args.topicId,
           provider: args.provider,
           model: args.model,
           publishModeOverride: args.publishModeOverride,

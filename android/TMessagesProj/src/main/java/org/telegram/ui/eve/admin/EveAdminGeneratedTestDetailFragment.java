@@ -48,11 +48,12 @@ public class EveAdminGeneratedTestDetailFragment extends BaseFragment {
 
     private static final int ID_APPROVE = 101;
     private static final int ID_REJECT = 102;
+    private static final int ID_CHANGE_KIND = 103;
     private static final int ID_RETRY_LOAD = 104;
     private static final int BASE_QUESTION_ID = 1000;
 
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
-    private final EveAdminModels.AdminGeneratedTestItem test;
+    private EveAdminModels.AdminGeneratedTestItem test;
     @Nullable private final EveAdminModels.AdminExamItem parentExam;
     @Nullable private final Runnable onMutated;
 
@@ -201,6 +202,7 @@ public class EveAdminGeneratedTestDetailFragment extends BaseFragment {
             meta.append(" (").append(test.testNumber).append(")");
         }
         meta.append("\nStatus: ").append(test.status.toUpperCase(Locale.US));
+        meta.append("\nCategory: ").append(test.getTestKindDisplayLabel());
         meta.append("\nQuestions: ").append(test.questionCount);
         meta.append("\nGenerated: ").append(generatedTime);
         meta.append("\nAI Provider: ").append(test.providerDisplayLabel());
@@ -229,6 +231,13 @@ public class EveAdminGeneratedTestDetailFragment extends BaseFragment {
         }
 
         items.add(UItem.asHeader("Review Decision"));
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_CHANGE_KIND,
+                IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
+                R.drawable.menu_tag_filter,
+                "Category: " + test.getTestKindDisplayLabel(),
+                "Switch between Full Mock, Topic-Wise, or PYQ",
+                "Change"));
         if (!test.isLive()) {
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_APPROVE,
@@ -291,6 +300,8 @@ public class EveAdminGeneratedTestDetailFragment extends BaseFragment {
         if (busy) return;
         if (item.id == ID_RETRY_LOAD) {
             loadQuestions();
+        } else if (item.id == ID_CHANGE_KIND) {
+            EveAdminGeneratedTestsFragment.showTestKindPicker(this, test, this::updateTestKind);
         } else if (item.id == ID_APPROVE) {
             confirmApproveLive();
         } else if (item.id == ID_REJECT) {
@@ -374,6 +385,40 @@ public class EveAdminGeneratedTestDetailFragment extends BaseFragment {
                     ? "Published live!"
                     : (TextUtils.isEmpty(reason) ? "Test rejected" : ("Test rejected: " + reason));
             repo.postSuccess(cb, note);
+        });
+    }
+
+    private void updateTestKind(String nextKind) {
+        busy = true;
+        updateList();
+        EveAdminRepository.ResultCallback<String> cb = new EveAdminRepository.ResultCallback<String>() {
+            @Override
+            public void onSuccess(String msg) {
+                if (destroyed) return;
+                busy = false;
+                String nextTopicId = "topic".equals(nextKind) ? test.topicId : "";
+                String nextTopicTitle = "topic".equals(nextKind) ? test.topicTitle : "";
+                test = test.withTestKind(nextKind, nextTopicId, nextTopicTitle);
+                BulletinFactory.of(EveAdminGeneratedTestDetailFragment.this)
+                        .createSimpleBulletin(R.raw.contact_check, msg).show();
+                updateList();
+                if (onMutated != null) onMutated.run();
+            }
+
+            @Override
+            public void onError(String message, int httpStatus) {
+                if (destroyed) return;
+                busy = false;
+                updateList();
+                BulletinFactory.of(EveAdminGeneratedTestDetailFragment.this)
+                        .createErrorBulletin(message != null ? message : "Category update failed.").show();
+            }
+        };
+        String topicId = "topic".equals(nextKind) ? test.topicId : "";
+        repo.runWithAdminToken(cb, token -> {
+            repo.updateGeneratedTestKind(token, test.id, nextKind, topicId);
+            String label = "pyq".equals(nextKind) ? "PYQ" : ("topic".equals(nextKind) ? "Topic-Wise" : "Full Mock");
+            repo.postSuccess(cb, "Category set to " + label + ".");
         });
     }
 

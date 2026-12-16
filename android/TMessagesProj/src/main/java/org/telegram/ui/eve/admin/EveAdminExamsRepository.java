@@ -564,6 +564,33 @@ public final class EveAdminExamsRepository {
         return root != null ? root.optJSONObject("data") : null;
     }
 
+    public static JSONObject buildTestKindPayload(String testKind, @Nullable String topicId) {
+        String normalized = testKind != null ? testKind.trim().toLowerCase(Locale.US) : "full";
+        if (!"full".equals(normalized) && !"topic".equals(normalized) && !"pyq".equals(normalized)) {
+            normalized = "full";
+        }
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("testKind", normalized);
+            if ("topic".equals(normalized) && topicId != null && !topicId.trim().isEmpty()) {
+                payload.put("topicId", topicId.trim());
+            }
+        } catch (JSONException ignored) {
+            // Literal JSON keys with String values cannot throw JSONException.
+        }
+        return payload;
+    }
+
+    public void updateGeneratedTestKind(
+            String token,
+            String testId,
+            String testKind,
+            @Nullable String topicId) throws EveBackendClient.BackendException {
+        JSONObject payload = buildTestKindPayload(testKind, topicId);
+        core.client.putJsonRoot("/api/generated-tests/" + EveAdminRepoCore.encode(testId) + "/kind", token, payload);
+        core.invalidateExamAndTestCaches(null);
+    }
+
     public void updateGeneratedTestStatus(String token, String testId, String status) throws EveBackendClient.BackendException {
         JSONObject payload = new JSONObject();
         try {

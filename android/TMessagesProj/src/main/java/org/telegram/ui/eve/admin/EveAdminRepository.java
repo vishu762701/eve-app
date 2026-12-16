@@ -383,6 +383,10 @@ public final class EveAdminRepository {
         return exams.deleteGeneratedTestAvatar(token, testId);
     }
 
+    public void updateGeneratedTestKind(String token, String testId, String testKind, @Nullable String topicId) throws EveBackendClient.BackendException {
+        exams.updateGeneratedTestKind(token, testId, testKind, topicId);
+    }
+
     public void updateGeneratedTestStatus(String token, String testId, String status) throws EveBackendClient.BackendException {
         exams.updateGeneratedTestStatus(token, testId, status);
     }

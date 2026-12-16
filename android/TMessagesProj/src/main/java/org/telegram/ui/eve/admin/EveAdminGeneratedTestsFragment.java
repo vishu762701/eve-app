@@ -55,12 +55,14 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
     public static final int KIND_ALL = 0;
     public static final int KIND_FULL = 1;
     public static final int KIND_TOPIC = 2;
+    public static final int KIND_PYQ = 3;
 
     private static final int MENU_SEARCH = 1;
     private static final int MENU_ADD = 2;
     private static final int MENU_MORE = 3;
     private static final int SUB_APPLY_DP_ALL = 4;
     private static final int SUB_BULK_DP_PLAYBACK = 5;
+    private static final int SUB_FILTER_CATEGORY = 6;
 
     private static final int ID_RETRY = 101;
     private static final int ID_OPEN_REVIEW_QUEUE = 102;
@@ -70,7 +72,7 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
     @Nullable
     private final EveAdminModels.AdminExamItem scopedExam;
-    private final int kindFilter;
+    private int kindFilter;
     private UniversalRecyclerView listView;
     private EveAdminUiChrome.Chrome chrome;
     private ActionBarMenuItem searchItem;
@@ -259,6 +261,8 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
                             showApplyDpToAllScopedTestsDialog();
                         } else if (id == SUB_BULK_DP_PLAYBACK && scopedExam != null) {
                             showBulkDpPlaybackForScopedTestsDialog();
+                        } else if (id == SUB_FILTER_CATEGORY && scopedExam != null) {
+                            showFilterCategoryDialog();
                         }
                     }
                 },
@@ -294,6 +298,7 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
             if (scopedExam != null) {
                 SimpleActionBarMenuItem moreItem = menu.addItem(MENU_MORE, R.drawable.ic_ab_other, getResourceProvider());
                 moreItem.setContentDescription("More options");
+                moreItem.addSubItem(SUB_FILTER_CATEGORY, R.drawable.msg_list, "Filter Category (All / Full / Topic / PYQ)");
                 moreItem.addSubItem(SUB_APPLY_DP_ALL, R.drawable.msg_photos, "Apply DP to All Mock Tests");
                 moreItem.addSubItem(SUB_BULK_DP_PLAYBACK, R.drawable.msg_emoji_activities, "DP Animation for All Tests");
             }
@@ -414,20 +419,28 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
                     filteredDirectoryExams.add(exam);
                 }
             }
-            if (simpleActionBar != null) {
-                simpleActionBar.setSubtitle(filteredDirectoryExams.size() + " exams \u2022 " + allTests.size() + " tests");
-            }
-            updateList();
-            return;
+    @NonNull
+    public static List<EveAdminModels.AdminGeneratedTestItem> filterScopedTestsByKindAndQuery(
+            @Nullable List<EveAdminModels.AdminGeneratedTestItem> source,
+            @Nullable String examId,
+            int kindFilter,
+            @Nullable String query) {
+        List<EveAdminModels.AdminGeneratedTestItem> out = new ArrayList<>();
+        if (source == null || TextUtils.isEmpty(examId)) {
+            return out;
         }
-        for (EveAdminModels.AdminGeneratedTestItem test : allTests) {
-            if (!scopedExam.id.equals(test.examId)) {
+        String q = query != null ? query.trim().toLowerCase(Locale.US) : "";
+        for (EveAdminModels.AdminGeneratedTestItem test : source) {
+            if (test == null || !examId.equals(test.examId)) {
                 continue;
             }
-            if (kindFilter == KIND_FULL && test.isTopicWise()) {
+            if (kindFilter == KIND_FULL && (test.isTopicWise() || test.isPyq())) {
                 continue;
             }
             if (kindFilter == KIND_TOPIC && !test.isTopicWise()) {
+                continue;
+            }
+            if (kindFilter == KIND_PYQ && !test.isPyq()) {
                 continue;
             }
             String plainTitle = EveAnimatedEmojiHelper.stripMarkupToPlainText(test.title).toLowerCase(Locale.US);
@@ -435,13 +448,39 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
             if (q.isEmpty()
                     || plainTitle.contains(q)
                     || plainExamName.contains(q)
-                    || test.testNumber.toLowerCase(Locale.US).contains(q)) {
-                filteredTests.add(test);
+                    || test.testNumber.toLowerCase(Locale.US).contains(q)
+                    || test.topicTitle.toLowerCase(Locale.US).contains(q)) {
+                out.add(test);
             }
         }
+        return out;
+    }
+
+    private void applyFilter() {
+        String q = searchQuery.trim().toLowerCase(Locale.US);
+        filteredDirectoryExams.clear();
+        filteredTests.clear();
+        if (scopedExam == null) {
+            for (EveAdminModels.AdminExamItem exam : exams) {
+                String plainName = EveAnimatedEmojiHelper.stripMarkupToPlainText(exam.examName).toLowerCase(Locale.US);
+                if (q.isEmpty()
+                        || plainName.contains(q)
+                        || exam.category.toLowerCase(Locale.US).contains(q)) {
+                    filteredDirectoryExams.add(exam);
+                }
+            }
+            if (simpleActionBar != null) {
+                simpleActionBar.setSubtitle(filteredDirectoryExams.size() + " exams \u2022 " + allTests.size() + " tests");
+            }
+            updateList();
+            return;
+        }
+        filteredTests.addAll(filterScopedTestsByKindAndQuery(allTests, scopedExam.id, kindFilter, q));
         String scopedTitle = kindFilter == KIND_FULL
                 ? "Full Mocks"
-                : (kindFilter == KIND_TOPIC ? "Topic-Wise Tests" : "Tests");
+                : (kindFilter == KIND_TOPIC
+                        ? "Topic-Wise Tests"
+                        : (kindFilter == KIND_PYQ ? "PYQ Papers" : "Tests"));
         EveAdminUiChrome.setHeaderTitleAndSubtitle(
                 simpleActionBar,
                 scopedTitle,
@@ -560,8 +599,7 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
         for (int i = 0; i < filteredTests.size(); i++) {
             EveAdminModels.AdminGeneratedTestItem test = filteredTests.get(i);
             boolean live = test.isLive();
-            String examLabel = !test.examName.isEmpty() ? test.examName : scopedExam.examName;
-            String subtitle = examLabel + " \u2022 " + test.questionCount + " Qs";
+            String subtitle = test.getTestKindDisplayLabel() + " \u2022 " + test.questionCount + " Qs";
             String badge = live ? "Live" : "Draft";
             items.add(EveAdminUiChrome.AvatarRowCell.Factory.of(
                     BASE_TEST_ID + i,
@@ -614,6 +652,10 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
         iconList.add(live ? R.drawable.msg_archive : R.drawable.msg_folders);
         destructiveList.add(false);
 
+        actionList.add("Category: " + test.getTestKindDisplayLabel());
+        iconList.add(R.drawable.menu_tag_filter);
+        destructiveList.add(false);
+
         actionList.add("Set Test Avatar");
         iconList.add(R.drawable.msg_photos);
         destructiveList.add(false);
@@ -653,6 +695,8 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
                     String picked = which >= 0 && which < actions.length ? actions[which].toString() : "";
                     if (picked.startsWith("Publish") || picked.startsWith("Move to Draft")) {
                         updateTestStatus(test, live ? "paused" : "live");
+                    } else if (picked.startsWith("Category:")) {
+                        showTestKindPicker(this, test, nextKind -> updateTestKind(test, nextKind));
                     } else if ("Set Test Avatar".equals(picked)) {
                         bulkApplyAllMode = false;
                         pendingAvatarTest = test;
@@ -915,6 +959,86 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
         repo.runWithAdminToken(cb, token -> {
             repo.updateGeneratedTestStatus(token, test.id, nextStatus);
             repo.postSuccess(cb, "live".equals(nextStatus) ? "Test published live." : "Test moved to draft.");
+        });
+    }
+
+    private void showFilterCategoryDialog() {
+        CharSequence[] labels = new CharSequence[] {
+                "All Tests",
+                "Full Mocks",
+                "Topic-Wise Tests",
+                "PYQ Papers"
+        };
+        int[] icons = new int[] {
+                R.drawable.msg_list,
+                R.drawable.msg_list,
+                R.drawable.msg_folders,
+                R.drawable.msg_calendar2
+        };
+        boolean[] destructive = new boolean[] { false, false, false, false };
+        EveAdminDialogUi.showIconActionSheet(
+                this,
+                "Filter Tests by Category",
+                labels,
+                icons,
+                destructive,
+                which -> {
+                    int next = which == 1 ? KIND_FULL : (which == 2 ? KIND_TOPIC : (which == 3 ? KIND_PYQ : KIND_ALL));
+                    if (kindFilter != next) {
+                        kindFilter = next;
+                        applyFilter();
+                    }
+                });
+    }
+
+    static void showTestKindPicker(
+            @NonNull BaseFragment fragment,
+            @NonNull EveAdminModels.AdminGeneratedTestItem test,
+            @NonNull org.telegram.messenger.Utilities.Callback<String> onSelectedKind) {
+        CharSequence[] labels = new CharSequence[] {
+                "Full Mock" + (!test.isTopicWise() && !test.isPyq() ? " (Current)" : ""),
+                "Topic-Wise" + (test.isTopicWise() ? " (Current)" : ""),
+                "PYQ (Previous Year Questions)" + (test.isPyq() ? " (Current)" : "")
+        };
+        int[] icons = new int[] {
+                R.drawable.msg_list,
+                R.drawable.msg_folders,
+                R.drawable.msg_calendar2
+        };
+        boolean[] destructive = new boolean[] { false, false, false };
+        EveAdminDialogUi.showIconActionSheet(
+                fragment,
+                "Category: " + EveAnimatedEmojiHelper.stripMarkupToPlainText(test.title),
+                labels,
+                icons,
+                destructive,
+                which -> {
+                    String nextKind = which == 1 ? "topic" : (which == 2 ? "pyq" : "full");
+                    onSelectedKind.run(nextKind);
+                });
+    }
+
+    private void updateTestKind(EveAdminModels.AdminGeneratedTestItem test, String nextKind) {
+        EveAdminRepository.ResultCallback<String> cb = new EveAdminRepository.ResultCallback<String>() {
+            @Override
+            public void onSuccess(String msg) {
+                repo.invalidateCache();
+                BulletinFactory.of(EveAdminGeneratedTestsFragment.this)
+                        .createSimpleBulletin(R.raw.contact_check, msg).show();
+                reload();
+            }
+
+            @Override
+            public void onError(String message, int httpStatus) {
+                BulletinFactory.of(EveAdminGeneratedTestsFragment.this)
+                        .createErrorBulletin(message != null ? message : "Failed to update category.").show();
+            }
+        };
+        String topicId = "topic".equals(nextKind) ? test.topicId : "";
+        repo.runWithAdminToken(cb, token -> {
+            repo.updateGeneratedTestKind(token, test.id, nextKind, topicId);
+            String label = "pyq".equals(nextKind) ? "PYQ" : ("topic".equals(nextKind) ? "Topic-Wise" : "Full Mock");
+            repo.postSuccess(cb, "Moved to " + label + ".");
         });
     }
 

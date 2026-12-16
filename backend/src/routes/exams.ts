@@ -24,7 +24,7 @@ import { getReadDb } from "../util/d1Session";
 import { getActiveEmojiPlacements } from "./emoji";
 import { hasCustomLeaderboardTheme, normalizeLeaderboardTheme, serializeLeaderboardTheme } from "../util/appConfig";
 import { getAdminPermissions } from "../auth";
-import { normalizeDiscoveredTopics, parseAndValidateQuestions, parseNegativeMarking } from "../util/questionValidation";
+import { normalizeDiscoveredTopics, normalizeTestKind, parseAndValidateQuestions, parseNegativeMarking } from "../util/questionValidation";
 import { GeneratedTestRow } from "../types";
 import { extractTextFromPdfBytes } from "../util/pdfText";
 
@@ -372,7 +372,7 @@ examRoutes.get("/:id/tests", async (c) => {
       catch { validationError = "Invalid questions, duplicate options, answer keys or question count"; }
     }
     const topicId = String(r.topic_id || "").trim();
-    const testKind = String(r.test_kind || (topicId ? "topic" : "full")).trim() || "full";
+    const testKind = normalizeTestKind(r.test_kind, topicId);
     return {
       validationError,
       id: r.id,

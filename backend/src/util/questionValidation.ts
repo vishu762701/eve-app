@@ -26,6 +26,21 @@ export interface GeneratedQuestionItem {
   explanationHi?: string;
 }
 
+export type TestKind = "full" | "topic" | "pyq";
+
+/**
+ * Normalizes a generated test kind into `"full" | "topic" | "pyq"`.
+ * Explicit `"pyq"` and `"topic"` win; legacy empty/`"full"` rows with a non-empty `topicId`
+ * resolve to `"topic"`, otherwise defaulting to `"full"`.
+ */
+export function normalizeTestKind(rawKind: unknown, topicId?: unknown): TestKind {
+  const kind = String(rawKind ?? "").trim().toLowerCase();
+  if (kind === "pyq") return "pyq";
+  if (kind === "topic") return "topic";
+  const topic = String(topicId ?? "").trim();
+  return topic ? "topic" : "full";
+}
+
 export interface EffectiveDifficultyResult {
   difficulty: "easy" | "medium" | "hard" | "extra_hard" | "mixed";
   cycleTag: "easy_booster" | "base" | "adaptive";

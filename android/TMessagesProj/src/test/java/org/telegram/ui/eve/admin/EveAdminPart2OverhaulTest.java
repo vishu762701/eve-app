@@ -83,19 +83,35 @@ public class EveAdminPart2OverhaulTest {
                 .put("testKind", "topic")
                 .put("topicId", "top-polity")
                 .put("topicTitle", "Rajasthan Polity"));
+        arr.put(new JSONObject()
+                .put("id", "t3")
+                .put("examId", "ex1")
+                .put("examName", "RAS")
+                .put("testNumber", "Test 3")
+                .put("title", "RAS Prelims 2023 PYQ")
+                .put("status", "live")
+                .put("questionCount", 150)
+                .put("testKind", "pyq"));
 
         List<EveExamModels.GeneratedTestSummary> parsed = EveExamRepository.parseGeneratedTests(arr);
-        assertEquals(2, parsed.size());
+        assertEquals(3, parsed.size());
         assertFalse(parsed.get(0).isTopicWise());
+        assertFalse(parsed.get(0).isPyq());
         assertTrue(parsed.get(1).isTopicWise());
+        assertFalse(parsed.get(1).isPyq());
         assertEquals("Rajasthan Polity", parsed.get(1).topicTitle);
+        assertTrue(parsed.get(2).isPyq());
+        assertFalse(parsed.get(2).isTopicWise());
+        assertEquals("PYQ", parsed.get(2).getTestKindDisplayLabel());
 
         assertTrue(EveExamTestsFragment.hasTopicTests(parsed));
+        assertTrue(EveExamTestsFragment.hasPyqTests(parsed));
         assertFalse(EveExamTestsFragment.hasTopicTests(Collections.singletonList(parsed.get(0))));
+        assertFalse(EveExamTestsFragment.hasPyqTests(Collections.singletonList(parsed.get(0))));
 
         List<EveExamModels.GeneratedTestSummary> all = EveExamTestsFragment.filterTestsByKindAndQuery(
                 parsed, EveExamTestsFragment.TEST_FILTER_ALL, "");
-        assertEquals(2, all.size());
+        assertEquals(3, all.size());
 
         List<EveExamModels.GeneratedTestSummary> fullOnly = EveExamTestsFragment.filterTestsByKindAndQuery(
                 parsed, EveExamTestsFragment.TEST_FILTER_FULL, "");
@@ -107,6 +123,11 @@ public class EveAdminPart2OverhaulTest {
         assertEquals(1, topicOnly.size());
         assertEquals("t2", topicOnly.get(0).id);
 
+        List<EveExamModels.GeneratedTestSummary> pyqOnly = EveExamTestsFragment.filterTestsByKindAndQuery(
+                parsed, EveExamTestsFragment.TEST_FILTER_PYQ, "");
+        assertEquals(1, pyqOnly.size());
+        assertEquals("t3", pyqOnly.get(0).id);
+
         List<EveExamModels.GeneratedTestSummary> queryByTopicTitle = EveExamTestsFragment.filterTestsByKindAndQuery(
                 parsed, EveExamTestsFragment.TEST_FILTER_ALL, "rajasthan polity");
         assertEquals(1, queryByTopicTitle.size());
@@ -114,6 +135,23 @@ public class EveAdminPart2OverhaulTest {
 
         assertEquals("Full Mocks", EveExamTestsFragment.getTestKindFilterLabel(EveExamTestsFragment.TEST_FILTER_FULL));
         assertEquals("Topic-Wise", EveExamTestsFragment.getTestKindFilterLabel(EveExamTestsFragment.TEST_FILTER_TOPIC));
+        assertEquals("PYQ", EveExamTestsFragment.getTestKindFilterLabel(EveExamTestsFragment.TEST_FILTER_PYQ));
+
+        // Admin model, filtering & update payload parity for PYQ
+        List<EveAdminModels.AdminGeneratedTestItem> adminParsed = EveAdminModels.AdminGeneratedTestItem.parseList(arr);
+        assertEquals(3, adminParsed.size());
+        assertTrue(adminParsed.get(2).isPyq());
+        assertFalse(adminParsed.get(2).isTopicWise());
+        assertEquals("PYQ", adminParsed.get(2).getTestKindDisplayLabel());
+        assertEquals(1, EveAdminGeneratedTestsFragment.filterScopedTestsByKindAndQuery(
+                adminParsed, "ex1", EveAdminGeneratedTestsFragment.KIND_PYQ, "").size());
+        assertEquals(1, EveAdminGeneratedTestsFragment.filterScopedTestsByKindAndQuery(
+                adminParsed, "ex1", EveAdminGeneratedTestsFragment.KIND_FULL, "").size());
+        assertEquals(1, EveAdminGeneratedTestsFragment.filterScopedTestsByKindAndQuery(
+                adminParsed, "ex1", EveAdminGeneratedTestsFragment.KIND_TOPIC, "").size());
+        assertEquals("pyq", EveAdminExamsRepository.buildTestKindPayload("PYQ", "top-ignored").getString("testKind"));
+        assertFalse(EveAdminExamsRepository.buildTestKindPayload("pyq", "top-ignored").has("topicId"));
+        assertEquals("top-1", EveAdminExamsRepository.buildTestKindPayload("topic", "top-1").getString("topicId"));
     }
 
     @Test

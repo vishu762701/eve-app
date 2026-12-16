@@ -893,7 +893,13 @@ public final class EveAdminModels {
             this.topicId = topicId != null ? topicId.trim() : "";
             this.topicTitle = topicTitle != null ? topicTitle.trim() : "";
             String kind = testKind != null ? testKind.trim().toLowerCase(Locale.US) : "";
-            this.testKind = "topic".equals(kind) || !this.topicId.isEmpty() ? "topic" : "full";
+            if ("pyq".equals(kind)) {
+                this.testKind = "pyq";
+            } else if ("topic".equals(kind) || !this.topicId.isEmpty()) {
+                this.testKind = "topic";
+            } else {
+                this.testKind = "full";
+            }
             this.cycleTag = cycleTag != null ? cycleTag.trim() : "";
             this.reviewStatus = reviewStatus != null ? reviewStatus.trim().toLowerCase(Locale.US) : "";
             this.reviewNote = reviewNote != null ? reviewNote.trim() : "";
@@ -904,6 +910,13 @@ public final class EveAdminModels {
             return new AdminGeneratedTestItem(id, examId, examName, testNumber, title, status, questionCount,
                     generatedAtMs, validationError, nextUrl, nextEmoji, nextColor,
                     promptUsed, syllabusUsed, aiProvider, aiModel, topicId, topicTitle, testKind, cycleTag,
+                    reviewStatus, reviewNote, timeLimitMinutes);
+        }
+
+        public AdminGeneratedTestItem withTestKind(String nextKind, String nextTopicId, String nextTopicTitle) {
+            return new AdminGeneratedTestItem(id, examId, examName, testNumber, title, status, questionCount,
+                    generatedAtMs, validationError, avatarUrl, avatarEmoji, avatarColor,
+                    promptUsed, syllabusUsed, aiProvider, aiModel, nextTopicId, nextTopicTitle, nextKind, cycleTag,
                     reviewStatus, reviewNote, timeLimitMinutes);
         }
 
@@ -933,8 +946,18 @@ public final class EveAdminModels {
             return EveAdminExamModels.parseGeneratedTestList(arr);
         }
 
+        public boolean isPyq() {
+            return "pyq".equalsIgnoreCase(testKind);
+        }
+
         public boolean isTopicWise() {
-            return "topic".equalsIgnoreCase(testKind) || !topicId.isEmpty();
+            return "topic".equalsIgnoreCase(testKind);
+        }
+
+        public String getTestKindDisplayLabel() {
+            if (isPyq()) return "PYQ";
+            if (isTopicWise()) return !topicTitle.isEmpty() ? ("Topic: " + topicTitle) : "Topic-Wise";
+            return "Full Mock";
         }
     }
 

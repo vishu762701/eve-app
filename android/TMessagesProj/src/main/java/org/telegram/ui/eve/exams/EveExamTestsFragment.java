@@ -47,7 +47,6 @@ import org.telegram.ui.Components.UniversalRecyclerView;
 import org.telegram.ui.SettingsActivity;
 import org.telegram.ui.eve.admin.EveAdminConfig;
 import org.telegram.ui.eve.admin.EveAdminExamDetailFragment;
-import org.telegram.ui.eve.admin.EveAdminExamPromptFragment;
 import org.telegram.ui.eve.admin.EveAdminModels;
 import org.telegram.ui.eve.admin.EveAdminRepository;
 import org.telegram.ui.eve.admin.EveAdminUiChrome;
@@ -68,8 +67,8 @@ import java.util.regex.Pattern;
 
 /**
  * Clean Telegram Chat-List screen for Exam & Mock Tests with animated avatar header,
- * visible Full Mocks | Topic-Wise pill tabs, topic-named grouped rows, search, overflow menu,
- * Admin {@code +} & long-press menus, and edge-to-edge {@link EveExamChatRowCell} rows.
+ * visible Full Mocks | Topic-Wise | PYQ pill tabs, topic-named grouped rows, search,
+ * overflow menu, Admin {@code +} & long-press menus, and edge-to-edge {@link EveExamChatRowCell} rows.
  */
 public class EveExamTestsFragment extends BaseFragment {
 
@@ -81,12 +80,12 @@ public class EveExamTestsFragment extends BaseFragment {
     private static final int SUB_EXAM_INFO = 104;
     private static final int SUB_DOWNLOAD_SYLLABUS = 105;
     private static final int SUB_MANAGE_EXAM = 106;
-    private static final int SUB_GENERATE_AI_TEST = 107;
     private static final int SUB_ASSEMBLE_BANK = 108;
 
     public static final int TEST_FILTER_ALL = 0;
     public static final int TEST_FILTER_FULL = 1;
     public static final int TEST_FILTER_TOPIC = 2;
+    public static final int TEST_FILTER_PYQ = 3;
 
     private static final int ID_RETRY = 200;
     private static final int BASE_TEST_ID = 100_000;
@@ -235,10 +234,21 @@ public class EveExamTestsFragment extends BaseFragment {
         return false;
     }
 
+    public static boolean hasPyqTests(@Nullable List<EveExamModels.GeneratedTestSummary> source) {
+        if (source == null) return false;
+        for (EveExamModels.GeneratedTestSummary t : source) {
+            if (t != null && t.isPyq()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     @NonNull
     public static String getTestKindFilterLabel(int filterMode) {
         if (filterMode == TEST_FILTER_FULL) return "Full Mocks";
         if (filterMode == TEST_FILTER_TOPIC) return "Topic-Wise";
+        if (filterMode == TEST_FILTER_PYQ) return "PYQ";
         return "All Tests";
     }
 
@@ -252,8 +262,9 @@ public class EveExamTestsFragment extends BaseFragment {
         String q = query != null ? query.trim().toLowerCase(Locale.US) : "";
         for (EveExamModels.GeneratedTestSummary t : source) {
             if (t == null) continue;
-            if (filterMode == TEST_FILTER_FULL && t.isTopicWise()) continue;
+            if (filterMode == TEST_FILTER_FULL && (t.isTopicWise() || t.isPyq())) continue;
             if (filterMode == TEST_FILTER_TOPIC && !t.isTopicWise()) continue;
+            if (filterMode == TEST_FILTER_PYQ && !t.isPyq()) continue;
             if (q.isEmpty()
                     || t.getDisplayTitle().toLowerCase(Locale.US).contains(q)
                     || t.testNumber.toLowerCase(Locale.US).contains(q)
@@ -403,8 +414,6 @@ public class EveExamTestsFragment extends BaseFragment {
                             }
                         } else if (id == SUB_MANAGE_EXAM) {
                             openExamAdminDetail();
-                        } else if (id == SUB_GENERATE_AI_TEST) {
-                            openGenerateAiMockTest();
                         } else if (id == SUB_ASSEMBLE_BANK) {
                             assembleTestFromBankNow();
                         }
@@ -413,6 +422,7 @@ public class EveExamTestsFragment extends BaseFragment {
                 () -> applyCleanTheme()
         );
         chrome = setupChrome;
+        chrome.setClipListBelowHeader(true);
         listView = setupChrome.listView;
         chatRoot = setupChrome.rootView;
         pinnedTabs = EveAdminUiChrome.attachPinnedTabs(
@@ -420,11 +430,13 @@ public class EveExamTestsFragment extends BaseFragment {
                 chrome,
                 simpleActionBar,
                 getResourceProvider(),
-                new String[] { "Full Mocks (0)", "Topic-Wise (0)" },
+                new String[] { "Full Mocks (0)", "Topic-Wise (0)", "PYQ (0)" },
                 0,
                 page -> {
                     if (page == null) return;
-                    int nextFilter = page == 1 ? TEST_FILTER_TOPIC : TEST_FILTER_FULL;
+                    int nextFilter = page == 2
+                            ? TEST_FILTER_PYQ
+                            : (page == 1 ? TEST_FILTER_TOPIC : TEST_FILTER_FULL);
                     if (testKindFilter != nextFilter) {
                         userPickedTab = true;
                         testKindFilter = nextFilter;
@@ -436,8 +448,8 @@ public class EveExamTestsFragment extends BaseFragment {
                 }
         );
         if (pinnedTabs != null) {
-            pinnedTabs.tabsContainer.setVisibility(View.GONE);
-            chrome.setExtraTopInsetPx(0);
+            pinnedTabs.tabsContainer.setVisibility(View.VISIBLE);
+            chrome.setExtraTopInsetPx(dp(EveAdminUiChrome.TABS_BAR_HEIGHT_DP));
         }
 
         boolean examAdmin = isExamAdmin();
@@ -469,7 +481,6 @@ public class EveExamTestsFragment extends BaseFragment {
             if (examAdmin) {
                 adminAddItem = menu.addItem(MENU_ADMIN_ADD, R.drawable.msg_add, getResourceProvider());
                 adminAddItem.addSubItem(SUB_MANAGE_EXAM, R.drawable.msg_settings, "Manage Exam");
-                adminAddItem.addSubItem(SUB_GENERATE_AI_TEST, R.drawable.msg_add, "Generate AI Mock Test");
                 adminAddItem.addSubItem(SUB_ASSEMBLE_BANK, R.drawable.msg_list, "Assemble from Question Bank");
             }
             searchItem = menu.addItem(MENU_SEARCH, R.drawable.outline_header_search, getResourceProvider());
@@ -550,6 +561,9 @@ public class EveExamTestsFragment extends BaseFragment {
         }
         if (avatarHeader != null) {
             avatarHeader.updateColors();
+        }
+        if (chrome != null) {
+            chrome.syncHeaderBackdropAppearance();
         }
         if (pinnedTabs != null) {
             pinnedTabs.updateColors();
@@ -758,35 +772,40 @@ public class EveExamTestsFragment extends BaseFragment {
         searchQuery = query != null ? query.trim() : "";
         int fullCount = 0;
         int topicCount = 0;
+        int pyqCount = 0;
         for (EveExamModels.GeneratedTestSummary t : liveTests) {
             if (t == null) continue;
-            if (t.isTopicWise()) topicCount++;
+            if (t.isPyq()) pyqCount++;
+            else if (t.isTopicWise()) topicCount++;
             else fullCount++;
         }
-        boolean hasTopics = topicCount > 0;
-        if (!hasTopics) {
-            testKindFilter = TEST_FILTER_ALL;
-            userPickedTab = false;
-        } else if (testKindFilter == TEST_FILTER_ALL || !userPickedTab) {
-            testKindFilter = fullCount > 0 ? TEST_FILTER_FULL : TEST_FILTER_TOPIC;
+        if (testKindFilter == TEST_FILTER_ALL || !userPickedTab) {
+            if (fullCount > 0) {
+                testKindFilter = TEST_FILTER_FULL;
+            } else if (topicCount > 0) {
+                testKindFilter = TEST_FILTER_TOPIC;
+            } else if (pyqCount > 0) {
+                testKindFilter = TEST_FILTER_PYQ;
+            } else {
+                testKindFilter = TEST_FILTER_FULL;
+            }
         }
 
         if (pinnedTabs != null) {
-            if (hasTopics) {
-                pinnedTabs.tabsContainer.setVisibility(View.VISIBLE);
-                if (chrome != null) {
-                    chrome.setExtraTopInsetPx(dp(EveAdminUiChrome.TABS_BAR_HEIGHT_DP));
-                }
-                int selectedTab = testKindFilter == TEST_FILTER_TOPIC ? 1 : 0;
-                pinnedTabs.setTabs(
-                        new String[] { "Full Mocks (" + fullCount + ")", "Topic-Wise (" + topicCount + ")" },
-                        selectedTab);
-            } else {
-                pinnedTabs.tabsContainer.setVisibility(View.GONE);
-                if (chrome != null) {
-                    chrome.setExtraTopInsetPx(0);
-                }
+            pinnedTabs.tabsContainer.setVisibility(View.VISIBLE);
+            if (chrome != null) {
+                chrome.setExtraTopInsetPx(dp(EveAdminUiChrome.TABS_BAR_HEIGHT_DP));
             }
+            int selectedTab = testKindFilter == TEST_FILTER_PYQ
+                    ? 2
+                    : (testKindFilter == TEST_FILTER_TOPIC ? 1 : 0);
+            pinnedTabs.setTabs(
+                    new String[] {
+                            "Full Mocks (" + fullCount + ")",
+                            "Topic-Wise (" + topicCount + ")",
+                            "PYQ (" + pyqCount + ")"
+                    },
+                    selectedTab);
         }
 
         filteredTests.clear();
@@ -800,7 +819,7 @@ public class EveExamTestsFragment extends BaseFragment {
             String sub;
             if (!searchQuery.isEmpty()) {
                 sub = filteredTests.size() + " matching";
-            } else if (hasTopics) {
+            } else if (!liveTests.isEmpty()) {
                 sub = formatHeaderTestCountSubtitle(filteredTests.size());
             } else {
                 sub = buildHeaderMetadataSubtitle();
@@ -826,10 +845,7 @@ public class EveExamTestsFragment extends BaseFragment {
         if (exam == null) {
             return;
         }
-        EveAdminUiChrome.addTopSpace(items);
-        if (pinnedTabs != null && pinnedTabs.tabsContainer.getVisibility() == View.VISIBLE) {
-            items.add(UItem.asSpace(dp(EveAdminUiChrome.TABS_BAR_HEIGHT_DP)));
-        }
+        items.add(UItem.asSpace(dp(2)));
 
         if (loading && tests.isEmpty()) {
             for (int i = 0; i < 6; i++) {
@@ -895,10 +911,15 @@ public class EveExamTestsFragment extends BaseFragment {
         }
 
         if (filteredTests.isEmpty()) {
-            items.add(UItem.asShadow(
-                    searchQuery.isEmpty()
-                            ? "No published mock tests available yet."
-                            : "No matching mock tests found."));
+            String emptyText;
+            if (!searchQuery.isEmpty()) {
+                emptyText = "No matching " + getTestKindFilterLabel(testKindFilter).toLowerCase(Locale.US) + " tests found.";
+            } else if (testKindFilter == TEST_FILTER_PYQ) {
+                emptyText = "No PYQ papers available yet.";
+            } else {
+                emptyText = "No full mock tests available yet.";
+            }
+            items.add(UItem.asShadow(emptyText));
             return;
         }
 
@@ -1059,16 +1080,6 @@ public class EveExamTestsFragment extends BaseFragment {
         EveAdminUiChrome.safePresentFragment(this, new EveAdminExamDetailFragment(
                 adminExam,
                 catalog != null ? catalog.generatedTests : null,
-                this::loadAll));
-    }
-
-    private void openGenerateAiMockTest() {
-        EveAdminModels.AdminExamItem adminExam = EveAdminUiChrome.resolveAdminExamItem(exam);
-        if (adminExam == null) return;
-        EveAdminRepository.ExamsCatalogData catalog = EveAdminRepository.getInstance().getCachedExamsCatalog();
-        EveAdminUiChrome.safePresentFragment(this, new EveAdminExamPromptFragment(
-                adminExam,
-                catalog != null ? catalog.exams : Collections.singletonList(adminExam),
                 this::loadAll));
     }
 

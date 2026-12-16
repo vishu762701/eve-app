@@ -7,8 +7,10 @@ import {
   hashQuestionText,
   incrementTestNumber,
   normalizeQuestionText,
+  normalizeTestKind,
   parseAndValidateQuestions,
   parseNegativeMarking,
+  TestKind,
 } from "../util/questionValidation";
 import { classifyQuestionMatch, ExistingQuestionDedupeEntry } from "../ai/dedupe";
 import { loadExistingExamQuestionContext } from "../services/questionBank";
@@ -462,6 +464,8 @@ export interface McpUploadGeneratedTestInput {
   requestId: string;
   title?: string;
   testNumber?: string;
+  testKind?: TestKind | string;
+  topicId?: string;
   provider?: string;
   model?: string;
   publishModeOverride?: "live" | "draft";
@@ -477,6 +481,8 @@ export interface McpUploadGeneratedTestResult {
   title: string;
   testNumber: string;
   nextTestNumber: string;
+  testKind: TestKind;
+  topicId: string;
   status: string;
   reviewStatus: string;
   publishMode: string;
@@ -733,6 +739,7 @@ async function resolveExistingIdempotentUpload(
     }
 
     const testNumber = normalizeStoredTestNumber(existingTest.test_number);
+    const topicId = String(existingTest.topic_id || "").trim();
     const effectivePublishStatus = exam ? await resolvePublishStatus(db, exam) : "draft";
     return {
       testId: existingTest.id,
@@ -741,6 +748,8 @@ async function resolveExistingIdempotentUpload(
       title: existingTest.title,
       testNumber,
       nextTestNumber: incrementTestNumber(testNumber),
+      testKind: normalizeTestKind(existingTest.test_kind, topicId),
+      topicId,
       status: existingTest.status,
       reviewStatus: String(existingTest.review_status || "pending"),
       publishMode: exam ? normalizeExamPublishMode(exam.publish_mode) : "inherit",
@@ -821,10 +830,30 @@ export async function uploadGeneratedTestForMcp(
     input.publishModeOverride !== undefined
       ? String(input.publishModeOverride).trim().toLowerCase()
       : "";
+  const rawKind =
+    input.testKind !== undefined ? String(input.testKind).trim().toLowerCase() : "";
+  const topicId = input.topicId !== undefined ? String(input.topicId).trim() : "";
 
   if (!examId) {
     throw new McpDomainError("INVALID_INPUT", "examId is required");
   }
+  if (rawKind && rawKind !== "full" && rawKind !== "topic" && rawKind !== "pyq") {
+    throw new McpDomainError(
+      "INVALID_INPUT",
+      "testKind must be 'full', 'topic', or 'pyq'"
+    );
+  }
+  if (topicId && rawKind && rawKind !== "topic") {
+    throw new McpDomainError(
+      "INVALID_INPUT",
+      "topicId can only be provided when testKind is 'topic'"
+    );
+  }
+  const testKind: TestKind = rawKind
+    ? (rawKind as TestKind)
+    : topicId
+    ? "topic"
+    : "full";
   if (!promptFingerprint || !/^[a-f0-9]{64}$/.test(promptFingerprint)) {
     throw new McpDomainError(
       "INVALID_INPUT",
@@ -859,6 +888,19 @@ export async function uploadGeneratedTestForMcp(
     .first<{ id: string }>();
   if (!examExists) {
     throw new McpDomainError("EXAM_NOT_FOUND", `Exam '${examId}' not found`);
+  }
+  if (topicId) {
+    const topicExists = await db
+      .prepare("SELECT id FROM exam_topics WHERE id = ? AND exam_id = ?")
+      .bind(topicId, examId)
+      .first<{ id: string }>()
+      .catch(() => null);
+    if (!topicExists) {
+      throw new McpDomainError(
+        "INVALID_INPUT",
+        `topicId '${topicId}' does not exist for exam '${examId}'`
+      );
+    }
   }
 
   // 3. Acquire serialized exam lease so concurrent uploads cannot assign duplicate test numbers
@@ -978,6 +1020,7 @@ export async function uploadGeneratedTestForMcp(
       ...(gtCols.has("ai_provider") ? ["ai_provider"] : []),
       ...(gtCols.has("ai_model") ? ["ai_model"] : []),
       ...(gtCols.has("test_kind") ? ["test_kind"] : []),
+      ...(gtCols.has("topic_id") && topicId ? ["topic_id"] : []),
       ...(gtCols.has("cycle_tag") ? ["cycle_tag"] : []),
       ...(gtCols.has("review_status") ? ["review_status"] : []),
       ...(gtCols.has("review_note") ? ["review_note"] : []),
@@ -998,7 +1041,8 @@ export async function uploadGeneratedTestForMcp(
       JSON.stringify(validatedQuestions),
       ...(gtCols.has("ai_provider") ? [provider] : []),
       ...(gtCols.has("ai_model") ? [model] : []),
-      ...(gtCols.has("test_kind") ? ["full"] : []),
+      ...(gtCols.has("test_kind") ? [testKind] : []),
+      ...(gtCols.has("topic_id") && topicId ? [topicId] : []),
       ...(gtCols.has("cycle_tag") ? ["mcp_upload"] : []),
       ...(gtCols.has("review_status") ? [reviewStatus] : []),
       ...(gtCols.has("review_note") ? [""] : []),
@@ -1114,6 +1158,8 @@ export async function uploadGeneratedTestForMcp(
         requestId,
         testNumber: storedTestNumber,
         nextTestNumber,
+        testKind,
+        ...(topicId ? { topicId } : {}),
         title,
         questionCount: validatedQuestions.length,
         timeLimitMinutes,
@@ -1169,6 +1215,8 @@ export async function uploadGeneratedTestForMcp(
       title,
       testNumber: storedTestNumber,
       nextTestNumber,
+      testKind,
+      topicId,
       status,
       reviewStatus,
       publishMode: examPublishMode,
@@ -1204,6 +1252,7 @@ export async function listTestsForMcp(
     examId?: string;
     status?: string;
     reviewStatus?: string;
+    testKind?: string;
     limit?: number;
   } = {}
 ) {
@@ -1232,6 +1281,22 @@ export async function listTestsForMcp(
     bindings.push(reviewStatus);
   }
 
+  const testKindFilter = String(options.testKind || "all").trim().toLowerCase();
+  if (testKindFilter && !["all", "full", "topic", "pyq"].includes(testKindFilter)) {
+    throw new McpDomainError(
+      "INVALID_INPUT",
+      "testKind must be 'all', 'full', 'topic', or 'pyq'"
+    );
+  }
+  if (testKindFilter && testKindFilter !== "all") {
+    conditions.push(
+      "(CASE WHEN LOWER(TRIM(COALESCE(test_kind, ''))) = 'pyq' THEN 'pyq' " +
+        "WHEN LOWER(TRIM(COALESCE(test_kind, ''))) = 'topic' OR TRIM(COALESCE(topic_id, '')) != '' THEN 'topic' " +
+        "ELSE 'full' END) = ?"
+    );
+    bindings.push(testKindFilter);
+  }
+
   const limitRaw = Number(options.limit ?? 50);
   const limit = Number.isInteger(limitRaw) ? Math.max(1, Math.min(200, limitRaw)) : 50;
 
@@ -1258,7 +1323,7 @@ export async function listTestsForMcp(
       reviewStatus: String(r.review_status || ""),
       questionCount: qCount,
       timeLimitMinutes: Number(r.time_limit_minutes || 0),
-      testKind: String(r.test_kind || (r.topic_id ? "topic" : "full")),
+      testKind: normalizeTestKind(r.test_kind, r.topic_id),
       topicId: String(r.topic_id || ""),
       provider: String(r.ai_provider || ""),
       model: String(r.ai_model || ""),
@@ -1302,7 +1367,7 @@ export async function getTestForMcp(db: D1Database, testIdRaw: string) {
     reviewNote: String(row.review_note || ""),
     questionCount: Number(row.question_count || questions.length),
     timeLimitMinutes: Number(row.time_limit_minutes || 0),
-    testKind: String(row.test_kind || (row.topic_id ? "topic" : "full")),
+    testKind: normalizeTestKind(row.test_kind, row.topic_id),
     topicId: String(row.topic_id || ""),
     cycleTag: String(row.cycle_tag || ""),
     provider: String(row.ai_provider || ""),

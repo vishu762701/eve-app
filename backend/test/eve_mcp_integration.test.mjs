@@ -1519,3 +1519,145 @@ test("MCP single-question edit & student report triage/auto-fix across Question 
   assert.equal(editBank.isError, false);
   assert.equal(sqlite.prepare("SELECT question_text FROM questions WHERE id = 'q-bank-fix'").get().question_text, "Calculate the exact sum: 7 + 8 = ?");
 });
+
+test("MCP + Admin HTTP testKind parity ('full' | 'topic' | 'pyq'): upload, list filtering, and kind updates", async () => {
+  const { sqlite, d1 } = isolatedD1();
+  const exam = seedExamAndAdmins(sqlite, {
+    id: "exam-pyq-1",
+    test_number: "Test 1",
+    publish_mode: "live",
+  });
+  const env = makeEnv(d1);
+
+  // Add a topic first so we can upload a topic-wise test with topicId too.
+  const topicRes = await callMcpTool(env, "eve_manage_topics", {
+    examId: exam.id,
+    action: "add",
+    title: "Modern History PYQ Theme",
+  });
+  assert.equal(topicRes.isError, false);
+  const topicId = topicRes.data.id;
+
+  const ctx = await callMcpTool(env, "eve_get_exam_generation_context", { examId: exam.id });
+  assert.equal(ctx.isError, false);
+
+  // 1. Reject topicId when testKind is 'pyq'
+  const badMix = await callMcpTool(env, "eve_upload_generated_test", {
+    examId: exam.id,
+    promptFingerprint: ctx.data.promptFingerprint,
+    requestId: "req-pyq-bad-mix",
+    testKind: "pyq",
+    topicId,
+    questions: makeBilingualQuestions(2, 0),
+  });
+  assert.equal(badMix.isError, true);
+  assert.equal(badMix.data.code, "INVALID_INPUT");
+
+  // 2. Upload Full Mock, Topic-Wise, and PYQ via MCP
+  const upFull = await callMcpTool(env, "eve_upload_generated_test", {
+    examId: exam.id,
+    promptFingerprint: ctx.data.promptFingerprint,
+    requestId: "req-kind-full",
+    title: "SSC CGL Tier 1 - Full Mock 1",
+    testKind: "full",
+    publishModeOverride: "live",
+    questions: makeBilingualQuestions(2, 0),
+  });
+  assert.equal(upFull.isError, false);
+  assert.equal(upFull.data.testKind, "full");
+
+  const upTopic = await callMcpTool(env, "eve_upload_generated_test", {
+    examId: exam.id,
+    promptFingerprint: ctx.data.promptFingerprint,
+    requestId: "req-kind-topic",
+    title: "Modern History - Topic Test",
+    testKind: "topic",
+    topicId,
+    publishModeOverride: "live",
+    questions: makeBilingualQuestions(2, 2),
+  });
+  assert.equal(upTopic.isError, false);
+  assert.equal(upTopic.data.testKind, "topic");
+  assert.equal(upTopic.data.topicId, topicId);
+
+  const upPyq = await callMcpTool(env, "eve_upload_generated_test", {
+    examId: exam.id,
+    promptFingerprint: ctx.data.promptFingerprint,
+    requestId: "req-kind-pyq",
+    title: "SSC CGL 2024 Tier 1 Shift 1 PYQ",
+    testKind: "pyq",
+    publishModeOverride: "live",
+    questions: makeBilingualQuestions(2, 4),
+  });
+  assert.equal(upPyq.isError, false);
+  assert.equal(upPyq.data.testKind, "pyq");
+  assert.equal(upPyq.data.topicId, "");
+
+  // 3. eve_list_tests filters cleanly by testKind
+  const allList = await callMcpTool(env, "eve_list_tests", { examId: exam.id, testKind: "all" });
+  assert.equal(allList.isError, false);
+  assert.equal(allList.data.total, 3);
+
+  const pyqList = await callMcpTool(env, "eve_list_tests", { examId: exam.id, testKind: "pyq" });
+  assert.equal(pyqList.isError, false);
+  assert.equal(pyqList.data.total, 1);
+  assert.equal(pyqList.data.tests[0].id, upPyq.data.testId);
+  assert.equal(pyqList.data.tests[0].testKind, "pyq");
+
+  const topicList = await callMcpTool(env, "eve_list_tests", { examId: exam.id, testKind: "topic" });
+  assert.equal(topicList.isError, false);
+  assert.equal(topicList.data.total, 1);
+  assert.equal(topicList.data.tests[0].id, upTopic.data.testId);
+  assert.equal(topicList.data.tests[0].testKind, "topic");
+
+  const fullList = await callMcpTool(env, "eve_list_tests", { examId: exam.id, testKind: "full" });
+  assert.equal(fullList.isError, false);
+  assert.equal(fullList.data.total, 1);
+  assert.equal(fullList.data.tests[0].id, upFull.data.testId);
+  assert.equal(fullList.data.tests[0].testKind, "full");
+
+  // 4. Student & Admin HTTP endpoints return testKind='pyq', and Admin PUT /:id/kind updates it cleanly
+  const studentApp = buildAuthenticatedRouteApp(d1, {
+    uid: "stu-1",
+    email: "student@eve.app",
+    displayName: "Student",
+    isAdmin: false,
+    emailVerified: true,
+  });
+  const adminApp = buildAuthenticatedRouteApp(d1, {
+    uid: "own-1",
+    email: "owner@eve.app",
+    displayName: "Owner",
+    isAdmin: true,
+    emailVerified: true,
+  });
+
+  const examTestsRes = await studentApp.request(`http://localhost/api/exams/${exam.id}/tests`);
+  assert.equal(examTestsRes.status, 200);
+  const examTestsJson = await examTestsRes.json();
+  assert.equal(examTestsJson.data.find((t) => t.id === upPyq.data.testId).testKind, "pyq");
+
+  // Reclassify full mock -> pyq via Admin API
+  const badKindRes = await adminApp.request(`http://localhost/api/generated-tests/${upFull.data.testId}/kind`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ testKind: "invalid_kind" }),
+  });
+  assert.equal(badKindRes.status, 400);
+
+  const updKindRes = await adminApp.request(`http://localhost/api/generated-tests/${upFull.data.testId}/kind`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ testKind: "pyq" }),
+  });
+  assert.equal(updKindRes.status, 200);
+  const updKindJson = await updKindRes.json();
+  assert.equal(updKindJson.data.testKind, "pyq");
+
+  const studentTestsRes = await studentApp.request(`http://localhost/api/generated-tests?examId=${exam.id}`);
+  assert.equal(studentTestsRes.status, 200);
+  const studentTestsJson = await studentTestsRes.json();
+  const changed = studentTestsJson.data.find((t) => t.id === upFull.data.testId);
+  assert.equal(changed.testKind, "pyq");
+  assert.equal(changed.topicId, "");
+});

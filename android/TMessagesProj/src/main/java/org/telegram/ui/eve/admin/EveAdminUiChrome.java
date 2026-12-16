@@ -107,30 +107,50 @@ public final class EveAdminUiChrome {
         public final View actionBarFadeView;
         private final Theme.ResourcesProvider resourcesProvider;
         private final int baseListTopPadPx;
+        private final int bgColorKey;
         private StickerEmptyView emptyView;
         private int topInset;
         private int extraTopInsetPx;
         private int barCompensationPx;
+        private int measuredActionBarHeightPx;
         private int navigationBarHeight;
+        private boolean clipListBelowHeader;
 
         private Chrome(
                 SizeNotifierFrameLayout rootView,
                 UniversalRecyclerView listView,
                 View actionBarFadeView,
                 Theme.ResourcesProvider resourcesProvider,
-                int baseListTopPadPx) {
+                int baseListTopPadPx,
+                int bgColorKey) {
             this.rootView = rootView;
             this.listView = listView;
             this.actionBarFadeView = actionBarFadeView;
             this.resourcesProvider = resourcesProvider;
             this.baseListTopPadPx = Math.max(0, baseListTopPadPx);
+            this.bgColorKey = bgColorKey;
+        }
+
+        public void setClipListBelowHeader(boolean clipListBelowHeader) {
+            if (this.clipListBelowHeader == clipListBelowHeader) {
+                return;
+            }
+            this.clipListBelowHeader = clipListBelowHeader;
+            listView.setClipToPadding(clipListBelowHeader);
+            syncHeaderBackdropAppearance();
+            applyListTopInsets();
+        }
+
+        public void syncHeaderBackdropAppearance() {
+            if (clipListBelowHeader) {
+                actionBarFadeView.setBackgroundColor(
+                        ColorUtils.setAlphaComponent(Theme.getColor(bgColorKey, resourcesProvider), 255));
+            }
         }
 
         public void setExtraTopInsetPx(int extraTopInsetPx) {
             this.extraTopInsetPx = Math.max(0, extraTopInsetPx);
-            if (emptyView != null) {
-                emptyView.setPadding(0, topInset + ActionBar.getCurrentActionBarHeight() + this.extraTopInsetPx, 0, navigationBarHeight);
-            }
+            applyListTopInsets();
         }
 
         public void syncMeasuredActionBarHeight(int measuredBarHeightPx) {
@@ -140,10 +160,29 @@ public final class EveAdminUiChrome {
             int effectiveTop = Math.max(topInset, AndroidUtilities.statusBarHeight);
             int baselineBarHeight = effectiveTop + ActionBar.getCurrentActionBarHeight() + dp(6);
             int nextComp = Math.max(0, measuredBarHeightPx - baselineBarHeight);
-            if (this.barCompensationPx != nextComp) {
+            if (this.barCompensationPx != nextComp || this.measuredActionBarHeightPx != measuredBarHeightPx) {
                 this.barCompensationPx = nextComp;
+                this.measuredActionBarHeightPx = measuredBarHeightPx;
+                applyListTopInsets();
+            }
+        }
+
+        private void applyListTopInsets() {
+            int effectiveTop = Math.max(topInset, AndroidUtilities.statusBarHeight);
+            int barHeightPx = measuredActionBarHeightPx > 0
+                    ? Math.max(ActionBar.getCurrentActionBarHeight(), measuredActionBarHeightPx - effectiveTop)
+                    : ActionBar.getCurrentActionBarHeight();
+            if (clipListBelowHeader) {
+                int headerInsetPx = baseListTopPadPx + barHeightPx + extraTopInsetPx;
+                BaseFragmentSimpleGlass.setListViewParams(
+                        listView, effectiveTop, navigationBarHeight, headerInsetPx, 0);
+                setViewHeightSafe(actionBarFadeView, effectiveTop + barHeightPx + extraTopInsetPx);
+            } else {
                 BaseFragmentSimpleGlass.setListViewParams(
                         listView, effectiveTop, navigationBarHeight, baseListTopPadPx + barCompensationPx, 0);
+            }
+            if (emptyView != null) {
+                emptyView.setPadding(0, effectiveTop + barHeightPx + extraTopInsetPx, 0, navigationBarHeight);
             }
         }
 
@@ -247,11 +286,7 @@ public final class EveAdminUiChrome {
         public void syncInsets(int top, int bottom) {
             this.topInset = top;
             this.navigationBarHeight = bottom;
-            BaseFragmentSimpleGlass.setListViewParams(
-                    listView, top, bottom, baseListTopPadPx + barCompensationPx, 0);
-            if (emptyView != null) {
-                emptyView.setPadding(0, top + ActionBar.getCurrentActionBarHeight() + extraTopInsetPx, 0, bottom);
-            }
+            applyListTopInsets();
         }
 
         public int getEffectiveListTopPadPx() {
@@ -407,11 +442,19 @@ public final class EveAdminUiChrome {
             public void onViewAttachedToWindow(@NonNull View v) {
                 contentView.setBackgroundColor(ColorUtils.setAlphaComponent(Theme.getColor(bgColorKey, resourcesProvider), 255));
                 int insetTop = Math.max(holder[0] != null ? holder[0].topInset : 0, AndroidUtilities.statusBarHeight);
-                int insetBottom = holder[0] != null ? holder[0].navigationBarHeight : 0;
                 int barH = simpleActionBar != null ? simpleActionBar.getMeasuredHeight() : 0;
-                updateActionBarFadeHeight(actionBarFadeView, insetTop, barH);
-                int extraPad = holder[0] != null ? holder[0].barCompensationPx : 0;
-                BaseFragmentSimpleGlass.setListViewParams(listView, insetTop, insetBottom, horizontalPadTop + extraPad, 0);
+                if (holder[0] != null && holder[0].clipListBelowHeader) {
+                    holder[0].syncHeaderBackdropAppearance();
+                    if (barH > 0) {
+                        holder[0].measuredActionBarHeightPx = barH;
+                    }
+                    holder[0].applyListTopInsets();
+                } else {
+                    int insetBottom = holder[0] != null ? holder[0].navigationBarHeight : 0;
+                    updateActionBarFadeHeight(actionBarFadeView, insetTop, barH);
+                    int extraPad = holder[0] != null ? holder[0].barCompensationPx : 0;
+                    BaseFragmentSimpleGlass.setListViewParams(listView, insetTop, insetBottom, horizontalPadTop + extraPad, 0);
+                }
                 safeInvalidateGlass(fragment, glassEngine);
             }
 
@@ -435,24 +478,32 @@ public final class EveAdminUiChrome {
             simpleActionBar.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
                 int measuredH = bottom - top;
                 int insetTop = Math.max(holder[0] != null ? holder[0].topInset : 0, AndroidUtilities.statusBarHeight);
-                updateActionBarFadeHeight(actionBarFadeView, insetTop, measuredH);
                 if (holder[0] != null) {
+                    if (!holder[0].clipListBelowHeader) {
+                        updateActionBarFadeHeight(actionBarFadeView, insetTop, measuredH);
+                    }
                     holder[0].syncMeasuredActionBarHeight(measuredH);
+                } else {
+                    updateActionBarFadeHeight(actionBarFadeView, insetTop, measuredH);
                 }
             });
         }
 
-        final Chrome chrome = new Chrome(contentView, listView, actionBarFadeView, resourcesProvider, horizontalPadTop);
+        final Chrome chrome = new Chrome(contentView, listView, actionBarFadeView, resourcesProvider, horizontalPadTop, bgColorKey);
         holder[0] = chrome;
 
         updateActionBarFadeHeight(actionBarFadeView, AndroidUtilities.statusBarHeight, simpleActionBar != null ? simpleActionBar.getMeasuredHeight() : 0);
         ViewCompat.setOnApplyWindowInsetsListener(contentView, (v, insets) -> {
             final Insets systemInsets = AndroidUtilities.getDefaultWindowInsets(insets, false);
             int effectiveTop = Math.max(systemInsets.top, AndroidUtilities.statusBarHeight);
-            chrome.syncInsets(effectiveTop, systemInsets.bottom);
             int measuredH = simpleActionBar != null ? simpleActionBar.getMeasuredHeight() : 0;
-            updateActionBarFadeHeight(actionBarFadeView, effectiveTop, measuredH);
-            chrome.syncMeasuredActionBarHeight(measuredH);
+            if (measuredH > 0) {
+                chrome.syncMeasuredActionBarHeight(measuredH);
+            }
+            chrome.syncInsets(effectiveTop, systemInsets.bottom);
+            if (!chrome.clipListBelowHeader) {
+                updateActionBarFadeHeight(actionBarFadeView, effectiveTop, measuredH);
+            }
             return WindowInsetsCompat.CONSUMED;
         });
 
@@ -1024,26 +1075,33 @@ public final class EveAdminUiChrome {
         updateActionBarFadeHeight(actionBarFadeView, insetTop, 0);
     }
 
+    private static void setViewHeightSafe(@Nullable View view, int height) {
+        if (view == null) {
+            return;
+        }
+        ViewGroup.LayoutParams params = view.getLayoutParams();
+        if (params != null && params.height != height) {
+            params.height = height;
+            if (view.isInLayout()) {
+                view.post(() -> {
+                    ViewGroup.LayoutParams p = view.getLayoutParams();
+                    if (p != null) {
+                        p.height = height;
+                        view.requestLayout();
+                    }
+                });
+            } else {
+                view.setLayoutParams(params);
+            }
+        }
+    }
+
     public static void updateActionBarFadeHeight(@Nullable View actionBarFadeView, int insetTop, int measuredActionBarHeight) {
         if (actionBarFadeView == null) {
             return;
         }
         final int height = Math.max(Math.max(insetTop, AndroidUtilities.statusBarHeight) + ActionBar.getCurrentActionBarHeight() + dp(12), measuredActionBarHeight + dp(10));
-        ViewGroup.LayoutParams params = actionBarFadeView.getLayoutParams();
-        if (params != null && params.height != height) {
-            params.height = height;
-            if (actionBarFadeView.isInLayout()) {
-                actionBarFadeView.post(() -> {
-                    ViewGroup.LayoutParams p = actionBarFadeView.getLayoutParams();
-                    if (p != null) {
-                        p.height = height;
-                        actionBarFadeView.requestLayout();
-                    }
-                });
-            } else {
-                actionBarFadeView.setLayoutParams(params);
-            }
-        }
+        setViewHeightSafe(actionBarFadeView, height);
     }
 
     public static final int TABS_BAR_HEIGHT_DP = 44;
@@ -1086,6 +1144,7 @@ public final class EveAdminUiChrome {
             }
             if (!java.util.Arrays.equals(labels, newLabels)) {
                 labels = newLabels.clone();
+                tabsView.tabMarginDp = labels.length >= 3 ? 10 : 16;
                 tabsView.removeTabs();
                 for (int i = 0; i < labels.length; i++) {
                     tabsView.addTab(i, labels[i]);
@@ -1124,6 +1183,7 @@ public final class EveAdminUiChrome {
 
         ViewPagerFixed.TabsView tabsView = new ViewPagerFixed.TabsView(
                 context, true, ViewPagerFixed.SELECTOR_TYPE_BUBBLE_STYLE, rp);
+        tabsView.tabMarginDp = labels.length >= 3 ? 10 : 16;
         tabsView.setColors(
                 Theme.key_windowBackgroundWhiteBlueText,
                 Theme.key_windowBackgroundWhiteBlueText,
@@ -1153,9 +1213,14 @@ public final class EveAdminUiChrome {
 
         FrameLayout.LayoutParams lp = LayoutHelper.createFrame(
                 LayoutHelper.MATCH_PARENT, TABS_BAR_HEIGHT_DP, Gravity.TOP, 0, 0, 0, 0);
-        int topMargin = AndroidUtilities.statusBarHeight + ActionBar.getCurrentActionBarHeight() + dp(6);
-        if (simpleActionBar != null && simpleActionBar.getBottom() > 0) {
-            topMargin = simpleActionBar.getBottom();
+        int topMargin = AndroidUtilities.statusBarHeight + ActionBar.getCurrentActionBarHeight();
+        if (simpleActionBar != null) {
+            int barBottom = simpleActionBar.getBottom() > 0
+                    ? simpleActionBar.getBottom()
+                    : simpleActionBar.getMeasuredHeight();
+            if (barBottom > 0) {
+                topMargin = barBottom;
+            }
         }
         lp.topMargin = topMargin;
         int insertIdx = simpleActionBar != null

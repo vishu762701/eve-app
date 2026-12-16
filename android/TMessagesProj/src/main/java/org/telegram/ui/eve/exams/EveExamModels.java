@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -367,15 +368,35 @@ public final class EveExamModels {
             this.avatarColor = avatarColor;
             this.topicId = topicId != null ? topicId.trim() : "";
             this.topicTitle = topicTitle != null ? topicTitle.trim() : "";
-            String k = testKind != null ? testKind.trim().toLowerCase() : "";
-            this.testKind = ("topic".equals(k) || !this.topicId.isEmpty()) ? "topic" : "full";
+            this.testKind = normalizeTestKind(testKind, this.topicId);
             this.cycleTag = cycleTag != null ? cycleTag.trim() : "";
             this.timeLimitMinutes = Math.max(0, timeLimitMinutes);
             this.reviewStatus = reviewStatus != null ? reviewStatus.trim() : "";
         }
 
+        public static String normalizeTestKind(@Nullable String rawKind, @Nullable String topicId) {
+            String k = rawKind != null ? rawKind.trim().toLowerCase(Locale.US) : "";
+            if ("pyq".equals(k)) {
+                return "pyq";
+            }
+            if ("topic".equals(k) || (topicId != null && !topicId.trim().isEmpty())) {
+                return "topic";
+            }
+            return "full";
+        }
+
+        public boolean isPyq() {
+            return "pyq".equalsIgnoreCase(testKind);
+        }
+
         public boolean isTopicWise() {
-            return "topic".equalsIgnoreCase(testKind) || !topicId.isEmpty();
+            return "topic".equalsIgnoreCase(testKind);
+        }
+
+        public String getTestKindDisplayLabel() {
+            if (isPyq()) return "PYQ";
+            if (isTopicWise()) return "Topic-Wise";
+            return "Full Mock";
         }
 
         public boolean isLive() {

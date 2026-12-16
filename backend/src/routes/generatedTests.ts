@@ -7,7 +7,7 @@ import {
   assembleTestFromBank,
   InsufficientBankQuestionsError,
 } from "../services/questionBank";
-import { parseAndValidateQuestions } from "../util/questionValidation";
+import { normalizeTestKind, parseAndValidateQuestions } from "../util/questionValidation";
 import { hideAnswers } from "../util/clientProtocol";
 import { getAdminPermissions } from "../auth";
 import { Hono } from "hono";
@@ -86,7 +86,7 @@ generatedTestRoutes.get("/", async (c) => {
       catch { validationError = "Invalid questions, duplicate options, answer keys or question count"; }
     }
     const topicId = String(r.topic_id || "").trim();
-    const testKind = String(r.test_kind || (topicId ? "topic" : "full")).trim() || "full";
+    const testKind = normalizeTestKind(r.test_kind, topicId);
     return {
       validationError,
       id: r.id,
@@ -305,7 +305,7 @@ generatedTestRoutes.get("/:id", async (c) => {
       topicTitle = String(tr?.title || "");
     } catch {}
   }
-  const testKind = String(row.test_kind || (topicId ? "topic" : "full")).trim() || "full";
+  const testKind = normalizeTestKind(row.test_kind, topicId);
 
   return c.json({
     success: true,
@@ -563,6 +563,69 @@ generatedTestRoutes.put("/:id/status", requirePermission("manage_generated_tests
   await purgeEdgeCache(c, ["/api/generated-tests", "/api/exams"]);
   // Keep the existing data-less status response compatible with ApiResponse<Unit>.
   return c.json({ success: true });
+});
+
+// PUT /api/generated-tests/:id/kind - Update test kind ('full' | 'topic' | 'pyq') cleanly (Admin)
+generatedTestRoutes.put("/:id/kind", requirePermission("manage_generated_tests"), async (c) => {
+  const user = c.get("user");
+  const id = c.req.param("id") || "";
+  const body = await c.req.json().catch(() => null) as Record<string, unknown> | null;
+  if (!body || typeof body !== "object" || Array.isArray(body) || typeof body.testKind !== "string") {
+    return c.json({ success: false, error: "testKind is required ('full', 'topic', or 'pyq')" }, 400);
+  }
+  const nextKind = body.testKind.trim().toLowerCase();
+  if (nextKind !== "full" && nextKind !== "topic" && nextKind !== "pyq") {
+    return c.json({ success: false, error: "testKind must be 'full', 'topic', or 'pyq'" }, 400);
+  }
+
+  const db = c.env.DB;
+  const existing = await db.prepare("SELECT * FROM generated_tests WHERE id = ?").bind(id).first<GeneratedTestRow>();
+  if (!existing) {
+    return c.json({ success: false, error: "Test not found" }, 404);
+  }
+
+  let nextTopicId = "";
+  let nextTopicTitle = "";
+  if (nextKind === "topic") {
+    const requestedTopicId = typeof body.topicId === "string" ? body.topicId.trim() : String(existing.topic_id || "").trim();
+    if (requestedTopicId) {
+      const topicRow = await db
+        .prepare("SELECT id, title FROM exam_topics WHERE id = ? AND exam_id = ?")
+        .bind(requestedTopicId, existing.exam_id)
+        .first<{ id: string; title: string }>();
+      if (!topicRow) {
+        return c.json({ success: false, error: "topicId does not exist for this exam" }, 400);
+      }
+      nextTopicId = topicRow.id;
+      nextTopicTitle = String(topicRow.title || "");
+    }
+  }
+
+  const updateStmt = db
+    .prepare("UPDATE generated_tests SET test_kind = ?, topic_id = ? WHERE id = ?")
+    .bind(nextKind, nextTopicId, id);
+  const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
+    actionType: "GENERATED_TEST_KIND_UPDATED",
+    description: `Updated test kind for '${existing.title || id}' to '${nextKind}'`,
+    targetType: "generated_test",
+    targetId: id,
+    metadata: { testKind: nextKind, topicId: nextTopicId },
+    condition: { sql: "EXISTS (SELECT 1 FROM generated_tests WHERE id = ?)", bindings: [id] },
+  });
+  const results = await db.batch([updateStmt, auditStmt]);
+  if (results[0]?.meta?.changes !== 1 || results[1]?.meta?.changes !== 1) {
+    return c.json({ success: false, error: "Test kind update was not confirmed; reload before retrying" }, 409);
+  }
+  await purgeEdgeCache(c, ["/api/generated-tests", "/api/exams"]);
+  return c.json({
+    success: true,
+    data: {
+      id,
+      testKind: nextKind,
+      topicId: nextTopicId,
+      topicTitle: nextTopicTitle,
+    },
+  });
 });
 
 // DELETE /api/generated-tests/:id - Delete generated test (Admin)

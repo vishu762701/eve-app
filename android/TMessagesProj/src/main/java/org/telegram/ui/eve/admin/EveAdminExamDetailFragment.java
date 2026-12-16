@@ -101,6 +101,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     private static final int ID_QUESTION_FRESHNESS = 106;
     private static final int ID_FULL_MOCKS_ROW = 107;
     private static final int ID_TOPIC_TESTS_ROW = 108;
+    private static final int ID_PYQ_TESTS_ROW = 115;
     private static final int ID_PENDING_REVIEW_ROW = 109;
     private static final int ID_DIFFICULTY_CALIBRATION = 217;
     private static final int ID_EDIT_SETTINGS = 201;
@@ -1087,11 +1088,13 @@ public class EveAdminExamDetailFragment extends BaseFragment {
         visibleInlineTests.clear();
         int fullMockCount = 0;
         int topicWiseCount = 0;
+        int pyqCount = 0;
         int pendingCount = 0;
         for (EveAdminModels.AdminGeneratedTestItem t : allTests) {
             if (t == null || !exam.id.equals(t.examId)) continue;
             visibleInlineTests.add(t);
-            if (t.isTopicWise()) topicWiseCount++;
+            if (t.isPyq()) pyqCount++;
+            else if (t.isTopicWise()) topicWiseCount++;
             else fullMockCount++;
             if (EveAdminGeneratedTestsReviewFragment.classifyReviewTab(t)
                     == EveAdminGeneratedTestsReviewFragment.TAB_PENDING) {
@@ -1115,6 +1118,13 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 "Topic-Wise Tests",
                 topicWiseCount > 0 ? "View & manage syllabus topic tests" : "No topic-wise tests yet",
                 String.valueOf(topicWiseCount)));
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_PYQ_TESTS_ROW,
+                IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
+                R.drawable.msg_calendar2,
+                "PYQ Papers",
+                pyqCount > 0 ? "View & manage previous year question papers" : "No PYQ papers added yet",
+                String.valueOf(pyqCount)));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_PENDING_REVIEW_ROW,
                 pendingCount > 0 ? IconBackgroundColors.ORANGE.top : IconBackgroundColors.GREEN.top,
@@ -1142,9 +1152,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
             int cap = Math.min(INLINE_TEST_LIMIT, visibleInlineTests.size());
             for (int i = 0; i < cap; i++) {
                 EveAdminModels.AdminGeneratedTestItem t = visibleInlineTests.get(i);
-                String kindLabel = t.isTopicWise()
-                        ? (!t.topicTitle.isEmpty() ? ("Topic: " + t.topicTitle) : "Topic-Wise")
-                        : "Full Mock";
+                String kindLabel = t.getTestKindDisplayLabel();
                 String sub = kindLabel + " \u2022 " + t.questionCount + " Qs";
                 String badge = t.isLive() ? "Live" : (t.isRejected() ? "Rejected" : "Pending");
                 int badgeStyle = t.isLive()
@@ -1408,6 +1416,10 @@ public class EveAdminExamDetailFragment extends BaseFragment {
             case ID_TOPIC_TESTS_ROW:
                 EveAdminUiChrome.safePresentFragment(
                         this, new EveAdminGeneratedTestsFragment(exam, EveAdminGeneratedTestsFragment.KIND_TOPIC));
+                break;
+            case ID_PYQ_TESTS_ROW:
+                EveAdminUiChrome.safePresentFragment(
+                        this, new EveAdminGeneratedTestsFragment(exam, EveAdminGeneratedTestsFragment.KIND_PYQ));
                 break;
             case ID_PENDING_REVIEW_ROW:
                 EveAdminUiChrome.safePresentFragment(this, new EveAdminGeneratedTestsReviewFragment());
