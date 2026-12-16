@@ -406,19 +406,6 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
         });
     }
 
-    private void applyFilter() {
-        filteredDirectoryExams.clear();
-        filteredTests.clear();
-        String q = searchQuery != null ? searchQuery.trim().toLowerCase(Locale.US) : "";
-        if (scopedExam == null) {
-            for (EveAdminModels.AdminExamItem exam : exams) {
-                if (exam == null) continue;
-                String plainName = EveAnimatedEmojiHelper.stripMarkupToPlainText(exam.examName).toLowerCase(Locale.US);
-                String cat = exam.category != null ? exam.category.toLowerCase(Locale.US) : "";
-                if (q.isEmpty() || plainName.contains(q) || cat.contains(q)) {
-                    filteredDirectoryExams.add(exam);
-                }
-            }
     @NonNull
     public static List<EveAdminModels.AdminGeneratedTestItem> filterScopedTestsByKindAndQuery(
             @Nullable List<EveAdminModels.AdminGeneratedTestItem> source,
@@ -457,15 +444,15 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
     }
 
     private void applyFilter() {
-        String q = searchQuery.trim().toLowerCase(Locale.US);
+        String q = searchQuery != null ? searchQuery.trim().toLowerCase(Locale.US) : "";
         filteredDirectoryExams.clear();
         filteredTests.clear();
         if (scopedExam == null) {
             for (EveAdminModels.AdminExamItem exam : exams) {
+                if (exam == null) continue;
                 String plainName = EveAnimatedEmojiHelper.stripMarkupToPlainText(exam.examName).toLowerCase(Locale.US);
-                if (q.isEmpty()
-                        || plainName.contains(q)
-                        || exam.category.toLowerCase(Locale.US).contains(q)) {
+                String cat = exam.category != null ? exam.category.toLowerCase(Locale.US) : "";
+                if (q.isEmpty() || plainName.contains(q) || cat.contains(q)) {
                     filteredDirectoryExams.add(exam);
                 }
             }
