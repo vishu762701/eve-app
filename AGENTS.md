@@ -28,3 +28,4 @@ Eve: free mock test Android app (`android/` Java 8, `com.eve.app`, official Tele
 ## Security & Pointers
 17. Never commit secrets (`*service-account*.json`, keystores, tokens). Admin RBAC, D1, `AssetStorage`, scoring, and answer secrecy stay server-enforced in `backend/`.
 18. CI failure rules live only in `BUILD_FAILURE_RULES.md`. Prompt-writing contract lives only in `GEMINI.md`.
+19. Local storage & sync: all EVE local caching and offline-first student features MUST use `EveStorage` (`eve_cache4.db` on official Telegram `org.telegram.SQLite.SQLiteDatabase`) + `/api/sync`. New ad-hoc `SharedPreferences` JSON caches and blocking shimmer loaders on cached data are prohibited.

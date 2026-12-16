@@ -121,17 +121,22 @@ function mapBannerRow(r: HomeBannerRow) {
   };
 }
 
+export async function fetchActiveBannersPayload(db: D1Database) {
+  const { results } = await db
+    .prepare("SELECT * FROM home_banners WHERE active = 1 ORDER BY order_index ASC")
+    .all<HomeBannerRow>();
+  return (results || []).map(mapBannerRow);
+}
+
 // GET /api/banners - List active banners for home carousel
 bannerRoutes.get("/", async (c) => {
   const cached = await matchStudentEdgeCache(c, undefined, { allowPublicAdminRead: true });
   if (cached) return cached;
   const db = getReadDb(c.env.DB);
-  const { results } = await db
-    .prepare("SELECT * FROM home_banners WHERE active = 1 ORDER BY order_index ASC")
-    .all<HomeBannerRow>();
+  const data = await fetchActiveBannersPayload(db);
   return storeStudentEdgeCache(
     c,
-    c.json({ success: true, data: (results || []).map(mapBannerRow) }),
+    c.json({ success: true, data }),
     undefined,
     { allowPublicAdminRead: true }
   );

@@ -74,20 +74,15 @@ async function loadBroadcastReactionsMap(
   return { countsById, myById };
 }
 
-// GET /api/broadcasts - List broadcast notifications
-broadcastRoutes.get("/", async (c) => {
-  const db = c.env.DB;
-  const rawLimit = c.req.query("limit");
-  if (rawLimit !== undefined && !/^[1-9][0-9]{0,5}$/.test(rawLimit)) {
-    return c.json({ success: false, error: "limit must be a positive integer" }, 400);
-  }
-  const limit = Math.min(100, rawLimit === undefined ? 100 : Number(rawLimit));
-
-  // Determine the authorized audience before LIMIT. Filtering a shared
-  // page afterwards can hide older eligible broadcasts behind legacy targeted rows.
-  const user = c.get("user");
+export async function fetchBroadcastsPayload(
+  db: D1Database,
+  env: Env,
+  user: AuthUser | undefined,
+  options?: { limit?: number; preloadedPlacements?: Map<string, EmojiPlacementPublic> }
+) {
+  const limit = Math.min(100, Math.max(1, options?.limit ?? 100));
   const canSendBroadcasts = user?.isAdmin === true &&
-    (await getAdminPermissions(db, user.email, c.env))?.rights.includes("send_broadcasts") === true;
+    (await getAdminPermissions(db, user.email, env))?.rights.includes("send_broadcasts") === true;
   const query = canSendBroadcasts
     ? "SELECT * FROM notifications ORDER BY CASE WHEN status = 'scheduled' THEN 0 ELSE 1 END ASC, sent_at DESC LIMIT ?"
     : "SELECT * FROM notifications WHERE (target_category IS NULL OR target_category = '' OR target_category = 'All Users') AND (status IS NULL OR status = '' OR status = 'sent') ORDER BY sent_at DESC LIMIT ?";
@@ -100,17 +95,19 @@ broadcastRoutes.get("/", async (c) => {
       (!r.status || r.status === "sent")
   );
 
-  let broadcastPlacements = new Map<string, EmojiPlacementPublic>();
-  try {
-    const placements = await getActiveEmojiPlacements(db, c.env);
-    broadcastPlacements = placements.broadcastPlacements;
-  } catch {}
+  let broadcastPlacements = options?.preloadedPlacements ?? new Map<string, EmojiPlacementPublic>();
+  if (!options?.preloadedPlacements) {
+    try {
+      const placements = await getActiveEmojiPlacements(db, env);
+      broadcastPlacements = placements.broadcastPlacements;
+    } catch {}
+  }
 
   const { countsById, myById } = eligible.length > 0
     ? await loadBroadcastReactionsMap(db, eligible.map((r: any) => String(r.id)), user?.uid)
     : { countsById: new Map<string, Record<string, number>>(), myById: new Map<string, string>() };
 
-  const list = eligible.map((r: any) => ({
+  return eligible.map((r: any) => ({
     id: r.id,
     title: typeof r.title === "string" ? r.title : "",
     message: typeof r.message === "string" ? r.message : "",
@@ -138,7 +135,17 @@ broadcastRoutes.get("/", async (c) => {
     ...(r.image_url ? { imageUrl: String(r.image_url) } : {}),
     ...(broadcastPlacements.has(r.id) ? { emoji: broadcastPlacements.get(r.id) } : {}),
   }));
+}
 
+// GET /api/broadcasts - List broadcast notifications
+broadcastRoutes.get("/", async (c) => {
+  const db = c.env.DB;
+  const rawLimit = c.req.query("limit");
+  if (rawLimit !== undefined && !/^[1-9][0-9]{0,5}$/.test(rawLimit)) {
+    return c.json({ success: false, error: "limit must be a positive integer" }, 400);
+  }
+  const limit = Math.min(100, rawLimit === undefined ? 100 : Number(rawLimit));
+  const list = await fetchBroadcastsPayload(db, c.env, c.get("user"), { limit });
   return c.json({ success: true, data: list });
 });
 

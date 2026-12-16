@@ -7,8 +7,10 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
+import org.telegram.ui.eve.storage.EveStorage;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
@@ -858,9 +860,13 @@ public class EveAuthSuiteTest {
             auth.setBackendClientForTest(mockBackend);
 
             // Seed public caches (Announcements avatar & home banners) and Admin Account 0 portal unlock
-            EveLocalDiskCache.getInstance().put("student_app_config",
-                    "{\"announcementChannelName\":\"Official Announcements\",\"announcementChannelAvatarUrl\":\"/api/announcement-channel/avatar?k=abc\"}");
-            EveLocalDiskCache.getInstance().put("student_banners_home", "[{\"id\":\"b1\",\"title\":\"Banner\"}]");
+            EveStorage studentStorage = EveStorage.getInstance(1);
+            studentStorage.saveKvCache(EveStorage.KV_APP_CONFIG,
+                    "{\"announcementChannelName\":\"Official Announcements\",\"announcementChannelAvatarUrl\":\"/api/announcement-channel/avatar?k=abc\"}",
+                    false);
+            studentStorage.saveBanners(new JSONArray().put(new JSONObject()
+                    .put("id", "b1")
+                    .put("imageUrl", "https://eve.app/b1.png")));
 
             EveTelegramSessionManager.getInstance().bindEmailToAccountIfReal(0, "owner@eve.app");
             EveUserProfile adminProfile = new EveUserProfile(
@@ -931,9 +937,9 @@ public class EveAuthSuiteTest {
             assertNotNull(updateOk.get());
 
             // Verify shared public caches survived switching to Student Account 1 & user-scoped cache clear
-            EveLocalDiskCache.getInstance().clearUserScopedCache();
-            assertTrue(EveLocalDiskCache.getInstance().get("student_app_config").contains("Official Announcements"));
-            assertTrue(EveLocalDiskCache.getInstance().get("student_banners_home").contains("b1"));
+            EveStorage.getInstance(1).clearUserData();
+            assertTrue(EveStorage.getInstance(1).loadKvCache(EveStorage.KV_APP_CONFIG).contains("Official Announcements"));
+            assertTrue(EveStorage.getInstance(1).loadBannersJson().toString().contains("b1"));
 
             // Verify Admin Account 0's portal unlock and email binding remained intact after switching to B & back to A
             org.telegram.messenger.UserConfig.selectedAccount = 0;

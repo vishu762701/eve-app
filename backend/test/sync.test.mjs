@@ -157,9 +157,109 @@ test("GET /api/sync returns unified payload, preserves answer secrecy, supports 
       "cid-sync-1"
     );
 
+  // Step 2 tables: broadcasts, polls, banners, bookmarks, public appConfig
+  sqlite
+    .prepare(
+      `INSERT INTO notifications (
+        id, title, message, sent_at, sent_by, type, target_category, status, is_pinned
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run("bc-public-1", "Exam Update", "Admit cards out", now, "admin@eve.app", "announcement", "All Users", "sent", 1);
+
+  sqlite
+    .prepare(
+      `INSERT INTO notifications (
+        id, title, message, sent_at, sent_by, type, target_category, status, is_pinned
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run("bc-hidden-1", "Scheduled Notice", "Hidden", now + 10, "admin@eve.app", "announcement", "All Users", "scheduled", 0);
+
+  sqlite
+    .prepare(
+      `INSERT INTO polls (
+        id, question, options_json, created_at, ends_at, active, created_by,
+        is_quiz, correct_option_index, explanation
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      "poll-quiz-1",
+      "Capital of India?",
+      JSON.stringify(["Mumbai", "Kolkata", "New Delhi", "Chennai"]),
+      now,
+      0,
+      1,
+      "admin@eve.app",
+      1,
+      2,
+      "SECRET_POLL_EXPLANATION"
+    );
+
+  sqlite
+    .prepare(
+      `INSERT INTO home_banners (
+        id, image_url, storage_path, order_index, uploaded_at, uploaded_by, active, link_url, link_label, media_type
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run("bn-1", "https://eve.app/banner1.png", "banners/bn-1.png", 1, now, "admin@eve.app", 1, "https://eve.app/go", "Open", "image");
+
+  sqlite
+    .prepare(
+      `INSERT INTO home_banners (
+        id, image_url, storage_path, order_index, uploaded_at, uploaded_by, active
+      ) VALUES (?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run("bn-hidden", "https://eve.app/hidden.png", "banners/hidden.png", 2, now, "admin@eve.app", 0);
+
+  sqlite
+    .prepare(
+      `INSERT INTO bookmarks (
+        id, user_id, question_id, exam_id, exam_name, question_number,
+        question_text, option_a, option_b, option_c, option_d,
+        correct_answer, explanation, topic, bookmarked_at, personal_note, note_updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      `${student.uid}_q-bm-1`,
+      student.uid,
+      "q-bm-1",
+      "ex-sync-1",
+      "SSC CGL",
+      3,
+      "Bookmarked Question 1",
+      "A",
+      "B",
+      "C",
+      "D",
+      "SECRET_BOOKMARK_KEY",
+      "SECRET_BOOKMARK_EXPLANATION",
+      "Polity",
+      now,
+      "Revise Article 32",
+      now
+    );
+
+  sqlite
+    .prepare(
+      `INSERT INTO app_content (id, title, body, updated_at, updated_by)
+       VALUES (?, ?, ?, ?, ?)`
+    )
+    .run(
+      "app_config",
+      "App Config",
+      JSON.stringify({
+        announcement_channel_name: "EVE Official Notices",
+        ai_provider: "gemini",
+        ai_model: "gemini-3.8-flash",
+        ai_thinking_level: "high",
+        ai_timeout_ms: 60000,
+      }),
+      now,
+      "admin@eve.app"
+    );
+
   const { req } = createAuthenticatedSyncApp(d1, student);
 
-  // 1. Initial full sync
+  // 1. Initial full sync (zero secrets leaked)
   const res1 = await req("/api/sync");
   assert.equal(res1.status, 200);
   const raw1 = await res1.text();
@@ -167,11 +267,17 @@ test("GET /api/sync returns unified payload, preserves answer secrecy, supports 
   assert.doesNotMatch(raw1, /SECRET_ANSWER_EXPLANATION_KEY/);
   assert.doesNotMatch(raw1, /SECRET_PROMPT_TEXT/);
   assert.doesNotMatch(raw1, /questions_json/);
+  assert.doesNotMatch(raw1, /SECRET_POLL_EXPLANATION/);
+  assert.doesNotMatch(raw1, /SECRET_BOOKMARK_KEY/);
+  assert.doesNotMatch(raw1, /SECRET_BOOKMARK_EXPLANATION/);
+  assert.doesNotMatch(raw1, /gemini-3\.8-flash/);
+  assert.doesNotMatch(raw1, /aiModel/);
+  assert.doesNotMatch(raw1, /aiProvider/);
 
   const body1 = JSON.parse(raw1);
   assert.equal(body1.success, true);
   assert.equal(body1.unchanged, false);
-  assert.ok(typeof body1.version === "string" && body1.version.startsWith("v1:"));
+  assert.ok(typeof body1.version === "string" && body1.version.startsWith("v2:"));
   assert.equal(body1.exams.length, 1);
   assert.equal(body1.exams[0].id, "ex-sync-1");
   assert.equal(body1.tests.length, 1);
@@ -183,6 +289,21 @@ test("GET /api/sync returns unified payload, preserves answer secrecy, supports 
   assert.equal(body1.sessions.length, 1);
   assert.equal(body1.sessions[0].examId, "ex-sync-1__gt-live-1");
   assert.equal(body1.sessions[0].status, "PAUSED");
+  assert.equal(body1.broadcasts.length, 1);
+  assert.equal(body1.broadcasts[0].id, "bc-public-1");
+  assert.equal(body1.broadcasts[0].isPinned, true);
+  assert.equal(body1.polls.length, 1);
+  assert.equal(body1.polls[0].id, "poll-quiz-1");
+  assert.equal(body1.polls[0].correctOptionIndex, null);
+  assert.equal(body1.polls[0].explanation, "");
+  assert.equal(body1.banners.length, 1);
+  assert.equal(body1.banners[0].id, "bn-1");
+  assert.equal(body1.bookmarks.length, 1);
+  assert.equal(body1.bookmarks[0].questionId, "q-bm-1");
+  assert.equal(body1.bookmarks[0].correctAnswer, "");
+  assert.equal(body1.bookmarks[0].personalNote, "Revise Article 32");
+  assert.equal(body1.appConfig.announcementChannelName, "EVE Official Notices");
+  assert.equal(body1.appConfig.aiModel, undefined);
 
   // 2. sinceVersion fast-path returns unchanged: true
   const resUnchanged = await req(`/api/sync?sinceVersion=${encodeURIComponent(body1.version)}`);
@@ -192,7 +313,7 @@ test("GET /api/sync returns unified payload, preserves answer secrecy, supports 
   assert.equal(unchangedBody.unchanged, true);
   assert.equal(unchangedBody.version, body1.version);
   assert.equal(unchangedBody.exams, undefined);
-  assert.equal(unchangedBody.tests, undefined);
+  assert.equal(unchangedBody.broadcasts, undefined);
 
   // 3. Exam mutation bumps version
   sqlite.prepare("UPDATE exams SET exam_name = ? WHERE id = ?").run("SSC CGL Tier 1", "ex-sync-1");
@@ -239,4 +360,25 @@ test("GET /api/sync returns unified payload, preserves answer secrecy, supports 
   const bodySessMut = await resSessMut.json();
   assert.equal(bodySessMut.unchanged, false);
   assert.equal(bodySessMut.sessions.length, 0);
+
+  // 8. Poll vote bumps version and unlocks quiz answer/explanation for the voter only
+  sqlite
+    .prepare("INSERT INTO poll_votes (poll_id, user_id, option_index, voted_at) VALUES (?, ?, ?, ?)")
+    .run("poll-quiz-1", student.uid, 2, now + 50);
+  const resPollVoteMut = await req(`/api/sync?sinceVersion=${encodeURIComponent(bodySessMut.version)}`);
+  const bodyPollVoteMut = await resPollVoteMut.json();
+  assert.equal(bodyPollVoteMut.unchanged, false);
+  assert.equal(bodyPollVoteMut.polls[0].userVote, 2);
+  assert.equal(bodyPollVoteMut.polls[0].correctOptionIndex, 2);
+  assert.equal(bodyPollVoteMut.polls[0].explanation, "SECRET_POLL_EXPLANATION");
+
+  // 9. Public appConfig change bumps version without leaking private AI settings
+  sqlite
+    .prepare("UPDATE app_content SET body = ?, updated_at = ? WHERE id = 'app_config'")
+    .run(JSON.stringify({ announcement_channel_name: "EVE Breaking Notices", ai_model: "gemini-3.8-flash" }), now + 100);
+  const resCfgMut = await req(`/api/sync?sinceVersion=${encodeURIComponent(bodyPollVoteMut.version)}`);
+  const bodyCfgMut = await resCfgMut.json();
+  assert.equal(bodyCfgMut.unchanged, false);
+  assert.equal(bodyCfgMut.appConfig.announcementChannelName, "EVE Breaking Notices");
+  assert.equal(bodyCfgMut.appConfig.aiModel, undefined);
 });

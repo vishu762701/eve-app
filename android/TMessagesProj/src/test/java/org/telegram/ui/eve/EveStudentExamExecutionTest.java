@@ -27,7 +27,7 @@ import org.telegram.messenger.ILocationServiceProvider;
 import org.telegram.messenger.PushListenerController;
 import org.telegram.ui.eve.admin.EveAdminLeaderboardThemeTest;
 import org.telegram.ui.eve.admin.EveAnimatedEmojiHelper;
-import org.telegram.ui.eve.auth.EveLocalDiskCache;
+import org.telegram.ui.eve.storage.EveStorage;
 import org.telegram.ui.eve.exams.EveExamChatRowCell;
 import org.telegram.ui.eve.exams.EveExamModels;
 import org.telegram.ui.eve.exams.EveExamRepository;
@@ -422,16 +422,24 @@ public class EveStudentExamExecutionTest {
         fakeSpanText.setSpan(span, 3, 4, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         assertEquals("Hi [tg_emoji:999999:✨]", EveAnimatedEmojiHelper.encode(fakeSpanText));
 
-        // 7. Disk cache 10 MB cap enforcement
-        java.io.File tempCache = java.nio.file.Files.createTempDirectory("eve_disk_cap_test").toFile();
-        EveLocalDiskCache boundedCache = new EveLocalDiskCache(tempCache, 256L);
-        boundedCache.put("k1", new String(new char[140]).replace('\0', 'a'));
-        Thread.sleep(15L);
-        boundedCache.put("k2", new String(new char[140]).replace('\0', 'b'));
-        Thread.sleep(15L);
-        boundedCache.put("k3", new String(new char[140]).replace('\0', 'c'));
-        assertTrue(boundedCache.totalDiskBytes() <= 256L);
-        tempCache.delete();
+        // 7. SQLite KV persistence & user-scoped reset verification via EveStorage
+        java.io.File tempDb = new java.io.File(
+                androidx.test.core.app.ApplicationProvider.getApplicationContext().getCacheDir(),
+                "eve_exec_kv_test.db");
+        if (tempDb.exists()) tempDb.delete();
+        EveStorage kvStorage = EveStorage.createIsolatedForTest(0, tempDb);
+        try {
+            kvStorage.saveKvCache(EveStorage.KV_APP_CONFIG, "{\"announcementChannelName\":\"Official\"}", false);
+            kvStorage.saveKvCache("admin_temp", "{\"count\":1}", true);
+            assertTrue(kvStorage.loadKvCache(EveStorage.KV_APP_CONFIG).contains("Official"));
+            assertTrue(kvStorage.loadKvCache("admin_temp").contains("1"));
+            kvStorage.clearUserData();
+            assertTrue(kvStorage.loadKvCache(EveStorage.KV_APP_CONFIG).contains("Official"));
+            assertEquals("", kvStorage.loadKvCache("admin_temp"));
+        } finally {
+            kvStorage.close();
+            if (tempDb.exists()) tempDb.delete();
+        }
 
         // 8. EveTestPlayerFragment initialization, lifecycle safety & Start Test action order
         EveExamModels.ExamSummary launchExam = new EveExamModels.ExamSummary(

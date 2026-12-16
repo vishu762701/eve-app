@@ -20,7 +20,6 @@ import org.telegram.ui.eve.admin.EveAdminModels;
 import org.telegram.ui.eve.admin.EveErrorReporter;
 import org.telegram.ui.eve.auth.EveAuthManager;
 import org.telegram.ui.eve.auth.EveBackendClient;
-import org.telegram.ui.eve.auth.EveLocalDiskCache;
 import org.telegram.ui.eve.polls.EvePollModel;
 import org.telegram.ui.eve.storage.EveStorage;
 
@@ -69,10 +68,7 @@ public final class EveExamRepository {
 
     private static volatile EveExamRepository instance;
 
-    private static final String PREFS_CACHE = "eve_exam_catalog_cache";
-    private static final String PREFS_SWR = "eve_student_swr_cache";
     private static final String PREFS_DRAFTS = "eve_test_drafts";
-    private static final String KEY_LAST_SEEN_ANNOUNCEMENT_MS = "last_seen_announcement_ms";
 
     public static final class AnnouncementChannelSummary {
         public final String channelName;
@@ -134,7 +130,6 @@ public final class EveExamRepository {
     private final java.util.concurrent.atomic.AtomicLong sessionsGeneration = new java.util.concurrent.atomic.AtomicLong(0L);
     private volatile boolean hasAuthoritativeServerSessions = false;
     private final AtomicBoolean loading = new AtomicBoolean(false);
-    private final ConcurrentHashMap<String, String> swrMemoryCache = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Object> parsedMemoryCache = new ConcurrentHashMap<>();
     private final EveBackendClient backendClient;
     private final BackendGateway backendGateway;
@@ -164,6 +159,7 @@ public final class EveExamRepository {
     private volatile EveBackendClient.AppConfigResult cachedAppConfig;
     private volatile List<EveExamModels.BroadcastItem> cachedBroadcasts = Collections.emptyList();
     private volatile List<EvePollModel> cachedActivePolls = Collections.emptyList();
+    private volatile List<EveExamModels.BookmarkedQuestion> cachedBookmarks = Collections.emptyList();
     private volatile AnnouncementChannelSummary cachedChannelSummary;
     private volatile Set<String> pinnedExamIds = Collections.emptySet();
     private volatile long lastSuccessLoadMs;
@@ -186,13 +182,7 @@ public final class EveExamRepository {
         String normalized = "english".equalsIgnoreCase(lang) ? "english" : "hindi";
         attemptLanguageOverrides.put(cleanKey, normalized);
         try {
-            Context ctx = ApplicationLoader.applicationContext;
-            if (ctx != null) {
-                ctx.getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE)
-                        .edit()
-                        .putString("attempt_lang_" + cleanKey, normalized)
-                        .apply();
-            }
+            storage().saveKvCache(EveStorage.KV_ATTEMPT_LANG_PREFIX + cleanKey, normalized, true);
         } catch (Throwable ignored) {
         }
     }
@@ -208,15 +198,11 @@ public final class EveExamRepository {
             return cached;
         }
         try {
-            Context ctx = ApplicationLoader.applicationContext;
-            if (ctx != null) {
-                String saved = ctx.getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE)
-                        .getString("attempt_lang_" + cleanKey, "");
-                if ("hindi".equalsIgnoreCase(saved) || "english".equalsIgnoreCase(saved)) {
-                    String norm = saved.toLowerCase(java.util.Locale.US);
-                    attemptLanguageOverrides.put(cleanKey, norm);
-                    return norm;
-                }
+            String saved = storage().loadKvCache(EveStorage.KV_ATTEMPT_LANG_PREFIX + cleanKey);
+            if ("hindi".equalsIgnoreCase(saved) || "english".equalsIgnoreCase(saved)) {
+                String norm = saved.toLowerCase(java.util.Locale.US);
+                attemptLanguageOverrides.put(cleanKey, norm);
+                return norm;
             }
         } catch (Throwable ignored) {
         }
@@ -230,13 +216,7 @@ public final class EveExamRepository {
         String cleanKey = attemptKey.trim();
         attemptLanguageOverrides.remove(cleanKey);
         try {
-            Context ctx = ApplicationLoader.applicationContext;
-            if (ctx != null) {
-                ctx.getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE)
-                        .edit()
-                        .remove("attempt_lang_" + cleanKey)
-                        .apply();
-            }
+            storage().deleteKvCache(EveStorage.KV_ATTEMPT_LANG_PREFIX + cleanKey);
         } catch (Throwable ignored) {
         }
     }
@@ -269,14 +249,10 @@ public final class EveExamRepository {
             return cached;
         }
         try {
-            Context ctx = ApplicationLoader.applicationContext;
-            if (ctx != null) {
-                String saved = ctx.getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE)
-                        .getString("preferred_test_lang", "");
-                if ("hindi".equalsIgnoreCase(saved) || "english".equalsIgnoreCase(saved)) {
-                    preferredTestLanguageCache = saved.toLowerCase();
-                    return preferredTestLanguageCache;
-                }
+            String saved = storage().loadKvCache(EveStorage.KV_PREFERRED_TEST_LANG);
+            if ("hindi".equalsIgnoreCase(saved) || "english".equalsIgnoreCase(saved)) {
+                preferredTestLanguageCache = saved.toLowerCase(java.util.Locale.US);
+                return preferredTestLanguageCache;
             }
         } catch (Throwable ignored) {
         }
@@ -293,13 +269,7 @@ public final class EveExamRepository {
         String normalized = "hindi".equalsIgnoreCase(lang) ? "hindi" : "english";
         preferredTestLanguageCache = normalized;
         try {
-            Context ctx = ApplicationLoader.applicationContext;
-            if (ctx != null) {
-                ctx.getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE)
-                        .edit()
-                        .putString("preferred_test_lang", normalized)
-                        .apply();
-            }
+            storage().saveKvCache(EveStorage.KV_PREFERRED_TEST_LANG, normalized, false);
         } catch (Throwable ignored) {
         }
     }
@@ -411,59 +381,19 @@ public final class EveExamRepository {
         ioExecutor.execute(task);
     }
 
-    private void putSwrJson(String key, String raw) {
-        if (key == null || raw == null) return;
-        swrMemoryCache.put(key, raw);
-        try {
-            EveLocalDiskCache.getInstance().put("student_" + key, raw);
-        } catch (Throwable t) {
-            EveErrorReporter.report("EveExamRepository", "putSwrJson failed for " + key, t);
-        }
-    }
-
-    private String getSwrJson(String key) {
-        if (key == null) return "";
-        String mem = swrMemoryCache.get(key);
-        if (mem != null && !mem.isEmpty()) return mem;
-        try {
-            String disk = EveLocalDiskCache.getInstance().get("student_" + key);
-            if (disk != null && !disk.isEmpty()) {
-                swrMemoryCache.put(key, disk);
-                return disk;
-            }
-            Context ctx = ApplicationLoader.applicationContext;
-            if (ctx == null) return "";
-            String legacy = ctx.getSharedPreferences(PREFS_SWR, Context.MODE_PRIVATE).getString(key, "");
-            if (legacy != null && !legacy.isEmpty()) {
-                swrMemoryCache.put(key, legacy);
-                EveLocalDiskCache.getInstance().put("student_" + key, legacy);
-                return legacy;
-            }
-        } catch (Throwable t) {
-            EveErrorReporter.report("EveExamRepository", "getSwrJson failed for " + key, t);
-        }
-        return "";
-    }
-
-    private void invalidateSwrKey(String key) {
-        if (key == null) return;
-        swrMemoryCache.remove(key);
-        parsedMemoryCache.remove(key);
-        try {
-            EveLocalDiskCache.getInstance().invalidate("student_" + key);
-        } catch (Throwable t) {
-            EveErrorReporter.report("EveExamRepository", "invalidateSwrKey failed for " + key, t);
-        }
-    }
-
     public void invalidateMemoryCachesOnAdminMutation(boolean configMutated) {
         if (configMutated) {
-            swrMemoryCache.remove("app_config");
             parsedMemoryCache.remove("app_config");
             cachedAppConfig = null;
             cachedChannelSummary = null;
             lastAppConfigSuccessMs = 0L;
             lastChannelSummarySuccessMs = 0L;
+            try {
+                storage().deleteKvCache(EveStorage.KV_APP_CONFIG);
+                storage().clearSyncVersion();
+            } catch (Throwable t) {
+                EveErrorReporter.report("EveExamRepository", "invalidateMemoryCachesOnAdminMutation config clear failed", t);
+            }
         } else {
             for (String key : parsedMemoryCache.keySet()) {
                 if (key.startsWith("exam_tests_")) {
@@ -480,9 +410,6 @@ public final class EveExamRepository {
     }
 
     public void invalidateContentCachesOnAdminMutation() {
-        swrMemoryCache.remove("banners_home");
-        swrMemoryCache.remove("polls_active");
-        swrMemoryCache.remove("broadcasts_all");
         parsedMemoryCache.remove("broadcasts_all");
         cachedBanners = Collections.emptyList();
         cachedBroadcasts = Collections.emptyList();
@@ -490,6 +417,15 @@ public final class EveExamRepository {
         cachedChannelSummary = null;
         lastBannersSuccessMs = 0L;
         lastChannelSummarySuccessMs = 0L;
+        try {
+            EveStorage db = storage();
+            db.clearBanners();
+            db.clearBroadcasts();
+            db.clearPolls();
+            db.clearSyncVersion();
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveExamRepository", "invalidateContentCachesOnAdminMutation failed", t);
+        }
     }
 
     /**
@@ -504,6 +440,8 @@ public final class EveExamRepository {
         hasAuthoritativeServerSessions = false;
         sessionsGeneration.incrementAndGet();
         pinnedExamIds = Collections.emptySet();
+        cachedActivePolls = Collections.emptyList();
+        cachedBookmarks = Collections.emptyList();
         lastSuccessLoadMs = 0L;
         lastChannelSummarySuccessMs = 0L;
         for (String key : parsedMemoryCache.keySet()) {
@@ -530,14 +468,6 @@ public final class EveExamRepository {
     }
 
     public void clearCacheOnSignOut() {
-        for (String key : swrMemoryCache.keySet()) {
-            if (!"app_config".equals(key)
-                    && !"banners_home".equals(key)
-                    && !"broadcasts_all".equals(key)
-                    && !"polls_active".equals(key)) {
-                swrMemoryCache.remove(key);
-            }
-        }
         for (String key : parsedMemoryCache.keySet()) {
             if (!"app_config".equals(key) && !"broadcasts_all".equals(key)) {
                 parsedMemoryCache.remove(key);
@@ -550,6 +480,8 @@ public final class EveExamRepository {
         sessionsGeneration.incrementAndGet();
         allExamSummaries = Collections.emptyList();
         pinnedExamIds = Collections.emptySet();
+        cachedActivePolls = Collections.emptyList();
+        cachedBookmarks = Collections.emptyList();
         lastSuccessLoadMs = 0L;
         lastChannelSummarySuccessMs = 0L;
         lastSeenAnnouncementMsCache = 0L;
@@ -559,7 +491,6 @@ public final class EveExamRepository {
         currentResult = new EveExamModels.ExamCatalogResult(EveExamModels.LoadState.LOADING, Collections.emptyList(), "");
         try {
             storage().clearAll();
-            EveLocalDiskCache.getInstance().clearUserScopedCache();
         } catch (Throwable t) {
             EveErrorReporter.report("EveExamRepository", "invalidateAllCaches clear failed", t);
         }
@@ -586,11 +517,12 @@ public final class EveExamRepository {
                 return;
             }
             long hydrateStartMs = android.os.SystemClock.elapsedRealtime();
+            final EveStorage db = storage();
             Future<?> bannersFuture = fanoutExecutor.submit(() -> {
                 try {
-                    String bannersRaw = getSwrJson("banners_home");
-                    if (!bannersRaw.isEmpty()) {
-                        List<EveAdminModels.BannerItem> bList = EveAdminModels.BannerItem.parseList(new JSONArray(bannersRaw));
+                    JSONArray bannersArr = db.loadBannersJson();
+                    if (bannersArr.length() > 0) {
+                        List<EveAdminModels.BannerItem> bList = EveAdminModels.BannerItem.parseList(bannersArr);
                         List<EveAdminModels.BannerItem> activeBanners = new ArrayList<>();
                         for (EveAdminModels.BannerItem b : bList) {
                             if (b != null && b.active) activeBanners.add(b);
@@ -605,7 +537,7 @@ public final class EveExamRepository {
             });
             Future<?> summaryDepsFuture = fanoutExecutor.submit(() -> {
                 try {
-                    String cfgRaw = getSwrJson("app_config");
+                    String cfgRaw = db.loadKvCache(EveStorage.KV_APP_CONFIG);
                     if (!cfgRaw.isEmpty()) {
                         cachedAppConfig = EveBackendClient.AppConfigResult.fromJson(new JSONObject(cfgRaw));
                     }
@@ -633,6 +565,14 @@ public final class EveExamRepository {
                     }
                 } catch (Throwable t) {
                     EveErrorReporter.report("EveExamRepository", "hydrateFromDiskCache polls failed", t);
+                }
+                try {
+                    List<EveExamModels.BookmarkedQuestion> bms = parseBookmarkedQuestions(db.loadBookmarksJson());
+                    if (!bms.isEmpty()) {
+                        cachedBookmarks = Collections.unmodifiableList(bms);
+                    }
+                } catch (Throwable t) {
+                    EveErrorReporter.report("EveExamRepository", "hydrateFromDiskCache bookmarks failed", t);
                 }
                 if (cachedAppConfig != null || !cachedBroadcasts.isEmpty() || !cachedActivePolls.isEmpty()) {
                     cachedChannelSummary = buildChannelSummary(cachedAppConfig, cachedBroadcasts, cachedActivePolls, lastSeenMs);
@@ -790,9 +730,16 @@ public final class EveExamRepository {
                         JSONArray pinsJson = syncRoot.optJSONArray("pinnedExamIds");
                         JSONArray attemptsJson = syncRoot.optJSONArray("attempts");
                         JSONArray sessionsJson = syncRoot.optJSONArray("sessions");
+                        JSONArray broadcastsJson = syncRoot.optJSONArray("broadcasts");
+                        JSONArray pollsJson = syncRoot.optJSONArray("polls");
+                        JSONArray bannersJson = syncRoot.optJSONArray("banners");
+                        JSONArray bookmarksJson = syncRoot.optJSONArray("bookmarks");
+                        JSONObject appConfigJson = syncRoot.optJSONObject("appConfig");
 
                         long gen = sessionsGeneration.get();
-                        db.applySyncSnapshot(nextVersion, examsJson, testsJson, pinsJson, attemptsJson, sessionsJson);
+                        db.applySyncSnapshot(
+                                nextVersion, examsJson, testsJson, pinsJson, attemptsJson, sessionsJson,
+                                broadcastsJson, pollsJson, bannersJson, bookmarksJson, appConfigJson);
 
                         if (pinsJson != null) {
                             pinnedExamIds = Collections.unmodifiableSet(parsePinnedIds(pinsJson));
@@ -810,6 +757,33 @@ public final class EveExamRepository {
                             recentlyClearedSessions.clear();
                             hasAuthoritativeServerSessions = true;
                             pruneStaleLocalDrafts(parsedSessions);
+                        }
+                        if (broadcastsJson != null) {
+                            cachedBroadcasts = Collections.unmodifiableList(parseBroadcastsArray(broadcastsJson));
+                        }
+                        if (pollsJson != null) {
+                            cachedActivePolls = Collections.unmodifiableList(parsePollsFromArray(pollsJson, token));
+                        }
+                        if (bannersJson != null) {
+                            List<EveAdminModels.BannerItem> parsedBanners = EveAdminModels.BannerItem.parseList(bannersJson);
+                            List<EveAdminModels.BannerItem> activeBanners = new ArrayList<>();
+                            for (EveAdminModels.BannerItem b : parsedBanners) {
+                                if (b != null && b.active) activeBanners.add(b);
+                            }
+                            cachedBanners = Collections.unmodifiableList(activeBanners);
+                            lastBannersSuccessMs = System.currentTimeMillis();
+                        }
+                        if (bookmarksJson != null) {
+                            cachedBookmarks = Collections.unmodifiableList(parseBookmarkedQuestions(bookmarksJson));
+                        }
+                        if (appConfigJson != null) {
+                            cachedAppConfig = EveBackendClient.AppConfigResult.fromJson(appConfigJson);
+                            lastAppConfigSuccessMs = System.currentTimeMillis();
+                        }
+                        if (cachedAppConfig != null || !cachedBroadcasts.isEmpty() || !cachedActivePolls.isEmpty()) {
+                            cachedChannelSummary = buildChannelSummary(
+                                    cachedAppConfig, cachedBroadcasts, cachedActivePolls, getLastSeenAnnouncementMs());
+                            lastChannelSummarySuccessMs = System.currentTimeMillis();
                         }
                         for (String key : parsedMemoryCache.keySet()) {
                             if (key.startsWith("exam_tests_")) {
@@ -1504,7 +1478,7 @@ public final class EveExamRepository {
     }
 
     private EveExamModels.LeaderboardTheme hydrateAppConfigThemeFromDisk() {
-        String raw = getSwrJson("app_config");
+        String raw = storage().loadKvCache(EveStorage.KV_APP_CONFIG);
         if (!raw.isEmpty()) {
             try {
                 EveBackendClient.AppConfigResult parsed = EveBackendClient.AppConfigResult.fromJson(new JSONObject(raw));
@@ -1540,7 +1514,7 @@ public final class EveExamRepository {
                         prev.maintenanceAvatarPool, prev.serverTime, prev.clockOffsetMs,
                         prev.hasClockOffset, prev.fetchedElapsedMs, prev.maintenanceTimerStyle);
                 cachedAppConfig = updated;
-                putSwrJson("app_config", updated.toJson().toString());
+                storage().saveKvCache(EveStorage.KV_APP_CONFIG, updated.toJson().toString(), false);
             }
             for (Map.Entry<String, Object> entry : parsedMemoryCache.entrySet()) {
                 String key = entry.getKey();
@@ -1719,6 +1693,10 @@ public final class EveExamRepository {
             JSONObject root = backendClient.postJsonRoot("/api/bookmarks/toggle", token, payload);
             JSONObject data = root.optJSONObject("data");
             boolean bookmarked = data != null && data.optBoolean("isBookmarked", false);
+            if (!bookmarked && answer.questionId != null) {
+                storage().deleteBookmarkLocal(answer.questionId);
+            }
+            storage().clearSyncVersion();
             postComplete(callback, bookmarked, "");
         });
     }
@@ -1746,10 +1724,10 @@ public final class EveExamRepository {
     }
 
     public List<EveExamModels.BroadcastItem> getCachedBroadcasts() {
-        String raw = getSwrJson("broadcasts_all");
-        if (raw.isEmpty()) return Collections.emptyList();
+        JSONArray arr = storage().loadBroadcastsJson();
+        if (arr.length() == 0) return Collections.emptyList();
         try {
-            return parseBroadcastsArray(new JSONArray(raw));
+            return parseBroadcastsArray(arr);
         } catch (Throwable t) {
             EveErrorReporter.report("EveExamRepository", "getCachedBroadcasts parse failed", t);
             return Collections.emptyList();
@@ -1840,7 +1818,7 @@ public final class EveExamRepository {
             JSONObject root = backendClient.getJsonRoot("/api/broadcasts?limit=50", token);
             JSONArray arr = root.optJSONArray("data");
             if (arr != null) {
-                putSwrJson("broadcasts_all", arr.toString());
+                storage().saveBroadcasts(arr);
             }
             List<EveExamModels.BroadcastItem> parsed = Collections.unmodifiableList(parseBroadcastsArray(arr));
             cachedBroadcasts = parsed;
@@ -1893,7 +1871,7 @@ public final class EveExamRepository {
                 JSONObject root = backendGateway.getPublicJsonRoot("/api/banners");
                 JSONArray rawArr = root.optJSONArray("data");
                 if (rawArr != null) {
-                    putSwrJson("banners_home", rawArr.toString());
+                    storage().saveBanners(rawArr);
                 }
                 List<EveAdminModels.BannerItem> parsed = EveAdminModels.BannerItem.parseList(rawArr);
                 List<EveAdminModels.BannerItem> activeOnly = new ArrayList<>();
@@ -1922,10 +1900,10 @@ public final class EveExamRepository {
     }
 
     public List<EvePollModel> getCachedActivePolls() {
-        String raw = getSwrJson("polls_active");
-        if (raw.isEmpty()) return Collections.emptyList();
+        JSONArray arr = storage().loadPollsJson();
+        if (arr.length() == 0) return Collections.emptyList();
         try {
-            return parsePollsFromArray(new JSONArray(raw), null);
+            return parsePollsFromArray(arr, null);
         } catch (Throwable t) {
             EveErrorReporter.report("EveExamRepository", "getCachedActivePolls parse failed", t);
             return Collections.emptyList();
@@ -2038,7 +2016,7 @@ public final class EveExamRepository {
             JSONObject root = backendClient.getJsonRoot("/api/polls", token);
             JSONArray arr = root.optJSONArray("data");
             if (arr != null) {
-                putSwrJson("polls_active", arr.toString());
+                storage().savePolls(arr);
             }
             List<EvePollModel> activePolls = Collections.unmodifiableList(parsePollsFromArray(arr, token));
             cachedActivePolls = activePolls;
@@ -2058,7 +2036,7 @@ public final class EveExamRepository {
             EveBackendClient.AppConfigResult parsed = EveBackendClient.AppConfigResult.fromJson(rawConfigJson);
             cachedAppConfig = parsed;
             lastAppConfigSuccessMs = System.currentTimeMillis();
-            putSwrJson("app_config", parsed.toJson().toString());
+            storage().saveKvCache(EveStorage.KV_APP_CONFIG, parsed.toJson().toString(), false);
         } catch (Throwable t) {
             EveErrorReporter.report("EveExamRepository", "updateCachedAppConfig failed", t);
         }
@@ -2110,7 +2088,7 @@ public final class EveExamRepository {
                 cachedAppConfig = cfg;
                 if (cfg != null) {
                     lastAppConfigSuccessMs = System.currentTimeMillis();
-                    putSwrJson("app_config", cfg.toJson().toString());
+                    storage().saveKvCache(EveStorage.KV_APP_CONFIG, cfg.toJson().toString(), false);
                 }
                 result = cfg;
             } catch (Throwable t) {
@@ -2145,9 +2123,8 @@ public final class EveExamRepository {
             return cachedSeen;
         }
         try {
-            Context ctx = ApplicationLoader.applicationContext;
-            if (ctx == null) return 0L;
-            long val = ctx.getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE).getLong(KEY_LAST_SEEN_ANNOUNCEMENT_MS, 0L);
+            String raw = storage().loadKvCache(EveStorage.KV_LAST_SEEN_ANNOUNCEMENT_MS);
+            long val = !raw.isEmpty() ? Long.parseLong(raw) : 0L;
             lastSeenAnnouncementMsCache = val;
             return val;
         } catch (Throwable t) {
@@ -2160,11 +2137,7 @@ public final class EveExamRepository {
         long ts = Math.max(getLastSeenAnnouncementMs(), Math.max(System.currentTimeMillis(), latestTimestampMs));
         lastSeenAnnouncementMsCache = ts;
         try {
-            Context ctx = ApplicationLoader.applicationContext;
-            if (ctx != null) {
-                ctx.getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE).edit()
-                        .putLong(KEY_LAST_SEEN_ANNOUNCEMENT_MS, ts).apply();
-            }
+            storage().saveKvCache(EveStorage.KV_LAST_SEEN_ANNOUNCEMENT_MS, String.valueOf(ts), true);
         } catch (Throwable t) {
             EveErrorReporter.report("EveExamRepository", "markAllAnnouncementsSeen failed", t);
         }
@@ -2270,7 +2243,7 @@ public final class EveExamRepository {
                     JSONObject bcRoot = backendGateway.getJsonRoot("/api/broadcasts?limit=50", authToken);
                     JSONArray bcArr = bcRoot.optJSONArray("data");
                     if (bcArr != null) {
-                        putSwrJson("broadcasts_all", bcArr.toString());
+                        storage().saveBroadcasts(bcArr);
                     }
                     List<EveExamModels.BroadcastItem> parsed = Collections.unmodifiableList(parseBroadcastsArray(bcArr));
                     cachedBroadcasts = parsed;
@@ -2294,7 +2267,7 @@ public final class EveExamRepository {
                     JSONObject pRoot = backendGateway.getJsonRoot("/api/polls", authToken);
                     JSONArray pArr = pRoot.optJSONArray("data");
                     if (pArr != null) {
-                        putSwrJson("polls_active", pArr.toString());
+                        storage().savePolls(pArr);
                     }
                     List<EvePollModel> parsed = Collections.unmodifiableList(parsePollsFromArray(pArr, authToken));
                     cachedActivePolls = parsed;
@@ -2938,10 +2911,34 @@ public final class EveExamRepository {
         });
     }
 
+    public List<EveExamModels.BookmarkedQuestion> getCachedBookmarks() {
+        List<EveExamModels.BookmarkedQuestion> current = cachedBookmarks;
+        if (current != null && !current.isEmpty()) {
+            return current;
+        }
+        try {
+            List<EveExamModels.BookmarkedQuestion> parsed = Collections.unmodifiableList(
+                    parseBookmarkedQuestions(storage().loadBookmarksJson()));
+            if (!parsed.isEmpty()) {
+                cachedBookmarks = parsed;
+            }
+            return parsed;
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveExamRepository", "getCachedBookmarks failed", t);
+            return Collections.emptyList();
+        }
+    }
+
     public void loadBookmarks(ApiCallback<List<EveExamModels.BookmarkedQuestion>> callback) {
         withFreshToken(callback, token -> {
             JSONObject root = backendClient.getJsonRoot("/api/bookmarks", token);
-            postComplete(callback, parseBookmarkedQuestions(root.optJSONArray("data")), "");
+            JSONArray arr = root.optJSONArray("data");
+            if (arr != null) {
+                storage().saveBookmarks(arr);
+            }
+            List<EveExamModels.BookmarkedQuestion> parsed = Collections.unmodifiableList(parseBookmarkedQuestions(arr));
+            cachedBookmarks = parsed;
+            postComplete(callback, parsed, "");
         });
     }
 
@@ -2953,6 +2950,10 @@ public final class EveExamRepository {
             JSONObject root = backendClient.putJsonRoot("/api/bookmarks/" + safeId + "/note", token, payload);
             JSONObject data = root.optJSONObject("data");
             String savedNote = data != null ? data.optString("personalNote", "") : "";
+            long updatedAt = data != null ? data.optLong("noteUpdatedAt", System.currentTimeMillis()) : System.currentTimeMillis();
+            storage().updateBookmarkNoteLocal(questionId, savedNote, updatedAt);
+            storage().clearSyncVersion();
+            cachedBookmarks = Collections.unmodifiableList(parseBookmarkedQuestions(storage().loadBookmarksJson()));
             postComplete(callback, savedNote, "");
         });
     }
@@ -2961,6 +2962,9 @@ public final class EveExamRepository {
         withFreshToken(callback, token -> {
             String safeId = URLEncoder.encode(questionId != null ? questionId : "", StandardCharsets.UTF_8.name());
             backendClient.deleteJsonRoot("/api/bookmarks/" + safeId, token);
+            storage().deleteBookmarkLocal(questionId);
+            storage().clearSyncVersion();
+            cachedBookmarks = Collections.unmodifiableList(parseBookmarkedQuestions(storage().loadBookmarksJson()));
             postComplete(callback, true, "");
         });
     }

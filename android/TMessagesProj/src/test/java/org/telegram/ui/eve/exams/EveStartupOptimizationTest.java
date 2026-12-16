@@ -31,7 +31,6 @@ import org.telegram.ui.eve.admin.EveAdminLeaderboardThemeTest;
 import org.telegram.ui.eve.admin.EveAdminModels;
 import org.telegram.ui.eve.auth.EveAuthManager;
 import org.telegram.ui.eve.auth.EveBackendClient;
-import org.telegram.ui.eve.auth.EveLocalDiskCache;
 import org.telegram.ui.eve.auth.EveUserProfile;
 import org.telegram.ui.eve.storage.EveStorage;
 
@@ -108,9 +107,7 @@ public class EveStartupOptimizationTest {
                 }
             };
         }
-        EveLocalDiskCache.getInstance().clearAll();
-        appContext.getSharedPreferences("eve_exam_catalog_cache", Context.MODE_PRIVATE).edit().clear().commit();
-        appContext.getSharedPreferences("eve_student_swr_cache", Context.MODE_PRIVATE).edit().clear().commit();
+        EveStorage.getInstance(0).clearAll();
         appContext.getSharedPreferences("eve_auth_session", Context.MODE_PRIVATE).edit().clear().commit();
     }
 
@@ -287,10 +284,8 @@ public class EveStartupOptimizationTest {
     @Test
     public void coldGetCachedAnnouncementChannelSummary_isPureInMemoryBeforeHydration() throws Exception {
         long oldSeenMs = 1_000L;
-        appContext.getSharedPreferences("eve_exam_catalog_cache", Context.MODE_PRIVATE)
-                .edit()
-                .putLong("last_seen_announcement_ms", oldSeenMs)
-                .commit();
+        EveStorage db = EveStorage.getInstance(0);
+        db.saveKvCache(EveStorage.KV_LAST_SEEN_ANNOUNCEMENT_MS, String.valueOf(oldSeenMs), true);
 
         JSONArray broadcasts = new JSONArray();
         JSONObject bc = new JSONObject();
@@ -312,12 +307,9 @@ public class EveStartupOptimizationTest {
         poll.put("createdAt", 6_000L);
         polls.put(poll);
 
-        appContext.getSharedPreferences("eve_student_swr_cache", Context.MODE_PRIVATE)
-                .edit()
-                .putString("app_config", buildConfig("EVE Broadcasts").toJson().toString())
-                .putString("broadcasts_all", broadcasts.toString())
-                .putString("polls_active", polls.toString())
-                .commit();
+        db.saveKvCache(EveStorage.KV_APP_CONFIG, buildConfig("EVE Broadcasts").toJson().toString(), false);
+        db.saveBroadcasts(broadcasts);
+        db.savePolls(polls);
 
         EveExamRepository.BackendGateway noopGateway = new EveExamRepository.BackendGateway() {
             @Override public EveBackendClient.AppConfigResult fetchPublicAppConfig() { return null; }

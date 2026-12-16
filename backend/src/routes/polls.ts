@@ -78,10 +78,7 @@ async function getVoteCountsForPoll(db: D1Database, pollId: string, optionsCount
   return counts;
 }
 
-// GET /api/polls - List all polls (with caller vote included to avoid N+1 fetches)
-pollRoutes.get("/", async (c) => {
-  const db = getReadDb(c.env.DB);
-  const user = c.get("user");
+export async function fetchPollsPayload(db: D1Database, user: AuthUser | undefined) {
   const pollsStmt = db.prepare("SELECT * FROM polls ORDER BY created_at DESC");
   const countsStmt = db.prepare(
     "SELECT poll_id, option_index, COUNT(*) as vote_count FROM poll_votes GROUP BY poll_id, option_index"
@@ -130,7 +127,13 @@ pollRoutes.get("/", async (c) => {
     const userVote = userVoteByPoll.has(p.id) ? (userVoteByPoll.get(p.id) ?? null) : null;
     list.push(buildPollResponse(p, options, voteCounts, userVote, isAdmin));
   }
+  return list;
+}
 
+// GET /api/polls - List all polls (with caller vote included to avoid N+1 fetches)
+pollRoutes.get("/", async (c) => {
+  const db = getReadDb(c.env.DB);
+  const list = await fetchPollsPayload(db, c.get("user"));
   return c.json({ success: true, data: list });
 });
 

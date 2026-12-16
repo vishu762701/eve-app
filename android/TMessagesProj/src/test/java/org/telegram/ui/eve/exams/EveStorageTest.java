@@ -138,8 +138,38 @@ public class EveStorageTest {
                     .put("updatedAt", 5420L)
                     .put("clientAttemptId", "cid-topic-1"));
 
-            storage.applySyncSnapshot("v1:abc123", examsArr, testsArr, pinsArr, attemptsArr, sessionsArr);
-            assertEquals("v1:abc123", storage.getSyncVersion());
+            storage.applySyncSnapshot(
+                    "v2:abc123",
+                    examsArr,
+                    testsArr,
+                    pinsArr,
+                    attemptsArr,
+                    sessionsArr,
+                    new JSONArray().put(new JSONObject()
+                            .put("id", "bc-1")
+                            .put("title", "Notice")
+                            .put("message", "Live mock out")
+                            .put("sentAt", 6000L)
+                            .put("isPinned", true)),
+                    new JSONArray().put(new JSONObject()
+                            .put("id", "poll-1")
+                            .put("question", "Ready?")
+                            .put("options", new JSONArray().put("Yes").put("No"))
+                            .put("active", true)
+                            .put("createdAt", 7000L)),
+                    new JSONArray().put(new JSONObject()
+                            .put("id", "bn-1")
+                            .put("imageUrl", "https://eve.app/b.png")
+                            .put("order", 1)
+                            .put("active", true)),
+                    new JSONArray().put(new JSONObject()
+                            .put("questionId", "q-bm-1")
+                            .put("examId", "ex-main")
+                            .put("examName", "SSC CGL")
+                            .put("questionText", "Saved Q")
+                            .put("bookmarkedAt", 8000L)),
+                    new JSONObject().put("announcementChannelName", "EVE Official"));
+            assertEquals("v2:abc123", storage.getSyncVersion());
             assertTrue(storage.getLastSyncAtMs() > 0L);
 
             JSONArray loadedExams = storage.loadExamsJson();
@@ -169,25 +199,100 @@ public class EveStorageTest {
             assertEquals(1, sessions.size());
             assertTrue(sessions.get("ex-main__t-topic-1").isPaused());
 
+            assertEquals(1, storage.loadBroadcastsJson().length());
+            assertEquals(1, storage.loadPollsJson().length());
+            assertEquals(1, storage.loadBannersJson().length());
+            assertEquals(1, storage.loadBookmarksJson().length());
+            assertTrue(storage.loadKvCache(EveStorage.KV_APP_CONFIG).contains("EVE Official"));
+
+            storage.saveKvCache(EveStorage.KV_LAST_SEEN_ANNOUNCEMENT_MS, "9000", true);
             storage.saveLeaderboardJson("overall", "{\"entries\":[],\"stats\":{\"participants\":5}}");
             assertTrue(storage.loadLeaderboardJson("overall").contains("participants"));
 
-            // clearUserData preserves public exams/tests while clearing user-scoped data
+            // clearUserData preserves public exams/tests/banners/broadcasts/app_config while clearing user-scoped rows
             storage.clearUserData();
             assertEquals(2, storage.loadExamsJson().length());
             assertEquals(3, storage.loadTestsJson().length());
+            assertEquals(1, storage.loadBannersJson().length());
+            assertEquals(1, storage.loadBroadcastsJson().length());
+            assertTrue(storage.loadKvCache(EveStorage.KV_APP_CONFIG).contains("EVE Official"));
             assertTrue(storage.loadPinnedExamIds().isEmpty());
             assertTrue(storage.loadAttempts().isEmpty());
             assertTrue(storage.loadSessions().isEmpty());
+            assertEquals(0, storage.loadBookmarksJson().length());
+            assertEquals(0, storage.loadPollsJson().length());
+            assertEquals("", storage.loadKvCache(EveStorage.KV_LAST_SEEN_ANNOUNCEMENT_MS));
             assertEquals("", storage.loadLeaderboardJson("overall"));
             assertEquals("", storage.getSyncVersion());
 
-            // clearAll wipes everything
+            // clearAll wipes all 12 tables
             storage.clearAll();
             assertEquals(0, storage.loadExamsJson().length());
             assertEquals(0, storage.loadTestsJson().length());
+            assertEquals(0, storage.loadBannersJson().length());
+            assertEquals(0, storage.loadBroadcastsJson().length());
+            assertEquals("", storage.loadKvCache(EveStorage.KV_APP_CONFIG));
         } finally {
             storage.close();
+            if (dbFile.exists()) dbFile.delete();
+        }
+    }
+
+    @Test
+    public void eveStorage_migratesInPlaceFromV1ToV2_preservingExistingStep1Rows() throws Exception {
+        File dbFile = new File(appContext.getCacheDir(), "unit_v1_to_v2_eve_cache4.db");
+        if (dbFile.exists()) dbFile.delete();
+        android.database.sqlite.SQLiteDatabase rawDb =
+                android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(dbFile, null);
+        try {
+            rawDb.execSQL("CREATE TABLE eve_exams (id TEXT PRIMARY KEY, exam_name TEXT NOT NULL, category TEXT NOT NULL DEFAULT 'General', parent_exam_id TEXT NOT NULL DEFAULT '', publish_mode TEXT NOT NULL DEFAULT 'inherit', time_limit_minutes INTEGER NOT NULL DEFAULT 30, question_count INTEGER NOT NULL DEFAULT 20, test_number TEXT NOT NULL DEFAULT 'Test 1', negative_marking_text TEXT NOT NULL DEFAULT '0', last_generation_time INTEGER NOT NULL DEFAULT 0, display_order INTEGER NOT NULL DEFAULT 0, ai_language TEXT NOT NULL DEFAULT '', pinned INTEGER NOT NULL DEFAULT 0, payload_json TEXT NOT NULL, updated_at INTEGER NOT NULL DEFAULT 0);");
+            rawDb.execSQL("CREATE TABLE eve_tests (id TEXT PRIMARY KEY, exam_id TEXT NOT NULL, exam_name TEXT NOT NULL DEFAULT '', test_number TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '', generated_at INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'paused', question_count INTEGER NOT NULL DEFAULT 0, available_from INTEGER NOT NULL DEFAULT 0, test_kind TEXT NOT NULL DEFAULT 'full', topic_id TEXT NOT NULL DEFAULT '', topic_title TEXT NOT NULL DEFAULT '', cycle_tag TEXT NOT NULL DEFAULT '', time_limit_minutes INTEGER NOT NULL DEFAULT 0, review_status TEXT NOT NULL DEFAULT '', payload_json TEXT NOT NULL, updated_at INTEGER NOT NULL DEFAULT 0);");
+            rawDb.execSQL("CREATE TABLE eve_pins (exam_id TEXT PRIMARY KEY, pinned_at INTEGER NOT NULL DEFAULT 0);");
+            rawDb.execSQL("CREATE TABLE eve_attempts (id TEXT PRIMARY KEY, exam_id TEXT NOT NULL, exam_name TEXT NOT NULL DEFAULT '', category TEXT NOT NULL DEFAULT 'General', display_name TEXT NOT NULL DEFAULT 'Student', score REAL NOT NULL DEFAULT 0, total INTEGER NOT NULL DEFAULT 0, correct INTEGER NOT NULL DEFAULT 0, wrong INTEGER NOT NULL DEFAULT 0, unattempted INTEGER NOT NULL DEFAULT 0, timestamp INTEGER NOT NULL DEFAULT 0, time_taken_seconds INTEGER NOT NULL DEFAULT 0, counted INTEGER NOT NULL DEFAULT 1, payload_json TEXT NOT NULL);");
+            rawDb.execSQL("CREATE TABLE eve_sessions (exam_key TEXT PRIMARY KEY, status TEXT NOT NULL DEFAULT 'RUNNING', started_at INTEGER NOT NULL DEFAULT 0, time_limit_seconds INTEGER NOT NULL DEFAULT 0, accumulated_active_seconds INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0, client_attempt_id TEXT NOT NULL DEFAULT '');");
+            rawDb.execSQL("CREATE TABLE eve_leaderboard_cache (target_key TEXT PRIMARY KEY, payload_json TEXT NOT NULL, updated_at INTEGER NOT NULL DEFAULT 0);");
+            rawDb.execSQL("CREATE TABLE eve_sync_meta (meta_key TEXT PRIMARY KEY, meta_value TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL DEFAULT 0);");
+
+            rawDb.execSQL("INSERT INTO eve_exams (id, exam_name, payload_json) VALUES ('ex-v1', 'SSC V1', '{\"id\":\"ex-v1\",\"examName\":\"SSC V1\",\"publishMode\":\"live\"}');");
+            rawDb.execSQL("INSERT INTO eve_tests (id, exam_id, payload_json) VALUES ('gt-v1', 'ex-v1', '{\"id\":\"gt-v1\",\"examId\":\"ex-v1\",\"status\":\"live\",\"title\":\"V1 Test\"}');");
+            rawDb.execSQL("INSERT INTO eve_pins (exam_id, pinned_at) VALUES ('ex-v1', 1234);");
+            rawDb.execSQL("INSERT INTO eve_attempts (id, exam_id, exam_name, payload_json) VALUES ('att-v1', 'ex-v1__gt-v1', 'SSC V1', '{\"id\":\"att-v1\",\"examId\":\"ex-v1__gt-v1\",\"examName\":\"SSC V1\",\"score\":80}');");
+            rawDb.execSQL("INSERT INTO eve_sessions (exam_key, status, started_at) VALUES ('ex-v1__gt-v1', 'PAUSED', 5000);");
+            rawDb.execSQL("INSERT INTO eve_leaderboard_cache (target_key, payload_json) VALUES ('overall', '{\"entries\":[]}');");
+            rawDb.execSQL("INSERT INTO eve_sync_meta (meta_key, meta_value) VALUES ('sync_version', 'v1:legacy');");
+            rawDb.execSQL("PRAGMA user_version = 1;");
+        } finally {
+            rawDb.close();
+        }
+
+        EveStorage upgraded = EveStorage.createIsolatedForTest(0, dbFile);
+        try {
+            assertEquals(2, upgraded.getSchemaVersion());
+            // Existing Step 1 rows must survive the v1 -> v2 upgrade intact
+            assertEquals(1, upgraded.loadExamsJson().length());
+            assertEquals("ex-v1", upgraded.loadExamsJson().getJSONObject(0).getString("id"));
+            assertEquals(1, upgraded.loadTestsJson().length());
+            assertEquals("gt-v1", upgraded.loadTestsJson().getJSONObject(0).getString("id"));
+            assertEquals(Collections.singleton("ex-v1"), upgraded.loadPinnedExamIds());
+            assertEquals(1, upgraded.loadAttempts().size());
+            assertTrue(upgraded.loadSessions().get("ex-v1__gt-v1").isPaused());
+            assertTrue(upgraded.loadLeaderboardJson("overall").contains("entries"));
+            assertEquals("v1:legacy", upgraded.getSyncVersion());
+
+            // All 5 new v2 tables must be created and writable immediately
+            upgraded.saveBroadcasts(new JSONArray().put(new JSONObject().put("id", "bc-mig").put("title", "Hi").put("message", "World")));
+            upgraded.savePolls(new JSONArray().put(new JSONObject().put("id", "pl-mig").put("question", "Q?").put("options", new JSONArray().put("A").put("B"))));
+            upgraded.saveBanners(new JSONArray().put(new JSONObject().put("id", "bn-mig").put("imageUrl", "https://eve.app/1.png")));
+            upgraded.saveBookmarks(new JSONArray().put(new JSONObject().put("questionId", "q-mig").put("questionText", "Saved?")));
+            upgraded.saveKvCache(EveStorage.KV_APP_CONFIG, "{\"announcementChannelName\":\"Upgraded\"}", false);
+
+            assertEquals(1, upgraded.loadBroadcastsJson().length());
+            assertEquals(1, upgraded.loadPollsJson().length());
+            assertEquals(1, upgraded.loadBannersJson().length());
+            assertEquals(1, upgraded.loadBookmarksJson().length());
+            assertTrue(upgraded.loadKvCache(EveStorage.KV_APP_CONFIG).contains("Upgraded"));
+        } finally {
+            upgraded.close();
             if (dbFile.exists()) dbFile.delete();
         }
     }
@@ -252,7 +357,32 @@ public class EveStorageTest {
                                             .put("status", "RUNNING")
                                             .put("startedAt", 3000L)
                                             .put("timeLimitSeconds", 7200)
-                                            .put("updatedAt", 3000L)));
+                                            .put("updatedAt", 3000L)))
+                                    .put("broadcasts", new JSONArray().put(new JSONObject()
+                                            .put("id", "bc-sync-1")
+                                            .put("title", "Sync Notice")
+                                            .put("message", "All tests updated")
+                                            .put("sentAt", 4000L)))
+                                    .put("polls", new JSONArray().put(new JSONObject()
+                                            .put("id", "pl-sync-1")
+                                            .put("question", "Mock Ready?")
+                                            .put("options", new JSONArray().put("Yes").put("No"))
+                                            .put("active", true)
+                                            .put("createdAt", 4500L)))
+                                    .put("banners", new JSONArray().put(new JSONObject()
+                                            .put("id", "bn-sync-1")
+                                            .put("imageUrl", "https://eve.app/bn.png")
+                                            .put("order", 1)
+                                            .put("active", true)))
+                                    .put("bookmarks", new JSONArray().put(new JSONObject()
+                                            .put("questionId", "q-sync-bm-1")
+                                            .put("examId", "ex-1")
+                                            .put("examName", "UPSC CSE")
+                                            .put("questionText", "Saved Q")
+                                            .put("personalNote", "Read again")
+                                            .put("bookmarkedAt", 5000L)))
+                                    .put("appConfig", new JSONObject()
+                                            .put("announcementChannelName", "EVE Sync Channel"));
                         }
                         if (path.startsWith("/api/sync?sinceVersion=v1%3Aserver-1")) {
                             return new JSONObject()
@@ -293,6 +423,11 @@ public class EveStorageTest {
             assertEquals(1, repo.getCachedTestsForExam("ex-1").size());
             assertEquals(1, repo.getCachedAttemptHistory().size());
             assertNotNull(repo.getActiveSessionForKey("ex-1__gt-pyq-2"));
+            assertEquals(1, repo.getCachedBroadcasts().size());
+            assertEquals(1, repo.getCachedActivePolls().size());
+            assertEquals(1, repo.getCachedBanners().size());
+            assertEquals(1, repo.getCachedBookmarks().size());
+            assertEquals("EVE Sync Channel", repo.getCachedAppConfig().announcementChannelName);
 
             // Second forceRefresh sends ?sinceVersion=v1:server-1 and receives unchanged=true
             CountDownLatch secondLoad = new CountDownLatch(1);
@@ -316,13 +451,18 @@ public class EveStorageTest {
             // Cold repository hydrates everything instantaneously from EveStorage without any network call
             EveExamRepository coldRepo = new EveExamRepository(
                     new EveBackendClient(), gateway, false, cb -> cb.onComplete(null, ""), storage);
-            coldRepo.ensureCatalogHydratedSync();
+            coldRepo.hydrateFromDiskCache();
             assertEquals(EveExamModels.LoadState.LOADED, coldRepo.getCurrentResult().state);
             assertTrue(coldRepo.getCurrentResult().exams.get(0).isPinned);
             assertEquals(1, coldRepo.getSubExamsForParent("ex-1").size());
             assertEquals(1, coldRepo.getCachedTestsForExam("ex-1").size());
             assertEquals(1, coldRepo.getCachedAttemptHistory().size());
             assertNotNull(coldRepo.getActiveSessionForKey("ex-1__gt-pyq-2"));
+            assertEquals(1, coldRepo.getCachedBroadcasts().size());
+            assertEquals(1, coldRepo.getCachedActivePolls().size());
+            assertEquals(1, coldRepo.getCachedBanners().size());
+            assertEquals(1, coldRepo.getCachedBookmarks().size());
+            assertEquals("EVE Sync Channel", coldRepo.getCachedAppConfig().announcementChannelName);
 
             // 404 from /api/sync falls back to legacy endpoints and saves into EveStorage
             File fallbackDbFile = new File(appContext.getCacheDir(), "unit_fallback_eve_cache4.db");

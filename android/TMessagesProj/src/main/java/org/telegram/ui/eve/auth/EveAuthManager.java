@@ -1838,10 +1838,6 @@ public final class EveAuthManager {
         accountProfileCache.clear();
         studentTokenCache.clear();
         try {
-            EveLocalDiskCache.getInstance().clearUserScopedCache();
-        } catch (Throwable ignored) {
-        }
-        try {
             org.telegram.ui.eve.exams.EveExamRepository.getInstance().clearCacheOnSignOut();
         } catch (Throwable ignored) {
         }

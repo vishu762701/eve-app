@@ -43,8 +43,16 @@ import java.util.concurrent.TimeUnit;
  */
 public class EveStorage extends BaseController {
 
-    public static final int SCHEMA_VERSION = 1;
+    public static final int SCHEMA_VERSION = 2;
     public static final String DB_FILE_NAME = "eve_cache4.db";
+
+    public static final String KV_APP_CONFIG = "app_config";
+    public static final String KV_LAST_SEEN_ANNOUNCEMENT_MS = "last_seen_announcement_ms";
+    public static final String KV_PREFERRED_TEST_LANG = "preferred_test_lang";
+    public static final String KV_ATTEMPT_LANG_PREFIX = "attempt_lang_";
+    public static final String KV_ROOM_HIST_PREFIX = "eve_room_hist_v1_";
+    public static final String KV_PREMIUM_SNAPSHOT = "premium_snapshot_v1";
+    public static final String KV_ADMIN_PREFIX = "admin_";
 
     private static final String META_SYNC_VERSION = "sync_version";
     private static final String META_LAST_SYNC_AT = "last_sync_at_ms";
@@ -213,107 +221,8 @@ public class EveStorage extends BaseController {
         db.beginTransaction();
         boolean committed = false;
         try {
-            db.executeSql(
-                    "CREATE TABLE IF NOT EXISTS eve_exams ("
-                            + "id TEXT PRIMARY KEY, "
-                            + "exam_name TEXT NOT NULL, "
-                            + "category TEXT NOT NULL DEFAULT 'General', "
-                            + "parent_exam_id TEXT NOT NULL DEFAULT '', "
-                            + "publish_mode TEXT NOT NULL DEFAULT 'inherit', "
-                            + "time_limit_minutes INTEGER NOT NULL DEFAULT 30, "
-                            + "question_count INTEGER NOT NULL DEFAULT 20, "
-                            + "test_number TEXT NOT NULL DEFAULT 'Test 1', "
-                            + "negative_marking_text TEXT NOT NULL DEFAULT '0', "
-                            + "last_generation_time INTEGER NOT NULL DEFAULT 0, "
-                            + "display_order INTEGER NOT NULL DEFAULT 0, "
-                            + "ai_language TEXT NOT NULL DEFAULT '', "
-                            + "pinned INTEGER NOT NULL DEFAULT 0, "
-                            + "payload_json TEXT NOT NULL, "
-                            + "updated_at INTEGER NOT NULL DEFAULT 0"
-                            + ");");
-            db.executeSql(
-                    "CREATE INDEX IF NOT EXISTS idx_eve_exams_parent_order "
-                            + "ON eve_exams (parent_exam_id, display_order, exam_name);");
-
-            db.executeSql(
-                    "CREATE TABLE IF NOT EXISTS eve_tests ("
-                            + "id TEXT PRIMARY KEY, "
-                            + "exam_id TEXT NOT NULL, "
-                            + "exam_name TEXT NOT NULL DEFAULT '', "
-                            + "test_number TEXT NOT NULL DEFAULT '', "
-                            + "title TEXT NOT NULL DEFAULT '', "
-                            + "generated_at INTEGER NOT NULL DEFAULT 0, "
-                            + "status TEXT NOT NULL DEFAULT 'paused', "
-                            + "question_count INTEGER NOT NULL DEFAULT 0, "
-                            + "available_from INTEGER NOT NULL DEFAULT 0, "
-                            + "test_kind TEXT NOT NULL DEFAULT 'full', "
-                            + "topic_id TEXT NOT NULL DEFAULT '', "
-                            + "topic_title TEXT NOT NULL DEFAULT '', "
-                            + "cycle_tag TEXT NOT NULL DEFAULT '', "
-                            + "time_limit_minutes INTEGER NOT NULL DEFAULT 0, "
-                            + "review_status TEXT NOT NULL DEFAULT '', "
-                            + "payload_json TEXT NOT NULL, "
-                            + "updated_at INTEGER NOT NULL DEFAULT 0"
-                            + ");");
-            db.executeSql(
-                    "CREATE INDEX IF NOT EXISTS idx_eve_tests_exam_kind_gen "
-                            + "ON eve_tests (exam_id, test_kind, generated_at);");
-
-            db.executeSql(
-                    "CREATE TABLE IF NOT EXISTS eve_pins ("
-                            + "exam_id TEXT PRIMARY KEY, "
-                            + "pinned_at INTEGER NOT NULL DEFAULT 0"
-                            + ");");
-
-            db.executeSql(
-                    "CREATE TABLE IF NOT EXISTS eve_attempts ("
-                            + "id TEXT PRIMARY KEY, "
-                            + "exam_id TEXT NOT NULL, "
-                            + "exam_name TEXT NOT NULL DEFAULT '', "
-                            + "category TEXT NOT NULL DEFAULT 'General', "
-                            + "display_name TEXT NOT NULL DEFAULT 'Student', "
-                            + "score REAL NOT NULL DEFAULT 0, "
-                            + "total INTEGER NOT NULL DEFAULT 0, "
-                            + "correct INTEGER NOT NULL DEFAULT 0, "
-                            + "wrong INTEGER NOT NULL DEFAULT 0, "
-                            + "unattempted INTEGER NOT NULL DEFAULT 0, "
-                            + "timestamp INTEGER NOT NULL DEFAULT 0, "
-                            + "time_taken_seconds INTEGER NOT NULL DEFAULT 0, "
-                            + "counted INTEGER NOT NULL DEFAULT 1, "
-                            + "payload_json TEXT NOT NULL"
-                            + ");");
-            db.executeSql(
-                    "CREATE INDEX IF NOT EXISTS idx_eve_attempts_ts "
-                            + "ON eve_attempts (timestamp DESC);");
-            db.executeSql(
-                    "CREATE INDEX IF NOT EXISTS idx_eve_attempts_exam_ts "
-                            + "ON eve_attempts (exam_id, timestamp DESC);");
-
-            db.executeSql(
-                    "CREATE TABLE IF NOT EXISTS eve_sessions ("
-                            + "exam_key TEXT PRIMARY KEY, "
-                            + "status TEXT NOT NULL DEFAULT 'RUNNING', "
-                            + "started_at INTEGER NOT NULL DEFAULT 0, "
-                            + "time_limit_seconds INTEGER NOT NULL DEFAULT 0, "
-                            + "accumulated_active_seconds INTEGER NOT NULL DEFAULT 0, "
-                            + "updated_at INTEGER NOT NULL DEFAULT 0, "
-                            + "client_attempt_id TEXT NOT NULL DEFAULT ''"
-                            + ");");
-
-            db.executeSql(
-                    "CREATE TABLE IF NOT EXISTS eve_leaderboard_cache ("
-                            + "target_key TEXT PRIMARY KEY, "
-                            + "payload_json TEXT NOT NULL, "
-                            + "updated_at INTEGER NOT NULL DEFAULT 0"
-                            + ");");
-
-            db.executeSql(
-                    "CREATE TABLE IF NOT EXISTS eve_sync_meta ("
-                            + "meta_key TEXT PRIMARY KEY, "
-                            + "meta_value TEXT NOT NULL DEFAULT '', "
-                            + "updated_at INTEGER NOT NULL DEFAULT 0"
-                            + ");");
-
+            createV1TablesSqlLocked(db);
+            createV2TablesSqlLocked(db);
             db.setTransactionSuccessful();
             committed = true;
         } finally {
@@ -321,9 +230,196 @@ public class EveStorage extends BaseController {
         }
     }
 
+    private void createV1TablesSqlLocked(DbDriver db) throws Exception {
+        db.executeSql(
+                "CREATE TABLE IF NOT EXISTS eve_exams ("
+                        + "id TEXT PRIMARY KEY, "
+                        + "exam_name TEXT NOT NULL, "
+                        + "category TEXT NOT NULL DEFAULT 'General', "
+                        + "parent_exam_id TEXT NOT NULL DEFAULT '', "
+                        + "publish_mode TEXT NOT NULL DEFAULT 'inherit', "
+                        + "time_limit_minutes INTEGER NOT NULL DEFAULT 30, "
+                        + "question_count INTEGER NOT NULL DEFAULT 20, "
+                        + "test_number TEXT NOT NULL DEFAULT 'Test 1', "
+                        + "negative_marking_text TEXT NOT NULL DEFAULT '0', "
+                        + "last_generation_time INTEGER NOT NULL DEFAULT 0, "
+                        + "display_order INTEGER NOT NULL DEFAULT 0, "
+                        + "ai_language TEXT NOT NULL DEFAULT '', "
+                        + "pinned INTEGER NOT NULL DEFAULT 0, "
+                        + "payload_json TEXT NOT NULL, "
+                        + "updated_at INTEGER NOT NULL DEFAULT 0"
+                        + ");");
+        db.executeSql(
+                "CREATE INDEX IF NOT EXISTS idx_eve_exams_parent_order "
+                        + "ON eve_exams (parent_exam_id, display_order, exam_name);");
+
+        db.executeSql(
+                "CREATE TABLE IF NOT EXISTS eve_tests ("
+                        + "id TEXT PRIMARY KEY, "
+                        + "exam_id TEXT NOT NULL, "
+                        + "exam_name TEXT NOT NULL DEFAULT '', "
+                        + "test_number TEXT NOT NULL DEFAULT '', "
+                        + "title TEXT NOT NULL DEFAULT '', "
+                        + "generated_at INTEGER NOT NULL DEFAULT 0, "
+                        + "status TEXT NOT NULL DEFAULT 'paused', "
+                        + "question_count INTEGER NOT NULL DEFAULT 0, "
+                        + "available_from INTEGER NOT NULL DEFAULT 0, "
+                        + "test_kind TEXT NOT NULL DEFAULT 'full', "
+                        + "topic_id TEXT NOT NULL DEFAULT '', "
+                        + "topic_title TEXT NOT NULL DEFAULT '', "
+                        + "cycle_tag TEXT NOT NULL DEFAULT '', "
+                        + "time_limit_minutes INTEGER NOT NULL DEFAULT 0, "
+                        + "review_status TEXT NOT NULL DEFAULT '', "
+                        + "payload_json TEXT NOT NULL, "
+                        + "updated_at INTEGER NOT NULL DEFAULT 0"
+                        + ");");
+        db.executeSql(
+                "CREATE INDEX IF NOT EXISTS idx_eve_tests_exam_kind_gen "
+                        + "ON eve_tests (exam_id, test_kind, generated_at);");
+
+        db.executeSql(
+                "CREATE TABLE IF NOT EXISTS eve_pins ("
+                        + "exam_id TEXT PRIMARY KEY, "
+                        + "pinned_at INTEGER NOT NULL DEFAULT 0"
+                        + ");");
+
+        db.executeSql(
+                "CREATE TABLE IF NOT EXISTS eve_attempts ("
+                        + "id TEXT PRIMARY KEY, "
+                        + "exam_id TEXT NOT NULL, "
+                        + "exam_name TEXT NOT NULL DEFAULT '', "
+                        + "category TEXT NOT NULL DEFAULT 'General', "
+                        + "display_name TEXT NOT NULL DEFAULT 'Student', "
+                        + "score REAL NOT NULL DEFAULT 0, "
+                        + "total INTEGER NOT NULL DEFAULT 0, "
+                        + "correct INTEGER NOT NULL DEFAULT 0, "
+                        + "wrong INTEGER NOT NULL DEFAULT 0, "
+                        + "unattempted INTEGER NOT NULL DEFAULT 0, "
+                        + "timestamp INTEGER NOT NULL DEFAULT 0, "
+                        + "time_taken_seconds INTEGER NOT NULL DEFAULT 0, "
+                        + "counted INTEGER NOT NULL DEFAULT 1, "
+                        + "payload_json TEXT NOT NULL"
+                        + ");");
+        db.executeSql(
+                "CREATE INDEX IF NOT EXISTS idx_eve_attempts_ts "
+                        + "ON eve_attempts (timestamp DESC);");
+        db.executeSql(
+                "CREATE INDEX IF NOT EXISTS idx_eve_attempts_exam_ts "
+                        + "ON eve_attempts (exam_id, timestamp DESC);");
+
+        db.executeSql(
+                "CREATE TABLE IF NOT EXISTS eve_sessions ("
+                        + "exam_key TEXT PRIMARY KEY, "
+                        + "status TEXT NOT NULL DEFAULT 'RUNNING', "
+                        + "started_at INTEGER NOT NULL DEFAULT 0, "
+                        + "time_limit_seconds INTEGER NOT NULL DEFAULT 0, "
+                        + "accumulated_active_seconds INTEGER NOT NULL DEFAULT 0, "
+                        + "updated_at INTEGER NOT NULL DEFAULT 0, "
+                        + "client_attempt_id TEXT NOT NULL DEFAULT ''"
+                        + ");");
+
+        db.executeSql(
+                "CREATE TABLE IF NOT EXISTS eve_leaderboard_cache ("
+                        + "target_key TEXT PRIMARY KEY, "
+                        + "payload_json TEXT NOT NULL, "
+                        + "updated_at INTEGER NOT NULL DEFAULT 0"
+                        + ");");
+
+        db.executeSql(
+                "CREATE TABLE IF NOT EXISTS eve_sync_meta ("
+                        + "meta_key TEXT PRIMARY KEY, "
+                        + "meta_value TEXT NOT NULL DEFAULT '', "
+                        + "updated_at INTEGER NOT NULL DEFAULT 0"
+                        + ");");
+    }
+
+    private void createV2TablesSqlLocked(DbDriver db) throws Exception {
+        db.executeSql(
+                "CREATE TABLE IF NOT EXISTS eve_broadcasts ("
+                        + "id TEXT PRIMARY KEY, "
+                        + "title TEXT NOT NULL DEFAULT '', "
+                        + "message TEXT NOT NULL DEFAULT '', "
+                        + "type TEXT NOT NULL DEFAULT 'announcement', "
+                        + "sent_at INTEGER NOT NULL DEFAULT 0, "
+                        + "is_pinned INTEGER NOT NULL DEFAULT 0, "
+                        + "payload_json TEXT NOT NULL, "
+                        + "updated_at INTEGER NOT NULL DEFAULT 0"
+                        + ");");
+        db.executeSql(
+                "CREATE INDEX IF NOT EXISTS idx_eve_broadcasts_pin_sent "
+                        + "ON eve_broadcasts (is_pinned DESC, sent_at DESC);");
+
+        db.executeSql(
+                "CREATE TABLE IF NOT EXISTS eve_polls ("
+                        + "id TEXT PRIMARY KEY, "
+                        + "question TEXT NOT NULL DEFAULT '', "
+                        + "active INTEGER NOT NULL DEFAULT 1, "
+                        + "created_at INTEGER NOT NULL DEFAULT 0, "
+                        + "ends_at INTEGER NOT NULL DEFAULT 0, "
+                        + "is_quiz INTEGER NOT NULL DEFAULT 1, "
+                        + "payload_json TEXT NOT NULL, "
+                        + "updated_at INTEGER NOT NULL DEFAULT 0"
+                        + ");");
+        db.executeSql(
+                "CREATE INDEX IF NOT EXISTS idx_eve_polls_active_created "
+                        + "ON eve_polls (active DESC, created_at DESC);");
+
+        db.executeSql(
+                "CREATE TABLE IF NOT EXISTS eve_banners ("
+                        + "id TEXT PRIMARY KEY, "
+                        + "image_url TEXT NOT NULL DEFAULT '', "
+                        + "media_type TEXT NOT NULL DEFAULT 'image', "
+                        + "sort_order INTEGER NOT NULL DEFAULT 0, "
+                        + "active INTEGER NOT NULL DEFAULT 1, "
+                        + "payload_json TEXT NOT NULL, "
+                        + "updated_at INTEGER NOT NULL DEFAULT 0"
+                        + ");");
+        db.executeSql(
+                "CREATE INDEX IF NOT EXISTS idx_eve_banners_order "
+                        + "ON eve_banners (sort_order ASC, id ASC);");
+
+        db.executeSql(
+                "CREATE TABLE IF NOT EXISTS eve_bookmarks ("
+                        + "question_id TEXT PRIMARY KEY, "
+                        + "exam_id TEXT NOT NULL DEFAULT '', "
+                        + "exam_name TEXT NOT NULL DEFAULT '', "
+                        + "question_number INTEGER NOT NULL DEFAULT 1, "
+                        + "bookmarked_at INTEGER NOT NULL DEFAULT 0, "
+                        + "personal_note TEXT NOT NULL DEFAULT '', "
+                        + "note_updated_at INTEGER NOT NULL DEFAULT 0, "
+                        + "payload_json TEXT NOT NULL, "
+                        + "updated_at INTEGER NOT NULL DEFAULT 0"
+                        + ");");
+        db.executeSql(
+                "CREATE INDEX IF NOT EXISTS idx_eve_bookmarks_time "
+                        + "ON eve_bookmarks (bookmarked_at DESC);");
+
+        db.executeSql(
+                "CREATE TABLE IF NOT EXISTS eve_kv_cache ("
+                        + "cache_key TEXT PRIMARY KEY, "
+                        + "cache_value TEXT NOT NULL DEFAULT '', "
+                        + "user_scoped INTEGER NOT NULL DEFAULT 0, "
+                        + "updated_at INTEGER NOT NULL DEFAULT 0"
+                        + ");");
+        db.executeSql(
+                "CREATE INDEX IF NOT EXISTS idx_eve_kv_user_scoped "
+                        + "ON eve_kv_cache (user_scoped);");
+    }
+
     private void migrateLocked(DbDriver db, int fromVersion, int toVersion) throws Exception {
-        if (fromVersion < SCHEMA_VERSION) {
-            createTablesLocked(db);
+        db.beginTransaction();
+        boolean committed = false;
+        try {
+            if (fromVersion < 1) {
+                createV1TablesSqlLocked(db);
+            }
+            if (fromVersion < 2 && toVersion >= 2) {
+                createV2TablesSqlLocked(db);
+            }
+            db.setTransactionSuccessful();
+            committed = true;
+        } finally {
+            db.endTransaction(committed);
         }
     }
 
@@ -403,6 +499,22 @@ public class EveStorage extends BaseController {
             @Nullable JSONArray pinsArr,
             @Nullable JSONArray attemptsArr,
             @Nullable JSONArray sessionsArr) {
+        applySyncSnapshot(version, examsArr, testsArr, pinsArr, attemptsArr, sessionsArr,
+                null, null, null, null, null);
+    }
+
+    public void applySyncSnapshot(
+            @Nullable String version,
+            @Nullable JSONArray examsArr,
+            @Nullable JSONArray testsArr,
+            @Nullable JSONArray pinsArr,
+            @Nullable JSONArray attemptsArr,
+            @Nullable JSONArray sessionsArr,
+            @Nullable JSONArray broadcastsArr,
+            @Nullable JSONArray pollsArr,
+            @Nullable JSONArray bannersArr,
+            @Nullable JSONArray bookmarksArr,
+            @Nullable JSONObject appConfigJson) {
         ensureOpened();
         synchronized (dbLock) {
             if (driver == null) return;
@@ -424,6 +536,21 @@ public class EveStorage extends BaseController {
                 }
                 if (sessionsArr != null) {
                     replaceSessionsLocked(sessionsArr);
+                }
+                if (broadcastsArr != null) {
+                    replaceBroadcastsLocked(broadcastsArr, now);
+                }
+                if (pollsArr != null) {
+                    replacePollsLocked(pollsArr, now);
+                }
+                if (bannersArr != null) {
+                    replaceBannersLocked(bannersArr, now);
+                }
+                if (bookmarksArr != null) {
+                    replaceBookmarksLocked(bookmarksArr, now);
+                }
+                if (appConfigJson != null) {
+                    saveKvCacheLocked(KV_APP_CONFIG, appConfigJson.toString(), false, now);
                 }
                 if (version != null && !version.trim().isEmpty()) {
                     setSyncMetaLocked(META_SYNC_VERSION, version.trim(), now);
@@ -1025,8 +1152,336 @@ public class EveStorage extends BaseController {
         }
     }
 
+    private void replaceBroadcastsLocked(@NonNull JSONArray arr, long now) throws Exception {
+        driver.executeSql("DELETE FROM eve_broadcasts");
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject obj = arr.optJSONObject(i);
+            if (obj == null) continue;
+            String id = obj.optString("id", "").trim();
+            if (id.isEmpty()) continue;
+            int pinned = obj.optBoolean("isPinned", obj.optInt("is_pinned", 0) == 1) ? 1 : 0;
+            long sentAt = obj.optLong("sentAt", obj.optLong("sent_at", 0L));
+            driver.executeSql(
+                    "INSERT OR REPLACE INTO eve_broadcasts "
+                            + "(id, title, message, type, sent_at, is_pinned, payload_json, updated_at) "
+                            + "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    id,
+                    obj.optString("title", ""),
+                    obj.optString("message", ""),
+                    obj.optString("type", "announcement"),
+                    sentAt,
+                    pinned,
+                    obj.toString(),
+                    now);
+        }
+    }
+
+    private void replacePollsLocked(@NonNull JSONArray arr, long now) throws Exception {
+        driver.executeSql("DELETE FROM eve_polls");
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject obj = arr.optJSONObject(i);
+            if (obj == null) continue;
+            String id = obj.optString("id", "").trim();
+            if (id.isEmpty()) continue;
+            int active = obj.optBoolean("active", obj.optBoolean("isActive", obj.optInt("is_active", 1) == 1)) ? 1 : 0;
+            int isQuiz = obj.optBoolean("isQuiz", obj.optInt("is_quiz", 1) == 1) ? 1 : 0;
+            driver.executeSql(
+                    "INSERT OR REPLACE INTO eve_polls "
+                            + "(id, question, active, created_at, ends_at, is_quiz, payload_json, updated_at) "
+                            + "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    id,
+                    obj.optString("question", ""),
+                    active,
+                    obj.optLong("createdAt", obj.optLong("created_at", 0L)),
+                    obj.optLong("endsAt", obj.optLong("ends_at", 0L)),
+                    isQuiz,
+                    obj.toString(),
+                    now);
+        }
+    }
+
+    private void replaceBannersLocked(@NonNull JSONArray arr, long now) throws Exception {
+        driver.executeSql("DELETE FROM eve_banners");
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject obj = arr.optJSONObject(i);
+            if (obj == null) continue;
+            String id = obj.optString("id", "").trim();
+            if (id.isEmpty()) continue;
+            int active = obj.optBoolean("active", obj.optInt("active", 1) == 1) ? 1 : 0;
+            int sortOrder = obj.optInt("order", obj.optInt("sortOrder", obj.optInt("sort_order", i)));
+            driver.executeSql(
+                    "INSERT OR REPLACE INTO eve_banners "
+                            + "(id, image_url, media_type, sort_order, active, payload_json, updated_at) "
+                            + "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    id,
+                    obj.optString("imageUrl", obj.optString("image_url", "")),
+                    obj.optString("mediaType", obj.optString("media_type", "image")),
+                    sortOrder,
+                    active,
+                    obj.toString(),
+                    now);
+        }
+    }
+
+    private void replaceBookmarksLocked(@NonNull JSONArray arr, long now) throws Exception {
+        driver.executeSql("DELETE FROM eve_bookmarks");
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject obj = arr.optJSONObject(i);
+            if (obj == null) continue;
+            String qId = obj.optString("questionId", obj.optString("question_id", obj.optString("id", ""))).trim();
+            if (qId.isEmpty()) continue;
+            driver.executeSql(
+                    "INSERT OR REPLACE INTO eve_bookmarks "
+                            + "(question_id, exam_id, exam_name, question_number, bookmarked_at, personal_note, note_updated_at, payload_json, updated_at) "
+                            + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    qId,
+                    obj.optString("examId", obj.optString("exam_id", "")),
+                    obj.optString("examName", obj.optString("exam_name", "")),
+                    obj.optInt("questionNumber", obj.optInt("question_number", i + 1)),
+                    obj.optLong("bookmarkedAt", obj.optLong("bookmarked_at", 0L)),
+                    obj.optString("personalNote", obj.optString("personal_note", "")),
+                    obj.optLong("noteUpdatedAt", obj.optLong("note_updated_at", 0L)),
+                    obj.toString(),
+                    now);
+        }
+    }
+
+    private void saveKvCacheLocked(@NonNull String key, @NonNull String value, boolean userScoped, long now) throws Exception {
+        driver.executeSql(
+                "INSERT OR REPLACE INTO eve_kv_cache (cache_key, cache_value, user_scoped, updated_at) VALUES (?, ?, ?, ?)",
+                key,
+                value,
+                userScoped ? 1 : 0,
+                now);
+    }
+
+    @NonNull
+    private JSONArray loadPayloadArrayLocked(@NonNull String sql, String tag) {
+        JSONArray out = new JSONArray();
+        if (driver == null) return out;
+        try {
+            List<String> payloads = driver.queryStrings(sql);
+            for (String raw : payloads) {
+                if (raw != null && !raw.isEmpty()) {
+                    out.put(new JSONObject(raw));
+                }
+            }
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveStorage", tag + " failed", t);
+        }
+        return out;
+    }
+
+    public void saveBroadcasts(@Nullable JSONArray arr) {
+        if (arr == null) return;
+        runArrayReplaceTransaction(arr, true, false, false, false, "saveBroadcasts");
+    }
+
+    @NonNull
+    public JSONArray loadBroadcastsJson() {
+        ensureOpened();
+        synchronized (dbLock) {
+            return loadPayloadArrayLocked(
+                    "SELECT payload_json FROM eve_broadcasts ORDER BY is_pinned DESC, sent_at DESC",
+                    "loadBroadcastsJson");
+        }
+    }
+
+    public void clearBroadcasts() {
+        executeSimpleDelete("DELETE FROM eve_broadcasts", "clearBroadcasts");
+    }
+
+    public void savePolls(@Nullable JSONArray arr) {
+        if (arr == null) return;
+        runArrayReplaceTransaction(arr, false, true, false, false, "savePolls");
+    }
+
+    @NonNull
+    public JSONArray loadPollsJson() {
+        ensureOpened();
+        synchronized (dbLock) {
+            return loadPayloadArrayLocked(
+                    "SELECT payload_json FROM eve_polls ORDER BY active DESC, created_at DESC",
+                    "loadPollsJson");
+        }
+    }
+
+    public void clearPolls() {
+        executeSimpleDelete("DELETE FROM eve_polls", "clearPolls");
+    }
+
+    public void saveBanners(@Nullable JSONArray arr) {
+        if (arr == null) return;
+        runArrayReplaceTransaction(arr, false, false, true, false, "saveBanners");
+    }
+
+    @NonNull
+    public JSONArray loadBannersJson() {
+        ensureOpened();
+        synchronized (dbLock) {
+            return loadPayloadArrayLocked(
+                    "SELECT payload_json FROM eve_banners ORDER BY sort_order ASC, id ASC",
+                    "loadBannersJson");
+        }
+    }
+
+    public void clearBanners() {
+        executeSimpleDelete("DELETE FROM eve_banners", "clearBanners");
+    }
+
+    public void saveBookmarks(@Nullable JSONArray arr) {
+        if (arr == null) return;
+        runArrayReplaceTransaction(arr, false, false, false, true, "saveBookmarks");
+    }
+
+    @NonNull
+    public JSONArray loadBookmarksJson() {
+        ensureOpened();
+        synchronized (dbLock) {
+            return loadPayloadArrayLocked(
+                    "SELECT payload_json FROM eve_bookmarks ORDER BY bookmarked_at DESC",
+                    "loadBookmarksJson");
+        }
+    }
+
+    public void updateBookmarkNoteLocal(@Nullable String questionId, @Nullable String note, long updatedAtMs) {
+        if (questionId == null || questionId.trim().isEmpty()) return;
+        final String cleanId = questionId.trim();
+        final String safeNote = note != null ? note : "";
+        ensureOpened();
+        synchronized (dbLock) {
+            if (driver == null) return;
+            try {
+                String existingRaw = driver.queryString(
+                        "SELECT payload_json FROM eve_bookmarks WHERE question_id = ?", cleanId);
+                if (existingRaw == null || existingRaw.isEmpty()) return;
+                JSONObject obj = new JSONObject(existingRaw);
+                obj.put("personalNote", safeNote);
+                obj.put("noteUpdatedAt", updatedAtMs);
+                driver.executeSql(
+                        "UPDATE eve_bookmarks SET personal_note = ?, note_updated_at = ?, payload_json = ?, updated_at = ? WHERE question_id = ?",
+                        safeNote, updatedAtMs, obj.toString(), System.currentTimeMillis(), cleanId);
+            } catch (Throwable t) {
+                EveErrorReporter.report("EveStorage", "updateBookmarkNoteLocal failed", t);
+            }
+        }
+    }
+
+    public void deleteBookmarkLocal(@Nullable String questionId) {
+        if (questionId == null || questionId.trim().isEmpty()) return;
+        ensureOpened();
+        synchronized (dbLock) {
+            if (driver == null) return;
+            try {
+                driver.executeSql("DELETE FROM eve_bookmarks WHERE question_id = ?", questionId.trim());
+            } catch (Throwable t) {
+                EveErrorReporter.report("EveStorage", "deleteBookmarkLocal failed", t);
+            }
+        }
+    }
+
+    public void saveKvCache(@Nullable String key, @Nullable String value, boolean userScoped) {
+        if (key == null || key.trim().isEmpty() || value == null) return;
+        ensureOpened();
+        synchronized (dbLock) {
+            if (driver == null) return;
+            try {
+                saveKvCacheLocked(key.trim(), value, userScoped, System.currentTimeMillis());
+            } catch (Throwable t) {
+                EveErrorReporter.report("EveStorage", "saveKvCache failed for " + key, t);
+            }
+        }
+    }
+
+    @NonNull
+    public String loadKvCache(@Nullable String key) {
+        if (key == null || key.trim().isEmpty()) return "";
+        ensureOpened();
+        synchronized (dbLock) {
+            if (driver == null) return "";
+            try {
+                String raw = driver.queryString(
+                        "SELECT cache_value FROM eve_kv_cache WHERE cache_key = ?", key.trim());
+                return raw != null ? raw : "";
+            } catch (Throwable t) {
+                EveErrorReporter.report("EveStorage", "loadKvCache failed for " + key, t);
+                return "";
+            }
+        }
+    }
+
+    public void deleteKvCache(@Nullable String key) {
+        if (key == null || key.trim().isEmpty()) return;
+        ensureOpened();
+        synchronized (dbLock) {
+            if (driver == null) return;
+            try {
+                driver.executeSql("DELETE FROM eve_kv_cache WHERE cache_key = ?", key.trim());
+            } catch (Throwable t) {
+                EveErrorReporter.report("EveStorage", "deleteKvCache failed for " + key, t);
+            }
+        }
+    }
+
+    public void deleteKvCacheByPrefix(@Nullable String prefix) {
+        if (prefix == null || prefix.trim().isEmpty()) return;
+        ensureOpened();
+        synchronized (dbLock) {
+            if (driver == null) return;
+            try {
+                driver.executeSql("DELETE FROM eve_kv_cache WHERE cache_key LIKE ?", prefix.trim() + "%");
+            } catch (Throwable t) {
+                EveErrorReporter.report("EveStorage", "deleteKvCacheByPrefix failed", t);
+            }
+        }
+    }
+
+    private void runArrayReplaceTransaction(
+            @NonNull JSONArray arr,
+            boolean isBroadcasts,
+            boolean isPolls,
+            boolean isBanners,
+            boolean isBookmarks,
+            @NonNull String tag) {
+        ensureOpened();
+        synchronized (dbLock) {
+            if (driver == null) return;
+            long now = System.currentTimeMillis();
+            boolean committed = false;
+            try {
+                driver.beginTransaction();
+                if (isBroadcasts) replaceBroadcastsLocked(arr, now);
+                if (isPolls) replacePollsLocked(arr, now);
+                if (isBanners) replaceBannersLocked(arr, now);
+                if (isBookmarks) replaceBookmarksLocked(arr, now);
+                driver.setTransactionSuccessful();
+                committed = true;
+            } catch (Throwable t) {
+                EveErrorReporter.report("EveStorage", tag + " failed", t);
+            } finally {
+                try {
+                    driver.endTransaction(committed);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    private void executeSimpleDelete(@NonNull String sql, @NonNull String tag) {
+        ensureOpened();
+        synchronized (dbLock) {
+            if (driver == null) return;
+            try {
+                driver.executeSql(sql);
+            } catch (Throwable t) {
+                EveErrorReporter.report("EveStorage", tag + " failed", t);
+            }
+        }
+    }
+
     /**
-     * Clears user-scoped tables on account switch while preserving shared exam/test catalog rows.
+     * Clears user-scoped tables on account switch while preserving shared public catalog rows
+     * ({@code eve_exams}, {@code eve_tests}, {@code eve_banners}, {@code eve_broadcasts}, and public {@code eve_kv_cache}).
      */
     public void clearUserData() {
         ensureOpened();
@@ -1040,6 +1495,9 @@ public class EveStorage extends BaseController {
                 driver.executeSql("DELETE FROM eve_sessions");
                 driver.executeSql("DELETE FROM eve_leaderboard_cache");
                 driver.executeSql("DELETE FROM eve_sync_meta");
+                driver.executeSql("DELETE FROM eve_bookmarks");
+                driver.executeSql("DELETE FROM eve_polls");
+                driver.executeSql("DELETE FROM eve_kv_cache WHERE user_scoped != 0");
                 driver.setTransactionSuccessful();
                 committed = true;
             } catch (Throwable t) {
@@ -1054,7 +1512,7 @@ public class EveStorage extends BaseController {
     }
 
     /**
-     * Clears all tables in {@code eve_cache4.db} on sign-out.
+     * Clears all tables in {@code eve_cache4.db} on full sign-out reset.
      */
     public void clearAll() {
         ensureOpened();
@@ -1070,6 +1528,11 @@ public class EveStorage extends BaseController {
                 driver.executeSql("DELETE FROM eve_sessions");
                 driver.executeSql("DELETE FROM eve_leaderboard_cache");
                 driver.executeSql("DELETE FROM eve_sync_meta");
+                driver.executeSql("DELETE FROM eve_broadcasts");
+                driver.executeSql("DELETE FROM eve_polls");
+                driver.executeSql("DELETE FROM eve_banners");
+                driver.executeSql("DELETE FROM eve_bookmarks");
+                driver.executeSql("DELETE FROM eve_kv_cache");
                 driver.setTransactionSuccessful();
                 committed = true;
             } catch (Throwable t) {

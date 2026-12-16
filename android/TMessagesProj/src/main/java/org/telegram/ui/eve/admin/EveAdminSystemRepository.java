@@ -1,12 +1,9 @@
 package org.telegram.ui.eve.admin;
 
-import android.content.SharedPreferences;
-
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 import org.telegram.ui.eve.auth.EveBackendClient;
-import org.telegram.ui.eve.auth.EveLocalDiskCache;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -282,13 +279,9 @@ public final class EveAdminSystemRepository {
         if (email.isEmpty()) return;
         String serialized = snapshot.toCacheJson().toString();
         try {
-            EveLocalDiskCache.getInstance().put("admin_dashboard_" + email, serialized);
+            EveAdminRepoCore.storage().saveKvCache("admin_dashboard_" + email, serialized, true);
         } catch (Throwable t) {
             EveErrorReporter.report("EveAdminSystemRepository", "persistSnapshot failed", t);
-        }
-        SharedPreferences prefs = EveAdminRepoCore.getCachePrefs();
-        if (prefs != null) {
-            prefs.edit().putString(EveAdminRepoCore.KEY_SNAPSHOT_PREFIX + email, serialized).apply();
         }
     }
 
@@ -297,22 +290,9 @@ public final class EveAdminSystemRepository {
         if (email.isEmpty()) return null;
         String raw = "";
         try {
-            raw = EveLocalDiskCache.getInstance().get("admin_dashboard_" + email);
+            raw = EveAdminRepoCore.storage().loadKvCache("admin_dashboard_" + email);
         } catch (Throwable t) {
             EveErrorReporter.report("EveAdminSystemRepository", "readPersistedSnapshot cache read failed", t);
-        }
-        if (raw == null || raw.isEmpty()) {
-            SharedPreferences prefs = EveAdminRepoCore.getCachePrefs();
-            if (prefs != null) {
-                raw = prefs.getString(EveAdminRepoCore.KEY_SNAPSHOT_PREFIX + email, null);
-                if (raw != null && !raw.isEmpty()) {
-                    try {
-                        EveLocalDiskCache.getInstance().put("admin_dashboard_" + email, raw);
-                    } catch (Throwable t) {
-                        EveErrorReporter.report("EveAdminSystemRepository", "readPersistedSnapshot cache migrate failed", t);
-                    }
-                }
-            }
         }
         if (raw == null || raw.isEmpty()) return null;
         try {

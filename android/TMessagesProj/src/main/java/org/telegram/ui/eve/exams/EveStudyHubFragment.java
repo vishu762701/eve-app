@@ -210,9 +210,13 @@ public class EveStudyHubFragment extends BaseFragment {
         loadingBookmarks = true;
         summaryError = "";
         bookmarksError = "";
-        updateList();
-
         EveExamRepository repo = EveExamRepository.getInstance();
+        List<EveExamModels.BookmarkedQuestion> cachedBms = repo.getCachedBookmarks();
+        if (bookmarks.isEmpty() && cachedBms != null && !cachedBms.isEmpty()) {
+            bookmarks = cachedBms;
+            loadingBookmarks = false;
+        }
+        updateList();
         repo.loadStudyHubSummary((loadedSummary, err) -> {
             if (destroyed || isFragmentFinishing()) return;
             loadingSummary = false;

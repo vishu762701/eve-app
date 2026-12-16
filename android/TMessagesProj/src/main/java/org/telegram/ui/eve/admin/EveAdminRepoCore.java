@@ -1,7 +1,5 @@
 package org.telegram.ui.eve.admin;
 
-import android.content.Context;
-import android.content.SharedPreferences;
 import android.os.Handler;
 import android.os.Looper;
 
@@ -11,12 +9,12 @@ import com.google.firebase.auth.FirebaseUser;
 
 import org.json.JSONException;
 import org.json.JSONObject;
-import org.telegram.messenger.ApplicationLoader;
+import org.telegram.messenger.UserConfig;
 import org.telegram.messenger.Utilities;
 import org.telegram.ui.eve.auth.EveAuthManager;
 import org.telegram.ui.eve.auth.EveBackendClient;
-import org.telegram.ui.eve.auth.EveLocalDiskCache;
 import org.telegram.ui.eve.auth.EveUserProfile;
+import org.telegram.ui.eve.storage.EveStorage;
 
 import java.io.UnsupportedEncodingException;
 import java.net.URLEncoder;
@@ -26,14 +24,11 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Shared transport, SWR cache, token acquisition, and invalidation core
+ * Shared transport, SQLite cache ({@link EveStorage}), token acquisition, and invalidation core
  * used by EVE Admin domain repositories.
  */
 final class EveAdminRepoCore {
 
-    static final String PREFS_DASHBOARD_CACHE = "eve_admin_dashboard_cache";
-    static final String PREFS_ADMIN_SWR = "eve_admin_swr_cache";
-    static final String KEY_SNAPSHOT_PREFIX = "dashboard_snapshot_v2_";
     static final long DASHBOARD_STALE_AFTER_MS = 60_000L;
     private static final long TOKEN_REFRESH_MARGIN_MS = 120_000L;
     private static final long DEFAULT_TOKEN_TTL_MS = 45L * 60_000L;
@@ -74,12 +69,16 @@ final class EveAdminRepoCore {
         executor.execute(task);
     }
 
+    static EveStorage storage() {
+        return EveStorage.getInstance(UserConfig.selectedAccount);
+    }
+
     void putSwrJson(String key, String raw) {
         if (key == null || raw == null) return;
         swrMemory.put(key, raw);
         Runnable writeTask = () -> {
             try {
-                EveLocalDiskCache.getInstance().put("admin_" + key, raw);
+                storage().saveKvCache(EveStorage.KV_ADMIN_PREFIX + key, raw, true);
             } catch (Throwable t) {
                 EveErrorReporter.report("EveAdminRepository", "putSwrJson failed for " + key, t);
             }
@@ -96,18 +95,10 @@ final class EveAdminRepoCore {
         String mem = swrMemory.get(key);
         if (mem != null && !mem.isEmpty()) return mem;
         try {
-            String disk = EveLocalDiskCache.getInstance().get("admin_" + key);
-            if (disk != null && !disk.isEmpty()) {
+            String disk = storage().loadKvCache(EveStorage.KV_ADMIN_PREFIX + key);
+            if (!disk.isEmpty()) {
                 swrMemory.put(key, disk);
                 return disk;
-            }
-            Context ctx = ApplicationLoader.applicationContext;
-            if (ctx == null) return "";
-            String legacy = ctx.getSharedPreferences(PREFS_ADMIN_SWR, Context.MODE_PRIVATE).getString(key, "");
-            if (legacy != null && !legacy.isEmpty()) {
-                swrMemory.put(key, legacy);
-                EveLocalDiskCache.getInstance().put("admin_" + key, legacy);
-                return legacy;
             }
         } catch (Throwable t) {
             EveErrorReporter.report("EveAdminRepository", "getSwrJson failed for " + key, t);
@@ -120,7 +111,7 @@ final class EveAdminRepoCore {
         swrMemory.remove(key);
         removeParsedForSwrKey(key);
         try {
-            EveLocalDiskCache.getInstance().invalidate("admin_" + key);
+            storage().deleteKvCache(EveStorage.KV_ADMIN_PREFIX + key);
         } catch (Throwable t) {
             EveErrorReporter.report("EveAdminRepository", "invalidateSwrKey failed for " + key, t);
         }
@@ -170,7 +161,7 @@ final class EveAdminRepoCore {
             removeParsedByPrefix("parsed:reports:");
         }
         try {
-            EveLocalDiskCache.getInstance().invalidatePrefix("admin_" + prefix);
+            storage().deleteKvCacheByPrefix(EveStorage.KV_ADMIN_PREFIX + prefix);
         } catch (Throwable t) {
             EveErrorReporter.report("EveAdminRepository", "invalidateSwrPrefix failed for " + prefix, t);
         }
@@ -223,9 +214,6 @@ final class EveAdminRepoCore {
         invalidateSwrKey("broadcasts");
         invalidateSwrPrefix("reports_");
         invalidateSwrKey("audit_log");
-        EveLocalDiskCache.getInstance().invalidate("student_banners_home");
-        EveLocalDiskCache.getInstance().invalidate("student_polls_active");
-        EveLocalDiskCache.getInstance().invalidate("student_broadcasts_all");
         try {
             org.telegram.ui.eve.exams.EveExamRepository.getInstance().invalidateContentCachesOnAdminMutation();
         } catch (Throwable t) {
@@ -237,7 +225,6 @@ final class EveAdminRepoCore {
         markSnapshotStale();
         invalidateSwrKey("app_config");
         invalidateSwrKey("audit_log");
-        EveLocalDiskCache.getInstance().invalidate("student_app_config");
         try {
             org.telegram.ui.eve.exams.EveExamRepository.getInstance().invalidateMemoryCachesOnAdminMutation(true);
         } catch (Throwable t) {
@@ -250,7 +237,7 @@ final class EveAdminRepoCore {
         swrMemory.clear();
         parsedMemoryCache.clear();
         try {
-            EveLocalDiskCache.getInstance().invalidatePrefix("admin_");
+            storage().deleteKvCacheByPrefix(EveStorage.KV_ADMIN_PREFIX);
         } catch (Throwable t) {
             EveErrorReporter.report("EveAdminRepository", "invalidateMutationCaches disk clear failed", t);
         }
@@ -272,22 +259,9 @@ final class EveAdminRepoCore {
         clearTokenCache();
         clearPersistedSnapshot();
         try {
-            EveLocalDiskCache.getInstance().invalidatePrefix("admin_");
+            storage().deleteKvCacheByPrefix(EveStorage.KV_ADMIN_PREFIX);
         } catch (Throwable t) {
             EveErrorReporter.report("EveAdminRepository", "invalidateCache disk clear failed", t);
-        }
-    }
-
-    static SharedPreferences getCachePrefs() {
-        try {
-            Context ctx = ApplicationLoader.applicationContext;
-            if (ctx == null) {
-                return null;
-            }
-            return ctx.getSharedPreferences(PREFS_DASHBOARD_CACHE, Context.MODE_PRIVATE);
-        } catch (Throwable t) {
-            EveErrorReporter.report("EveAdminRepository", "getCachePrefs failed", t);
-            return null;
         }
     }
 
@@ -305,15 +279,10 @@ final class EveAdminRepoCore {
 
     static void clearPersistedSnapshot() {
         try {
-            EveLocalDiskCache.getInstance().invalidatePrefix("admin_dashboard_");
+            storage().deleteKvCacheByPrefix("admin_dashboard_");
         } catch (Throwable t) {
             EveErrorReporter.report("EveAdminRepository", "clearPersistedSnapshot failed", t);
         }
-        SharedPreferences prefs = getCachePrefs();
-        if (prefs == null) {
-            return;
-        }
-        prefs.edit().clear().apply();
     }
 
     static EveBackendClient.BackendException unwrapBackendException(Throwable t, String fallbackEndpoint) {

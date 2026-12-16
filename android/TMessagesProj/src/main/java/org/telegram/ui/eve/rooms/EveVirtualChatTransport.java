@@ -41,7 +41,7 @@ import org.telegram.ui.Components.Reactions.ReactionsLayoutInBubble;
 import org.telegram.ui.eve.admin.EveErrorReporter;
 import org.telegram.ui.eve.auth.EveAuthManager;
 import org.telegram.ui.eve.auth.EveBackendClient;
-import org.telegram.ui.eve.auth.EveLocalDiskCache;
+import org.telegram.ui.eve.storage.EveStorage;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -513,7 +513,7 @@ public final class EveVirtualChatTransport {
                 });
             } else {
                 try {
-                    String cachedRaw = EveLocalDiskCache.getInstance().get(swrKey);
+                    String cachedRaw = loadRoomCacheJson(swrKey);
                     if (!TextUtils.isEmpty(cachedRaw)) {
                         JSONObject cachedData = new JSONObject(cachedRaw);
                         if (cachedData.optJSONArray("messages") != null) {
@@ -597,7 +597,7 @@ public final class EveVirtualChatTransport {
                 if (isInitialLoad) {
                     state.hasCachedSnapshot = true;
                     state.hasSeqCursor = data.has("latestSeq");
-                    EveLocalDiskCache.getInstance().put(swrKey, data.toString());
+                    saveRoomCacheJson(swrKey, data.toString());
                 }
 
                 ArrayList<MessageObject> objects = parseAndStorePage(account, dialogId, state, data, true);
@@ -727,7 +727,7 @@ public final class EveVirtualChatTransport {
         int prevPinnedId = state.pinnedMsgId;
         state.hasCachedSnapshot = true;
         state.hasSeqCursor = data.has("latestSeq");
-        EveLocalDiskCache.getInstance().put(SWR_PREFIX + state.roomId, data.toString());
+        saveRoomCacheJson(SWR_PREFIX + state.roomId, data.toString());
 
         ArrayList<MessageObject> objects = parseAndStorePage(account, dialogId, state, data, true);
         boolean hasMore = data.optBoolean("hasMore", false);
@@ -2104,10 +2104,18 @@ public final class EveVirtualChatTransport {
         return new File(dir, safeKey);
     }
 
+    private static String loadRoomCacheJson(@NonNull String key) {
+        return EveStorage.getInstance(UserConfig.selectedAccount).loadKvCache(key);
+    }
+
+    private static void saveRoomCacheJson(@NonNull String key, @NonNull String raw) {
+        EveStorage.getInstance(UserConfig.selectedAccount).saveKvCache(key, raw, false);
+    }
+
     private void upsertSwrMessage(@NonNull String roomId, @NonNull JSONObject msgJson) {
         try {
             String key = SWR_PREFIX + roomId;
-            String raw = EveLocalDiskCache.getInstance().get(key);
+            String raw = loadRoomCacheJson(key);
             if (TextUtils.isEmpty(raw)) return;
             JSONObject cached = new JSONObject(raw);
             JSONArray msgs = cached.optJSONArray("messages");
@@ -2123,7 +2131,7 @@ public final class EveVirtualChatTransport {
                 }
             }
             cached.put("messages", updated);
-            EveLocalDiskCache.getInstance().put(key, cached.toString());
+            saveRoomCacheJson(key, cached.toString());
         } catch (Throwable ignored) {
         }
     }
@@ -2132,7 +2140,7 @@ public final class EveVirtualChatTransport {
         if (ids.isEmpty()) return;
         try {
             String key = SWR_PREFIX + roomId;
-            String raw = EveLocalDiskCache.getInstance().get(key);
+            String raw = loadRoomCacheJson(key);
             if (TextUtils.isEmpty(raw)) return;
             HashSet<Integer> removeSet = new HashSet<>(ids);
             JSONObject cached = new JSONObject(raw);
@@ -2146,7 +2154,7 @@ public final class EveVirtualChatTransport {
                 }
             }
             cached.put("messages", updated);
-            EveLocalDiskCache.getInstance().put(key, cached.toString());
+            saveRoomCacheJson(key, cached.toString());
         } catch (Throwable ignored) {
         }
     }
@@ -2154,7 +2162,7 @@ public final class EveVirtualChatTransport {
     private void persistSwrState(@NonNull RoomSessionState state) {
         try {
             String key = SWR_PREFIX + state.roomId;
-            String raw = EveLocalDiskCache.getInstance().get(key);
+            String raw = loadRoomCacheJson(key);
             JSONObject cached = !TextUtils.isEmpty(raw) ? new JSONObject(raw) : new JSONObject();
             ArrayList<JSONObject> sorted = new ArrayList<>(state.rawById.values());
             sorted.sort((a, b) -> {
@@ -2185,7 +2193,7 @@ public final class EveVirtualChatTransport {
             if (roomObj != null) {
                 roomObj.put("pinnedMsgId", state.pinnedMsgId);
             }
-            EveLocalDiskCache.getInstance().put(key, cached.toString());
+            saveRoomCacheJson(key, cached.toString());
         } catch (Throwable ignored) {
         }
     }
@@ -2193,7 +2201,7 @@ public final class EveVirtualChatTransport {
     private void clearSwrMessages(@NonNull String roomId) {
         try {
             String key = SWR_PREFIX + roomId;
-            String raw = EveLocalDiskCache.getInstance().get(key);
+            String raw = loadRoomCacheJson(key);
             JSONObject cached = !TextUtils.isEmpty(raw) ? new JSONObject(raw) : new JSONObject();
             cached.put("messages", new JSONArray());
             cached.put("hasMore", false);
@@ -2202,7 +2210,7 @@ public final class EveVirtualChatTransport {
             if (roomObj != null) {
                 roomObj.put("pinnedMsgId", 0);
             }
-            EveLocalDiskCache.getInstance().put(key, cached.toString());
+            saveRoomCacheJson(key, cached.toString());
         } catch (Throwable ignored) {
         }
     }
@@ -2210,7 +2218,7 @@ public final class EveVirtualChatTransport {
     private void patchSwrRoomSettings(@NonNull String roomId, @NonNull EveVirtualPeerRegistry.RoomDescriptor desc) {
         try {
             String key = SWR_PREFIX + roomId;
-            String raw = EveLocalDiskCache.getInstance().get(key);
+            String raw = loadRoomCacheJson(key);
             if (TextUtils.isEmpty(raw)) return;
             JSONObject cached = new JSONObject(raw);
             JSONObject roomObj = cached.optJSONObject("room");
@@ -2223,7 +2231,7 @@ public final class EveVirtualChatTransport {
             settingsObj.put("wallpaperUrl", desc.wallpaperUrl);
             roomObj.put("settings", settingsObj);
             cached.put("room", roomObj);
-            EveLocalDiskCache.getInstance().put(key, cached.toString());
+            saveRoomCacheJson(key, cached.toString());
         } catch (Throwable ignored) {
         }
     }

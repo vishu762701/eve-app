@@ -222,8 +222,9 @@ public final class EvePremiumRepository {
 
     private void hydrateFromDiskCache() {
         try {
-            String raw = org.telegram.ui.eve.auth.EveLocalDiskCache.getInstance().get(CACHE_KEY_SNAPSHOT);
-            if (raw != null && !raw.trim().isEmpty()) {
+            String raw = org.telegram.ui.eve.storage.EveStorage.getInstance(
+                    org.telegram.messenger.UserConfig.selectedAccount).loadKvCache(CACHE_KEY_SNAPSHOT);
+            if (!raw.trim().isEmpty()) {
                 JSONObject root = new JSONObject(raw);
                 PlanDetails plan = parsePlan(root.optJSONObject("plan"));
                 EntitlementStatus status = resolveEffectiveEntitlement(
@@ -280,7 +281,8 @@ public final class EvePremiumRepository {
                 statusObj.put("source", snapshot.status.source);
             }
             root.put("status", statusObj);
-            org.telegram.ui.eve.auth.EveLocalDiskCache.getInstance().put(CACHE_KEY_SNAPSHOT, root.toString());
+            org.telegram.ui.eve.storage.EveStorage.getInstance(
+                    org.telegram.messenger.UserConfig.selectedAccount).saveKvCache(CACHE_KEY_SNAPSHOT, root.toString(), true);
         } catch (Throwable ignored) {
         }
     }

@@ -22,12 +22,7 @@ bookmarkRoutes.get("/ids", async (c) => {
   return c.json({ success: true, data: list });
 });
 
-// GET /api/bookmarks - Get full bookmarked question details
-// Only return correct answers and explanations for questions the user has already submitted
-bookmarkRoutes.get("/", async (c) => {
-  const user = c.get("user");
-  const db = getReadDb(c.env.DB);
-
+export async function fetchBookmarksPayload(db: D1Database, userId: string) {
   const { results } = await db
     .prepare(
       `SELECT b.*,
@@ -45,10 +40,10 @@ bookmarkRoutes.get("/", async (c) => {
        WHERE b.user_id = ?
        ORDER BY b.bookmarked_at DESC`
     )
-    .bind(user.uid, user.uid)
+    .bind(userId, userId)
     .all<any>();
 
-  const list = (results || []).map((r) => ({
+  return (results || []).map((r) => ({
     questionId: r.question_id || r.id,
     examId: r.exam_id,
     examName: r.exam_name,
@@ -74,7 +69,14 @@ bookmarkRoutes.get("/", async (c) => {
     personalNote: String(r.personal_note || ""),
     noteUpdatedAt: Number(r.note_updated_at || 0),
   }));
+}
 
+// GET /api/bookmarks - Get full bookmarked question details
+// Only return correct answers and explanations for questions the user has already submitted
+bookmarkRoutes.get("/", async (c) => {
+  const user = c.get("user");
+  const db = getReadDb(c.env.DB);
+  const list = await fetchBookmarksPayload(db, user.uid);
   return c.json({ success: true, data: list });
 });
 

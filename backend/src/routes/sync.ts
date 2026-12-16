@@ -17,9 +17,14 @@ import {
   GeneratedTestRow,
 } from "../types";
 import { getReadDb } from "../util/d1Session";
+import { isMaintenanceWindowActive, normalizeAppConfigObject, readAppConfig, toPublicAppConfig } from "../util/appConfig";
 import { normalizeTestKind } from "../util/questionValidation";
+import { fetchActiveBannersPayload } from "./banners";
+import { fetchBookmarksPayload } from "./bookmarks";
+import { fetchBroadcastsPayload } from "./broadcasts";
 import { getActiveEmojiPlacements } from "./emoji";
 import { canViewExamPrompts, mapExamRow } from "./exams";
+import { fetchPollsPayload } from "./polls";
 
 export const syncRoutes = new Hono<{ Bindings: Env; Variables: { user: AuthUser } }>();
 
@@ -35,9 +40,26 @@ async function computeSyncVersion(
   db: D1Database,
   userId: string,
   canManageTests: boolean,
-  includeAdminPrompts: boolean
+  includeAdminPrompts: boolean,
+  canSendBroadcasts: boolean,
+  appConfig: ReturnType<typeof normalizeAppConfigObject>
 ): Promise<string> {
   const testsWhere = canManageTests ? "" : "WHERE status IN ('live', 'published')";
+  const notificationsSql = canSendBroadcasts
+    ? `SELECT id, title, message, sent_at, type, COALESCE(target_category, 'All Users') AS tc,
+              COALESCE(is_pinned, 0) AS ip, COALESCE(status, 'sent') AS st,
+              COALESCE(scheduled_at, 0) AS sa, COALESCE(updated_at, 0) AS ua,
+              COALESCE(image_url, '') AS iu, COALESCE(sticker_doc_id, '') AS sdi
+       FROM notifications
+       ORDER BY id ASC`
+    : `SELECT id, title, message, sent_at, type, COALESCE(target_category, 'All Users') AS tc,
+              COALESCE(is_pinned, 0) AS ip, COALESCE(status, 'sent') AS st,
+              COALESCE(scheduled_at, 0) AS sa, COALESCE(updated_at, 0) AS ua,
+              COALESCE(image_url, '') AS iu, COALESCE(sticker_doc_id, '') AS sdi
+       FROM notifications
+       WHERE (target_category IS NULL OR target_category = '' OR target_category = 'All Users')
+         AND (status IS NULL OR status = '' OR status = 'sent')
+       ORDER BY id ASC`;
 
   const [
     examsRes,
@@ -47,6 +69,14 @@ async function computeSyncVersion(
     sessionsRes,
     emojiRes,
     topicsRes,
+    broadcastsRes,
+    broadcastReactionsRes,
+    myBroadcastReactionsRes,
+    pollsRes,
+    pollVotesRes,
+    myPollVotesRes,
+    bannersRes,
+    bookmarksRes,
   ] = await Promise.all([
     db
       .prepare(
@@ -98,7 +128,70 @@ async function computeSyncVersion(
       .prepare("SELECT id, exam_id, title FROM exam_topics ORDER BY id ASC")
       .all<Record<string, unknown>>()
       .catch(() => ({ results: [] as Record<string, unknown>[] })),
+    db
+      .prepare(notificationsSql)
+      .all<Record<string, unknown>>()
+      .catch(() => ({ results: [] as Record<string, unknown>[] })),
+    db
+      .prepare(
+        `SELECT broadcast_id, emoji, COUNT(*) AS cnt
+         FROM broadcast_reactions
+         GROUP BY broadcast_id, emoji
+         ORDER BY broadcast_id ASC, emoji ASC`
+      )
+      .all<Record<string, unknown>>()
+      .catch(() => ({ results: [] as Record<string, unknown>[] })),
+    db
+      .prepare("SELECT broadcast_id, emoji FROM broadcast_reactions WHERE user_id = ? ORDER BY broadcast_id ASC")
+      .bind(userId)
+      .all<Record<string, unknown>>()
+      .catch(() => ({ results: [] as Record<string, unknown>[] })),
+    db
+      .prepare(
+        `SELECT id, question, options_json, created_at, ends_at, active, COALESCE(is_quiz, 1) AS iq
+         FROM polls
+         ORDER BY id ASC`
+      )
+      .all<Record<string, unknown>>()
+      .catch(() => ({ results: [] as Record<string, unknown>[] })),
+    db
+      .prepare(
+        `SELECT poll_id, option_index, COUNT(*) AS cnt
+         FROM poll_votes
+         GROUP BY poll_id, option_index
+         ORDER BY poll_id ASC, option_index ASC`
+      )
+      .all<Record<string, unknown>>()
+      .catch(() => ({ results: [] as Record<string, unknown>[] })),
+    db
+      .prepare("SELECT poll_id, option_index FROM poll_votes WHERE user_id = ? ORDER BY poll_id ASC")
+      .bind(userId)
+      .all<Record<string, unknown>>()
+      .catch(() => ({ results: [] as Record<string, unknown>[] })),
+    db
+      .prepare(
+        `SELECT id, image_url, COALESCE(storage_path, '') AS sp, COALESCE(media_type, 'image') AS mt,
+                order_index, active, COALESCE(link_url, '') AS lu, COALESCE(link_label, '') AS ll
+         FROM home_banners
+         WHERE active = 1
+         ORDER BY order_index ASC, id ASC`
+      )
+      .all<Record<string, unknown>>()
+      .catch(() => ({ results: [] as Record<string, unknown>[] })),
+    db
+      .prepare(
+        `SELECT id, question_id, exam_id, bookmarked_at, COALESCE(personal_note, '') AS pn, COALESCE(note_updated_at, 0) AS nua
+         FROM bookmarks
+         WHERE user_id = ?
+         ORDER BY id ASC`
+      )
+      .bind(userId)
+      .all<Record<string, unknown>>()
+      .catch(() => ({ results: [] as Record<string, unknown>[] })),
   ]);
+
+  const publicCfg = toPublicAppConfig(appConfig);
+  const { server_time: _st1, serverTime: _st2, ...stablePublicCfg } = publicCfg;
 
   const fingerprint = JSON.stringify({
     role: canManageTests ? "mgr" : includeAdminPrompts ? "adm" : "stu",
@@ -109,10 +202,23 @@ async function computeSyncVersion(
     s: sessionsRes.results || [],
     em: emojiRes.results || [],
     tp: topicsRes.results || [],
+    bc: broadcastsRes.results || [],
+    br: broadcastReactionsRes.results || [],
+    bmr: myBroadcastReactionsRes.results || [],
+    pl: pollsRes.results || [],
+    pvc: pollVotesRes.results || [],
+    pvm: myPollVotesRes.results || [],
+    bn: bannersRes.results || [],
+    bk: bookmarksRes.results || [],
+    ac: {
+      updatedAt: appConfig.updatedAt,
+      maint: isMaintenanceWindowActive(appConfig) ? 1 : 0,
+      cfg: stablePublicCfg,
+    },
   });
 
   const hash = await sha256Hex(fingerprint);
-  return `v1:${hash.slice(0, 32)}`;
+  return `v2:${hash.slice(0, 32)}`;
 }
 
 // GET /api/sync?sinceVersion=...
@@ -121,17 +227,28 @@ syncRoutes.get("/", async (c) => {
   const db = getReadDb(c.env.DB);
   const sinceVersion = String(c.req.query("sinceVersion") || "").trim();
 
-  const [includeAdminPrompts, adminPerms] = await Promise.all([
+  const [includeAdminPrompts, adminPerms, appConfig] = await Promise.all([
     canViewExamPrompts(db, user, c.env),
     user.isAdmin && user.email
       ? getAdminPermissions(db, user.email, c.env).catch(() => null)
       : Promise.resolve(null),
+    readAppConfig(db).catch(() => normalizeAppConfigObject({})),
   ]);
   const canManageTests = Boolean(
     user.isAdmin && adminPerms?.rights.includes("manage_generated_tests")
   );
+  const canSendBroadcasts = Boolean(
+    user.isAdmin && adminPerms?.rights.includes("send_broadcasts")
+  );
 
-  const version = await computeSyncVersion(db, user.uid, canManageTests, includeAdminPrompts);
+  const version = await computeSyncVersion(
+    db,
+    user.uid,
+    canManageTests,
+    includeAdminPrompts,
+    canSendBroadcasts,
+    appConfig
+  );
   if (sinceVersion && sinceVersion === version) {
     return c.json({
       success: true,
@@ -153,10 +270,14 @@ syncRoutes.get("/", async (c) => {
     attemptsResult,
     answersResult,
     sessionsResult,
+    polls,
+    banners,
+    bookmarks,
   ] = await Promise.all([
     db.prepare("SELECT * FROM exams ORDER BY display_order ASC, exam_name ASC").all<ExamRow>(),
     getActiveEmojiPlacements(db, c.env).catch(() => ({
       examPlacements: new Map<string, EmojiPlacementPublic>(),
+      broadcastPlacements: new Map<string, EmojiPlacementPublic>(),
       categoryPlacements: {} as Record<string, EmojiPlacementPublic>,
     })),
     db
@@ -211,7 +332,15 @@ syncRoutes.get("/", async (c) => {
       )
       .bind(user.uid)
       .all<AttemptSessionRow>(),
+    fetchPollsPayload(db, user).catch(() => []),
+    fetchActiveBannersPayload(db).catch(() => []),
+    fetchBookmarksPayload(db, user.uid).catch(() => []),
   ]);
+
+  const broadcasts = await fetchBroadcastsPayload(db, c.env, user, {
+    limit: 100,
+    preloadedPlacements: placementsResult.broadcastPlacements,
+  }).catch(() => []);
 
   const bankCountMap = new Map<string, number>();
   for (const qRow of bankCountsResult.results || []) {
@@ -345,5 +474,10 @@ syncRoutes.get("/", async (c) => {
     pinnedExamIds,
     attempts,
     sessions,
+    broadcasts,
+    polls,
+    banners,
+    bookmarks,
+    appConfig: toPublicAppConfig(appConfig),
   });
 });

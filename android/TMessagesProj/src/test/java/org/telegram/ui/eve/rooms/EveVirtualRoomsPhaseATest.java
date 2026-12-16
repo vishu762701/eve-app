@@ -44,7 +44,7 @@ import org.telegram.ui.Components.ChatActivityEnterView;
 import org.telegram.ui.eve.admin.EveAdminConfig;
 import org.telegram.ui.eve.admin.EveAdminLeaderboardThemeTest;
 import org.telegram.ui.eve.auth.EveBackendClient;
-import org.telegram.ui.eve.auth.EveLocalDiskCache;
+import org.telegram.ui.eve.storage.EveStorage;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -94,7 +94,7 @@ public class EveVirtualRoomsPhaseATest {
     }
 
     private static void resetVirtualTransportAndCache() throws Exception {
-        EveLocalDiskCache.getInstance().clearAll();
+        EveStorage.getInstance(0).clearAll();
         Field roomStatesField = EveVirtualChatTransport.class.getDeclaredField("roomStates");
         roomStatesField.setAccessible(true);
         java.util.Map<?, ?> roomStates = (java.util.Map<?, ?>) roomStatesField.get(EveVirtualChatTransport.getInstance());
@@ -618,7 +618,7 @@ public class EveVirtualRoomsPhaseATest {
                 .put("messages", new JSONArray())
                 .put("hasMore", false)
                 .put("latestSeq", 10);
-        EveLocalDiskCache.getInstance().put("eve_room_hist_v1_announcements", emptySnapshot.toString());
+        EveStorage.getInstance(0).saveKvCache("eve_room_hist_v1_announcements", emptySnapshot.toString(), false);
 
         ChatActivity emptyChat = new ChatActivity(EveVirtualPeerRegistry.buildAnnouncementsVirtualChatArgs(cfg));
         assertTrue(emptyChat.onFragmentCreate());
@@ -640,7 +640,7 @@ public class EveVirtualRoomsPhaseATest {
                         .put("createdAt", 1700000000000L)))
                 .put("hasMore", false)
                 .put("latestSeq", 11);
-        EveLocalDiskCache.getInstance().put("eve_room_hist_v1_announcements", singleSnapshot.toString());
+        EveStorage.getInstance(0).saveKvCache("eve_room_hist_v1_announcements", singleSnapshot.toString(), false);
 
         ChatActivity singleChat = new ChatActivity(EveVirtualPeerRegistry.buildAnnouncementsVirtualChatArgs(cfg));
         assertTrue(singleChat.onFragmentCreate());
@@ -726,7 +726,7 @@ public class EveVirtualRoomsPhaseATest {
                     0, EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID, (EveVirtualChatTransport.RoomSessionState) state, createdDelta));
             Shadows.shadowOf(Looper.getMainLooper()).idle();
             assertTrue(newMsgFired.get());
-            JSONObject swrAfterCreate = new JSONObject(EveLocalDiskCache.getInstance().get("eve_room_hist_v1_announcements"));
+            JSONObject swrAfterCreate = new JSONObject(EveStorage.getInstance(0).loadKvCache("eve_room_hist_v1_announcements"));
             assertEquals(2, swrAfterCreate.getJSONArray("messages").length());
             assertEquals(6L, swrAfterCreate.getLong("latestSeq"));
 
@@ -743,7 +743,7 @@ public class EveVirtualRoomsPhaseATest {
                     0, EveVirtualPeerRegistry.ANNOUNCEMENTS_DIALOG_ID, (EveVirtualChatTransport.RoomSessionState) state, clearDelta));
             Shadows.shadowOf(Looper.getMainLooper()).idle();
             assertTrue(clearedFired.get());
-            JSONObject swrAfterClear = new JSONObject(EveLocalDiskCache.getInstance().get("eve_room_hist_v1_announcements"));
+            JSONObject swrAfterClear = new JSONObject(EveStorage.getInstance(0).loadKvCache("eve_room_hist_v1_announcements"));
             assertEquals(0, swrAfterClear.getJSONArray("messages").length());
         } finally {
             for (int nId : watched) {
@@ -795,7 +795,7 @@ public class EveVirtualRoomsPhaseATest {
                             .put("createdAt", 1700000600000L)))
                     .put("hasMore", false)
                     .put("latestSeq", 20);
-            EveLocalDiskCache.getInstance().put("eve_room_hist_v1_announcements", snapshot.toString());
+            EveStorage.getInstance(0).saveKvCache("eve_room_hist_v1_announcements", snapshot.toString(), false);
 
             chat = new ChatActivity(EveVirtualPeerRegistry.buildAnnouncementsVirtualChatArgs(cfg));
             assertTrue(chat.onFragmentCreate());
