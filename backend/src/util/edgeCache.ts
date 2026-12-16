@@ -1,12 +1,28 @@
 // ============================================================================
-// Cloudflare Edge Cache Helper for Student-Safe Public/Catalog JSON GETs
-// Strictly isolated from Admin/private payloads and purged on Admin mutations.
+// Cloudflare Edge + Isolate Memory Cache Helper for Student-Safe Catalog GETs
+// Strictly isolated from Admin/private payloads and purged on Admin/MCP writes.
 // ============================================================================
 
 import { Context } from "hono";
 import { Env } from "../types";
 
 export const STUDENT_EDGE_CACHE_CONTROL = "public, max-age=30, stale-while-revalidate=60";
+export const MEMORY_CACHE_TTL_MS = 45_000;
+export const MAX_MEMORY_CACHE_ENTRIES = 100;
+
+export interface EdgeCacheOptions {
+  allowPublicAdminRead?: boolean;
+}
+
+interface MemoryCacheEntry {
+  body: Uint8Array;
+  status: number;
+  headers: Array<[string, string]>;
+  expiresAt: number;
+}
+
+const DEFAULT_MEMORY_BUCKET = {};
+const memoryCacheBuckets = new WeakMap<object, Map<string, MemoryCacheEntry>>();
 
 const trackedCacheKeys = new Set<string>([
   "https://eve-edge-cache.internal/api/exams",
@@ -15,6 +31,21 @@ const trackedCacheKeys = new Set<string>([
   "https://eve-edge-cache.internal/api/generated-tests",
   "https://eve-edge-cache.internal/api/leaderboard?examId=overall&limit=50",
 ]);
+
+function resolveMemoryBucket(
+  c?: Context<{ Bindings: Env; Variables: any }, any, any> | null
+): Map<string, MemoryCacheEntry> {
+  const scopeObj: object =
+    c && c.env && typeof c.env.DB === "object" && c.env.DB !== null
+      ? (c.env.DB as unknown as object)
+      : DEFAULT_MEMORY_BUCKET;
+  let bucket = memoryCacheBuckets.get(scopeObj);
+  if (!bucket) {
+    bucket = new Map<string, MemoryCacheEntry>();
+    memoryCacheBuckets.set(scopeObj, bucket);
+  }
+  return bucket;
+}
 
 function resolveDefaultCache(): Cache | null {
   try {
@@ -38,16 +69,21 @@ export function buildStudentEdgeCacheUrl(reqUrl: string): string {
   return target.toString();
 }
 
-function isEligibleStudentGet(c: Context<{ Bindings: Env; Variables: any }, any, any>): boolean {
+function isEligibleStudentGet(
+  c: Context<{ Bindings: Env; Variables: any }, any, any>,
+  options?: EdgeCacheOptions
+): boolean {
   if (c.req.method !== "GET") {
     return false;
   }
-  try {
-    const user = c.get("user");
-    if (user?.isAdmin) {
-      return false;
-    }
-  } catch {}
+  if (!options?.allowPublicAdminRead) {
+    try {
+      const user = c.get("user");
+      if (user?.isAdmin) {
+        return false;
+      }
+    } catch {}
+  }
   return true;
 }
 
@@ -68,27 +104,102 @@ function runDeferred(
   return safe;
 }
 
-export async function matchStudentEdgeCache(
-  c: Context<{ Bindings: Env; Variables: any }, any, any>,
-  cacheOverride?: Cache | null
-): Promise<Response | null> {
-  if (!isEligibleStudentGet(c)) {
+function getFromMemoryCache(
+  c: Context<{ Bindings: Env; Variables: any }, any, any> | null | undefined,
+  keyUrl: string
+): MemoryCacheEntry | null {
+  const bucket = resolveMemoryBucket(c);
+  const entry = bucket.get(keyUrl);
+  if (!entry) {
     return null;
   }
+  if (entry.expiresAt <= Date.now()) {
+    bucket.delete(keyUrl);
+    return null;
+  }
+  // Refresh insertion order for bounded LRU eviction.
+  bucket.delete(keyUrl);
+  bucket.set(keyUrl, entry);
+  return entry;
+}
+
+function setInMemoryCache(
+  c: Context<{ Bindings: Env; Variables: any }, any, any> | null | undefined,
+  keyUrl: string,
+  entry: MemoryCacheEntry
+): void {
+  const bucket = resolveMemoryBucket(c);
+  const now = Date.now();
+  if (bucket.has(keyUrl)) {
+    bucket.delete(keyUrl);
+  } else if (bucket.size >= MAX_MEMORY_CACHE_ENTRIES) {
+    for (const [k, v] of bucket) {
+      if (v.expiresAt <= now) {
+        bucket.delete(k);
+      }
+    }
+    while (bucket.size >= MAX_MEMORY_CACHE_ENTRIES) {
+      const oldestKey = bucket.keys().next().value;
+      if (!oldestKey) break;
+      bucket.delete(oldestKey);
+    }
+  }
+  trackedCacheKeys.add(keyUrl);
+  bucket.set(keyUrl, entry);
+}
+
+export function clearInMemoryEdgeCache(
+  c?: Context<{ Bindings: Env; Variables: any }, any, any> | null
+): void {
+  resolveMemoryBucket(c).clear();
+}
+
+export function getInMemoryEdgeCacheSize(
+  c?: Context<{ Bindings: Env; Variables: any }, any, any> | null
+): number {
+  return resolveMemoryBucket(c).size;
+}
+
+export async function matchStudentEdgeCache(
+  c: Context<{ Bindings: Env; Variables: any }, any, any>,
+  cacheOverride?: Cache | null,
+  options?: EdgeCacheOptions
+): Promise<Response | null> {
+  if (!isEligibleStudentGet(c, options)) {
+    return null;
+  }
+  const keyUrl = buildStudentEdgeCacheUrl(c.req.url);
+  const memHit = getFromMemoryCache(c, keyUrl);
+  if (memHit) {
+    const headers = new Headers(memHit.headers);
+    headers.set("X-Eve-Edge-Cache", "HIT");
+    return new Response(memHit.body, {
+      status: memHit.status,
+      headers,
+    });
+  }
+
   const cache = cacheOverride !== undefined ? cacheOverride : resolveDefaultCache();
   if (!cache) {
     return null;
   }
   try {
-    const keyUrl = buildStudentEdgeCacheUrl(c.req.url);
     const req = new Request(keyUrl, { method: "GET" });
     const cached = await cache.match(req);
     if (!cached) {
       return null;
     }
-    const headers = new Headers(cached.headers);
+    const bodyBytes = new Uint8Array(await cached.arrayBuffer());
+    const headerEntries = Array.from(cached.headers.entries());
+    setInMemoryCache(c, keyUrl, {
+      body: bodyBytes,
+      status: cached.status,
+      headers: headerEntries,
+      expiresAt: Date.now() + MEMORY_CACHE_TTL_MS,
+    });
+    const headers = new Headers(headerEntries);
     headers.set("X-Eve-Edge-Cache", "HIT");
-    return new Response(cached.body, {
+    return new Response(bodyBytes, {
       status: cached.status,
       headers,
     });
@@ -100,9 +211,10 @@ export async function matchStudentEdgeCache(
 export async function storeStudentEdgeCache(
   c: Context<{ Bindings: Env; Variables: any }, any, any>,
   response: Response,
-  cacheOverride?: Cache | null
+  cacheOverride?: Cache | null,
+  options?: EdgeCacheOptions
 ): Promise<Response> {
-  if (!isEligibleStudentGet(c) || response.status !== 200) {
+  if (!isEligibleStudentGet(c, options) || response.status !== 200) {
     const headers = new Headers(response.headers);
     if (!headers.has("Cache-Control")) {
       headers.set("Cache-Control", "no-store");
@@ -113,22 +225,103 @@ export async function storeStudentEdgeCache(
   const headers = new Headers(response.headers);
   headers.set("Cache-Control", STUDENT_EDGE_CACHE_CONTROL);
   headers.set("X-Eve-Edge-Cache", "MISS");
-  const outResponse = new Response(response.body, {
+  const bodyBytes = new Uint8Array(await response.arrayBuffer());
+  const headerEntries = Array.from(headers.entries());
+  const keyUrl = buildStudentEdgeCacheUrl(c.req.url);
+
+  setInMemoryCache(c, keyUrl, {
+    body: bodyBytes,
     status: response.status,
-    headers,
+    headers: headerEntries,
+    expiresAt: Date.now() + MEMORY_CACHE_TTL_MS,
   });
 
   const cache = cacheOverride !== undefined ? cacheOverride : resolveDefaultCache();
   if (cache && typeof cache.put === "function") {
     try {
-      const keyUrl = buildStudentEdgeCacheUrl(c.req.url);
-      trackedCacheKeys.add(keyUrl);
       const req = new Request(keyUrl, { method: "GET" });
-      await runDeferred(c, cache.put(req, outResponse.clone()));
+      const cacheCopy = new Response(bodyBytes, {
+        status: response.status,
+        headers: new Headers(headerEntries),
+      });
+      await runDeferred(c, cache.put(req, cacheCopy));
     } catch {}
   }
 
-  return outResponse;
+  return new Response(bodyBytes, {
+    status: response.status,
+    headers,
+  });
+}
+
+/**
+ * Reads a public non-PII JSON payload from isolate memory or caches.default
+ * using a canonical internal URL so personalized endpoints can reuse cached catalog
+ * data and still merge user-specific fields (e.g., myRank) safely per request.
+ */
+export async function matchPublicJsonCache<T>(
+  c: Context<{ Bindings: Env; Variables: any }, any, any> | null | undefined,
+  rawUrl: string,
+  cacheOverride?: Cache | null
+): Promise<T | null> {
+  const keyUrl = buildStudentEdgeCacheUrl(rawUrl);
+  const memHit = getFromMemoryCache(c, keyUrl);
+  if (memHit) {
+    try {
+      return JSON.parse(new TextDecoder().decode(memHit.body)) as T;
+    } catch {
+      resolveMemoryBucket(c).delete(keyUrl);
+    }
+  }
+  const cache = cacheOverride !== undefined ? cacheOverride : resolveDefaultCache();
+  if (!cache || typeof cache.match !== "function") {
+    return null;
+  }
+  try {
+    const cached = await cache.match(new Request(keyUrl, { method: "GET" }));
+    if (!cached) {
+      return null;
+    }
+    const bodyBytes = new Uint8Array(await cached.arrayBuffer());
+    const parsed = JSON.parse(new TextDecoder().decode(bodyBytes)) as T;
+    setInMemoryCache(c, keyUrl, {
+      body: bodyBytes,
+      status: 200,
+      headers: [["Content-Type", "application/json; charset=UTF-8"]],
+      expiresAt: Date.now() + MEMORY_CACHE_TTL_MS,
+    });
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export async function storePublicJsonCache<T>(
+  c: Context<{ Bindings: Env; Variables: any }, any, any> | null | undefined,
+  rawUrl: string,
+  payload: T,
+  cacheOverride?: Cache | null
+): Promise<void> {
+  const keyUrl = buildStudentEdgeCacheUrl(rawUrl);
+  const bodyBytes = new TextEncoder().encode(JSON.stringify(payload));
+  const headers: Array<[string, string]> = [
+    ["Content-Type", "application/json; charset=UTF-8"],
+    ["Cache-Control", STUDENT_EDGE_CACHE_CONTROL],
+  ];
+  setInMemoryCache(c, keyUrl, {
+    body: bodyBytes,
+    status: 200,
+    headers,
+    expiresAt: Date.now() + MEMORY_CACHE_TTL_MS,
+  });
+  const cache = cacheOverride !== undefined ? cacheOverride : resolveDefaultCache();
+  if (cache && typeof cache.put === "function") {
+    try {
+      const req = new Request(keyUrl, { method: "GET" });
+      const resp = new Response(bodyBytes, { status: 200, headers: new Headers(headers) });
+      await runDeferred(c, cache.put(req, resp));
+    } catch {}
+  }
 }
 
 export async function purgeEdgeCache(
@@ -136,7 +329,6 @@ export async function purgeEdgeCache(
   prefixes: string[],
   cacheOverride?: Cache | null
 ): Promise<void> {
-  const cache = cacheOverride !== undefined ? cacheOverride : resolveDefaultCache();
   const normalizedPrefixes = prefixes
     .map((p) => String(p || "").trim())
     .filter(Boolean)
@@ -150,23 +342,40 @@ export async function purgeEdgeCache(
   for (const p of normalizedPrefixes) {
     urlsToDelete.add(`https://eve-edge-cache.internal${p}`);
   }
-  for (const existing of trackedCacheKeys) {
+  const matchesPrefix = (urlStr: string): boolean => {
     try {
-      const path = new URL(existing).pathname;
-      if (normalizedPrefixes.some((prefix) => path === prefix || path.startsWith(prefix))) {
-        urlsToDelete.add(existing);
-      }
-    } catch {}
+      const path = new URL(urlStr).pathname;
+      return normalizedPrefixes.some((prefix) => path === prefix || path.startsWith(prefix));
+    } catch {
+      return false;
+    }
+  };
+
+  for (const existing of trackedCacheKeys) {
+    if (matchesPrefix(existing)) {
+      urlsToDelete.add(existing);
+    }
+  }
+  const bucket = resolveMemoryBucket(c);
+  for (const memKey of Array.from(bucket.keys())) {
+    if (matchesPrefix(memKey)) {
+      bucket.delete(memKey);
+      urlsToDelete.add(memKey);
+    }
   }
 
+  for (const url of urlsToDelete) {
+    trackedCacheKeys.delete(url);
+  }
+
+  const cache = cacheOverride !== undefined ? cacheOverride : resolveDefaultCache();
   if (!cache || typeof cache.delete !== "function") {
     return;
   }
 
-  const deletes = Array.from(urlsToDelete).map((url) => {
-    trackedCacheKeys.delete(url);
-    return cache.delete(new Request(url, { method: "GET" })).catch(() => false);
-  });
+  const deletes = Array.from(urlsToDelete).map((url) =>
+    cache.delete(new Request(url, { method: "GET" })).catch(() => false)
+  );
 
   await runDeferred(c, Promise.all(deletes));
 }

@@ -3181,6 +3181,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         }
         if (isEveExamsMode()) {
             EveExamRepository repo = EveExamRepository.getInstance();
+            repo.ensureCatalogHydratedSync();
             repo.addListener(this);
             eveHomeBanners = repo.getCachedBanners();
             eveAnnouncementChannel = repo.getCachedAnnouncementChannelSummary();

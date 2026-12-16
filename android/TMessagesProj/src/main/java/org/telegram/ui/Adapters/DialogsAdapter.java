@@ -1800,9 +1800,18 @@ public class DialogsAdapter extends RecyclerListView.SelectionAdapter implements
             }
             java.util.List<EveExamModels.ExamSummary> exams = parentFragment.getFilteredEveExams();
             dialogsCount = exams.size();
-            if (exams.isEmpty() && (hasQuery || channel == null)) {
-                isEmpty = true;
-                itemInternals.add(new ItemInternal(VIEW_TYPE_EMPTY, dialogsEmptyType()));
+            if (exams.isEmpty()) {
+                EveExamModels.ExamCatalogResult catalogResult = parentFragment.getCurrentExamCatalogResult();
+                EveExamModels.LoadState state = catalogResult != null ? catalogResult.state : EveExamModels.LoadState.LOADING;
+                if (!hasQuery && state == EveExamModels.LoadState.LOADING) {
+                    isEmpty = false;
+                    for (int k = 0; k < 6; k++) {
+                        itemInternals.add(new ItemInternal(VIEW_TYPE_FLICKER));
+                    }
+                } else {
+                    isEmpty = true;
+                    itemInternals.add(new ItemInternal(VIEW_TYPE_EMPTY, dialogsEmptyType()));
+                }
             } else {
                 isEmpty = false;
                 for (int k = 0; k < exams.size(); k++) {

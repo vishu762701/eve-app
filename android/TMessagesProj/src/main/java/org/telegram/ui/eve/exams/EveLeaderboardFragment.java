@@ -218,12 +218,16 @@ public class EveLeaderboardFragment extends BaseFragment {
     }
 
     private void loadData() {
+        loadData(false);
+    }
+
+    private void loadData(boolean forceRefresh) {
         loading = bundle == null;
         errorMessage = "";
         if (loading) {
             updateList();
         }
-        EveExamRepository.getInstance().loadLeaderboard(examIdOrOverall, (loaded, err) -> {
+        EveExamRepository.getInstance().loadLeaderboard(examIdOrOverall, forceRefresh, (loaded, err) -> {
             if (destroyed) return;
             boolean wasNull = bundle == null;
             loading = false;
@@ -339,7 +343,7 @@ public class EveLeaderboardFragment extends BaseFragment {
             return;
         }
         if (item.id == ID_RETRY) {
-            loadData();
+            loadData(true);
             return;
         }
         if (!isInspectionInteractive(adminInspectionMode, EveAdminConfig.isAdminAvailable())) {

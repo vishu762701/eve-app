@@ -123,13 +123,18 @@ function mapBannerRow(r: HomeBannerRow) {
 
 // GET /api/banners - List active banners for home carousel
 bannerRoutes.get("/", async (c) => {
-  const cached = await matchStudentEdgeCache(c);
+  const cached = await matchStudentEdgeCache(c, undefined, { allowPublicAdminRead: true });
   if (cached) return cached;
   const db = getReadDb(c.env.DB);
   const { results } = await db
     .prepare("SELECT * FROM home_banners WHERE active = 1 ORDER BY order_index ASC")
     .all<HomeBannerRow>();
-  return storeStudentEdgeCache(c, c.json({ success: true, data: (results || []).map(mapBannerRow) }));
+  return storeStudentEdgeCache(
+    c,
+    c.json({ success: true, data: (results || []).map(mapBannerRow) }),
+    undefined,
+    { allowPublicAdminRead: true }
+  );
 });
 
 // GET /api/banners/manage - List all banners (active & hidden) for Admin

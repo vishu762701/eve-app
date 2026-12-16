@@ -305,7 +305,7 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
                         dialogId = ((TopicsFragment) baseFragment).getDialogId();
                     }
 
-                    imageReceiver.draw(canvas);
+                    super.onDraw(canvas);
                 } else {
                     super.onDraw(canvas);
                 }

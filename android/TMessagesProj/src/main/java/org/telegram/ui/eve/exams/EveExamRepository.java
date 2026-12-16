@@ -166,6 +166,8 @@ public final class EveExamRepository {
     private volatile long lastChannelSummarySuccessMs;
     private volatile long lastSeenAnnouncementMsCache = -1L;
     private volatile boolean diskHydrated = false;
+    private volatile boolean catalogHydrated = false;
+    private volatile JSONArray cachedTestsJson;
 
     private volatile String preferredTestLanguageCache;
     private final java.util.Map<String, String> attemptLanguageOverrides = new java.util.concurrent.ConcurrentHashMap<>();
@@ -531,6 +533,8 @@ public final class EveExamRepository {
         lastChannelSummarySuccessMs = 0L;
         lastSeenAnnouncementMsCache = 0L;
         diskHydrated = false;
+        catalogHydrated = false;
+        cachedTestsJson = null;
         currentResult = new EveExamModels.ExamCatalogResult(EveExamModels.LoadState.LOADING, Collections.emptyList(), "");
         try {
             EveLocalDiskCache.getInstance().clearUserScopedCache();
@@ -551,6 +555,17 @@ public final class EveExamRepository {
 
     public boolean isDiskHydrated() {
         return diskHydrated;
+    }
+
+    public void ensureCatalogHydratedSync() {
+        if (catalogHydrated) {
+            return;
+        }
+        synchronized (hydrationLock) {
+            if (!catalogHydrated) {
+                hydrateExamCatalogFromDisk();
+            }
+        }
     }
 
     void hydrateFromDiskCache() {
@@ -643,27 +658,38 @@ public final class EveExamRepository {
                 }
                 JSONArray examsArr = cat.optJSONArray("exams");
                 JSONArray testsArr = cat.optJSONArray("tests");
+                if (testsArr != null) {
+                    cachedTestsJson = testsArr;
+                }
                 if (examsArr != null) {
                     List<EveExamModels.ExamSummary> parsed = parseExamCatalog(examsArr, testsArr, pinnedExamIds);
                     allExamSummaries = parseAllExamsCatalog(examsArr, testsArr, pinnedExamIds);
                     if (!parsed.isEmpty()) {
                         currentResult = new EveExamModels.ExamCatalogResult(EveExamModels.LoadState.LOADED, parsed, "");
                     }
+                    catalogHydrated = true;
                     return;
                 }
             }
             Context ctx = ApplicationLoader.applicationContext;
-            if (ctx == null) return;
+            if (ctx == null) {
+                catalogHydrated = true;
+                return;
+            }
             SharedPreferences prefs = ctx.getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE);
             String pinsRaw = prefs.getString(KEY_PINS_JSON, "[]");
             if (pinsRaw != null && !pinsRaw.trim().isEmpty()) {
                 pinnedExamIds = parsePinnedIds(new JSONArray(pinsRaw));
             }
             String examsRaw = prefs.getString(KEY_EXAMS_JSON, "");
-            if (examsRaw == null || examsRaw.trim().isEmpty()) return;
+            if (examsRaw == null || examsRaw.trim().isEmpty()) {
+                catalogHydrated = true;
+                return;
+            }
             JSONArray examsArr = new JSONArray(examsRaw);
             String testsRaw = prefs.getString(KEY_TESTS_JSON, "[]");
             JSONArray testsArr = (testsRaw != null && !testsRaw.trim().isEmpty()) ? new JSONArray(testsRaw) : new JSONArray();
+            cachedTestsJson = testsArr;
             List<EveExamModels.ExamSummary> parsed = parseExamCatalog(examsArr, testsArr, pinnedExamIds);
             allExamSummaries = parseAllExamsCatalog(examsArr, testsArr, pinnedExamIds);
             if (!parsed.isEmpty()) {
@@ -671,11 +697,16 @@ public final class EveExamRepository {
             }
         } catch (Throwable t) {
             EveErrorReporter.report("EveExamRepository", "hydrateExamCatalogFromDisk failed", t);
+        } finally {
+            catalogHydrated = true;
         }
     }
 
     private void saveDiskCache(JSONArray examsJson, JSONArray testsJson, Set<String> pins) {
         try {
+            if (testsJson != null) {
+                cachedTestsJson = testsJson;
+            }
             if (examsJson != null) {
                 JSONObject cat = new JSONObject();
                 cat.put("exams", examsJson);
@@ -749,6 +780,7 @@ public final class EveExamRepository {
     }
 
     public void loadExams(boolean forceRefresh) {
+        ensureCatalogHydratedSync();
         if (!forceRefresh
                 && currentResult.state == EveExamModels.LoadState.LOADED
                 && (System.currentTimeMillis() - lastSuccessLoadMs) < 30_000L) {
@@ -758,7 +790,7 @@ public final class EveExamRepository {
         if (!loading.compareAndSet(false, true)) {
             return;
         }
-        if (diskHydrated && currentResult.exams.isEmpty() && currentResult.state != EveExamModels.LoadState.LOADING) {
+        if (currentResult.exams.isEmpty() && currentResult.state != EveExamModels.LoadState.LOADING) {
             publishResult(new EveExamModels.ExamCatalogResult(EveExamModels.LoadState.LOADING, currentResult.exams, ""));
         }
 
@@ -807,6 +839,19 @@ public final class EveExamRepository {
                         }
                     });
                     JSONArray examsJson = backendClient.fetchExamsJson(token);
+                    if (!testsFuture.isDone() || !pinsFuture.isDone()) {
+                        JSONArray fallbackTests = testsFuture.isDone() ? testsFuture.get() : cachedTestsJson;
+                        Set<String> fallbackPins = pinsFuture.isDone() ? pinsFuture.get() : pinnedExamIds;
+                        if (fallbackPins == null) {
+                            fallbackPins = pinnedExamIds;
+                        }
+                        allExamSummaries = parseAllExamsCatalog(examsJson, fallbackTests, fallbackPins);
+                        List<EveExamModels.ExamSummary> immediateParsed = parseExamCatalog(examsJson, fallbackTests, fallbackPins);
+                        EveExamModels.LoadState immediateState = immediateParsed.isEmpty()
+                                ? EveExamModels.LoadState.EMPTY
+                                : EveExamModels.LoadState.LOADED;
+                        publishResult(new EveExamModels.ExamCatalogResult(immediateState, immediateParsed, ""));
+                    }
                     JSONArray testsJson = null;
                     try {
                         testsJson = testsFuture.get();
@@ -871,10 +916,6 @@ public final class EveExamRepository {
         Object mem = parsedMemoryCache.get(cacheKey);
         if (mem instanceof List<?>) {
             return (List<EveExamModels.GeneratedTestSummary>) mem;
-        }
-        if (isMainThread()) {
-            runOnBackgroundQueue(() -> hydrateTestsForExamFromDisk(cacheKey));
-            return Collections.emptyList();
         }
         return hydrateTestsForExamFromDisk(cacheKey);
     }
@@ -1056,10 +1097,6 @@ public final class EveExamRepository {
         if (mem instanceof List<?>) {
             return mergeRecentAttempts((List<EveExamModels.AttemptResult>) mem);
         }
-        if (isMainThread()) {
-            runOnBackgroundQueue(this::hydrateAttemptHistoryFromDisk);
-            return mergeRecentAttempts(Collections.emptyList());
-        }
         return mergeRecentAttempts(hydrateAttemptHistoryFromDisk());
     }
 
@@ -1184,35 +1221,24 @@ public final class EveExamRepository {
                 cachedAppConfig = updated;
                 putSwrJson("app_config", updated.toJson().toString());
             }
-            for (String key : swrMemoryCache.keySet()) {
-                if (key.startsWith("leaderboard_")) {
-                    if (clearPerExamOverrides || "leaderboard_overall".equals(key)) {
-                        swrMemoryCache.remove(key);
-                        parsedMemoryCache.remove(key);
-                    }
+            for (Map.Entry<String, Object> entry : parsedMemoryCache.entrySet()) {
+                String key = entry.getKey();
+                if (key.startsWith("leaderboard_")
+                        && (clearPerExamOverrides || "leaderboard_overall".equals(key))
+                        && entry.getValue() instanceof EveExamModels.LeaderboardBundle) {
+                    EveExamModels.LeaderboardBundle prevBundle = (EveExamModels.LeaderboardBundle) entry.getValue();
+                    parsedMemoryCache.put(key, new EveExamModels.LeaderboardBundle(prevBundle.entries, prevBundle.stats, safeTheme));
                 }
-            }
-            try {
-                EveLocalDiskCache.getInstance().invalidate("student_leaderboard_overall");
-                if (clearPerExamOverrides) {
-                    EveLocalDiskCache.getInstance().invalidatePrefix("student_leaderboard_");
-                }
-            } catch (Throwable t) {
-                EveErrorReporter.report("EveExamRepository", "onLeaderboardThemeUpdated clear failed", t);
             }
         } else {
             String cleanId = examIdOrNull.trim();
-            for (String key : swrMemoryCache.keySet()) {
-                if (key.equals("leaderboard_" + cleanId) || key.startsWith("leaderboard_" + cleanId + "__")) {
-                    swrMemoryCache.remove(key);
-                    parsedMemoryCache.remove(key);
+            for (Map.Entry<String, Object> entry : parsedMemoryCache.entrySet()) {
+                String key = entry.getKey();
+                if ((key.equals("leaderboard_" + cleanId) || key.startsWith("leaderboard_" + cleanId + "__"))
+                        && entry.getValue() instanceof EveExamModels.LeaderboardBundle) {
+                    EveExamModels.LeaderboardBundle prevBundle = (EveExamModels.LeaderboardBundle) entry.getValue();
+                    parsedMemoryCache.put(key, new EveExamModels.LeaderboardBundle(prevBundle.entries, prevBundle.stats, safeTheme));
                 }
-            }
-            try {
-                EveLocalDiskCache.getInstance().invalidate("student_leaderboard_" + cleanId);
-                EveLocalDiskCache.getInstance().invalidatePrefix("student_leaderboard_" + cleanId + "__");
-            } catch (Throwable t) {
-                EveErrorReporter.report("EveExamRepository", "onLeaderboardThemeUpdated exam clear failed", t);
             }
         }
     }
@@ -1225,10 +1251,6 @@ public final class EveExamRepository {
         Object mem = parsedMemoryCache.get(cacheKey);
         if (mem instanceof EveExamModels.LeaderboardBundle) {
             return (EveExamModels.LeaderboardBundle) mem;
-        }
-        if (isMainThread()) {
-            runOnBackgroundQueue(() -> hydrateLeaderboardFromDisk(target, cacheKey));
-            return null;
         }
         return hydrateLeaderboardFromDisk(target, cacheKey);
     }
@@ -1245,7 +1267,7 @@ public final class EveExamRepository {
             EveExamModels.LeaderboardStats stats = null;
             JSONObject statsObj = bundleJson.optJSONObject("stats");
             if (statsObj != null) {
-                if ("overall".equals(target) && statsObj.has("totalParticipants")) {
+                if ("overall".equals(target) && !statsObj.has("participants") && statsObj.has("totalParticipants")) {
                     int participants = statsObj.optInt("totalParticipants", entries.size());
                     int myRank = statsObj.optInt("rank", 0);
                     double myScore = statsObj.optDouble("score", 0.0);
@@ -1255,7 +1277,7 @@ public final class EveExamRepository {
                             topperScore,
                             0.0,
                             myRank > 0 ? myRank : null,
-                            myScore,
+                            myRank > 0 ? myScore : null,
                             null,
                             null
                     );
@@ -1277,68 +1299,85 @@ public final class EveExamRepository {
     }
 
     public void loadLeaderboard(String examIdOrOverall, ApiCallback<EveExamModels.LeaderboardBundle> callback) {
+        loadLeaderboard(examIdOrOverall, false, callback);
+    }
+
+    public void loadLeaderboard(String examIdOrOverall, boolean forceRefresh, ApiCallback<EveExamModels.LeaderboardBundle> callback) {
         final String target = (examIdOrOverall == null || examIdOrOverall.trim().isEmpty())
                 ? "overall"
                 : examIdOrOverall.trim();
+        if (forceRefresh) {
+            invalidateSwrKey("leaderboard_" + target);
+        }
         withFreshToken(callback, token -> {
-            String encoded = urlEncode(target);
-            JSONObject lbRoot = backendClient.getJsonRoot("/api/leaderboard?examId=" + encoded + "&limit=50", token);
-            JSONArray entriesArr = lbRoot.optJSONArray("data");
-            List<EveExamModels.LeaderboardEntry> entries = parseLeaderboardEntries(entriesArr);
-            JSONObject themeObj = lbRoot.optJSONObject("theme");
-            EveExamModels.LeaderboardTheme theme = themeObj != null
-                    ? EveExamModels.LeaderboardTheme.fromJson(themeObj)
-                    : getCachedGlobalLeaderboardTheme();
+            EveExamModels.LeaderboardBundle bundle = fetchLeaderboardWithToken(target, token);
+            postComplete(callback, bundle, "");
+        });
+    }
 
-            EveExamModels.LeaderboardStats stats = null;
-            JSONObject rawStatsObj = null;
-            if ("overall".equals(target)) {
+    EveExamModels.LeaderboardBundle fetchLeaderboardWithToken(String target, String token) throws Exception {
+        String encoded = urlEncode(target);
+        JSONObject lbRoot = backendClient.getJsonRoot("/api/leaderboard?examId=" + encoded + "&limit=50&includeStats=1", token);
+        JSONArray entriesArr = lbRoot.optJSONArray("data");
+        List<EveExamModels.LeaderboardEntry> entries = parseLeaderboardEntries(entriesArr);
+        JSONObject themeObj = lbRoot.optJSONObject("theme");
+        EveExamModels.LeaderboardTheme theme = themeObj != null
+                ? EveExamModels.LeaderboardTheme.fromJson(themeObj)
+                : getCachedGlobalLeaderboardTheme();
+
+        EveExamModels.LeaderboardStats stats = null;
+        JSONObject rawStatsObj = lbRoot.optJSONObject("stats");
+        if (rawStatsObj != null) {
+            stats = parseLeaderboardStats(rawStatsObj);
+        } else if ("overall".equals(target)) {
+            JSONObject rankData = lbRoot.optJSONObject("myRank");
+            if (rankData == null) {
                 try {
                     JSONObject rankRoot = backendClient.getJsonRoot("/api/leaderboard/rank?examId=overall", token);
-                    JSONObject rankData = rankRoot.optJSONObject("data");
-                    if (rankData != null) {
-                        rawStatsObj = rankData;
-                        int participants = rankData.optInt("totalParticipants", entries.size());
-                        int myRank = rankData.optInt("rank", 0);
-                        double myScore = rankData.optDouble("score", 0.0);
-                        double topperScore = entries.isEmpty() ? myScore : entries.get(0).score;
-                        stats = new EveExamModels.LeaderboardStats(
-                                participants,
-                                topperScore,
-                                0.0,
-                                myRank > 0 ? myRank : null,
-                                myScore,
-                                null,
-                                null
-                        );
-                    }
+                    rankData = rankRoot.optJSONObject("data");
                 } catch (Exception e) {
                     EveErrorReporter.report("EveExamRepository", "loadLeaderboard overall rank failed", e);
                 }
-            } else {
-                try {
-                    JSONObject statsRoot = backendClient.getJsonRoot("/api/leaderboard/stats?examId=" + encoded, token);
-                    rawStatsObj = statsRoot.optJSONObject("data");
-                    stats = parseLeaderboardStats(rawStatsObj);
-                } catch (Exception e) {
-                    EveErrorReporter.report("EveExamRepository", "loadLeaderboard exam stats failed", e);
-                }
             }
+            if (rankData != null) {
+                rawStatsObj = rankData;
+                int participants = rankData.optInt("totalParticipants", entries.size());
+                int myRank = rankData.optInt("rank", 0);
+                double myScore = rankData.optDouble("score", 0.0);
+                double topperScore = entries.isEmpty() ? myScore : entries.get(0).score;
+                stats = new EveExamModels.LeaderboardStats(
+                        participants,
+                        topperScore,
+                        0.0,
+                        myRank > 0 ? myRank : null,
+                        myRank > 0 ? myScore : null,
+                        null,
+                        null
+                );
+            }
+        } else {
             try {
-                JSONObject cacheObj = new JSONObject();
-                cacheObj.put("entries", entriesArr != null ? entriesArr : new JSONArray());
-                if (rawStatsObj != null) {
-                    cacheObj.put("stats", rawStatsObj);
-                }
-                cacheObj.put("theme", theme.toJson());
-                putSwrJson("leaderboard_" + target, cacheObj.toString());
-            } catch (Throwable t) {
-                EveErrorReporter.report("EveExamRepository", "loadLeaderboard cache write failed", t);
+                JSONObject statsRoot = backendClient.getJsonRoot("/api/leaderboard/stats?examId=" + encoded, token);
+                rawStatsObj = statsRoot.optJSONObject("data");
+                stats = parseLeaderboardStats(rawStatsObj);
+            } catch (Exception e) {
+                EveErrorReporter.report("EveExamRepository", "loadLeaderboard exam stats failed", e);
             }
-            EveExamModels.LeaderboardBundle bundle = new EveExamModels.LeaderboardBundle(entries, stats, theme);
-            parsedMemoryCache.put("leaderboard_" + target, bundle);
-            postComplete(callback, bundle, "");
-        });
+        }
+        try {
+            JSONObject cacheObj = new JSONObject();
+            cacheObj.put("entries", entriesArr != null ? entriesArr : new JSONArray());
+            if (rawStatsObj != null) {
+                cacheObj.put("stats", rawStatsObj);
+            }
+            cacheObj.put("theme", theme.toJson());
+            putSwrJson("leaderboard_" + target, cacheObj.toString());
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveExamRepository", "loadLeaderboard cache write failed", t);
+        }
+        EveExamModels.LeaderboardBundle bundle = new EveExamModels.LeaderboardBundle(entries, stats, theme);
+        parsedMemoryCache.put("leaderboard_" + target, bundle);
+        return bundle;
     }
 
     public void toggleBookmark(

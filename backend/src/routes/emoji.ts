@@ -11,6 +11,7 @@ import { AssetStorage } from "../storage";
 import { isUserPremium } from "./premium";
 import { AuthUser, EmojiItemRow, EmojiPackRow, EmojiPlacementPublic, Env } from "../types";
 import { prepareAdminAuditLog, recordAdminAction } from "../util/auditLog";
+import { purgeEdgeCache } from "../util/edgeCache";
 import { serveCachedStorageMedia } from "../util/mediaCache";
 
 export const emojiRoutes = new Hono<{ Bindings: Env; Variables: { user: AuthUser } }>();
@@ -797,6 +798,7 @@ emojiAdminRoutes.post("/packs", async (c) => {
   });
 
   await db.batch([insertStmt, auditStmt]);
+  await purgeEdgeCache(c, ["/api/exams"]);
 
   return c.json({
     success: true,
@@ -957,6 +959,7 @@ emojiAdminRoutes.put("/packs/:id/status", async (c) => {
   });
 
   await db.batch([updateStmt, auditStmt]);
+  await purgeEdgeCache(c, ["/api/exams"]);
 
   return c.json({ success: true, data: { id, enabled: Boolean(enabled) } });
 });
@@ -986,6 +989,7 @@ emojiAdminRoutes.put("/global-telegram-status", async (c) => {
   });
 
   await db.batch([stmt, auditStmt]);
+  await purgeEdgeCache(c, ["/api/exams"]);
 
   return c.json({ success: true, data: { globalTelegramEnabled: enabled } });
 });
@@ -1030,6 +1034,7 @@ emojiAdminRoutes.delete("/packs/:id", async (c) => {
     return c.json({ success: false, code: "EMOJI_CHANGED", error: "This pack changed. Refresh before deleting it." }, 409);
   }
   const mediaCleanupComplete = await cleanupEmojiMedia(c.env, cleanupPaths, c.res.headers.get("X-Request-ID"));
+  await purgeEdgeCache(c, ["/api/exams"]);
   return c.json({
     success: true,
     data: { mediaCleanupComplete },
@@ -1121,6 +1126,7 @@ emojiAdminRoutes.delete("/items/:id", async (c) => {
     return c.json({ success: false, code: "EMOJI_CHANGED", error: "This item changed. Refresh before deleting it." }, 409);
   }
   const mediaCleanupComplete = await cleanupEmojiMedia(c.env, [item.storage_key], c.res.headers.get("X-Request-ID"));
+  await purgeEdgeCache(c, ["/api/exams"]);
   return c.json({
     success: true,
     data: { mediaCleanupComplete },
@@ -1899,6 +1905,7 @@ emojiAdminRoutes.post("/placements", async (c) => {
   });
 
   await db.batch([insertStmt, auditStmt]);
+  await purgeEdgeCache(c, ["/api/exams"]);
 
   return c.json({
     success: true,
@@ -1953,5 +1960,6 @@ emojiAdminRoutes.delete("/placements", async (c) => {
       404
     );
   }
+  await purgeEdgeCache(c, ["/api/exams"]);
   return c.json({ success: true, message: "Placement cleared successfully." });
 });

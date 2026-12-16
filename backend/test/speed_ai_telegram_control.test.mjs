@@ -14,9 +14,13 @@ import {
   verifyTelegramInitData,
 } from "../src/routes/telegramMiniApp.ts";
 import { telegramWebhookRoutes } from "../src/routes/telegramWebhook.ts";
+import { leaderboardRoutes } from "../src/routes/leaderboard.ts";
 import { readAppConfig } from "../src/util/appConfig.ts";
 import {
+  clearInMemoryEdgeCache,
+  getInMemoryEdgeCacheSize,
   matchStudentEdgeCache,
+  MAX_MEMORY_CACHE_ENTRIES,
   purgeEdgeCache,
   storeStudentEdgeCache,
   STUDENT_EDGE_CACHE_CONTROL,
@@ -925,4 +929,186 @@ test("Mini App script compiles cleanly and reloads views post-mutation without g
   if (slowResolve) slowResolve();
   await new Promise((r) => setTimeout(r, 20));
   assert.ok(elements.get("viewRoot").innerHTML.includes("Exams &amp; Sub-Exams"));
+});
+
+test("edgeCache isolate memory works when caches.default is unavailable, bounds entries, and purges cleanly", async () => {
+  clearInMemoryEdgeCache();
+  try {
+    let handlerHits = 0;
+    const app = new Hono();
+    app.use("*", async (c, next) => {
+      const isAdmin = c.req.header("X-Test-Admin") === "1";
+      c.set("user", {
+        uid: isAdmin ? "admin-1" : "stu-1",
+        email: isAdmin ? "admin@test.com" : "student@test.com",
+        emailVerified: true,
+        isAdmin,
+      });
+      await next();
+    });
+    // Student-only cache endpoint (e.g. /api/exams)
+    app.get("/api/exams", async (c) => {
+      const hit = await matchStudentEdgeCache(c, null);
+      if (hit) return hit;
+      handlerHits++;
+      return storeStudentEdgeCache(c, c.json({ success: true, hitCount: handlerHits }), null);
+    });
+    // Public catalog endpoint safe for admin reads too (e.g. /api/banners)
+    app.get("/api/banners", async (c) => {
+      const hit = await matchStudentEdgeCache(c, null, { allowPublicAdminRead: true });
+      if (hit) return hit;
+      handlerHits++;
+      return storeStudentEdgeCache(
+        c,
+        c.json({ success: true, banners: ["b1"], hitCount: handlerHits }),
+        null,
+        { allowPublicAdminRead: true }
+      );
+    });
+    app.post("/api/exams/mutate", async (c) => {
+      await purgeEdgeCache(c, ["/api/exams"], null);
+      return c.json({ success: true });
+    });
+
+    // Simulate *.workers.dev where caches.default is null/no-op
+    const r1 = await app.request("/api/exams");
+    assert.equal(r1.headers.get("X-Eve-Edge-Cache"), "MISS");
+    assert.equal((await r1.json()).hitCount, 1);
+
+    const r2 = await app.request("/api/exams");
+    assert.equal(r2.headers.get("X-Eve-Edge-Cache"), "HIT");
+    assert.equal((await r2.json()).hitCount, 1);
+    assert.equal(handlerHits, 1);
+
+    // Admin on /api/exams stays uncached
+    const rAdminExams = await app.request("/api/exams", { headers: { "X-Test-Admin": "1" } });
+    assert.equal(rAdminExams.headers.get("X-Eve-Edge-Cache"), null);
+    assert.equal(rAdminExams.headers.get("Cache-Control"), "no-store");
+    assert.equal(handlerHits, 2);
+
+    // Admin on public /api/banners shares isolate cache
+    const b1 = await app.request("/api/banners", { headers: { "X-Test-Admin": "1" } });
+    assert.equal(b1.headers.get("X-Eve-Edge-Cache"), "MISS");
+    const b2 = await app.request("/api/banners");
+    assert.equal(b2.headers.get("X-Eve-Edge-Cache"), "HIT");
+    assert.equal(handlerHits, 3);
+
+    // Purge clears isolate memory cache even when caches.default is null
+    await app.request("/api/exams/mutate", { method: "POST" });
+    const r3 = await app.request("/api/exams");
+    assert.equal(r3.headers.get("X-Eve-Edge-Cache"), "MISS");
+    assert.equal(handlerHits, 4);
+
+    // Bounded capacity enforcement
+    for (let i = 0; i < MAX_MEMORY_CACHE_ENTRIES + 20; i++) {
+      const cApp = new Hono();
+      cApp.get("/api/exams", async (c) => {
+        const hit = await matchStudentEdgeCache(c, null);
+        if (hit) return hit;
+        return storeStudentEdgeCache(c, c.json({ i }), null);
+      });
+      await cApp.request(`/api/exams?page=${i}`);
+    }
+    assert.ok(getInMemoryEdgeCacheSize() <= MAX_MEMORY_CACHE_ENTRIES);
+  } finally {
+    clearInMemoryEdgeCache();
+  }
+});
+
+test("GET /api/leaderboard?includeStats=1 returns stats and isolated per-user myRank in one call while staying backward-compatible", async () => {
+  clearInMemoryEdgeCache();
+  try {
+    await isolatedD1(async ({ db }) => {
+      await db
+        .prepare("INSERT INTO exams (id, exam_name, time_limit_minutes, category, question_count, cutoffs_json) VALUES (?, ?, ?, ?, ?, ?)")
+        .bind("ex-1", "SSC CGL", 60, "SSC", 100, JSON.stringify({ General: 70 }))
+        .run();
+
+      await db
+        .prepare("INSERT INTO overall_leaderboard (user_id, display_name, score, total, accuracy, timestamp) VALUES (?, ?, ?, ?, ?, ?)")
+        .bind("stu-1", "Alice", 95, 100, 95, 1000)
+        .run();
+      await db
+        .prepare("INSERT INTO overall_leaderboard (user_id, display_name, score, total, accuracy, timestamp) VALUES (?, ?, ?, ?, ?, ?)")
+        .bind("stu-2", "Bob", 82, 100, 82, 1100)
+        .run();
+
+      await db
+        .prepare("INSERT INTO leaderboard (exam_id, user_id, exam_name, display_name, score, total, time_taken_seconds, timestamp) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+        .bind("ex-1", "stu-1", "SSC CGL", "Alice", 90, 100, 1200, 1000)
+        .run();
+      await db
+        .prepare("INSERT INTO leaderboard (exam_id, user_id, exam_name, display_name, score, total, time_taken_seconds, timestamp) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+        .bind("ex-1", "stu-2", "SSC CGL", "Bob", 75, 100, 1400, 1100)
+        .run();
+
+      let activeUid = "stu-1";
+      const app = new Hono();
+      app.use("*", async (c, next) => {
+        c.set("user", {
+          uid: activeUid,
+          email: `${activeUid}@eve.test`,
+          emailVerified: true,
+          isAdmin: false,
+        });
+        await next();
+      });
+      app.route("/api/leaderboard", leaderboardRoutes);
+
+      const req = (path) => app.fetch(new Request(`https://example.test${path}`), { DB: db }, {});
+
+      // 1. Overall single-call includeStats=1 for stu-1 -> MISS, returns rank 1
+      const ov1Res = await req("/api/leaderboard?examId=overall&limit=50&includeStats=1");
+      assert.equal(ov1Res.status, 200);
+      assert.equal(ov1Res.headers.get("Cache-Control"), "no-store");
+      assert.equal(ov1Res.headers.get("X-Eve-Edge-Cache"), "MISS");
+      const ov1 = await ov1Res.json();
+      assert.equal(ov1.data.length, 2);
+      assert.equal(ov1.myRank.rank, 1);
+      assert.equal(ov1.stats.myRank, 1);
+      assert.equal(ov1.stats.participants, 2);
+      assert.equal(ov1.stats.topperScore, 95);
+
+      // 2. Overall single-call includeStats=1 for stu-2 -> HIT on public rows, MUST return stu-2's own rank 2
+      activeUid = "stu-2";
+      const ov2Res = await req("/api/leaderboard?examId=overall&limit=50&includeStats=1");
+      assert.equal(ov2Res.status, 200);
+      assert.equal(ov2Res.headers.get("Cache-Control"), "no-store");
+      assert.equal(ov2Res.headers.get("X-Eve-Edge-Cache"), "HIT");
+      const ov2 = await ov2Res.json();
+      assert.equal(ov2.data.length, 2);
+      assert.equal(ov2.myRank.rank, 2);
+      assert.equal(ov2.stats.myRank, 2);
+      assert.equal(ov2.stats.myScore, 82);
+
+      // 3. Per-exam single-call includeStats=1 for stu-1 then stu-2
+      activeUid = "stu-1";
+      const ex1Res = await req("/api/leaderboard?examId=ex-1&limit=50&includeStats=1");
+      assert.equal(ex1Res.status, 200);
+      assert.equal(ex1Res.headers.get("X-Eve-Edge-Cache"), "MISS");
+      const ex1 = await ex1Res.json();
+      assert.equal(ex1.stats.participants, 2);
+      assert.equal(ex1.stats.topperScore, 90);
+      assert.equal(ex1.stats.averageScore, 82.5);
+      assert.equal(ex1.stats.myRank, 1);
+      assert.equal(ex1.stats.cutoffs.General, 70);
+
+      activeUid = "stu-2";
+      const ex2Res = await req("/api/leaderboard?examId=ex-1&limit=50&includeStats=1");
+      assert.equal(ex2Res.status, 200);
+      assert.equal(ex2Res.headers.get("X-Eve-Edge-Cache"), "HIT");
+      const ex2 = await ex2Res.json();
+      assert.equal(ex2.stats.myRank, 2);
+      assert.equal(ex2.stats.myScore, 75);
+
+      // 4. Backward-compatible /rank and /stats endpoints remain intact
+      const legacyRank = await (await req("/api/leaderboard/rank?examId=overall")).json();
+      assert.equal(legacyRank.data.rank, 2);
+      const legacyStats = await (await req("/api/leaderboard/stats?examId=ex-1")).json();
+      assert.equal(legacyStats.data.myRank, 2);
+      assert.equal(legacyStats.data.participants, 2);
+    });
+  } finally {
+    clearInMemoryEdgeCache();
+  }
 });

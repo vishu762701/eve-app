@@ -992,4 +992,27 @@ public class EveStudentExamExecutionTest {
         assertEquals("english", repo.resolveInitialLanguageForExam(englishExam, "ex-en__t1"));
         assertFalse(EveTestPlayerFragment.resolveDefaultPreferHindi(englishExam, "ex-en__t1"));
     }
+
+    @Test
+    public void chatAvatarContainer_normalChannelOnDrawSetsImageCoordsWithoutSkippingSuperDraw() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        org.telegram.messenger.ApplicationLoader.applicationContext = context;
+        org.telegram.messenger.ApplicationLoader.applicationHandler = new Handler(Looper.getMainLooper());
+        org.telegram.ui.Components.ChatAvatarContainer container =
+                new org.telegram.ui.Components.ChatAvatarContainer(context, null, false);
+        container.allowDrawStories = true;
+        org.telegram.ui.Components.BackupImageView avatarView = container.getAvatarImageView();
+        assertNotNull(avatarView);
+        avatarView.measure(
+                android.view.View.MeasureSpec.makeMeasureSpec(84, android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(84, android.view.View.MeasureSpec.EXACTLY));
+        avatarView.layout(0, 0, 84, 84);
+
+        android.graphics.Canvas canvas = new android.graphics.Canvas(
+                android.graphics.Bitmap.createBitmap(84, 84, android.graphics.Bitmap.Config.ARGB_8888));
+        avatarView.draw(canvas);
+        assertTrue("Normal channel/group avatar ImageReceiver must have non-zero draw bounds after onDraw",
+                avatarView.getImageReceiver().getImageWidth() > 0
+                        && avatarView.getImageReceiver().getImageHeight() > 0);
+    }
 }

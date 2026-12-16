@@ -556,4 +556,66 @@ public class EveStartupOptimizationTest {
 
         EveLocalDiskCache.getInstance().invalidate("student_catalog_v1");
     }
+
+    @Test
+    public void ensureCatalogHydratedSync_populatesCatalogImmediatelyAndLeaderboardUsesSingleHttpCall() throws Exception {
+        JSONObject catalogJson = new JSONObject()
+                .put("exams", new JSONArray().put(new JSONObject()
+                        .put("id", "ex-sync-1")
+                        .put("examName", "UPSC Prelims")
+                        .put("category", "UPSC")
+                        .put("timeLimitMinutes", 120)
+                        .put("questionCount", 100)
+                        .put("publishMode", "live")))
+                .put("tests", new JSONArray())
+                .put("pins", new JSONArray());
+        EveLocalDiskCache.getInstance().put("student_catalog_v1", catalogJson.toString());
+
+        List<String> requestedUrls = new ArrayList<>();
+        EveBackendClient client = new EveBackendClient("https://eve-backend.anyqueairdrop.workers.dev", (method, url, token, body) -> {
+            requestedUrls.add(url);
+            if (url.contains("/api/leaderboard?examId=overall") && url.contains("includeStats=1")) {
+                return new EveBackendClient.HttpResponse(200, "{"
+                        + "\"success\":true,"
+                        + "\"data\":[{\"userId\":\"u1\",\"examId\":\"overall\",\"examName\":\"Overall\",\"displayName\":\"Topper\",\"score\":98,\"total\":100,\"accuracy\":98,\"timestamp\":1000}],"
+                        + "\"stats\":{\"participants\":12,\"topperScore\":98,\"averageScore\":70,\"myRank\":3,\"myScore\":84,\"myPercentile\":81.8}"
+                        + "}");
+            }
+            return new EveBackendClient.HttpResponse(404, "{}");
+        });
+
+        EveExamRepository repo = new EveExamRepository(
+                client, null, false, cb -> cb.onComplete("jwt-test", ""));
+        repo.ensureCatalogHydratedSync();
+        EveExamModels.ExamCatalogResult syncResult = repo.getCurrentResult();
+        assertEquals(EveExamModels.LoadState.LOADED, syncResult.state);
+        assertEquals(1, syncResult.exams.size());
+        assertEquals("ex-sync-1", syncResult.exams.get(0).id);
+
+        // Single-call leaderboard fetch & immediate main-thread SWR hydration
+        EveExamModels.LeaderboardBundle fetched = repo.fetchLeaderboardWithToken("overall", "jwt-test");
+        assertEquals(1, requestedUrls.size());
+        assertTrue(requestedUrls.get(0).contains("includeStats=1"));
+        assertNotNull(fetched);
+        assertEquals(1, fetched.entries.size());
+        assertNotNull(fetched.stats);
+        assertEquals(12, fetched.stats.participants);
+        assertEquals(Integer.valueOf(3), fetched.stats.myRank);
+
+        // Fresh repo reading from disk on main thread must return cached leaderboard synchronously (zero shimmer)
+        EveExamRepository coldRepo = new EveExamRepository(
+                client, null, false, cb -> cb.onComplete("jwt-test", ""));
+        EveExamModels.LeaderboardBundle diskCached = coldRepo.getCachedLeaderboard("overall");
+        assertNotNull("Main-thread getCachedLeaderboard must hydrate synchronously from disk SWR", diskCached);
+        assertEquals(1, diskCached.entries.size());
+        assertNotNull(diskCached.stats);
+        assertEquals(Integer.valueOf(3), diskCached.stats.myRank);
+
+        // Theme update must preserve disk-cached leaderboard for instant SWR instead of dropping to shimmer
+        coldRepo.onLeaderboardThemeUpdated(null, EveExamModels.LeaderboardTheme.EMPTY, true);
+        assertNotNull(coldRepo.getCachedLeaderboard("overall"));
+
+        EveLocalDiskCache.getInstance().invalidate("student_catalog_v1");
+        EveLocalDiskCache.getInstance().invalidate("student_leaderboard_overall");
+    }
 }
