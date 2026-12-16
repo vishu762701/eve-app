@@ -351,7 +351,7 @@ class TestTelegramPortVerifier(unittest.TestCase):
     def test_eve_ui_guard_scans_all_eight_packages_for_forbidden_ui_and_base_classes(self):
         self.assertEqual(
             set(EVE_UI_PACKAGES),
-            {"admin", "auth", "exams", "media", "notifications", "polls", "premium", "rooms"},
+            {"admin", "auth", "exams", "media", "notifications", "polls", "premium", "rooms", "storage"},
         )
         for pkg in EVE_UI_PACKAGES:
             self._write_eve_ui_file(

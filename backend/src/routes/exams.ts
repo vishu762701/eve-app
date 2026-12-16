@@ -144,7 +144,7 @@ function resolveSyllabusUploadedAt(row: ExamRow): number {
   return 0;
 }
 
-async function canViewExamPrompts(
+export async function canViewExamPrompts(
   db: D1Database,
   user: AuthUser | undefined,
   env: Env
@@ -162,7 +162,7 @@ async function canViewExamPrompts(
   }
 }
 
-function mapExamRow(
+export function mapExamRow(
   row: ExamRow,
   emojiPlacement?: EmojiPlacementPublic,
   bankQuestionCount?: number,

@@ -47,6 +47,11 @@
         "gradient_drawable": 0,
         "hardcoded_hex_color": 0,
         "custom_view_subclass": 0
+      },
+      "storage": {
+        "gradient_drawable": 0,
+        "hardcoded_hex_color": 0,
+        "custom_view_subclass": 0
       }
     }
   },
@@ -25048,7 +25053,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
-      "eve_sha256": "6ffb0a1007fe6c677de225b3f09de36c02a8ca473b3406f78906cf747cf05f29"
+      "eve_sha256": "fa7bfe608f5d2fe36033d76017b387f77e82c214e3afcafaa91991332f5b07eb"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminRepository.java",
@@ -25280,7 +25285,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
-      "eve_sha256": "9dba25e73fc35777cf0ec7aaccc4dd5e1d5c4adc2312ee4bf97daaa7afad70eb"
+      "eve_sha256": "b9628b323a34bfed59da1021b671c3f82d11876ac39bcf68eaef2763c35434ef"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/exams/EveExamTestsFragment.java",
@@ -25489,6 +25494,14 @@
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
       "eve_sha256": "b466780baf742f634460f472229507b07b6503b7ec507ab8b186eecd1fbb9816"
+    },
+    {
+      "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/storage/EveStorage.java",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "mode": "NEW",
+      "reason": "EVE-authored feature model, repository, or controller",
+      "eve_sha256": "5a2429ef7d7cff5fc0fff7a7e740b9afb15cd455be628395b7aff563cbc8397c"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/iv/BlockRow.java",

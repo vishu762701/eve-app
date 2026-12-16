@@ -15,12 +15,14 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.FileLog;
+import org.telegram.messenger.UserConfig;
 import org.telegram.ui.eve.admin.EveAdminModels;
 import org.telegram.ui.eve.admin.EveErrorReporter;
 import org.telegram.ui.eve.auth.EveAuthManager;
 import org.telegram.ui.eve.auth.EveBackendClient;
 import org.telegram.ui.eve.auth.EveLocalDiskCache;
 import org.telegram.ui.eve.polls.EvePollModel;
+import org.telegram.ui.eve.storage.EveStorage;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -70,10 +72,6 @@ public final class EveExamRepository {
     private static final String PREFS_CACHE = "eve_exam_catalog_cache";
     private static final String PREFS_SWR = "eve_student_swr_cache";
     private static final String PREFS_DRAFTS = "eve_test_drafts";
-    private static final String KEY_EXAMS_JSON = "exams_json";
-    private static final String KEY_TESTS_JSON = "tests_json";
-    private static final String KEY_PINS_JSON = "pinned_exam_ids_json";
-    private static final String KEY_CACHED_AT = "cached_at_ms";
     private static final String KEY_LAST_SEEN_ANNOUNCEMENT_MS = "last_seen_announcement_ms";
 
     public static final class AnnouncementChannelSummary {
@@ -141,6 +139,9 @@ public final class EveExamRepository {
     private final EveBackendClient backendClient;
     private final BackendGateway backendGateway;
     private final AsyncTokenProvider asyncTokenProvider;
+    private final boolean hasCustomTokenProvider;
+    @Nullable
+    private final EveStorage overrideStorage;
 
     private final Object appConfigLock = new Object();
     private final Object hydrationLock = new Object();
@@ -308,7 +309,7 @@ public final class EveExamRepository {
     }
 
     private EveExamRepository() {
-        this(new EveBackendClient(), null, true, null);
+        this(new EveBackendClient(), null, true, null, null);
     }
 
     EveExamRepository(
@@ -316,7 +317,17 @@ public final class EveExamRepository {
             @Nullable BackendGateway customGateway,
             boolean autoHydrate,
             @Nullable AsyncTokenProvider customTokenProvider) {
+        this(customBackendClient, customGateway, autoHydrate, customTokenProvider, null);
+    }
+
+    EveExamRepository(
+            @NonNull EveBackendClient customBackendClient,
+            @Nullable BackendGateway customGateway,
+            boolean autoHydrate,
+            @Nullable AsyncTokenProvider customTokenProvider,
+            @Nullable EveStorage customStorage) {
         this.backendClient = customBackendClient;
+        this.overrideStorage = customStorage;
         this.backendGateway = customGateway != null ? customGateway : new BackendGateway() {
             @Override
             public EveBackendClient.AppConfigResult fetchPublicAppConfig() throws EveBackendClient.BackendException {
@@ -334,6 +345,7 @@ public final class EveExamRepository {
             }
         };
         this.asyncTokenProvider = customTokenProvider != null ? customTokenProvider : this::resolveFirebaseTokenAsync;
+        this.hasCustomTokenProvider = customTokenProvider != null;
         if (autoHydrate) {
             if (Looper.myLooper() == Looper.getMainLooper()) {
                 ioExecutor.execute(() -> {
@@ -347,6 +359,10 @@ public final class EveExamRepository {
                 hydrateFromDiskCache();
             }
         }
+    }
+
+    private EveStorage storage() {
+        return overrideStorage != null ? overrideStorage : EveStorage.getInstance(UserConfig.selectedAccount);
     }
 
     void expireStartupTtlsForTest() {
@@ -441,7 +457,6 @@ public final class EveExamRepository {
     }
 
     public void invalidateMemoryCachesOnAdminMutation(boolean configMutated) {
-        swrMemoryCache.remove("catalog_v1");
         if (configMutated) {
             swrMemoryCache.remove("app_config");
             parsedMemoryCache.remove("app_config");
@@ -450,17 +465,17 @@ public final class EveExamRepository {
             lastAppConfigSuccessMs = 0L;
             lastChannelSummarySuccessMs = 0L;
         } else {
-            for (String key : swrMemoryCache.keySet()) {
-                if (key.startsWith("exam_tests_")) {
-                    swrMemoryCache.remove(key);
-                }
-            }
             for (String key : parsedMemoryCache.keySet()) {
                 if (key.startsWith("exam_tests_")) {
                     parsedMemoryCache.remove(key);
                 }
             }
             lastSuccessLoadMs = 0L;
+            try {
+                storage().clearSyncVersion();
+            } catch (Throwable t) {
+                EveErrorReporter.report("EveExamRepository", "invalidateMemoryCachesOnAdminMutation clearSyncVersion failed", t);
+            }
         }
     }
 
@@ -497,10 +512,9 @@ public final class EveExamRepository {
             }
         }
         try {
-            EveLocalDiskCache.getInstance().invalidatePrefix("student_leaderboard_");
-            EveLocalDiskCache.getInstance().invalidate("student_attempt_sessions");
+            storage().clearUserData();
         } catch (Throwable t) {
-            EveErrorReporter.report("EveExamRepository", "onAccountChanged leaderboard clear failed", t);
+            EveErrorReporter.report("EveExamRepository", "onAccountChanged storage clearUserData failed", t);
         }
         List<EveExamModels.ExamSummary> currentExams = currentResult != null ? currentResult.exams : Collections.emptyList();
         if (currentExams != null && !currentExams.isEmpty()) {
@@ -544,17 +558,8 @@ public final class EveExamRepository {
         cachedTestsJson = null;
         currentResult = new EveExamModels.ExamCatalogResult(EveExamModels.LoadState.LOADING, Collections.emptyList(), "");
         try {
+            storage().clearAll();
             EveLocalDiskCache.getInstance().clearUserScopedCache();
-            Context ctx = ApplicationLoader.applicationContext;
-            if (ctx != null) {
-                ctx.getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE)
-                        .edit()
-                        .remove(KEY_EXAMS_JSON)
-                        .remove(KEY_TESTS_JSON)
-                        .remove(KEY_PINS_JSON)
-                        .remove(KEY_CACHED_AT)
-                        .apply();
-            }
         } catch (Throwable t) {
             EveErrorReporter.report("EveExamRepository", "invalidateAllCaches clear failed", t);
         }
@@ -657,103 +662,25 @@ public final class EveExamRepository {
 
     private void hydrateExamCatalogFromDisk() {
         try {
-            String catalogRaw = EveLocalDiskCache.getInstance().get("student_catalog_v1");
-            if (!catalogRaw.isEmpty()) {
-                JSONObject cat = new JSONObject(catalogRaw);
-                JSONArray pinsArr = cat.optJSONArray("pins");
-                if (pinsArr != null) {
-                    pinnedExamIds = parsePinnedIds(pinsArr);
-                }
-                JSONArray examsArr = cat.optJSONArray("exams");
-                JSONArray testsArr = cat.optJSONArray("tests");
-                if (testsArr != null) {
-                    cachedTestsJson = testsArr;
-                }
-                if (examsArr != null) {
-                    List<EveExamModels.ExamSummary> parsed = parseExamCatalog(examsArr, testsArr, pinnedExamIds);
-                    allExamSummaries = parseAllExamsCatalog(examsArr, testsArr, pinnedExamIds);
-                    if (!parsed.isEmpty()) {
-                        currentResult = new EveExamModels.ExamCatalogResult(EveExamModels.LoadState.LOADED, parsed, "");
-                    }
-                    catalogHydrated = true;
-                    return;
-                }
+            EveStorage db = storage();
+            Set<String> pins = db.loadPinnedExamIds();
+            if (pins != null) {
+                pinnedExamIds = Collections.unmodifiableSet(pins);
             }
-            Context ctx = ApplicationLoader.applicationContext;
-            if (ctx == null) {
-                catalogHydrated = true;
-                return;
-            }
-            SharedPreferences prefs = ctx.getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE);
-            String pinsRaw = prefs.getString(KEY_PINS_JSON, "[]");
-            if (pinsRaw != null && !pinsRaw.trim().isEmpty()) {
-                pinnedExamIds = parsePinnedIds(new JSONArray(pinsRaw));
-            }
-            String examsRaw = prefs.getString(KEY_EXAMS_JSON, "");
-            if (examsRaw == null || examsRaw.trim().isEmpty()) {
-                catalogHydrated = true;
-                return;
-            }
-            JSONArray examsArr = new JSONArray(examsRaw);
-            String testsRaw = prefs.getString(KEY_TESTS_JSON, "[]");
-            JSONArray testsArr = (testsRaw != null && !testsRaw.trim().isEmpty()) ? new JSONArray(testsRaw) : new JSONArray();
+            JSONArray examsArr = db.loadExamsJson();
+            JSONArray testsArr = db.loadTestsJson();
             cachedTestsJson = testsArr;
-            List<EveExamModels.ExamSummary> parsed = parseExamCatalog(examsArr, testsArr, pinnedExamIds);
-            allExamSummaries = parseAllExamsCatalog(examsArr, testsArr, pinnedExamIds);
-            if (!parsed.isEmpty()) {
-                currentResult = new EveExamModels.ExamCatalogResult(EveExamModels.LoadState.LOADED, parsed, "");
+            if (examsArr.length() > 0) {
+                List<EveExamModels.ExamSummary> parsed = parseExamCatalog(examsArr, testsArr, pinnedExamIds);
+                allExamSummaries = parseAllExamsCatalog(examsArr, testsArr, pinnedExamIds);
+                if (!parsed.isEmpty()) {
+                    currentResult = new EveExamModels.ExamCatalogResult(EveExamModels.LoadState.LOADED, parsed, "");
+                }
             }
         } catch (Throwable t) {
             EveErrorReporter.report("EveExamRepository", "hydrateExamCatalogFromDisk failed", t);
         } finally {
             catalogHydrated = true;
-        }
-    }
-
-    private void saveDiskCache(JSONArray examsJson, JSONArray testsJson, Set<String> pins) {
-        try {
-            if (testsJson != null) {
-                cachedTestsJson = testsJson;
-            }
-            if (examsJson != null) {
-                JSONObject cat = new JSONObject();
-                cat.put("exams", examsJson);
-                cat.put("tests", testsJson != null ? testsJson : new JSONArray());
-                cat.put("pins", new JSONArray(pins != null ? pins : Collections.emptySet()));
-                EveLocalDiskCache.getInstance().put("student_catalog_v1", cat.toString());
-            }
-            Context ctx = ApplicationLoader.applicationContext;
-            if (ctx == null || examsJson == null) return;
-            SharedPreferences.Editor editor = ctx.getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE)
-                    .edit()
-                    .putString(KEY_EXAMS_JSON, examsJson.toString())
-                    .putString(KEY_TESTS_JSON, testsJson != null ? testsJson.toString() : "[]")
-                    .putLong(KEY_CACHED_AT, System.currentTimeMillis());
-            if (pins != null) {
-                editor.putString(KEY_PINS_JSON, new JSONArray(pins).toString());
-            }
-            editor.apply();
-        } catch (Throwable t) {
-            EveErrorReporter.report("EveExamRepository", "saveDiskCache failed", t);
-        }
-    }
-
-    private void savePinnedIdsCache(Set<String> pins) {
-        try {
-            String catalogRaw = EveLocalDiskCache.getInstance().get("student_catalog_v1");
-            if (!catalogRaw.isEmpty()) {
-                JSONObject cat = new JSONObject(catalogRaw);
-                cat.put("pins", new JSONArray(pins != null ? pins : Collections.emptySet()));
-                EveLocalDiskCache.getInstance().put("student_catalog_v1", cat.toString());
-            }
-            Context ctx = ApplicationLoader.applicationContext;
-            if (ctx == null) return;
-            ctx.getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE)
-                    .edit()
-                    .putString(KEY_PINS_JSON, new JSONArray(pins != null ? pins : Collections.emptySet()).toString())
-                    .apply();
-        } catch (Throwable t) {
-            EveErrorReporter.report("EveExamRepository", "savePinnedIdsCache failed", t);
         }
     }
 
@@ -814,7 +741,7 @@ public final class EveExamRepository {
     }
 
     private void fetchCatalogWithActiveAccountToken(int account, boolean forceRefreshToken, boolean allowRetryOn401) {
-        EveAuthManager.getInstance().ensureStudentToken(account, forceRefreshToken, (token, errorMessage) -> {
+        ApiCallback<String> onToken = (token, errorMessage) -> {
             if (token == null || token.trim().isEmpty()) {
                 loading.set(false);
                 String err = (errorMessage != null && !errorMessage.trim().isEmpty())
@@ -830,61 +757,89 @@ public final class EveExamRepository {
             }
             ioExecutor.execute(() -> {
                 try {
-                    Future<JSONArray> testsFuture = fanoutExecutor.submit(() -> {
-                        try {
-                            return backendClient.fetchGeneratedTestsJson(token, null);
-                        } catch (Exception e) {
-                            EveErrorReporter.report("EveExamRepository", "fetchGeneratedTestsJson failed", e);
-                            return null;
+                    EveStorage db = storage();
+                    JSONArray existingExams = db.loadExamsJson();
+                    String sinceVersion = existingExams.length() > 0 ? db.getSyncVersion() : "";
+                    String syncPath = sinceVersion.isEmpty()
+                            ? "/api/sync"
+                            : "/api/sync?sinceVersion=" + urlEncode(sinceVersion);
+
+                    JSONObject syncRoot = backendGateway.getJsonRoot(syncPath, token);
+                    if (syncRoot != null && syncRoot.optBoolean("unchanged", false)) {
+                        JSONArray localTests = db.loadTestsJson();
+                        Set<String> localPins = db.loadPinnedExamIds();
+                        if (localPins != null) {
+                            pinnedExamIds = Collections.unmodifiableSet(localPins);
                         }
-                    });
-                    Future<Set<String>> pinsFuture = fanoutExecutor.submit(() -> {
-                        try {
-                            return parsePinnedIds(backendClient.fetchPinnedExamIdsJson(token));
-                        } catch (Exception e) {
-                            EveErrorReporter.report("EveExamRepository", "fetchPinnedExamIdsJson failed", e);
-                            return null;
-                        }
-                    });
-                    JSONArray examsJson = backendClient.fetchExamsJson(token);
-                    if (!testsFuture.isDone() || !pinsFuture.isDone()) {
-                        JSONArray fallbackTests = testsFuture.isDone() ? testsFuture.get() : cachedTestsJson;
-                        Set<String> fallbackPins = pinsFuture.isDone() ? pinsFuture.get() : pinnedExamIds;
-                        if (fallbackPins == null) {
-                            fallbackPins = pinnedExamIds;
-                        }
-                        allExamSummaries = parseAllExamsCatalog(examsJson, fallbackTests, fallbackPins);
-                        List<EveExamModels.ExamSummary> immediateParsed = parseExamCatalog(examsJson, fallbackTests, fallbackPins);
-                        EveExamModels.LoadState immediateState = immediateParsed.isEmpty()
+                        cachedTestsJson = localTests;
+                        allExamSummaries = parseAllExamsCatalog(existingExams, localTests, pinnedExamIds);
+                        List<EveExamModels.ExamSummary> parsed = parseExamCatalog(existingExams, localTests, pinnedExamIds);
+                        lastSuccessLoadMs = System.currentTimeMillis();
+                        EveExamModels.LoadState state = parsed.isEmpty()
                                 ? EveExamModels.LoadState.EMPTY
                                 : EveExamModels.LoadState.LOADED;
-                        publishResult(new EveExamModels.ExamCatalogResult(immediateState, immediateParsed, ""));
+                        loading.set(false);
+                        publishResult(new EveExamModels.ExamCatalogResult(state, parsed, ""));
+                        return;
                     }
-                    JSONArray testsJson = null;
-                    try {
-                        testsJson = testsFuture.get();
-                    } catch (Exception e) {
-                        EveErrorReporter.report("EveExamRepository", "testsFuture.get failed", e);
+
+                    if (syncRoot != null && syncRoot.has("exams")) {
+                        String nextVersion = cleanOptString(syncRoot, "version", "");
+                        JSONArray examsJson = syncRoot.optJSONArray("exams");
+                        JSONArray testsJson = syncRoot.optJSONArray("tests");
+                        JSONArray pinsJson = syncRoot.optJSONArray("pinnedExamIds");
+                        JSONArray attemptsJson = syncRoot.optJSONArray("attempts");
+                        JSONArray sessionsJson = syncRoot.optJSONArray("sessions");
+
+                        long gen = sessionsGeneration.get();
+                        db.applySyncSnapshot(nextVersion, examsJson, testsJson, pinsJson, attemptsJson, sessionsJson);
+
+                        if (pinsJson != null) {
+                            pinnedExamIds = Collections.unmodifiableSet(parsePinnedIds(pinsJson));
+                        }
+                        if (testsJson != null) {
+                            cachedTestsJson = testsJson;
+                        }
+                        if (attemptsJson != null) {
+                            parsedMemoryCache.put("attempt_history", Collections.unmodifiableList(parseAttemptHistory(attemptsJson)));
+                        }
+                        if (sessionsJson != null && sessionsGeneration.get() == gen) {
+                            Map<String, EveExamModels.AttemptSessionSummary> parsedSessions = parseAttemptSessions(sessionsJson);
+                            parsedMemoryCache.put("attempt_sessions", Collections.unmodifiableMap(parsedSessions));
+                            recentActiveSessions.clear();
+                            recentlyClearedSessions.clear();
+                            hasAuthoritativeServerSessions = true;
+                            pruneStaleLocalDrafts(parsedSessions);
+                        }
+                        for (String key : parsedMemoryCache.keySet()) {
+                            if (key.startsWith("exam_tests_")) {
+                                parsedMemoryCache.remove(key);
+                            }
+                        }
+                        allExamSummaries = parseAllExamsCatalog(examsJson, testsJson, pinnedExamIds);
+                        List<EveExamModels.ExamSummary> parsed = parseExamCatalog(examsJson, testsJson, pinnedExamIds);
+                        lastSuccessLoadMs = System.currentTimeMillis();
+                        EveExamModels.LoadState state = parsed.isEmpty()
+                                ? EveExamModels.LoadState.EMPTY
+                                : EveExamModels.LoadState.LOADED;
+                        loading.set(false);
+                        publishResult(new EveExamModels.ExamCatalogResult(state, parsed, ""));
+                        return;
                     }
-                    Set<String> fetchedPins = null;
-                    try {
-                        fetchedPins = pinsFuture.get();
-                    } catch (Exception e) {
-                        EveErrorReporter.report("EveExamRepository", "pinsFuture.get failed", e);
-                    }
-                    if (fetchedPins != null) {
-                        pinnedExamIds = fetchedPins;
-                    }
-                    saveDiskCache(examsJson, testsJson, pinnedExamIds);
-                    allExamSummaries = parseAllExamsCatalog(examsJson, testsJson, pinnedExamIds);
-                    List<EveExamModels.ExamSummary> parsed = parseExamCatalog(examsJson, testsJson, pinnedExamIds);
-                    lastSuccessLoadMs = System.currentTimeMillis();
-                    EveExamModels.LoadState state = parsed.isEmpty()
-                            ? EveExamModels.LoadState.EMPTY
-                            : EveExamModels.LoadState.LOADED;
-                    loading.set(false);
-                    publishResult(new EveExamModels.ExamCatalogResult(state, parsed, ""));
+
+                    fetchCatalogLegacyFallback(token);
                 } catch (EveBackendClient.BackendException be) {
+                    if (be.httpStatus == 404) {
+                        try {
+                            fetchCatalogLegacyFallback(token);
+                            return;
+                        } catch (EveBackendClient.BackendException legacyBe) {
+                            be = legacyBe;
+                        } catch (Throwable t) {
+                            handleCatalogLoadThrowable(t);
+                            return;
+                        }
+                    }
                     if (be.unauthorized && allowRetryOn401) {
                         fetchCatalogWithActiveAccountToken(account, true, false);
                         return;
@@ -899,19 +854,89 @@ public final class EveExamRepository {
                         publishResult(new EveExamModels.ExamCatalogResult(errState, Collections.emptyList(), be.getMessage()));
                     }
                 } catch (Throwable t) {
-                    loading.set(false);
-                    FileLog.e("EveExamRepository: failed to load exams", t);
-                    if (!currentResult.exams.isEmpty()) {
-                        publishResult(new EveExamModels.ExamCatalogResult(EveExamModels.LoadState.LOADED, currentResult.exams, ""));
-                    } else {
-                        publishResult(new EveExamModels.ExamCatalogResult(
-                                EveExamModels.LoadState.ERROR,
-                                Collections.emptyList(),
-                                "Could not load exams from EVE Cloud."));
-                    }
+                    handleCatalogLoadThrowable(t);
                 }
             });
+        };
+        if (forceRefreshToken && !hasCustomTokenProvider) {
+            EveAuthManager.getInstance().ensureStudentToken(account, true, (token, err) ->
+                    onToken.onComplete(token, err != null ? err : ""));
+        } else {
+            asyncTokenProvider.resolveToken(onToken);
+        }
+    }
+
+    private void fetchCatalogLegacyFallback(String token) throws Exception {
+        Future<JSONArray> testsFuture = fanoutExecutor.submit(() -> {
+            try {
+                return backendClient.fetchGeneratedTestsJson(token, null);
+            } catch (Exception e) {
+                EveErrorReporter.report("EveExamRepository", "fetchGeneratedTestsJson failed", e);
+                return null;
+            }
         });
+        Future<Set<String>> pinsFuture = fanoutExecutor.submit(() -> {
+            try {
+                return parsePinnedIds(backendClient.fetchPinnedExamIdsJson(token));
+            } catch (Exception e) {
+                EveErrorReporter.report("EveExamRepository", "fetchPinnedExamIdsJson failed", e);
+                return null;
+            }
+        });
+        JSONArray examsJson = backendClient.fetchExamsJson(token);
+        if (!testsFuture.isDone() || !pinsFuture.isDone()) {
+            JSONArray fallbackTests = testsFuture.isDone() ? testsFuture.get() : cachedTestsJson;
+            Set<String> fallbackPins = pinsFuture.isDone() ? pinsFuture.get() : pinnedExamIds;
+            if (fallbackPins == null) {
+                fallbackPins = pinnedExamIds;
+            }
+            allExamSummaries = parseAllExamsCatalog(examsJson, fallbackTests, fallbackPins);
+            List<EveExamModels.ExamSummary> immediateParsed = parseExamCatalog(examsJson, fallbackTests, fallbackPins);
+            EveExamModels.LoadState immediateState = immediateParsed.isEmpty()
+                    ? EveExamModels.LoadState.EMPTY
+                    : EveExamModels.LoadState.LOADED;
+            publishResult(new EveExamModels.ExamCatalogResult(immediateState, immediateParsed, ""));
+        }
+        JSONArray testsJson = null;
+        try {
+            testsJson = testsFuture.get();
+        } catch (Exception e) {
+            EveErrorReporter.report("EveExamRepository", "testsFuture.get failed", e);
+        }
+        Set<String> fetchedPins = null;
+        try {
+            fetchedPins = pinsFuture.get();
+        } catch (Exception e) {
+            EveErrorReporter.report("EveExamRepository", "pinsFuture.get failed", e);
+        }
+        if (fetchedPins != null) {
+            pinnedExamIds = fetchedPins;
+        }
+        if (testsJson != null) {
+            cachedTestsJson = testsJson;
+        }
+        storage().saveCatalogSnapshot(examsJson, testsJson, pinnedExamIds);
+        allExamSummaries = parseAllExamsCatalog(examsJson, testsJson, pinnedExamIds);
+        List<EveExamModels.ExamSummary> parsed = parseExamCatalog(examsJson, testsJson, pinnedExamIds);
+        lastSuccessLoadMs = System.currentTimeMillis();
+        EveExamModels.LoadState state = parsed.isEmpty()
+                ? EveExamModels.LoadState.EMPTY
+                : EveExamModels.LoadState.LOADED;
+        loading.set(false);
+        publishResult(new EveExamModels.ExamCatalogResult(state, parsed, ""));
+    }
+
+    private void handleCatalogLoadThrowable(Throwable t) {
+        loading.set(false);
+        FileLog.e("EveExamRepository: failed to load exams", t);
+        if (!currentResult.exams.isEmpty()) {
+            publishResult(new EveExamModels.ExamCatalogResult(EveExamModels.LoadState.LOADED, currentResult.exams, ""));
+        } else {
+            publishResult(new EveExamModels.ExamCatalogResult(
+                    EveExamModels.LoadState.ERROR,
+                    Collections.emptyList(),
+                    "Could not load exams from EVE Cloud."));
+        }
     }
 
     @SuppressWarnings("unchecked")
@@ -925,22 +950,11 @@ public final class EveExamRepository {
         if (mem instanceof List<?>) {
             return (List<EveExamModels.GeneratedTestSummary>) mem;
         }
-        return hydrateTestsForExamFromDisk(cacheKey);
-    }
-
-    private List<EveExamModels.GeneratedTestSummary> hydrateTestsForExamFromDisk(String cacheKey) {
-        String raw = getSwrJson(cacheKey);
-        if (raw.isEmpty()) {
-            return Collections.emptyList();
+        List<EveExamModels.GeneratedTestSummary> fromDb = storage().loadTestsForExam(cleanId);
+        if (!fromDb.isEmpty()) {
+            parsedMemoryCache.put(cacheKey, fromDb);
         }
-        try {
-            List<EveExamModels.GeneratedTestSummary> parsed = Collections.unmodifiableList(parseGeneratedTests(new JSONArray(raw)));
-            parsedMemoryCache.put(cacheKey, parsed);
-            return parsed;
-        } catch (Throwable t) {
-            EveErrorReporter.report("EveExamRepository", "getCachedTestsForExam parse failed", t);
-            return Collections.emptyList();
-        }
+        return fromDb;
     }
 
     public void loadTestsForExam(String examId, ExamTestsCallback callback) {
@@ -955,9 +969,9 @@ public final class EveExamRepository {
             JSONArray arr = backendClient.fetchGeneratedTestsJson(token, examId);
             List<EveExamModels.GeneratedTestSummary> parsed = parseGeneratedTests(arr);
             if (examId != null && !examId.trim().isEmpty() && arr != null) {
-                String cacheKey = "exam_tests_" + examId.trim();
-                putSwrJson(cacheKey, arr.toString());
-                parsedMemoryCache.put(cacheKey, Collections.unmodifiableList(parsed));
+                String cleanId = examId.trim();
+                storage().replaceTestsForExam(cleanId, arr);
+                parsedMemoryCache.put("exam_tests_" + cleanId, Collections.unmodifiableList(parsed));
             }
             mainHandler.post(() -> {
                 if (callback != null) {
@@ -1071,16 +1085,22 @@ public final class EveExamRepository {
             payload.put("clientAttemptId", clientAttemptId != null ? clientAttemptId : "");
             payload.put("answers", answersPayload != null ? answersPayload : new JSONArray());
             JSONObject root = backendClient.postJsonRoot("/api/attempts/submit", token, payload);
-            invalidateSwrKey("leaderboard_overall");
+            parsedMemoryCache.remove("leaderboard_overall");
+            storage().invalidateLeaderboard("overall");
             if (attemptKey != null && !attemptKey.trim().isEmpty()) {
-                invalidateSwrKey("leaderboard_" + attemptKey.trim());
-                int sep = attemptKey.indexOf("__");
+                String cleanKey = attemptKey.trim();
+                parsedMemoryCache.remove("leaderboard_" + cleanKey);
+                storage().invalidateLeaderboard(cleanKey);
+                int sep = cleanKey.indexOf("__");
                 if (sep > 0) {
-                    invalidateSwrKey("leaderboard_" + attemptKey.substring(0, sep));
+                    String baseId = cleanKey.substring(0, sep);
+                    parsedMemoryCache.remove("leaderboard_" + baseId);
+                    storage().invalidateLeaderboard(baseId);
                 }
             }
+            JSONObject rawAttemptData = root.optJSONObject("data");
             EveExamModels.AttemptResult result = parseAttemptResult(
-                    root.optJSONObject("data"),
+                    rawAttemptData,
                     attemptKey,
                     examName,
                     category,
@@ -1088,6 +1108,8 @@ public final class EveExamRepository {
             );
             if (result != null && attemptKey != null && !attemptKey.trim().isEmpty()) {
                 recentSubmittedAttempts.put(attemptKey.trim(), result);
+                storage().upsertAttempt(result, rawAttemptData);
+                storage().clearSyncVersion();
                 markSessionCleared(attemptKey);
             }
             postComplete(callback, result, "");
@@ -1102,6 +1124,7 @@ public final class EveExamRepository {
             if (attemptKey != null) {
                 recentSubmittedAttempts.remove(attemptKey.trim());
             }
+            storage().clearSyncVersion();
             postComplete(callback, Boolean.TRUE, "");
         });
     }
@@ -1117,15 +1140,14 @@ public final class EveExamRepository {
     }
 
     private List<EveExamModels.AttemptResult> hydrateAttemptHistoryFromDisk() {
-        String raw = getSwrJson("attempt_history");
         List<EveExamModels.AttemptResult> cached = Collections.emptyList();
-        if (!raw.isEmpty()) {
-            try {
-                cached = Collections.unmodifiableList(parseAttemptHistory(new JSONArray(raw)));
+        try {
+            cached = storage().loadAttempts();
+            if (!cached.isEmpty()) {
                 parsedMemoryCache.put("attempt_history", cached);
-            } catch (Throwable t) {
-                EveErrorReporter.report("EveExamRepository", "getCachedAttemptHistory parse failed", t);
             }
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveExamRepository", "getCachedAttemptHistory load failed", t);
         }
         return cached;
     }
@@ -1136,7 +1158,7 @@ public final class EveExamRepository {
             JSONArray dataArr = root.optJSONArray("data");
             List<EveExamModels.AttemptResult> parsed = parseAttemptHistory(dataArr);
             if (dataArr != null) {
-                putSwrJson("attempt_history", dataArr.toString());
+                storage().replaceAttempts(dataArr);
                 parsedMemoryCache.put("attempt_history", Collections.unmodifiableList(parsed));
             }
             List<EveExamModels.AttemptResult> list = mergeRecentAttempts(parsed);
@@ -1220,7 +1242,7 @@ public final class EveExamRepository {
         JSONArray dataArr = root != null ? root.optJSONArray("data") : null;
         Map<String, EveExamModels.AttemptSessionSummary> parsed = parseAttemptSessions(dataArr);
         if (sessionsGeneration.get() == gen) {
-            putSwrJson("attempt_sessions", dataArr != null ? dataArr.toString() : "[]");
+            storage().replaceSessions(dataArr != null ? dataArr : new JSONArray());
             parsedMemoryCache.put("attempt_sessions", Collections.unmodifiableMap(parsed));
             recentActiveSessions.clear();
             recentlyClearedSessions.clear();
@@ -1232,15 +1254,14 @@ public final class EveExamRepository {
 
     @NonNull
     private Map<String, EveExamModels.AttemptSessionSummary> hydrateAttemptSessionsFromDisk() {
-        String raw = getSwrJson("attempt_sessions");
         Map<String, EveExamModels.AttemptSessionSummary> cached = Collections.emptyMap();
-        if (!raw.isEmpty()) {
-            try {
-                cached = Collections.unmodifiableMap(parseAttemptSessions(new JSONArray(raw)));
+        try {
+            cached = storage().loadSessions();
+            if (!cached.isEmpty()) {
                 parsedMemoryCache.put("attempt_sessions", cached);
-            } catch (Throwable t) {
-                EveErrorReporter.report("EveExamRepository", "getCachedAttemptSessions parse failed", t);
             }
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveExamRepository", "getCachedAttemptSessions load failed", t);
         }
         return cached;
     }
@@ -1304,26 +1325,6 @@ public final class EveExamRepository {
         return out;
     }
 
-    private static JSONArray serializeAttemptSessions(@NonNull Map<String, EveExamModels.AttemptSessionSummary> map) {
-        JSONArray arr = new JSONArray();
-        for (EveExamModels.AttemptSessionSummary s : map.values()) {
-            if (s == null) continue;
-            try {
-                JSONObject o = new JSONObject();
-                o.put("examId", s.examId);
-                o.put("status", s.status);
-                o.put("startedAt", s.startedAtMs);
-                o.put("timeLimitSeconds", s.timeLimitSeconds);
-                o.put("accumulatedActiveSeconds", s.accumulatedActiveSeconds);
-                o.put("updatedAt", s.updatedAtMs);
-                o.put("clientAttemptId", s.clientAttemptId);
-                arr.put(o);
-            } catch (Throwable ignored) {
-            }
-        }
-        return arr;
-    }
-
     private void markSessionStarted(@Nullable String attemptKey, long startedAtMs, int timeLimitSeconds, @Nullable String clientAttemptId) {
         if (attemptKey == null || attemptKey.trim().isEmpty()) {
             return;
@@ -1334,7 +1335,7 @@ public final class EveExamRepository {
         EveExamModels.AttemptSessionSummary prev = recentActiveSessions.get(cleanKey);
         int accum = prev != null ? prev.accumulatedActiveSeconds : 0;
         long now = System.currentTimeMillis();
-        recentActiveSessions.put(cleanKey, new EveExamModels.AttemptSessionSummary(
+        EveExamModels.AttemptSessionSummary summary = new EveExamModels.AttemptSessionSummary(
                 cleanKey,
                 "RUNNING",
                 startedAtMs > 0L ? startedAtMs : now,
@@ -1343,7 +1344,10 @@ public final class EveExamRepository {
                 now,
                 clientAttemptId,
                 false
-        ));
+        );
+        recentActiveSessions.put(cleanKey, summary);
+        storage().upsertSession(summary);
+        storage().clearSyncVersion();
     }
 
     private void markSessionPaused(@Nullable String attemptKey) {
@@ -1355,7 +1359,7 @@ public final class EveExamRepository {
         recentlyClearedSessions.remove(cleanKey);
         EveExamModels.AttemptSessionSummary prev = getActiveSessionForKey(cleanKey);
         long now = System.currentTimeMillis();
-        recentActiveSessions.put(cleanKey, new EveExamModels.AttemptSessionSummary(
+        EveExamModels.AttemptSessionSummary summary = new EveExamModels.AttemptSessionSummary(
                 cleanKey,
                 "PAUSED",
                 prev != null ? prev.startedAtMs : now,
@@ -1364,7 +1368,10 @@ public final class EveExamRepository {
                 now,
                 prev != null ? prev.clientAttemptId : "",
                 prev != null && prev.fromLocalDraft
-        ));
+        );
+        recentActiveSessions.put(cleanKey, summary);
+        storage().upsertSession(summary);
+        storage().clearSyncVersion();
     }
 
     private void markSessionCleared(@Nullable String attemptKey) {
@@ -1375,6 +1382,7 @@ public final class EveExamRepository {
         sessionsGeneration.incrementAndGet();
         recentlyClearedSessions.add(cleanKey);
         recentActiveSessions.remove(cleanKey);
+        storage().deleteSession(cleanKey);
         Object mem = parsedMemoryCache.get("attempt_sessions");
         if (mem instanceof Map<?, ?>) {
             @SuppressWarnings("unchecked")
@@ -1383,7 +1391,6 @@ public final class EveExamRepository {
                 Map<String, EveExamModels.AttemptSessionSummary> copy = new LinkedHashMap<>(prevMap);
                 copy.remove(cleanKey);
                 parsedMemoryCache.put("attempt_sessions", Collections.unmodifiableMap(copy));
-                putSwrJson("attempt_sessions", serializeAttemptSessions(copy).toString());
             }
         }
         clearLocalDraft(cleanKey);
@@ -1571,7 +1578,7 @@ public final class EveExamRepository {
 
     @Nullable
     private EveExamModels.LeaderboardBundle hydrateLeaderboardFromDisk(String target, String cacheKey) {
-        String raw = getSwrJson(cacheKey);
+        String raw = storage().loadLeaderboardJson(target);
         if (raw.isEmpty()) {
             return null;
         }
@@ -1621,7 +1628,8 @@ public final class EveExamRepository {
                 ? "overall"
                 : examIdOrOverall.trim();
         if (forceRefresh) {
-            invalidateSwrKey("leaderboard_" + target);
+            parsedMemoryCache.remove("leaderboard_" + target);
+            storage().invalidateLeaderboard(target);
         }
         withFreshToken(callback, token -> {
             EveExamModels.LeaderboardBundle bundle = fetchLeaderboardWithToken(target, token);
@@ -1685,7 +1693,7 @@ public final class EveExamRepository {
                 cacheObj.put("stats", rawStatsObj);
             }
             cacheObj.put("theme", theme.toJson());
-            putSwrJson("leaderboard_" + target, cacheObj.toString());
+            storage().saveLeaderboardJson(target, cacheObj.toString());
         } catch (Throwable t) {
             EveErrorReporter.report("EveExamRepository", "loadLeaderboard cache write failed", t);
         }
@@ -2716,7 +2724,8 @@ public final class EveExamRepository {
     private void applyPinnedIdsAndNotify(Set<String> pins) {
         Set<String> copy = pins != null ? Collections.unmodifiableSet(new HashSet<>(pins)) : Collections.emptySet();
         pinnedExamIds = copy;
-        savePinnedIdsCache(copy);
+        storage().savePinnedExamIds(copy);
+        storage().clearSyncVersion();
         EveExamModels.ExamCatalogResult prev = currentResult;
         if (prev != null && !prev.exams.isEmpty()) {
             List<EveExamModels.ExamSummary> baseSorted = new ArrayList<>(prev.exams.size());

@@ -199,13 +199,10 @@ final class EveAdminRepoCore {
         if (examId != null && !examId.trim().isEmpty()) {
             invalidateSwrKey("tests_" + examId.trim());
             invalidateSwrKey("topics_" + examId.trim());
-            EveLocalDiskCache.getInstance().invalidate("student_exam_tests_" + examId.trim());
         } else {
             invalidateSwrPrefix("tests_");
             invalidateSwrPrefix("topics_");
-            EveLocalDiskCache.getInstance().invalidatePrefix("student_exam_tests_");
         }
-        EveLocalDiskCache.getInstance().invalidate("student_catalog_v1");
         try {
             org.telegram.ui.eve.exams.EveExamRepository.getInstance().invalidateMemoryCachesOnAdminMutation(false);
         } catch (Throwable t) {

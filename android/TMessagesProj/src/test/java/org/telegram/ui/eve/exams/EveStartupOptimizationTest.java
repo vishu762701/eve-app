@@ -33,7 +33,9 @@ import org.telegram.ui.eve.auth.EveAuthManager;
 import org.telegram.ui.eve.auth.EveBackendClient;
 import org.telegram.ui.eve.auth.EveLocalDiskCache;
 import org.telegram.ui.eve.auth.EveUserProfile;
+import org.telegram.ui.eve.storage.EveStorage;
 
+import java.io.File;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -512,141 +514,142 @@ public class EveStartupOptimizationTest {
         ApplicationLoader.applicationContext = appContext;
         ApplicationLoader.applicationHandler = new Handler(Looper.getMainLooper());
 
-        JSONObject catalogJson = new JSONObject()
-                .put("exams", new JSONArray().put(new JSONObject()
-                        .put("id", "ex-ssc-1")
-                        .put("examName", "SSC CGL")
-                        .put("category", "SSC")
-                        .put("timeLimitMinutes", 60)
-                        .put("questionCount", 100)
-                        .put("publishMode", "live")))
-                .put("tests", new JSONArray())
-                .put("pins", new JSONArray());
-        EveLocalDiskCache.getInstance().put("student_catalog_v1", catalogJson.toString());
+        File tempDb = new File(appContext.getCacheDir(), "test_cold_open_eve_cache4.db");
+        if (tempDb.exists()) tempDb.delete();
+        EveStorage testStorage = EveStorage.createIsolatedForTest(0, tempDb);
+        try {
+            JSONArray examsArr = new JSONArray().put(new JSONObject()
+                    .put("id", "ex-ssc-1")
+                    .put("examName", "SSC CGL")
+                    .put("category", "SSC")
+                    .put("timeLimitMinutes", 60)
+                    .put("questionCount", 100)
+                    .put("publishMode", "live"));
+            testStorage.applySyncSnapshot("v1:cold", examsArr, new JSONArray(), new JSONArray(), new JSONArray(), new JSONArray());
 
-        EveExamRepository.BackendGateway noopGateway = new EveExamRepository.BackendGateway() {
-            @Override public EveBackendClient.AppConfigResult fetchPublicAppConfig() { return null; }
-            @Override public JSONObject getPublicJsonRoot(String path) { return new JSONObject(); }
-            @Override public JSONObject getJsonRoot(String path, String firebaseIdToken) { return new JSONObject(); }
-        };
+            EveExamRepository.BackendGateway noopGateway = new EveExamRepository.BackendGateway() {
+                @Override public EveBackendClient.AppConfigResult fetchPublicAppConfig() { return null; }
+                @Override public JSONObject getPublicJsonRoot(String path) { return new JSONObject(); }
+                @Override public JSONObject getJsonRoot(String path, String firebaseIdToken) { return new JSONObject(); }
+            };
 
-        EveExamRepository repo = new EveExamRepository(
-                new EveBackendClient(), noopGateway, false, cb -> cb.onComplete(null, ""));
-        assertFalse(repo.isDiskHydrated());
-        repo.hydrateFromDiskCache();
-        assertTrue(repo.isDiskHydrated());
-        // Calling hydrateFromDiskCache again is a single-flight no-op
-        repo.hydrateFromDiskCache();
-        EveExamModels.ExamCatalogResult hydrated = repo.getCurrentResult();
-        assertEquals(EveExamModels.LoadState.LOADED, hydrated.state);
-        assertEquals(1, hydrated.exams.size());
-        assertEquals("ex-ssc-1", hydrated.exams.get(0).id);
+            EveExamRepository repo = new EveExamRepository(
+                    new EveBackendClient(), noopGateway, false, cb -> cb.onComplete(null, ""), testStorage);
+            assertFalse(repo.isDiskHydrated());
+            repo.hydrateFromDiskCache();
+            assertTrue(repo.isDiskHydrated());
+            // Calling hydrateFromDiskCache again is a single-flight no-op
+            repo.hydrateFromDiskCache();
+            EveExamModels.ExamCatalogResult hydrated = repo.getCurrentResult();
+            assertEquals(EveExamModels.LoadState.LOADED, hydrated.state);
+            assertEquals(1, hydrated.exams.size());
+            assertEquals("ex-ssc-1", hydrated.exams.get(0).id);
 
-        // Equal ExamCatalogResult instances must not trigger redundant adapter updates
-        EveExamModels.ExamCatalogResult duplicate = new EveExamModels.ExamCatalogResult(
-                EveExamModels.LoadState.LOADED,
-                new ArrayList<>(hydrated.exams),
-                "");
-        java.lang.reflect.Method eqMethod = org.telegram.ui.DialogsActivity.class.getDeclaredMethod(
-                "areExamCatalogResultsEqual",
-                EveExamModels.ExamCatalogResult.class,
-                EveExamModels.ExamCatalogResult.class);
-        eqMethod.setAccessible(true);
-        assertTrue((Boolean) eqMethod.invoke(null, hydrated, duplicate));
-
-        EveLocalDiskCache.getInstance().invalidate("student_catalog_v1");
+            // Equal ExamCatalogResult instances must not trigger redundant adapter updates
+            EveExamModels.ExamCatalogResult duplicate = new EveExamModels.ExamCatalogResult(
+                    EveExamModels.LoadState.LOADED,
+                    new ArrayList<>(hydrated.exams),
+                    "");
+            java.lang.reflect.Method eqMethod = org.telegram.ui.DialogsActivity.class.getDeclaredMethod(
+                    "areExamCatalogResultsEqual",
+                    EveExamModels.ExamCatalogResult.class,
+                    EveExamModels.ExamCatalogResult.class);
+            eqMethod.setAccessible(true);
+            assertTrue((Boolean) eqMethod.invoke(null, hydrated, duplicate));
+        } finally {
+            testStorage.close();
+            if (tempDb.exists()) tempDb.delete();
+        }
     }
 
     @Test
     public void ensureCatalogHydratedSync_populatesCatalogImmediatelyAndLeaderboardUsesSingleHttpCall() throws Exception {
-        JSONObject catalogJson = new JSONObject()
-                .put("exams", new JSONArray().put(new JSONObject()
-                        .put("id", "ex-sync-1")
-                        .put("examName", "UPSC Prelims")
-                        .put("category", "UPSC")
-                        .put("timeLimitMinutes", 120)
-                        .put("questionCount", 100)
-                        .put("publishMode", "live")))
-                .put("tests", new JSONArray())
-                .put("pins", new JSONArray());
-        EveLocalDiskCache.getInstance().put("student_catalog_v1", catalogJson.toString());
+        File tempDb = new File(appContext.getCacheDir(), "test_sync_lb_eve_cache4.db");
+        if (tempDb.exists()) tempDb.delete();
+        EveStorage testStorage = EveStorage.createIsolatedForTest(0, tempDb);
+        try {
+            JSONArray examsArr = new JSONArray().put(new JSONObject()
+                    .put("id", "ex-sync-1")
+                    .put("examName", "UPSC Prelims")
+                    .put("category", "UPSC")
+                    .put("timeLimitMinutes", 120)
+                    .put("questionCount", 100)
+                    .put("publishMode", "live"));
+            testStorage.applySyncSnapshot("v1:sync", examsArr, new JSONArray(), new JSONArray(), new JSONArray(), new JSONArray());
 
-        List<String> requestedUrls = new ArrayList<>();
-        EveBackendClient client = new EveBackendClient("https://eve-backend.anyqueairdrop.workers.dev", (method, url, token, body) -> {
-            requestedUrls.add(url);
-            if (url.contains("/api/leaderboard?examId=overall") && url.contains("includeStats=1")) {
-                return new EveBackendClient.HttpResponse(200, "{"
-                        + "\"success\":true,"
-                        + "\"data\":[{\"userId\":\"u1\",\"examId\":\"overall\",\"examName\":\"Overall\",\"displayName\":\"Topper\",\"score\":98,\"total\":100,\"accuracy\":98,\"timestamp\":1000}],"
-                        + "\"stats\":{\"participants\":12,\"topperScore\":98,\"averageScore\":70,\"myRank\":3,\"myScore\":84,\"myPercentile\":81.8}"
-                        + "}");
+            List<String> requestedUrls = new ArrayList<>();
+            EveBackendClient client = new EveBackendClient("https://eve-backend.anyqueairdrop.workers.dev", (method, url, token, body) -> {
+                requestedUrls.add(url);
+                if (url.contains("/api/leaderboard?examId=overall") && url.contains("includeStats=1")) {
+                    return new EveBackendClient.HttpResponse(200, "{"
+                            + "\"success\":true,"
+                            + "\"data\":[{\"userId\":\"u1\",\"examId\":\"overall\",\"examName\":\"Overall\",\"displayName\":\"Topper\",\"score\":98,\"total\":100,\"accuracy\":98,\"timestamp\":1000}],"
+                            + "\"stats\":{\"participants\":12,\"topperScore\":98,\"averageScore\":70,\"myRank\":3,\"myScore\":84,\"myPercentile\":81.8}"
+                            + "}");
+                }
+                return new EveBackendClient.HttpResponse(404, "{}");
+            });
+
+            EveExamRepository repo = new EveExamRepository(
+                    client, null, false, cb -> cb.onComplete("jwt-test", ""), testStorage);
+            repo.ensureCatalogHydratedSync();
+            EveExamModels.ExamCatalogResult syncResult = repo.getCurrentResult();
+            assertEquals(EveExamModels.LoadState.LOADED, syncResult.state);
+            assertEquals(1, syncResult.exams.size());
+            assertEquals("ex-sync-1", syncResult.exams.get(0).id);
+
+            // Single-call leaderboard fetch (on worker thread like production) & immediate SQLite hydration
+            final EveExamModels.LeaderboardBundle[] fetchedRef = new EveExamModels.LeaderboardBundle[1];
+            final Exception[] fetchErr = new Exception[1];
+            Thread bgFetch = new Thread(() -> {
+                try {
+                    fetchedRef[0] = repo.fetchLeaderboardWithToken("overall", "jwt-test");
+                } catch (Exception e) {
+                    fetchErr[0] = e;
+                }
+            });
+            bgFetch.start();
+            bgFetch.join(5_000L);
+            if (fetchErr[0] != null) {
+                throw fetchErr[0];
             }
-            return new EveBackendClient.HttpResponse(404, "{}");
-        });
+            EveExamModels.LeaderboardBundle fetched = fetchedRef[0];
+            assertEquals(1, requestedUrls.size());
+            assertTrue(requestedUrls.get(0).contains("includeStats=1"));
+            assertNotNull(fetched);
+            assertEquals(1, fetched.entries.size());
+            assertNotNull(fetched.stats);
+            assertEquals(12, fetched.stats.participants);
+            assertEquals(Integer.valueOf(3), fetched.stats.myRank);
 
-        EveExamRepository repo = new EveExamRepository(
-                client, null, false, cb -> cb.onComplete("jwt-test", ""));
-        repo.ensureCatalogHydratedSync();
-        EveExamModels.ExamCatalogResult syncResult = repo.getCurrentResult();
-        assertEquals(EveExamModels.LoadState.LOADED, syncResult.state);
-        assertEquals(1, syncResult.exams.size());
-        assertEquals("ex-sync-1", syncResult.exams.get(0).id);
+            // Fresh repo reading from EveStorage on cold start must hydrate synchronously
+            EveExamRepository coldRepo = new EveExamRepository(
+                    client, null, false, cb -> cb.onComplete("jwt-test", ""), testStorage);
+            EveExamModels.LeaderboardBundle dbCached = coldRepo.getCachedLeaderboard("overall");
+            assertNotNull("Main-thread getCachedLeaderboard must hydrate synchronously from EveStorage", dbCached);
+            assertEquals(1, dbCached.entries.size());
+            assertNotNull(dbCached.stats);
+            assertEquals(Integer.valueOf(3), dbCached.stats.myRank);
 
-        // Single-call leaderboard fetch (on worker thread like production) & immediate main-thread SWR hydration
-        final EveExamModels.LeaderboardBundle[] fetchedRef = new EveExamModels.LeaderboardBundle[1];
-        final Exception[] fetchErr = new Exception[1];
-        Thread bgFetch = new Thread(() -> {
-            try {
-                fetchedRef[0] = repo.fetchLeaderboardWithToken("overall", "jwt-test");
-            } catch (Exception e) {
-                fetchErr[0] = e;
-            }
-        });
-        bgFetch.start();
-        bgFetch.join(5_000L);
-        if (fetchErr[0] != null) {
-            throw fetchErr[0];
+            // Theme update must preserve cached leaderboard for instant SWR instead of dropping to shimmer
+            coldRepo.onLeaderboardThemeUpdated(null, EveExamModels.LeaderboardTheme.EMPTY, true);
+            assertNotNull(coldRepo.getCachedLeaderboard("overall"));
+
+            // Parse & cache attempt sessions cleanly
+            java.util.Map<String, EveExamModels.AttemptSessionSummary> parsedSessions = EveExamRepository.parseAttemptSessions(
+                    new org.json.JSONArray().put(new org.json.JSONObject()
+                            .put("examId", "ex-sync-1__gt-1")
+                            .put("status", "PAUSED")
+                            .put("startedAt", 1000L)
+                            .put("timeLimitSeconds", 1800)
+                            .put("accumulatedActiveSeconds", 300)
+                            .put("updatedAt", 1300L)
+                            .put("clientAttemptId", "cid-sync")));
+            assertEquals(1, parsedSessions.size());
+            assertTrue(parsedSessions.get("ex-sync-1__gt-1").isPaused());
+        } finally {
+            testStorage.close();
+            if (tempDb.exists()) tempDb.delete();
         }
-        EveExamModels.LeaderboardBundle fetched = fetchedRef[0];
-        assertEquals(1, requestedUrls.size());
-        assertTrue(requestedUrls.get(0).contains("includeStats=1"));
-        assertNotNull(fetched);
-        assertEquals(1, fetched.entries.size());
-        assertNotNull(fetched.stats);
-        assertEquals(12, fetched.stats.participants);
-        assertEquals(Integer.valueOf(3), fetched.stats.myRank);
-
-        // Fresh repo reading from disk on main thread (with memoryCache cleared) must hydrate synchronously
-        Field diskMemField = EveLocalDiskCache.class.getDeclaredField("memoryCache");
-        diskMemField.setAccessible(true);
-        ((java.util.Map<?, ?>) diskMemField.get(EveLocalDiskCache.getInstance())).clear();
-
-        EveExamRepository coldRepo = new EveExamRepository(
-                client, null, false, cb -> cb.onComplete("jwt-test", ""));
-        EveExamModels.LeaderboardBundle diskCached = coldRepo.getCachedLeaderboard("overall");
-        assertNotNull("Main-thread getCachedLeaderboard must hydrate synchronously from disk SWR", diskCached);
-        assertEquals(1, diskCached.entries.size());
-        assertNotNull(diskCached.stats);
-        assertEquals(Integer.valueOf(3), diskCached.stats.myRank);
-
-        // Theme update must preserve disk-cached leaderboard for instant SWR instead of dropping to shimmer
-        coldRepo.onLeaderboardThemeUpdated(null, EveExamModels.LeaderboardTheme.EMPTY, true);
-        assertNotNull(coldRepo.getCachedLeaderboard("overall"));
-
-        // Parse & cache attempt sessions cleanly
-        java.util.Map<String, EveExamModels.AttemptSessionSummary> parsedSessions = EveExamRepository.parseAttemptSessions(
-                new org.json.JSONArray().put(new org.json.JSONObject()
-                        .put("examId", "ex-sync-1__gt-1")
-                        .put("status", "PAUSED")
-                        .put("startedAt", 1000L)
-                        .put("timeLimitSeconds", 1800)
-                        .put("accumulatedActiveSeconds", 300)
-                        .put("updatedAt", 1300L)
-                        .put("clientAttemptId", "cid-sync")));
-        assertEquals(1, parsedSessions.size());
-        assertTrue(parsedSessions.get("ex-sync-1__gt-1").isPaused());
-
-        EveLocalDiskCache.getInstance().invalidate("student_catalog_v1");
-        EveLocalDiskCache.getInstance().invalidate("student_leaderboard_overall");
     }
 }

@@ -17,7 +17,7 @@ PINNED_UPSTREAM_REVISION = "21f7d109da6ab3506c9e9577f98c6a38771ab335"
 VALID_MODES = {"VERBATIM", "CUT", "SHIM", "COMPOSED", "TRANSPLANT", "NEW", "REFERENCE"}
 
 EVE_UI_ROOT_REL = "android/TMessagesProj/src/main/java/org/telegram/ui/eve"
-EVE_UI_PACKAGES = ("admin", "auth", "exams", "media", "notifications", "polls", "premium", "rooms")
+EVE_UI_PACKAGES = ("admin", "auth", "exams", "media", "notifications", "polls", "premium", "rooms", "storage")
 TELEGRAM_SOURCE_ROOTS = (
     "android/TMessagesProj/src/main/java/org/telegram",
     "android/TMessagesProj_App/src/main/java/org/telegram",
@@ -28,6 +28,7 @@ ANDROID_JAVA_ROOTS = (
 )
 
 ALLOWED_ADMIN_SUPERCLASSES = {
+    "BaseController",
     "BaseFragment",
     "BottomSheet",
     "SimpleBottomSheet",
