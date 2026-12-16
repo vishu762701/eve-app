@@ -21,6 +21,23 @@ export interface RoomPushResult {
   skippedReason?: string;
 }
 
+export interface UserNotificationPushPayload {
+  userEmails: string[];
+  title: string;
+  body: string;
+  data?: Record<string, string>;
+  channelId?: string;
+}
+
+export interface UserNotificationPushResult {
+  attempted: number;
+  sent: number;
+  failed: number;
+  skipped: boolean;
+  skippedReason?: string;
+  notifiedEmails: string[];
+}
+
 interface ParsedServiceAccount {
   project_id: string;
   client_email: string;
@@ -160,6 +177,54 @@ export function buildPushPreviewText(text: string, mediaType?: string): string {
   }
 }
 
+async function sendFcmMessagesBatch(
+  sa: ParsedServiceAccount,
+  accessToken: string,
+  tokens: string[],
+  notification: { title: string; body: string },
+  data: Record<string, string>,
+  channelId: string,
+  fetchImpl: typeof fetch
+): Promise<boolean[]> {
+  const endpoint = `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(sa.project_id)}/messages:send`;
+  const outcomes = new Array<boolean>(tokens.length).fill(false);
+  const BATCH_SIZE = 20;
+  for (let i = 0; i < tokens.length; i += BATCH_SIZE) {
+    const chunk = tokens.slice(i, i + BATCH_SIZE);
+    const settled = await Promise.allSettled(
+      chunk.map(async (token) => {
+        const res = await fetchImpl(endpoint, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            message: {
+              token,
+              notification,
+              data,
+              android: {
+                priority: "high",
+                notification: {
+                  channel_id: channelId,
+                },
+              },
+            },
+          }),
+        });
+        if (!res.ok) {
+          throw new Error(`FCM HTTP ${res.status}`);
+        }
+      })
+    );
+    for (let j = 0; j < settled.length; j++) {
+      outcomes[i + j] = settled[j].status === "fulfilled";
+    }
+  }
+  return outcomes;
+}
+
 export async function dispatchRoomMessagePush(
   env: Pick<Env, "DB" | "FCM_SERVICE_ACCOUNT_JSON">,
   payload: RoomPushPayload,
@@ -219,54 +284,142 @@ export async function dispatchRoomMessagePush(
     return { attempted: tokens.length, sent: 0, failed: tokens.length, skippedReason: "oauth_failed" };
   }
 
-  const endpoint = `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(sa.project_id)}/messages:send`;
   const title = payload.roomTitle || "Announcements";
   const body = buildPushPreviewText(payload.previewText, payload.mediaType);
+  const outcomes = await sendFcmMessagesBatch(
+    sa,
+    accessToken,
+    tokens,
+    { title, body },
+    {
+      type: "eve_room_message",
+      roomId: payload.roomId,
+      msgId: String(payload.msgId),
+      mediaType: String(payload.mediaType || ""),
+    },
+    "eve_announcements",
+    fetchImpl
+  );
+  const sent = outcomes.filter(Boolean).length;
+  return { attempted: tokens.length, sent, failed: tokens.length - sent };
+}
+
+/**
+ * Send individual FCM HTTP v1 push notifications to specific users identified by email.
+ * Non-fatal: gracefully no-ops with `{ sent: 0, skipped: true }` if FCM or tokens are absent.
+ */
+export async function dispatchUserNotificationPush(
+  env: Partial<Pick<Env, "FCM_SERVICE_ACCOUNT_JSON">> | null | undefined,
+  db: D1Database,
+  payload: UserNotificationPushPayload,
+  fetchImpl: typeof fetch = fetch
+): Promise<UserNotificationPushResult> {
+  const normalizedEmails = Array.from(
+    new Set(
+      (payload.userEmails || [])
+        .map((email) => String(email || "").trim().toLowerCase())
+        .filter(Boolean)
+    )
+  );
+  if (normalizedEmails.length === 0) {
+    return { attempted: 0, sent: 0, failed: 0, skipped: true, skippedReason: "no_emails", notifiedEmails: [] };
+  }
+
+  const sa = parseServiceAccount(env?.FCM_SERVICE_ACCOUNT_JSON);
+  if (!sa) {
+    return { attempted: 0, sent: 0, failed: 0, skipped: true, skippedReason: "fcm_not_configured", notifiedEmails: [] };
+  }
+
+  const tokenToEmails = new Map<string, Set<string>>();
+  try {
+    const CHUNK_SIZE = 50;
+    for (let i = 0; i < normalizedEmails.length; i += CHUNK_SIZE) {
+      const chunk = normalizedEmails.slice(i, i + CHUNK_SIZE);
+      const placeholders = chunk.map(() => "?").join(", ");
+      const res = await db
+        .prepare(
+          `SELECT email, fcm_token
+           FROM users
+           WHERE LOWER(TRIM(email)) IN (${placeholders})
+             AND fcm_token IS NOT NULL AND fcm_token != ''
+             AND COALESCE(disabled, 0) = 0`
+        )
+        .bind(...chunk)
+        .all<{ email?: string; fcm_token?: string }>();
+      for (const row of res.results || []) {
+        const token = String(row?.fcm_token || "").trim();
+        const email = String(row?.email || "").trim().toLowerCase();
+        if (!token) continue;
+        let emailSet = tokenToEmails.get(token);
+        if (!emailSet) {
+          emailSet = new Set<string>();
+          tokenToEmails.set(token, emailSet);
+        }
+        if (email) emailSet.add(email);
+      }
+    }
+  } catch {
+    return { attempted: 0, sent: 0, failed: 0, skipped: true, skippedReason: "token_query_failed", notifiedEmails: [] };
+  }
+
+  const tokens = Array.from(tokenToEmails.keys());
+  if (tokens.length === 0) {
+    return { attempted: 0, sent: 0, failed: 0, skipped: true, skippedReason: "no_tokens", notifiedEmails: [] };
+  }
+
+  const accessToken = await getFcmAccessToken(sa, fetchImpl).catch(() => null);
+  if (!accessToken) {
+    return {
+      attempted: tokens.length,
+      sent: 0,
+      failed: tokens.length,
+      skipped: false,
+      skippedReason: "oauth_failed",
+      notifiedEmails: [],
+    };
+  }
+
+  const cleanTitle = String(payload.title || "EVE Update").trim().slice(0, 120) || "EVE Update";
+  const cleanBody = String(payload.body || "").trim().slice(0, 240);
+  const dataPayload: Record<string, string> = {};
+  if (payload.data) {
+    for (const [k, v] of Object.entries(payload.data)) {
+      if (k && v !== undefined && v !== null) {
+        dataPayload[k] = String(v);
+      }
+    }
+  }
+  const channelId = String(payload.channelId || "").trim() || "eve_exam_notifications";
+
+  const outcomes = await sendFcmMessagesBatch(
+    sa,
+    accessToken,
+    tokens,
+    { title: cleanTitle, body: cleanBody },
+    dataPayload,
+    channelId,
+    fetchImpl
+  );
 
   let sent = 0;
-  let failed = 0;
-  const BATCH_SIZE = 20;
-  for (let i = 0; i < tokens.length; i += BATCH_SIZE) {
-    const chunk = tokens.slice(i, i + BATCH_SIZE);
-    const settled = await Promise.allSettled(
-      chunk.map(async (token) => {
-        const res = await fetchImpl(endpoint, {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            message: {
-              token,
-              notification: { title, body },
-              data: {
-                type: "eve_room_message",
-                roomId: payload.roomId,
-                msgId: String(payload.msgId),
-                mediaType: String(payload.mediaType || ""),
-              },
-              android: {
-                priority: "high",
-                notification: {
-                  channel_id: "eve_announcements",
-                },
-              },
-            },
-          }),
-        });
-        if (!res.ok) {
-          throw new Error(`FCM HTTP ${res.status}`);
-        }
-      })
-    );
-    for (const item of settled) {
-      if (item.status === "fulfilled") sent++;
-      else failed++;
+  const notifiedEmailSet = new Set<string>();
+  for (let i = 0; i < outcomes.length; i++) {
+    if (outcomes[i]) {
+      sent++;
+      const emails = tokenToEmails.get(tokens[i]);
+      if (emails) {
+        for (const e of emails) notifiedEmailSet.add(e);
+      }
     }
   }
 
-  return { attempted: tokens.length, sent, failed };
+  return {
+    attempted: tokens.length,
+    sent,
+    failed: tokens.length - sent,
+    skipped: false,
+    notifiedEmails: Array.from(notifiedEmailSet),
+  };
 }
 
 export function resetFcmAccessTokenCacheForTests() {

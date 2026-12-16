@@ -977,7 +977,7 @@ export function createEveMcpServer(
     {
       title: "Triage or Auto-Fix Question Report",
       description:
-        "Resolve a student question report by either (a) fixing the underlying question (validated via parseAndValidateQuestions) and marking pending reports 'resolved' with resolutionNote ('fix_and_resolve'), (b) dismissing an invalid/technical report with a reason ('dismiss', status='dismissed'), or (c) deleting a bad question ('delete_question'). Always purges student edge cache and writes an admin audit entry.",
+        "Resolve a student question report by either (a) fixing the underlying question (validated via parseAndValidateQuestions) and marking pending reports 'resolved' with resolutionNote ('fix_and_resolve'), (b) dismissing an invalid/technical report with a reason ('dismiss', status='dismissed'), or (c) deleting a bad question ('delete_question'). Automatically sends individual FCM push notifications to reporting student(s) when notifyStudent !== false, purges student edge cache, and writes an admin audit entry.",
       inputSchema: {
         reportId: z.string().min(1).describe("Report ID from eve_list_reports."),
         action: z.enum(["fix_and_resolve", "dismiss", "delete_question"]),
@@ -992,6 +992,10 @@ export function createEveMcpServer(
           .optional()
           .describe("Dismissal or resolution reason (alias for resolutionNote)."),
         adminReply: z.string().max(500).optional().describe("Optional moderation note/reply."),
+        notifyStudent: z
+          .boolean()
+          .optional()
+          .describe("Send individual FCM push notification(s) to reporting student(s) (default true)."),
         ...McpQuestionPatchFields,
       },
     },
@@ -1000,7 +1004,7 @@ export function createEveMcpServer(
         if (!grantedScopes.has("mcp:admin.write")) {
           return formatInsufficientScopeError("mcp:admin.write");
         }
-        const result = await resolveReportForMcp(c.env.DB, args, actor);
+        const result = await resolveReportForMcp(c.env.DB, args, actor, c.env);
         await purgeStudentCatalogCache(c, ["/api/generated-tests", "/api/exams"]);
         return formatToolSuccess(result);
       } catch (err) {

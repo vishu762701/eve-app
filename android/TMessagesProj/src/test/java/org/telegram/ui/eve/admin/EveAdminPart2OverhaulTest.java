@@ -18,6 +18,7 @@ import org.telegram.ui.eve.exams.EveExamRepository;
 import org.telegram.ui.eve.exams.EveExamTestsFragment;
 import org.telegram.ui.eve.exams.EveTestResultFragment;
 
+import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -460,5 +461,50 @@ public class EveAdminPart2OverhaulTest {
                 "ex-syl-1", "SSC CGL", EveAdminExamPromptFragment.TEST_KIND_PYQ, "");
         assertTrue(pyqCmd.contains("PYQ"));
         assertTrue(pyqCmd.contains("testKind=\"pyq\""));
+    }
+
+    @Test
+    public void moderationInbox_defaultsToNewFilter_compactsRowsAndBuildsGeminiTriagePrompt() throws Exception {
+        EveAdminModerationInboxFragment fragment = new EveAdminModerationInboxFragment();
+        Field filterField = EveAdminModerationInboxFragment.class.getDeclaredField("statusFilter");
+        filterField.setAccessible(true);
+        assertEquals("new", filterField.get(fragment));
+
+        String longMultiLineQuestion = "Consider the following statements:\n"
+                + "1. Statement one with lots of extra details about the constitution.\n"
+                + "2. Statement two about parliamentary procedure and quorum rules.\n"
+                + "3. Statement three about judicial review in India.\n"
+                + "Which of the above statements is/are correct?";
+        EveAdminModels.ModerationInboxItem reportItem = new EveAdminModels.ModerationInboxItem(
+                "rep-1",
+                "report",
+                "new",
+                "SSC CGL • Wrong Answer • Extra long title segment that should stay compact on one line",
+                longMultiLineQuestion,
+                "Wrong Answer",
+                "Answer should be B",
+                "student.one@example.com",
+                "Student",
+                "q-123",
+                "ex-1",
+                "SSC CGL",
+                "",
+                1700000000000L);
+
+        String compactTitle = EveAdminModerationInboxFragment.buildCompactTitle(reportItem);
+        String compactSub = EveAdminModerationInboxFragment.buildCompactSubtitle(reportItem);
+        assertFalse(compactTitle.contains("\n"));
+        assertFalse(compactSub.contains("\n"));
+        assertTrue(compactTitle.length() <= 52);
+        assertTrue(compactSub.length() <= 84);
+        assertTrue(compactSub.contains("student.one@example.com"));
+        assertTrue(compactSub.endsWith("\u2026"));
+
+        String geminiPrompt = EveAdminModerationInboxFragment.buildFixAllReportsGeminiPrompt(4);
+        assertTrue(geminiPrompt.contains("Eveapp"));
+        assertTrue(geminiPrompt.contains("4 pending"));
+        assertTrue(geminiPrompt.contains("eve_list_reports"));
+        assertTrue(geminiPrompt.contains("eve_resolve_report"));
+        assertTrue(geminiPrompt.contains("notifyStudent=true"));
     }
 }

@@ -5,7 +5,11 @@ import { Hono } from "hono";
 import { authMiddleware } from "../src/middleware/authMiddleware.ts";
 import { roomRoutes } from "../src/routes/rooms.ts";
 import { promoteDueScheduledRoomMessages } from "../src/services/roomScheduler.ts";
-import { dispatchRoomMessagePush, resetFcmAccessTokenCacheForTests } from "../src/util/fcmPush.ts";
+import {
+  dispatchRoomMessagePush,
+  dispatchUserNotificationPush,
+  resetFcmAccessTokenCacheForTests,
+} from "../src/util/fcmPush.ts";
 import { isolatedD1 } from "./support/sqliteD1.mjs";
 
 const OWNER_EMAIL = "owner@eve.test";
@@ -976,4 +980,90 @@ test("EVE Rooms: Announcements strictly rejects non-admin students for stickers,
   form.set("file", new Blob([new Uint8Array([0x1f, 0x8b, 0x08, 0x00])], { type: "application/x-tgsticker" }), "sticker.tgs");
   const mpRes = await req("/api/rooms/announcements/media", { method: "POST", body: form });
   assert.equal(mpRes.status, 403);
+});
+
+test("FCM dispatchUserNotificationPush targets deduplicated active student tokens and gracefully skips when unconfigured", async () => {
+  const { sqlite, d1 } = isolatedD1();
+  const now = Date.now();
+  sqlite
+    .prepare(
+      `INSERT INTO users (id, email, display_name, created_at, last_active, fcm_token, disabled)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run("u1", "StudentOne@eve.app", "Student 1", now, now, "tok-user-1", 0);
+  sqlite
+    .prepare(
+      `INSERT INTO users (id, email, display_name, created_at, last_active, fcm_token, disabled)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run("u2", "studenttwo@eve.app", "Student 2", now, now, "tok-user-2", 0);
+  sqlite
+    .prepare(
+      `INSERT INTO users (id, email, display_name, created_at, last_active, fcm_token, disabled)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run("u3", "disabled@eve.app", "Disabled", now, now, "tok-disabled", 1);
+  sqlite
+    .prepare(
+      `INSERT INTO users (id, email, display_name, created_at, last_active, fcm_token, disabled)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run("u4", "notoken@eve.app", "No Token", now, now, "", 0);
+
+  // Graceful no-op when FCM_SERVICE_ACCOUNT_JSON is absent
+  const unconfigured = await dispatchUserNotificationPush(
+    { FCM_SERVICE_ACCOUNT_JSON: "" },
+    d1,
+    { userEmails: ["studentone@eve.app"], title: "Question Fixed", body: "Updated!" }
+  );
+  assert.equal(unconfigured.sent, 0);
+  assert.equal(unconfigured.skipped, true);
+
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const pem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+  const saJson = JSON.stringify({
+    project_id: "eve-mock-test",
+    client_email: "fcm@eve-mock-test.iam.gserviceaccount.com",
+    private_key: pem,
+  });
+
+  // Graceful no-op when targeted users have no active tokens
+  const noTokens = await dispatchUserNotificationPush(
+    { FCM_SERVICE_ACCOUNT_JSON: saJson },
+    d1,
+    { userEmails: ["disabled@eve.app", "notoken@eve.app"], title: "Test", body: "Body" }
+  );
+  assert.equal(noTokens.sent, 0);
+  assert.equal(noTokens.skipped, true);
+
+  resetFcmAccessTokenCacheForTests();
+  const fcmBodies = [];
+  const mockFetch = async (url, init) => {
+    if (String(url).includes("oauth2.googleapis.com/token")) {
+      return new Response(JSON.stringify({ access_token: "mock-oauth-user", expires_in: 3600 }), { status: 200 });
+    }
+    fcmBodies.push(JSON.parse(String(init?.body || "{}")));
+    return new Response(JSON.stringify({ name: "projects/eve-mock-test/messages/1" }), { status: 200 });
+  };
+
+  const sentRes = await dispatchUserNotificationPush(
+    { FCM_SERVICE_ACCOUNT_JSON: saJson },
+    d1,
+    {
+      userEmails: ["studentone@eve.app", "STUDENTONE@eve.app", "studenttwo@eve.app", "disabled@eve.app"],
+      title: "Question Fixed • SSC CGL",
+      body: "Answer key corrected.",
+      data: { type: "eve_report_resolution", reportId: "rep-1" },
+    },
+    mockFetch
+  );
+  assert.equal(sentRes.skipped, false);
+  assert.equal(sentRes.attempted, 2);
+  assert.equal(sentRes.sent, 2);
+  assert.equal(sentRes.failed, 0);
+  assert.deepEqual(sentRes.notifiedEmails.sort(), ["studentone@eve.app", "studenttwo@eve.app"]);
+  assert.equal(fcmBodies.length, 2);
+  assert.deepEqual(fcmBodies.map((b) => b.message.token).sort(), ["tok-user-1", "tok-user-2"]);
+  assert.equal(fcmBodies[0].message.notification.title, "Question Fixed • SSC CGL");
+  assert.equal(fcmBodies[0].message.data.reportId, "rep-1");
 });

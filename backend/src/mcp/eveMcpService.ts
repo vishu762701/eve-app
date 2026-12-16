@@ -29,6 +29,7 @@ import {
 } from "../types";
 import { prepareAdminAuditLog, runBatch } from "../util/auditLog";
 import { getTableColumns } from "../util/avatarMedia";
+import { dispatchUserNotificationPush } from "../util/fcmPush";
 import { PublishStatus, resolvePublishStatus } from "../util/publishMode";
 import {
   computeStoredSyllabusHash,
@@ -3068,12 +3069,95 @@ export interface McpResolveReportInput extends McpQuestionPatchInput {
   resolutionNote?: string;
   reason?: string;
   adminReply?: string;
+  notifyStudent?: boolean;
+}
+
+function stripExamDisplayName(raw?: string): string {
+  const plain = String(raw || "")
+    .replace(/<emoji\b[^>]*>[\s\S]*?<\/emoji>/gi, "")
+    .replace(/<emoji\b[^>]*\/>/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return plain || "EVE Exam";
+}
+
+async function notifyResolvedReportStudents(
+  env: Partial<Pick<Env, "FCM_SERVICE_ACCOUNT_JSON">> | null | undefined,
+  db: D1Database,
+  params: {
+    emails: string[];
+    action: McpResolveReportInput["action"];
+    examName: string;
+    examId: string;
+    reportId: string;
+    questionId: string;
+    note?: string;
+  },
+  fetchImpl?: typeof fetch
+): Promise<{ notificationsSent: number; notifiedCount: number }> {
+  const uniqueEmails = Array.from(
+    new Set(
+      (params.emails || [])
+        .map((e) => String(e || "").trim().toLowerCase())
+        .filter(Boolean)
+    )
+  );
+  if (uniqueEmails.length === 0) {
+    return { notificationsSent: 0, notifiedCount: 0 };
+  }
+  const examLabel = stripExamDisplayName(params.examName);
+  const title =
+    params.action === "dismiss"
+      ? `Report Reviewed • ${examLabel}`
+      : `Question Fixed • ${examLabel}`;
+  const cleanNote = String(params.note || "").trim();
+  const defaultBody =
+    params.action === "dismiss"
+      ? "Thanks for reporting! Our team reviewed this question and verified it is accurate."
+      : params.action === "delete_question"
+      ? "Thanks for reporting! The flagged question has been removed from this test."
+      : "Thanks for reporting! Your reported question has been reviewed and fixed.";
+  const body = cleanNote
+    ? (cleanNote.toLowerCase().startsWith("thanks")
+        ? cleanNote
+        : `Thanks for reporting! ${cleanNote}`).slice(0, 220)
+    : defaultBody;
+
+  try {
+    const pushRes = await dispatchUserNotificationPush(
+      env,
+      db,
+      {
+        userEmails: uniqueEmails,
+        title,
+        body,
+        data: {
+          type: "eve_report_resolution",
+          eve_type: "report_resolution",
+          reportId: params.reportId,
+          questionId: params.questionId,
+          examId: params.examId,
+          action: params.action,
+          status: params.action === "dismiss" ? "dismissed" : "resolved",
+        },
+      },
+      fetchImpl
+    );
+    return {
+      notificationsSent: pushRes.sent,
+      notifiedCount: pushRes.notifiedEmails.length,
+    };
+  } catch {
+    return { notificationsSent: 0, notifiedCount: 0 };
+  }
 }
 
 export async function resolveReportForMcp(
   db: D1Database,
   input: McpResolveReportInput,
-  actor?: AuthUser
+  actor?: AuthUser,
+  env?: Partial<Pick<Env, "FCM_SERVICE_ACCOUNT_JSON">> | null,
+  fetchImpl?: typeof fetch
 ) {
   const reportId = String(input.reportId || "").trim();
   if (!reportId) {
@@ -3099,6 +3183,8 @@ export async function resolveReportForMcp(
   const resolvedActor = resolveMcpActor(actor);
   const rawNote = input.resolutionNote ?? input.reason ?? input.adminReply;
   const note = rawNote !== undefined ? String(rawNote || "").trim().slice(0, 500) : undefined;
+  const shouldNotifyStudent = input.notifyStudent !== false;
+  const normalizedExamId = stripExamCompositePrefix(report.exam_id);
   const now = Date.now();
 
   const buildReportStatusUpdate = (
@@ -3154,6 +3240,23 @@ export async function resolveReportForMcp(
       throw new McpDomainError("DATABASE_ERROR", "Failed to dismiss report");
     }
 
+    const notifyStats = shouldNotifyStudent
+      ? await notifyResolvedReportStudents(
+          env,
+          db,
+          {
+            emails: report.student_email ? [report.student_email] : [],
+            action,
+            examName: report.exam_name,
+            examId: normalizedExamId,
+            reportId,
+            questionId: report.question_id,
+            note,
+          },
+          fetchImpl
+        )
+      : { notificationsSent: 0, notifiedCount: 0 };
+
     return {
       reportId,
       action,
@@ -3161,6 +3264,7 @@ export async function resolveReportForMcp(
       questionId: report.question_id,
       resolutionNote: note || "",
       resolvedReportsCount: 1,
+      ...notifyStats,
       mutatedStudentData: false,
     };
   }
@@ -3173,6 +3277,33 @@ export async function resolveReportForMcp(
       `Referenced question '${qId}' was not found`
     );
   }
+
+  const pendingReportsRes = shouldNotifyStudent
+    ? await db
+        .prepare("SELECT student_email FROM question_reports WHERE question_id = ? AND status = 'pending'")
+        .bind(qId)
+        .all<{ student_email?: string }>()
+    : { results: [] as Array<{ student_email?: string }> };
+  const pendingStudentEmails = (pendingReportsRes.results || [])
+    .map((r) => String(r?.student_email || "").trim())
+    .filter(Boolean);
+  const notifyPendingReporters = (resolvedCount: number) =>
+    shouldNotifyStudent && resolvedCount > 0 && pendingStudentEmails.length > 0
+      ? notifyResolvedReportStudents(
+          env,
+          db,
+          {
+            emails: pendingStudentEmails,
+            action,
+            examName: report.exam_name,
+            examId: loc.examId || normalizedExamId,
+            reportId,
+            questionId: qId,
+            note,
+          },
+          fetchImpl
+        )
+      : Promise.resolve({ notificationsSent: 0, notifiedCount: 0 });
 
   if (action === "fix_and_resolve") {
     if (!hasAnyQuestionPatchField(input)) {
@@ -3231,6 +3362,8 @@ export async function resolveReportForMcp(
       if (results[0]?.meta?.changes !== 1 || results[2]?.meta?.changes !== 1) {
         throw new McpDomainError("DATABASE_ERROR", "Failed to apply bank question fix");
       }
+      const resolvedReportsCount = Number(results[1]?.meta?.changes || 0);
+      const notifyStats = await notifyPendingReporters(resolvedReportsCount);
       return {
         reportId,
         action,
@@ -3239,7 +3372,8 @@ export async function resolveReportForMcp(
         sourceType: "bank" as const,
         examId: loc.examId,
         resolutionNote: note || "",
-        resolvedReportsCount: Number(results[1]?.meta?.changes || 0),
+        resolvedReportsCount,
+        ...notifyStats,
         question: validated,
         mutatedStudentData: true,
       };
@@ -3296,6 +3430,8 @@ export async function resolveReportForMcp(
       throw new McpDomainError("DATABASE_ERROR", "Failed to apply generated test question fix");
     }
 
+    const resolvedReportsCount = Number(results[1]?.meta?.changes || 0);
+    const notifyStats = await notifyPendingReporters(resolvedReportsCount);
     return {
       reportId,
       action,
@@ -3306,7 +3442,8 @@ export async function resolveReportForMcp(
       sourceType: "generated_test" as const,
       examId: loc.examId,
       resolutionNote: note || "",
-      resolvedReportsCount: Number(results[1]?.meta?.changes || 0),
+      resolvedReportsCount,
+      ...notifyStats,
       question: validated,
       mutatedStudentData: true,
     };
@@ -3337,6 +3474,8 @@ export async function resolveReportForMcp(
     if (results[0]?.meta?.changes !== 1 || results[2]?.meta?.changes !== 1) {
       throw new McpDomainError("DATABASE_ERROR", "Failed to delete flagged bank question");
     }
+    const resolvedReportsCount = Number(results[1]?.meta?.changes || 0);
+    const notifyStats = await notifyPendingReporters(resolvedReportsCount);
     return {
       reportId,
       action,
@@ -3345,7 +3484,8 @@ export async function resolveReportForMcp(
       sourceType: "bank" as const,
       examId: loc.examId,
       resolutionNote: note || "",
-      resolvedReportsCount: Number(results[1]?.meta?.changes || 0),
+      resolvedReportsCount,
+      ...notifyStats,
       mutatedStudentData: true,
     };
   }
@@ -3389,6 +3529,8 @@ export async function resolveReportForMcp(
     throw new McpDomainError("DATABASE_ERROR", "Failed to remove flagged test question");
   }
 
+  const resolvedReportsCount = Number(results[1]?.meta?.changes || 0);
+  const notifyStats = await notifyPendingReporters(resolvedReportsCount);
   return {
     reportId,
     action,
@@ -3398,7 +3540,8 @@ export async function resolveReportForMcp(
     sourceType: "generated_test" as const,
     examId: loc.examId,
     resolutionNote: note || "",
-    resolvedReportsCount: Number(results[1]?.meta?.changes || 0),
+    resolvedReportsCount,
+    ...notifyStats,
     mutatedStudentData: true,
   };
 }

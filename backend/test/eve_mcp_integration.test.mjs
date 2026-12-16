@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { generateKeyPairSync } from "node:crypto";
 import { Hono } from "hono";
 import workerMod from "../src/index.ts";
 const worker = workerMod.default ?? workerMod;
@@ -7,6 +8,7 @@ import { examRoutes } from "../src/routes/exams.ts";
 import { generatedTestRoutes } from "../src/routes/generatedTests.ts";
 import { adminExamsOverhaulRoutes } from "../src/routes/admin/adminExamsOverhaul.ts";
 import { syncOfficialSyllabusForMcp } from "../src/mcp/eveMcpService.ts";
+import { resetFcmAccessTokenCacheForTests } from "../src/util/fcmPush.ts";
 import {
   computeStoredSyllabusHash,
   validateOfficialSyllabusUrl,
@@ -1799,4 +1801,186 @@ test("Official syllabus URL tracking, SHA-256 hash updates, and eve_sync_officia
   assert.equal(getExamRes.status, 200);
   const getExamJson = await getExamRes.json();
   assert.equal(getExamJson.data.officialSyllabusUrl, "https://ssc.gov.in/revised-2026.pdf");
+});
+
+test("eve_resolve_report dispatches deduplicated individual FCM pushes and stays non-fatal when FCM fails or is unconfigured", async () => {
+  const { sqlite, d1 } = isolatedD1();
+  const exam = seedExamAndAdmins(sqlite, {
+    id: "exam-notify-1",
+    exam_name: "SSC CGL Tier 1",
+  });
+  const now = Date.now();
+
+  sqlite
+    .prepare(
+      `INSERT INTO questions (
+        id, exam_id, question_text, option_a, option_b, option_c, option_d,
+        correct_answer, explanation, topic
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run("q-notify-1", exam.id, "2 + 2 = ?", "3", "4", "5", "6", "A", "Wrong key initially.", "Maths");
+  sqlite
+    .prepare(
+      `INSERT INTO questions (
+        id, exam_id, question_text, option_a, option_b, option_c, option_d,
+        correct_answer, explanation, topic
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run("q-notify-2", exam.id, "Capital of France?", "Paris", "Lyon", "Nice", "Lille", "A", "Paris.", "GK");
+
+  sqlite
+    .prepare(
+      `INSERT INTO users (id, email, display_name, created_at, last_active, fcm_token, disabled)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run("stu-1", "s1@eve.app", "Student 1", now, now, "fcm-tok-s1", 0);
+  sqlite
+    .prepare(
+      `INSERT INTO users (id, email, display_name, created_at, last_active, fcm_token, disabled)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run("stu-2", "s2@eve.app", "Student 2", now, now, "fcm-tok-s2", 0);
+  sqlite
+    .prepare(
+      `INSERT INTO users (id, email, display_name, created_at, last_active, fcm_token, disabled)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run("stu-3", "s3@eve.app", "Student 3", now, now, "fcm-tok-s3", 0);
+
+  // Two reports from s1@eve.app and one from s2@eve.app on the same question
+  sqlite
+    .prepare(
+      `INSERT INTO question_reports (
+        id, question_id, exam_id, exam_name, question_text, reason, comment,
+        student_id, student_email, timestamp, status, report_type
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'content')`
+    )
+    .run("rep-n-1", "q-notify-1", exam.id, exam.exam_name, "2 + 2 = ?", "Wrong Answer", "Should be B", "stu-1", "s1@eve.app", now);
+  sqlite
+    .prepare(
+      `INSERT INTO question_reports (
+        id, question_id, exam_id, exam_name, question_text, reason, comment,
+        student_id, student_email, timestamp, status, report_type
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'content')`
+    )
+    .run("rep-n-1b", "q-notify-1", exam.id, exam.exam_name, "2 + 2 = ?", "Wrong Answer", "Duplicate report", "stu-1", "s1@eve.app", now + 1);
+  sqlite
+    .prepare(
+      `INSERT INTO question_reports (
+        id, question_id, exam_id, exam_name, question_text, reason, comment,
+        student_id, student_email, timestamp, status, report_type
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'content')`
+    )
+    .run("rep-n-1c", "q-notify-1", exam.id, exam.exam_name, "2 + 2 = ?", "Wrong Answer", "Option B is 4", "stu-2", "s2@eve.app", now + 2);
+
+  sqlite
+    .prepare(
+      `INSERT INTO question_reports (
+        id, question_id, exam_id, exam_name, question_text, reason, comment,
+        student_id, student_email, timestamp, status, report_type
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'technical')`
+    )
+    .run("rep-n-2", "q-notify-2", exam.id, exam.exam_name, "Capital of France?", "Display glitch", "Font looked small", "stu-3", "s3@eve.app", now + 3);
+  sqlite
+    .prepare(
+      `INSERT INTO question_reports (
+        id, question_id, exam_id, exam_name, question_text, reason, comment,
+        student_id, student_email, timestamp, status, report_type
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'technical')`
+    )
+    .run("rep-n-3", "q-notify-2", exam.id, exam.exam_name, "Capital of France?", "Other", "Opt-out test", "stu-3", "s3@eve.app", now + 4);
+
+  // 1. Without FCM_SERVICE_ACCOUNT_JSON: dismiss still succeeds cleanly with 0 notifications
+  const unconfiguredEnv = makeEnv(d1, { FCM_SERVICE_ACCOUNT_JSON: "" });
+  const dismissUnconf = await callMcpTool(unconfiguredEnv, "eve_resolve_report", {
+    reportId: "rep-n-3",
+    action: "dismiss",
+    reason: "Verified on device.",
+  });
+  assert.equal(dismissUnconf.isError, false);
+  assert.equal(dismissUnconf.data.status, "dismissed");
+  assert.equal(dismissUnconf.data.notificationsSent, 0);
+  assert.equal(dismissUnconf.data.notifiedCount, 0);
+
+  // 2. With FCM configured: fix_and_resolve notifies s1 & s2 once each (deduplicated!)
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const pem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+  const saJson = JSON.stringify({
+    project_id: "eve-mcp-fcm",
+    client_email: "fcm@eve-mcp-fcm.iam.gserviceaccount.com",
+    private_key: pem,
+  });
+  const fcmEnv = makeEnv(d1, { FCM_SERVICE_ACCOUNT_JSON: saJson });
+
+  const originalFetch = globalThis.fetch;
+  const sentPayloads = [];
+  let failFcm = false;
+  resetFcmAccessTokenCacheForTests();
+  globalThis.fetch = async (url, init) => {
+    const u = String(url);
+    if (u.includes("oauth2.googleapis.com/token")) {
+      return new Response(JSON.stringify({ access_token: "mock-mcp-fcm-token", expires_in: 3600 }), { status: 200 });
+    }
+    if (u.includes("fcm.googleapis.com/v1/")) {
+      if (failFcm) {
+        return new Response("FCM down", { status: 500 });
+      }
+      sentPayloads.push(JSON.parse(String(init?.body || "{}")));
+      return new Response(JSON.stringify({ name: "projects/eve-mcp-fcm/messages/99" }), { status: 200 });
+    }
+    return originalFetch(url, init);
+  };
+
+  try {
+    const fixRes = await callMcpTool(fcmEnv, "eve_resolve_report", {
+      reportId: "rep-n-1",
+      action: "fix_and_resolve",
+      correctAnswer: "B",
+      explanation: "2 + 2 = 4 (Option B).",
+      resolutionNote: "Answer key corrected to B.",
+    });
+    assert.equal(fixRes.isError, false);
+    assert.equal(fixRes.data.resolvedReportsCount, 3);
+    assert.equal(fixRes.data.notificationsSent, 2);
+    assert.equal(fixRes.data.notifiedCount, 2);
+    assert.deepEqual(sentPayloads.map((p) => p.message.token).sort(), ["fcm-tok-s1", "fcm-tok-s2"]);
+    assert.equal(sentPayloads[0].message.notification.title, "Question Fixed • SSC CGL Tier 1");
+    assert.match(sentPayloads[0].message.notification.body, /Answer key corrected to B/);
+
+    // 3. notifyStudent: false skips push even when FCM is configured
+    const beforeCount = sentPayloads.length;
+    const dismissOptOut = await callMcpTool(fcmEnv, "eve_resolve_report", {
+      reportId: "rep-n-2",
+      action: "dismiss",
+      reason: "Display verified.",
+      notifyStudent: false,
+    });
+    assert.equal(dismissOptOut.isError, false);
+    assert.equal(dismissOptOut.data.notificationsSent, 0);
+    assert.equal(dismissOptOut.data.notifiedCount, 0);
+    assert.equal(sentPayloads.length, beforeCount);
+
+    // 4. Non-fatal when FCM HTTP fails on delete_question
+    sqlite
+      .prepare(
+        `INSERT INTO question_reports (
+          id, question_id, exam_id, exam_name, question_text, reason, comment,
+          student_id, student_email, timestamp, status, report_type
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'content')`
+      )
+      .run("rep-n-del", "q-notify-2", exam.id, exam.exam_name, "Capital of France?", "Broken", "Delete", "stu-3", "s3@eve.app", now + 5);
+    failFcm = true;
+    const delRes = await callMcpTool(fcmEnv, "eve_resolve_report", {
+      reportId: "rep-n-del",
+      action: "delete_question",
+      resolutionNote: "Removed outdated question.",
+    });
+    assert.equal(delRes.isError, false);
+    assert.equal(delRes.data.status, "resolved");
+    assert.equal(delRes.data.notificationsSent, 0);
+    assert.equal(delRes.data.notifiedCount, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+    resetFcmAccessTokenCacheForTests();
+  }
 });

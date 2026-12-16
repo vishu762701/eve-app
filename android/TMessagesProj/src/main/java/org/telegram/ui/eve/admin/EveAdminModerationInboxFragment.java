@@ -8,6 +8,7 @@ import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.LinearLayout;
+import android.widget.TextView;
 
 import androidx.annotation.Nullable;
 
@@ -47,6 +48,7 @@ public class EveAdminModerationInboxFragment extends BaseFragment {
     private static final int MENU_SEARCH = 1;
     private static final int MENU_FILTER = 2;
     private static final int ID_RETRY = 101;
+    private static final int ID_FIX_ALL_WITH_GEMINI = 102;
     private static final int BASE_ITEM_ID = 1000;
 
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
@@ -55,7 +57,7 @@ public class EveAdminModerationInboxFragment extends BaseFragment {
 
     private List<EveAdminModels.ModerationInboxItem> items = Collections.emptyList();
     private final List<EveAdminModels.ModerationInboxItem> filtered = new ArrayList<>();
-    private String statusFilter = "all";
+    private String statusFilter = "new";
     private String kindFilter = "all";
     private String searchQuery = "";
     private boolean loading = true;
@@ -240,12 +242,19 @@ public class EveAdminModerationInboxFragment extends BaseFragment {
             if (!loading && items.isEmpty() && !errorText.isEmpty()) {
                 chrome.showErrorState("Couldn't Load Moderation Inbox", errorText, this::reload);
             } else if (!loading && errorText.isEmpty() && filtered.isEmpty()) {
+                boolean hasFilter = !"all".equals(statusFilter) || !"all".equals(kindFilter);
                 chrome.showEmptyState(
                         "Moderation Inbox Clear",
-                        "No flagged reports or student feedback match this filter.",
+                        "new".equals(statusFilter)
+                                ? "No pending reports or student feedback right now."
+                                : "No flagged reports or student feedback match this filter.",
                         StickerEmptyView.STICKER_TYPE_SEARCH,
-                        null,
-                        null);
+                        hasFilter ? "Show All Items" : null,
+                        hasFilter ? () -> {
+                            statusFilter = "all";
+                            kindFilter = "all";
+                            reload();
+                        } : null);
             } else {
                 chrome.hideEmptyState();
             }
@@ -271,6 +280,17 @@ public class EveAdminModerationInboxFragment extends BaseFragment {
             return;
         }
 
+        int pendingReports = countPendingReports();
+        if (pendingReports > 0) {
+            list.add(CompactSettingCellFactory.of(
+                    ID_FIX_ALL_WITH_GEMINI,
+                    IconBackgroundColors.BLUE_ALT.top, IconBackgroundColors.BLUE_ALT.bottom,
+                    R.drawable.msg_bot,
+                    "Fix All with Gemini",
+                    pendingReports + (pendingReports == 1 ? " pending report" : " pending reports") + " • Copy triage command & open Gemini",
+                    "Gemini"));
+        }
+
         if (filtered.isEmpty()) {
             list.add(UItem.asHeader("Unified Moderation Inbox"));
             list.add(UItem.asShadow("No flagged reports or student feedback match this filter."));
@@ -285,25 +305,125 @@ public class EveAdminModerationInboxFragment extends BaseFragment {
                     ? IconBackgroundColors.GREEN
                     : (inProgress ? IconBackgroundColors.BLUE : IconBackgroundColors.ORANGE_DEEP);
             int iconRes = item.isReport() ? R.drawable.msg_report : R.drawable.settings_ask;
-            StringBuilder sub = new StringBuilder();
-            sub.append(item.isReport() ? "Report" : "Feedback");
-            if (!TextUtils.isEmpty(item.studentEmail)) sub.append(" • ").append(item.studentEmail);
-            if (!TextUtils.isEmpty(item.snippet)) sub.append(" • ").append(item.snippet);
-            if (!TextUtils.isEmpty(item.adminReply)) sub.append(" • Reply: ").append(item.adminReply);
 
-            list.add(SettingsActivity.SettingCell.Factory.of(
+            list.add(CompactSettingCellFactory.of(
                     BASE_ITEM_ID + i,
                     bg.top, bg.bottom,
                     iconRes,
-                    !TextUtils.isEmpty(item.title) ? item.title : (item.isReport() ? "Flagged Report" : "Feedback"),
-                    sub.toString(),
+                    buildCompactTitle(item),
+                    buildCompactSubtitle(item),
                     formatStatusLabel(item.status)));
         }
+    }
+
+    private int countPendingReports() {
+        int count = 0;
+        for (EveAdminModels.ModerationInboxItem item : items) {
+            if (item != null && item.isReport() && !"resolved".equalsIgnoreCase(item.status)) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private void triggerFixAllWithGemini() {
+        String command = buildFixAllReportsGeminiPrompt(countPendingReports());
+        AndroidUtilities.addToClipboard(command);
+        BulletinFactory.of(this).createSimpleBulletin(
+                R.raw.contact_check,
+                "Gemini triage command copied — paste in Gemini chat").show();
+        EveAdminExamPromptFragment.launchGeminiAppOrWeb(getParentActivity());
+    }
+
+    public static String buildFixAllReportsGeminiPrompt(int pendingReportCount) {
+        StringBuilder cmd = new StringBuilder();
+        cmd.append("Triage and fix all pending Eveapp student question reports");
+        if (pendingReportCount > 0) {
+            cmd.append(" (").append(pendingReportCount).append(" pending)");
+        }
+        cmd.append(" using EVE MCP.\n");
+        cmd.append("1. Call eve_list_reports(status=\"pending\") to inspect all open reports and hydrated questions.\n");
+        cmd.append("2. For valid content, answer-key, explanation, or translation errors, call eve_resolve_report(action=\"fix_and_resolve\", notifyStudent=true) with the corrected fields and a clear resolutionNote (or action=\"delete_question\" if unfixable); dismiss invalid/technical reports via action=\"dismiss\" with a polite reason.\n");
+        cmd.append("3. Confirm student FCM notifications were sent (notifyStudent=true) and summarize all fixed, deleted, and dismissed reports.");
+        return cmd.toString();
+    }
+
+    static String compactSingleLine(@Nullable String raw, int maxChars) {
+        if (raw == null) return "";
+        String normalized = raw.replace('\r', ' ').replace('\n', ' ').replace('\t', ' ')
+                .replaceAll("\\s{2,}", " ").trim();
+        if (maxChars <= 0 || normalized.length() <= maxChars) {
+            return normalized;
+        }
+        if (maxChars == 1) {
+            return "\u2026";
+        }
+        return normalized.substring(0, maxChars - 1).trim() + "\u2026";
+    }
+
+    public static String buildCompactTitle(@Nullable EveAdminModels.ModerationInboxItem item) {
+        if (item == null) return "Moderation Item";
+        String plainTitle = EveAnimatedEmojiHelper.stripMarkupToPlainText(item.title);
+        if (TextUtils.isEmpty(plainTitle)) {
+            plainTitle = item.isReport() ? "Flagged Report" : "Feedback";
+        }
+        return compactSingleLine(plainTitle, 52);
+    }
+
+    public static String buildCompactSubtitle(@Nullable EveAdminModels.ModerationInboxItem item) {
+        if (item == null) return "";
+        String email = item.studentEmail != null ? item.studentEmail.trim() : "";
+        String name = item.studentName != null ? item.studentName.trim() : "";
+        String reporter;
+        if (!name.isEmpty() && !"Student".equalsIgnoreCase(name) && !name.equalsIgnoreCase(email)) {
+            reporter = compactSingleLine(name, 22);
+        } else if (!email.isEmpty()) {
+            reporter = compactSingleLine(email, 28);
+        } else {
+            reporter = item.isReport() ? "Report" : "Feedback";
+        }
+
+        String rawPreview = !TextUtils.isEmpty(item.snippet)
+                ? item.snippet
+                : (!TextUtils.isEmpty(item.comment) ? item.comment : item.reason);
+        String cleanPreview = compactSingleLine(EveAnimatedEmojiHelper.stripMarkupToPlainText(rawPreview), 54);
+        if (cleanPreview.isEmpty()) {
+            return reporter;
+        }
+        return compactSingleLine(reporter + " \u2022 " + cleanPreview, 84);
+    }
+
+    private static String buildFullDetailMessage(EveAdminModels.ModerationInboxItem item) {
+        StringBuilder msg = new StringBuilder();
+        if (!TextUtils.isEmpty(item.studentEmail)) {
+            msg.append("Reporter: ").append(item.studentEmail.trim());
+        } else if (!TextUtils.isEmpty(item.studentName)) {
+            msg.append("Reporter: ").append(item.studentName.trim());
+        }
+        if (!TextUtils.isEmpty(item.reason)) {
+            if (msg.length() > 0) msg.append("\n");
+            msg.append("Reason: ").append(item.reason.trim());
+        }
+        String primary = !TextUtils.isEmpty(item.snippet) ? item.snippet.trim() : "";
+        String note = !TextUtils.isEmpty(item.comment) ? item.comment.trim() : "";
+        if (!primary.isEmpty()) {
+            if (msg.length() > 0) msg.append("\n\n");
+            msg.append(primary);
+        }
+        if (!note.isEmpty() && !note.equals(primary)) {
+            if (msg.length() > 0) msg.append("\n\n");
+            msg.append("Student note: ").append(note);
+        }
+        return msg.toString();
     }
 
     private void onClick(UItem item, View view, int position, float x, float y) {
         if (item.id == ID_RETRY) {
             reload();
+            return;
+        }
+        if (item.id == ID_FIX_ALL_WITH_GEMINI) {
+            triggerFixAllWithGemini();
             return;
         }
         int idx = item.id - BASE_ITEM_ID;
@@ -382,12 +502,20 @@ public class EveAdminModerationInboxFragment extends BaseFragment {
 
         AlertDialog.Builder builder = new AlertDialog.Builder(activity, rp);
         builder.setTitle(item.isReport() ? "Moderate Flagged Report" : "Reply to Student Feedback");
-        builder.setMessage(!TextUtils.isEmpty(item.snippet) ? item.snippet : item.comment);
+        builder.setMessage(buildFullDetailMessage(item));
         builder.setView(container);
         builder.setPositiveButton("Save & Resolve", (d, w) -> {
             String reply = replyInput.getText() != null ? replyInput.getText().toString().trim() : "";
             updateItem(item, "resolved", reply);
         });
+        if (item.isReport() && !TextUtils.isEmpty(item.questionId)) {
+            builder.setNeutralButton("Fix Question", (d, w) -> {
+                EveAdminModels.QuestionReportItem legacy = new EveAdminModels.QuestionReportItem(
+                        item.id, item.questionId, item.examName, item.snippet,
+                        item.reason, item.comment, item.studentEmail, item.status, item.timestamp);
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminFlaggedQuestionFixFragment(legacy, this::reload));
+            });
+        }
         builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
         AlertDialog dialog = builder.create();
         modHolder[0] = dialog;
@@ -465,5 +593,77 @@ public class EveAdminModerationInboxFragment extends BaseFragment {
         if ("resolved".equalsIgnoreCase(status)) return "Resolved";
         if ("new".equalsIgnoreCase(status)) return "New";
         return "All";
+    }
+
+    /**
+     * Compact 2-line (1 title + 1 subtitle) SettingCell wrapper that enforces single-line
+     * ellipsization so multi-statement question snippets never expand rows into 10-line walls.
+     */
+    private static final class CompactSettingCellFactory extends UItem.UItemFactory<SettingsActivity.SettingCell> {
+        static {
+            setup(new CompactSettingCellFactory());
+        }
+
+        @Override
+        public SettingsActivity.SettingCell createView(
+                Context context,
+                RecyclerListView listView,
+                int currentAccount,
+                int classGuid,
+                Theme.ResourcesProvider resourcesProvider) {
+            SettingsActivity.SettingCell cell = new SettingsActivity.SettingCell(context, resourcesProvider);
+            for (int c = 0; c < cell.getChildCount(); c++) {
+                View child = cell.getChildAt(c);
+                if (child instanceof LinearLayout) {
+                    LinearLayout textLayout = (LinearLayout) child;
+                    for (int t = 0; t < textLayout.getChildCount(); t++) {
+                        View tvView = textLayout.getChildAt(t);
+                        if (tvView instanceof TextView) {
+                            TextView tv = (TextView) tvView;
+                            tv.setSingleLine(true);
+                            tv.setMaxLines(1);
+                            tv.setEllipsize(TextUtils.TruncateAt.END);
+                        }
+                    }
+                }
+            }
+            return cell;
+        }
+
+        @Override
+        public void bindView(
+                View view,
+                UItem item,
+                boolean divider,
+                UniversalAdapter adapter,
+                UniversalRecyclerView listView) {
+            int iconColorTop = (int) item.longValue;
+            int iconColorBottom = (int) (item.longValue >>> 32);
+            ((SettingsActivity.SettingCell) view).set(
+                    iconColorTop,
+                    iconColorBottom,
+                    item.iconResId,
+                    item.text,
+                    item.subtext,
+                    item.textValue);
+        }
+
+        static UItem of(
+                int id,
+                int iconColorTop,
+                int iconColorBottom,
+                int icon,
+                CharSequence title,
+                CharSequence subtitle,
+                CharSequence value) {
+            final UItem item = UItem.ofFactory(CompactSettingCellFactory.class);
+            item.id = id;
+            item.iconResId = icon;
+            item.text = title;
+            item.subtext = subtitle;
+            item.textValue = value;
+            item.longValue = ((long) iconColorBottom << 32) | (iconColorTop & 0xFFFFFFFFL);
+            return item;
+        }
     }
 }
