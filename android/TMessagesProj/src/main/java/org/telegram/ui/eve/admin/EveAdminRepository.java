@@ -293,6 +293,10 @@ public final class EveAdminRepository {
         exams.updateExamSyllabusOutline(token, examId, syllabusOutline);
     }
 
+    public JSONObject updateOfficialSyllabusUrl(String token, String examId, @Nullable String officialSyllabusUrl) throws EveBackendClient.BackendException {
+        return exams.updateOfficialSyllabusUrl(token, examId, officialSyllabusUrl);
+    }
+
     public void updateExamDifficulty(String token, String examId, String aiDifficulty) throws EveBackendClient.BackendException {
         exams.updateExamDifficulty(token, examId, aiDifficulty);
     }

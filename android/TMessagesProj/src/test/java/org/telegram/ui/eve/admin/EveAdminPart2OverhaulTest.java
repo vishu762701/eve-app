@@ -397,4 +397,68 @@ public class EveAdminPart2OverhaulTest {
                 "att-2", "ex1__full1", "RAS", "RAS", "RAS", 1.0, 1, 1, 0, 0, 100L, 60, 1, strongAnswers);
         assertNull(EveTestResultFragment.findWeakestPracticeTarget(strongResult, tests));
     }
+
+    @Test
+    public void officialSyllabusTracking_parsesPreservesValidatesAndBuildsGeminiCommands() throws Exception {
+        JSONArray examArr = new JSONArray().put(new JSONObject()
+                .put("id", "ex-syl-1")
+                .put("examName", "SSC CGL")
+                .put("category", "SSC")
+                .put("timeLimitMinutes", 60)
+                .put("questionCount", 100)
+                .put("testNumber", "Test 5")
+                .put("negativeMarkingText", "0.5")
+                .put("publishMode", "live")
+                .put("aiLanguage", "bilingual")
+                .put("aiDifficulty", "medium")
+                .put("officialSyllabusUrl", "https://ssc.gov.in/cgl-syllabus.pdf")
+                .put("syllabusHash", "abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890")
+                .put("syllabusCheckedAt", 1700000000000L));
+        List<EveAdminModels.AdminExamItem> exams = EveAdminExamModels.parseExamList(examArr);
+        assertEquals(1, exams.size());
+        EveAdminModels.AdminExamItem item = exams.get(0);
+        assertEquals("https://ssc.gov.in/cgl-syllabus.pdf", item.officialSyllabusUrl);
+        assertEquals("abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890", item.syllabusHash);
+        assertEquals(1700000000000L, item.syllabusCheckedAtMs);
+
+        EveAdminModels.AdminExamItem preserved = item.withDifficulty("hard").withAiSettings("Prompt", "english", "hard");
+        assertEquals("https://ssc.gov.in/cgl-syllabus.pdf", preserved.officialSyllabusUrl);
+        assertEquals(item.syllabusHash, preserved.syllabusHash);
+
+        EveAdminModels.AdminExamItem updated = item.withOfficialSyllabus("https://ssc.gov.in/new.pdf", "12345678abcd", 1710000000000L);
+        assertEquals("https://ssc.gov.in/new.pdf", updated.officialSyllabusUrl);
+        assertEquals("12345678abcd", updated.syllabusHash);
+        assertEquals(1710000000000L, updated.syllabusCheckedAtMs);
+
+        assertTrue(EveAdminExamsRepository.isValidOfficialSyllabusUrl(""));
+        assertTrue(EveAdminExamsRepository.isValidOfficialSyllabusUrl("https://ssc.gov.in/cgl.pdf"));
+        assertTrue(EveAdminExamsRepository.isValidOfficialSyllabusUrl("http://example.org/syllabus"));
+        assertFalse(EveAdminExamsRepository.isValidOfficialSyllabusUrl("ftp://example.org/syllabus"));
+        assertFalse(EveAdminExamsRepository.isValidOfficialSyllabusUrl("https://user:pass@example.org/syllabus"));
+        assertFalse(EveAdminExamsRepository.isValidOfficialSyllabusUrl("not a valid url"));
+
+        assertTrue(EveAdminExamDetailFragment.formatOfficialSyllabusSubtitle(null).contains("Not configured"));
+        String configuredSub = EveAdminExamDetailFragment.formatOfficialSyllabusSubtitle(updated);
+        assertTrue(configuredSub.contains("https://ssc.gov.in/new.pdf"));
+        assertTrue(configuredSub.contains("SHA 12345678"));
+
+        String fullCmd = EveAdminExamPromptFragment.buildGeminiTestCommand(
+                "ex-syl-1", "SSC CGL", EveAdminExamPromptFragment.TEST_KIND_FULL, "https://ssc.gov.in/new.pdf");
+        assertTrue(fullCmd.contains("Full Mock"));
+        assertTrue(fullCmd.contains("eve_sync_official_syllabus(examId=\"ex-syl-1\")"));
+        assertTrue(fullCmd.contains("https://ssc.gov.in/new.pdf"));
+        assertTrue(fullCmd.contains("testKind=\"full\""));
+
+        String topicCmd = EveAdminExamPromptFragment.buildGeminiTestCommand(
+                "ex-syl-1", "SSC CGL", EveAdminExamPromptFragment.TEST_KIND_TOPIC, "");
+        assertTrue(topicCmd.contains("Topic-Wise"));
+        assertTrue(topicCmd.contains("eve_get_exam_generation_context(examId=\"ex-syl-1\")"));
+        assertTrue(topicCmd.contains("eve_list_topics"));
+        assertTrue(topicCmd.contains("testKind=\"topic\""));
+
+        String pyqCmd = EveAdminExamPromptFragment.buildGeminiTestCommand(
+                "ex-syl-1", "SSC CGL", EveAdminExamPromptFragment.TEST_KIND_PYQ, "");
+        assertTrue(pyqCmd.contains("PYQ"));
+        assertTrue(pyqCmd.contains("testKind=\"pyq\""));
+    }
 }

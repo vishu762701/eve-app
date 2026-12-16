@@ -4,6 +4,8 @@
 
 import { AssetStorage } from "../storage";
 import { Env, ExamRow } from "../types";
+import { getTableColumns } from "./avatarMedia";
+import { computeStoredSyllabusHash } from "./syllabusSync";
 
 export interface PdfExtractionResult {
   text: string;
@@ -232,6 +234,7 @@ export async function ingestStoredSyllabusPdfLocally(
   exam: ExamRow
 ): Promise<{
   syllabusOutline: string;
+  syllabusHash: string;
   extractedChars: number;
   method: PdfExtractionResult["method"] | "no_pdf" | "storage_unavailable";
   updated: boolean;
@@ -241,6 +244,7 @@ export async function ingestStoredSyllabusPdfLocally(
   if (!storageRef) {
     return {
       syllabusOutline: String(exam.syllabus_outline || ""),
+      syllabusHash: String(exam.syllabus_hash || ""),
       extractedChars: 0,
       method: "no_pdf",
       updated: false,
@@ -252,6 +256,7 @@ export async function ingestStoredSyllabusPdfLocally(
   if (!obj || !obj.body || obj.body.byteLength === 0) {
     return {
       syllabusOutline: String(exam.syllabus_outline || ""),
+      syllabusHash: String(exam.syllabus_hash || ""),
       extractedChars: 0,
       method: "storage_unavailable",
       updated: false,
@@ -261,11 +266,20 @@ export async function ingestStoredSyllabusPdfLocally(
 
   const result = await extractTextFromPdfBytes(obj.body);
   if (result.extractedChars >= 40) {
-    await env.DB.prepare("UPDATE exams SET syllabus_outline = ? WHERE id = ?")
-      .bind(result.text, exam.id)
-      .run();
+    const examCols = await getTableColumns(env.DB, "exams");
+    const syllabusHash = await computeStoredSyllabusHash(String(exam.syllabus || ""), result.text);
+    if (examCols.has("syllabus_hash")) {
+      await env.DB.prepare("UPDATE exams SET syllabus_outline = ?, syllabus_hash = ? WHERE id = ?")
+        .bind(result.text, syllabusHash, exam.id)
+        .run();
+    } else {
+      await env.DB.prepare("UPDATE exams SET syllabus_outline = ? WHERE id = ?")
+        .bind(result.text, exam.id)
+        .run();
+    }
     return {
       syllabusOutline: result.text,
+      syllabusHash,
       extractedChars: result.extractedChars,
       method: result.method,
       updated: true,
@@ -275,6 +289,7 @@ export async function ingestStoredSyllabusPdfLocally(
 
   return {
     syllabusOutline: String(exam.syllabus_outline || ""),
+    syllabusHash: String(exam.syllabus_hash || ""),
     extractedChars: result.extractedChars,
     method: "sparse",
     updated: false,

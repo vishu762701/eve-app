@@ -98,7 +98,7 @@ test('migration 0053_mcp_oauth21.sql is recognized as pending before deployment 
   const { db: preDb, input: preInput } = fixture(beforeIdx);
   try {
     const preReport = assessPreflight(preInput);
-    assert.deepEqual(preReport.pending, ['0053_mcp_oauth21.sql']);
+    assert.deepEqual(preReport.pending, local.slice(beforeIdx));
     // Drift: OAuth table created out-of-band before 0053 is recorded must fail preflight
     preDb.exec('CREATE TABLE mcp_oauth_clients (client_id TEXT PRIMARY KEY)');
     assert.throws(() => assessPreflight({ ...preInput, schema: preDb.prepare(schemaSql).all() }), /0053_mcp_oauth21\.sql/);
@@ -194,9 +194,14 @@ test('OAuth index preflight validates critical unique, family, and lookup indexe
     // Real SQLite DDL test: table built without UNIQUE on access_token_hash fails
     const badSqlDb = new DatabaseSync(':memory:');
     try {
-      for (const name of local.slice(0, local.length - 1)) badSqlDb.exec(readFileSync(new URL(name, dir), 'utf8'));
-      const orig0053 = readFileSync(new URL('0053_mcp_oauth21.sql', dir), 'utf8');
-      badSqlDb.exec(orig0053.replace('access_token_hash TEXT NOT NULL UNIQUE,', 'access_token_hash TEXT NOT NULL,'));
+      for (const name of local) {
+        const sql = readFileSync(new URL(name, dir), 'utf8');
+        badSqlDb.exec(
+          name === '0053_mcp_oauth21.sql'
+            ? sql.replace('access_token_hash TEXT NOT NULL UNIQUE,', 'access_token_hash TEXT NOT NULL,')
+            : sql
+        );
+      }
       assert.throws(
         () => assessPreflight({
           local,

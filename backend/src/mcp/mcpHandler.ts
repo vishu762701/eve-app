@@ -24,6 +24,7 @@ import {
   McpDomainError,
   publishTestForMcp,
   resolveReportForMcp,
+  syncOfficialSyllabusForMcp,
   unpublishTestForMcp,
   updateExamPromptForMcp,
   updateExamSyllabusForMcp,
@@ -801,6 +802,11 @@ export function createEveMcpServer(
         publishMode: z.enum(["live", "draft", "paused", "inherit"]).optional(),
         syllabus: z.string().max(10000).optional(),
         syllabusOutline: z.string().max(4000).optional(),
+        officialSyllabusUrl: z
+          .string()
+          .max(1024)
+          .optional()
+          .describe("Official public syllabus URL (PDF or webpage) to track and verify changes."),
       },
     },
     async (args) => {
@@ -822,11 +828,16 @@ export function createEveMcpServer(
     {
       title: "Update Exam Syllabus",
       description:
-        "Update an exam's syllabus and/or syllabusOutline in D1, purge student edge cache, and record an audit log.",
+        "Update an exam's syllabus, syllabusOutline, and/or officialSyllabusUrl in D1 (recomputing syllabus_hash and syllabus_checked_at), purge student edge cache, and record an audit log.",
       inputSchema: {
         examId: z.string().min(1).describe("Target EVE exam ID."),
         syllabus: z.string().max(10000).optional().describe("Exam syllabus summary text."),
         syllabusOutline: z.string().max(4000).optional().describe("Structured unit/topic outline."),
+        officialSyllabusUrl: z
+          .string()
+          .max(1024)
+          .optional()
+          .describe("Official syllabus webpage or PDF URL (http:// or https://, or empty to clear)."),
       },
     },
     async (args) => {
@@ -836,6 +847,41 @@ export function createEveMcpServer(
         }
         const result = await updateExamSyllabusForMcp(c.env.DB, args, actor);
         await purgeStudentCatalogCache(c, ["/api/exams", "/api/generated-tests"]);
+        return formatToolSuccess(result);
+      } catch (err) {
+        return formatToolError(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    "eve_sync_official_syllabus",
+    {
+      title: "Sync Official Exam Syllabus & Detect Changes",
+      description:
+        "Safely fetch the exam's officialSyllabusUrl (PDF via local extractor or webpage stripped to normalized text, 5MB / 10s cap), compute deterministic SHA-256 hash, compare against stored syllabusHash, and unless applyUpdate=false persist updated syllabus, syllabusHash, and syllabusCheckedAt into D1.",
+      inputSchema: {
+        examId: z.string().min(1).describe("Target EVE exam ID."),
+        officialSyllabusUrl: z
+          .string()
+          .max(1024)
+          .optional()
+          .describe("Optional override/new public official syllabus URL (PDF or webpage)."),
+        applyUpdate: z
+          .boolean()
+          .optional()
+          .describe("Persist updated syllabus, hash, and checkedAt in D1 (default true). Set false to check-only."),
+      },
+    },
+    async (args) => {
+      try {
+        if (!grantedScopes.has("mcp:admin.write")) {
+          return formatInsufficientScopeError("mcp:admin.write");
+        }
+        const result = await syncOfficialSyllabusForMcp(c.env.DB, args, actor);
+        if (result.applied) {
+          await purgeStudentCatalogCache(c, ["/api/exams", "/api/generated-tests"]);
+        }
         return formatToolSuccess(result);
       } catch (err) {
         return formatToolError(err);
@@ -870,6 +916,11 @@ export function createEveMcpServer(
         customPromptNotes: z.string().max(4000).optional(),
         syllabus: z.string().max(10000).optional(),
         syllabusOutline: z.string().max(4000).optional(),
+        officialSyllabusUrl: z
+          .string()
+          .max(1024)
+          .optional()
+          .describe("Official syllabus webpage or PDF URL (http:// or https://)."),
       },
     },
     async (args) => {

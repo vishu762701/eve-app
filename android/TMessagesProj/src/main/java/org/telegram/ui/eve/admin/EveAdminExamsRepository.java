@@ -340,6 +340,36 @@ public final class EveAdminExamsRepository {
         core.invalidateExamAndTestCaches(examId);
     }
 
+    public static boolean isValidOfficialSyllabusUrl(@Nullable String rawUrl) {
+        if (rawUrl == null) return true;
+        String trimmed = rawUrl.trim();
+        if (trimmed.isEmpty()) return true;
+        String lower = trimmed.toLowerCase(Locale.US);
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
+            return false;
+        }
+        try {
+            java.net.URI uri = java.net.URI.create(trimmed);
+            String host = uri.getHost();
+            return host != null && !host.trim().isEmpty() && uri.getUserInfo() == null;
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    public JSONObject updateOfficialSyllabusUrl(String token, String examId, @Nullable String officialSyllabusUrl)
+            throws EveBackendClient.BackendException {
+        String cleanUrl = officialSyllabusUrl != null ? officialSyllabusUrl.trim() : "";
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("officialSyllabusUrl", cleanUrl);
+        } catch (JSONException ignored) {
+        }
+        JSONObject root = core.client.putJsonRoot("/api/exams/" + EveAdminRepoCore.encode(examId), token, payload);
+        core.invalidateExamAndTestCaches(examId);
+        return root != null ? root.optJSONObject("data") : null;
+    }
+
     public void updateExamDifficulty(String token, String examId, String aiDifficulty) throws EveBackendClient.BackendException {
         JSONObject payload = new JSONObject();
         try {

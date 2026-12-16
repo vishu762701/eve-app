@@ -6,6 +6,11 @@ const worker = workerMod.default ?? workerMod;
 import { examRoutes } from "../src/routes/exams.ts";
 import { generatedTestRoutes } from "../src/routes/generatedTests.ts";
 import { adminExamsOverhaulRoutes } from "../src/routes/admin/adminExamsOverhaul.ts";
+import { syncOfficialSyllabusForMcp } from "../src/mcp/eveMcpService.ts";
+import {
+  computeStoredSyllabusHash,
+  validateOfficialSyllabusUrl,
+} from "../src/util/syllabusSync.ts";
 import {
   resolveEffectiveDifficulty,
   resolveTopicProgressiveDifficulty,
@@ -355,6 +360,7 @@ test("MCP auth: fails closed when unconfigured, rejects missing/wrong secret and
     "eve_manage_topics",
     "eve_publish_test",
     "eve_resolve_report",
+    "eve_sync_official_syllabus",
     "eve_unpublish_test",
     "eve_update_exam_prompt",
     "eve_update_exam_syllabus",
@@ -1660,4 +1666,137 @@ test("MCP + Admin HTTP testKind parity ('full' | 'topic' | 'pyq'): upload, list 
   const changed = studentTestsJson.data.find((t) => t.id === upFull.data.testId);
   assert.equal(changed.testKind, "pyq");
   assert.equal(changed.topicId, "");
+});
+
+test("Official syllabus URL tracking, SHA-256 hash updates, and eve_sync_official_syllabus change detection", async () => {
+  assert.equal(validateOfficialSyllabusUrl("").valid, true);
+  assert.equal(validateOfficialSyllabusUrl("https://ssc.gov.in/syllabus.pdf").valid, true);
+  assert.equal(validateOfficialSyllabusUrl("http://localhost:8787/syl").valid, false);
+  assert.equal(validateOfficialSyllabusUrl("http://127.0.0.1/syl").valid, false);
+  assert.equal(validateOfficialSyllabusUrl("ftp://example.com/syl.pdf").valid, false);
+  assert.equal(validateOfficialSyllabusUrl("https://user:pass@example.com/syl.pdf").valid, false);
+
+  const { sqlite, d1 } = isolatedD1();
+  const exam = seedExamAndAdmins(sqlite, {
+    id: "exam-syl-sync",
+    exam_name: "SSC MTS Official",
+    syllabus: "",
+    syllabus_outline: "",
+  });
+  const env = makeEnv(d1);
+
+  // eve_sync_official_syllabus is advertised in MCP tools/list
+  const listReq = new Request("https://eve.example.com/mcp", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${MCP_SECRET}`,
+      "Content-Type": "application/json",
+      Accept: "application/json, text/event-stream",
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 91, method: "tools/list", params: {} }),
+  });
+  const listRes = await worker.fetch(listReq, env);
+  assert.equal(listRes.status, 200);
+  const listJson = await listRes.json();
+  assert.ok(listJson.result.tools.some((t) => t.name === "eve_sync_official_syllabus"));
+
+  // Update via eve_update_exam_syllabus stores officialSyllabusUrl + syllabusHash + syllabusCheckedAt
+  const updSyl = await callMcpTool(env, "eve_update_exam_syllabus", {
+    examId: exam.id,
+    syllabus: "Reasoning, Numerical Ability, General Awareness",
+    officialSyllabusUrl: "https://ssc.gov.in/mts-syllabus.html",
+  });
+  assert.equal(updSyl.isError, false);
+  assert.equal(updSyl.data.officialSyllabusUrl, "https://ssc.gov.in/mts-syllabus.html");
+  assert.equal(updSyl.data.syllabusHash.length, 64);
+  assert.ok(updSyl.data.syllabusCheckedAt > 0);
+  const expectedSeedHash = await computeStoredSyllabusHash("Reasoning, Numerical Ability, General Awareness", "");
+  assert.equal(updSyl.data.syllabusHash, expectedSeedHash);
+
+  // Generation context + list expose officialSyllabusUrl, syllabusHash, syllabusCheckedAt
+  const ctx = await callMcpTool(env, "eve_get_exam_generation_context", { examId: exam.id });
+  assert.equal(ctx.isError, false);
+  assert.equal(ctx.data.officialSyllabusUrl, "https://ssc.gov.in/mts-syllabus.html");
+  assert.equal(ctx.data.syllabusHash, expectedSeedHash);
+  assert.match(ctx.data.workflowNotice, /eve_sync_official_syllabus/);
+
+  const examListMcp = await callMcpTool(env, "eve_list_exams", {});
+  const listed = examListMcp.data.exams.find((e) => e.id === exam.id);
+  assert.equal(listed.officialSyllabusUrl, "https://ssc.gov.in/mts-syllabus.html");
+  assert.equal(listed.syllabusHash, expectedSeedHash);
+
+  // Mocked HTML sync detects change -> applies -> second sync reports changed=false
+  const htmlV1 = `<!doctype html><html><head><title>Syllabus</title><style>body{color:red}</style></head>
+    <body><h1>Official SSC MTS Syllabus</h1><script>alert(1)</script>
+    <p>Part I: Numerical Ability and Mathematical Ability.</p>
+    <p>Part II: General Awareness and English Language.</p></body></html>`;
+  const mockFetchV1 = async () =>
+    new Response(htmlV1, { status: 200, headers: { "Content-Type": "text/html; charset=utf-8" } });
+
+  const sync1 = await syncOfficialSyllabusForMcp(d1, { examId: exam.id }, undefined, mockFetchV1);
+  assert.equal(sync1.changed, true);
+  assert.equal(sync1.applied, true);
+  assert.equal(sync1.contentKind, "html");
+  assert.equal(sync1.previousHash, expectedSeedHash);
+  assert.equal(sync1.newHash.length, 64);
+  assert.doesNotMatch(sync1.syllabus, /alert\(1\)/);
+  assert.match(sync1.syllabus, /Official SSC MTS Syllabus/);
+
+  const sync2 = await syncOfficialSyllabusForMcp(d1, { examId: exam.id }, undefined, mockFetchV1);
+  assert.equal(sync2.changed, false);
+  assert.equal(sync2.previousHash, sync1.newHash);
+  assert.equal(sync2.newHash, sync1.newHash);
+
+  // Changed page with applyUpdate=false leaves D1 syllabusHash unchanged
+  const htmlV2 = `<html><body><h1>Official SSC MTS Syllabus 2026</h1>
+    <p>Added Section: Data Interpretation & Coding-Decoding fundamentals.</p></body></html>`;
+  const mockFetchV2 = async () =>
+    new Response(htmlV2, { status: 200, headers: { "Content-Type": "text/html" } });
+
+  const drySync = await syncOfficialSyllabusForMcp(
+    d1,
+    { examId: exam.id, applyUpdate: false },
+    undefined,
+    mockFetchV2
+  );
+  assert.equal(drySync.changed, true);
+  assert.equal(drySync.applied, false);
+  assert.notEqual(drySync.newHash, sync1.newHash);
+  assert.equal(sqlite.prepare("SELECT syllabus_hash FROM exams WHERE id = ?").get(exam.id).syllabus_hash, sync1.newHash);
+
+  // Failed remote HTTP status rejects cleanly
+  const mockFail = async () => new Response("Not Found", { status: 404 });
+  await assert.rejects(
+    () => syncOfficialSyllabusForMcp(d1, { examId: exam.id }, undefined, mockFail),
+    (err) => err?.code === "SYLLABUS_FETCH_FAILED"
+  );
+
+  // HTTP PUT /api/exams/:id updates & validates officialSyllabusUrl cleanly
+  const adminApp = buildAuthenticatedRouteApp(d1, {
+    uid: "own-1",
+    email: "owner@eve.app",
+    displayName: "Owner",
+    isAdmin: true,
+    emailVerified: true,
+  });
+  const badHttpUrlRes = await adminApp.request(`http://localhost/api/exams/${exam.id}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ officialSyllabusUrl: "http://127.0.0.1/secret" }),
+  });
+  assert.equal(badHttpUrlRes.status, 400);
+
+  const okHttpUrlRes = await adminApp.request(`http://localhost/api/exams/${exam.id}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ officialSyllabusUrl: "https://ssc.gov.in/revised-2026.pdf" }),
+  });
+  assert.equal(okHttpUrlRes.status, 200);
+  const okJson = await okHttpUrlRes.json();
+  assert.equal(okJson.data.officialSyllabusUrl, "https://ssc.gov.in/revised-2026.pdf");
+
+  const getExamRes = await adminApp.request(`http://localhost/api/exams/${exam.id}`);
+  assert.equal(getExamRes.status, 200);
+  const getExamJson = await getExamRes.json();
+  assert.equal(getExamJson.data.officialSyllabusUrl, "https://ssc.gov.in/revised-2026.pdf");
 });

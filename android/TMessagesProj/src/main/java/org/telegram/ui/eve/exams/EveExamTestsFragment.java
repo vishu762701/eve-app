@@ -49,6 +49,7 @@ import org.telegram.ui.Components.UniversalRecyclerView;
 import org.telegram.ui.SettingsActivity;
 import org.telegram.ui.eve.admin.EveAdminConfig;
 import org.telegram.ui.eve.admin.EveAdminExamDetailFragment;
+import org.telegram.ui.eve.admin.EveAdminExamPromptFragment;
 import org.telegram.ui.eve.admin.EveAdminModels;
 import org.telegram.ui.eve.admin.EveAdminRepository;
 import org.telegram.ui.eve.admin.EveAdminUiChrome;
@@ -85,6 +86,7 @@ public class EveExamTestsFragment extends BaseFragment {
     private static final int SUB_DOWNLOAD_SYLLABUS = 105;
     private static final int SUB_MANAGE_EXAM = 106;
     private static final int SUB_ASSEMBLE_BANK = 108;
+    private static final int SUB_CREATE_WITH_GEMINI = 109;
 
     public static final int TEST_FILTER_ALL = 0;
     public static final int TEST_FILTER_FULL = 1;
@@ -453,6 +455,21 @@ public class EveExamTestsFragment extends BaseFragment {
                             openExamAdminDetail();
                         } else if (id == SUB_ASSEMBLE_BANK) {
                             assembleTestFromBankNow();
+                        } else if (id == SUB_CREATE_WITH_GEMINI) {
+                            String examId = exam != null ? exam.id : "";
+                            String examName = exam != null ? exam.examName : "";
+                            String officialUrl = "";
+                            EveAdminModels.DashboardSnapshot snap = EveAdminRepository.getInstance().getCachedSnapshot();
+                            if (snap != null && !TextUtils.isEmpty(examId)) {
+                                for (EveAdminModels.AdminExamItem item : snap.exams) {
+                                    if (item != null && examId.equals(item.id)) {
+                                        officialUrl = item.officialSyllabusUrl;
+                                        break;
+                                    }
+                                }
+                            }
+                            EveAdminExamPromptFragment.showCreateTestWithGeminiSheet(
+                                    EveExamTestsFragment.this, examId, examName, officialUrl);
                         }
                     }
                 },
@@ -517,6 +534,7 @@ public class EveExamTestsFragment extends BaseFragment {
             SimpleActionBarMenu menu = simpleActionBar.createMenu();
             if (examAdmin) {
                 adminAddItem = menu.addItem(MENU_ADMIN_ADD, R.drawable.msg_add, getResourceProvider());
+                adminAddItem.addSubItem(SUB_CREATE_WITH_GEMINI, R.drawable.msg_bot, "Create Test with Gemini");
                 adminAddItem.addSubItem(SUB_MANAGE_EXAM, R.drawable.msg_settings, "Manage Exam");
                 adminAddItem.addSubItem(SUB_ASSEMBLE_BANK, R.drawable.msg_list, "Assemble from Question Bank");
             }

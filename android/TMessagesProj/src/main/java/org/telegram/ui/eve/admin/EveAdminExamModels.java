@@ -92,7 +92,10 @@ public final class EveAdminExamModels {
                     o.optInt("topicConsecutiveGenFailures", o.optInt("topic_consecutive_gen_failures", 0)),
                     EveAdminSystemModels.clean(o, "lastFullGeneratedDate", EveAdminSystemModels.clean(o, "last_full_generated_date", "")),
                     EveAdminSystemModels.clean(o, "lastTopicGeneratedDate", EveAdminSystemModels.clean(o, "last_topic_generated_date", "")),
-                    o.optLong("lastManualGeneratedAt", o.optLong("last_manual_generated_at", 0L))
+                    o.optLong("lastManualGeneratedAt", o.optLong("last_manual_generated_at", 0L)),
+                    EveAdminSystemModels.clean(o, "officialSyllabusUrl", EveAdminSystemModels.clean(o, "official_syllabus_url", "")),
+                    EveAdminSystemModels.clean(o, "syllabusHash", EveAdminSystemModels.clean(o, "syllabus_hash", "")),
+                    o.optLong("syllabusCheckedAt", o.optLong("syllabus_checked_at", 0L))
             ));
         }
         return out;

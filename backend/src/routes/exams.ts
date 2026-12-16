@@ -27,6 +27,7 @@ import { getAdminPermissions } from "../auth";
 import { normalizeDiscoveredTopics, normalizeTestKind, parseAndValidateQuestions, parseNegativeMarking } from "../util/questionValidation";
 import { GeneratedTestRow } from "../types";
 import { extractTextFromPdfBytes } from "../util/pdfText";
+import { computeStoredSyllabusHash, validateOfficialSyllabusUrl } from "../util/syllabusSync";
 
 export { parseNegativeMarking };
 
@@ -223,6 +224,9 @@ function mapExamRow(
     displayOrder: Number(row.display_order || 0),
     easyEveryNTests: Number(row.easy_every_n_tests || 0),
     syllabusOutline: String(row.syllabus_outline || ""),
+    officialSyllabusUrl: String(row.official_syllabus_url || ""),
+    syllabusHash: String(row.syllabus_hash || ""),
+    syllabusCheckedAt: Number(row.syllabus_checked_at || 0),
     leaderboardTheme: normalizeLeaderboardTheme(row.leaderboard_theme),
     ...(emojiPlacement ? { emoji: emojiPlacement } : {}),
   };
@@ -425,6 +429,16 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
   if (syllabusOutline.length > 4000) {
     return c.json({ success: false, error: "syllabusOutline cannot exceed 4000 characters" }, 400);
   }
+  const syllabusText = String(body.syllabus ?? "").trim();
+  if (syllabusText.length > 10_000) {
+    return c.json({ success: false, error: "syllabus cannot exceed 10000 characters" }, 400);
+  }
+  const officialUrlCheck = validateOfficialSyllabusUrl(body.officialSyllabusUrl ?? body.official_syllabus_url);
+  if (!officialUrlCheck.valid) {
+    return c.json({ success: false, error: officialUrlCheck.error || "Invalid officialSyllabusUrl" }, 400);
+  }
+  const officialSyllabusUrl = officialUrlCheck.url;
+  const initialSyllabusHash = await computeStoredSyllabusHash(syllabusText, syllabusOutline);
   const timezone = String(body.timezone || "Asia/Kolkata").trim();
   const rawAiPrompt = body.aiPrompt !== undefined ? String(body.aiPrompt).trim() : "";
   const rawGenPrompt = body.generationPrompt !== undefined ? String(body.generationPrompt).trim() : "";
@@ -512,11 +526,14 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
   const examCols = await getTableColumns(db, "exams");
   const hasEasyCycleCol = examCols.has("easy_every_n_tests");
   const hasSyllabusOutlineCol = examCols.has("syllabus_outline");
+  const hasOfficialSyllabusUrlCol = examCols.has("official_syllabus_url");
+  const hasSyllabusHashCol = examCols.has("syllabus_hash");
   const insertCols = [
     "id",
     "exam_name",
     "time_limit_minutes",
     "category",
+    "syllabus",
     "test_number",
     "question_count",
     "auto_generation_enabled",
@@ -536,12 +553,15 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
     "display_order",
     ...(hasEasyCycleCol ? ["easy_every_n_tests"] : []),
     ...(hasSyllabusOutlineCol ? ["syllabus_outline"] : []),
+    ...(hasOfficialSyllabusUrlCol ? ["official_syllabus_url"] : []),
+    ...(hasSyllabusHashCol ? ["syllabus_hash"] : []),
   ];
   const insertVals: Array<string | number> = [
     id,
     name,
     minutes,
     category,
+    syllabusText,
     testNumber,
     questionCount,
     autoGenEnabled,
@@ -561,6 +581,8 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
     (maxOrder?.m ?? -1) + 1,
     ...(hasEasyCycleCol ? [easyEveryNTests] : []),
     ...(hasSyllabusOutlineCol ? [syllabusOutline] : []),
+    ...(hasOfficialSyllabusUrlCol ? [officialSyllabusUrl] : []),
+    ...(hasSyllabusHashCol ? [initialSyllabusHash] : []),
   ];
 
   const insertStmt = db
@@ -619,6 +641,9 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
         autoGenCount,
         easyEveryNTests,
         syllabusOutline,
+        officialSyllabusUrl,
+        syllabusHash: initialSyllabusHash,
+        syllabusCheckedAt: 0,
         topicAutoGenScheduled,
       },
     },
@@ -734,6 +759,34 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
   if (syllabusOutline.length > 4000) {
     return c.json({ success: false, error: "syllabusOutline cannot exceed 4000 characters" }, 400);
   }
+  const hasSyllabusTextUpdate = body.syllabus !== undefined;
+  if (hasSyllabusTextUpdate && typeof body.syllabus !== "string") {
+    return c.json({ success: false, error: "syllabus must be a string" }, 400);
+  }
+  const syllabusText = hasSyllabusTextUpdate
+    ? String(body.syllabus).trim()
+    : String(existing.syllabus || "");
+  if (syllabusText.length > 10_000) {
+    return c.json({ success: false, error: "syllabus cannot exceed 10000 characters" }, 400);
+  }
+  const hasOfficialUrlUpdate = body.officialSyllabusUrl !== undefined || body.official_syllabus_url !== undefined;
+  const rawOfficialUrl = body.officialSyllabusUrl !== undefined ? body.officialSyllabusUrl : body.official_syllabus_url;
+  const officialUrlCheck = validateOfficialSyllabusUrl(rawOfficialUrl);
+  if (hasOfficialUrlUpdate && !officialUrlCheck.valid) {
+    return c.json({ success: false, error: officialUrlCheck.error || "Invalid officialSyllabusUrl" }, 400);
+  }
+  const officialSyllabusUrl = hasOfficialUrlUpdate
+    ? officialUrlCheck.url
+    : String(existing.official_syllabus_url || "");
+  const officialUrlChanged =
+    hasOfficialUrlUpdate && officialSyllabusUrl !== String(existing.official_syllabus_url || "");
+  const syllabusContentUpdated = hasSyllabusOutlineUpdate || hasSyllabusTextUpdate;
+  const syllabusHash = syllabusContentUpdated
+    ? await computeStoredSyllabusHash(syllabusText, syllabusOutline)
+    : String(existing.syllabus_hash || "");
+  const syllabusCheckedAt = officialUrlChanged && !syllabusContentUpdated
+    ? 0
+    : Number(existing.syllabus_checked_at || 0);
   const syllabusUrl = body.syllabusUrl !== undefined ? String(body.syllabusUrl).trim() : (existing.syllabus_url || "");
   const syllabusFileName = body.syllabusFileName !== undefined ? String(body.syllabusFileName).trim() : (existing.syllabus_file_name || "");
   const hasPromptUpdate = body.generationPrompt !== undefined || body.aiPrompt !== undefined;
@@ -867,6 +920,14 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
   add("auto_gen_count", autoGenCount, parsedAutoGenCount.provided);
   add("easy_every_n_tests", easyEveryNTests, parsedEasyCycle.provided && examCols.has("easy_every_n_tests"));
   add("syllabus_outline", syllabusOutline, hasSyllabusOutlineUpdate && examCols.has("syllabus_outline"));
+  add("syllabus", syllabusText, hasSyllabusTextUpdate && examCols.has("syllabus"));
+  add("official_syllabus_url", officialSyllabusUrl, hasOfficialUrlUpdate && examCols.has("official_syllabus_url"));
+  add(
+    "syllabus_hash",
+    syllabusHash,
+    (syllabusContentUpdated || officialUrlChanged) && examCols.has("syllabus_hash")
+  );
+  add("syllabus_checked_at", syllabusCheckedAt, officialUrlChanged && examCols.has("syllabus_checked_at"));
   add("syllabus_url", syllabusUrl, body.syllabusUrl !== undefined);
   add("syllabus_file_name", syllabusFileName, body.syllabusFileName !== undefined);
   add("generation_prompt", generationPrompt, hasPromptUpdate);
@@ -916,7 +977,14 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
     c,
     hasThemeUpdate ? ["/api/exams", "/api/generated-tests", "/api/leaderboard"] : ["/api/exams", "/api/generated-tests"]
   );
-  return c.json({ success: true });
+  return c.json({
+    success: true,
+    data: {
+      officialSyllabusUrl,
+      syllabusHash,
+      syllabusCheckedAt,
+    },
+  });
 });
 
 // PUT /api/exams/:id/leaderboard-theme - Update or reset per-exam (or multi-selected exams) leaderboard theme override (Admin)
@@ -1281,7 +1349,7 @@ examRoutes.post("/:id/syllabus", requirePermission("manage_syllabus"), async (c)
   const contentType = c.req.header("content-type") || "";
   const db = c.env.DB;
   const existingExam = await db
-    .prepare("SELECT id, exam_name, syllabus_outline FROM exams WHERE id = ?")
+    .prepare("SELECT id, exam_name, syllabus, syllabus_outline, syllabus_hash FROM exams WHERE id = ?")
     .bind(id)
     .first<ExamRow>();
   if (!id || !existingExam) {
@@ -1343,18 +1411,28 @@ examRoutes.post("/:id/syllabus", requirePermission("manage_syllabus"), async (c)
   const nextSyllabusOutline = shouldWriteOutline
     ? ingestResult.text
     : String(existingExam.syllabus_outline || "");
+  const nextSyllabusHash = shouldWriteOutline
+    ? await computeStoredSyllabusHash(String(existingExam.syllabus || ""), nextSyllabusOutline)
+    : String(existingExam.syllabus_hash || "");
 
-  const updateStmt = shouldWriteOutline
-    ? db
-        .prepare(
-          "UPDATE exams SET syllabus_url = ?, syllabus_file_name = ?, syllabus_size_bytes = ?, syllabus_uploaded_at = ?, syllabus_outline = ? WHERE id = ?"
-        )
-        .bind(downloadUrl, fileName, syllabusSizeBytes, uploadedAt, nextSyllabusOutline, id)
-    : db
-        .prepare(
-          "UPDATE exams SET syllabus_url = ?, syllabus_file_name = ?, syllabus_size_bytes = ?, syllabus_uploaded_at = ? WHERE id = ?"
-        )
-        .bind(downloadUrl, fileName, syllabusSizeBytes, uploadedAt, id);
+  const updateSets = [
+    "syllabus_url = ?",
+    "syllabus_file_name = ?",
+    "syllabus_size_bytes = ?",
+    "syllabus_uploaded_at = ?",
+  ];
+  const updateBinds: (string | number)[] = [downloadUrl, fileName, syllabusSizeBytes, uploadedAt];
+  if (shouldWriteOutline) {
+    updateSets.push("syllabus_outline = ?");
+    updateBinds.push(nextSyllabusOutline);
+  }
+  if (shouldWriteOutline && examCols.has("syllabus_hash")) {
+    updateSets.push("syllabus_hash = ?");
+    updateBinds.push(nextSyllabusHash);
+  }
+  const updateStmt = db
+    .prepare(`UPDATE exams SET ${updateSets.join(", ")} WHERE id = ?`)
+    .bind(...updateBinds, id);
 
   const user = c.get("user");
   const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
@@ -1392,6 +1470,7 @@ examRoutes.post("/:id/syllabus", requirePermission("manage_syllabus"), async (c)
       syllabusSizeBytes,
       syllabusUploadedAt: uploadedAt,
       syllabusOutline: nextSyllabusOutline,
+      syllabusHash: nextSyllabusHash,
       extractedChars: ingestResult.extractedChars,
       ingestMethod: ingestResult.method,
     },

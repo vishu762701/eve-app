@@ -96,6 +96,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     private static final int ID_SYLLABUS = 103;
     private static final int ID_EDIT_SYLLABUS_OUTLINE = 113;
     private static final int ID_INGEST_SYLLABUS_PDF = 114;
+    private static final int ID_OFFICIAL_SYLLABUS_URL = 116;
     private static final int ID_LEGACY_DIRECT_TESTS = 104;
     private static final int ID_TOPICS_HUB = 105;
     private static final int ID_QUESTION_FRESHNESS = 106;
@@ -110,6 +111,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
 
     private static final int ID_EASY_BOOSTER_CYCLE = 216;
     private static final int ID_GENERATE_TEST = 202;
+    private static final int ID_CREATE_WITH_GEMINI = 218;
 
     private static final int ID_ADD_SUB_EXAM = 350;
     private static final int ID_REORDER_SUB_EXAMS = 351;
@@ -1196,9 +1198,18 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 ID_GENERATE_TEST,
                 IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
                 R.drawable.msg_bot,
-                "Master Prompt Studio",
-                hasPrompt ? "Custom prompt set" : "Prompt empty \u2014 tap to configure",
+                "Full Mock Prompt",
+                hasPrompt
+                        ? "Full Mock prompt set \u2022 Topic-Wise & PYQ use Syllabus"
+                        : "Full Mock prompt empty \u2014 tap to configure",
                 hasPrompt ? "Set" : "Empty"));
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_CREATE_WITH_GEMINI,
+                IconBackgroundColors.BLUE_ALT.top, IconBackgroundColors.BLUE_ALT.bottom,
+                R.drawable.msg_openin,
+                "Create Test with Gemini",
+                "Pick Full Mock, Topic-Wise, or PYQ, copy command & launch Gemini",
+                "Gemini"));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_DIFFICULTY_CALIBRATION,
                 IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
@@ -1287,6 +1298,14 @@ public class EveAdminExamDetailFragment extends BaseFragment {
 
     private void fillLeafTopicsTab(ArrayList<UItem> items) {
         items.add(UItem.asHeader("Syllabus & Outline"));
+        boolean hasOfficialUrl = !TextUtils.isEmpty(exam.officialSyllabusUrl);
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_OFFICIAL_SYLLABUS_URL,
+                IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
+                R.drawable.msg_link,
+                "Official Syllabus URL",
+                formatOfficialSyllabusSubtitle(exam),
+                hasOfficialUrl ? (!TextUtils.isEmpty(exam.syllabusHash) ? "Synced" : "URL Set") : "Set URL"));
         boolean hasPdf = !TextUtils.isEmpty(exam.syllabusFileName) || !TextUtils.isEmpty(exam.syllabusUrl);
         boolean hasOutline = !TextUtils.isEmpty(exam.syllabusOutline);
         String syllabusSub;
@@ -1434,6 +1453,13 @@ public class EveAdminExamDetailFragment extends BaseFragment {
             case ID_EDIT_SYLLABUS_OUTLINE:
                 showEditSyllabusOutlineDialog();
                 break;
+            case ID_OFFICIAL_SYLLABUS_URL:
+                EveAdminExamPromptFragment.showEditOfficialSyllabusUrlDialog(this, exam, updated -> {
+                    exam = updated;
+                    updateList();
+                    notifyParentAndReload();
+                });
+                break;
             case ID_INGEST_SYLLABUS_PDF:
                 ingestSyllabusPdfNow();
                 break;
@@ -1461,6 +1487,10 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 break;
             case ID_GENERATE_TEST:
                 EveAdminUiChrome.safePresentFragment(this, new EveAdminExamPromptFragment(exam, allExams, this::notifyParentAndReload));
+                break;
+            case ID_CREATE_WITH_GEMINI:
+                EveAdminExamPromptFragment.showCreateTestWithGeminiSheet(
+                        this, exam.id, exam.examName, exam.officialSyllabusUrl);
                 break;
             case ID_LEADERBOARD_APPEARANCE:
                 EveAdminUiChrome.safePresentFragment(this, new EveAdminLeaderboardThemeFragment(exam, this::notifyParentAndReload));
@@ -1851,7 +1881,21 @@ public class EveAdminExamDetailFragment extends BaseFragment {
             addSyllabusSheetRow(act, rp, container, sheet, "Edit Syllabus Outline", R.drawable.msg_edit, false,
                     this::showEditSyllabusOutlineDialog);
         }
+        addSyllabusSheetRow(act, rp, container, sheet, "Set Official Syllabus URL", R.drawable.msg_link, false, () ->
+                EveAdminExamPromptFragment.showEditOfficialSyllabusUrlDialog(this, exam, updated -> {
+                    exam = updated;
+                    updateList();
+                    notifyParentAndReload();
+                }));
         showDialog(sheet);
+    }
+
+    public static String formatOfficialSyllabusSubtitle(@Nullable EveAdminModels.AdminExamItem item) {
+        if (item == null) {
+            return EveAdminExamPromptFragment.formatOfficialSyllabusSubtitle("", "", 0L);
+        }
+        return EveAdminExamPromptFragment.formatOfficialSyllabusSubtitle(
+                item.officialSyllabusUrl, item.syllabusHash, item.syllabusCheckedAtMs);
     }
 
     static final String[] EXAM_DIFFICULTY_LABELS = new String[] {

@@ -10,6 +10,7 @@ import { prepareAdminAuditLog } from "../../util/auditLog";
 import { getTableColumns } from "../../util/avatarMedia";
 import { purgeEdgeCache } from "../../util/edgeCache";
 import { ingestStoredSyllabusPdfLocally } from "../../util/pdfText";
+import { computeStoredSyllabusHash } from "../../util/syllabusSync";
 import {
   DiscoveredExamBlueprint,
   getIstTimeAndDate,
@@ -201,6 +202,7 @@ adminExamsOverhaulRoutes.post("/exams/ai-import", requirePermission("manage_exam
   const examCols = await getTableColumns(db, "exams");
   const hasEasyCycle = examCols.has("easy_every_n_tests");
   const hasSyllabusOutline = examCols.has("syllabus_outline");
+  const hasSyllabusHash = examCols.has("syllabus_hash");
 
   const stmts: D1PreparedStatement[] = [];
   const importedExamIds: string[] = [];
@@ -209,7 +211,7 @@ adminExamsOverhaulRoutes.post("/exams/ai-import", requirePermission("manage_exam
   let importedTopicsCount = 0;
   const nowIso = new Date().toISOString();
 
-  const pushExamInsert = (
+  const pushExamInsert = async (
     examId: string,
     examName: string,
     category: string,
@@ -221,6 +223,9 @@ adminExamsOverhaulRoutes.post("/exams/ai-import", requirePermission("manage_exam
     syllabusOutline: string
   ) => {
     const negParsed = parseNegativeMarking(negativeMarkingText) || { text: "0", value: 0 };
+    const syllabusHash = hasSyllabusHash && syllabusOutline
+      ? await computeStoredSyllabusHash("", syllabusOutline)
+      : "";
     const cols = [
       "id", "exam_name", "time_limit_minutes", "category", "test_number", "question_count",
       "auto_generation_enabled", "auto_gen_time", "timezone", "generation_prompt",
@@ -229,6 +234,7 @@ adminExamsOverhaulRoutes.post("/exams/ai-import", requirePermission("manage_exam
       "auto_gen_count", "display_order",
       ...(hasEasyCycle ? ["easy_every_n_tests"] : []),
       ...(hasSyllabusOutline ? ["syllabus_outline"] : []),
+      ...(hasSyllabusHash ? ["syllabus_hash"] : []),
     ];
     const vals: Array<string | number> = [
       examId, examName, timeLimitMinutes, category, "Test 1", questionCount,
@@ -238,6 +244,7 @@ adminExamsOverhaulRoutes.post("/exams/ai-import", requirePermission("manage_exam
       1, nextDisplayOrder++,
       ...(hasEasyCycle ? [0] : []),
       ...(hasSyllabusOutline ? [syllabusOutline] : []),
+      ...(hasSyllabusHash ? [syllabusHash] : []),
     ];
     stmts.push(
       db.prepare(`INSERT INTO exams (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`).bind(...vals)
@@ -253,7 +260,7 @@ adminExamsOverhaulRoutes.post("/exams/ai-import", requirePermission("manage_exam
 
     const examId = crypto.randomUUID();
     const cutoffsJson = JSON.stringify(bp.cutoffs);
-    pushExamInsert(
+    await pushExamInsert(
       examId,
       bp.examName,
       bp.category,
@@ -281,7 +288,7 @@ adminExamsOverhaulRoutes.post("/exams/ai-import", requirePermission("manage_exam
     } else {
       for (const sub of bp.subExams) {
         const subId = crypto.randomUUID();
-        pushExamInsert(
+        await pushExamInsert(
           subId,
           sub.examName,
           bp.category,
@@ -533,6 +540,7 @@ adminExamsOverhaulRoutes.post(
     data: {
       examId,
       syllabusOutline: result.syllabusOutline,
+      syllabusHash: result.syllabusHash,
       extractedChars: result.extractedChars,
       method: result.method,
       updated: result.updated,

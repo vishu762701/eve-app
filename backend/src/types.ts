@@ -91,6 +91,9 @@ export interface ExamRow {
   next_retry_after?: number;
   topic_consecutive_gen_failures?: number;
   topic_next_retry_after?: number;
+  official_syllabus_url?: string;
+  syllabus_hash?: string;
+  syllabus_checked_at?: number;
 }
 
 export interface ExamTopicRow {

@@ -30,6 +30,12 @@ import {
 import { prepareAdminAuditLog, runBatch } from "../util/auditLog";
 import { getTableColumns } from "../util/avatarMedia";
 import { PublishStatus, resolvePublishStatus } from "../util/publishMode";
+import {
+  computeStoredSyllabusHash,
+  fetchAndHashOfficialSyllabus,
+  FetchedOfficialSyllabus,
+  validateOfficialSyllabusUrl,
+} from "../util/syllabusSync";
 
 export const VALID_AI_LANGUAGES = new Set(["english", "hindi", "bilingual"]);
 export const VALID_AI_DIFFICULTIES = new Set([
@@ -92,6 +98,7 @@ export type McpErrorCode =
   | "INVALID_QUESTIONS"
   | "IDEMPOTENCY_CONFLICT"
   | "CONCURRENT_UPLOAD_CONFLICT"
+  | "SYLLABUS_FETCH_FAILED"
   | "DATABASE_ERROR";
 
 export class McpDomainError extends Error {
@@ -304,6 +311,8 @@ export async function computePromptFingerprint(exam: ExamRow): Promise<string> {
     customPromptNotes: String(exam.custom_prompt_notes ?? "").trim(),
     syllabus: String(exam.syllabus ?? "").trim(),
     syllabusOutline: String(exam.syllabus_outline ?? "").trim(),
+    officialSyllabusUrl: String(exam.official_syllabus_url ?? "").trim(),
+    syllabusHash: String(exam.syllabus_hash ?? "").trim(),
     questionCount: Number(exam.question_count || 0),
     timeLimitMinutes: Number(exam.time_limit_minutes || 0),
     aiLanguage: normalizeMcpLanguage(exam.ai_language),
@@ -331,6 +340,9 @@ export interface McpExamListItem {
   publishMode: string;
   testNumber: string;
   hasSavedPrompt: boolean;
+  officialSyllabusUrl: string;
+  syllabusHash: string;
+  syllabusCheckedAt: number;
 }
 
 export async function listExamsForMcp(
@@ -371,6 +383,9 @@ export async function listExamsForMcp(
       publishMode: normalizeExamPublishMode(row.publish_mode),
       testNumber: normalizeStoredTestNumber(row.test_number),
       hasSavedPrompt: resolveSavedExamPrompt(row).length > 0,
+      officialSyllabusUrl: String(row.official_syllabus_url ?? "").trim(),
+      syllabusHash: String(row.syllabus_hash ?? "").trim(),
+      syllabusCheckedAt: Number(row.syllabus_checked_at || 0),
     });
   }
 
@@ -389,6 +404,9 @@ export interface McpExamGenerationContext {
   customPromptNotes: string;
   syllabus: string;
   syllabusOutline: string;
+  officialSyllabusUrl: string;
+  syllabusHash: string;
+  syllabusCheckedAt: number;
   questionCount: number;
   timeLimitMinutes: number;
   negativeMarkingText: string;
@@ -429,6 +447,12 @@ export async function getExamGenerationContextForMcp(
   const publishMode = normalizeExamPublishMode(exam.publish_mode);
   const savedPrompt = resolveSavedExamPrompt(exam);
   const hasSavedPrompt = savedPrompt.length > 0;
+  const officialSyllabusUrl = String(exam.official_syllabus_url ?? "").trim();
+  const syllabusHash = String(exam.syllabus_hash ?? "").trim();
+  const syllabusCheckedAt = Number(exam.syllabus_checked_at || 0);
+  const syncInstruction = officialSyllabusUrl
+    ? " Before generating questions, call eve_sync_official_syllabus to verify whether the official syllabus at officialSyllabusUrl has changed."
+    : "";
 
   return {
     examId: exam.id,
@@ -442,6 +466,9 @@ export async function getExamGenerationContextForMcp(
     customPromptNotes: String(exam.custom_prompt_notes ?? "").trim(),
     syllabus: String(exam.syllabus ?? "").trim(),
     syllabusOutline: String(exam.syllabus_outline ?? "").trim(),
+    officialSyllabusUrl,
+    syllabusHash,
+    syllabusCheckedAt,
     questionCount: Number(exam.question_count || 0),
     timeLimitMinutes: Number(exam.time_limit_minutes || 0),
     negativeMarkingText: String(exam.negative_marking_text || "0"),
@@ -453,8 +480,8 @@ export async function getExamGenerationContextForMcp(
     testNumber: normalizeStoredTestNumber(exam.test_number),
     promptFingerprint,
     workflowNotice: hasSavedPrompt
-      ? `Use this live D1 context directly for generation and pass promptFingerprint unchanged to eve_upload_generated_test. Effective publish status for this exam is '${effectivePublishStatus}' (publishMode='${publishMode}'). The server assigns and advances testNumber from D1 automatically. Do not cache or reuse prompts across generations.`
-      : "This exam does not have a saved generation prompt in EVE (hasSavedPrompt=false). Do not generate or upload a test until an exam administrator saves a generation prompt.",
+      ? `Use this live D1 context directly for generation and pass promptFingerprint unchanged to eve_upload_generated_test.${syncInstruction} Effective publish status for this exam is '${effectivePublishStatus}' (publishMode='${publishMode}'). The server assigns and advances testNumber from D1 automatically. Do not cache or reuse prompts across generations.`
+      : `This exam does not have a saved generation prompt in EVE (hasSavedPrompt=false).${syncInstruction} Do not generate or upload a test until an exam administrator saves a generation prompt.`,
   };
 }
 
@@ -1673,6 +1700,7 @@ export interface McpCreateExamInput {
   customPromptNotes?: string;
   syllabus?: string;
   syllabusOutline?: string;
+  officialSyllabusUrl?: string;
 }
 
 export async function createExamForMcp(
@@ -1774,6 +1802,16 @@ export async function createExamForMcp(
     throw new McpDomainError("INVALID_INPUT", "syllabusOutline cannot exceed 4000 characters");
   }
 
+  const officialUrlCheck = validateOfficialSyllabusUrl(input.officialSyllabusUrl);
+  if (!officialUrlCheck.valid) {
+    throw new McpDomainError(
+      "INVALID_INPUT",
+      officialUrlCheck.error || "Invalid officialSyllabusUrl"
+    );
+  }
+  const officialSyllabusUrl = officialUrlCheck.url;
+  const syllabusHash = await computeStoredSyllabusHash(syllabus, syllabusOutline);
+
   if (parentExamId) {
     const parent = await db
       .prepare("SELECT id, parent_exam_id FROM exams WHERE id = ?")
@@ -1834,6 +1872,9 @@ export async function createExamForMcp(
     ...(examCols.has("display_order") ? ["display_order"] : []),
     ...(examCols.has("easy_every_n_tests") ? ["easy_every_n_tests"] : []),
     ...(examCols.has("syllabus_outline") ? ["syllabus_outline"] : []),
+    ...(examCols.has("official_syllabus_url") ? ["official_syllabus_url"] : []),
+    ...(examCols.has("syllabus_hash") ? ["syllabus_hash"] : []),
+    ...(examCols.has("syllabus_checked_at") ? ["syllabus_checked_at"] : []),
   ];
   const vals: Array<string | number> = [
     id,
@@ -1861,6 +1902,9 @@ export async function createExamForMcp(
     ...(examCols.has("display_order") ? [displayOrder] : []),
     ...(examCols.has("easy_every_n_tests") ? [0] : []),
     ...(examCols.has("syllabus_outline") ? [syllabusOutline] : []),
+    ...(examCols.has("official_syllabus_url") ? [officialSyllabusUrl] : []),
+    ...(examCols.has("syllabus_hash") ? [syllabusHash] : []),
+    ...(examCols.has("syllabus_checked_at") ? [0] : []),
   ];
 
   const insertStmt = db
@@ -1902,6 +1946,8 @@ export interface McpUpdateExamPromptInput {
   publishMode?: string;
   syllabus?: string;
   syllabusOutline?: string;
+  officialSyllabusUrl?: string;
+  syllabusCheckedAt?: number;
 }
 
 export async function updateExamPromptForMcp(
@@ -2044,6 +2090,7 @@ export async function updateExamPromptForMcp(
     binds.push(mode);
   }
 
+  let nextSyllabus = String(existing.syllabus ?? "");
   if (input.syllabus !== undefined) {
     if (typeof input.syllabus !== "string") {
       throw new McpDomainError("INVALID_INPUT", "syllabus must be a string");
@@ -2052,10 +2099,12 @@ export async function updateExamPromptForMcp(
     if (syl.length > 10_000) {
       throw new McpDomainError("INVALID_INPUT", "syllabus cannot exceed 10000 characters");
     }
+    nextSyllabus = syl;
     assignments.push("syllabus = ?");
     binds.push(syl);
   }
 
+  let nextSyllabusOutline = String(existing.syllabus_outline ?? "");
   if (input.syllabusOutline !== undefined) {
     if (typeof input.syllabusOutline !== "string") {
       throw new McpDomainError("INVALID_INPUT", "syllabusOutline must be a string");
@@ -2064,9 +2113,44 @@ export async function updateExamPromptForMcp(
     if (outline.length > 4000) {
       throw new McpDomainError("INVALID_INPUT", "syllabusOutline cannot exceed 4000 characters");
     }
+    nextSyllabusOutline = outline;
     if (examCols.has("syllabus_outline")) {
       assignments.push("syllabus_outline = ?");
       binds.push(outline);
+    }
+  }
+
+  let officialUrlChanged = false;
+  if (input.officialSyllabusUrl !== undefined) {
+    const officialUrlCheck = validateOfficialSyllabusUrl(input.officialSyllabusUrl);
+    if (!officialUrlCheck.valid) {
+      throw new McpDomainError(
+        "INVALID_INPUT",
+        officialUrlCheck.error || "Invalid officialSyllabusUrl"
+      );
+    }
+    officialUrlChanged =
+      officialUrlCheck.url !== String(existing.official_syllabus_url ?? "").trim();
+    if (examCols.has("official_syllabus_url")) {
+      assignments.push("official_syllabus_url = ?");
+      binds.push(officialUrlCheck.url);
+    }
+  }
+
+  const syllabusContentUpdated =
+    input.syllabus !== undefined || input.syllabusOutline !== undefined;
+  if (syllabusContentUpdated && examCols.has("syllabus_hash")) {
+    const syllabusHash = await computeStoredSyllabusHash(nextSyllabus, nextSyllabusOutline);
+    assignments.push("syllabus_hash = ?");
+    binds.push(syllabusHash);
+  }
+  if (examCols.has("syllabus_checked_at")) {
+    if (input.syllabusCheckedAt !== undefined) {
+      assignments.push("syllabus_checked_at = ?");
+      binds.push(Math.max(0, Math.floor(Number(input.syllabusCheckedAt) || 0)));
+    } else if (officialUrlChanged && !syllabusContentUpdated) {
+      assignments.push("syllabus_checked_at = ?");
+      binds.push(0);
     }
   }
 
@@ -2101,18 +2185,34 @@ export async function updateExamPromptForMcp(
 
 export async function updateExamSyllabusForMcp(
   db: D1Database,
-  input: { examId: string; syllabus?: string; syllabusOutline?: string },
+  input: {
+    examId: string;
+    syllabus?: string;
+    syllabusOutline?: string;
+    officialSyllabusUrl?: string;
+  },
   actor?: AuthUser
 ) {
-  if (input.syllabus === undefined && input.syllabusOutline === undefined) {
-    throw new McpDomainError("INVALID_INPUT", "Provide syllabus and/or syllabusOutline");
+  if (
+    input.syllabus === undefined &&
+    input.syllabusOutline === undefined &&
+    input.officialSyllabusUrl === undefined
+  ) {
+    throw new McpDomainError(
+      "INVALID_INPUT",
+      "Provide syllabus, syllabusOutline, and/or officialSyllabusUrl"
+    );
   }
+  const hasContentUpdate =
+    input.syllabus !== undefined || input.syllabusOutline !== undefined;
   const updated = await updateExamPromptForMcp(
     db,
     {
       examId: input.examId,
       syllabus: input.syllabus,
       syllabusOutline: input.syllabusOutline,
+      officialSyllabusUrl: input.officialSyllabusUrl,
+      ...(hasContentUpdate ? { syllabusCheckedAt: Date.now() } : {}),
     },
     actor
   );
@@ -2121,7 +2221,159 @@ export async function updateExamSyllabusForMcp(
     examName: updated.examName,
     syllabus: updated.syllabus,
     syllabusOutline: updated.syllabusOutline,
+    officialSyllabusUrl: updated.officialSyllabusUrl,
+    syllabusHash: updated.syllabusHash,
+    syllabusCheckedAt: updated.syllabusCheckedAt,
     promptFingerprint: updated.promptFingerprint,
+  };
+}
+
+export async function syncOfficialSyllabusForMcp(
+  db: D1Database,
+  input: {
+    examId: string;
+    officialSyllabusUrl?: string;
+    applyUpdate?: boolean;
+  },
+  actor?: AuthUser,
+  fetchImpl?: typeof fetch
+) {
+  const examId = String(input.examId || "").trim();
+  if (!examId) {
+    throw new McpDomainError("INVALID_INPUT", "examId is required");
+  }
+
+  const existing = await db
+    .prepare("SELECT * FROM exams WHERE id = ?")
+    .bind(examId)
+    .first<ExamRow>();
+  if (!existing) {
+    throw new McpDomainError("EXAM_NOT_FOUND", `Exam '${examId}' not found`);
+  }
+
+  let targetUrl = String(existing.official_syllabus_url ?? "").trim();
+  if (input.officialSyllabusUrl !== undefined) {
+    const check = validateOfficialSyllabusUrl(input.officialSyllabusUrl);
+    if (!check.valid) {
+      throw new McpDomainError(
+        "INVALID_INPUT",
+        check.error || "Invalid officialSyllabusUrl"
+      );
+    }
+    targetUrl = check.url;
+  }
+  if (!targetUrl) {
+    throw new McpDomainError(
+      "INVALID_INPUT",
+      "No officialSyllabusUrl is configured on this exam and none was supplied"
+    );
+  }
+
+  let fetched: FetchedOfficialSyllabus;
+  try {
+    fetched = await fetchAndHashOfficialSyllabus(targetUrl, { fetchImpl });
+  } catch (err: any) {
+    throw new McpDomainError(
+      "SYLLABUS_FETCH_FAILED",
+      err?.message || "Failed to fetch official syllabus URL"
+    );
+  }
+
+  const storedHash = String(existing.syllabus_hash ?? "").trim();
+  const previousHash = storedHash
+    ? storedHash
+    : await computeStoredSyllabusHash(existing.syllabus, existing.syllabus_outline);
+  const newHash = fetched.hash;
+  const changed = previousHash !== newHash;
+  const applyUpdate = input.applyUpdate !== false;
+
+  if (!applyUpdate) {
+    return {
+      examId: existing.id,
+      examName: existing.exam_name,
+      changed,
+      applied: false,
+      previousHash,
+      newHash,
+      officialSyllabusUrl: targetUrl,
+      finalUrl: fetched.finalUrl,
+      syllabusCheckedAt: Number(existing.syllabus_checked_at || 0),
+      contentKind: fetched.contentKind,
+      fetchedBytes: fetched.fetchedBytes,
+      fetchedChars: fetched.fetchedChars,
+      preview: fetched.text.slice(0, 600),
+      promptFingerprint: await computePromptFingerprint(existing),
+    };
+  }
+
+  const checkedAt = Date.now();
+  const examCols = await getTableColumns(db, "exams");
+  const assignments: string[] = [];
+  const binds: Array<string | number> = [];
+
+  if (changed || !String(existing.syllabus ?? "").trim()) {
+    assignments.push("syllabus = ?");
+    binds.push(fetched.text);
+  }
+  if (examCols.has("official_syllabus_url")) {
+    assignments.push("official_syllabus_url = ?");
+    binds.push(targetUrl);
+  }
+  if (examCols.has("syllabus_hash")) {
+    assignments.push("syllabus_hash = ?");
+    binds.push(newHash);
+  }
+  if (examCols.has("syllabus_checked_at")) {
+    assignments.push("syllabus_checked_at = ?");
+    binds.push(checkedAt);
+  }
+
+  if (assignments.length > 0) {
+    binds.push(examId);
+    const updateStmt = db
+      .prepare(`UPDATE exams SET ${assignments.join(", ")} WHERE id = ?`)
+      .bind(...binds);
+    const { stmt: auditStmt } = prepareAdminAuditLog(db, resolveMcpActor(actor), {
+      actionType: "EXAM_SYLLABUS_SYNCED",
+      description: `Synced official syllabus for '${existing.exam_name}' (${examId})`,
+      targetType: "exam",
+      targetId: examId,
+      metadata: {
+        examId,
+        officialSyllabusUrl: targetUrl,
+        finalUrl: fetched.finalUrl,
+        changed,
+        previousHash,
+        newHash,
+        contentKind: fetched.contentKind,
+        fetchedChars: fetched.fetchedChars,
+      },
+      source: "server",
+      condition: { sql: "EXISTS (SELECT 1 FROM exams WHERE id = ?)", bindings: [examId] },
+    });
+    const results = await runBatch(db, [updateStmt, auditStmt]);
+    if (results[0]?.meta?.changes !== 1 || results[1]?.meta?.changes !== 1) {
+      throw new McpDomainError("DATABASE_ERROR", "Failed to save official syllabus sync state");
+    }
+  }
+
+  const updatedContext = await getExamGenerationContextForMcp(db, examId);
+  return {
+    examId: updatedContext.examId,
+    examName: updatedContext.examName,
+    changed,
+    applied: true,
+    previousHash,
+    newHash,
+    officialSyllabusUrl: updatedContext.officialSyllabusUrl || targetUrl,
+    finalUrl: fetched.finalUrl,
+    syllabusCheckedAt: updatedContext.syllabusCheckedAt || checkedAt,
+    contentKind: fetched.contentKind,
+    fetchedBytes: fetched.fetchedBytes,
+    fetchedChars: fetched.fetchedChars,
+    preview: fetched.text.slice(0, 600),
+    syllabus: updatedContext.syllabus,
+    promptFingerprint: updatedContext.promptFingerprint,
   };
 }
 

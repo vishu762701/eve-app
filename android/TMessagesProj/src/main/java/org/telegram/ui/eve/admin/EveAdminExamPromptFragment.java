@@ -62,9 +62,21 @@ public class EveAdminExamPromptFragment extends BaseFragment {
     private static final int MENU_SAVE = 1;
 
     private static final int ID_SELECT_EXAM = 101;
+    private static final int ID_CREATE_WITH_GEMINI = 102;
     private static final int ID_SYLLABUS_UPLOAD = 201;
     private static final int ID_SYLLABUS_REMOVE = 202;
+    private static final int ID_OFFICIAL_SYLLABUS_URL = 203;
     private static final int ID_OPEN_REVIEW_QUEUE = 304;
+
+    public static final String TEST_KIND_FULL = "full";
+    public static final String TEST_KIND_TOPIC = "topic";
+    public static final String TEST_KIND_PYQ = "pyq";
+    public static final String GEMINI_PACKAGE_NAME = "com.google.android.apps.bard";
+    public static final String GEMINI_WEB_URL = "https://gemini.google.com/";
+
+    public interface OfficialSyllabusCallback {
+        void onUpdated(EveAdminModels.AdminExamItem updatedExam);
+    }
 
     private static final String[] LANG_VALUES = new String[] { "bilingual", "hindi", "english" };
     private static final String[] LANG_LABELS = new String[] { "Bilingual", "Hindi", "English" };
@@ -270,14 +282,33 @@ public class EveAdminExamPromptFragment extends BaseFragment {
             items.add(UItem.asShadow(null));
         }
 
-        items.add(UItem.asHeader("Prompt Settings"));
+        items.add(UItem.asHeader("Full Mock Prompt"));
         if (promptForm != null) {
             items.add(UItem.asCustom(promptForm.view));
         }
         items.add(UItem.asShadow(
-                "Tap the top checkmark to save your prompt, language, and difficulty settings."));
+                "Applies to Full Mock tests only. Topic-Wise & PYQ tests automatically derive from the exam's Official Syllabus & Topics. Tap the top checkmark to save."));
 
-        items.add(UItem.asHeader("Syllabus PDF Context"));
+        items.add(UItem.asHeader("Generate with Gemini"));
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_CREATE_WITH_GEMINI,
+                IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
+                R.drawable.msg_bot,
+                "Create Test with Gemini",
+                "Pick Full Mock, Topic-Wise, or PYQ, copy command & open Gemini",
+                "Open"));
+        items.add(UItem.asShadow(null));
+
+        items.add(UItem.asHeader("Official Syllabus & PDF Context"));
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_OFFICIAL_SYLLABUS_URL,
+                IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
+                R.drawable.msg_link,
+                "Official Syllabus URL",
+                formatOfficialSyllabusSubtitle(exam.officialSyllabusUrl, exam.syllabusHash, exam.syllabusCheckedAtMs),
+                TextUtils.isEmpty(exam.officialSyllabusUrl)
+                        ? "Set URL"
+                        : (!TextUtils.isEmpty(exam.syllabusHash) ? "Synced" : "URL Set")));
         String syllabusSub = buildSyllabusSubtitle(exam);
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_SYLLABUS_UPLOAD,
@@ -330,14 +361,227 @@ public class EveAdminExamPromptFragment extends BaseFragment {
             EveAdminUiChrome.safePresentFragment(this, new EveAdminGeneratedTestsReviewFragment());
             return;
         }
+        if (item.id == ID_CREATE_WITH_GEMINI) {
+            showCreateTestWithGeminiSheet(this, exam != null ? exam.id : "", exam != null ? exam.examName : "", exam != null ? exam.officialSyllabusUrl : "");
+            return;
+        }
         if (isBusy()) return;
         if (item.id == ID_SELECT_EXAM) {
             openSharedExamSwitcher();
+        } else if (item.id == ID_OFFICIAL_SYLLABUS_URL) {
+            if (exam != null) {
+                showEditOfficialSyllabusUrlDialog(this, exam, updated -> {
+                    this.exam = updated;
+                    updateList();
+                    if (onChanged != null) onChanged.run();
+                });
+            }
         } else if (item.id == ID_SYLLABUS_UPLOAD) {
             launchSyllabusPdfPicker();
         } else if (item.id == ID_SYLLABUS_REMOVE) {
             confirmRemoveSyllabus();
         }
+    }
+
+    public static String formatOfficialSyllabusSubtitle(@Nullable String url, @Nullable String hash, long checkedAtMs) {
+        String cleanUrl = url != null ? url.trim() : "";
+        if (cleanUrl.isEmpty()) {
+            return "Not configured \u2014 tap to set official PDF or webpage URL";
+        }
+        String displayUrl = cleanUrl.length() > 48 ? cleanUrl.substring(0, 45) + "..." : cleanUrl;
+        String cleanHash = hash != null ? hash.trim() : "";
+        StringBuilder sb = new StringBuilder(displayUrl);
+        if (cleanHash.length() >= 8) {
+            sb.append(" \u2022 SHA ").append(cleanHash.substring(0, 8));
+        } else {
+            sb.append(" \u2022 Not hashed yet");
+        }
+        if (checkedAtMs > 0L) {
+            sb.append(" \u2022 Checked ").append(EveAdminUiChrome.formatDateTime(checkedAtMs));
+        }
+        return sb.toString();
+    }
+
+    public static String buildGeminiTestCommand(
+            @Nullable String examId,
+            @Nullable String examName,
+            @Nullable String testKind,
+            @Nullable String officialSyllabusUrl) {
+        String cleanId = examId != null ? examId.trim() : "";
+        String plainName = EveAnimatedEmojiHelper.stripMarkupToPlainText(examName);
+        if (plainName.isEmpty()) {
+            plainName = "Exam";
+        }
+        String rawKind = testKind != null ? testKind.trim().toLowerCase(Locale.US) : TEST_KIND_FULL;
+        String normalizedKind;
+        String kindLabel;
+        String modeRule;
+        if (TEST_KIND_TOPIC.equals(rawKind)) {
+            normalizedKind = TEST_KIND_TOPIC;
+            kindLabel = "Topic-Wise";
+            modeRule = "Call eve_list_topics(examId=\"" + cleanId + "\") and build a Topic-Wise test strictly from the verified Official Syllabus & selected topic (no separate topic prompt needed).";
+        } else if (TEST_KIND_PYQ.equals(rawKind)) {
+            normalizedKind = TEST_KIND_PYQ;
+            kindLabel = "PYQ";
+            modeRule = "Build a Previous Year Questions (PYQ) style mock test strictly aligned with the verified Official Syllabus & exam pattern (no separate PYQ prompt needed).";
+        } else {
+            normalizedKind = TEST_KIND_FULL;
+            kindLabel = "Full Mock";
+            modeRule = "Follow the saved Full Mock Prompt, Official Syllabus, difficulty, language, and questionCount strictly.";
+        }
+        String cleanUrl = officialSyllabusUrl != null ? officialSyllabusUrl.trim() : "";
+        StringBuilder cmd = new StringBuilder();
+        cmd.append("Create a ").append(kindLabel).append(" test for ")
+                .append(plainName);
+        if (!cleanId.isEmpty()) {
+            cmd.append(" (examId=\"").append(cleanId).append("\")");
+        }
+        cmd.append(" using EVE MCP.\n");
+        if (!cleanUrl.isEmpty()) {
+            cmd.append("1. Run eve_sync_official_syllabus(examId=\"").append(cleanId)
+                    .append("\") first to check Official Syllabus URL (").append(cleanUrl)
+                    .append(") for any SHA-256 hash changes before generating.\n");
+        } else {
+            cmd.append("1. Run eve_get_exam_generation_context(examId=\"").append(cleanId)
+                    .append("\") to load the official syllabus and generation rules.\n");
+        }
+        cmd.append("2. ").append(modeRule).append("\n");
+        cmd.append("3. Upload the complete test with eve_upload_generated_test using testKind=\"")
+                .append(normalizedKind).append("\" and the exact D1 promptFingerprint.");
+        return cmd.toString();
+    }
+
+    public static void showCreateTestWithGeminiSheet(
+            @NonNull BaseFragment host,
+            @Nullable String examId,
+            @Nullable String examName,
+            @Nullable String officialSyllabusUrl) {
+        if (host.getParentActivity() == null) return;
+        String[] labels = new String[] {
+                "Full Mock Test (Uses Full Mock Prompt)",
+                "Topic-Wise Test (Uses Official Syllabus)",
+                "PYQ Test (Previous Year Pattern)"
+        };
+        int[] icons = new int[] {
+                R.drawable.msg_bot,
+                R.drawable.msg_folders,
+                R.drawable.msg_list
+        };
+        String[] kinds = new String[] { TEST_KIND_FULL, TEST_KIND_TOPIC, TEST_KIND_PYQ };
+        EveAdminDialogUi.showIconActionSheet(host, "Create Test with Gemini", labels, icons, which -> {
+            if (which < 0 || which >= kinds.length) return;
+            String command = buildGeminiTestCommand(examId, examName, kinds[which], officialSyllabusUrl);
+            AndroidUtilities.addToClipboard(command);
+            BulletinFactory.of(host).createSimpleBulletin(
+                    R.raw.contact_check,
+                    "Gemini command copied — paste in Gemini chat").show();
+            launchGeminiAppOrWeb(host.getParentActivity());
+        });
+    }
+
+    public static void launchGeminiAppOrWeb(@Nullable Activity activity) {
+        if (activity == null) return;
+        try {
+            Intent launch = activity.getPackageManager().getLaunchIntentForPackage(GEMINI_PACKAGE_NAME);
+            if (launch != null) {
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                activity.startActivity(launch);
+                return;
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            Intent viewApp = new Intent(Intent.ACTION_VIEW, Uri.parse(GEMINI_WEB_URL));
+            viewApp.setPackage(GEMINI_PACKAGE_NAME);
+            viewApp.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            activity.startActivity(viewApp);
+            return;
+        } catch (Throwable ignored) {
+        }
+        try {
+            org.telegram.messenger.browser.Browser.openUrl(activity, GEMINI_WEB_URL);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static void showEditOfficialSyllabusUrlDialog(
+            @NonNull BaseFragment host,
+            @NonNull EveAdminModels.AdminExamItem exam,
+            @NonNull OfficialSyllabusCallback callback) {
+        Activity act = host.getParentActivity();
+        if (act == null) return;
+        Theme.ResourcesProvider rp = host.getResourceProvider();
+
+        LinearLayout container = new LinearLayout(act);
+        container.setOrientation(LinearLayout.VERTICAL);
+        container.setPadding(dp(20), dp(12), dp(20), dp(8));
+
+        TextView hintTv = new TextView(act);
+        hintTv.setText("Official PDF or webpage URL checked via SHA-256 before Gemini generates tests (leave empty to clear):");
+        hintTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+        hintTv.setTextColor(Theme.getColor(Theme.key_dialogTextGray3, rp));
+        container.addView(hintTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
+
+        EditTextBoldCursor input = new EditTextBoldCursor(act);
+        input.setText(exam.officialSyllabusUrl != null ? exam.officialSyllabusUrl : "");
+        input.setHint("https://example.gov.in/official-syllabus.pdf");
+        input.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f);
+        input.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, rp));
+        input.setHintTextColor(Theme.getColor(Theme.key_dialogTextHint, rp));
+        input.setCursorColor(Theme.getColor(Theme.key_windowBackgroundWhiteValueText, rp));
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        input.setSingleLine(false);
+        input.setMaxLines(3);
+        input.setFilters(new InputFilter[] { new InputFilter.LengthFilter(1024) });
+        container.addView(input, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        AlertDialog dialog = new AlertDialog.Builder(act, rp)
+                .setTitle("Official Syllabus URL")
+                .setView(container)
+                .setPositiveButton("Save", null)
+                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
+                .create();
+        dialog.setOnShowListener(d -> {
+            View positiveBtn = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+            if (positiveBtn != null) {
+                positiveBtn.setOnClickListener(v -> {
+                    String nextUrl = input.getText() != null ? input.getText().toString().trim() : "";
+                    if (!EveAdminExamsRepository.isValidOfficialSyllabusUrl(nextUrl)) {
+                        BulletinFactory.of(host).createErrorBulletin(
+                                "Enter a valid public http:// or https:// URL").show();
+                        return;
+                    }
+                    dialog.dismiss();
+                    EveAdminRepository adminRepo = EveAdminRepository.getInstance();
+                    EveAdminRepository.ResultCallback<EveAdminModels.AdminExamItem> cb =
+                            new EveAdminRepository.ResultCallback<EveAdminModels.AdminExamItem>() {
+                        @Override
+                        public void onSuccess(EveAdminModels.AdminExamItem updatedExam) {
+                            BulletinFactory.of(host).createSimpleBulletin(
+                                    R.raw.contact_check,
+                                    TextUtils.isEmpty(updatedExam.officialSyllabusUrl)
+                                            ? "Official syllabus URL cleared"
+                                            : "Official syllabus URL saved").show();
+                            callback.onUpdated(updatedExam);
+                        }
+
+                        @Override
+                        public void onError(String message, int httpStatus) {
+                            BulletinFactory.of(host).createErrorBulletin(
+                                    !TextUtils.isEmpty(message) ? message : "Failed to save official syllabus URL").show();
+                        }
+                    };
+                    adminRepo.runWithAdminToken(cb, token -> {
+                        JSONObject data = adminRepo.updateOfficialSyllabusUrl(token, exam.id, nextUrl);
+                        String savedUrl = data != null ? data.optString("officialSyllabusUrl", nextUrl) : nextUrl;
+                        String savedHash = data != null ? data.optString("syllabusHash", exam.syllabusHash) : exam.syllabusHash;
+                        long checkedAt = data != null ? data.optLong("syllabusCheckedAt", 0L) : 0L;
+                        adminRepo.postSuccess(cb, exam.withOfficialSyllabus(savedUrl, savedHash, checkedAt));
+                    });
+                });
+            }
+        });
+        host.showDialog(dialog);
     }
 
     private void openSharedExamSwitcher() {
@@ -642,7 +886,7 @@ public class EveAdminExamPromptFragment extends BaseFragment {
             headerRow.setOrientation(LinearLayout.HORIZONTAL);
             headerRow.setGravity(Gravity.CENTER_VERTICAL);
             TextView promptLbl = new TextView(context);
-            promptLbl.setText("Master AI Prompt");
+            promptLbl.setText("Full Mock Prompt");
             promptLbl.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
             promptLbl.setTypeface(AndroidUtilities.bold());
             sectionHeaders.add(promptLbl);
@@ -653,9 +897,9 @@ public class EveAdminExamPromptFragment extends BaseFragment {
             view.addView(headerRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 6));
 
             promptOutline = new OutlineTextContainerView(context, rp);
-            promptOutline.setText("Prompt Instructions");
+            promptOutline.setText("Full Mock Prompt Instructions");
             promptInput = new EditTextBoldCursor(context);
-            promptInput.setHint("Write subject emphasis, question style, exam tier difficulty, or recent pattern focus...");
+            promptInput.setHint("Full Mock instructions: subject weights, tier difficulty, pattern focus (Topic-Wise & PYQ auto-use Official Syllabus & Topics)...");
             promptInput.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14.5f);
             promptInput.setPadding(dp(16), dp(14), dp(16), dp(12));
             promptInput.setCursorSize(dp(20));
