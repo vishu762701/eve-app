@@ -690,3 +690,52 @@ test('GET /api/admin/dashboard aggregates metrics in one request with RBAC enfor
   assert.equal(modPayload.data.recentActions.length, 0);
   db.sqlite.close();
 });
+
+test('GET /api/attempts/sessions returns authenticated user active/paused sessions without questions_json and clears on submit', async () => {
+  const db = new LocalD1();
+  seed(db, 3, 'published');
+  assert.equal((await worker.fetch(new Request('https://example.test/api/attempts/sessions'), envFor(db), {} as any)).status, 401);
+
+  const request = harness(db);
+  const emptyRes = await request('/api/attempts/sessions');
+  assert.equal(emptyRes.status, 200);
+  assert.deepEqual((await emptyRes.json()).data, []);
+
+  // Seed another user's session to verify strict per-user isolation
+  db.sqlite.exec("INSERT INTO users (id, email, display_name, created_at, last_active) VALUES ('other', 'other@example.com', 'Other', 1, 1)");
+  db.sqlite.exec("INSERT INTO attempt_sessions (id, user_id, exam_key, started_at, time_limit_seconds, status, last_resumed_at) VALUES ('other_exam__test', 'other', 'exam__test', 1000, 600, 'PAUSED', 0)");
+
+  const startRes = await request('/api/attempts/start', { examId: 'exam__test' });
+  assert.equal(startRes.status, 200);
+  const startData = (await startRes.json()).data;
+
+  const runningRes = await request('/api/attempts/sessions');
+  assert.equal(runningRes.status, 200);
+  const runningSessions = (await runningRes.json()).data;
+  assert.equal(runningSessions.length, 1);
+  assert.equal(runningSessions[0].examId, 'exam__test');
+  assert.equal(runningSessions[0].status, 'RUNNING');
+  assert.equal(runningSessions[0].timeLimitSeconds, 600);
+  assert.equal(runningSessions[0].clientAttemptId, startData.clientAttemptId);
+  assert.ok(!('questionsJson' in runningSessions[0]) && !('questions_json' in runningSessions[0]) && !('questions' in runningSessions[0]));
+
+  const pauseRes = await request('/api/attempts/pause', { examId: 'exam__test' });
+  assert.equal(pauseRes.status, 200);
+
+  const pausedRes = await request('/api/attempts/sessions');
+  assert.equal(pausedRes.status, 200);
+  const pausedSessions = (await pausedRes.json()).data;
+  assert.equal(pausedSessions.length, 1);
+  assert.equal(pausedSessions[0].examId, 'exam__test');
+  assert.equal(pausedSessions[0].status, 'PAUSED');
+  assert.equal(typeof pausedSessions[0].accumulatedActiveSeconds, 'number');
+  assert.ok(pausedSessions[0].updatedAt > 0);
+
+  const submitRes = await request('/api/attempts/submit', { ...picks(), clientAttemptId: startData.clientAttemptId });
+  assert.equal(submitRes.status, 200);
+
+  const afterSubmitRes = await request('/api/attempts/sessions');
+  assert.equal(afterSubmitRes.status, 200);
+  assert.deepEqual((await afterSubmitRes.json()).data, []);
+  db.sqlite.close();
+});

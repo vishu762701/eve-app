@@ -21,9 +21,11 @@ import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.recyclerview.widget.RecyclerView;
 
 import org.json.JSONObject;
 import org.telegram.messenger.AndroidUtilities;
+import org.telegram.messenger.Emoji;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.ActionBar;
@@ -51,6 +53,7 @@ import org.telegram.ui.eve.admin.EveAdminModels;
 import org.telegram.ui.eve.admin.EveAdminRepository;
 import org.telegram.ui.eve.admin.EveAdminUiChrome;
 import org.telegram.ui.eve.admin.EveAnimatedEmojiHelper;
+import org.telegram.ui.eve.auth.EveAuthManager;
 
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -62,6 +65,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -87,10 +91,12 @@ public class EveExamTestsFragment extends BaseFragment {
     public static final int TEST_FILTER_TOPIC = 2;
     public static final int TEST_FILTER_PYQ = 3;
 
+    private static final int ID_LEADERBOARD_PREVIEW = 150;
     private static final int ID_RETRY = 200;
     private static final int BASE_TEST_ID = 100_000;
 
     private final EveExamModels.ExamSummary exam;
+    private String currentUid = "";
     private EveAdminUiChrome.Chrome chrome;
     private UniversalRecyclerView listView;
     @Nullable
@@ -106,6 +112,9 @@ public class EveExamTestsFragment extends BaseFragment {
     private final List<EveExamModels.GeneratedTestSummary> filteredTests = new ArrayList<>();
     private final List<TopicTestGroup> groupedTopicRows = new ArrayList<>();
     private final Map<String, EveExamModels.AttemptResult> latestAttemptsByKey = new HashMap<>();
+    private final Map<String, EveExamModels.AttemptSessionSummary> activeSessionsByKey = new HashMap<>();
+    @Nullable
+    private EveExamModels.LeaderboardBundle leaderboardBundle;
     private boolean loading = true;
     private boolean destroyed = false;
     private String errorMessage = "";
@@ -204,19 +213,29 @@ public class EveExamTestsFragment extends BaseFragment {
             @NonNull TopicTestGroup group,
             @Nullable EveExamModels.ExamSummary exam,
             @Nullable Map<String, EveExamModels.AttemptResult> attemptsByKey) {
+        return buildTopicGroupSubtitle(group, exam, attemptsByKey, null);
+    }
+
+    @NonNull
+    public static String buildTopicGroupSubtitle(
+            @NonNull TopicTestGroup group,
+            @Nullable EveExamModels.ExamSummary exam,
+            @Nullable Map<String, EveExamModels.AttemptResult> attemptsByKey,
+            @Nullable Map<String, EveExamModels.AttemptSessionSummary> sessionsByKey) {
         if (group.parts.isEmpty()) return "";
         if (!group.isMultiPart()) {
             EveExamModels.GeneratedTestSummary only = group.parts.get(0);
             int qs = only.questionCount > 0 ? only.questionCount : (exam != null ? exam.questionCount : 20);
             int mins = only.timeLimitMinutes > 0 ? only.timeLimitMinutes : Math.max(10, Math.round(qs * 0.75f));
             String base = qs + " Qs \u2022 " + mins + " min \u2022 " + getTopicPartDifficultyLabel(1);
-            if (attemptsByKey != null && exam != null) {
-                EveExamModels.AttemptResult attempt = attemptsByKey.get(EveExamModels.buildAttemptKey(exam.id, only.id));
-                if (attempt != null) {
-                    int pct = attempt.total > 0
-                            ? Math.max(0, (int) Math.round((attempt.score * 100.0) / attempt.total))
-                            : Math.max(0, attempt.getAccuracyPercent());
-                    return "\u2713 " + pct + "% \u2022 " + base;
+            String resolvedExamId = exam != null ? exam.id : only.examId;
+            if (!TextUtils.isEmpty(resolvedExamId)) {
+                String aKey = EveExamModels.buildAttemptKey(resolvedExamId, only.id);
+                if (sessionsByKey != null && sessionsByKey.containsKey(aKey)) {
+                    return "In progress \u2022 " + base;
+                }
+                if (attemptsByKey != null && attemptsByKey.containsKey(aKey)) {
+                    return "Completed \u2022 " + base;
                 }
             }
             return base;
@@ -293,33 +312,44 @@ public class EveExamTestsFragment extends BaseFragment {
             @Nullable EveExamModels.ExamSummary exam,
             @Nullable EveExamModels.AttemptResult attempt,
             long nowMs) {
+        return buildSmartTestRowMeta(test, exam, attempt, null, nowMs);
+    }
+
+    public static SmartTestRowMeta buildSmartTestRowMeta(
+            @NonNull EveExamModels.GeneratedTestSummary test,
+            @Nullable EveExamModels.ExamSummary exam,
+            @Nullable EveExamModels.AttemptResult attempt,
+            @Nullable EveExamModels.AttemptSessionSummary activeSession,
+            long nowMs) {
         if (!test.isLive()) {
             int qCount = test.questionCount > 0 ? test.questionCount : (exam != null ? exam.questionCount : 0);
-            String sub = qCount > 0 ? ("Draft • " + qCount + " Qs") : "Draft";
-            return new SmartTestRowMeta(sub, "Draft", EveAdminUiChrome.AvatarRowCell.BADGE_RED);
+            String sub = qCount > 0 ? ("Draft \u2022 " + qCount + " Qs") : "Draft";
+            return new SmartTestRowMeta(sub, "Draft", EveExamChatRowCell.BADGE_RED);
         }
         if (test.availableFromMs > nowMs) {
             SimpleDateFormat fmt = new SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault());
             return new SmartTestRowMeta(
                     "Opens " + fmt.format(new Date(test.availableFromMs)),
                     "Scheduled",
-                    EveAdminUiChrome.AvatarRowCell.BADGE_NEUTRAL);
+                    EveExamChatRowCell.BADGE_NEUTRAL);
+        }
+        if (activeSession != null) {
+            return new SmartTestRowMeta(
+                    "In progress \u2022 Tap to resume",
+                    "Resume",
+                    EveExamChatRowCell.BADGE_ORANGE);
         }
         if (attempt != null) {
-            String scoreStr = (attempt.score == Math.rint(attempt.score))
-                    ? String.valueOf((long) attempt.score)
-                    : String.format(Locale.US, "%.1f", attempt.score);
-            int pct = attempt.total > 0
-                    ? Math.max(0, (int) Math.round((attempt.score * 100.0) / attempt.total))
-                    : Math.max(0, attempt.getAccuracyPercent());
-            String sub = String.format(Locale.US, "\u2713 Scored %s/%d \u2022 %d%%", scoreStr, attempt.total, pct);
-            return new SmartTestRowMeta(sub, "Retake", EveAdminUiChrome.AvatarRowCell.BADGE_GREEN);
+            return new SmartTestRowMeta(
+                    "Completed",
+                    "Restart",
+                    EveExamChatRowCell.BADGE_GREEN);
         }
         String unattemptedSub = (test.questionCount > 0 && exam != null && exam.questionCount > 0
                 && test.questionCount != exam.questionCount)
                 ? (test.questionCount + " Qs")
                 : "";
-        return new SmartTestRowMeta(unattemptedSub, "Start Test", EveAdminUiChrome.AvatarRowCell.BADGE_BLUE);
+        return new SmartTestRowMeta(unattemptedSub, "Start Test", EveExamChatRowCell.BADGE_BLUE);
     }
 
     private boolean isExamAdmin() {
@@ -328,6 +358,13 @@ public class EveExamTestsFragment extends BaseFragment {
 
     public EveExamTestsFragment(EveExamModels.ExamSummary exam) {
         this.exam = exam;
+        try {
+            String uid = EveAuthManager.getInstance().getActiveUidSync();
+            if (!TextUtils.isEmpty(uid)) {
+                currentUid = uid;
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     @Override
@@ -515,7 +552,12 @@ public class EveExamTestsFragment extends BaseFragment {
 
         applyCleanTheme();
 
-        hydrateAttemptHistory(EveExamRepository.getInstance().getCachedAttemptHistory());
+        EveExamRepository repo = EveExamRepository.getInstance();
+        hydrateAttemptHistory(repo.getCachedAttemptHistory());
+        hydrateAttemptSessions(repo.getCachedAttemptSessions());
+        if (exam != null && !TextUtils.isEmpty(exam.id)) {
+            leaderboardBundle = repo.getCachedLeaderboard(exam.id);
+        }
         fragmentView = chrome.rootView;
         initialRefreshGate.scheduleAfterCreate(this);
         return chrome.rootView;
@@ -594,23 +636,78 @@ public class EveExamTestsFragment extends BaseFragment {
     }
 
     private void loadAll() {
-        hydrateAttemptHistory(EveExamRepository.getInstance().getCachedAttemptHistory());
-        EveExamRepository.getInstance().loadAttemptHistory((list, err) -> {
+        EveExamRepository repo = EveExamRepository.getInstance();
+        hydrateAttemptHistory(repo.getCachedAttemptHistory());
+        hydrateAttemptSessions(repo.getCachedAttemptSessions());
+        if (exam != null && !TextUtils.isEmpty(exam.id) && leaderboardBundle == null) {
+            leaderboardBundle = repo.getCachedLeaderboard(exam.id);
+        }
+        repo.loadAttemptHistory((list, err) -> {
             if (destroyed || list == null) return;
             hydrateAttemptHistory(list);
-            updateList();
+            applyFilter(searchQuery);
         });
+        repo.loadAttemptSessions((sessions, err) -> {
+            if (destroyed || sessions == null) return;
+            hydrateAttemptSessions(sessions);
+            applyFilter(searchQuery);
+        });
+        loadLeaderboardPreview();
         loadTests();
+    }
+
+    private void loadLeaderboardPreview() {
+        if (exam == null || TextUtils.isEmpty(exam.id)) {
+            return;
+        }
+        EveExamRepository.getInstance().loadLeaderboard(exam.id, (loaded, err) -> {
+            if (destroyed || loaded == null) return;
+            if (!leaderboardBundleEquals(leaderboardBundle, loaded)) {
+                leaderboardBundle = loaded;
+                updateList();
+            }
+        });
+    }
+
+    private static boolean leaderboardBundleEquals(
+            @Nullable EveExamModels.LeaderboardBundle a,
+            @Nullable EveExamModels.LeaderboardBundle b) {
+        if (a == b) return true;
+        if (a == null || b == null) return false;
+        if (a.entries.size() != b.entries.size()) return false;
+        int checkCount = Math.min(3, a.entries.size());
+        for (int i = 0; i < checkCount; i++) {
+            EveExamModels.LeaderboardEntry ea = a.entries.get(i);
+            EveExamModels.LeaderboardEntry eb = b.entries.get(i);
+            if (!TextUtils.equals(ea.userId, eb.userId)
+                    || !TextUtils.equals(ea.displayName, eb.displayName)
+                    || Double.compare(ea.score, eb.score) != 0) {
+                return false;
+            }
+        }
+        if (a.stats == null && b.stats == null) return true;
+        if (a.stats == null || b.stats == null) return false;
+        return a.stats.participants == b.stats.participants
+                && Objects.equals(a.stats.myRank, b.stats.myRank)
+                && Objects.equals(a.stats.myScore, b.stats.myScore);
     }
 
     private void hydrateAttemptHistory(@Nullable List<EveExamModels.AttemptResult> history) {
         if (history == null) return;
+        latestAttemptsByKey.clear();
         for (EveExamModels.AttemptResult item : history) {
             if (item == null || TextUtils.isEmpty(item.examId)) continue;
             EveExamModels.AttemptResult prev = latestAttemptsByKey.get(item.examId);
             if (prev == null || item.timestampMs >= prev.timestampMs) {
                 latestAttemptsByKey.put(item.examId, item);
             }
+        }
+    }
+
+    private void hydrateAttemptSessions(@Nullable Map<String, EveExamModels.AttemptSessionSummary> sessions) {
+        activeSessionsByKey.clear();
+        if (sessions != null) {
+            activeSessionsByKey.putAll(sessions);
         }
     }
 
@@ -865,6 +962,11 @@ public class EveExamTestsFragment extends BaseFragment {
             return;
         }
 
+        if (searchQuery.isEmpty() && leaderboardBundle != null) {
+            LeaderboardPreviewMeta previewMeta = buildLeaderboardPreviewMeta(leaderboardBundle, currentUid);
+            items.add(LeaderboardPreviewFactory.of(ID_LEADERBOARD_PREVIEW, previewMeta));
+        }
+
         if (testKindFilter == TEST_FILTER_TOPIC) {
             if (groupedTopicRows.isEmpty()) {
                 items.add(UItem.asShadow(
@@ -876,20 +978,41 @@ public class EveExamTestsFragment extends BaseFragment {
             for (int i = 0; i < groupedTopicRows.size(); i++) {
                 TopicTestGroup group = groupedTopicRows.get(i);
                 EveExamModels.GeneratedTestSummary first = group.parts.get(0);
-                String rowSubtitle = buildTopicGroupSubtitle(group, exam, latestAttemptsByKey);
+                String rowSubtitle = buildTopicGroupSubtitle(group, exam, latestAttemptsByKey, activeSessionsByKey);
                 String badge;
                 int badgeStyle;
                 if (group.isMultiPart()) {
-                    badge = group.parts.size() + " Parts";
-                    badgeStyle = group.doneCount >= group.parts.size()
-                            ? EveAdminUiChrome.AvatarRowCell.BADGE_GREEN
-                            : EveAdminUiChrome.AvatarRowCell.BADGE_BLUE;
+                    boolean anyInProgress = false;
+                    for (EveExamModels.GeneratedTestSummary p : group.parts) {
+                        String pKey = EveExamModels.buildAttemptKey(exam.id, p.id);
+                        if (activeSessionsByKey.containsKey(pKey)) {
+                            anyInProgress = true;
+                            break;
+                        }
+                    }
+                    if (anyInProgress) {
+                        badge = "Resume";
+                        badgeStyle = EveExamChatRowCell.BADGE_ORANGE;
+                    } else {
+                        badge = group.parts.size() + " Parts";
+                        badgeStyle = group.doneCount >= group.parts.size()
+                                ? EveExamChatRowCell.BADGE_GREEN
+                                : EveExamChatRowCell.BADGE_BLUE;
+                    }
                 } else {
-                    EveExamModels.AttemptResult attempt = latestAttemptsByKey.get(EveExamModels.buildAttemptKey(exam.id, first.id));
-                    badge = attempt != null ? "Retake" : "Start";
-                    badgeStyle = attempt != null
-                            ? EveAdminUiChrome.AvatarRowCell.BADGE_GREEN
-                            : EveAdminUiChrome.AvatarRowCell.BADGE_BLUE;
+                    String singleKey = EveExamModels.buildAttemptKey(exam.id, first.id);
+                    EveExamModels.AttemptSessionSummary activeSession = activeSessionsByKey.get(singleKey);
+                    EveExamModels.AttemptResult attempt = latestAttemptsByKey.get(singleKey);
+                    if (activeSession != null) {
+                        badge = "Resume";
+                        badgeStyle = EveExamChatRowCell.BADGE_ORANGE;
+                    } else if (attempt != null) {
+                        badge = "Restart";
+                        badgeStyle = EveExamChatRowCell.BADGE_GREEN;
+                    } else {
+                        badge = "Start Test";
+                        badgeStyle = EveExamChatRowCell.BADGE_BLUE;
+                    }
                 }
                 String rowAvatarUrl = !TextUtils.isEmpty(first.avatarUrl) ? first.avatarUrl : exam.avatarUrl;
                 String rowAvatarEmoji = !TextUtils.isEmpty(first.avatarEmoji) ? first.avatarEmoji : exam.avatarEmoji;
@@ -928,7 +1051,8 @@ public class EveExamTestsFragment extends BaseFragment {
             EveExamModels.GeneratedTestSummary test = filteredTests.get(i);
             String attemptKey = EveExamModels.buildAttemptKey(exam.id, test.id);
             EveExamModels.AttemptResult attempt = latestAttemptsByKey.get(attemptKey);
-            SmartTestRowMeta meta = buildSmartTestRowMeta(test, exam, attempt, nowMs);
+            EveExamModels.AttemptSessionSummary activeSession = activeSessionsByKey.get(attemptKey);
+            SmartTestRowMeta meta = buildSmartTestRowMeta(test, exam, attempt, activeSession, nowMs);
             String rowSubtitle = meta.subtitle;
             if (test.isTopicWise()) {
                 String topicLabel = !test.topicTitle.isEmpty() ? ("Topic: " + test.topicTitle) : "Topic-Wise";
@@ -952,9 +1076,19 @@ public class EveExamTestsFragment extends BaseFragment {
         }
     }
 
+    private void openExamLeaderboard() {
+        String target = exam != null && !exam.id.isEmpty() ? exam.id : "overall";
+        String lbTitle = exam != null && !exam.examName.isEmpty() ? exam.examName : LocaleController.getString(R.string.EveLeaderboard);
+        EveAdminUiChrome.safePresentFragment(this, new EveLeaderboardFragment(target, lbTitle));
+    }
+
     private void onClick(UItem item, View view, int position, float x, float y) {
         if (item.id == ID_RETRY) {
             loadTests();
+            return;
+        }
+        if (item.id == ID_LEADERBOARD_PREVIEW) {
+            openExamLeaderboard();
             return;
         }
         int idx = item.id - BASE_TEST_ID;
@@ -1010,13 +1144,13 @@ public class EveExamTestsFragment extends BaseFragment {
             int mins = part.timeLimitMinutes > 0 ? part.timeLimitMinutes : Math.max(10, Math.round(qs * 0.75f));
             String partLabel = "Part " + partNo + " (" + getTopicPartDifficultyLabel(partNo) + ")";
             String aKey = EveExamModels.buildAttemptKey(exam != null ? exam.id : part.examId, part.id);
+            EveExamModels.AttemptSessionSummary activeSession = activeSessionsByKey.get(aKey);
             EveExamModels.AttemptResult attempt = latestAttemptsByKey.get(aKey);
             String valueText;
-            if (attempt != null) {
-                int pct = attempt.total > 0
-                        ? Math.max(0, (int) Math.round((attempt.score * 100.0) / attempt.total))
-                        : Math.max(0, attempt.getAccuracyPercent());
-                valueText = "\u2713 " + pct + "%";
+            if (activeSession != null) {
+                valueText = "Resume";
+            } else if (attempt != null) {
+                valueText = "Restart \u2022 Completed";
             } else {
                 valueText = qs + " Qs \u2022 " + mins + " min";
             }
@@ -1193,12 +1327,18 @@ public class EveExamTestsFragment extends BaseFragment {
 
     @NonNull
     public static List<String> getLaunchDialogActionOrder() {
-        return getLaunchDialogActionOrder(false);
+        return getLaunchDialogActionOrder(false, false);
     }
 
     @NonNull
     public static List<String> getLaunchDialogActionOrder(boolean hasAttempt) {
-        return java.util.Arrays.asList(hasAttempt ? "Retake Test" : "Start Test", "Leaderboard", "Cancel");
+        return getLaunchDialogActionOrder(hasAttempt, false);
+    }
+
+    @NonNull
+    public static List<String> getLaunchDialogActionOrder(boolean hasAttempt, boolean hasActiveSession) {
+        String primary = hasActiveSession ? "Resume" : (hasAttempt ? "Restart" : "Start Test");
+        return java.util.Arrays.asList(primary, "Leaderboard", "Cancel");
     }
 
     @NonNull
@@ -1228,23 +1368,30 @@ public class EveExamTestsFragment extends BaseFragment {
         Activity activity = getParentActivity();
         if (activity == null || selected == null) return;
         Theme.ResourcesProvider rp = getResourceProvider();
+        final EveExamRepository repo = EveExamRepository.getInstance();
         String attemptKey = EveExamModels.buildAttemptKey(exam != null ? exam.id : selected.examId, selected.id);
         String metadata = buildLaunchDialogMetadata(exam, selected);
         EveExamModels.AttemptResult pastAttempt = latestAttemptsByKey.get(attemptKey);
+        EveExamModels.AttemptSessionSummary activeSession = activeSessionsByKey.get(attemptKey);
+        if (activeSession == null) {
+            activeSession = repo.getActiveSessionForKey(attemptKey);
+        }
+        final boolean hasActiveSession = activeSession != null;
 
         SpannableStringBuilder messageBuilder = new SpannableStringBuilder(metadata);
-        if (pastAttempt != null) {
-            String scoreStr = (pastAttempt.score == Math.rint(pastAttempt.score))
-                    ? String.valueOf((long) pastAttempt.score)
-                    : String.format(Locale.US, "%.1f", pastAttempt.score);
-            int pct = pastAttempt.total > 0
-                    ? Math.max(0, (int) Math.round((pastAttempt.score * 100.0) / pastAttempt.total))
-                    : Math.max(0, pastAttempt.getAccuracyPercent());
-            String prevText = String.format(Locale.US, "\n\u2713 Best Score: %s/%d (%d%%)", scoreStr, pastAttempt.total, pct);
+        if (hasActiveSession) {
+            String statusText = "\nIn progress \u2022 Tap Resume to continue";
             int start = messageBuilder.length();
-            messageBuilder.append(prevText);
+            messageBuilder.append(statusText);
             int end = messageBuilder.length();
-            messageBuilder.setSpan(new ForegroundColorSpan(0xFF27B434), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            messageBuilder.setSpan(new ForegroundColorSpan(Theme.getColor(Theme.key_color_orange, rp)), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            messageBuilder.setSpan(new StyleSpan(Typeface.BOLD), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        } else if (pastAttempt != null) {
+            String statusText = "\nCompleted \u2022 Tap Restart for a fresh attempt";
+            int start = messageBuilder.length();
+            messageBuilder.append(statusText);
+            int end = messageBuilder.length();
+            messageBuilder.setSpan(new ForegroundColorSpan(Theme.getColor(Theme.key_windowBackgroundWhiteGreenText, rp)), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             messageBuilder.setSpan(new StyleSpan(Typeface.BOLD), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
 
@@ -1268,7 +1415,6 @@ public class EveExamTestsFragment extends BaseFragment {
         metaView.setPadding(dp(20), 0, dp(20), dp(10));
         sheetContainer.addView(metaView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
-        final EveExamRepository repo = EveExamRepository.getInstance();
         final String[] pickedLang = new String[] {
                 repo.resolveInitialLanguageForExam(exam, attemptKey)
         };
@@ -1338,16 +1484,23 @@ public class EveExamTestsFragment extends BaseFragment {
                 .create();
 
         int accentBlue = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
+        int primaryColor = hasActiveSession
+                ? Theme.getColor(Theme.key_color_orange, rp)
+                : (pastAttempt != null ? Theme.getColor(Theme.key_windowBackgroundWhiteGreenText, rp) : accentBlue);
         int redColor = Theme.getColor(Theme.key_text_RedRegular, rp);
 
         BottomSheet.BottomSheetCell startCell = new BottomSheet.BottomSheetCell(activity, 0, rp);
-        startCell.setTextAndIcon(
-                pastAttempt != null ? "Retake Test" : LocaleController.getString(R.string.EveStartTest),
-                R.drawable.ic_play);
-        startCell.setTextColor(accentBlue);
-        startCell.setIconColor(accentBlue);
+        String primaryLabel = hasActiveSession
+                ? "Resume"
+                : (pastAttempt != null ? "Restart" : LocaleController.getString(R.string.EveStartTest));
+        startCell.setTextAndIcon(primaryLabel, R.drawable.ic_play);
+        startCell.setTextColor(primaryColor);
+        startCell.setIconColor(primaryColor);
         startCell.setOnClickListener(v -> {
             sheet.dismiss();
+            if (!hasActiveSession) {
+                repo.clearLocalDraft(attemptKey);
+            }
             EveAdminUiChrome.safePresentFragment(this, new EveTestPlayerFragment(exam, selected, "hindi".equals(pickedLang[0])));
         });
         sheetContainer.addView(startCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48));
@@ -1368,5 +1521,331 @@ public class EveExamTestsFragment extends BaseFragment {
         sheetContainer.addView(cancelCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48));
 
         showDialog(sheet);
+    }
+
+    public static final class LeaderboardPreviewSlot {
+        public final int rank;
+        public final String displayName;
+        public final String scoreLabel;
+        public final boolean isSelf;
+
+        public LeaderboardPreviewSlot(int rank, String displayName, String scoreLabel, boolean isSelf) {
+            this.rank = rank;
+            this.displayName = displayName != null ? displayName : "Student";
+            this.scoreLabel = scoreLabel != null ? scoreLabel : "";
+            this.isSelf = isSelf;
+        }
+
+        @Override
+        public boolean equals(@Nullable Object o) {
+            if (this == o) return true;
+            if (!(o instanceof LeaderboardPreviewSlot)) return false;
+            LeaderboardPreviewSlot other = (LeaderboardPreviewSlot) o;
+            return rank == other.rank
+                    && isSelf == other.isSelf
+                    && TextUtils.equals(displayName, other.displayName)
+                    && TextUtils.equals(scoreLabel, other.scoreLabel);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(rank, displayName, scoreLabel, isSelf);
+        }
+    }
+
+    public static final class LeaderboardPreviewMeta {
+        public final int participants;
+        public final List<LeaderboardPreviewSlot> topThree;
+        @Nullable
+        public final Integer myRank;
+        public final String rankPillText;
+        public final String footerText;
+
+        public LeaderboardPreviewMeta(
+                int participants,
+                List<LeaderboardPreviewSlot> topThree,
+                @Nullable Integer myRank,
+                String rankPillText,
+                String footerText) {
+            this.participants = Math.max(0, participants);
+            this.topThree = topThree != null ? Collections.unmodifiableList(new ArrayList<>(topThree)) : Collections.emptyList();
+            this.myRank = myRank;
+            this.rankPillText = rankPillText != null ? rankPillText : "View All";
+            this.footerText = footerText != null ? footerText : "";
+        }
+
+        @Override
+        public boolean equals(@Nullable Object o) {
+            if (this == o) return true;
+            if (!(o instanceof LeaderboardPreviewMeta)) return false;
+            LeaderboardPreviewMeta other = (LeaderboardPreviewMeta) o;
+            return participants == other.participants
+                    && Objects.equals(myRank, other.myRank)
+                    && Objects.equals(topThree, other.topThree)
+                    && TextUtils.equals(rankPillText, other.rankPillText)
+                    && TextUtils.equals(footerText, other.footerText);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(participants, topThree, myRank, rankPillText, footerText);
+        }
+    }
+
+    @NonNull
+    public static LeaderboardPreviewMeta buildLeaderboardPreviewMeta(
+            @Nullable EveExamModels.LeaderboardBundle bundle,
+            @Nullable String selfUid) {
+        if (bundle == null) {
+            return new LeaderboardPreviewMeta(0, Collections.emptyList(), null, "View All", "");
+        }
+        List<EveExamModels.LeaderboardEntry> entries = bundle.entries != null ? bundle.entries : Collections.emptyList();
+        int participants = bundle.stats != null && bundle.stats.participants > 0
+                ? bundle.stats.participants
+                : entries.size();
+        String cleanSelf = selfUid != null ? selfUid.trim() : "";
+
+        Integer derivedRank = bundle.stats != null ? bundle.stats.myRank : null;
+        Double derivedScore = bundle.stats != null ? bundle.stats.myScore : null;
+        List<LeaderboardPreviewSlot> top = new ArrayList<>(3);
+        for (int i = 0; i < entries.size(); i++) {
+            EveExamModels.LeaderboardEntry e = entries.get(i);
+            if (e == null) continue;
+            boolean isSelf = !cleanSelf.isEmpty() && TextUtils.equals(cleanSelf, e.userId);
+            if (isSelf && (derivedRank == null || derivedRank <= 0)) {
+                derivedRank = i + 1;
+                derivedScore = e.score;
+            }
+            if (top.size() < 3) {
+                String scoreLabel = e.total > 0
+                        ? (EveLeaderboardFragment.formatScore(e.score) + "/" + e.total)
+                        : EveLeaderboardFragment.formatScore(e.score);
+                top.add(new LeaderboardPreviewSlot(i + 1, e.displayName, scoreLabel, isSelf));
+            }
+        }
+        String pill = (derivedRank != null && derivedRank > 0)
+                ? ("Your Rank #" + derivedRank)
+                : "View All \u203A";
+        String footer = "";
+        if (entries.isEmpty()) {
+            footer = "No rankings yet \u2022 Tap to open leaderboard";
+        } else if (derivedRank != null && derivedRank > 3) {
+            StringBuilder sb = new StringBuilder();
+            sb.append("You are #").append(derivedRank);
+            if (participants > 0) {
+                sb.append(" of ").append(participants);
+            }
+            if (derivedScore != null) {
+                sb.append(" \u2022 ").append(EveLeaderboardFragment.formatScore(derivedScore)).append(" pts");
+            }
+            footer = sb.toString();
+        }
+        return new LeaderboardPreviewMeta(participants, top, derivedRank, pill, footer);
+    }
+
+    private static final class PreviewViews {
+        final Theme.ResourcesProvider rp;
+        final LinearLayout card;
+        final TextView titleView;
+        final TextView countView;
+        final TextView rankPillView;
+        final LinearLayout podiumRow;
+        final LinearLayout[] slotBoxes = new LinearLayout[3];
+        final TextView[] medalViews = new TextView[3];
+        final TextView[] nameViews = new TextView[3];
+        final TextView[] scoreViews = new TextView[3];
+        final TextView footerView;
+
+        PreviewViews(
+                Theme.ResourcesProvider rp,
+                LinearLayout card,
+                TextView titleView,
+                TextView countView,
+                TextView rankPillView,
+                LinearLayout podiumRow,
+                TextView footerView) {
+            this.rp = rp;
+            this.card = card;
+            this.titleView = titleView;
+            this.countView = countView;
+            this.rankPillView = rankPillView;
+            this.podiumRow = podiumRow;
+            this.footerView = footerView;
+        }
+    }
+
+    private static final class LeaderboardPreviewFactory extends UItem.UItemFactory<LinearLayout> {
+        static {
+            setup(new LeaderboardPreviewFactory());
+        }
+
+        @Override
+        public LinearLayout createView(Context context, RecyclerListView listView, int currentAccount, int classGuid, Theme.ResourcesProvider rp) {
+            LinearLayout root = new LinearLayout(context);
+            root.setLayoutParams(new RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            root.setOrientation(LinearLayout.VERTICAL);
+            root.setPadding(dp(12), dp(6), dp(12), dp(6));
+
+            LinearLayout card = new LinearLayout(context);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setPadding(dp(12), dp(10), dp(12), dp(10));
+            card.setDuplicateParentStateEnabled(true);
+
+            LinearLayout headerRow = new LinearLayout(context);
+            headerRow.setOrientation(LinearLayout.HORIZONTAL);
+            headerRow.setGravity(Gravity.CENTER_VERTICAL);
+
+            TextView titleView = new TextView(context);
+            titleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f);
+            titleView.setTypeface(AndroidUtilities.bold());
+            titleView.setSingleLine(true);
+            headerRow.addView(titleView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+
+            TextView countView = new TextView(context);
+            countView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
+            countView.setSingleLine(true);
+            countView.setEllipsize(TextUtils.TruncateAt.END);
+            headerRow.addView(countView, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, 6, 0, 6, 0));
+
+            TextView rankPillView = new TextView(context);
+            rankPillView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
+            rankPillView.setTypeface(AndroidUtilities.bold());
+            rankPillView.setSingleLine(true);
+            rankPillView.setPadding(dp(8), dp(3), dp(8), dp(3));
+            headerRow.addView(rankPillView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+
+            card.addView(headerRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+            LinearLayout podiumRow = new LinearLayout(context);
+            podiumRow.setOrientation(LinearLayout.HORIZONTAL);
+            podiumRow.setBaselineAligned(false);
+            PreviewViews views = new PreviewViews(rp, card, titleView, countView, rankPillView, podiumRow, new TextView(context));
+
+            for (int i = 0; i < 3; i++) {
+                LinearLayout slot = new LinearLayout(context);
+                slot.setOrientation(LinearLayout.VERTICAL);
+                slot.setGravity(Gravity.CENTER_HORIZONTAL);
+                slot.setPadding(dp(6), dp(6), dp(6), dp(6));
+
+                TextView medalTv = new TextView(context);
+                medalTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f);
+                medalTv.setGravity(Gravity.CENTER);
+                views.medalViews[i] = medalTv;
+                slot.addView(medalTv, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+
+                TextView nameTv = new TextView(context);
+                nameTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
+                nameTv.setTypeface(AndroidUtilities.bold());
+                nameTv.setGravity(Gravity.CENTER);
+                nameTv.setSingleLine(true);
+                nameTv.setEllipsize(TextUtils.TruncateAt.END);
+                views.nameViews[i] = nameTv;
+                slot.addView(nameTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 1));
+
+                TextView scoreTv = new TextView(context);
+                scoreTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
+                scoreTv.setGravity(Gravity.CENTER);
+                scoreTv.setSingleLine(true);
+                views.scoreViews[i] = scoreTv;
+                slot.addView(scoreTv, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+
+                views.slotBoxes[i] = slot;
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LayoutHelper.WRAP_CONTENT, 1f);
+                if (i > 0) lp.leftMargin = dp(6);
+                podiumRow.addView(slot, lp);
+            }
+            card.addView(podiumRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 8, 0, 0));
+
+            views.footerView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
+            views.footerView.setSingleLine(true);
+            views.footerView.setEllipsize(TextUtils.TruncateAt.END);
+            card.addView(views.footerView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 6, 0, 0));
+
+            root.addView(card, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+            root.setTag(views);
+            return root;
+        }
+
+        @Override
+        public void bindView(View view, UItem item, boolean divider, UniversalAdapter adapter, UniversalRecyclerView listView) {
+            if (!(view.getTag() instanceof PreviewViews) || !(item.object instanceof LeaderboardPreviewMeta)) {
+                return;
+            }
+            PreviewViews views = (PreviewViews) view.getTag();
+            LeaderboardPreviewMeta meta = (LeaderboardPreviewMeta) item.object;
+            Theme.ResourcesProvider rp = views.rp;
+
+            int accent = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
+            int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
+            int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
+            int blue = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp);
+            int selector = Theme.getColor(Theme.key_listSelector, rp);
+
+            views.card.setBackground(EveResultDetailFragment.createRoundedBorderSelectorDrawable(
+                    dp(14), Theme.multAlpha(accent, 0.06f), Theme.multAlpha(accent, 0.18f), Math.max(1, dp(1)), selector));
+
+            CharSequence trophyTitle = Emoji.replaceEmoji("\uD83C\uDFC6 Leaderboard", views.titleView.getPaint().getFontMetricsInt(), false);
+            views.titleView.setText(trophyTitle != null ? trophyTitle : "Leaderboard");
+            views.titleView.setTextColor(black);
+
+            views.countView.setText(meta.participants > 0
+                    ? ("\u2022 " + meta.participants + " ranked")
+                    : "");
+            views.countView.setTextColor(gray);
+
+            views.rankPillView.setText(meta.rankPillText);
+            views.rankPillView.setTextColor(blue);
+            views.rankPillView.setBackground(Theme.createRoundRectDrawable(dp(10), Theme.multAlpha(blue, 0.12f)));
+
+            if (meta.topThree.isEmpty()) {
+                views.podiumRow.setVisibility(View.GONE);
+            } else {
+                views.podiumRow.setVisibility(View.VISIBLE);
+                String[] medals = new String[] { "\uD83E\uDD47", "\uD83E\uDD48", "\uD83E\uDD49" };
+                for (int i = 0; i < 3; i++) {
+                    LinearLayout slotBox = views.slotBoxes[i];
+                    if (i >= meta.topThree.size()) {
+                        slotBox.setVisibility(View.INVISIBLE);
+                        continue;
+                    }
+                    slotBox.setVisibility(View.VISIBLE);
+                    LeaderboardPreviewSlot slot = meta.topThree.get(i);
+                    CharSequence mSeq = Emoji.replaceEmoji(medals[i], views.medalViews[i].getPaint().getFontMetricsInt(), false);
+                    views.medalViews[i].setText(mSeq != null ? mSeq : medals[i]);
+                    views.nameViews[i].setText(slot.isSelf ? (slot.displayName + " (You)") : slot.displayName);
+                    views.nameViews[i].setTextColor(slot.isSelf ? blue : black);
+                    views.scoreViews[i].setText(slot.scoreLabel);
+                    views.scoreViews[i].setTextColor(gray);
+                    slotBox.setBackground(Theme.createRoundRectDrawable(
+                            dp(10),
+                            slot.isSelf ? Theme.multAlpha(blue, 0.12f) : Theme.multAlpha(gray, 0.08f)));
+                }
+            }
+
+            if (TextUtils.isEmpty(meta.footerText)) {
+                views.footerView.setVisibility(View.GONE);
+            } else {
+                views.footerView.setVisibility(View.VISIBLE);
+                views.footerView.setText(meta.footerText);
+                views.footerView.setTextColor(meta.myRank != null && meta.myRank > 3 ? blue : gray);
+            }
+        }
+
+        @Override
+        public boolean equals(UItem a, UItem b) {
+            return a.id == b.id;
+        }
+
+        @Override
+        public boolean contentsEquals(UItem a, UItem b) {
+            return Objects.equals(a.object, b.object);
+        }
+
+        static UItem of(int id, @NonNull LeaderboardPreviewMeta meta) {
+            UItem item = UItem.ofFactory(LeaderboardPreviewFactory.class);
+            item.id = id;
+            item.object = meta;
+            return item;
+        }
     }
 }

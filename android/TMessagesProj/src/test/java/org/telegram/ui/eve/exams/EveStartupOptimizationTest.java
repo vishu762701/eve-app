@@ -633,6 +633,19 @@ public class EveStartupOptimizationTest {
         coldRepo.onLeaderboardThemeUpdated(null, EveExamModels.LeaderboardTheme.EMPTY, true);
         assertNotNull(coldRepo.getCachedLeaderboard("overall"));
 
+        // Parse & cache attempt sessions cleanly
+        java.util.Map<String, EveExamModels.AttemptSessionSummary> parsedSessions = EveExamRepository.parseAttemptSessions(
+                new org.json.JSONArray().put(new org.json.JSONObject()
+                        .put("examId", "ex-sync-1__gt-1")
+                        .put("status", "PAUSED")
+                        .put("startedAt", 1000L)
+                        .put("timeLimitSeconds", 1800)
+                        .put("accumulatedActiveSeconds", 300)
+                        .put("updatedAt", 1300L)
+                        .put("clientAttemptId", "cid-sync")));
+        assertEquals(1, parsedSessions.size());
+        assertTrue(parsedSessions.get("ex-sync-1__gt-1").isPaused());
+
         EveLocalDiskCache.getInstance().invalidate("student_catalog_v1");
         EveLocalDiskCache.getInstance().invalidate("student_leaderboard_overall");
     }

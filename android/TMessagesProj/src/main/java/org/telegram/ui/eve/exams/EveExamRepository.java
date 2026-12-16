@@ -69,6 +69,7 @@ public final class EveExamRepository {
 
     private static final String PREFS_CACHE = "eve_exam_catalog_cache";
     private static final String PREFS_SWR = "eve_student_swr_cache";
+    private static final String PREFS_DRAFTS = "eve_test_drafts";
     private static final String KEY_EXAMS_JSON = "exams_json";
     private static final String KEY_TESTS_JSON = "tests_json";
     private static final String KEY_PINS_JSON = "pinned_exam_ids_json";
@@ -130,6 +131,10 @@ public final class EveExamRepository {
     private final ExecutorService legacyVoteExecutor = Executors.newFixedThreadPool(2);
     private final CopyOnWriteArrayList<CatalogListener> listeners = new CopyOnWriteArrayList<>();
     private final Map<String, EveExamModels.AttemptResult> recentSubmittedAttempts = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, EveExamModels.AttemptSessionSummary> recentActiveSessions = new ConcurrentHashMap<>();
+    private final Set<String> recentlyClearedSessions = ConcurrentHashMap.newKeySet();
+    private final java.util.concurrent.atomic.AtomicLong sessionsGeneration = new java.util.concurrent.atomic.AtomicLong(0L);
+    private volatile boolean hasAuthoritativeServerSessions = false;
     private final AtomicBoolean loading = new AtomicBoolean(false);
     private final ConcurrentHashMap<String, String> swrMemoryCache = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Object> parsedMemoryCache = new ConcurrentHashMap<>();
@@ -479,6 +484,10 @@ public final class EveExamRepository {
      */
     public void onAccountChanged() {
         recentSubmittedAttempts.clear();
+        recentActiveSessions.clear();
+        recentlyClearedSessions.clear();
+        hasAuthoritativeServerSessions = false;
+        sessionsGeneration.incrementAndGet();
         pinnedExamIds = Collections.emptySet();
         lastSuccessLoadMs = 0L;
         lastChannelSummarySuccessMs = 0L;
@@ -489,6 +498,7 @@ public final class EveExamRepository {
         }
         try {
             EveLocalDiskCache.getInstance().invalidatePrefix("student_leaderboard_");
+            EveLocalDiskCache.getInstance().invalidate("student_attempt_sessions");
         } catch (Throwable t) {
             EveErrorReporter.report("EveExamRepository", "onAccountChanged leaderboard clear failed", t);
         }
@@ -520,6 +530,10 @@ public final class EveExamRepository {
             }
         }
         recentSubmittedAttempts.clear();
+        recentActiveSessions.clear();
+        recentlyClearedSessions.clear();
+        hasAuthoritativeServerSessions = false;
+        sessionsGeneration.incrementAndGet();
         allExamSummaries = Collections.emptyList();
         pinnedExamIds = Collections.emptySet();
         lastSuccessLoadMs = 0L;
@@ -621,6 +635,7 @@ public final class EveExamRepository {
             });
             hydrateExamCatalogFromDisk();
             hydrateAttemptHistoryFromDisk();
+            hydrateAttemptSessionsFromDisk();
             try {
                 bannersFuture.get();
             } catch (Throwable ignored) {
@@ -1005,6 +1020,11 @@ public final class EveExamRepository {
                         fallbackQs
                 );
             }
+            if (parsed.alreadySubmitted) {
+                markSessionCleared(attemptKey);
+            } else if (!parsed.questions.isEmpty()) {
+                markSessionStarted(attemptKey, parsed.startedAtMs, parsed.timeLimitSeconds, parsed.clientAttemptId);
+            }
             postComplete(callback, parsed, "");
         });
     }
@@ -1013,6 +1033,8 @@ public final class EveExamRepository {
         if (attemptKey == null || attemptKey.trim().isEmpty()) {
             return;
         }
+        final String cleanKey = attemptKey.trim();
+        markSessionPaused(cleanKey);
         EveAuthManager.getInstance().ensureStudentToken(org.telegram.messenger.UserConfig.selectedAccount, false, (token, errorMessage) -> {
             if (token == null || token.trim().isEmpty()) {
                 return;
@@ -1020,7 +1042,7 @@ public final class EveExamRepository {
             ioExecutor.execute(() -> {
                 try {
                     JSONObject payload = new JSONObject();
-                    payload.put("examId", attemptKey);
+                    payload.put("examId", cleanKey);
                     backendClient.postJsonRoot("/api/attempts/pause", token, payload);
                 } catch (Throwable t) {
                     EveErrorReporter.report("EveExamRepository", "pauseAttempt failed", t);
@@ -1066,6 +1088,7 @@ public final class EveExamRepository {
             );
             if (result != null && attemptKey != null && !attemptKey.trim().isEmpty()) {
                 recentSubmittedAttempts.put(attemptKey.trim(), result);
+                markSessionCleared(attemptKey);
             }
             postComplete(callback, result, "");
         });
@@ -1161,6 +1184,304 @@ public final class EveExamRepository {
             }
             callback.onComplete(null, "Submitted result not found.");
         });
+    }
+
+    @NonNull
+    @SuppressWarnings("unchecked")
+    public Map<String, EveExamModels.AttemptSessionSummary> getCachedAttemptSessions() {
+        Map<String, EveExamModels.AttemptSessionSummary> base;
+        Object mem = parsedMemoryCache.get("attempt_sessions");
+        if (mem instanceof Map<?, ?>) {
+            base = (Map<String, EveExamModels.AttemptSessionSummary>) mem;
+        } else {
+            base = hydrateAttemptSessionsFromDisk();
+        }
+        return mergeSessions(base);
+    }
+
+    @Nullable
+    public EveExamModels.AttemptSessionSummary getActiveSessionForKey(@Nullable String attemptKey) {
+        if (attemptKey == null || attemptKey.trim().isEmpty()) {
+            return null;
+        }
+        return getCachedAttemptSessions().get(attemptKey.trim());
+    }
+
+    public void loadAttemptSessions(ApiCallback<Map<String, EveExamModels.AttemptSessionSummary>> callback) {
+        withFreshToken(callback, token -> {
+            Map<String, EveExamModels.AttemptSessionSummary> merged = fetchAttemptSessionsWithToken(token);
+            postComplete(callback, merged, "");
+        });
+    }
+
+    Map<String, EveExamModels.AttemptSessionSummary> fetchAttemptSessionsWithToken(String token) throws Exception {
+        long gen = sessionsGeneration.get();
+        JSONObject root = backendClient.getJsonRoot("/api/attempts/sessions", token);
+        JSONArray dataArr = root != null ? root.optJSONArray("data") : null;
+        Map<String, EveExamModels.AttemptSessionSummary> parsed = parseAttemptSessions(dataArr);
+        if (sessionsGeneration.get() == gen) {
+            putSwrJson("attempt_sessions", dataArr != null ? dataArr.toString() : "[]");
+            parsedMemoryCache.put("attempt_sessions", Collections.unmodifiableMap(parsed));
+            recentActiveSessions.clear();
+            recentlyClearedSessions.clear();
+            hasAuthoritativeServerSessions = true;
+            pruneStaleLocalDrafts(parsed);
+        }
+        return getCachedAttemptSessions();
+    }
+
+    @NonNull
+    private Map<String, EveExamModels.AttemptSessionSummary> hydrateAttemptSessionsFromDisk() {
+        String raw = getSwrJson("attempt_sessions");
+        Map<String, EveExamModels.AttemptSessionSummary> cached = Collections.emptyMap();
+        if (!raw.isEmpty()) {
+            try {
+                cached = Collections.unmodifiableMap(parseAttemptSessions(new JSONArray(raw)));
+                parsedMemoryCache.put("attempt_sessions", cached);
+            } catch (Throwable t) {
+                EveErrorReporter.report("EveExamRepository", "getCachedAttemptSessions parse failed", t);
+            }
+        }
+        return cached;
+    }
+
+    @NonNull
+    private Map<String, EveExamModels.AttemptSessionSummary> mergeSessions(
+            @Nullable Map<String, EveExamModels.AttemptSessionSummary> serverBase) {
+        Map<String, EveExamModels.AttemptSessionSummary> merged = new LinkedHashMap<>();
+        if (serverBase != null) {
+            for (Map.Entry<String, EveExamModels.AttemptSessionSummary> entry : serverBase.entrySet()) {
+                if (entry.getValue() != null && !recentlyClearedSessions.contains(entry.getKey())) {
+                    merged.put(entry.getKey(), entry.getValue());
+                }
+            }
+        }
+        for (Map.Entry<String, EveExamModels.AttemptSessionSummary> entry : recentActiveSessions.entrySet()) {
+            if (entry.getValue() != null && !recentlyClearedSessions.contains(entry.getKey())) {
+                merged.put(entry.getKey(), entry.getValue());
+            }
+        }
+        if (!hasAuthoritativeServerSessions) {
+            for (Map.Entry<String, EveExamModels.AttemptSessionSummary> entry : getLocalDraftSessions().entrySet()) {
+                String k = entry.getKey();
+                if (entry.getValue() != null && !recentlyClearedSessions.contains(k) && !merged.containsKey(k)) {
+                    merged.put(k, entry.getValue());
+                }
+            }
+        }
+        return Collections.unmodifiableMap(merged);
+    }
+
+    @NonNull
+    public static Map<String, EveExamModels.AttemptSessionSummary> parseAttemptSessions(@Nullable JSONArray arr) {
+        Map<String, EveExamModels.AttemptSessionSummary> out = new LinkedHashMap<>();
+        if (arr == null) {
+            return out;
+        }
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject obj = arr.optJSONObject(i);
+            if (obj == null) continue;
+            String examId = firstNonEmpty(obj, "examId", "exam_key");
+            if (examId.trim().isEmpty()) continue;
+            String cleanId = examId.trim();
+            long startedAt = obj.optLong("startedAt", obj.optLong("started_at", 0L));
+            int limitSec = obj.optInt("timeLimitSeconds", obj.optInt("time_limit_seconds", 0));
+            int accumSec = obj.optInt("accumulatedActiveSeconds", obj.optInt("accumulated_active_seconds", 0));
+            long updatedAt = obj.optLong("updatedAt", Math.max(startedAt, obj.optLong("lastResumedAt", obj.optLong("last_resumed_at", 0L))));
+            String status = cleanOptString(obj, "status", "RUNNING");
+            String cid = firstNonEmpty(obj, "clientAttemptId", "session_instance_id");
+            out.put(cleanId, new EveExamModels.AttemptSessionSummary(
+                    cleanId,
+                    status,
+                    startedAt,
+                    limitSec,
+                    accumSec,
+                    updatedAt,
+                    cid,
+                    false
+            ));
+        }
+        return out;
+    }
+
+    private static JSONArray serializeAttemptSessions(@NonNull Map<String, EveExamModels.AttemptSessionSummary> map) {
+        JSONArray arr = new JSONArray();
+        for (EveExamModels.AttemptSessionSummary s : map.values()) {
+            if (s == null) continue;
+            try {
+                JSONObject o = new JSONObject();
+                o.put("examId", s.examId);
+                o.put("status", s.status);
+                o.put("startedAt", s.startedAtMs);
+                o.put("timeLimitSeconds", s.timeLimitSeconds);
+                o.put("accumulatedActiveSeconds", s.accumulatedActiveSeconds);
+                o.put("updatedAt", s.updatedAtMs);
+                o.put("clientAttemptId", s.clientAttemptId);
+                arr.put(o);
+            } catch (Throwable ignored) {
+            }
+        }
+        return arr;
+    }
+
+    private void markSessionStarted(@Nullable String attemptKey, long startedAtMs, int timeLimitSeconds, @Nullable String clientAttemptId) {
+        if (attemptKey == null || attemptKey.trim().isEmpty()) {
+            return;
+        }
+        String cleanKey = attemptKey.trim();
+        sessionsGeneration.incrementAndGet();
+        recentlyClearedSessions.remove(cleanKey);
+        EveExamModels.AttemptSessionSummary prev = recentActiveSessions.get(cleanKey);
+        int accum = prev != null ? prev.accumulatedActiveSeconds : 0;
+        long now = System.currentTimeMillis();
+        recentActiveSessions.put(cleanKey, new EveExamModels.AttemptSessionSummary(
+                cleanKey,
+                "RUNNING",
+                startedAtMs > 0L ? startedAtMs : now,
+                timeLimitSeconds,
+                accum,
+                now,
+                clientAttemptId,
+                false
+        ));
+    }
+
+    private void markSessionPaused(@Nullable String attemptKey) {
+        if (attemptKey == null || attemptKey.trim().isEmpty()) {
+            return;
+        }
+        String cleanKey = attemptKey.trim();
+        sessionsGeneration.incrementAndGet();
+        recentlyClearedSessions.remove(cleanKey);
+        EveExamModels.AttemptSessionSummary prev = getActiveSessionForKey(cleanKey);
+        long now = System.currentTimeMillis();
+        recentActiveSessions.put(cleanKey, new EveExamModels.AttemptSessionSummary(
+                cleanKey,
+                "PAUSED",
+                prev != null ? prev.startedAtMs : now,
+                prev != null ? prev.timeLimitSeconds : 0,
+                prev != null ? prev.accumulatedActiveSeconds : 0,
+                now,
+                prev != null ? prev.clientAttemptId : "",
+                prev != null && prev.fromLocalDraft
+        ));
+    }
+
+    private void markSessionCleared(@Nullable String attemptKey) {
+        if (attemptKey == null || attemptKey.trim().isEmpty()) {
+            return;
+        }
+        String cleanKey = attemptKey.trim();
+        sessionsGeneration.incrementAndGet();
+        recentlyClearedSessions.add(cleanKey);
+        recentActiveSessions.remove(cleanKey);
+        Object mem = parsedMemoryCache.get("attempt_sessions");
+        if (mem instanceof Map<?, ?>) {
+            @SuppressWarnings("unchecked")
+            Map<String, EveExamModels.AttemptSessionSummary> prevMap = (Map<String, EveExamModels.AttemptSessionSummary>) mem;
+            if (prevMap.containsKey(cleanKey)) {
+                Map<String, EveExamModels.AttemptSessionSummary> copy = new LinkedHashMap<>(prevMap);
+                copy.remove(cleanKey);
+                parsedMemoryCache.put("attempt_sessions", Collections.unmodifiableMap(copy));
+                putSwrJson("attempt_sessions", serializeAttemptSessions(copy).toString());
+            }
+        }
+        clearLocalDraft(cleanKey);
+    }
+
+    public void clearLocalDraft(@Nullable String attemptKey) {
+        if (attemptKey == null || attemptKey.trim().isEmpty()) {
+            return;
+        }
+        String cleanKey = attemptKey.trim();
+        try {
+            Context ctx = ApplicationLoader.applicationContext;
+            if (ctx != null) {
+                ctx.getSharedPreferences(PREFS_DRAFTS, Context.MODE_PRIVATE)
+                        .edit()
+                        .remove("draft_" + cleanKey)
+                        .apply();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @NonNull
+    private Map<String, EveExamModels.AttemptSessionSummary> getLocalDraftSessions() {
+        Map<String, EveExamModels.AttemptSessionSummary> out = new LinkedHashMap<>();
+        try {
+            Context ctx = ApplicationLoader.applicationContext;
+            if (ctx == null) {
+                return out;
+            }
+            Map<String, ?> all = ctx.getSharedPreferences(PREFS_DRAFTS, Context.MODE_PRIVATE).getAll();
+            if (all == null || all.isEmpty()) {
+                return out;
+            }
+            for (Map.Entry<String, ?> entry : all.entrySet()) {
+                String key = entry.getKey();
+                if (key == null || !key.startsWith("draft_")) {
+                    continue;
+                }
+                String attemptKey = key.substring("draft_".length()).trim();
+                if (attemptKey.isEmpty() || !(entry.getValue() instanceof String)) {
+                    continue;
+                }
+                String raw = ((String) entry.getValue()).trim();
+                if (raw.isEmpty()) {
+                    continue;
+                }
+                try {
+                    JSONObject obj = new JSONObject(raw);
+                    String cid = cleanOptString(obj, "clientAttemptId", "");
+                    out.put(attemptKey, new EveExamModels.AttemptSessionSummary(
+                            attemptKey,
+                            "PAUSED",
+                            0L,
+                            0,
+                            0,
+                            0L,
+                            cid,
+                            true
+                    ));
+                } catch (Throwable ignored) {
+                }
+            }
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveExamRepository", "getLocalDraftSessions failed", t);
+        }
+        return out;
+    }
+
+    private void pruneStaleLocalDrafts(@NonNull Map<String, EveExamModels.AttemptSessionSummary> serverSessions) {
+        try {
+            Context ctx = ApplicationLoader.applicationContext;
+            if (ctx == null) {
+                return;
+            }
+            SharedPreferences prefs = ctx.getSharedPreferences(PREFS_DRAFTS, Context.MODE_PRIVATE);
+            Map<String, ?> all = prefs.getAll();
+            if (all == null || all.isEmpty()) {
+                return;
+            }
+            SharedPreferences.Editor editor = null;
+            for (String key : all.keySet()) {
+                if (key == null || !key.startsWith("draft_")) {
+                    continue;
+                }
+                String attemptKey = key.substring("draft_".length()).trim();
+                if (!attemptKey.isEmpty() && !serverSessions.containsKey(attemptKey) && !recentActiveSessions.containsKey(attemptKey)) {
+                    if (editor == null) {
+                        editor = prefs.edit();
+                    }
+                    editor.remove(key);
+                }
+            }
+            if (editor != null) {
+                editor.apply();
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     public EveExamModels.LeaderboardTheme getCachedGlobalLeaderboardTheme() {

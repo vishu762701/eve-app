@@ -1305,4 +1305,39 @@ public final class EveExamModels {
                     weakTopics, wrongRevisionQueue);
         }
     }
+
+    public static final class AttemptSessionSummary {
+        public final String examId;
+        public final String status;
+        public final long startedAtMs;
+        public final int timeLimitSeconds;
+        public final int accumulatedActiveSeconds;
+        public final long updatedAtMs;
+        public final String clientAttemptId;
+        public final boolean fromLocalDraft;
+
+        public AttemptSessionSummary(
+                String examId,
+                String status,
+                long startedAtMs,
+                int timeLimitSeconds,
+                int accumulatedActiveSeconds,
+                long updatedAtMs,
+                String clientAttemptId,
+                boolean fromLocalDraft) {
+            this.examId = examId != null ? examId.trim() : "";
+            String normStatus = status != null ? status.trim().toUpperCase(Locale.US) : "RUNNING";
+            this.status = "PAUSED".equals(normStatus) ? "PAUSED" : "RUNNING";
+            this.startedAtMs = Math.max(0L, startedAtMs);
+            this.timeLimitSeconds = Math.max(0, timeLimitSeconds);
+            this.accumulatedActiveSeconds = Math.max(0, accumulatedActiveSeconds);
+            this.updatedAtMs = Math.max(0L, updatedAtMs);
+            this.clientAttemptId = clientAttemptId != null ? clientAttemptId.trim() : "";
+            this.fromLocalDraft = fromLocalDraft;
+        }
+
+        public boolean isPaused() {
+            return "PAUSED".equalsIgnoreCase(status);
+        }
+    }
 }

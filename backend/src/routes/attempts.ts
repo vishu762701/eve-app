@@ -1199,6 +1199,42 @@ attemptRoutes.get("/locks/:examId", async (c) => {
   });
 });
 
+// GET /api/attempts/sessions - Lightweight list of user's non-submitted (RUNNING / PAUSED) attempt sessions
+attemptRoutes.get("/sessions", async (c) => {
+  const user = c.get("user");
+  const db = c.env.DB;
+
+  const { results } = await db
+    .prepare(
+      `SELECT exam_key, started_at, time_limit_seconds, accumulated_active_seconds, status, last_resumed_at, session_instance_id
+       FROM attempt_sessions
+       WHERE user_id = ?
+         AND UPPER(COALESCE(status, 'RUNNING')) IN ('RUNNING', 'ACTIVE', 'PAUSED')
+       ORDER BY COALESCE(NULLIF(last_resumed_at, 0), started_at) DESC`
+    )
+    .bind(user.uid)
+    .all<AttemptSessionRow>();
+
+  const sessions = (results || []).map((row) => {
+    const startedAt = Number(row.started_at || 0);
+    const lastResumedAt = Number(row.last_resumed_at || 0);
+    const rawStatus = String(row.status || "RUNNING").trim().toUpperCase();
+    const status = rawStatus === "PAUSED" ? "PAUSED" : "RUNNING";
+    return {
+      examId: row.exam_key,
+      status,
+      startedAt,
+      timeLimitSeconds: Number(row.time_limit_seconds || 0),
+      accumulatedActiveSeconds: Number(row.accumulated_active_seconds || 0),
+      lastResumedAt,
+      updatedAt: Math.max(startedAt, lastResumedAt),
+      clientAttemptId: row.session_instance_id || "",
+    };
+  });
+
+  return c.json({ success: true, data: sessions });
+});
+
 // GET /api/attempts/mistakes - Mistake Notebook
 attemptRoutes.get("/mistakes", async (c) => {
   const user = c.get("user");

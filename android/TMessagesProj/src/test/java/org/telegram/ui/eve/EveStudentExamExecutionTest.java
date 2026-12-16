@@ -28,6 +28,7 @@ import org.telegram.messenger.PushListenerController;
 import org.telegram.ui.eve.admin.EveAdminLeaderboardThemeTest;
 import org.telegram.ui.eve.admin.EveAnimatedEmojiHelper;
 import org.telegram.ui.eve.auth.EveLocalDiskCache;
+import org.telegram.ui.eve.exams.EveExamChatRowCell;
 import org.telegram.ui.eve.exams.EveExamModels;
 import org.telegram.ui.eve.exams.EveExamRepository;
 import org.telegram.ui.eve.exams.EveExamTestsFragment;
@@ -450,8 +451,14 @@ public class EveStudentExamExecutionTest {
         java.util.List<String> dialogActions = org.telegram.ui.eve.exams.EveExamTestsFragment.getLaunchDialogActionOrder();
         assertEquals(java.util.Arrays.asList("Start Test", "Leaderboard", "Cancel"), dialogActions);
         assertEquals(
-                java.util.Arrays.asList("Retake Test", "Leaderboard", "Cancel"),
+                java.util.Arrays.asList("Restart", "Leaderboard", "Cancel"),
                 org.telegram.ui.eve.exams.EveExamTestsFragment.getLaunchDialogActionOrder(true));
+        assertEquals(
+                java.util.Arrays.asList("Resume", "Leaderboard", "Cancel"),
+                org.telegram.ui.eve.exams.EveExamTestsFragment.getLaunchDialogActionOrder(false, true));
+        assertEquals(
+                java.util.Arrays.asList("Resume", "Leaderboard", "Cancel"),
+                org.telegram.ui.eve.exams.EveExamTestsFragment.getLaunchDialogActionOrder(true, true));
 
         EveExamModels.ExamSummary negFractionExam = new EveExamModels.ExamSummary(
                 "ex-neg", "SSC CGL", 30, "SSC", 20, "Test 1", "1/3",
@@ -524,6 +531,7 @@ public class EveStudentExamExecutionTest {
                 EveExamTestsFragment.buildSmartTestRowMeta(launchTest, launchExam, null, 2000L);
         assertEquals("", unattemptedDefault.subtitle);
         assertEquals("Start Test", unattemptedDefault.badge);
+        assertEquals(EveExamChatRowCell.BADGE_BLUE, unattemptedDefault.badgeStyle);
 
         EveExamModels.GeneratedTestSummary customCountTest = new EveExamModels.GeneratedTestSummary(
                 "gt-custom", "ex-launch", "SSC", "Mini Test 2", "Mini Test 2", 1000L, "live", 15, 0L);
@@ -537,9 +545,41 @@ public class EveStudentExamExecutionTest {
                 16.5, 20, 17, 2, 1, 5000L, 600, 1, java.util.Collections.emptyList());
         EveExamTestsFragment.SmartTestRowMeta attemptedMeta =
                 EveExamTestsFragment.buildSmartTestRowMeta(launchTest, launchExam, sampleAttempt, 2000L);
-        assertTrue(attemptedMeta.subtitle.contains("Scored 16.5/20"));
-        assertTrue(attemptedMeta.subtitle.contains("83%"));
-        assertEquals("Retake", attemptedMeta.badge);
+        assertEquals("Completed", attemptedMeta.subtitle);
+        assertFalse(attemptedMeta.subtitle.contains("Scored"));
+        assertFalse(attemptedMeta.subtitle.contains("%"));
+        assertEquals("Restart", attemptedMeta.badge);
+        assertEquals(EveExamChatRowCell.BADGE_GREEN, attemptedMeta.badgeStyle);
+
+        EveExamModels.AttemptSessionSummary pausedSession = new EveExamModels.AttemptSessionSummary(
+                "ex-launch__gt-1", "PAUSED", 1000L, 1800, 240, 1240L, "cid-1", false);
+        EveExamTestsFragment.SmartTestRowMeta resumedFreshMeta =
+                EveExamTestsFragment.buildSmartTestRowMeta(launchTest, launchExam, null, pausedSession, 2000L);
+        assertEquals("Resume", resumedFreshMeta.badge);
+        assertEquals(EveExamChatRowCell.BADGE_ORANGE, resumedFreshMeta.badgeStyle);
+        assertEquals("In progress \u2022 Tap to resume", resumedFreshMeta.subtitle);
+
+        EveExamTestsFragment.SmartTestRowMeta resumedAttemptedMeta =
+                EveExamTestsFragment.buildSmartTestRowMeta(launchTest, launchExam, sampleAttempt, pausedSession, 2000L);
+        assertEquals("Resume", resumedAttemptedMeta.badge);
+        assertEquals(EveExamChatRowCell.BADGE_ORANGE, resumedAttemptedMeta.badgeStyle);
+
+        java.util.List<EveExamModels.LeaderboardEntry> lbEntries = java.util.Arrays.asList(
+                new EveExamModels.LeaderboardEntry("u1", "ex-launch", "SSC", "Aarav", 96, 100, 96, 1000L, 500),
+                new EveExamModels.LeaderboardEntry("u2", "ex-launch", "SSC", "Diya", 92, 100, 92, 1000L, 510),
+                new EveExamModels.LeaderboardEntry("u3", "ex-launch", "SSC", "Kabir", 88, 100, 88, 1000L, 520),
+                new EveExamModels.LeaderboardEntry("u4", "ex-launch", "SSC", "Me", 74, 100, 74, 1000L, 530));
+        EveExamModels.LeaderboardBundle lbBundle = new EveExamModels.LeaderboardBundle(
+                lbEntries,
+                new EveExamModels.LeaderboardStats(24, 96, 65, 4, 74.0, 530, 83.3));
+        EveExamTestsFragment.LeaderboardPreviewMeta previewMeta =
+                EveExamTestsFragment.buildLeaderboardPreviewMeta(lbBundle, "u4");
+        assertEquals(24, previewMeta.participants);
+        assertEquals(3, previewMeta.topThree.size());
+        assertEquals("Aarav", previewMeta.topThree.get(0).displayName);
+        assertEquals("96/100", previewMeta.topThree.get(0).scoreLabel);
+        assertEquals("Your Rank #4", previewMeta.rankPillText);
+        assertTrue(previewMeta.footerText.contains("#4 of 24"));
 
         EveExamModels.GeneratedTestSummary draftTest = new EveExamModels.GeneratedTestSummary(
                 "gt-draft", "ex-launch", "SSC", "Draft 3", "Draft 3", 1000L, "paused", 20, 0L);

@@ -53,6 +53,7 @@ public final class EveExamChatRowCell extends FrameLayout implements Theme.Color
     public static final int BADGE_GREEN = EveAdminUiChrome.AvatarRowCell.BADGE_GREEN;
     public static final int BADGE_PURPLE = EveAdminUiChrome.AvatarRowCell.BADGE_PURPLE;
     public static final int BADGE_BLUE = EveAdminUiChrome.AvatarRowCell.BADGE_BLUE;
+    public static final int BADGE_ORANGE = EveAdminUiChrome.AvatarRowCell.BADGE_ORANGE;
     public static final int BADGE_SOLID_COUNTER = 10;
 
     private static final int AVATAR_SIZE_DP = 54;
@@ -202,6 +203,8 @@ public final class EveExamChatRowCell extends FrameLayout implements Theme.Color
             badgeColor = 0xFF9F55DF;
         } else if (badgeStyle == BADGE_BLUE) {
             badgeColor = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, resourcesProvider);
+        } else if (badgeStyle == BADGE_ORANGE) {
+            badgeColor = Theme.getColor(Theme.key_color_orange, resourcesProvider);
         } else {
             badgeColor = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, resourcesProvider);
         }
@@ -215,6 +218,7 @@ public final class EveExamChatRowCell extends FrameLayout implements Theme.Color
         colors.add(Theme.key_windowBackgroundWhiteGrayText);
         colors.add(Theme.key_text_RedRegular);
         colors.add(Theme.key_windowBackgroundWhiteBlueText);
+        colors.add(Theme.key_color_orange);
         colors.add(Theme.key_chats_unreadCounter);
         colors.add(Theme.key_chats_unreadCounterText);
     }

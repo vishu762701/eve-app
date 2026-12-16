@@ -266,6 +266,17 @@ public class EveAdminPart2OverhaulTest {
         assertFalse(groups.get(1).isMultiPart());
         assertEquals("20 Qs \u2022 15 min \u2022 Foundation",
                 EveExamTestsFragment.buildTopicGroupSubtitle(groups.get(1), null, attempts));
+        attempts.put(EveExamModels.buildAttemptKey("ex1", "t-voice"),
+                new EveExamModels.AttemptResult(
+                        "a2", "ex1__t-voice", "SSC", "SSC", "Voice",
+                        18.0, 20, 18, 2, 0, 100L, 300, 1, Collections.emptyList()));
+        assertEquals("Completed \u2022 20 Qs \u2022 15 min \u2022 Foundation",
+                EveExamTestsFragment.buildTopicGroupSubtitle(groups.get(1), null, attempts));
+        Map<String, EveExamModels.AttemptSessionSummary> sessions = new HashMap<>();
+        sessions.put(EveExamModels.buildAttemptKey("ex1", "t-voice"),
+                new EveExamModels.AttemptSessionSummary("ex1__t-voice", "PAUSED", 1000L, 900, 120, 1120L, "cid", false));
+        assertEquals("In progress \u2022 20 Qs \u2022 15 min \u2022 Foundation",
+                EveExamTestsFragment.buildTopicGroupSubtitle(groups.get(1), null, attempts, sessions));
         assertEquals("5 tests", EveExamTestsFragment.formatHeaderTestCountSubtitle(5));
         assertEquals("1 test", EveExamTestsFragment.formatHeaderTestCountSubtitle(1));
     }
