@@ -154,7 +154,7 @@ public class EveStorageTest {
 
             List<EveExamModels.GeneratedTestSummary> examTests = storage.loadTestsForExam("ex-main");
             assertEquals(3, examTests.size());
-            assertTrue(examTests.get(0).isFullMock());
+            assertEquals("full", examTests.get(0).testKind);
             assertTrue(examTests.get(1).isTopicWise());
             assertTrue(examTests.get(2).isPyq());
 
@@ -318,7 +318,7 @@ public class EveStorageTest {
                     new EveBackendClient(), gateway, false, cb -> cb.onComplete(null, ""), storage);
             coldRepo.ensureCatalogHydratedSync();
             assertEquals(EveExamModels.LoadState.LOADED, coldRepo.getCurrentResult().state);
-            assertTrue(coldRepo.getCurrentResult().exams.get(0).pinned);
+            assertTrue(coldRepo.getCurrentResult().exams.get(0).isPinned);
             assertEquals(1, coldRepo.getSubExamsForParent("ex-1").size());
             assertEquals(1, coldRepo.getCachedTestsForExam("ex-1").size());
             assertEquals(1, coldRepo.getCachedAttemptHistory().size());
