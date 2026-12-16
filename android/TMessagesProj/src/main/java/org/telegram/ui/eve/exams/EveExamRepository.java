@@ -393,17 +393,10 @@ public final class EveExamRepository {
     private void putSwrJson(String key, String raw) {
         if (key == null || raw == null) return;
         swrMemoryCache.put(key, raw);
-        Runnable writeTask = () -> {
-            try {
-                EveLocalDiskCache.getInstance().put("student_" + key, raw);
-            } catch (Throwable t) {
-                EveErrorReporter.report("EveExamRepository", "putSwrJson failed for " + key, t);
-            }
-        };
-        if (isMainThread()) {
-            runOnBackgroundQueue(writeTask);
-        } else {
-            writeTask.run();
+        try {
+            EveLocalDiskCache.getInstance().put("student_" + key, raw);
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveExamRepository", "putSwrJson failed for " + key, t);
         }
     }
 

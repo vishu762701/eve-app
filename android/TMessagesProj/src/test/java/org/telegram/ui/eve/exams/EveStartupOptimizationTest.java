@@ -592,8 +592,22 @@ public class EveStartupOptimizationTest {
         assertEquals(1, syncResult.exams.size());
         assertEquals("ex-sync-1", syncResult.exams.get(0).id);
 
-        // Single-call leaderboard fetch & immediate main-thread SWR hydration
-        EveExamModels.LeaderboardBundle fetched = repo.fetchLeaderboardWithToken("overall", "jwt-test");
+        // Single-call leaderboard fetch (on worker thread like production) & immediate main-thread SWR hydration
+        final EveExamModels.LeaderboardBundle[] fetchedRef = new EveExamModels.LeaderboardBundle[1];
+        final Exception[] fetchErr = new Exception[1];
+        Thread bgFetch = new Thread(() -> {
+            try {
+                fetchedRef[0] = repo.fetchLeaderboardWithToken("overall", "jwt-test");
+            } catch (Exception e) {
+                fetchErr[0] = e;
+            }
+        });
+        bgFetch.start();
+        bgFetch.join(5_000L);
+        if (fetchErr[0] != null) {
+            throw fetchErr[0];
+        }
+        EveExamModels.LeaderboardBundle fetched = fetchedRef[0];
         assertEquals(1, requestedUrls.size());
         assertTrue(requestedUrls.get(0).contains("includeStats=1"));
         assertNotNull(fetched);
@@ -602,7 +616,11 @@ public class EveStartupOptimizationTest {
         assertEquals(12, fetched.stats.participants);
         assertEquals(Integer.valueOf(3), fetched.stats.myRank);
 
-        // Fresh repo reading from disk on main thread must return cached leaderboard synchronously (zero shimmer)
+        // Fresh repo reading from disk on main thread (with memoryCache cleared) must hydrate synchronously
+        Field diskMemField = EveLocalDiskCache.class.getDeclaredField("memoryCache");
+        diskMemField.setAccessible(true);
+        ((java.util.Map<?, ?>) diskMemField.get(EveLocalDiskCache.getInstance())).clear();
+
         EveExamRepository coldRepo = new EveExamRepository(
                 client, null, false, cb -> cb.onComplete("jwt-test", ""));
         EveExamModels.LeaderboardBundle diskCached = coldRepo.getCachedLeaderboard("overall");
