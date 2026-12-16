@@ -25053,7 +25053,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
-      "eve_sha256": "d2eec906b92c549e9220c7b0ad49dbe3c675180ff3365d207eb0088a071b8e7b"
+      "eve_sha256": "f71fcfecbb03448140cdd4ec2eff65fcb4b8b6159fb069ee67428cd3efcc67fc"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminRepository.java",
@@ -25277,7 +25277,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
-      "eve_sha256": "5ff46800edeb5d3f5cc169e94312cbda79d99a64c30cfb707f7bd68cdf86ac57"
+      "eve_sha256": "8ca3a681930c98840d522776b9ac121a7cc12dc090fdf6b285f37035eaf67dc8"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/exams/EveExamTestsFragment.java",

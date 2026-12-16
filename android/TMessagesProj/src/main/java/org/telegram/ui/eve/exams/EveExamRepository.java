@@ -2374,7 +2374,9 @@ public final class EveExamRepository {
             JSONObject payload = new JSONObject();
             payload.put("optionIndex", optionIndex);
             JSONObject root = backendClient.postJsonRoot("/api/polls/" + urlEncode(pollId.trim()) + "/vote", token, payload);
-            invalidateSwrKey("polls_active");
+            cachedActivePolls = Collections.emptyList();
+            storage().clearPolls();
+            storage().clearSyncVersion();
             lastChannelSummarySuccessMs = 0L;
             JSONObject data = root != null ? root.optJSONObject("data") : null;
             boolean isQuiz = data == null || data.optBoolean("isQuiz", true);
