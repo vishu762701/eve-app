@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Official Telegram-style per-account local SQLite engine ({@code eve_cache4.db})
@@ -57,7 +58,7 @@ public class EveStorage extends BaseController {
         }
     }
 
-    private final DispatchQueue storageQueue = new DispatchQueue("eveStorageQueue");
+    private final DispatchQueue storageQueue;
     private final CountDownLatch openSync = new CountDownLatch(1);
     private final Object dbLock = new Object();
 
@@ -66,6 +67,14 @@ public class EveStorage extends BaseController {
     private File cacheFile;
     private DbDriver driver;
     private boolean usingJvmFallback;
+
+    private static boolean isRobolectricEnv() {
+        try {
+            return "robolectric".equals(android.os.Build.FINGERPRINT);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
 
     public static EveStorage getInstance(int num) {
         int safeAccount = (num >= 0 && num < UserConfig.MAX_ACCOUNT_COUNT) ? num : 0;
@@ -88,7 +97,15 @@ public class EveStorage extends BaseController {
     private EveStorage(int num, @Nullable File explicitDbFile) {
         super(num);
         this.explicitDbFile = explicitDbFile;
-        storageQueue.postRunnable(this::openDatabase);
+        if (isRobolectricEnv()) {
+            // Robolectric PAUSED looper mode does not auto-pump custom Looper threads;
+            // open synchronously so ensureOpened() never deadlocks in JVM tests.
+            this.storageQueue = new DispatchQueue("eveStorageQueue", false);
+            openDatabase();
+        } else {
+            this.storageQueue = new DispatchQueue("eveStorageQueue");
+            this.storageQueue.postRunnable(this::openDatabase);
+        }
     }
 
     public DispatchQueue getStorageQueue() {
@@ -107,7 +124,7 @@ public class EveStorage extends BaseController {
 
     public void ensureOpened() {
         try {
-            openSync.await();
+            openSync.await(10, TimeUnit.SECONDS);
         } catch (InterruptedException ignored) {
             Thread.currentThread().interrupt();
         }
@@ -154,9 +171,12 @@ public class EveStorage extends BaseController {
                 boolean newlyCreated = !cacheFile.exists();
                 driver = openDriverWithFallback(cacheFile);
 
-                driver.executePragma("PRAGMA temp_store = MEMORY");
-                driver.executePragma("PRAGMA journal_mode = WAL");
-                driver.executePragma("PRAGMA synchronous = NORMAL");
+                try {
+                    driver.executePragma("PRAGMA temp_store = MEMORY");
+                    driver.executePragma("PRAGMA journal_mode = WAL");
+                    driver.executePragma("PRAGMA synchronous = NORMAL");
+                } catch (Throwable ignored) {
+                }
 
                 int version = driver.queryInt("PRAGMA user_version");
                 if (newlyCreated || version == 0) {
@@ -1074,7 +1094,9 @@ public class EveStorage extends BaseController {
                 driver = null;
             }
         }
-        storageQueue.recycle();
+        if (storageQueue != null && storageQueue.isReady()) {
+            storageQueue.recycle();
+        }
     }
 
     private interface RowCursor {
