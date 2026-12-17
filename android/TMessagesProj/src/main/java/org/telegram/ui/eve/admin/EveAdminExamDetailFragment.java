@@ -1691,13 +1691,6 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                             new EveAdminExamAnalyticsFragment(isParentContainer(childSubExams) ? null : exam));
                 }
                 break;
-            case ID_GENERATE_TEST:
-                EveAdminUiChrome.safePresentFragment(this, new EveAdminExamPromptFragment(exam, allExams, this::notifyParentAndReload));
-                break;
-            case ID_CREATE_WITH_GEMINI:
-                EveAdminExamPromptFragment.showCreateTestWithGeminiSheet(
-                        this, exam.id, exam.examName, exam.officialSyllabusUrl);
-                break;
             case ID_LEADERBOARD_APPEARANCE:
                 if (hasManageExamsRight()) {
                     EveAdminUiChrome.safePresentFragment(this, new EveAdminLeaderboardThemeFragment(exam, this::notifyParentAndReload));
