@@ -179,9 +179,8 @@ public class EvePack1HardeningTest {
         qsField.setAccessible(true);
         qsField.set(player, Collections.singletonList(
                 new EveExamModels.TestQuestion(
-                        "q-1", 1, "Q?", "Q?", "", "",
-                        Collections.singletonList("A"), Collections.singletonList("A"),
-                        Collections.emptyList(), "A", "", "", "Math", "Algebra")));
+                        "q-1", "ssc-cgl", 1, "Q?", "Q?",
+                        "A", "B", "C", "D", "", "", "", "", "Math")));
 
         Field activeField = EveTestPlayerFragment.class.getDeclaredField("activePlayerInstance");
         activeField.setAccessible(true);
@@ -216,7 +215,7 @@ public class EvePack1HardeningTest {
             activity.createSimpleActionBar(context);
             assertNotNull(activity.createView(context));
 
-            EveAdminModels.DashboardSnapshot alertSnap = EveAdminModels.DashboardSnapshot.fromJson(new JSONObject()
+            EveAdminModels.DashboardSnapshot alertSnap = EveAdminModels.DashboardSnapshot.fromDashboardJson(new JSONObject()
                     .put("adminProfile", new JSONObject()
                             .put("email", "owner@example.com")
                             .put("isOwner", true)
@@ -232,7 +231,7 @@ public class EvePack1HardeningTest {
                             .put("maintenanceMode", true)
                             .put("maintenanceStartedAt", twoHours14mAgo)
                             .put("maintenanceEndAt", now + 600_000L)
-                            .put("minSupportedVersionCode", 2)));
+                            .put("minSupportedVersionCode", 2)), 0L);
             assertNotNull(alertSnap);
             assertEquals(2, alertSnap.pendingReviewTests);
             assertEquals(3, alertSnap.openReportsCount);
@@ -268,7 +267,7 @@ public class EvePack1HardeningTest {
             assertFalse("Min v1 chip clutter must not appear on Dashboard", hasMinVersionChip);
 
             // When no issues exist, Action Required header must disappear completely
-            EveAdminModels.DashboardSnapshot quietSnap = EveAdminModels.DashboardSnapshot.fromJson(new JSONObject()
+            EveAdminModels.DashboardSnapshot quietSnap = EveAdminModels.DashboardSnapshot.fromDashboardJson(new JSONObject()
                     .put("adminProfile", new JSONObject()
                             .put("email", "owner@example.com")
                             .put("isOwner", true)
@@ -284,7 +283,7 @@ public class EvePack1HardeningTest {
                             .put("maintenanceMode", false)
                             .put("maintenanceStartedAt", 0L)
                             .put("maintenanceEndAt", 0L)
-                            .put("minSupportedVersionCode", 1)));
+                            .put("minSupportedVersionCode", 1)), 0L);
             assertNotNull(quietSnap);
             snapField.set(activity, quietSnap);
             ArrayList<UItem> quietItems = new ArrayList<>();
