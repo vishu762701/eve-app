@@ -65,7 +65,10 @@ public class EveExamsMainScreenTest {
                 + "{\"id\":\"ex-ssc\",\"examName\":\"SSC CGL Tier 1\",\"timeLimitMinutes\":60,\"category\":\"SSC\",\"questionCount\":100,\"publishMode\":\"inherit\",\"parentExamId\":\"\"},"
                 + "{\"id\":\"ex-upsc\",\"examName\":\"UPSC Prelims\",\"timeLimitMinutes\":120,\"category\":\"UPSC\",\"questionCount\":100,\"publishMode\":\"live\",\"parentExamId\":\"\"},"
                 + "{\"id\":\"ex-sub\",\"examName\":\"SSC Quant Drill\",\"timeLimitMinutes\":20,\"category\":\"SSC\",\"questionCount\":25,\"publishMode\":\"live\",\"parentExamId\":\"ex-ssc\"},"
-                + "{\"id\":\"ex-paused\",\"examName\":\"Draft Exam\",\"timeLimitMinutes\":30,\"category\":\"Other\",\"questionCount\":20,\"publishMode\":\"paused\",\"parentExamId\":\"\"}"
+                + "{\"id\":\"ex-paused\",\"examName\":\"Paused Exam\",\"timeLimitMinutes\":30,\"category\":\"Other\",\"questionCount\":20,\"publishMode\":\"paused\",\"parentExamId\":\"\"},"
+                + "{\"id\":\"ex-draft\",\"examName\":\"Draft Exam\",\"timeLimitMinutes\":30,\"category\":\"Other\",\"questionCount\":20,\"publishMode\":\"draft\",\"parentExamId\":\"\"},"
+                + "{\"id\":\"ex-arch\",\"examName\":\"Archived Exam\",\"timeLimitMinutes\":30,\"category\":\"Other\",\"questionCount\":20,\"publishMode\":\"archived\",\"parentExamId\":\"\"},"
+                + "{\"id\":\"ex-sub-hidden-parent\",\"examName\":\"Hidden Parent Sub\",\"timeLimitMinutes\":30,\"category\":\"Other\",\"questionCount\":20,\"publishMode\":\"live\",\"parentExamId\":\"ex-draft\"}"
                 + "]");
         JSONArray tests = new JSONArray("["
                 + "{\"id\":\"t1\",\"examId\":\"ex-ssc\",\"examName\":\"SSC CGL Tier 1\",\"testNumber\":\"Mock 1\",\"title\":\"Full Mock 1\",\"generatedAt\":1700000000000,\"status\":\"live\",\"questionCount\":100},"
@@ -98,11 +101,19 @@ public class EveExamsMainScreenTest {
         // Search strictly excludes Sub-Exams even if passed in, and excludes test label/number matches.
         List<EveExamModels.ExamSummary> allIncludingSub = EveExamRepository.parseAllExamsCatalog(
                 exams, tests, Collections.emptySet());
+        assertEquals(3, allIncludingSub.size());
         List<EveExamModels.ExamSummary> onlyMainSsc = EveExamDialogsMapper.filterExams(allIncludingSub, "SSC");
         assertEquals(1, onlyMainSsc.size());
         assertEquals("ex-ssc", onlyMainSsc.get(0).id);
         assertTrue(EveExamDialogsMapper.filterExams(allIncludingSub, "Quant Drill").isEmpty());
         assertTrue(EveExamDialogsMapper.filterExams(allIncludingSub, "Full Mock 2").isEmpty());
+        assertTrue(EveExamDialogsMapper.filterExams(allIncludingSub, "Draft").isEmpty());
+        assertTrue(EveExamDialogsMapper.filterExams(allIncludingSub, "Archived").isEmpty());
+
+        EveExamModels.ExamSummary draftSummary = new EveExamModels.ExamSummary(
+                "d1", "Draft", 30, "SSC", 20, "T1", "0", "", "draft", 0L, 0, "", 0, false);
+        assertTrue(draftSummary.isHidden());
+        assertTrue(draftSummary.isPaused());
     }
 
     @Test

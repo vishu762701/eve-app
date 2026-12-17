@@ -258,9 +258,19 @@ public final class EveExamModels {
             return parentExamId.trim().isEmpty();
         }
 
+        public static boolean isHiddenPublishMode(@Nullable String mode) {
+            String m = mode != null ? mode.trim() : "";
+            return "paused".equalsIgnoreCase(m)
+                    || "draft".equalsIgnoreCase(m)
+                    || "archived".equalsIgnoreCase(m);
+        }
+
+        public boolean isHidden() {
+            return isHiddenPublishMode(publishMode);
+        }
+
         public boolean isPaused() {
-            String m = publishMode.trim();
-            return "paused".equalsIgnoreCase(m) || "archived".equalsIgnoreCase(m);
+            return isHidden();
         }
     }
 

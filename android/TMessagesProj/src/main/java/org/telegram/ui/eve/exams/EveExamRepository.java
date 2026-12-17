@@ -1831,9 +1831,13 @@ public final class EveExamRepository {
             return Collections.emptyList();
         }
         String parent = parentExamId.trim();
+        EveExamModels.ExamSummary parentSummary = findExamSummary(parent);
+        if (parentSummary != null && parentSummary.isHidden()) {
+            return Collections.emptyList();
+        }
         List<EveExamModels.ExamSummary> out = new ArrayList<>();
         for (EveExamModels.ExamSummary item : allExamSummaries) {
-            if (item != null && !item.isPaused() && parent.equals(item.parentExamId.trim())) {
+            if (item != null && !item.isHidden() && parent.equals(item.parentExamId.trim())) {
                 out.add(item);
             }
         }
@@ -2772,6 +2776,17 @@ public final class EveExamRepository {
         if (examsJson == null) {
             return list;
         }
+        Map<String, String> publishModeById = new HashMap<>();
+        for (int i = 0; i < examsJson.length(); i++) {
+            JSONObject obj = examsJson.optJSONObject(i);
+            if (obj == null) {
+                continue;
+            }
+            String id = obj.optString("id", "").trim();
+            if (!id.isEmpty()) {
+                publishModeById.put(id, obj.optString("publishMode", "inherit"));
+            }
+        }
         for (int i = 0; i < examsJson.length(); i++) {
             JSONObject obj = examsJson.optJSONObject(i);
             if (obj == null) {
@@ -2782,10 +2797,17 @@ public final class EveExamRepository {
                 continue;
             }
             String publishMode = obj.optString("publishMode", "inherit");
-            if ("paused".equalsIgnoreCase(publishMode.trim())) {
+            if (EveExamModels.ExamSummary.isHiddenPublishMode(publishMode)) {
                 continue;
             }
             String parentExamId = obj.optString("parentExamId", "");
+            String cleanParentId = parentExamId.trim();
+            if (!cleanParentId.isEmpty()) {
+                String parentPublishMode = publishModeById.get(cleanParentId);
+                if (parentPublishMode == null || EveExamModels.ExamSummary.isHiddenPublishMode(parentPublishMode)) {
+                    continue;
+                }
+            }
             int liveCount = liveCountByExam.containsKey(id) ? liveCountByExam.get(id) : 0;
             EveExamModels.GeneratedTestSummary latestTest = latestLiveByExam.get(id);
             String nextLabel = latestTest != null ? latestTest.getDisplayTitle() : "";
