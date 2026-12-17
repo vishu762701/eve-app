@@ -432,9 +432,10 @@ public class EvePack1HardeningTest {
             maintSub.onFragmentDestroy();
         }
 
-        assertEquals(
-                EveUserProfile.class,
-                EveBackendClient.AuthMeResponse.class.getField("profile").getType());
+        EveBackendClient.AuthMeResponse meAdmin = new EveBackendClient.AuthMeResponse(
+                "u2", "admin@example.com", "Admin", true, true, false);
+        assertTrue(meAdmin.isAdmin);
+        assertFalse(meAdmin.isOwner);
         assertEquals(
                 "Access denied \u2014 Admin or Owner account required",
                 EveHiddenAdminPortalFragment.ACCESS_DENIED_MESSAGE);
