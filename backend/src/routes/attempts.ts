@@ -8,6 +8,7 @@ import { AttemptAnswerRow, AttemptRow, AttemptSessionRow, AuthUser, Env, ExamRow
 import { hideAnswers } from "../util/clientProtocol";
 import { getReadDb } from "../util/d1Session";
 import { purgeEdgeCache } from "../util/edgeCache";
+import { isExamRowVisibleToStudents } from "../util/publishMode";
 import { isUserPremium } from "./premium";
 
 export const attemptRoutes = new Hono<{ Bindings: Env; Variables: { user: AuthUser } }>();
@@ -89,11 +90,17 @@ attemptRoutes.post("/start", async (c) => {
   }
 
 
-  // Read exam row for time limit
+  // Read exam row for time limit and visibility
   const examRow = await db
-    .prepare("SELECT time_limit_minutes, negative_marking_value FROM exams WHERE id = ?")
+    .prepare("SELECT id, time_limit_minutes, negative_marking_value, publish_mode, parent_exam_id FROM exams WHERE id = ?")
     .bind(sourceExamId)
-    .first<{ time_limit_minutes: number; negative_marking_value: number }>();
+    .first<{
+      id: string;
+      time_limit_minutes: number;
+      negative_marking_value: number;
+      publish_mode?: string;
+      parent_exam_id?: string;
+    }>();
 
   if (!examRow) return c.json({ success: false, error: "Exam not found" }, 404);
   const limitSeconds = examRow && typeof examRow.time_limit_minutes === "number" ? examRow.time_limit_minutes * 60 : 0;
@@ -135,6 +142,9 @@ attemptRoutes.post("/start", async (c) => {
   }
 
   const activeSession = await db.prepare("SELECT * FROM attempt_sessions WHERE id = ?").bind(`${uid}_${examId}`).first<AttemptSessionRow>();
+  if (!user.isAdmin && !activeSession && !(await isExamRowVisibleToStudents(db, examRow))) {
+    return c.json({ success: false, error: "Exam is not available" }, 403);
+  }
   let generatedTestRow: GeneratedTestRow | null = null;
   if (generatedTestId) {
     generatedTestRow = await db
@@ -487,6 +497,21 @@ attemptRoutes.post("/submit", async (c) => {
     if (confirmed) return confirmed;
   }
 
+  const examRow = await db
+    .prepare("SELECT id, time_limit_minutes, negative_marking_value, publish_mode, parent_exam_id FROM exams WHERE id = ?")
+    .bind(sourceExamId)
+    .first<{
+      id: string;
+      time_limit_minutes: number;
+      negative_marking_value: number;
+      publish_mode?: string;
+      parent_exam_id?: string;
+    }>();
+
+  if (!user.isAdmin && !session && examRow && !(await isExamRowVisibleToStudents(db, examRow))) {
+    return c.json({ success: false, error: "Exam is not available" }, 403);
+  }
+
 
   // 3. Build EXPECTED question set
   type ExpectedQ = {
@@ -739,11 +764,6 @@ attemptRoutes.post("/submit", async (c) => {
   if (!isPractice && !user.isAdmin && !session) return c.json({ success: false, error: "No active session. Reopen the test before submitting." }, 409);
 
   // 4. Timing & Counted logic
-
-  const examRow = await db
-    .prepare("SELECT time_limit_minutes, negative_marking_value FROM exams WHERE id = ?")
-    .bind(sourceExamId)
-    .first<{ time_limit_minutes: number; negative_marking_value: number }>();
 
   const limitSeconds = session
     ? session.time_limit_seconds

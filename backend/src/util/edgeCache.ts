@@ -339,13 +339,19 @@ export async function purgeEdgeCache(
   }
 
   const urlsToDelete = new Set<string>();
+  const pathPrefixes: string[] = [];
   for (const p of normalizedPrefixes) {
-    urlsToDelete.add(`https://eve-edge-cache.internal${p}`);
+    urlsToDelete.add(buildStudentEdgeCacheUrl(p));
+    try {
+      pathPrefixes.push(new URL(p, "https://eve-edge-cache.internal").pathname);
+    } catch {
+      pathPrefixes.push(p);
+    }
   }
   const matchesPrefix = (urlStr: string): boolean => {
     try {
       const path = new URL(urlStr).pathname;
-      return normalizedPrefixes.some((prefix) => path === prefix || path.startsWith(prefix));
+      return pathPrefixes.some((prefix) => path === prefix || path.startsWith(prefix));
     } catch {
       return false;
     }

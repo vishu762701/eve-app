@@ -17,6 +17,7 @@ import { prepareAdminAuditLog } from "../util/auditLog";
 import { AssetStorage } from "../storage";
 import { matchStudentEdgeCache, purgeEdgeCache, storeStudentEdgeCache } from "../util/edgeCache";
 import { getReadDb } from "../util/d1Session";
+import { isExamRowVisibleToStudents, loadVisibleExamIdSet } from "../util/publishMode";
 import { retiredAiEndpointResponse } from "../util/retiredAi";
 import {
   buildAvatarProxyUrl,
@@ -34,10 +35,11 @@ generatedTestRoutes.get("/", async (c) => {
   const user = c.get("user");
   const examId = c.req.query("examId");
   const db = getReadDb(c.env.DB);
+  const isStaff = Boolean(user?.isAdmin);
   // Admin membership alone must not disclose drafts or answer keys.
-  const canManage = user.isAdmin && (await getAdminPermissions(db, user.email, c.env))?.rights.includes("manage_generated_tests") === true;
+  const canManage = isStaff && (await getAdminPermissions(db, user.email, c.env))?.rights.includes("manage_generated_tests") === true;
 
-  if (!canManage) {
+  if (!isStaff) {
     const cached = await matchStudentEdgeCache(c);
     if (cached) return cached;
   }
@@ -62,7 +64,13 @@ generatedTestRoutes.get("/", async (c) => {
 
   query += " ORDER BY generated_at ASC";
 
-  const { results } = await db.prepare(query).bind(...params).all<GeneratedTestRow>();
+  const [{ results }, visibleExamIds] = await Promise.all([
+    db.prepare(query).bind(...params).all<GeneratedTestRow>(),
+    isStaff ? Promise.resolve<Set<string> | null>(null) : loadVisibleExamIdSet(db),
+  ]);
+  const visibleResults = visibleExamIds
+    ? (results || []).filter((r) => visibleExamIds.has(r.exam_id))
+    : (results || []);
   const serverNow = Date.now();
   const topicTitleMap = new Map<string, string>();
   try {
@@ -72,7 +80,7 @@ generatedTestRoutes.get("/", async (c) => {
     }
   } catch {}
 
-  const list = (results || []).map((r) => {
+  const list = visibleResults.map((r) => {
     let questionCount = r.question_count;
     if (!questionCount && r.questions_json) {
       try {
@@ -118,7 +126,7 @@ generatedTestRoutes.get("/", async (c) => {
     };
   });
 
-  if (!canManage) {
+  if (!isStaff) {
     return await storeStudentEdgeCache(c, c.json({ success: true, serverNow, data: list }));
   }
   return c.json({ success: true, serverNow, data: list });
@@ -268,7 +276,8 @@ generatedTestRoutes.get("/:id", async (c) => {
   const user = c.get("user");
   const db = getReadDb(c.env.DB);
   const serverNow = Date.now();
-  const canManage = user.isAdmin && (await getAdminPermissions(db, user.email, c.env))?.rights.includes("manage_generated_tests") === true;
+  const isStaff = Boolean(user?.isAdmin);
+  const canManage = isStaff && (await getAdminPermissions(db, user.email, c.env))?.rights.includes("manage_generated_tests") === true;
 
   const row = await db.prepare("SELECT * FROM generated_tests WHERE id = ?").bind(id).first<GeneratedTestRow>();
   if (!row) {
@@ -277,6 +286,15 @@ generatedTestRoutes.get("/:id", async (c) => {
 
   if (!canManage && row.status !== "live" && row.status !== "published") {
     return c.json({ success: false, error: "Test is not available" }, 403);
+  }
+  if (!isStaff) {
+    const examRow = await db
+      .prepare("SELECT id, publish_mode, parent_exam_id FROM exams WHERE id = ?")
+      .bind(row.exam_id)
+      .first<{ id: string; publish_mode: string; parent_exam_id: string }>();
+    if (!(await isExamRowVisibleToStudents(db, examRow))) {
+      return c.json({ success: false, error: "Test is not available" }, 403);
+    }
   }
 
   if (!canManage && (row.available_from || 0) > serverNow) return c.json({ success: false, error: "Test not open yet" }, 403);

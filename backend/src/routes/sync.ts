@@ -24,6 +24,7 @@ import { fetchBookmarksPayload } from "./bookmarks";
 import { fetchBroadcastsPayload } from "./broadcasts";
 import { getActiveEmojiPlacements } from "./emoji";
 import { canViewExamPrompts, mapExamRow } from "./exams";
+import { filterVisibleExamsForStudents } from "../util/publishMode";
 import { fetchPollsPayload } from "./polls";
 
 export const syncRoutes = new Hono<{ Bindings: Env; Variables: { user: AuthUser } }>();
@@ -39,6 +40,7 @@ async function sha256Hex(input: string): Promise<string> {
 async function computeSyncVersion(
   db: D1Database,
   userId: string,
+  isStaff: boolean,
   canManageTests: boolean,
   includeAdminPrompts: boolean,
   canSendBroadcasts: boolean,
@@ -194,7 +196,7 @@ async function computeSyncVersion(
   const { server_time: _st1, serverTime: _st2, ...stablePublicCfg } = publicCfg;
 
   const fingerprint = JSON.stringify({
-    role: canManageTests ? "mgr" : includeAdminPrompts ? "adm" : "stu",
+    role: canManageTests ? "mgr" : includeAdminPrompts ? "adm" : isStaff ? "stf" : "stu",
     e: examsRes.results || [],
     t: testsRes.results || [],
     p: pinsRes.results || [],
@@ -234,16 +236,18 @@ syncRoutes.get("/", async (c) => {
       : Promise.resolve(null),
     readAppConfig(db).catch(() => normalizeAppConfigObject({})),
   ]);
+  const isStaff = Boolean(user?.isAdmin);
   const canManageTests = Boolean(
-    user.isAdmin && adminPerms?.rights.includes("manage_generated_tests")
+    isStaff && adminPerms?.rights.includes("manage_generated_tests")
   );
   const canSendBroadcasts = Boolean(
-    user.isAdmin && adminPerms?.rights.includes("send_broadcasts")
+    isStaff && adminPerms?.rights.includes("send_broadcasts")
   );
 
   const version = await computeSyncVersion(
     db,
     user.uid,
+    isStaff,
     canManageTests,
     includeAdminPrompts,
     canSendBroadcasts,
@@ -355,7 +359,10 @@ syncRoutes.get("/", async (c) => {
     if (tr?.id) topicTitleMap.set(tr.id, String(tr.title || ""));
   }
 
-  const exams = (examsResult.results || []).map((r) =>
+  const rawExamRows = examsResult.results || [];
+  const visibleExamRows = isStaff ? rawExamRows : filterVisibleExamsForStudents(rawExamRows);
+  const visibleExamIds = new Set(visibleExamRows.map((e) => e.id));
+  const exams = visibleExamRows.map((r) =>
     mapExamRow(
       r,
       placementsResult.examPlacements.get(r.id),
@@ -365,7 +372,9 @@ syncRoutes.get("/", async (c) => {
     )
   );
 
-  const tests = (testsResult.results || []).map((r) => {
+  const rawTestRows = testsResult.results || [];
+  const visibleTestRows = isStaff ? rawTestRows : rawTestRows.filter((t) => visibleExamIds.has(t.exam_id));
+  const tests = visibleTestRows.map((r) => {
     const topicId = String(r.topic_id || "").trim();
     const testKind = normalizeTestKind(r.test_kind, topicId);
     return {

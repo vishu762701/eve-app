@@ -27,6 +27,7 @@ import { getAdminPermissions } from "../auth";
 import { normalizeDiscoveredTopics, normalizeTestKind, parseAndValidateQuestions, parseNegativeMarking } from "../util/questionValidation";
 import { GeneratedTestRow } from "../types";
 import { extractTextFromPdfBytes } from "../util/pdfText";
+import { filterVisibleExamsForStudents, isExamRowVisibleToStudents } from "../util/publishMode";
 import { computeStoredSyllabusHash, validateOfficialSyllabusUrl } from "../util/syllabusSync";
 
 export { parseNegativeMarking };
@@ -235,14 +236,16 @@ export function mapExamRow(
 // GET /api/exams - List all exams
 examRoutes.get("/", async (c) => {
   const db = getReadDb(c.env.DB);
+  const isStaff = Boolean(c.get("user")?.isAdmin);
   const includeAdminPrompts = await canViewExamPrompts(db, c.get("user"), c.env);
-  if (!includeAdminPrompts) {
+  if (!isStaff) {
     const cached = await matchStudentEdgeCache(c);
     if (cached) return cached;
   }
   const { results } = await db
     .prepare("SELECT * FROM exams ORDER BY display_order ASC, exam_name ASC")
     .all<ExamRow>();
+  const visibleRows = isStaff ? (results || []) : filterVisibleExamsForStudents(results || []);
 
   let examPlacements = new Map<string, EmojiPlacementPublic>();
   let categoryPlacements: Record<string, EmojiPlacementPublic> = {};
@@ -279,7 +282,7 @@ examRoutes.get("/", async (c) => {
       .catch(() => {}),
   ]);
 
-  const list = (results || []).map((r) =>
+  const list = visibleRows.map((r) =>
     mapExamRow(
       r,
       examPlacements.get(r.id),
@@ -288,7 +291,7 @@ examRoutes.get("/", async (c) => {
       includeAdminPrompts
     )
   );
-  if (!includeAdminPrompts) {
+  if (!isStaff) {
     return storeStudentEdgeCache(c, c.json({ success: true, data: list, categoryEmoji: categoryPlacements }));
   }
   return c.json({ success: true, data: list, categoryEmoji: categoryPlacements });
@@ -298,10 +301,14 @@ examRoutes.get("/", async (c) => {
 examRoutes.get("/:id", async (c) => {
   const id = c.req.param("id") || "";
   const db = getReadDb(c.env.DB);
+  const isStaff = Boolean(c.get("user")?.isAdmin);
   const row = await db.prepare("SELECT * FROM exams WHERE id = ?").bind(id).first<ExamRow>();
 
   if (!row) {
     return c.json({ success: false, error: "Exam not found" }, 404);
+  }
+  if (!isStaff && !(await isExamRowVisibleToStudents(db, row))) {
+    return c.json({ success: false, error: "Exam is not available" }, 403);
   }
 
   let emojiPlacement: EmojiPlacementPublic | undefined;
@@ -343,7 +350,20 @@ examRoutes.get("/:id/tests", async (c) => {
   const id = c.req.param("id") || "";
   const user = c.get("user");
   const db = getReadDb(c.env.DB);
-  const canManage = user?.isAdmin && (await getAdminPermissions(db, user.email, c.env))?.rights.includes("manage_generated_tests") === true;
+  const isStaff = Boolean(user?.isAdmin);
+  if (!isStaff) {
+    const examRow = await db
+      .prepare("SELECT id, publish_mode, parent_exam_id FROM exams WHERE id = ?")
+      .bind(id)
+      .first<{ id: string; publish_mode: string; parent_exam_id: string }>();
+    if (!examRow) {
+      return c.json({ success: false, error: "Exam not found" }, 404);
+    }
+    if (!(await isExamRowVisibleToStudents(db, examRow))) {
+      return c.json({ success: false, error: "Exam is not available" }, 403);
+    }
+  }
+  const canManage = isStaff && (await getAdminPermissions(db, user.email, c.env))?.rights.includes("manage_generated_tests") === true;
 
   let query = "SELECT * FROM generated_tests WHERE exam_id = ?";
   if (!canManage) {
@@ -973,9 +993,12 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
     return c.json({ success: false, error: "An exam with this name already exists here" }, 409);
   }
   if (results[0]?.meta?.changes !== 1 || results[1]?.meta?.changes !== 1) throw new Error("Exam update confirmation unavailable");
+  const perExamTestsKey = `/api/generated-tests?examId=${encodeURIComponent(id)}`;
   await purgeEdgeCache(
     c,
-    hasThemeUpdate ? ["/api/exams", "/api/generated-tests", "/api/leaderboard"] : ["/api/exams", "/api/generated-tests"]
+    hasThemeUpdate
+      ? ["/api/exams", "/api/generated-tests", perExamTestsKey, "/api/leaderboard"]
+      : ["/api/exams", "/api/generated-tests", perExamTestsKey]
   );
   return c.json({
     success: true,
@@ -1112,7 +1135,7 @@ examRoutes.put("/:id/rename", requirePermission("manage_exams"), async (c) => {
   if (results[0]?.meta?.changes !== 1 || results[1]?.meta?.changes !== 1) {
     throw new Error("Exam rename confirmation unavailable");
   }
-  await purgeEdgeCache(c, ["/api/exams", "/api/generated-tests"]);
+  await purgeEdgeCache(c, ["/api/exams", "/api/generated-tests", `/api/generated-tests?examId=${encodeURIComponent(id)}`]);
 
   return c.json({ success: true });
 });
@@ -1144,7 +1167,7 @@ examRoutes.post('/:id/unpublish-tests', requirePermission("manage_exams"), async
   if (results[1]?.meta?.changes !== 1 || results[2]?.meta?.changes !== 1) {
     return c.json({ success: false, error: 'Exam changed during unpublication; reload and retry' }, 409);
   }
-  await purgeEdgeCache(c, ["/api/exams", "/api/generated-tests"]);
+  await purgeEdgeCache(c, ["/api/exams", "/api/generated-tests", `/api/generated-tests?examId=${encodeURIComponent(id)}`]);
   return c.json({ success: true, message: 'Tests unpublished and automatic generation disabled. History and ongoing sessions preserved.' });
 });
 
@@ -1169,7 +1192,7 @@ examRoutes.delete("/:id", requirePermission("manage_exams"), async (c) => {
       allSyllabusClean = false;
     }
   }
-  await purgeEdgeCache(c, ["/api/exams", "/api/generated-tests"]);
+  await purgeEdgeCache(c, ["/api/exams", "/api/generated-tests", `/api/generated-tests?examId=${encodeURIComponent(id)}`]);
   if (!allSyllabusClean) {
     return c.json({ success: true, message: "Exam deleted. Media cleanup was not completed; check System Monitor." });
   }
@@ -1898,7 +1921,7 @@ examRoutes.post("/:id/tests/avatar", requirePermission("manage_exams"), async (c
       } catch {
         return c.json({ success: false, error: "Could not update mock test DP playback; please retry" }, 500);
       }
-      await purgeEdgeCache(c, ["/api/exams", "/api/generated-tests"]);
+      await purgeEdgeCache(c, ["/api/exams", "/api/generated-tests", `/api/generated-tests?examId=${encodeURIComponent(id)}`]);
       return c.json({
         success: true,
         data: {
@@ -1963,7 +1986,7 @@ examRoutes.post("/:id/tests/avatar", requirePermission("manage_exams"), async (c
     return c.json({ success: false, error: "Could not bulk update mock test avatars; please retry" }, 500);
   }
 
-  await purgeEdgeCache(c, ["/api/exams", "/api/generated-tests"]);
+  await purgeEdgeCache(c, ["/api/exams", "/api/generated-tests", `/api/generated-tests?examId=${encodeURIComponent(id)}`]);
   return c.json({
     success: true,
     data: {
