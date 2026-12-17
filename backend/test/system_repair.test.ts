@@ -639,6 +639,9 @@ test('GET /api/admin/dashboard aggregates metrics in one request with RBAC enfor
   db.sqlite.exec("INSERT INTO exams (id, exam_name, category, publish_mode) VALUES ('exam2', 'Paused Exam', 'SSC', 'paused')");
   seed(db, 3, 'published');
   db.sqlite.prepare('INSERT INTO generated_tests (id, exam_id, exam_name, test_number, title, generated_at, status, question_count, questions_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run('draft1', 'exam', 'Exam', 'Test 2', 'Draft Test', now, 'draft', 3, JSON.stringify([q(0), q(1), q(2)]));
+  db.sqlite.prepare('INSERT INTO generated_tests (id, exam_id, exam_name, test_number, title, generated_at, status, question_count, questions_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run('paused1', 'exam', 'Exam', 'Test 3', 'Paused Test', now, 'paused', 3, JSON.stringify([q(0), q(1), q(2)]));
+  db.sqlite.prepare('INSERT INTO generated_tests (id, exam_id, exam_name, test_number, title, generated_at, status, question_count, questions_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run('rejected1', 'exam', 'Exam', 'Test 4', 'Rejected Test', now, 'rejected', 3, JSON.stringify([q(0), q(1), q(2)]));
+  db.sqlite.exec(`INSERT INTO app_content (id, title, body, updated_at) VALUES ('app_config', 'App Config', '${JSON.stringify({ maintenance_mode: true, maintenance_end_at: now + 60000, minimum_supported_version_code: 42 })}', ${now})`);
   db.sqlite.exec(`INSERT INTO attempts (id, user_id, exam_id, exam_name, score, total, correct, wrong, unattempted, timestamp, counted) VALUES ('att1', 'u2', 'exam__test', 'Exam', 80.0, 100, 80, 20, 0, ${now}, 1)`);
   db.sqlite.exec(`INSERT INTO premium_orders (id, user_id, user_email, plan_name, amount, payment_method, status, created_at, expires_at, paid_at) VALUES ('ord1', 'u2', 's2@example.com', 'EVE Pro', 199, 'UPI', 'PAID', ${now}, ${now + 86400000}, ${now}), ('ord2', 'u', 'student@example.com', 'EVE Pro', 199, 'QR', 'PENDING', ${now}, ${now + 86400000}, 0)`);
   db.sqlite.exec(`INSERT INTO premium_entitlements (user_id, plan_name, activated_at, expires_at, is_lifetime, status, created_at, updated_at) VALUES ('u2', 'EVE Pro', ${now}, ${now + 86400000}, 0, 'ACTIVE', ${now}, ${now})`);
@@ -661,9 +664,15 @@ test('GET /api/admin/dashboard aggregates metrics in one request with RBAC enfor
   assert.equal(payload.data.metrics.draftExams, 1);
   assert.equal(payload.data.metrics.pausedExams, 1);
   assert.equal(payload.data.metrics.archivedExams, 0);
-  assert.equal(payload.data.metrics.totalTests, 2);
+  assert.equal(payload.data.metrics.totalTests, 4);
   assert.equal(payload.data.metrics.liveTests, 1);
-  assert.equal(payload.data.metrics.draftTests, 1);
+  assert.equal(payload.data.metrics.pendingReviewTests, 1);
+  assert.equal(payload.data.metrics.draftTests, 3);
+  assert.deepEqual(payload.data.appStatus, {
+    maintenanceMode: true,
+    maintenanceEndAt: now + 60000,
+    minSupportedVersionCode: 42,
+  });
   assert.equal(payload.data.metrics.completedAttempts, 1);
   assert.equal(payload.data.metrics.averageScorePct, 80);
   assert.equal(payload.data.metrics.totalRevenueInr, 199);

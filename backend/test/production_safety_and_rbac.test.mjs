@@ -432,6 +432,7 @@ test("Dashboard computes accurate full-catalog exam status counts and gates exam
   assert.equal(premDash.data.metrics.archivedExams, 0);
   assert.equal(premDash.data.metrics.totalTests, 0);
   assert.equal(premDash.data.metrics.liveTests, 0);
+  assert.equal(premDash.data.metrics.pendingReviewTests, 0);
   assert.equal(premDash.data.metrics.draftTests, 0);
 
   const premSearch = await (await app.request("http://localhost/api/admin/search?q=Live")).json();

@@ -566,8 +566,12 @@ test("POST /api/exams supports cutoffs + draft publishMode and dashboard + quest
   const createdExam = dashJson.data.exams.find((e) => e.id === createJson.data.id);
   assert.ok(createdExam);
   assert.equal(createdExam.publishMode, "draft");
-  assert.equal(createdExam.autoGenerationEnabled, true);
-  assert.equal(createdExam.autoGenTime, "07:30");
+  assert.equal("autoGenerationEnabled" in createdExam, false);
+  assert.equal("autoGenTime" in createdExam, false);
+  assert.equal("easyEveryNTests" in createdExam, false);
+  assert.equal(typeof createdExam.officialSyllabusUrl, "string");
+  assert.equal(typeof createdExam.syllabusHash, "string");
+  assert.equal(typeof createdExam.syllabusCheckedAt, "number");
   assert.deepEqual(createdExam.cutoffs, {
     General: 142.5,
     OBC: 135,

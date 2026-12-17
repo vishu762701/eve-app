@@ -92,11 +92,12 @@ adminDashboardRoutes.get("/dashboard", async (c) => {
   const cutoff = startedAt - ONLINE_WINDOW_MS;
   const emptyExamsAgg = { total: 0, published_count: 0, draft_count: 0, paused_count: 0, archived_count: 0 };
 
+  const appConfig = await readAppConfig(db).catch(() => null);
+  const defaultMode = appConfig?.defaultPublishMode === "live" ? "live" : "draft";
+
   const [examsAgg, examsResult, testsAgg, usersAgg, attemptsAgg, auditRows, ordersAgg, premiumAgg, reportsAgg, questionCounts, topicCounts] = await Promise.all([
     canViewExamCatalog
       ? runSafely("EXAMS_STATS_QUERY_FAILED", emptyExamsAgg, async () => {
-          const cfg = await readAppConfig(db).catch(() => null);
-          const defaultMode = cfg?.defaultPublishMode === "live" ? "live" : "draft";
           const row = await db
             .prepare(
               `SELECT
@@ -135,17 +136,21 @@ adminDashboardRoutes.get("/dashboard", async (c) => {
         })
       : Promise.resolve([] as any[]),
     canViewExamCatalog
-      ? runSafely("GENERATED_TESTS_QUERY_FAILED", { total: 0, live_count: 0 }, async () => {
+      ? runSafely("GENERATED_TESTS_QUERY_FAILED", { total: 0, live_count: 0, pending_review_count: 0 }, async () => {
           const row = await db
             .prepare(
               `SELECT COUNT(*) AS total,
-                      COALESCE(SUM(CASE WHEN LOWER(status) IN ('live', 'published') THEN 1 ELSE 0 END), 0) AS live_count
+                      COALESCE(SUM(CASE WHEN LOWER(COALESCE(status, '')) IN ('live', 'published') THEN 1 ELSE 0 END), 0) AS live_count,
+                      COALESCE(SUM(CASE
+                        WHEN LOWER(COALESCE(status, 'draft')) NOT IN ('live', 'published', 'paused', 'rejected')
+                             AND LOWER(COALESCE(review_status, '')) != 'rejected'
+                        THEN 1 ELSE 0 END), 0) AS pending_review_count
                FROM generated_tests`
             )
-            .first<{ total: number; live_count: number }>();
-          return row || { total: 0, live_count: 0 };
+            .first<{ total: number; live_count: number; pending_review_count: number }>();
+          return row || { total: 0, live_count: 0, pending_review_count: 0 };
         })
-      : Promise.resolve({ total: 0, live_count: 0 }),
+      : Promise.resolve({ total: 0, live_count: 0, pending_review_count: 0 }),
     canManageUsers
       ? runSafely("USERS_QUERY_FAILED", { total: 0, active: 0 }, async () => {
           const row = await db
@@ -280,27 +285,10 @@ adminDashboardRoutes.get("/dashboard", async (c) => {
       aiLanguage: String(r.ai_language || "english").trim().toLowerCase() || "english",
       aiDifficulty: String(r.ai_difficulty || "mixed").trim().toLowerCase() || "mixed",
       cutoffs: parsedCutoffs,
-      autoGenerationEnabled: Boolean(r.auto_generation_enabled),
-      autoGenTime: String(r.auto_gen_time || "00:00"),
-      autoGenCount: Math.max(1, Math.min(10, Number(r.auto_gen_count ?? 1) || 1)),
-      easyEveryNTests: Number(r.easy_every_n_tests || 0),
       syllabusOutline: String(r.syllabus_outline || ""),
-      topicAutoGenEnabled: Boolean(r.topic_auto_gen_enabled),
-      topicQuestionsPerTest: Math.max(5, Math.min(50, Number(r.topic_questions_per_test ?? 20) || 20)),
-      topicTargetSetsPerTopic: Math.max(1, Math.min(10, Number(r.topic_target_sets_per_topic ?? 3) || 3)),
-      topicDailyCount: Math.max(1, Math.min(5, Number(r.topic_daily_count ?? 1) || 1)),
-      lastFullGeneratedDate: String(r.last_full_generated_date || ""),
-      lastTopicGeneratedDate: String(r.last_topic_generated_date || ""),
-      lastManualGeneratedAt: Number(r.last_manual_generated_at || 0),
-      topicTestCounter: Number(r.topic_test_counter || 0),
-      consecutiveGenFailures: Number(r.consecutive_gen_failures || 0),
-      nextRetryAfter: Number(r.next_retry_after || 0),
-      topicConsecutiveGenFailures: Number(r.topic_consecutive_gen_failures || 0),
-      topicNextRetryAfter: Number(r.topic_next_retry_after || 0),
-      lastGeneratedDate: String(r.last_generated_date || ""),
-      lastGenerationStatus: String(r.last_generation_status || ""),
-      lastGenerationError: String(r.last_generation_error || ""),
-      lastGenerationTime: Number(r.last_generation_time || 0),
+      officialSyllabusUrl: String(r.official_syllabus_url || ""),
+      syllabusHash: String(r.syllabus_hash || ""),
+      syllabusCheckedAt: Number(r.syllabus_checked_at || 0),
       leaderboardTheme: normalizeLeaderboardTheme(r.leaderboard_theme),
     };
   });
@@ -312,6 +300,7 @@ adminDashboardRoutes.get("/dashboard", async (c) => {
   const archivedExams = canViewExamCatalog ? Number(examsAgg.archived_count || 0) : 0;
   const totalTests = canViewExamCatalog ? Number(testsAgg.total || 0) : 0;
   const liveTests = canViewExamCatalog ? Number(testsAgg.live_count || 0) : 0;
+  const pendingReviewTests = canViewExamCatalog ? Number(testsAgg.pending_review_count || 0) : 0;
   const draftTests = canViewExamCatalog ? Math.max(0, totalTests - liveTests) : 0;
   const totalAttempts = Number(attemptsAgg.total || 0);
   const avgScorePct = Math.round(Number(attemptsAgg.avg_score || 0) * 10.0) / 10.0;
@@ -325,6 +314,13 @@ adminDashboardRoutes.get("/dashboard", async (c) => {
         rights: perms.rights ?? [],
         customTitle: perms.customTitle ?? null,
       },
+      appStatus: appConfig
+        ? {
+            maintenanceMode: Boolean(appConfig.maintenanceMode),
+            maintenanceEndAt: Number(appConfig.maintenanceEndAt || 0),
+            minSupportedVersionCode: Math.max(1, Number(appConfig.minSupportedVersionCode || 1)),
+          }
+        : null,
       metrics: {
         totalStudents: Number(usersAgg.total || 0),
         activeStudents: Number(usersAgg.active || 0),
@@ -335,6 +331,7 @@ adminDashboardRoutes.get("/dashboard", async (c) => {
         archivedExams,
         totalTests,
         liveTests,
+        pendingReviewTests,
         draftTests,
         totalAttempts,
         completedAttempts: totalAttempts,
@@ -585,8 +582,6 @@ adminDashboardRoutes.get("/export/exams", requirePermission("export_data"), asyn
         category: exam.category || "Other",
         timeLimitMinutes: exam.time_limit_minutes,
         questionCount: qList.length,
-        autoGenerationEnabled: Boolean(exam.auto_generation_enabled),
-        autoGenTime: exam.auto_gen_time || "00:00",
         generationPrompt: exam.generation_prompt || "",
         syllabusFileName: exam.syllabus_file_name || "",
         syllabusUrl: exam.syllabus_url || "",

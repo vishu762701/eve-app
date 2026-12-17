@@ -142,8 +142,8 @@ test("Admin Export: Output schema matches contract and contains ZERO student PII
   assert.equal(exportedExam.category, "General Studies");
   assert.equal(exportedExam.timeLimitMinutes, 45);
   assert.equal(exportedExam.questionCount, 2);
-  assert.equal(exportedExam.autoGenerationEnabled, true);
-  assert.equal(exportedExam.autoGenTime, "08:00");
+  assert.equal("autoGenerationEnabled" in exportedExam, false);
+  assert.equal("autoGenTime" in exportedExam, false);
   assert.equal(exportedExam.generationPrompt, "Current affairs prompt");
   assert.equal(exportedExam.syllabusFileName, "gk_syllabus.pdf");
   assert.equal(exportedExam.syllabusUrl, "https://storage.eve.app/gk.pdf");
