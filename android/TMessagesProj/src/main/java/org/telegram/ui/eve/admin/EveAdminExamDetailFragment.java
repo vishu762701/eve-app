@@ -68,8 +68,6 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     public static final int TAB_SYLLABUS = 1;
     public static final int TAB_SETTINGS = 2;
 
-    private static final int INLINE_TOPIC_LIMIT = 8;
-
     private static final int REQ_PICK_SYLLABUS_PDF = 6402;
     private static final int MAX_SYLLABUS_BYTES = 18 * 1024 * 1024;
     private static final int MENU_MORE = 10;
@@ -100,10 +98,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     private static final int ID_TOPIC_TESTS_ROW = 108;
     private static final int ID_PYQ_TESTS_ROW = 115;
     private static final int ID_PENDING_REVIEW_ROW = 109;
-    private static final int ID_READINESS_AVATAR = 121;
-    private static final int ID_READINESS_SYLLABUS = 122;
-    private static final int ID_READINESS_TESTS = 123;
-    private static final int ID_READINESS_PROMPT = 124;
+    private static final int ID_SETUP_READINESS = 120;
 
     private static final int ID_EDIT_SETTINGS = 201;
     private static final int ID_LEADERBOARD_APPEARANCE = 213;
@@ -114,7 +109,6 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     private static final int ID_ADD_SUB_EXAM = 350;
     private static final int ID_REORDER_SUB_EXAMS = 351;
     private static final int BASE_SUB_EXAM_ID = 1200;
-    private static final int BASE_TOPIC_PREVIEW_ID = 3000;
 
     private SimpleActionBarMenuItem moreMenuItem;
     @Nullable private ActionBarMenuSubItem cloneMenuItem;
@@ -131,7 +125,6 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     private List<EveAdminModels.AdminExamItem> childSubExams = Collections.emptyList();
     private List<EveAdminModels.AdminGeneratedTestItem> allTests = Collections.emptyList();
     private List<EveAdminModels.ExamTopicItem> examTopics = Collections.emptyList();
-    private final List<EveAdminModels.ExamTopicItem> visibleTopicPreviews = new ArrayList<>();
     @Nullable private EveAdminModels.QuestionFreshnessSummary freshnessSummary;
     @Nullable private EveAdminModels.ExamHealthSummary healthSummary;
     private UniversalRecyclerView listView;
@@ -388,8 +381,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
         String promptState = hasPrompt ? "Prompt set" : "Prompt empty";
         return promptState
                 + " \u2022 " + formatLanguageDisplayLabel(exam.aiLanguage)
-                + " \u2022 " + formatDifficultyDisplayLabel(exam.aiDifficulty)
-                + " \u2022 Booster: " + formatEasyBoosterCycleLabel(exam.easyEveryNTests);
+                + " \u2022 " + formatDifficultyDisplayLabel(exam.aiDifficulty);
     }
 
     public static final class ExamTestCountSummary {
@@ -654,17 +646,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 page -> {
                     if (page != null && page >= TAB_TESTS && page <= TAB_SETTINGS && activeTab != page) {
                         activeTab = page;
-                        if (activeTab == TAB_SYLLABUS && !topicsLoadedOnce && !topicsLoading && hasTopicsRight()) {
-                            loadExamTopicsSilently();
-                        }
-                        if (activeTab == TAB_SETTINGS) {
-                            if (!freshnessRequested && hasFreshnessRight()) {
-                                loadExamFreshnessSilently();
-                            }
-                            if (!healthRequested && hasExamHealthRight()) {
-                                loadExamHealthSilently();
-                            }
-                        }
+                        loadActiveTabSecondaryDataIfNeeded();
                         updateList();
                         if (listView != null) {
                             listView.scrollToPosition(0);
@@ -784,17 +766,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 EveAdminUiChrome.setHeaderTitleAndSubtitle(simpleActionBar, exam.examName, buildSubtitle());
                 syncParentOrLeafTabsChrome();
                 updateList();
-                if (!isParentContainer(childSubExams)) {
-                    if (!topicsLoadedOnce && !topicsLoading && hasTopicsRight()) {
-                        loadExamTopicsSilently();
-                    }
-                    if (!healthRequested && hasExamHealthRight()) {
-                        loadExamHealthSilently();
-                    }
-                    if (!freshnessRequested && hasFreshnessRight()) {
-                        loadExamFreshnessSilently();
-                    }
-                }
+                loadActiveTabSecondaryDataIfNeeded();
             }
 
             @Override
@@ -811,8 +783,28 @@ public class EveAdminExamDetailFragment extends BaseFragment {
         });
     }
 
+    private void loadActiveTabSecondaryDataIfNeeded() {
+        if (destroyed || exam == null || isParentContainer(childSubExams)) {
+            return;
+        }
+        if (activeTab == TAB_SYLLABUS) {
+            if (!topicsLoadedOnce && !topicsLoading && hasTopicsRight()) {
+                loadExamTopicsSilently();
+            }
+        } else if (activeTab == TAB_SETTINGS) {
+            if (!freshnessRequested && hasFreshnessRight()) {
+                loadExamFreshnessSilently();
+            }
+            if (!healthRequested && hasExamHealthRight()) {
+                loadExamHealthSilently();
+            }
+        }
+    }
+
     private void notifyParentAndReload() {
         healthRequested = false;
+        freshnessRequested = false;
+        topicsLoadedOnce = false;
         repo.invalidateCache();
         reloadCatalog();
         if (onExamMutated != null) {
@@ -1186,51 +1178,59 @@ public class EveAdminExamDetailFragment extends BaseFragment {
         }
     }
 
+    @NonNull
+    public static List<String> buildMissingSetupLabels(
+            @NonNull ReadinessStatus readiness,
+            boolean canManageExams,
+            boolean canSyllabus,
+            boolean canGenTests) {
+        List<String> missing = new ArrayList<>();
+        if (!readiness.hasAvatar && canManageExams) {
+            missing.add("Exam Photo");
+        }
+        if (!readiness.hasSyllabus && (canSyllabus || canManageExams)) {
+            missing.add("Syllabus");
+        }
+        if (!readiness.hasTests && canGenTests) {
+            missing.add("Mock Test");
+        }
+        if (!readiness.hasPrompt && canManageExams) {
+            missing.add("AI Prompt");
+        }
+        return missing;
+    }
+
+    @NonNull
+    public static String buildCompactSetupSubtitle(
+            @NonNull ReadinessStatus readiness,
+            boolean canManageExams,
+            boolean canSyllabus,
+            boolean canGenTests) {
+        List<String> missing = buildMissingSetupLabels(readiness, canManageExams, canSyllabus, canGenTests);
+        if (missing.isEmpty()) {
+            return "";
+        }
+        if (missing.size() == 1) {
+            return "Next: Add " + missing.get(0);
+        }
+        return "Missing: " + TextUtils.join(", ", missing);
+    }
+
     private void fillLeafTestsTab(
             ArrayList<UItem> items,
             ExamTestCountSummary testSummary) {
         ReadinessStatus readiness = computeReadinessStatus(exam, testSummary.directTests);
         if (!readiness.isAllReady()) {
-            ArrayList<UItem> readinessRows = new ArrayList<>();
-            if (!readiness.hasAvatar && hasManageExamsRight()) {
-                readinessRows.add(SettingsActivity.SettingCell.Factory.of(
-                        ID_READINESS_AVATAR,
-                        IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
-                        R.drawable.msg_photos,
-                        "Add Exam Photo or Emoji",
-                        "Missing exam icon in student catalog",
-                        "Add"));
-            }
-            if (!readiness.hasSyllabus && (hasSyllabusPdfRight() || hasManageExamsRight())) {
-                readinessRows.add(SettingsActivity.SettingCell.Factory.of(
-                        ID_READINESS_SYLLABUS,
+            String setupSub = buildCompactSetupSubtitle(
+                    readiness, hasManageExamsRight(), hasSyllabusPdfRight(), hasGeneratedTestsRight());
+            if (!setupSub.isEmpty()) {
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        ID_SETUP_READINESS,
                         IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
-                        R.drawable.msg_folders,
-                        "Attach Syllabus",
-                        "Upload PDF or set Official Syllabus URL",
-                        "Add"));
-            }
-            if (!readiness.hasTests && hasGeneratedTestsRight()) {
-                readinessRows.add(SettingsActivity.SettingCell.Factory.of(
-                        ID_READINESS_TESTS,
-                        IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                        R.drawable.msg_list,
-                        "Create First Mock Test",
-                        "No tests created for this exam yet",
-                        "Create"));
-            }
-            if (!readiness.hasPrompt && hasManageExamsRight()) {
-                readinessRows.add(SettingsActivity.SettingCell.Factory.of(
-                        ID_READINESS_PROMPT,
-                        IconBackgroundColors.BLUE_DEEP.top, IconBackgroundColors.BLUE_DEEP.bottom,
-                        R.drawable.msg_bot,
-                        "Set AI Generation Prompt",
-                        "Configure instructions for Full Mock tests",
-                        "Setup"));
-            }
-            if (!readinessRows.isEmpty()) {
-                items.add(UItem.asHeader("Exam Readiness (" + readiness.completedCount() + "/4)"));
-                items.addAll(readinessRows);
+                        R.drawable.msg_info,
+                        "Finish Exam Setup",
+                        setupSub,
+                        readiness.completedCount() + "/4"));
                 items.add(UItem.asShadow(null));
             }
         }
@@ -1385,7 +1385,6 @@ public class EveAdminExamDetailFragment extends BaseFragment {
             items.add(UItem.asShadow(null));
         }
 
-        visibleTopicPreviews.clear();
         if (hasTopicsRight()) {
             HashSet<String> coveredTopicIds = new HashSet<>();
             for (EveAdminModels.AdminGeneratedTestItem t : allTests) {
@@ -1407,7 +1406,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
             if (topicsLoading && examTopics.isEmpty()) {
                 topicsSub = "Loading syllabus topics...";
             } else if (examTopics.isEmpty()) {
-                topicsSub = "No topics yet \u2014 tap Manage Topics below to add manually";
+                topicsSub = "No topics yet \u2014 tap Manage Topics to add";
             } else {
                 topicsSub = activeTopicCount + " active \u2022 " + coveredCount + " covered \u2022 " + missingCount + " missing";
             }
@@ -1420,23 +1419,6 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                     "Manage Topics",
                     topicsSub,
                     examTopics.isEmpty() ? "Open" : String.valueOf(activeTopicCount)));
-
-            if (!examTopics.isEmpty()) {
-                int cap = Math.min(INLINE_TOPIC_LIMIT, examTopics.size());
-                for (int i = 0; i < cap; i++) {
-                    EveAdminModels.ExamTopicItem topic = examTopics.get(i);
-                    visibleTopicPreviews.add(topic);
-                    boolean covered = topic.testCount > 0 || coveredTopicIds.contains(topic.id);
-                    items.add(SettingsActivity.SettingCell.Factory.of(
-                            BASE_TOPIC_PREVIEW_ID + i,
-                            covered ? IconBackgroundColors.GREEN.top : IconBackgroundColors.ORANGE.top,
-                            covered ? IconBackgroundColors.GREEN.bottom : IconBackgroundColors.ORANGE.bottom,
-                            R.drawable.msg_list,
-                            topic.title,
-                            EveAdminExamTopicsFragment.formatTopicSubtitle(topic),
-                            covered ? "Covered" : "Missing"));
-                }
-            }
             items.add(UItem.asShadow(null));
         }
     }
@@ -1552,7 +1534,6 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 break;
             case ID_EXAM_HEADER:
             case ID_CHANGE_AVATAR:
-            case ID_READINESS_AVATAR:
                 if (hasManageExamsRight()) {
                     showAvatarPickerDialog();
                 }
@@ -1562,25 +1543,15 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                     openStatusPickerDialog();
                 }
                 break;
-            case ID_READINESS_SYLLABUS:
-                if (hasSyllabusPdfRight()) {
-                    showSyllabusActions();
-                } else if (hasManageExamsRight()) {
-                    EveAdminExamPromptFragment.showEditOfficialSyllabusUrlDialog(this, exam, updated -> {
-                        exam = updated;
-                        updateList();
-                        notifyParentAndReload();
-                    });
-                }
+            case ID_SETUP_READINESS:
+                openSetupReadinessChooser();
                 break;
-            case ID_READINESS_TESTS:
             case ID_CREATE_WITH_GEMINI:
                 if (hasGeneratedTestsRight()) {
                     EveAdminExamPromptFragment.showCreateTestWithGeminiSheet(
                             this, exam.id, exam.examName, exam.officialSyllabusUrl);
                 }
                 break;
-            case ID_READINESS_PROMPT:
             case ID_GENERATE_TEST:
                 if (hasManageExamsRight()) {
                     EveAdminUiChrome.safePresentFragment(
@@ -1708,13 +1679,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 }
                 break;
             default:
-                if (item.id >= BASE_TOPIC_PREVIEW_ID) {
-                    int tIdx = item.id - BASE_TOPIC_PREVIEW_ID;
-                    if (tIdx >= 0 && tIdx < visibleTopicPreviews.size() && hasTopicsRight()) {
-                        EveAdminUiChrome.safePresentFragment(
-                                this, new EveAdminExamTopicsFragment(exam, allTests, this::notifyParentAndReload));
-                    }
-                } else if (!subExamReorderMode && item.id >= BASE_SUB_EXAM_ID && item.id < BASE_TOPIC_PREVIEW_ID) {
+                if (!subExamReorderMode && item.id >= BASE_SUB_EXAM_ID) {
                     int idx = item.id - BASE_SUB_EXAM_ID;
                     if (idx >= 0 && idx < childSubExams.size()) {
                         EveAdminUiChrome.safePresentFragment(this, new EveAdminExamDetailFragment(
@@ -1723,6 +1688,70 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 }
                 break;
         }
+    }
+
+    private void openSetupReadinessChooser() {
+        if (destroyed || exam == null) return;
+        ExamTestCountSummary testSummary = computeExamTestSummary(exam.id, childSubExams, allTests);
+        ReadinessStatus readiness = computeReadinessStatus(exam, testSummary.directTests);
+        List<CharSequence> labels = new ArrayList<>();
+        List<Integer> icons = new ArrayList<>();
+        List<Runnable> actions = new ArrayList<>();
+
+        if (!readiness.hasAvatar && hasManageExamsRight()) {
+            labels.add("Add Exam Photo or Emoji");
+            icons.add(R.drawable.msg_photos);
+            actions.add(this::showAvatarPickerDialog);
+        }
+        if (!readiness.hasSyllabus && (hasSyllabusPdfRight() || hasManageExamsRight())) {
+            labels.add("Attach Syllabus");
+            icons.add(R.drawable.msg_folders);
+            actions.add(() -> {
+                if (hasSyllabusPdfRight()) {
+                    showSyllabusActions();
+                } else {
+                    EveAdminExamPromptFragment.showEditOfficialSyllabusUrlDialog(this, exam, updated -> {
+                        exam = updated;
+                        updateList();
+                        notifyParentAndReload();
+                    });
+                }
+            });
+        }
+        if (!readiness.hasTests && hasGeneratedTestsRight()) {
+            labels.add("Create First Mock Test");
+            icons.add(R.drawable.msg_list);
+            actions.add(() -> EveAdminExamPromptFragment.showCreateTestWithGeminiSheet(
+                    this, exam.id, exam.examName, exam.officialSyllabusUrl));
+        }
+        if (!readiness.hasPrompt && hasManageExamsRight()) {
+            labels.add("Set AI Generation Prompt");
+            icons.add(R.drawable.msg_bot);
+            actions.add(() -> EveAdminUiChrome.safePresentFragment(
+                    this, new EveAdminExamPromptFragment(exam, allExams, this::notifyParentAndReload)));
+        }
+
+        if (actions.isEmpty()) {
+            return;
+        }
+        if (actions.size() == 1) {
+            actions.get(0).run();
+            return;
+        }
+        int[] iconArr = new int[icons.size()];
+        for (int i = 0; i < icons.size(); i++) {
+            iconArr[i] = icons.get(i);
+        }
+        EveAdminDialogUi.showIconActionSheet(
+                this,
+                "Complete Exam Setup (" + readiness.completedCount() + "/4)",
+                labels.toArray(new CharSequence[0]),
+                iconArr,
+                which -> {
+                    if (which >= 0 && which < actions.size()) {
+                        actions.get(which).run();
+                    }
+                });
     }
 
     private void toggleSubExamReorderMode(boolean enable) {
@@ -1938,13 +1967,6 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 .append("Topic Coverage: ").append(covered).append("/").append(totalTopics)
                 .append(" (").append(covPct).append("%)\n")
                 .append("Weakest Topic: ").append(weakest);
-        if (healthSummary != null && (healthSummary.consecutiveFailures > 0 || healthSummary.topicConsecutiveFailures > 0)) {
-            msg.append("\nGeneration Failures: Full=").append(healthSummary.consecutiveFailures)
-                    .append(", Topic=").append(healthSummary.topicConsecutiveFailures);
-        }
-        if (healthSummary != null && (healthSummary.autoPaused || healthSummary.topicAutoPaused)) {
-            msg.append("\nAuto-paused due to repeated failures.");
-        }
         showDialog(new AlertDialog.Builder(act, getResourceProvider())
                 .setTitle("Exam Health")
                 .setMessage(msg.toString())
@@ -2044,8 +2066,6 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 meta.append(" \u2022 ").append(EveAdminUiChrome.formatDateTime(exam.syllabusUploadedAtMs));
             }
             metaTv.setText(meta.toString());
-        } else if (!TextUtils.isEmpty(exam.syllabusOutline)) {
-            metaTv.setText(plainExamName + " \u2022 AI Outline:\n" + exam.syllabusOutline.trim());
         } else {
             metaTv.setText(plainExamName + " \u2022 Max 18 MB PDF");
         }
@@ -2063,14 +2083,6 @@ public class EveAdminExamDetailFragment extends BaseFragment {
             addSyllabusSheetRow(act, rp, container, sheet, "Open / Preview PDF", R.drawable.msg_openin, false, () ->
                     org.telegram.ui.eve.exams.EvePdfHelper.openSyllabusPdfDirectly(
                             this, exam.id, plainExamName, exam.syllabusUrl, exam.syllabusFileName));
-            if (hasIngestSyllabusRight()) {
-                addSyllabusSheetRow(act, rp, container, sheet, "Ingest PDF Text to Outline", R.drawable.msg_view_file, false,
-                        this::ingestSyllabusPdfNow);
-            }
-            if (hasManageExamsRight()) {
-                addSyllabusSheetRow(act, rp, container, sheet, "Edit Syllabus Outline", R.drawable.msg_edit, false,
-                        this::showEditSyllabusOutlineDialog);
-            }
             if (hasSyllabusPdfRight()) {
                 addSyllabusSheetRow(act, rp, container, sheet, "Replace PDF", R.drawable.msg_folders, false,
                         this::launchSyllabusPdfPicker);
@@ -2087,23 +2099,9 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 addSyllabusSheetRow(act, rp, container, sheet, "Remove Syllabus", R.drawable.msg_delete, true,
                         this::removeSyllabusNow);
             }
-        } else {
-            if (hasSyllabusPdfRight()) {
-                addSyllabusSheetRow(act, rp, container, sheet, "Upload Syllabus PDF (<= 18 MB)", R.drawable.msg_folders, false,
-                        this::launchSyllabusPdfPicker);
-            }
-            if (hasManageExamsRight()) {
-                addSyllabusSheetRow(act, rp, container, sheet, "Edit Syllabus Outline", R.drawable.msg_edit, false,
-                        this::showEditSyllabusOutlineDialog);
-            }
-        }
-        if (hasManageExamsRight()) {
-            addSyllabusSheetRow(act, rp, container, sheet, "Set Official Syllabus URL", R.drawable.msg_link, false, () ->
-                    EveAdminExamPromptFragment.showEditOfficialSyllabusUrlDialog(this, exam, updated -> {
-                        exam = updated;
-                        updateList();
-                        notifyParentAndReload();
-                    }));
+        } else if (hasSyllabusPdfRight()) {
+            addSyllabusSheetRow(act, rp, container, sheet, "Upload Syllabus PDF (<= 18 MB)", R.drawable.msg_folders, false,
+                    this::launchSyllabusPdfPicker);
         }
         showDialog(sheet);
     }
