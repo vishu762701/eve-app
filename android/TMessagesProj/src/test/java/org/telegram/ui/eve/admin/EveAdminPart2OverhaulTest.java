@@ -354,10 +354,12 @@ public class EveAdminPart2OverhaulTest {
         assertTrue(promptIdx >= 0);
         assertEquals("Extra Hard", EveAdminExamPromptFragment.DIFF_LABELS[promptIdx]);
 
-        assertEquals(EveAdminExamDetailFragment.EXAM_DIFFICULTY_VALUES.length, EveAdminExamDetailFragment.EXAM_DIFFICULTY_LABELS.length);
-        int detailIdx = Arrays.asList(EveAdminExamDetailFragment.EXAM_DIFFICULTY_VALUES).indexOf("extra_hard");
-        assertTrue(detailIdx >= 0);
-        assertEquals("Extra Hard", EveAdminExamDetailFragment.EXAM_DIFFICULTY_LABELS[detailIdx]);
+        String aiGenSummary = EveAdminExamDetailFragment.buildAiGenerationSummary(
+                exams.get(0).withAiSettings("Custom prompt", "english", "extra_hard", 4));
+        assertTrue(aiGenSummary.contains("Prompt set"));
+        assertTrue(aiGenSummary.contains("English"));
+        assertTrue(aiGenSummary.contains("Extra Hard"));
+        assertTrue(aiGenSummary.contains("Booster: Every 4th"));
 
         assertEquals(EveAdminExamTopicsFragment.TOPIC_DIFFICULTY_VALUES.length, EveAdminExamTopicsFragment.TOPIC_DIFFICULTY_LABELS.length);
         int topicIdx = Arrays.asList(EveAdminExamTopicsFragment.TOPIC_DIFFICULTY_VALUES).indexOf("extra_hard");

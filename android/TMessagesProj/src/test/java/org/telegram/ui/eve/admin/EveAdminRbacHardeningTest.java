@@ -623,4 +623,161 @@ public class EveAdminRbacHardeningTest {
         assertTrue("Timeline rows (2000+) must render", healthItems.stream().anyMatch(u -> u.id >= 2000));
         frag.onFragmentDestroy();
     }
+
+    @Test
+    public void examDetail_enforcesRowPermissions_statusConfirm_andPendingReviewFiltering() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+
+        // 1. Status hiding confirmation helper
+        assertTrue(EveAdminExamDetailFragment.shouldConfirmStatusHiding("live", "paused"));
+        assertTrue(EveAdminExamDetailFragment.shouldConfirmStatusHiding("inherit", "draft"));
+        assertTrue(EveAdminExamDetailFragment.shouldConfirmStatusHiding("live", "archived"));
+        assertFalse(EveAdminExamDetailFragment.shouldConfirmStatusHiding("paused", "archived"));
+        assertFalse(EveAdminExamDetailFragment.shouldConfirmStatusHiding("draft", "live"));
+        assertFalse(EveAdminExamDetailFragment.shouldConfirmStatusHiding("live", "live"));
+
+        // 2. Permission-gated row visibility across leaf tabs & parent view
+        EveAdminModels.AdminProfile questionsOnly = new EveAdminModels.AdminProfile(
+                "q@example.com", false, "Questions", new HashSet<>(Collections.singletonList(EveAdminModels.RIGHT_MANAGE_QUESTIONS)));
+        EveAdminModels.AdminProfile syllabusOnly = new EveAdminModels.AdminProfile(
+                "syl@example.com", false, "Syllabus", new HashSet<>(Collections.singletonList(EveAdminModels.RIGHT_MANAGE_SYLLABUS)));
+        EveAdminModels.AdminProfile genTestsOnly = new EveAdminModels.AdminProfile(
+                "gt@example.com", false, "Tests", new HashSet<>(Collections.singletonList(EveAdminModels.RIGHT_MANAGE_GENERATED_TESTS)));
+        EveAdminModels.AdminProfile analyticsOnly = new EveAdminModels.AdminProfile(
+                "ana@example.com", false, "Analytics", new HashSet<>(Collections.singletonList(EveAdminModels.RIGHT_VIEW_ANALYTICS_LOGS)));
+
+        EveAdminModels.AdminExamItem leaf = new EveAdminModels.AdminExamItem(
+                "ex-leaf", "SSC CGL Tier 1", "SSC", 60, 100, "Test 1", "0.5", "live", "", "",
+                "cgl.pdf", "/api/exams/ex-leaf/syllabus", "");
+        EveAdminModels.AdminGeneratedTestItem pendingTest = new EveAdminModels.AdminGeneratedTestItem(
+                "gt-p1", "ex-leaf", "SSC CGL Tier 1", "Test 1", "Mock 1", "draft", 100, 1000L, "");
+        EveAdminModels.AdminGeneratedTestItem otherPendingTest = new EveAdminModels.AdminGeneratedTestItem(
+                "gt-p2", "ex-other", "UPSC CSE", "Test 1", "Mock 2", "draft", 100, 2000L, "");
+        List<EveAdminModels.AdminGeneratedTestItem> allTests = Arrays.asList(pendingTest, otherPendingTest);
+
+        Method fillDetail = EveAdminExamDetailFragment.class.getDeclaredMethod(
+                "fillItems", ArrayList.class, UniversalAdapter.class);
+        fillDetail.setAccessible(true);
+        Field activeTabF = EveAdminExamDetailFragment.class.getDeclaredField("activeTab");
+        activeTabF.setAccessible(true);
+
+        // Questions-only admin
+        EveAdminExamDetailFragment qFrag = new EveAdminExamDetailFragment(leaf, allTests, null, questionsOnly);
+        try {
+            qFrag.createSimpleActionBar(context);
+            qFrag.createView(context);
+            ArrayList<UItem> t0 = new ArrayList<>();
+            fillDetail.invoke(qFrag, t0, null);
+            assertTrue("Questions-only sees Question Bank (102)", t0.stream().anyMatch(u -> u.id == 102));
+            assertFalse("Questions-only hides Status row (117)", t0.stream().anyMatch(u -> u.id == 117));
+            assertFalse("Questions-only hides Full Mocks (107)", t0.stream().anyMatch(u -> u.id == 107));
+            assertFalse("Questions-only hides Pending Review (109)", t0.stream().anyMatch(u -> u.id == 109));
+            assertFalse("Questions-only hides Create with Gemini (218)", t0.stream().anyMatch(u -> u.id == 218));
+
+            activeTabF.setInt(qFrag, EveAdminExamDetailFragment.TAB_SYLLABUS);
+            ArrayList<UItem> t1 = new ArrayList<>();
+            fillDetail.invoke(qFrag, t1, null);
+            assertTrue("Questions-only sees Manage Topics (105)", t1.stream().anyMatch(u -> u.id == 105));
+            assertFalse("Questions-only hides Syllabus PDF (103)", t1.stream().anyMatch(u -> u.id == 103));
+            assertFalse("Questions-only hides Official Syllabus URL (116)", t1.stream().anyMatch(u -> u.id == 116));
+
+            activeTabF.setInt(qFrag, EveAdminExamDetailFragment.TAB_SETTINGS);
+            ArrayList<UItem> t2 = new ArrayList<>();
+            fillDetail.invoke(qFrag, t2, null);
+            assertTrue("Questions-only sees Exam Health (111)", t2.stream().anyMatch(u -> u.id == 111));
+            assertTrue("Questions-only sees Question Freshness (106)", t2.stream().anyMatch(u -> u.id == 106));
+            assertFalse("Questions-only hides Exam Settings (201)", t2.stream().anyMatch(u -> u.id == 201));
+            assertFalse("Questions-only hides AI Generation (202)", t2.stream().anyMatch(u -> u.id == 202));
+            assertFalse("Questions-only hides Exam Insights (214)", t2.stream().anyMatch(u -> u.id == 214));
+            assertFalse("Questions-only hides Appearance Avatar (95)", t2.stream().anyMatch(u -> u.id == 95));
+        } finally {
+            qFrag.onFragmentDestroy();
+        }
+
+        // Syllabus-only admin
+        EveAdminExamDetailFragment sylFrag = new EveAdminExamDetailFragment(leaf, allTests, null, syllabusOnly);
+        try {
+            sylFrag.createSimpleActionBar(context);
+            sylFrag.createView(context);
+            activeTabF.setInt(sylFrag, EveAdminExamDetailFragment.TAB_SYLLABUS);
+            ArrayList<UItem> t1 = new ArrayList<>();
+            fillDetail.invoke(sylFrag, t1, null);
+            assertTrue("Syllabus-only sees Syllabus PDF (103)", t1.stream().anyMatch(u -> u.id == 103));
+            assertTrue("Syllabus-only sees Ingest PDF Text (114)", t1.stream().anyMatch(u -> u.id == 114));
+            assertTrue("Syllabus-only sees Manage Topics (105)", t1.stream().anyMatch(u -> u.id == 105));
+            assertFalse("Syllabus-only hides Official Syllabus URL (116)", t1.stream().anyMatch(u -> u.id == 116));
+            assertFalse("Syllabus-only hides Syllabus Outline (113)", t1.stream().anyMatch(u -> u.id == 113));
+        } finally {
+            sylFrag.onFragmentDestroy();
+        }
+
+        // Generated-tests-only admin
+        EveAdminExamDetailFragment gtFrag = new EveAdminExamDetailFragment(leaf, allTests, null, genTestsOnly);
+        try {
+            gtFrag.createSimpleActionBar(context);
+            gtFrag.createView(context);
+            ArrayList<UItem> t0 = new ArrayList<>();
+            fillDetail.invoke(gtFrag, t0, null);
+            assertTrue("GenTests-only sees Pending Review (109)", t0.stream().anyMatch(u -> u.id == 109));
+            assertTrue("GenTests-only sees Full Mocks (107)", t0.stream().anyMatch(u -> u.id == 107));
+            assertTrue("GenTests-only sees Create with Gemini (218)", t0.stream().anyMatch(u -> u.id == 218));
+            assertFalse("GenTests-only hides Question Bank (102)", t0.stream().anyMatch(u -> u.id == 102));
+            assertFalse("GenTests-only hides Status row (117)", t0.stream().anyMatch(u -> u.id == 117));
+        } finally {
+            gtFrag.onFragmentDestroy();
+        }
+
+        // Analytics-only admin on Parent container
+        EveAdminModels.AdminExamItem parent = new EveAdminModels.AdminExamItem(
+                "p-ana", "Parent", "SSC", 60, 100, "T1", "0", "live", "");
+        EveAdminModels.AdminExamItem childDraft = new EveAdminModels.AdminExamItem(
+                "c-ana", "Child", "SSC", 60, 100, "T1", "0", "draft", "", "p-ana", "", "", "");
+        EveAdminExamDetailFragment anaParent = new EveAdminExamDetailFragment(parent, allTests, null, analyticsOnly);
+        try {
+            anaParent.createSimpleActionBar(context);
+            anaParent.createView(context);
+            setField(anaParent, "allExams", Arrays.asList(parent, childDraft));
+            ArrayList<UItem> pItems = new ArrayList<>();
+            fillDetail.invoke(anaParent, pItems, null);
+            assertTrue("Analytics-only sees Exam Insights (214)", pItems.stream().anyMatch(u -> u.id == 214));
+            assertFalse("Analytics-only hides Status (117)", pItems.stream().anyMatch(u -> u.id == 117));
+            assertFalse("Analytics-only hides Add Sub-Exam (350)", pItems.stream().anyMatch(u -> u.id == 350));
+            assertFalse("Analytics-only hides Exam Settings (201)", pItems.stream().anyMatch(u -> u.id == 201));
+        } finally {
+            anaParent.onFragmentDestroy();
+        }
+
+        // 3. Exam-scoped Pending Review filtering in EveAdminGeneratedTestsReviewFragment
+        List<EveAdminModels.FailedGenerationItem> failures = Arrays.asList(
+                new EveAdminModels.FailedGenerationItem("f1", "ex-leaf", "SSC CGL Tier 1", "Timeout", "mcp", 100, 1000L),
+                new EveAdminModels.FailedGenerationItem("f2", "ex-other", "UPSC CSE", "Parse err", "mcp", 100, 2000L));
+        assertEquals(1, EveAdminGeneratedTestsReviewFragment.filterTestsForExamScope(allTests, "ex-leaf").size());
+        assertEquals(2, EveAdminGeneratedTestsReviewFragment.filterTestsForExamScope(allTests, null).size());
+        assertEquals(1, EveAdminGeneratedTestsReviewFragment.filterFailuresForExamScope(failures, "ex-leaf").size());
+
+        EveAdminRepository.ExamsCatalogData catalogData =
+                new EveAdminRepository.ExamsCatalogData(Arrays.asList(leaf), allTests);
+        EveAdminGeneratedTestsReviewFragment scopedReview = new EveAdminGeneratedTestsReviewFragment(
+                EveAdminGeneratedTestsReviewFragment.TAB_PENDING, "ex-leaf", "SSC CGL Tier 1");
+        try {
+            scopedReview.createSimpleActionBar(context);
+            scopedReview.createView(context);
+            Method ingest = EveAdminGeneratedTestsReviewFragment.class.getDeclaredMethod(
+                    "ingestData", EveAdminRepository.ExamsCatalogData.class, List.class);
+            ingest.setAccessible(true);
+            ingest.invoke(scopedReview, catalogData, failures);
+            @SuppressWarnings("unchecked")
+            List<EveAdminModels.AdminGeneratedTestItem> scopedPending =
+                    (List<EveAdminModels.AdminGeneratedTestItem>) getField(scopedReview, "pendingTests");
+            @SuppressWarnings("unchecked")
+            List<EveAdminModels.FailedGenerationItem> scopedFailures =
+                    (List<EveAdminModels.FailedGenerationItem>) getField(scopedReview, "failedEntries");
+            assertEquals(1, scopedPending.size());
+            assertEquals("ex-leaf", scopedPending.get(0).examId);
+            assertEquals(1, scopedFailures.size());
+            assertEquals("ex-leaf", scopedFailures.get(0).examId);
+        } finally {
+            scopedReview.onFragmentDestroy();
+        }
+    }
 }

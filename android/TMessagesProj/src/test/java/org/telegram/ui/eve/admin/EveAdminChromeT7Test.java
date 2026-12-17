@@ -702,22 +702,33 @@ public class EveAdminChromeT7Test {
                 EveAdminExamsFragment.formatBulkUpdateMessage(0, 2, "Archived", "Forbidden"));
 
         // 3. Parent Container vs Leaf 3-Tab Workspace & Legacy Direct Tests guard
+        EveAdminModels.AdminProfile ownerProfile = new EveAdminModels.AdminProfile(
+                "owner@example.com", true, "Owner", java.util.Collections.emptySet());
         EveAdminModels.AdminExamItem parentExam = new EveAdminModels.AdminExamItem(
                 "parent-1", "1st Grade", "Teaching", 180, 150, "Test 1", "1/3", "live", "");
         EveAdminModels.AdminExamItem subExam = new EveAdminModels.AdminExamItem(
                 "sub-1", "English", "Teaching", 180, 150, "Test 1", "1/3", "live", "", "parent-1",
                 "english.pdf", "/api/exams/sub-1/syllabus", "");
+        EveAdminModels.AdminExamItem draftSubExam = new EveAdminModels.AdminExamItem(
+                "sub-draft", "Hindi Draft", "Teaching", 180, 150, "Test 1", "1/3", "draft", "", "parent-1",
+                "", "", "");
         assertTrue(EveAdminExamDetailFragment.isParentContainer(java.util.Collections.singletonList(subExam)));
         assertFalse(EveAdminExamDetailFragment.isParentContainer(java.util.Collections.emptyList()));
+        assertEquals("Draft", EveAdminExamDetailFragment.resolveSubExamStatusBadge(draftSubExam, 0));
+        assertEquals("Paused", EveAdminExamDetailFragment.resolveSubExamStatusBadge(
+                new EveAdminModels.AdminExamItem("sp", "P", "SSC", 60, 100, "T1", "0", "paused", ""), 0));
+        assertEquals("Archived", EveAdminExamDetailFragment.resolveSubExamStatusBadge(
+                new EveAdminModels.AdminExamItem("sa", "A", "SSC", 60, 100, "T1", "0", "archived", ""), 0));
+        assertEquals("2 tests", EveAdminExamDetailFragment.resolveSubExamStatusBadge(subExam, 2));
 
         EveAdminExamDetailFragment parentNoDirect = new EveAdminExamDetailFragment(
-                parentExam, java.util.Collections.emptyList(), null);
+                parentExam, java.util.Collections.emptyList(), null, ownerProfile);
         try {
             parentNoDirect.createSimpleActionBar(context);
             assertNotNull(parentNoDirect.createView(context));
             java.lang.reflect.Field allExamsF = EveAdminExamDetailFragment.class.getDeclaredField("allExams");
             allExamsF.setAccessible(true);
-            allExamsF.set(parentNoDirect, java.util.Arrays.asList(parentExam, subExam));
+            allExamsF.set(parentNoDirect, java.util.Arrays.asList(parentExam, subExam, draftSubExam));
             java.lang.reflect.Method fillDetail = EveAdminExamDetailFragment.class.getDeclaredMethod(
                     "fillItems", java.util.ArrayList.class, org.telegram.ui.Components.UniversalAdapter.class);
             fillDetail.setAccessible(true);
@@ -731,11 +742,12 @@ public class EveAdminChromeT7Test {
             EveAdminUiChrome.PinnedTabs parentTabs = (EveAdminUiChrome.PinnedTabs) parentTabsF.get(parentNoDirect);
             assertNotNull(parentTabs);
             assertEquals("Parent container must hide PinnedTabs", View.GONE, parentTabs.tabsContainer.getVisibility());
+            assertTrue("Parent container shows Status row (117)", parentItems.stream().anyMatch(u -> u.id == 117));
+            assertTrue("Parent container shows Add Sub-Exam (350)", parentItems.stream().anyMatch(u -> u.id == 350));
+            assertTrue("Parent container shows Reorder Sub-Exams (351)", parentItems.stream().anyMatch(u -> u.id == 351));
             assertFalse("Parent container hides direct Mock Tests (101)", parentItems.stream().anyMatch(u -> u.id == 101));
             assertFalse("Parent container hides Question Bank (102)", parentItems.stream().anyMatch(u -> u.id == 102));
-            assertFalse("Parent container hides Auto-Gen Switch (208)", parentItems.stream().anyMatch(u -> u.id == 208));
             assertFalse("Parent container hides AI Prompt Studio (202)", parentItems.stream().anyMatch(u -> u.id == 202));
-            assertFalse("Parent container hides + Generate Test Now (203)", parentItems.stream().anyMatch(u -> u.id == 203));
             assertFalse("Parent container omits Legacy Direct Tests (104) when directTests == 0",
                     parentItems.stream().anyMatch(u -> u.id == 104));
             assertTrue("Parent container keeps Exam Insights (214)", parentItems.stream().anyMatch(u -> u.id == 214));
@@ -746,7 +758,7 @@ public class EveAdminChromeT7Test {
         EveAdminModels.AdminGeneratedTestItem legacyTest = new EveAdminModels.AdminGeneratedTestItem(
                 "gt-leg", "parent-1", "1st Grade", "Test 1", "Legacy Test", "live", 150, 1000L, "");
         EveAdminExamDetailFragment parentWithLegacy = new EveAdminExamDetailFragment(
-                parentExam, java.util.Collections.singletonList(legacyTest), null);
+                parentExam, java.util.Collections.singletonList(legacyTest), null, ownerProfile);
         try {
             parentWithLegacy.createSimpleActionBar(context);
             assertNotNull(parentWithLegacy.createView(context));
@@ -764,9 +776,9 @@ public class EveAdminChromeT7Test {
             parentWithLegacy.onFragmentDestroy();
         }
 
-        // Leaf exam shows 2 PinnedTabs (Tests | Topics) and routes items per tab cleanly
+        // Leaf exam shows 3 PinnedTabs (Tests | Syllabus | Settings) and routes items per tab cleanly
         EveAdminExamDetailFragment leafFrag = new EveAdminExamDetailFragment(
-                subExam, java.util.Collections.emptyList(), null);
+                subExam, java.util.Collections.emptyList(), null, ownerProfile);
         try {
             leafFrag.createSimpleActionBar(context);
             assertNotNull(leafFrag.createView(context));
@@ -776,51 +788,72 @@ public class EveAdminChromeT7Test {
             assertNotNull(leafTabs);
             assertEquals(View.VISIBLE, leafTabs.tabsContainer.getVisibility());
             assertEquals(View.GONE, leafTabs.dividerView.getVisibility());
-            assertEquals(2, leafTabs.getTabCount());
+            assertEquals(3, leafTabs.getTabCount());
             assertEquals("Tests", leafTabs.getLabels()[0]);
-            assertEquals("Topics", leafTabs.getLabels()[1]);
+            assertEquals("Syllabus", leafTabs.getLabels()[1]);
+            assertEquals("Settings", leafTabs.getLabels()[2]);
 
             java.lang.reflect.Method fillDetail = EveAdminExamDetailFragment.class.getDeclaredMethod(
                     "fillItems", java.util.ArrayList.class, org.telegram.ui.Components.UniversalAdapter.class);
             fillDetail.setAccessible(true);
             java.util.ArrayList<org.telegram.ui.Components.UItem> tab0Items = new java.util.ArrayList<>();
             fillDetail.invoke(leafFrag, tab0Items, null);
-            assertTrue("Tab 0 shows Readiness strip (100) when incomplete", tab0Items.stream().anyMatch(u -> u.id == 100));
-            assertFalse("Tab 0 hides retired + Generate Test Now (203)", tab0Items.stream().anyMatch(u -> u.id == 203));
+            assertTrue("Tab 0 shows Exam Header (96)", tab0Items.stream().anyMatch(u -> u.id == 96));
+            assertTrue("Tab 0 shows Status row (117)", tab0Items.stream().anyMatch(u -> u.id == 117));
+            assertTrue("Tab 0 shows Telegram Readiness rows when incomplete", tab0Items.stream().anyMatch(u -> u.id == 121 || u.id == 123 || u.id == 124));
+            assertFalse("Tab 0 hides Pending Review (109) when count == 0", tab0Items.stream().anyMatch(u -> u.id == 109));
             assertTrue("Tab 0 shows Full Mocks (107)", tab0Items.stream().anyMatch(u -> u.id == 107));
             assertTrue("Tab 0 shows Topic-Wise Tests (108)", tab0Items.stream().anyMatch(u -> u.id == 108));
-            assertTrue("Tab 0 shows Pending Review (109)", tab0Items.stream().anyMatch(u -> u.id == 109));
+            assertTrue("Tab 0 shows PYQ Papers (115)", tab0Items.stream().anyMatch(u -> u.id == 115));
             assertTrue("Tab 0 shows Question Bank (102)", tab0Items.stream().anyMatch(u -> u.id == 102));
-            assertTrue("Tab 0 shows Master Prompt Studio (202)", tab0Items.stream().anyMatch(u -> u.id == 202));
-            assertTrue("Tab 0 shows Easy Booster Cycle (216)", tab0Items.stream().anyMatch(u -> u.id == 216));
-            assertTrue("Tab 0 shows Question Freshness (106)", tab0Items.stream().anyMatch(u -> u.id == 106));
-            assertFalse("Tab 0 hides retired Daily Auto-Generation (208)", tab0Items.stream().anyMatch(u -> u.id == 208));
-            assertFalse("Tab 0 hides retired View Generation Jobs (215)", tab0Items.stream().anyMatch(u -> u.id == 215));
-            assertTrue("Tab 0 shows Exam Settings (201)", tab0Items.stream().anyMatch(u -> u.id == 201));
-            assertTrue("Tab 0 shows Exam Insights (214)", tab0Items.stream().anyMatch(u -> u.id == 214));
-            assertTrue("Tab 0 shows Appearance Avatar header (96)", tab0Items.stream().anyMatch(u -> u.id == 96));
-            assertTrue("Tab 0 shows Leaderboard Appearance (213)", tab0Items.stream().anyMatch(u -> u.id == 213));
+            assertTrue("Tab 0 shows Create Test with Gemini (218)", tab0Items.stream().anyMatch(u -> u.id == 218));
+            assertFalse("Tab 0 removes inline Recent Tests (2000..2999)", tab0Items.stream().anyMatch(u -> u.id >= 2000 && u.id < 3000));
+            assertFalse("Tab 0 must not mention EVE Remote MCP",
+                    tab0Items.stream().anyMatch(u -> u.text != null && u.text.toString().contains("MCP")));
+            assertTrue("Tab 0 uses plain empty state when zero tests",
+                    tab0Items.stream().anyMatch(u -> u.text != null && "No tests created yet.".equals(u.text.toString())));
+            assertFalse("Tab 0 removes duplicate Difficulty Calibration (217)", tab0Items.stream().anyMatch(u -> u.id == 217));
+            assertFalse("Tab 0 removes duplicate Easy Booster Cycle (216)", tab0Items.stream().anyMatch(u -> u.id == 216));
+            assertFalse("Tab 0 does not mix Settings (201) into Tests tab", tab0Items.stream().anyMatch(u -> u.id == 201));
 
             java.lang.reflect.Field activeTabF = EveAdminExamDetailFragment.class.getDeclaredField("activeTab");
             activeTabF.setAccessible(true);
-            activeTabF.setInt(leafFrag, EveAdminExamDetailFragment.TAB_TOPICS);
+            activeTabF.setInt(leafFrag, EveAdminExamDetailFragment.TAB_SYLLABUS);
             java.util.ArrayList<org.telegram.ui.Components.UItem> tab1Items = new java.util.ArrayList<>();
             fillDetail.invoke(leafFrag, tab1Items, null);
-            assertTrue("Tab 1 shows Syllabus PDF (103)", tab1Items.stream().anyMatch(u -> u.id == 103));
-            assertTrue("Tab 1 shows Manage Topics (105)", tab1Items.stream().anyMatch(u -> u.id == 105));
-            assertFalse("Tab 1 hides retired Auto-Generate Topics (110)", tab1Items.stream().anyMatch(u -> u.id == 110));
+            assertTrue("Syllabus tab keeps Exam Header (96)", tab1Items.stream().anyMatch(u -> u.id == 96));
+            assertTrue("Syllabus tab keeps Status row (117)", tab1Items.stream().anyMatch(u -> u.id == 117));
+            assertTrue("Syllabus tab shows Official Syllabus URL (116)", tab1Items.stream().anyMatch(u -> u.id == 116));
+            assertTrue("Syllabus tab shows Syllabus PDF (103)", tab1Items.stream().anyMatch(u -> u.id == 103));
+            assertTrue("Syllabus tab shows Syllabus Outline (113)", tab1Items.stream().anyMatch(u -> u.id == 113));
+            assertTrue("Syllabus tab shows Ingest PDF Text (114) when PDF exists", tab1Items.stream().anyMatch(u -> u.id == 114));
+            assertTrue("Syllabus tab shows Manage Topics (105)", tab1Items.stream().anyMatch(u -> u.id == 105));
+
+            activeTabF.setInt(leafFrag, EveAdminExamDetailFragment.TAB_SETTINGS);
+            java.util.ArrayList<org.telegram.ui.Components.UItem> tab2Items = new java.util.ArrayList<>();
+            fillDetail.invoke(leafFrag, tab2Items, null);
+            assertTrue("Settings tab keeps Exam Header (96)", tab2Items.stream().anyMatch(u -> u.id == 96));
+            assertTrue("Settings tab keeps Status row (117)", tab2Items.stream().anyMatch(u -> u.id == 117));
+            assertTrue("Settings tab shows Exam Settings (201)", tab2Items.stream().anyMatch(u -> u.id == 201));
+            assertTrue("Settings tab shows AI Generation (202)", tab2Items.stream().anyMatch(u -> u.id == 202));
+            assertTrue("Settings tab shows Exam Insights (214)", tab2Items.stream().anyMatch(u -> u.id == 214));
+            assertTrue("Settings tab shows Exam Health (111)", tab2Items.stream().anyMatch(u -> u.id == 111));
+            assertTrue("Settings tab shows Question Freshness (106)", tab2Items.stream().anyMatch(u -> u.id == 106));
+            assertTrue("Settings tab shows Exam Photo / Emoji (95)", tab2Items.stream().anyMatch(u -> u.id == 95));
+            assertTrue("Settings tab shows Leaderboard Appearance (213)", tab2Items.stream().anyMatch(u -> u.id == 213));
         } finally {
             leafFrag.onFragmentDestroy();
         }
 
         // Readiness strip hides automatically once 100% ready (Avatar + Syllabus + Tests + Prompt)
+        // and Pending Review (109) renders when pendingCount > 0 while inline tests remain removed
         EveAdminModels.AdminExamItem readyLeaf = subExam
                 .withAvatar("", "🎯", 1)
                 .withAiSettings("Custom prompt", "bilingual", "mixed");
         EveAdminModels.AdminGeneratedTestItem readyTest = new EveAdminModels.AdminGeneratedTestItem(
-                "gt-rdy", "sub-1", "English", "Test 1", "Ready Mock", "live", 150, 1000L, "");
+                "gt-rdy", "sub-1", "English", "Test 1", "Ready Mock", "draft", 150, 1000L, "");
         EveAdminExamDetailFragment readyFrag = new EveAdminExamDetailFragment(
-                readyLeaf, java.util.Collections.singletonList(readyTest), null);
+                readyLeaf, java.util.Collections.singletonList(readyTest), null, ownerProfile);
         try {
             readyFrag.createSimpleActionBar(context);
             assertNotNull(readyFrag.createView(context));
@@ -829,10 +862,12 @@ public class EveAdminChromeT7Test {
             fillDetail.setAccessible(true);
             java.util.ArrayList<org.telegram.ui.Components.UItem> readyItems = new java.util.ArrayList<>();
             fillDetail.invoke(readyFrag, readyItems, null);
-            assertFalse("Readiness strip (100) must auto-hide when 4/4 ready",
-                    readyItems.stream().anyMatch(u -> u.id == 100));
-            assertTrue("Tab 0 shows inline test row when direct tests exist",
-                    readyItems.stream().anyMatch(u -> u.id == 2000));
+            assertFalse("Readiness rows must auto-hide when 4/4 ready",
+                    readyItems.stream().anyMatch(u -> u.id >= 121 && u.id <= 124));
+            assertTrue("Pending Review (109) renders when pendingCount > 0",
+                    readyItems.stream().anyMatch(u -> u.id == 109));
+            assertFalse("Recent Tests inline rows must remain removed even when tests exist",
+                    readyItems.stream().anyMatch(u -> u.id >= 2000 && u.id < 3000));
         } finally {
             readyFrag.onFragmentDestroy();
         }
