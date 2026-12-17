@@ -145,6 +145,12 @@ public final class EveAuthManager {
         void onToken(@Nullable String token, @Nullable String errorMessage);
     }
 
+    public interface AdminSessionVerifyCallback {
+        void onVerified(@NonNull EveBackendClient.AuthMeResponse response);
+        void onRevoked(@NonNull String reason);
+        void onTransientError(@NonNull String message);
+    }
+
     public interface SessionListener {
         void onSessionChanged(
                 boolean authenticated,
@@ -629,6 +635,56 @@ public final class EveAuthManager {
         }
         return isFirebaseGoogleMatchedForAccount(account) || getValidStudentTokenRecord(account, 0L) != null
                 || resolveCachedProfileForAccount(account) != null;
+    }
+
+    public void verifyCurrentAdminSessionWithServer(@NonNull AdminSessionVerifyCallback callback) {
+        ensureInitialized();
+        final int account = UserConfig.selectedAccount;
+        if (!isFirebaseGoogleMatchedForAccount(account)) {
+            mainHandler.post(() -> callback.onRevoked("Admin Google session is no longer active."));
+            return;
+        }
+        FirebaseUser fbUser = getCurrentUser();
+        if (fbUser == null) {
+            mainHandler.post(() -> callback.onRevoked("Admin Google session expired."));
+            return;
+        }
+        fbUser.getIdToken(false)
+                .addOnSuccessListener(tokenResult -> {
+                    String idToken = tokenResult != null ? tokenResult.getToken() : null;
+                    if (TextUtils.isEmpty(idToken)) {
+                        mainHandler.post(() -> callback.onRevoked("Missing admin ID token."));
+                        return;
+                    }
+                    ioExecutor.execute(() -> {
+                        try {
+                            EveBackendClient.AuthMeResponse me = backendClient.fetchAuthMe(idToken);
+                            if (me != null && me.isAdmin && me.emailVerified && !TextUtils.isEmpty(me.email)) {
+                                mainHandler.post(() -> callback.onVerified(me));
+                            } else {
+                                mainHandler.post(() -> callback.onRevoked("Admin permissions have been revoked."));
+                            }
+                        } catch (EveBackendClient.BackendException be) {
+                            String msg = !TextUtils.isEmpty(be.getMessage()) ? be.getMessage() : "Admin verification failed.";
+                            if (be.httpStatus == 401 || be.httpStatus == 403 || be.unauthorized || be.accountDisabled) {
+                                mainHandler.post(() -> callback.onRevoked(msg));
+                            } else {
+                                mainHandler.post(() -> callback.onTransientError(msg));
+                            }
+                        } catch (Throwable t) {
+                            String msg = t.getMessage() != null ? t.getMessage() : "Unable to verify admin session.";
+                            mainHandler.post(() -> callback.onTransientError(msg));
+                        }
+                    });
+                })
+                .addOnFailureListener(e -> {
+                    if (isDisabledError(e)) {
+                        mainHandler.post(() -> callback.onRevoked("This admin account is disabled."));
+                    } else {
+                        String msg = e != null && e.getMessage() != null ? e.getMessage() : "Token verification failed.";
+                        mainHandler.post(() -> callback.onTransientError(msg));
+                    }
+                });
     }
 
     public void refreshSessionSilentlyIfSignedIn() {

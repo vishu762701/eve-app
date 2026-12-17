@@ -65,8 +65,9 @@ public class EveHiddenAdminPortalFragment extends BaseFragment {
     }
 
     /**
-     * Verifies Admin or Owner Gmail authentication before opening {@link EveHiddenAdminPortalFragment}.
-     * Regular non-admin Gmail accounts are rejected with {@link #ACCESS_DENIED_MESSAGE}.
+     * Verifies Admin or Owner Gmail authentication and opens {@link EveAdminControlCenterActivity}
+     * directly (bypassing the legacy 3-row intermediate portal). If already signed in, opens
+     * Control Center immediately and silently re-verifies `/api/auth/me` with fail-closed revocation.
      */
     public static void triggerAdminPortalFlow(@Nullable BaseFragment hostFragment) {
         if (hostFragment == null) {
@@ -80,17 +81,56 @@ public class EveHiddenAdminPortalFragment extends BaseFragment {
         if (auth.isGoogleSignedInGlobally() && EveAdminConfig.isAdminAvailable()) {
             EveAdminConfig.markAdminPortalUnlocked(auth.getCachedProfile());
             EveAdminRepository.getInstance().prewarmCacheAsync();
-            EveAdminUiChrome.safePresentFragment(hostFragment, new EveHiddenAdminPortalFragment());
+            EveAdminControlCenterActivity controlCenter = new EveAdminControlCenterActivity();
+            EveAdminUiChrome.safePresentFragment(hostFragment, controlCenter);
+            silentlyReverifyAdminSession(hostFragment, controlCenter, activity);
             return;
         }
         EveAdminConfig.clearAdminPortalUnlocked();
+        showAdminSignInDialog(hostFragment, activity);
+    }
 
+    private static void silentlyReverifyAdminSession(
+            @NonNull BaseFragment hostFragment,
+            @NonNull EveAdminControlCenterActivity controlCenter,
+            @NonNull Activity activity) {
+        final int account = UserConfig.selectedAccount;
+        EveAuthManager.getInstance().verifyCurrentAdminSessionWithServer(new EveAuthManager.AdminSessionVerifyCallback() {
+            @Override
+            public void onVerified(@NonNull org.telegram.ui.eve.auth.EveBackendClient.AuthMeResponse response) {
+                // Admin rights confirmed by server.
+            }
+
+            @Override
+            public void onRevoked(@NonNull String reason) {
+                EveAdminConfig.clearAdminPortalUnlocked();
+                EveAuthManager.getInstance().lockAdminSessionAndRestoreStudent(activity, account, () -> {
+                    if (!controlCenter.isFragmentFinishing()) {
+                        controlCenter.finishFragment();
+                    }
+                    if (hostFragment.getParentLayout() != null && hostFragment.getParentActivity() != null) {
+                        BulletinFactory.of(hostFragment)
+                                .createErrorBulletin(ACCESS_DENIED_MESSAGE).show();
+                        showAdminSignInDialog(hostFragment, hostFragment.getParentActivity());
+                    }
+                });
+            }
+
+            @Override
+            public void onTransientError(@NonNull String message) {
+                // Keep session usable on temporary network errors; Control Center still fails closed per-API.
+            }
+        });
+    }
+
+    private static void showAdminSignInDialog(@NonNull BaseFragment hostFragment, @NonNull Activity activity) {
+        EveAuthManager auth = EveAuthManager.getInstance();
         Theme.ResourcesProvider rp = hostFragment.getResourceProvider();
         String currentEmail = auth.isGoogleSignedInGlobally() && auth.getCachedProfile() != null
                 ? auth.getCachedProfile().email : "";
         String msg = !TextUtils.isEmpty(currentEmail)
                 ? ("Signed in as " + currentEmail + ", which does not have Admin or Owner permissions.\n\nSign in with an authorized Admin or Owner Gmail account to continue.")
-                : "Sign in with an authorized Admin or Owner Gmail account to open the EVE Admin Portal.";
+                : "Sign in with an authorized Admin or Owner Gmail account to open EVE Admin Control Center.";
 
         AlertDialog dialog = new AlertDialog.Builder(activity, rp)
                 .setTitle("Admin / Owner Sign-In")
@@ -108,9 +148,10 @@ public class EveHiddenAdminPortalFragment extends BaseFragment {
             public void onSuccess(@NonNull EveUserProfile synced, @NonNull EveAuthCoordinator.SyncOutcome syncOutcome) {
                 if (EveAdminConfig.isServerAdminProfile(synced)) {
                     EveAdminConfig.markAdminPortalUnlocked(synced);
+                    EveAdminRepository.getInstance().prewarmCacheAsync();
                     BulletinFactory.of(hostFragment)
                             .createSimpleBulletin(R.raw.contact_check, "Admin verified: " + synced.email).show();
-                    EveAdminUiChrome.safePresentFragment(hostFragment, new EveHiddenAdminPortalFragment());
+                    EveAdminUiChrome.safePresentFragment(hostFragment, new EveAdminControlCenterActivity());
                 } else {
                     // Fail closed: revoke non-admin Google session and restore the silent student session.
                     EveAuthManager.getInstance().lockAdminSessionAndRestoreStudent(activity, account, null);

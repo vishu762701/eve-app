@@ -8,15 +8,18 @@ import android.view.View;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import org.json.JSONObject;
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.ActionBar;
+import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.IconBackgroundColors;
+import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
@@ -48,7 +51,9 @@ public class EveAdminControlCenterActivity extends BaseFragment {
     private static final int ID_ADMIN_REFRESH = 1001;
     private static final int ID_ADMIN_SIGN_IN = 1002;
     private static final int ID_OWNER_STATUS_CARD = 1003;
-    private static final int ID_STATUS_CHIP_ROW = 1004;
+    private static final int ID_ACTION_MAINTENANCE_OFF = 1005;
+    private static final int ID_ACTION_PENDING_REVIEW = 1006;
+    private static final int ID_ACTION_OPEN_REPORTS = 1007;
 
     // 1. Content & Exams
     private static final int ID_MOD_EXAMS = 1101;
@@ -65,6 +70,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
     // 3. Quality & System
     private static final int ID_MOD_MODERATION_INBOX = 1604;
     private static final int ID_MOD_INSIGHTS_SYSTEM = 1701;
+    private static final int ID_MOD_MAINTENANCE_CONFIG = 1702;
     private static final int ID_MOD_AUDIT = 1704;
 
     private static final int MENU_GLOBAL_SEARCH = 1;
@@ -92,6 +98,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                 "Premium",
                 "Reported Questions",
                 "Analytics & Health",
+                "Maintenance & Config",
                 "Audit Log"
         );
     }
@@ -102,6 +109,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
 
     private boolean destroyed;
     private boolean loading;
+    private boolean disablingMaintenance = false;
     private String loadError = "";
     private int lastHttpStatus;
     private int activeRequestSeq;
@@ -247,32 +255,6 @@ public class EveAdminControlCenterActivity extends BaseFragment {
             }
         }
         autoSync.onResume();
-    }
-
-    private void loadLiveAppConfigAfterEdit() {
-        if (destroyed) return;
-        EveAdminRepository.ResultCallback<EveAdminModels.AppConfigModel> cb =
-                new EveAdminRepository.ResultCallback<EveAdminModels.AppConfigModel>() {
-                    @Override
-                    public void onSuccess(EveAdminModels.AppConfigModel cfg) {
-                        if (destroyed || cfg == null) return;
-                        boolean changed = appConfig == null
-                                || appConfig.maintenanceMode != cfg.maintenanceMode
-                                || appConfig.maintenanceEndAt != cfg.maintenanceEndAt
-                                || appConfig.minSupportedVersionCode != cfg.minSupportedVersionCode;
-                        appConfig = cfg;
-                        if (changed && listView != null && listView.adapter != null) {
-                            listView.adapter.update(EveAdminUiChrome.shouldAnimateListUpdates(EveAdminControlCenterActivity.this));
-                        }
-                    }
-
-                    @Override
-                    public void onError(String message, int httpStatus) {
-                        if (destroyed) return;
-                        EveErrorReporter.reportAsyncFailure("EveAdminControlCenterActivity", "loadLiveAppConfigAfterEdit", message, httpStatus);
-                    }
-                };
-        repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.fetchAppConfig(token)));
     }
 
     @Override
@@ -480,36 +462,51 @@ public class EveAdminControlCenterActivity extends BaseFragment {
 
         EveAdminModels.AppConfigModel effectiveCfg = appConfig != null ? appConfig : repo.getCachedAppConfig();
         long nowMs = System.currentTimeMillis();
-        boolean useSnapshotStatus = snapshot != null && snapshot.hasAppStatus && !preferLocalConfigUntilRefresh;
-        long maintEndAt = useSnapshotStatus
-                ? snapshot.appMaintenanceEndAt
-                : (effectiveCfg != null ? effectiveCfg.maintenanceEndAt : 0L);
         boolean maintenanceActive = resolveMaintenanceActive(snapshot, effectiveCfg, preferLocalConfigUntilRefresh, nowMs);
-        int minVer = resolveMinSupportedVersion(snapshot, effectiveCfg, preferLocalConfigUntilRefresh);
-        boolean canOpenConfig = canConfig;
+        long maintStartedAt = resolveMaintenanceStartedAt(snapshot, effectiveCfg, preferLocalConfigUntilRefresh);
+        long maintEndAt = resolveMaintenanceEndAt(snapshot, effectiveCfg, preferLocalConfigUntilRefresh);
+        int pendingReviewCount = canGeneratedTests ? resolvePendingReviewCount(snapshot) : 0;
+        int openReportsCount = canModeration ? Math.max(0, snapshot.openReportsCount) : 0;
 
-        // Status & Config Hub Entry Row (Maintenance & Version visibility; tapping opens App Config & Maintenance Hub)
-        StringBuilder statusSub = new StringBuilder();
-        if (maintenanceActive && maintEndAt > nowMs) {
-            statusSub.append("Ends ").append(EveAdminUiChrome.formatDateTime(maintEndAt));
-        } else {
-            statusSub.append(maintenanceActive ? "Active" : "Online").append(" \u2022 Min v").append(minVer);
+        // Smart Action-Required Strip: renders ONLY when at least one real issue needs attention.
+        boolean showMaintAlert = canConfig && maintenanceActive;
+        boolean showPendingAlert = canGeneratedTests && pendingReviewCount > 0;
+        boolean showReportsAlert = canModeration && openReportsCount > 0;
+        if (showMaintAlert || showPendingAlert || showReportsAlert) {
+            items.add(UItem.asHeader("Action Required"));
+            if (showMaintAlert) {
+                String maintTitle = formatMaintenanceActiveTitle(maintStartedAt, nowMs);
+                String maintSub = maintEndAt > nowMs
+                        ? ("Auto-ends " + EveAdminUiChrome.formatDateTime(maintEndAt) + " \u2022 Tap to turn off")
+                        : "Student access blocked \u2022 Tap to turn off";
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        ID_ACTION_MAINTENANCE_OFF,
+                        IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
+                        R.drawable.msg_settings,
+                        maintTitle,
+                        maintSub,
+                        disablingMaintenance ? "Turning Off..." : "Turn Off"));
+            }
+            if (showPendingAlert) {
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        ID_ACTION_PENDING_REVIEW,
+                        IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
+                        R.drawable.msg_recent,
+                        pendingReviewCount + (pendingReviewCount == 1 ? " Mock Test Pending" : " Mock Tests Pending"),
+                        "Awaiting review approval \u2022 Tap to open Review Queue",
+                        String.valueOf(pendingReviewCount)));
+            }
+            if (showReportsAlert) {
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        ID_ACTION_OPEN_REPORTS,
+                        IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
+                        R.drawable.msg_report,
+                        openReportsCount + (openReportsCount == 1 ? " Open Report" : " Open Reports"),
+                        "Student question reports need attention",
+                        String.valueOf(openReportsCount)));
+            }
+            items.add(UItem.asShadow(null));
         }
-        if (canModeration && snapshot.pendingReports > 0) {
-            statusSub.append(" \u2022 ").append(snapshot.pendingReports).append(" Flags");
-        }
-        if (canPremium && snapshot.pendingTransactions > 0) {
-            statusSub.append(" \u2022 ").append(snapshot.pendingTransactions).append(" Orders");
-        }
-        IconBackgroundColors statusBg = maintenanceActive ? IconBackgroundColors.RED : IconBackgroundColors.GREEN;
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_STATUS_CHIP_ROW,
-                statusBg.top, statusBg.bottom,
-                R.drawable.msg_settings,
-                "Maintenance",
-                statusSub.toString(),
-                canOpenConfig ? (maintenanceActive ? "Active" : "Online") : (maintenanceActive ? "Maint" : "Live")));
-        items.add(UItem.asShadow(null));
 
         // Card 1: Content & Exams (consolidated master Exams + conditional Pending Review)
         if (canExams || canGeneratedTests || canQuestions || canBanners || canAnnouncements || canConfig) {
@@ -524,19 +521,16 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                         activeExamsCount + " active \u2022 " + snapshot.totalTests + " tests \u2022 Topics & Bank",
                         String.valueOf(snapshot.totalExams)));
             }
-            if (canGeneratedTests) {
-                int pendingReviewCount = resolvePendingReviewCount(snapshot);
-                if (pendingReviewCount > 0) {
-                    items.add(SettingsActivity.SettingCell.Factory.of(
-                            ID_MOD_TEST_REVIEW_QUEUE,
-                            IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
-                            R.drawable.msg_recent,
-                            "Pending Review",
-                            pendingReviewCount + (pendingReviewCount == 1
-                                    ? " test awaiting approval"
-                                    : " tests awaiting approval"),
-                            String.valueOf(pendingReviewCount)));
-                }
+            if (canGeneratedTests && pendingReviewCount > 0) {
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        ID_MOD_TEST_REVIEW_QUEUE,
+                        IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
+                        R.drawable.msg_recent,
+                        "Pending Review",
+                        pendingReviewCount + (pendingReviewCount == 1
+                                ? " test awaiting approval"
+                                : " tests awaiting approval"),
+                        String.valueOf(pendingReviewCount)));
             }
             if (canBanners) {
                 items.add(SettingsActivity.SettingCell.Factory.of(
@@ -605,8 +599,8 @@ public class EveAdminControlCenterActivity extends BaseFragment {
             items.add(UItem.asShadow(null));
         }
 
-        // Card 3: Quality & System (3 clean rows)
-        if (canModeration || canAnalytics) {
+        // Card 3: Quality & System
+        if (canModeration || canAnalytics || canConfig) {
             items.add(UItem.asHeader("Quality & System"));
             if (canModeration) {
                 items.add(SettingsActivity.SettingCell.Factory.of(
@@ -615,7 +609,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                         R.drawable.msg_discuss,
                         "Reported Questions",
                         "Flagged questions & student feedback",
-                        hasSnapshot && snapshot.pendingReports > 0 ? String.valueOf(snapshot.pendingReports) : null));
+                        hasSnapshot && openReportsCount > 0 ? String.valueOf(openReportsCount) : null));
             }
             if (canAnalytics) {
                 items.add(SettingsActivity.SettingCell.Factory.of(
@@ -627,6 +621,21 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                                 ? (snapshot.completedAttempts + " attempts \u2022 Avg " + String.format(Locale.US, "%.1f", snapshot.averageScorePct))
                                 : "Weak topics, crashes & health",
                         hasSnapshot ? String.valueOf(snapshot.completedAttempts) : null));
+            }
+            if (canConfig) {
+                String maintStatusSub = maintenanceActive
+                        ? (maintEndAt > nowMs
+                                ? ("Maintenance ON \u2022 Ends " + EveAdminUiChrome.formatDateTime(maintEndAt))
+                                : "Maintenance ON \u2022 Student access blocked")
+                        : "Maintenance, publishing, Telegram & updates";
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        ID_MOD_MAINTENANCE_CONFIG,
+                        maintenanceActive ? IconBackgroundColors.RED.top : IconBackgroundColors.GRAY.top,
+                        maintenanceActive ? IconBackgroundColors.RED.bottom : IconBackgroundColors.GRAY.bottom,
+                        R.drawable.msg_settings,
+                        "Maintenance & Config",
+                        maintStatusSub,
+                        maintenanceActive ? "Active" : null));
             }
             if (canAnalytics) {
                 items.add(SettingsActivity.SettingCell.Factory.of(
@@ -651,16 +660,19 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                 refreshDashboard();
                 break;
             case ID_OWNER_STATUS_CARD:
-                openAdminAccountActionsSheet();
+                openAdminAccountPopup(view);
                 break;
             case ID_ADMIN_SIGN_IN:
                 startAdminSignIn();
                 break;
-            case ID_STATUS_CHIP_ROW:
-                if (snapshot != null && snapshot.adminProfile != null
-                        && EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_CONFIG)) {
-                    openMaintenanceEditor();
-                }
+            case ID_ACTION_MAINTENANCE_OFF:
+                confirmDisableMaintenanceFromStrip();
+                break;
+            case ID_ACTION_PENDING_REVIEW:
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminGeneratedTestsReviewFragment());
+                break;
+            case ID_ACTION_OPEN_REPORTS:
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminModerationInboxFragment());
                 break;
             case ID_MOD_EXAMS:
                 EveAdminUiChrome.safePresentFragment(this, new EveAdminExamsFragment());
@@ -691,6 +703,12 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                 break;
             case ID_MOD_INSIGHTS_SYSTEM:
                 EveAdminUiChrome.safePresentFragment(this, new EveAdminInsightsAndSystemFragment(profile));
+                break;
+            case ID_MOD_MAINTENANCE_CONFIG:
+                if (snapshot != null && snapshot.adminProfile != null
+                        && EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_CONFIG)) {
+                    openMaintenanceEditor();
+                }
                 break;
             case ID_MOD_AUDIT:
                 EveAdminUiChrome.safePresentFragment(this, new EveAdminAuditLogFragment());
@@ -767,7 +785,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                 { ID_MOD_PREMIUM_HUB, "Premium", "People & Revenue" },
                 { ID_MOD_MODERATION_INBOX, "Reported Questions", "Quality & System" },
                 { ID_MOD_INSIGHTS_SYSTEM, "Analytics & Health", "Quality & System" },
-                { ID_STATUS_CHIP_ROW, "Maintenance & Config", "Quality & System" },
+                { ID_MOD_MAINTENANCE_CONFIG, "Maintenance & Config", "Quality & System" },
                 { ID_MOD_AUDIT, "Audit Log", "Quality & System" },
         };
         for (Object[] mod : quickModules) {
@@ -899,7 +917,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                 return EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_SEND_BROADCASTS)
                         || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MODERATE_FEEDBACK);
             case ID_MOD_LEADERBOARD_APPEARANCE:
-            case ID_STATUS_CHIP_ROW:
+            case ID_MOD_MAINTENANCE_CONFIG:
                 return EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_CONFIG);
             case ID_MOD_STUDENTS:
                 return EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_USERS);
@@ -953,6 +971,40 @@ public class EveAdminControlCenterActivity extends BaseFragment {
         return rawMaint && (maintEndAt == 0L || maintEndAt > nowMs);
     }
 
+    public static long resolveMaintenanceStartedAt(
+            @Nullable EveAdminModels.DashboardSnapshot snapshot,
+            @Nullable EveAdminModels.AppConfigModel cfg,
+            boolean preferCfg) {
+        if (snapshot != null && snapshot.hasAppStatus && !preferCfg) {
+            return Math.max(0L, snapshot.appMaintenanceStartedAt);
+        }
+        return cfg != null ? Math.max(0L, cfg.maintenanceStartedAt) : 0L;
+    }
+
+    public static long resolveMaintenanceEndAt(
+            @Nullable EveAdminModels.DashboardSnapshot snapshot,
+            @Nullable EveAdminModels.AppConfigModel cfg,
+            boolean preferCfg) {
+        if (snapshot != null && snapshot.hasAppStatus && !preferCfg) {
+            return Math.max(0L, snapshot.appMaintenanceEndAt);
+        }
+        return cfg != null ? Math.max(0L, cfg.maintenanceEndAt) : 0L;
+    }
+
+    @NonNull
+    public static String formatMaintenanceActiveTitle(long startedAtMs, long nowMs) {
+        if (startedAtMs <= 0L || nowMs <= startedAtMs) {
+            return "Maintenance ON";
+        }
+        long totalMins = (nowMs - startedAtMs) / 60_000L;
+        long hours = totalMins / 60L;
+        long mins = totalMins % 60L;
+        if (hours > 0L) {
+            return "Maintenance ON \u00B7 " + hours + "h " + mins + "m";
+        }
+        return "Maintenance ON \u00B7 " + mins + "m";
+    }
+
     public static int resolveMinSupportedVersion(
             @Nullable EveAdminModels.DashboardSnapshot snapshot,
             @Nullable EveAdminModels.AppConfigModel cfg,
@@ -1000,25 +1052,8 @@ public class EveAdminControlCenterActivity extends BaseFragment {
             if (idx >= 0 && idx < globalSearchResult.generatedTests.size()) {
                 EveAdminModels.AdminGeneratedTestItem t = globalSearchResult.generatedTests.get(idx);
                 EveAdminModels.AdminExamItem parentExam = findExamById(t.examId);
-                EveAdminModels.AdminProfile profile = snapshot != null ? snapshot.adminProfile : null;
-                if (EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_GENERATED_TESTS)) {
-                    EveAdminUiChrome.safePresentFragment(
-                            this, new EveAdminGeneratedTestDetailFragment(t, parentExam, this::refreshDashboard));
-                } else if (parentExam != null) {
-                    EveAdminUiChrome.safePresentFragment(
-                            this, new EveAdminExamDetailFragment(
-                                    parentExam,
-                                    snapshot != null ? snapshot.generatedTests : null,
-                                    this::refreshDashboard));
-                } else {
-                    int initialTab = t.isRejected()
-                            ? EveAdminGeneratedTestsReviewFragment.TAB_REJECTED
-                            : (t.isLive()
-                                    ? EveAdminGeneratedTestsReviewFragment.TAB_APPROVED
-                                    : EveAdminGeneratedTestsReviewFragment.TAB_PENDING);
-                    EveAdminUiChrome.safePresentFragment(
-                            this, new EveAdminGeneratedTestsReviewFragment(initialTab, t.examId, t.examName));
-                }
+                EveAdminUiChrome.safePresentFragment(
+                        this, new EveAdminGeneratedTestDetailFragment(t, parentExam, this::refreshDashboard));
             }
         } else if (id >= BASE_SEARCH_QUESTION_ID && id < BASE_SEARCH_BROADCAST_ID) {
             int idx = id - BASE_SEARCH_QUESTION_ID;
@@ -1058,9 +1093,65 @@ public class EveAdminControlCenterActivity extends BaseFragment {
             appConfig = repo.getCachedAppConfig();
             preferLocalConfigUntilRefresh = true;
             updateList();
-            loadLiveAppConfigAfterEdit();
             refreshDashboard();
         }));
+    }
+
+    private void confirmDisableMaintenanceFromStrip() {
+        Activity act = getParentActivity();
+        if (act == null || disablingMaintenance) {
+            return;
+        }
+        AlertDialog.Builder b = new AlertDialog.Builder(act, getResourceProvider());
+        b.setTitle("Turn Off Maintenance Mode?");
+        b.setMessage("Students will regain full access to EVE immediately. Continue?");
+        b.setPositiveButton("Turn Off", (d, w) -> disableMaintenanceImmediately());
+        b.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
+        b.makeRed(AlertDialog.BUTTON_POSITIVE);
+        showDialog(b.create());
+    }
+
+    private void disableMaintenanceImmediately() {
+        if (destroyed || disablingMaintenance) {
+            return;
+        }
+        disablingMaintenance = true;
+        updateList();
+        JSONObject patch = new JSONObject();
+        try {
+            patch.put("maintenance_mode", false);
+            patch.put("maintenance_end_at", 0L);
+            patch.put("maintenance_eta", "");
+        } catch (Exception ignored) {
+        }
+        EveAdminRepository.ResultCallback<EveAdminModels.AppConfigModel> cb =
+                new EveAdminRepository.ResultCallback<EveAdminModels.AppConfigModel>() {
+                    @Override
+                    public void onSuccess(EveAdminModels.AppConfigModel data) {
+                        if (destroyed) return;
+                        disablingMaintenance = false;
+                        if (data != null) {
+                            appConfig = data;
+                        }
+                        preferLocalConfigUntilRefresh = true;
+                        BulletinFactory.of(EveAdminControlCenterActivity.this)
+                                .createSimpleBulletin(R.raw.contact_check, "Maintenance mode turned off")
+                                .show();
+                        updateList();
+                        refreshDashboard();
+                    }
+
+                    @Override
+                    public void onError(String message, int httpStatus) {
+                        if (destroyed) return;
+                        disablingMaintenance = false;
+                        updateList();
+                        BulletinFactory.of(EveAdminControlCenterActivity.this)
+                                .createErrorBulletin(!TextUtils.isEmpty(message) ? message : "Unable to disable maintenance mode.")
+                                .show();
+                    }
+                };
+        repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.updateAppConfigPatch(token, patch)));
     }
 
     private void openQuestionsPicker() {
@@ -1089,39 +1180,24 @@ public class EveAdminControlCenterActivity extends BaseFragment {
         EveAdminUiChrome.safePresentFragment(this, new EveAdminExamPickerFragment(title, subtitle, prefKey, examList, onPicked));
     }
 
-    private void openAdminAccountActionsSheet() {
+    private void openAdminAccountPopup(@Nullable View anchor) {
         Activity activity = getParentActivity();
         if (activity == null) return;
-        EveUserProfile cached = EveAuthManager.getInstance().getCachedProfile();
-        String title = cached != null && !TextUtils.isEmpty(cached.email)
-                ? ("Admin Session • " + cached.email)
-                : "Admin Session";
-        EveAdminDialogUi.showIconActionSheet(
-                this,
-                title,
-                new CharSequence[] {
-                        "Switch Admin Gmail",
-                        "Lock & Sign Out Admin",
-                        LocaleController.getString(R.string.Cancel)
-                },
-                new int[] {
-                        R.drawable.settings_account,
-                        R.drawable.msg_leave,
-                        R.drawable.msg_close
-                },
-                new boolean[] { false, true, false },
-                which -> {
-                    if (which == 0) {
-                        startAdminSignIn();
-                    } else if (which == 1) {
-                        EveAuthManager.getInstance().lockAdminSessionAndRestoreStudent(activity, currentAccount, () -> {
-                            BulletinFactory.of(EveAdminControlCenterActivity.this)
-                                    .createSimpleBulletin(R.raw.info, "Admin session locked. Telegram session active.")
-                                    .show();
-                            finishFragment();
-                        });
-                    }
-                });
+        View targetAnchor = anchor != null ? anchor : listView;
+        if (targetAnchor == null) return;
+        ItemOptions options = ItemOptions.makeOptions(this, targetAnchor);
+        options.addText("Admin", 14, AndroidUtilities.bold(), -1);
+        options.addGap();
+        options.add(R.drawable.settings_account, "Switch Gmail", this::startAdminSignIn);
+        options.add(R.drawable.msg_leave, "Log Out", true, () -> {
+            EveAuthManager.getInstance().lockAdminSessionAndRestoreStudent(activity, currentAccount, () -> {
+                BulletinFactory.of(EveAdminControlCenterActivity.this)
+                        .createSimpleBulletin(R.raw.info, "Admin logged out. Student session active.")
+                        .show();
+                finishFragment();
+            });
+        });
+        options.show();
     }
 
     private void startAdminSignIn() {

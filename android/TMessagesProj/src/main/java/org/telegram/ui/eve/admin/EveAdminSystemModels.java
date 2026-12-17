@@ -82,10 +82,14 @@ public final class EveAdminSystemModels {
         JSONObject appStatus = data.optJSONObject("appStatus");
         boolean hasAppStatus = appStatus != null;
         boolean appMaintenanceMode = appStatus != null && appStatus.optBoolean("maintenanceMode", false);
+        long appMaintenanceStartedAt = appStatus != null ? Math.max(0L, appStatus.optLong("maintenanceStartedAt", 0L)) : 0L;
         long appMaintenanceEndAt = appStatus != null ? Math.max(0L, appStatus.optLong("maintenanceEndAt", 0L)) : 0L;
         int appMinSupportedVersionCode = appStatus != null
                 ? Math.max(1, appStatus.optInt("minSupportedVersionCode", 1))
                 : 1;
+        int openReportsCount = metrics.has("openReportsCount")
+                ? Math.max(0, metrics.optInt("openReportsCount", 0))
+                : Math.max(0, metrics.optInt("pendingReports", 0));
         long loadedAt = data.optLong("loadedAt", System.currentTimeMillis());
         long durationMs = fallbackDurationMs > 0 ? fallbackDurationMs : data.optLong("durationMs", 0L);
 
@@ -109,10 +113,11 @@ public final class EveAdminSystemModels {
                 metrics.optLong("totalRevenueInr", 0L),
                 metrics.optInt("pendingTransactions", 0),
                 metrics.optInt("activePremiumUsers", 0),
-                metrics.optInt("pendingReports", 0),
+                openReportsCount,
                 metrics.optDouble("averageScorePct", 0.0),
                 hasAppStatus,
                 appMaintenanceMode,
+                appMaintenanceStartedAt,
                 appMaintenanceEndAt,
                 appMinSupportedVersionCode,
                 exams,
@@ -161,11 +166,13 @@ public final class EveAdminSystemModels {
             m.put("pendingTransactions", s.pendingTransactions);
             m.put("activePremiumUsers", s.activePremiumUsers);
             m.put("pendingReports", s.pendingReports);
+            m.put("openReportsCount", s.openReportsCount);
             m.put("averageScorePct", s.averageScorePct);
             root.put("metrics", m);
             if (s.hasAppStatus) {
                 JSONObject st = new JSONObject();
                 st.put("maintenanceMode", s.appMaintenanceMode);
+                st.put("maintenanceStartedAt", s.appMaintenanceStartedAt);
                 st.put("maintenanceEndAt", s.appMaintenanceEndAt);
                 st.put("minSupportedVersionCode", s.appMinSupportedVersionCode);
                 root.put("appStatus", st);
@@ -371,6 +378,9 @@ public final class EveAdminSystemModels {
                 : data.optBoolean("maintenance_mode", false);
         String msg = clean(data, "maintenanceMessage", clean(data, "maintenance_message", ""));
         String eta = clean(data, "maintenanceEta", clean(data, "maintenance_eta", ""));
+        long maintStartedAt = data.has("maintenanceStartedAt")
+                ? data.optLong("maintenanceStartedAt", 0L)
+                : data.optLong("maintenance_started_at", 0L);
         long maintStart = data.has("maintenanceStartAt")
                 ? data.optLong("maintenanceStartAt", 0L)
                 : data.optLong("maintenance_start_at", 0L);
@@ -440,7 +450,7 @@ public final class EveAdminSystemModels {
 
         return new EveAdminModels.AppConfigModel(
                 minVer, latestVer, updateUrl, updateMessage,
-                maint, msg, eta, maintStart, maintEnd, bannerType, adminBypass,
+                maint, msg, eta, maintStartedAt, maintStart, maintEnd, bannerType, adminBypass,
                 pub, chName, chAvatar, chAvatarEmoji,
                 tgChannel, tgSupport,
                 aiProvider, aiModel, aiThinkingLevel, aiTimeoutMs,

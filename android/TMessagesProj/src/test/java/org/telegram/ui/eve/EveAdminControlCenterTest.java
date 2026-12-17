@@ -736,8 +736,8 @@ public class EveAdminControlCenterTest {
         assertEquals(Arrays.asList("Content & Exams", "People & Revenue", "Quality & System"), categoryTitles);
 
         java.util.List<String> moduleTitles = EveAdminControlCenterActivity.getOrderedModuleTitles();
-        assertEquals(11, moduleTitles.size());
-        assertEquals(11, new java.util.HashSet<>(moduleTitles).size());
+        assertEquals(12, moduleTitles.size());
+        assertEquals(12, new java.util.HashSet<>(moduleTitles).size());
         assertEquals("Exams", moduleTitles.get(0));
         assertEquals("Pending Review", moduleTitles.get(1));
         assertFalse(moduleTitles.contains("Exams & Syllabus"));
@@ -752,6 +752,7 @@ public class EveAdminControlCenterTest {
         assertTrue(moduleTitles.contains("Premium"));
         assertTrue(moduleTitles.contains("Reported Questions"));
         assertTrue(moduleTitles.contains("Analytics & Health"));
+        assertTrue(moduleTitles.contains("Maintenance & Config"));
         assertFalse(moduleTitles.contains("App & AI Settings"));
         assertFalse(moduleTitles.contains("Premium & Payments"));
         assertFalse(moduleTitles.contains("Moderation Inbox"));

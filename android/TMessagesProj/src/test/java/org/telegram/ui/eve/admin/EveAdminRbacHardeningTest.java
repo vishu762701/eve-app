@@ -470,7 +470,7 @@ public class EveAdminRbacHardeningTest {
         assertTrue(EveAdminControlCenterActivity.resolveMaintenanceActive(snap, null, false, System.currentTimeMillis()));
         assertEquals(14, EveAdminControlCenterActivity.resolveMinSupportedVersion(snap, null, false));
 
-        // Verify Telegram-native Control Center drops 2x2 KPI card (1010) and renders Status + 11 modules
+        // Verify Telegram-native Control Center drops 2x2 KPI card (1010) & status chip row (1004), renders Smart Action Strip + 12 modules
         Context context = ApplicationProvider.getApplicationContext();
         EveAdminControlCenterActivity hub = new EveAdminControlCenterActivity();
         hub.createSimpleActionBar(context);
@@ -482,10 +482,13 @@ public class EveAdminRbacHardeningTest {
         ArrayList<UItem> items = new ArrayList<>();
         fillItems.invoke(hub, items, null);
         assertFalse("Custom 2x2 Live Overview KPI card (1010) must be removed", items.stream().anyMatch(u -> u.id == 1010));
+        assertFalse("Legacy Min-v status chip row (1004) must be removed", items.stream().anyMatch(u -> u.id == 1004));
         assertTrue("Owner status card (1003) must be rendered", items.stream().anyMatch(u -> u.id == 1003));
-        assertTrue("Single Maintenance/Status row (1004) must be rendered", items.stream().anyMatch(u -> u.id == 1004));
+        assertTrue("Smart Action Strip must surface Active Maintenance (1005)", items.stream().anyMatch(u -> u.id == 1005));
+        assertTrue("Smart Action Strip must surface Pending Review (1006)", items.stream().anyMatch(u -> u.id == 1006));
+        assertTrue("Smart Action Strip must surface Open Reports (1007)", items.stream().anyMatch(u -> u.id == 1007));
         long consolidatedCount = items.stream().filter(u -> u.id >= 1101 && u.id < 2000).count();
-        assertEquals(11, consolidatedCount); // 10 base modules + 1 Pending Review (pendingReviewTests=2)
+        assertEquals(12, consolidatedCount); // 11 base modules (incl Maintenance & Config) + 1 Pending Review (pendingReviewTests=2)
 
         // Role scoping check on consolidated modules
         setField(hub, "snapshot", new EveAdminModels.DashboardSnapshot(

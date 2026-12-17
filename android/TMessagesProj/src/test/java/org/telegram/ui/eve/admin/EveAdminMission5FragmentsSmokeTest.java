@@ -318,10 +318,11 @@ public class EveAdminMission5FragmentsSmokeTest {
         assertTrue(headers.contains("Content & Exams"));
         assertTrue(headers.contains("People & Revenue"));
         assertTrue(headers.contains("Quality & System"));
+        assertFalse("Action Required header must hide when zero issues exist", headers.contains("Action Required"));
         assertFalse(headers.contains("Revenue"));
         assertFalse(headers.contains("Quality"));
-        assertEquals("Expected 10 consolidated home module rows when pending review == 0", 10, moduleCells);
-        assertFalse(homeItems.stream().anyMatch(u -> u.id == 1102 || u.id == 1103 || u.id == 1106 || u.id == 1107));
+        assertEquals("Expected 11 consolidated home module rows when pending review == 0", 11, moduleCells);
+        assertFalse(homeItems.stream().anyMatch(u -> u.id == 1004 || u.id == 1005 || u.id == 1006 || u.id == 1007 || u.id == 1102 || u.id == 1103 || u.id == 1106 || u.id == 1107));
 
         EveAdminModels.DashboardSnapshot withPendingSnapshot = new EveAdminModels.DashboardSnapshot(
                 ownerProfile, 10, 2, 3, 2, 1, 5, 3, 2, 20, 20, 1, 1, 199L,
@@ -331,6 +332,8 @@ public class EveAdminMission5FragmentsSmokeTest {
         fillItems.invoke(hub, pendingHomeItems, null);
         assertTrue("Pending Review row (1107) must surface when pendingReviewTests > 0",
                 pendingHomeItems.stream().anyMatch(u -> u.id == 1107));
+        assertTrue("Smart Action Strip Pending Review (1006) must surface when pendingReviewTests > 0",
+                pendingHomeItems.stream().anyMatch(u -> u.id == 1006));
 
         // Paused/rejected tests (draftTests=3, pendingReviewTests=0) must NOT surface Pending Review (1107)
         EveAdminModels.DashboardSnapshot pausedOnlySnapshot = new EveAdminModels.DashboardSnapshot(

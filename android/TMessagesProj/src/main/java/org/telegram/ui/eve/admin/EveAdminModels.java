@@ -1918,9 +1918,11 @@ public final class EveAdminModels {
         public final int pendingTransactions;
         public final int activePremiumUsers;
         public final int pendingReports;
+        public final int openReportsCount;
         public final double averageScorePct;
         public final boolean hasAppStatus;
         public final boolean appMaintenanceMode;
+        public final long appMaintenanceStartedAt;
         public final long appMaintenanceEndAt;
         public final int appMinSupportedVersionCode;
         public final List<AdminExamItem> exams;
@@ -2093,6 +2095,49 @@ public final class EveAdminModels {
                 List<String> partialWarnings,
                 long loadedAtMs,
                 long loadDurationMs) {
+            this(adminProfile, totalStudents, activeStudents, totalExams, publishedExams, draftExams,
+                    pausedExams, archivedExams, totalTests, liveTests, pendingReviewTests, draftTests,
+                    totalAttempts, completedAttempts, totalTransactions, paidTransactions, totalRevenueInr,
+                    pendingTransactions, activePremiumUsers, pendingReports, averageScorePct,
+                    hasAppStatus, appMaintenanceMode, 0L, appMaintenanceEndAt, appMinSupportedVersionCode,
+                    exams, generatedTests, recentActions, isFromCache, isStale, partialWarnings, loadedAtMs, loadDurationMs);
+        }
+
+        public DashboardSnapshot(
+                AdminProfile adminProfile,
+                int totalStudents,
+                int activeStudents,
+                int totalExams,
+                int publishedExams,
+                int draftExams,
+                int pausedExams,
+                int archivedExams,
+                int totalTests,
+                int liveTests,
+                int pendingReviewTests,
+                int draftTests,
+                int totalAttempts,
+                int completedAttempts,
+                int totalTransactions,
+                int paidTransactions,
+                long totalRevenueInr,
+                int pendingTransactions,
+                int activePremiumUsers,
+                int pendingReports,
+                double averageScorePct,
+                boolean hasAppStatus,
+                boolean appMaintenanceMode,
+                long appMaintenanceStartedAt,
+                long appMaintenanceEndAt,
+                int appMinSupportedVersionCode,
+                List<AdminExamItem> exams,
+                List<AdminGeneratedTestItem> generatedTests,
+                List<AuditLogEntry> recentActions,
+                boolean isFromCache,
+                boolean isStale,
+                List<String> partialWarnings,
+                long loadedAtMs,
+                long loadDurationMs) {
             this.adminProfile = adminProfile;
             this.totalStudents = totalStudents;
             this.activeStudents = activeStudents;
@@ -2113,9 +2158,11 @@ public final class EveAdminModels {
             this.pendingTransactions = pendingTransactions;
             this.activePremiumUsers = activePremiumUsers;
             this.pendingReports = pendingReports;
+            this.openReportsCount = Math.max(0, pendingReports);
             this.averageScorePct = averageScorePct;
             this.hasAppStatus = hasAppStatus;
             this.appMaintenanceMode = appMaintenanceMode;
+            this.appMaintenanceStartedAt = Math.max(0L, appMaintenanceStartedAt);
             this.appMaintenanceEndAt = Math.max(0L, appMaintenanceEndAt);
             this.appMinSupportedVersionCode = Math.max(1, appMinSupportedVersionCode);
             this.exams = exams != null ? exams : Collections.emptyList();
@@ -2136,7 +2183,7 @@ public final class EveAdminModels {
                     totalAttempts, completedAttempts,
                     totalTransactions, paidTransactions, totalRevenueInr,
                     pendingTransactions, activePremiumUsers, pendingReports, averageScorePct,
-                    hasAppStatus, appMaintenanceMode, appMaintenanceEndAt, appMinSupportedVersionCode,
+                    hasAppStatus, appMaintenanceMode, appMaintenanceStartedAt, appMaintenanceEndAt, appMinSupportedVersionCode,
                     exams, generatedTests, recentActions,
                     true, stale, partialWarnings, loadedAtMs, loadDurationMs);
         }
@@ -2658,6 +2705,7 @@ public final class EveAdminModels {
         public final boolean maintenanceMode;
         public final String maintenanceMessage;
         public final String maintenanceEta;
+        public final long maintenanceStartedAt;
         public final long maintenanceStartAt;
         public final long maintenanceEndAt;
         public final String maintenanceBannerType;
@@ -2918,6 +2966,46 @@ public final class EveAdminModels {
                 String maintenanceAvatarEmoji,
                 List<String> maintenanceAvatarPool,
                 String maintenanceTimerStyle) {
+            this(minSupportedVersionCode, latestVersionCode, updateUrl, updateMessage, maintenanceMode,
+                    maintenanceMessage, maintenanceEta, 0L, maintenanceStartAt, maintenanceEndAt,
+                    maintenanceBannerType, maintenanceAdminBypass, defaultPublishMode, announcementChannelName,
+                    announcementChannelAvatarUrl, announcementChannelAvatarEmoji, officialTelegramChannelUsername,
+                    officialTelegramSupportUsername, aiProvider, aiModel, aiThinkingLevel,
+                    aiTimeoutMs, configuredSecrets, updatedAt, updatedBy, leaderboardTheme,
+                    maintenanceAvatarUrl, maintenanceAvatarEmoji, maintenanceAvatarPool, maintenanceTimerStyle);
+        }
+
+        public AppConfigModel(
+                int minSupportedVersionCode,
+                int latestVersionCode,
+                String updateUrl,
+                String updateMessage,
+                boolean maintenanceMode,
+                String maintenanceMessage,
+                String maintenanceEta,
+                long maintenanceStartedAt,
+                long maintenanceStartAt,
+                long maintenanceEndAt,
+                String maintenanceBannerType,
+                boolean maintenanceAdminBypass,
+                String defaultPublishMode,
+                String announcementChannelName,
+                String announcementChannelAvatarUrl,
+                String announcementChannelAvatarEmoji,
+                String officialTelegramChannelUsername,
+                String officialTelegramSupportUsername,
+                String aiProvider,
+                String aiModel,
+                String aiThinkingLevel,
+                int aiTimeoutMs,
+                Map<String, Boolean> configuredSecrets,
+                long updatedAt,
+                String updatedBy,
+                org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme leaderboardTheme,
+                String maintenanceAvatarUrl,
+                String maintenanceAvatarEmoji,
+                List<String> maintenanceAvatarPool,
+                String maintenanceTimerStyle) {
             this.minSupportedVersionCode = Math.max(1, minSupportedVersionCode);
             this.latestVersionCode = Math.max(this.minSupportedVersionCode, latestVersionCode);
             this.updateUrl = updateUrl != null ? updateUrl.trim() : "";
@@ -2925,6 +3013,7 @@ public final class EveAdminModels {
             this.maintenanceMode = maintenanceMode;
             this.maintenanceMessage = maintenanceMessage != null ? maintenanceMessage : "";
             this.maintenanceEta = maintenanceEta != null ? maintenanceEta.trim() : "";
+            this.maintenanceStartedAt = Math.max(0L, maintenanceStartedAt);
             this.maintenanceStartAt = Math.max(0L, maintenanceStartAt);
             this.maintenanceEndAt = Math.max(0L, maintenanceEndAt);
             String cleanBannerType = maintenanceBannerType != null ? maintenanceBannerType.trim().toLowerCase(Locale.US) : "info";
