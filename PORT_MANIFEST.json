@@ -24765,7 +24765,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "cf7ec4e20d51c6d24aca1b5dc461eebbdd14ea3ca53b6b58c306fb2536e955e8"
+      "eve_sha256": "11d64b670a85b300b1552bc8a1e8e95e39af8b57aa3b9835f555c4ea1a5d57a0"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminCrashReportsFragment.java",
@@ -24805,7 +24805,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "a467d8695d7f18e9dd0b385b2802289e91e221e51e0f2782663681c72c2b9fa8"
+      "eve_sha256": "a9e81e13397eedbeb7fcc3600efdaaf866e4fedfea7a7407b86cd7b15444b82b"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminExamEditorFragment.java",
@@ -24837,7 +24837,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "c6a053541c4822cee31466aab22a0f6efa3d10e578e53c69487c1e0dc5afed65"
+      "eve_sha256": "c4ec6f27b7a87cfbe8a8fffc9e0e112c48617785f5e3d1c52d9884b1dc6550c9"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminExamTopicsFragment.java",
@@ -24957,7 +24957,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
-      "eve_sha256": "908051f1aaa3d3e3e277f05c8df47b71fecaa6f60d89abbeaf023d0fe333ab90"
+      "eve_sha256": "4311bb800b64f077125b3805d2d417b5449eb4f1780c496f7d694ee69eca6219"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminModerationInboxFragment.java",
@@ -25133,7 +25133,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
-      "eve_sha256": "376d9c9ef97bf3b2cdc33f15bbeecde5a39231d6d6e15c97eba55cd42a6a854a"
+      "eve_sha256": "0737ac9cb3fd94a5e77d9828d1e66680ca49828ba40239568c979b73b12ef9e9"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminSystemRepository.java",
@@ -25141,7 +25141,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
-      "eve_sha256": "95d1a85227b0c6e12958cb3cd03fbe9c7b467a2b70689cecd0cccd1e4afa1061"
+      "eve_sha256": "3e5eabcdafa298ab10701ba727722839a9d384bd729da1a0511a4c55f5acc78f"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminUiChrome.java",

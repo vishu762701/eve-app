@@ -359,7 +359,7 @@ public class EveAdminPart2OverhaulTest {
         assertTrue(aiGenSummary.contains("Prompt set"));
         assertTrue(aiGenSummary.contains("English"));
         assertTrue(aiGenSummary.contains("Extra Hard"));
-        assertTrue(aiGenSummary.contains("Booster: Every 4th"));
+        assertFalse(aiGenSummary.contains("Booster"));
 
         assertEquals(EveAdminExamTopicsFragment.TOPIC_DIFFICULTY_VALUES.length, EveAdminExamTopicsFragment.TOPIC_DIFFICULTY_LABELS.length);
         int topicIdx = Arrays.asList(EveAdminExamTopicsFragment.TOPIC_DIFFICULTY_VALUES).indexOf("extra_hard");

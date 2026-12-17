@@ -329,13 +329,27 @@ public class EveAdminMission5FragmentsSmokeTest {
         setField(hub, "snapshot", withPendingSnapshot);
         ArrayList<UItem> pendingHomeItems = new ArrayList<>();
         fillItems.invoke(hub, pendingHomeItems, null);
-        assertTrue("Pending Review row (1107) must surface when draftTests > 0",
+        assertTrue("Pending Review row (1107) must surface when pendingReviewTests > 0",
                 pendingHomeItems.stream().anyMatch(u -> u.id == 1107));
 
-        setField(hub, "globalSearchQuery", "crash");
+        // Paused/rejected tests (draftTests=3, pendingReviewTests=0) must NOT surface Pending Review (1107)
+        EveAdminModels.DashboardSnapshot pausedOnlySnapshot = new EveAdminModels.DashboardSnapshot(
+                ownerProfile, 10, 2, 3, 2, 1, 0, 0, 5, 2, 0, 3, 20, 20, 1, 1, 199L, 0, 0, 0, 0.0,
+                false, false, 0L, 1,
+                Collections.emptyList(), Collections.emptyList(), Collections.emptyList(),
+                false, false, Collections.emptyList(), 1000L, 5L);
+        setField(hub, "snapshot", pausedOnlySnapshot);
+        ArrayList<UItem> pausedHomeItems = new ArrayList<>();
+        fillItems.invoke(hub, pausedHomeItems, null);
+        assertFalse("Pending Review row (1107) must stay hidden when pendingReviewTests == 0",
+                pausedHomeItems.stream().anyMatch(u -> u.id == 1107));
+
+        setField(hub, "globalSearchQuery", "analytics");
         ArrayList<UItem> searchItems = new ArrayList<>();
         fillItems.invoke(hub, searchItems, null);
-        assertTrue(searchItems.stream().anyMatch(u -> u.id == 1603));
+        assertTrue(searchItems.stream().anyMatch(u -> u.id == 1701));
+        assertFalse("Retired duplicate module IDs must not appear in global search",
+                searchItems.stream().anyMatch(u -> u.id == 1601 || u.id == 1602 || u.id == 1603 || u.id == 1703 || u.id == 1705));
 
         Method onClick = findMethod(EveAdminControlCenterActivity.class, "onClick", UItem.class, View.class, int.class, float.class, float.class);
         onClick.setAccessible(true);

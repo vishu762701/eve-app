@@ -450,7 +450,7 @@ public class EveAdminRbacHardeningTest {
     }
 
     @Test
-    public void controlCenter_liveOverviewKpiCard_isRoleScoped_andPreservesConsolidatedModules() throws Exception {
+    public void controlCenter_telegramNativeStatusAndModules_preserveConsolidatedRbac() throws Exception {
         EveAdminModels.AdminProfile owner = new EveAdminModels.AdminProfile(
                 "owner@eve.app", true, "Owner", Collections.emptySet());
         EveAdminModels.AdminProfile syllabusOnly = new EveAdminModels.AdminProfile(
@@ -461,37 +461,16 @@ public class EveAdminRbacHardeningTest {
                 "prem@eve.app", false, "Premium", Collections.singleton(EveAdminModels.RIGHT_MANAGE_PREMIUM));
 
         EveAdminModels.DashboardSnapshot snap = new EveAdminModels.DashboardSnapshot(
-                owner, 540, 21, 50, 38, 12, 40, 35, 5, 100, 95, 12, 9, 1791L, 3, 9, 4, 71.2,
+                owner, 540, 21, 50, 38, 12, 0, 0, 40, 35, 2, 5, 100, 95, 12, 9, 1791L, 3, 9, 4, 71.2,
+                true, true, System.currentTimeMillis() + 60_000L, 14,
                 Collections.emptyList(), Collections.emptyList(), Collections.emptyList(),
                 false, false, Collections.emptyList(), 1700000000000L, 12L);
-        EveAdminModels.AppConfigModel cfg = new EveAdminModels.AppConfigModel(14, false, "", "draft");
 
-        List<EveAdminControlCenterActivity.OverviewKpiTile> ownerTiles =
-                EveAdminControlCenterActivity.buildOverviewKpiTiles(owner, snap, cfg, System.currentTimeMillis());
-        assertEquals(4, ownerTiles.size());
-        assertEquals("38 live", ownerTiles.get(0).value);
-        assertEquals("5 pending review", ownerTiles.get(0).subtitle);
-        assertEquals("7", ownerTiles.get(2).value);
-        assertEquals("Healthy", ownerTiles.get(3).value);
+        assertEquals(2, EveAdminControlCenterActivity.resolvePendingReviewCount(snap));
+        assertTrue(EveAdminControlCenterActivity.resolveMaintenanceActive(snap, null, false, System.currentTimeMillis()));
+        assertEquals(14, EveAdminControlCenterActivity.resolveMinSupportedVersion(snap, null, false));
 
-        List<EveAdminControlCenterActivity.OverviewKpiTile> sylTiles =
-                EveAdminControlCenterActivity.buildOverviewKpiTiles(syllabusOnly, snap, cfg, System.currentTimeMillis());
-        assertEquals(1, sylTiles.size());
-        assertEquals("exams", sylTiles.get(0).key);
-
-        List<EveAdminControlCenterActivity.OverviewKpiTile> anaTiles =
-                EveAdminControlCenterActivity.buildOverviewKpiTiles(analyticsOnly, snap, cfg, System.currentTimeMillis());
-        assertEquals(2, anaTiles.size());
-        assertEquals("students", anaTiles.get(0).key);
-        assertEquals("system", anaTiles.get(1).key);
-
-        List<EveAdminControlCenterActivity.OverviewKpiTile> premTiles =
-                EveAdminControlCenterActivity.buildOverviewKpiTiles(premiumOnly, snap, cfg, System.currentTimeMillis());
-        assertEquals(1, premTiles.size());
-        assertEquals("pending", premTiles.get(0).key);
-        assertEquals("3", premTiles.get(0).value);
-
-        // Verify KPI card renders inside Control Center while preserving consolidated 1101..1999 modules
+        // Verify Telegram-native Control Center drops 2x2 KPI card (1010) and renders Status + 11 modules
         Context context = ApplicationProvider.getApplicationContext();
         EveAdminControlCenterActivity hub = new EveAdminControlCenterActivity();
         hub.createSimpleActionBar(context);
@@ -502,9 +481,35 @@ public class EveAdminRbacHardeningTest {
         fillItems.setAccessible(true);
         ArrayList<UItem> items = new ArrayList<>();
         fillItems.invoke(hub, items, null);
-        assertTrue("Live Overview KPI card (1010) must be rendered", items.stream().anyMatch(u -> u.id == 1010));
+        assertFalse("Custom 2x2 Live Overview KPI card (1010) must be removed", items.stream().anyMatch(u -> u.id == 1010));
+        assertTrue("Owner status card (1003) must be rendered", items.stream().anyMatch(u -> u.id == 1003));
+        assertTrue("Single Maintenance/Status row (1004) must be rendered", items.stream().anyMatch(u -> u.id == 1004));
         long consolidatedCount = items.stream().filter(u -> u.id >= 1101 && u.id < 2000).count();
-        assertEquals(11, consolidatedCount); // 10 base modules + 1 Pending Review (draftTests=5)
+        assertEquals(11, consolidatedCount); // 10 base modules + 1 Pending Review (pendingReviewTests=2)
+
+        // Role scoping check on consolidated modules
+        setField(hub, "snapshot", new EveAdminModels.DashboardSnapshot(
+                syllabusOnly, 0, 0, 50, 38, 12, 40, 35, 0, 0, 0, 0, 0, 0L,
+                Collections.emptyList(), Collections.emptyList(), Collections.emptyList()));
+        ArrayList<UItem> sylItems = new ArrayList<>();
+        fillItems.invoke(hub, sylItems, null);
+        assertEquals(1, sylItems.stream().filter(u -> u.id >= 1101 && u.id < 2000).count());
+        assertTrue(sylItems.stream().anyMatch(u -> u.id == 1101));
+
+        setField(hub, "snapshot", new EveAdminModels.DashboardSnapshot(
+                analyticsOnly, 0, 0, 0, 0, 0, 0, 0, 0, 100, 95, 0, 0, 0L,
+                Collections.emptyList(), Collections.emptyList(), Collections.emptyList()));
+        ArrayList<UItem> anaItems = new ArrayList<>();
+        fillItems.invoke(hub, anaItems, null);
+        assertEquals(2, anaItems.stream().filter(u -> u.id >= 1101 && u.id < 2000).count());
+
+        setField(hub, "snapshot", new EveAdminModels.DashboardSnapshot(
+                premiumOnly, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 12, 9, 1791L, 3, 9, 0, 0.0,
+                Collections.emptyList(), Collections.emptyList(), Collections.emptyList()));
+        ArrayList<UItem> premItems = new ArrayList<>();
+        fillItems.invoke(hub, premItems, null);
+        assertEquals(1, premItems.stream().filter(u -> u.id >= 1101 && u.id < 2000).count());
+        assertTrue(premItems.stream().anyMatch(u -> u.id == 1501));
         hub.onFragmentDestroy();
     }
 

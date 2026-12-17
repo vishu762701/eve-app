@@ -203,8 +203,9 @@ public class EveAdminControlCenterTest {
                 return new EveBackendClient.HttpResponse(200,
                         "{\"success\":true,\"data\":{"
                                 + "\"adminProfile\":{\"email\":\"owner@example.com\",\"isOwner\":true,\"customTitle\":\"Owner\",\"rights\":[\"manage_exams\",\"manage_users\",\"manage_premium\",\"view_analytics_logs\",\"moderate_feedback\"]},"
-                                + "\"metrics\":{\"totalStudents\":500,\"activeStudents\":42,\"totalExams\":4,\"publishedExams\":3,\"draftExams\":1,\"totalTests\":12,\"liveTests\":10,\"draftTests\":2,\"totalAttempts\":99,\"completedAttempts\":99,\"averageScorePct\":68.4,\"totalTransactions\":8,\"paidTransactions\":6,\"pendingTransactions\":2,\"totalRevenueInr\":1194,\"activePremiumUsers\":6,\"pendingReports\":3},"
-                                + "\"exams\":[{\"id\":\"ex1\",\"examName\":\"SSC CGL\",\"category\":\"SSC\",\"timeLimitMinutes\":60,\"questionCount\":100,\"publishMode\":\"live\"}],"
+                                + "\"appStatus\":{\"maintenanceMode\":true,\"maintenanceEndAt\":1700009999000,\"minSupportedVersionCode\":42},"
+                                + "\"metrics\":{\"totalStudents\":500,\"activeStudents\":42,\"totalExams\":4,\"publishedExams\":3,\"draftExams\":1,\"totalTests\":12,\"liveTests\":10,\"pendingReviewTests\":1,\"draftTests\":2,\"totalAttempts\":99,\"completedAttempts\":99,\"averageScorePct\":68.4,\"totalTransactions\":8,\"paidTransactions\":6,\"pendingTransactions\":2,\"totalRevenueInr\":1194,\"activePremiumUsers\":6,\"pendingReports\":3},"
+                                + "\"exams\":[{\"id\":\"ex1\",\"examName\":\"SSC CGL\",\"category\":\"SSC\",\"timeLimitMinutes\":60,\"questionCount\":100,\"publishMode\":\"live\",\"officialSyllabusUrl\":\"https://ssc.gov.in/syl.pdf\",\"syllabusHash\":\"abc123\",\"syllabusCheckedAt\":1700000100000}],"
                                 + "\"recentActions\":[{\"id\":\"a1\",\"actionType\":\"EXAM_CREATED\",\"description\":\"Created SSC CGL\",\"adminEmail\":\"owner@example.com\",\"timestamp\":1700000200000}],"
                                 + "\"partialErrors\":[],"
                                 + "\"loadedAt\":1700000500000,"
@@ -222,6 +223,15 @@ public class EveAdminControlCenterTest {
         assertEquals(42, snapshot.activeStudents);
         assertEquals(4, snapshot.totalExams);
         assertEquals(12, snapshot.totalTests);
+        assertEquals(1, snapshot.pendingReviewTests);
+        assertEquals(2, snapshot.draftTests);
+        assertTrue(snapshot.hasAppStatus);
+        assertTrue(snapshot.appMaintenanceMode);
+        assertEquals(1700009999000L, snapshot.appMaintenanceEndAt);
+        assertEquals(42, snapshot.appMinSupportedVersionCode);
+        assertEquals("https://ssc.gov.in/syl.pdf", snapshot.exams.get(0).officialSyllabusUrl);
+        assertEquals("abc123", snapshot.exams.get(0).syllabusHash);
+        assertEquals(1700000100000L, snapshot.exams.get(0).syllabusCheckedAtMs);
         assertEquals(99, snapshot.completedAttempts);
         assertEquals(68.4, snapshot.averageScorePct, 0.01);
         assertEquals(1194L, snapshot.totalRevenueInr);
@@ -236,6 +246,11 @@ public class EveAdminControlCenterTest {
         EveAdminModels.DashboardSnapshot restored = EveAdminModels.DashboardSnapshot.fromDashboardJson(cachedJson, 0L);
         assertNotNull(restored);
         assertEquals(500, restored.totalStudents);
+        assertEquals(1, restored.pendingReviewTests);
+        assertTrue(restored.hasAppStatus);
+        assertTrue(restored.appMaintenanceMode);
+        assertEquals(42, restored.appMinSupportedVersionCode);
+        assertEquals("https://ssc.gov.in/syl.pdf", restored.exams.get(0).officialSyllabusUrl);
         assertEquals(1194L, restored.totalRevenueInr);
         assertEquals(snapshot.loadDurationMs, restored.loadDurationMs);
         assertTrue(restored.asCacheCopy(true).isFromCache);
@@ -746,16 +761,15 @@ public class EveAdminControlCenterTest {
         assertFalse(moduleTitles.contains("API Usage"));
         assertEquals("Audit Log", moduleTitles.get(moduleTitles.size() - 1));
 
-        java.util.List<EveAdminModels.AdminExamItem> pickerInput = Arrays.asList(
-                new EveAdminModels.AdminExamItem("ex-1", "SSC CGL", "SSC", 60, 100, "Test 1", "0", "live", ""),
-                new EveAdminModels.AdminExamItem("ex-2", "UPSC Prelims", "UPSC", 120, 100, "Test 1", "0", "live", "")
-        );
-        java.util.List<EveAdminModels.AdminExamItem> picked = EveAdminControlCenterActivity.sortAndFilterPromptExams(pickerInput, "", "ex-2");
-        assertEquals(2, picked.size());
-        assertEquals("ex-2", picked.get(0).id);
-        java.util.List<EveAdminModels.AdminExamItem> filteredPicker = EveAdminControlCenterActivity.sortAndFilterPromptExams(pickerInput, "ssc", "ex-2");
-        assertEquals(1, filteredPicker.size());
-        assertEquals("ex-1", filteredPicker.get(0).id);
+        EveAdminModels.AdminProfile ownerProf = new EveAdminModels.AdminProfile("owner@example.com", true, "Owner", Collections.emptySet());
+        EveAdminModels.DashboardSnapshot hydratedSnap = new EveAdminModels.DashboardSnapshot(
+                ownerProf, 10, 2, 3, 2, 1, 0, 0, 5, 2, 1, 3, 10, 10, 0, 0, 0L, 0, 0, 0, 0.0,
+                true, true, 2000000000000L, 99,
+                Collections.emptyList(), Collections.emptyList(), Collections.emptyList(),
+                false, false, Collections.emptyList(), 1000L, 10L);
+        assertEquals(1, EveAdminControlCenterActivity.resolvePendingReviewCount(hydratedSnap));
+        assertTrue(EveAdminControlCenterActivity.resolveMaintenanceActive(hydratedSnap, null, false, 1500000000000L));
+        assertEquals(99, EveAdminControlCenterActivity.resolveMinSupportedVersion(hydratedSnap, null, false));
 
         for (String splitCls : new String[] {
                 "org.telegram.ui.eve.admin.EveAdminExamEditorFragment",

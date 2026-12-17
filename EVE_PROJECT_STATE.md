@@ -1,8 +1,8 @@
 # EVE Project State
 
 ## Current Work Position
-**MISSION 2 COMPLETE ON `main`: ADMIN EXAM DETAIL REORGANISED (`Tests` | `Syllabus` | `Settings`) + EXAM-SCOPED REVIEW QUEUE.**
-Mission 1 (`ec11312f`, CI `49970702774`) passed all jobs; Mission 2 reorganises `EveAdminExamDetailFragment`, adds status controls, Telegram cards, Draft badges, and RBAC.
+**ADMIN DASHBOARD & EXAM DETAIL CLEANUP COMPLETE ON `main`: TELEGRAM-NATIVE, ZERO-BLOAT.**
+Cleaned `adminDashboard.ts`, `EveAdminControlCenterActivity`, `EveAdminExamDetailFragment`, models/repos, and aligned backend + Android unit tests.
 
 ## A. Project Identity
 - Repo: https://github.com/vishu762701/eve-app (`main`). Pinned Telegram upstream: `21f7d109da6ab3506c9e9577f98c6a38771ab335`.
@@ -12,6 +12,10 @@ Mission 1 (`ec11312f`, CI `49970702774`) passed all jobs; Mission 2 reorganises 
 - Live Worker: https://eve-backend.anyqueairdrop.workers.dev.
 
 ## B. Recent Phases
+- **Admin Dashboard & Exam Detail Cleanup** (current `main` batch):
+  - Backend (`adminDashboard.ts`): removed retired autopilot/cron fields from dashboard & export, added `officialSyllabusUrl`/`syllabusHash`/`syllabusCheckedAt`, `pendingReviewTests`, and `appStatus`.
+  - Control Center: dropped 2x2 KPI grid (`1010`), dead IDs, and redundant `loadLiveAppConfig()`; wired `pendingReviewTests`, `appStatus`, and direct search test routing.
+  - Exam Detail: removed autopilot remnants, collapsed 4-row Readiness to `ID_SETUP_READINESS`, trimmed `TAB_SYLLABUS` & PDF sheet, and enforced per-tab lazy loading.
 - **Mission 2: Admin Exam Detail Reorganisation** (`b607ec08`..`b8ccd6ec`, fixed forward on `main`):
   - `EveAdminGeneratedTestsReviewFragment`: added `scopedExamId`/`scopedExamName` filtering (`filterTestsForExamScope`, `filterFailuresForExamScope`).
   - `EveAdminExamDetailFragment`: 3 leaf tabs (`Tests` | `Syllabus` | `Settings`), top header + Status row with hide confirmation, Draft sub-exam badge, Telegram Readiness/Health cells, RBAC gating.

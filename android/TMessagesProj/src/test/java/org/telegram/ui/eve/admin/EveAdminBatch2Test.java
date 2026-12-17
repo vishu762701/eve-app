@@ -24,20 +24,19 @@ import java.util.Set;
 public class EveAdminBatch2Test {
 
     @Test
-    public void globalFixes_stripEmojiMarkupAndSortExamPickerLastUsedFirst() {
+    public void globalFixes_stripEmojiMarkupAndResolvePendingReviewCount() {
         String encoded = "[tg_emoji:5368324170671202286:\uD83C\uDFC6] SSC CGL Tier 1";
         assertEquals("\uD83C\uDFC6 SSC CGL Tier 1", EveAnimatedEmojiHelper.stripMarkupToPlainText(encoded));
         assertEquals("Plain Name", EveAnimatedEmojiHelper.stripMarkupToPlainText("Plain Name"));
 
-        EveAdminModels.AdminExamItem e1 = new EveAdminModels.AdminExamItem(
-                "ex-1", encoded, "SSC", 60, 25, "Test 1", "0.25", "live", "");
-        EveAdminModels.AdminExamItem e2 = new EveAdminModels.AdminExamItem(
-                "ex-2", "UPSC Prelims", "UPSC", 120, 100, "Test 1", "1/3", "live", "");
-
-        List<EveAdminModels.AdminExamItem> sorted =
-                EveAdminControlCenterActivity.sortAndFilterPromptExams(Arrays.asList(e1, e2), "", "ex-2");
-        assertEquals("ex-2", sorted.get(0).id);
-        assertEquals("ex-1", sorted.get(1).id);
+        EveAdminModels.AdminProfile owner = new EveAdminModels.AdminProfile("owner@example.com", true, "Owner", Collections.emptySet());
+        EveAdminModels.DashboardSnapshot snap = new EveAdminModels.DashboardSnapshot(
+                owner, 1, 1, 1, 1, 0, 0, 0, 4, 1, 1, 3, 0, 0, 0, 0, 0L, 0, 0, 0, 0.0,
+                true, false, 0L, 12,
+                Collections.emptyList(), Collections.emptyList(), Collections.emptyList(),
+                false, false, Collections.emptyList(), 1000L, 5L);
+        assertEquals(1, EveAdminControlCenterActivity.resolvePendingReviewCount(snap));
+        assertEquals(12, EveAdminControlCenterActivity.resolveMinSupportedVersion(snap, null, false));
     }
 
     @Test

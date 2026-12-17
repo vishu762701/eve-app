@@ -800,7 +800,10 @@ public class EveAdminChromeT7Test {
             fillDetail.invoke(leafFrag, tab0Items, null);
             assertTrue("Tab 0 shows Exam Header (96)", tab0Items.stream().anyMatch(u -> u.id == 96));
             assertTrue("Tab 0 shows Status row (117)", tab0Items.stream().anyMatch(u -> u.id == 117));
-            assertTrue("Tab 0 shows Telegram Readiness rows when incomplete", tab0Items.stream().anyMatch(u -> u.id == 121 || u.id == 123 || u.id == 124));
+            assertEquals("Tab 0 shows single compact Setup row (120) when incomplete",
+                    1, tab0Items.stream().filter(u -> u.id == 120).count());
+            assertFalse("Tab 0 removes 4-row Readiness bloat (121..124)",
+                    tab0Items.stream().anyMatch(u -> u.id >= 121 && u.id <= 124));
             assertFalse("Tab 0 hides Pending Review (109) when count == 0", tab0Items.stream().anyMatch(u -> u.id == 109));
             assertTrue("Tab 0 shows Full Mocks (107)", tab0Items.stream().anyMatch(u -> u.id == 107));
             assertTrue("Tab 0 shows Topic-Wise Tests (108)", tab0Items.stream().anyMatch(u -> u.id == 108));
@@ -828,6 +831,8 @@ public class EveAdminChromeT7Test {
             assertTrue("Syllabus tab shows Syllabus Outline (113)", tab1Items.stream().anyMatch(u -> u.id == 113));
             assertTrue("Syllabus tab shows Ingest PDF Text (114) when PDF exists", tab1Items.stream().anyMatch(u -> u.id == 114));
             assertTrue("Syllabus tab shows Manage Topics (105)", tab1Items.stream().anyMatch(u -> u.id == 105));
+            assertFalse("Syllabus tab removes duplicate inline topic previews (>= 3000)",
+                    tab1Items.stream().anyMatch(u -> u.id >= 3000));
 
             activeTabF.setInt(leafFrag, EveAdminExamDetailFragment.TAB_SETTINGS);
             java.util.ArrayList<org.telegram.ui.Components.UItem> tab2Items = new java.util.ArrayList<>();
@@ -841,6 +846,42 @@ public class EveAdminChromeT7Test {
             assertTrue("Settings tab shows Question Freshness (106)", tab2Items.stream().anyMatch(u -> u.id == 106));
             assertTrue("Settings tab shows Exam Photo / Emoji (95)", tab2Items.stream().anyMatch(u -> u.id == 95));
             assertTrue("Settings tab shows Leaderboard Appearance (213)", tab2Items.stream().anyMatch(u -> u.id == 213));
+
+            // Strict per-tab lazy loading: TAB_TESTS never fires topics/freshness/health
+            java.lang.reflect.Field topicsLoadingF = EveAdminExamDetailFragment.class.getDeclaredField("topicsLoading");
+            java.lang.reflect.Field freshnessReqF = EveAdminExamDetailFragment.class.getDeclaredField("freshnessRequested");
+            java.lang.reflect.Field healthReqF = EveAdminExamDetailFragment.class.getDeclaredField("healthRequested");
+            topicsLoadingF.setAccessible(true);
+            freshnessReqF.setAccessible(true);
+            healthReqF.setAccessible(true);
+            java.lang.reflect.Method lazyLoadM = EveAdminExamDetailFragment.class.getDeclaredMethod("loadActiveTabSecondaryDataIfNeeded");
+            lazyLoadM.setAccessible(true);
+
+            activeTabF.setInt(leafFrag, EveAdminExamDetailFragment.TAB_TESTS);
+            lazyLoadM.invoke(leafFrag);
+            assertFalse("TAB_TESTS must not trigger topics load", topicsLoadingF.getBoolean(leafFrag));
+            assertFalse("TAB_TESTS must not trigger freshness load", freshnessReqF.getBoolean(leafFrag));
+            assertFalse("TAB_TESTS must not trigger health load", healthReqF.getBoolean(leafFrag));
+
+            activeTabF.setInt(leafFrag, EveAdminExamDetailFragment.TAB_SYLLABUS);
+            lazyLoadM.invoke(leafFrag);
+            assertTrue("TAB_SYLLABUS triggers topics load", topicsLoadingF.getBoolean(leafFrag));
+            assertFalse("TAB_SYLLABUS must not trigger freshness load", freshnessReqF.getBoolean(leafFrag));
+            assertFalse("TAB_SYLLABUS must not trigger health load", healthReqF.getBoolean(leafFrag));
+
+            activeTabF.setInt(leafFrag, EveAdminExamDetailFragment.TAB_SETTINGS);
+            lazyLoadM.invoke(leafFrag);
+            assertTrue("TAB_SETTINGS triggers freshness load", freshnessReqF.getBoolean(leafFrag));
+            assertTrue("TAB_SETTINGS triggers health load", healthReqF.getBoolean(leafFrag));
+
+            assertEquals("Next: Add Mock Test",
+                    EveAdminExamDetailFragment.buildCompactSetupSubtitle(
+                            new EveAdminExamDetailFragment.ReadinessStatus(true, true, false, true),
+                            true, true, true));
+            assertEquals("Missing: Exam Photo, Mock Test",
+                    EveAdminExamDetailFragment.buildCompactSetupSubtitle(
+                            new EveAdminExamDetailFragment.ReadinessStatus(false, true, false, true),
+                            true, true, true));
         } finally {
             leafFrag.onFragmentDestroy();
         }
@@ -862,8 +903,8 @@ public class EveAdminChromeT7Test {
             fillDetail.setAccessible(true);
             java.util.ArrayList<org.telegram.ui.Components.UItem> readyItems = new java.util.ArrayList<>();
             fillDetail.invoke(readyFrag, readyItems, null);
-            assertFalse("Readiness rows must auto-hide when 4/4 ready",
-                    readyItems.stream().anyMatch(u -> u.id >= 121 && u.id <= 124));
+            assertFalse("Setup Readiness row (120) must auto-hide when 4/4 ready",
+                    readyItems.stream().anyMatch(u -> u.id == 120 || (u.id >= 121 && u.id <= 124)));
             assertTrue("Pending Review (109) renders when pendingCount > 0",
                     readyItems.stream().anyMatch(u -> u.id == 109));
             assertFalse("Recent Tests inline rows must remain removed even when tests exist",
