@@ -1,8 +1,8 @@
 # EVE Project State
 
 ## Current Work Position
-**MCP-ONLY ARCHITECTURE CLEANUP (PHASES 1–3) COMPLETE ON `main`, READY FOR PHASE 4 (MCP ENHANCEMENT).**
-Server-side external LLM APIs, 5-minute cron autopilot, and legacy Android/Mini App/deploy AI clutter have been retired; EVE Remote MCP (`/mcp` + OAuth 2.1) is the sole test-generation pipeline.
+**MISSION 2 COMPLETE ON `main`: ADMIN EXAM DETAIL REORGANISED (`Tests` | `Syllabus` | `Settings`) + EXAM-SCOPED REVIEW QUEUE.**
+Mission 1 (`ec11312f`, CI `49970702774`) passed all jobs; Mission 2 reorganises `EveAdminExamDetailFragment`, adds status controls, Telegram cards, Draft badges, and RBAC.
 
 ## A. Project Identity
 - Repo: https://github.com/vishu762701/eve-app (`main`). Pinned Telegram upstream: `21f7d109da6ab3506c9e9577f98c6a38771ab335`.
@@ -12,10 +12,14 @@ Server-side external LLM APIs, 5-minute cron autopilot, and legacy Android/Mini 
 - Live Worker: https://eve-backend.anyqueairdrop.workers.dev.
 
 ## B. Recent Phases
-- **Mission 1: Exam Visibility & Admin Exams Overhaul** (`e1234496`..`4c2025c5`, fixed forward on `main`):
+- **Mission 2: Admin Exam Detail Reorganisation** (`b607ec08`..`69b2ff1a`, `main`):
+  - `EveAdminGeneratedTestsReviewFragment`: added `scopedExamId`/`scopedExamName` filtering (`filterTestsForExamScope`, `filterFailuresForExamScope`).
+  - `EveAdminExamDetailFragment`: 3 leaf tabs (`Tests` | `Syllabus` | `Settings`), top header + Status row with hide confirmation, Draft sub-exam badge, Telegram Readiness/Health cells, RBAC gating.
+  - Tests: updated `EveAdminPart2OverhaulTest`, `EveAdminChromeT7Test`, `EveAdminRbacHardeningTest` (permission visibility, parent vs leaf, pending-review scope).
+- **Mission 1: Exam Visibility & Admin Exams Overhaul** (`e1234496`..`ec11312f`, CI [49970702774](https://github.com/vishu762701/eve-app/actions/runs/49970702774)):
   - Backend: enforce non-staff visibility across exam/test/sync/attempts routes, fix `resolvePublishStatus("archived")`, fix `purgeEdgeCache` prefixes, add `exam_visibility.test.mjs`.
   - Android Student & Admin: hide hidden/archived/draft & hidden-parent exams in catalog; 3 tabs (Live/Hidden/Archived), sub-exam parent labels, typed-name delete, bulk status report.
-  - Build Fix: SHA `4c2025c5` (CI `49964651287`) failed at `EveAdminChromeT7Test.java:632` (`moreMenuItem` null without `simpleActionBar`); fixed via `sabField.set(dirFrag, ...)` in test.
+  - Build Fix: SHA `4c2025c5` (CI `49964651287`) failed at `EveAdminChromeT7Test.java:632` (`moreMenuItem` null without `simpleActionBar`); fixed via `sabField.set(dirFrag, ...)` (`ec11312f`).
 - **Phase 3: Repo, Mini App & Deploy Workflow Cleanup** (current `main` commit):
   - Cleaned `.github/workflows/deploy-worker.yml` (removed retired external LLM secret syncs while keeping active Telegram/Webhook/Auth/MCP/D1 secrets).
   - Cleaned `backend/src/miniapp/script.ts` (removed retired AI generate button, Gemini config selectors, and Gemini usage counters; kept Maintenance, Exam Prompt Studio, Bank Assemble, Review).
