@@ -65,6 +65,8 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
     private static final int BASE_FAILED_ID = 5000;
 
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
+    @Nullable private final String scopedExamId;
+    @Nullable private final String scopedExamName;
     private UniversalRecyclerView listView;
     private EveAdminUiChrome.Chrome chrome;
     @Nullable private EveAdminUiChrome.PinnedTabs pinnedTabs;
@@ -91,11 +93,64 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
             new EveAdminUiChrome.TransitionRefreshGate(this::reload);
 
     public EveAdminGeneratedTestsReviewFragment() {
-        this(TAB_PENDING);
+        this(TAB_PENDING, null, null);
     }
 
     public EveAdminGeneratedTestsReviewFragment(int initialTab) {
+        this(initialTab, null, null);
+    }
+
+    public EveAdminGeneratedTestsReviewFragment(@Nullable String scopedExamId, @Nullable String scopedExamName) {
+        this(TAB_PENDING, scopedExamId, scopedExamName);
+    }
+
+    public EveAdminGeneratedTestsReviewFragment(int initialTab, @Nullable String scopedExamId, @Nullable String scopedExamName) {
         this.activeTab = Math.max(TAB_PENDING, Math.min(TAB_FAILED, initialTab));
+        String cleanId = scopedExamId != null ? scopedExamId.trim() : "";
+        String cleanName = scopedExamName != null ? scopedExamName.trim() : "";
+        this.scopedExamId = cleanId.isEmpty() ? null : cleanId;
+        this.scopedExamName = cleanName.isEmpty() ? null : cleanName;
+    }
+
+    @NonNull
+    public static List<EveAdminModels.AdminGeneratedTestItem> filterTestsForExamScope(
+            @Nullable List<EveAdminModels.AdminGeneratedTestItem> tests,
+            @Nullable String scopedExamId) {
+        if (tests == null || tests.isEmpty()) {
+            return Collections.emptyList();
+        }
+        String cleanScope = scopedExamId != null ? scopedExamId.trim() : "";
+        List<EveAdminModels.AdminGeneratedTestItem> out = new ArrayList<>();
+        for (EveAdminModels.AdminGeneratedTestItem t : tests) {
+            if (t == null) continue;
+            if (cleanScope.isEmpty() || cleanScope.equals(t.examId)) {
+                out.add(t);
+            }
+        }
+        return out;
+    }
+
+    @NonNull
+    public static List<EveAdminModels.FailedGenerationItem> filterFailuresForExamScope(
+            @Nullable List<EveAdminModels.FailedGenerationItem> failures,
+            @Nullable String scopedExamId) {
+        if (failures == null || failures.isEmpty()) {
+            return Collections.emptyList();
+        }
+        String cleanScope = scopedExamId != null ? scopedExamId.trim() : "";
+        List<EveAdminModels.FailedGenerationItem> out = new ArrayList<>();
+        for (EveAdminModels.FailedGenerationItem f : failures) {
+            if (f == null) continue;
+            if (cleanScope.isEmpty() || cleanScope.equals(f.examId)) {
+                out.add(f);
+            }
+        }
+        return out;
+    }
+
+    @Nullable
+    public String getScopedExamId() {
+        return scopedExamId;
     }
 
     public static int classifyReviewTab(@NonNull EveAdminModels.AdminGeneratedTestItem test) {
@@ -271,7 +326,9 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
             @Nullable EveAdminRepository.ExamsCatalogData catalog,
             @Nullable List<EveAdminModels.FailedGenerationItem> serverFailures) {
         exams = catalog != null && catalog.exams != null ? catalog.exams : Collections.emptyList();
-        allTests = catalog != null && catalog.generatedTests != null ? catalog.generatedTests : Collections.emptyList();
+        List<EveAdminModels.AdminGeneratedTestItem> rawTests =
+                catalog != null && catalog.generatedTests != null ? catalog.generatedTests : Collections.emptyList();
+        allTests = filterTestsForExamScope(rawTests, scopedExamId);
 
         examMap.clear();
         for (EveAdminModels.AdminExamItem ex : exams) {
@@ -289,12 +346,12 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
             else pendingTests.add(t);
         }
 
-        failedEntries.clear();
+        List<EveAdminModels.FailedGenerationItem> mergedFailures = new ArrayList<>();
         Set<String> seenFailedExams = new HashSet<>();
         if (serverFailures != null) {
             for (EveAdminModels.FailedGenerationItem f : serverFailures) {
                 if (f == null) continue;
-                failedEntries.add(f);
+                mergedFailures.add(f);
                 seenFailedExams.add(f.examId);
             }
         }
@@ -302,7 +359,7 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
             if (ex == null) continue;
             if (("failed".equalsIgnoreCase(ex.lastGenerationStatus) || !TextUtils.isEmpty(ex.lastGenerationError))
                     && !seenFailedExams.contains(ex.id)) {
-                failedEntries.add(new EveAdminModels.FailedGenerationItem(
+                mergedFailures.add(new EveAdminModels.FailedGenerationItem(
                         ex.id,
                         ex.id,
                         ex.examName,
@@ -312,6 +369,8 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
                         ex.lastGenerationTimeMs));
             }
         }
+        failedEntries.clear();
+        failedEntries.addAll(filterFailuresForExamScope(mergedFailures, scopedExamId));
     }
 
     private void reload() {
@@ -367,7 +426,13 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
     }
 
     private String buildHeaderSubtitle() {
-        return pendingTests.size() + " pending \u2022 " + failedEntries.size() + " gen errors";
+        String counts = pendingTests.size() + " pending \u2022 " + failedEntries.size() + " gen errors";
+        if (!TextUtils.isEmpty(scopedExamId)) {
+            String scopeLabel = EveAnimatedEmojiHelper.stripMarkupToPlainText(
+                    !TextUtils.isEmpty(scopedExamName) ? scopedExamName : scopedExamId);
+            return scopeLabel + " \u2022 " + counts;
+        }
+        return counts;
     }
 
     private void applyFilter() {
@@ -479,7 +544,9 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
             if (!searchQuery.trim().isEmpty()) {
                 emptyMsg = "No tests matched \"" + searchQuery.trim() + "\".";
             } else if (activeTab == TAB_PENDING) {
-                emptyMsg = "Nothing is waiting for review.";
+                emptyMsg = !TextUtils.isEmpty(scopedExamId)
+                        ? "Nothing is waiting for review in this exam."
+                        : "Nothing is waiting for review.";
             } else if (activeTab == TAB_APPROVED) {
                 emptyMsg = "No approved live tests yet.";
             } else {
