@@ -76,11 +76,19 @@ public class EveStorage extends BaseController {
     private DbDriver driver;
     private boolean usingJvmFallback;
 
-    private static boolean isRobolectricEnv() {
+    private static boolean isJvmUnitTestEnv() {
         try {
-            return "robolectric".equals(android.os.Build.FINGERPRINT);
+            String fingerprint = android.os.Build.FINGERPRINT;
+            if (fingerprint == null || fingerprint.isEmpty() || "robolectric".equalsIgnoreCase(fingerprint)) {
+                return true;
+            }
         } catch (Throwable ignored) {
-            return false;
+            return true;
+        }
+        try {
+            return android.os.Looper.getMainLooper() == null;
+        } catch (Throwable ignored) {
+            return true;
         }
     }
 
@@ -105,14 +113,16 @@ public class EveStorage extends BaseController {
     private EveStorage(int num, @Nullable File explicitDbFile) {
         super(num);
         this.explicitDbFile = explicitDbFile;
-        if (isRobolectricEnv()) {
-            // Robolectric PAUSED looper mode does not auto-pump custom Looper threads;
-            // open synchronously so ensureOpened() never deadlocks in JVM tests.
+        if (isJvmUnitTestEnv()) {
+            // Robolectric PAUSED looper mode and plain JUnit4 JVM tests (mockable Looper/Handler)
+            // do not pump custom Looper threads; open synchronously so ensureOpened() never stalls 10s.
             this.storageQueue = new DispatchQueue("eveStorageQueue", false);
             openDatabase();
         } else {
             this.storageQueue = new DispatchQueue("eveStorageQueue");
-            this.storageQueue.postRunnable(this::openDatabase);
+            if (!this.storageQueue.postRunnable(this::openDatabase)) {
+                openDatabase();
+            }
         }
     }
 
@@ -178,6 +188,9 @@ public class EveStorage extends BaseController {
                 cacheFile = resolveDatabaseFile();
                 boolean newlyCreated = !cacheFile.exists();
                 driver = openDriverWithFallback(cacheFile);
+                if (driver == null) {
+                    return;
+                }
 
                 try {
                     driver.executePragma("PRAGMA temp_store = MEMORY");
@@ -203,18 +216,38 @@ public class EveStorage extends BaseController {
         }
     }
 
+    @Nullable
     private DbDriver openDriverWithFallback(File dbFile) throws Exception {
         try {
             SQLiteDatabase nativeDb = new SQLiteDatabase(dbFile.getPath());
             usingJvmFallback = false;
             return new TelegramNativeDriver(nativeDb);
-        } catch (UnsatisfiedLinkError | NoClassDefFoundError jniMissing) {
-            // Native libtmessages.so is absent in Robolectric JVM tests; fall back cleanly.
-            usingJvmFallback = true;
-            android.database.sqlite.SQLiteDatabase jvmDb =
-                    android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(dbFile, null);
-            return new JvmSqliteFallbackDriver(jvmDb);
+        } catch (UnsatisfiedLinkError | NoClassDefFoundError | ExceptionInInitializerError jniMissing) {
+            // Native libtmessages.so is absent in Robolectric/JVM tests; fall back cleanly.
+            return openJvmFallbackDriver(dbFile);
+        } catch (NullPointerException npe) {
+            // Plain @RunWith(JUnit4.class) tests leave ApplicationLoader.applicationContext null,
+            // causing SQLiteDatabase.<init> -> getFilesDirFixed() to throw NPE before JNI loads.
+            if (isJvmUnitTestEnv()) {
+                return openJvmFallbackDriver(dbFile);
+            }
+            throw npe;
         }
+    }
+
+    @Nullable
+    private DbDriver openJvmFallbackDriver(File dbFile) {
+        usingJvmFallback = true;
+        android.database.sqlite.SQLiteDatabase jvmDb = null;
+        try {
+            jvmDb = android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(dbFile, null);
+        } catch (Throwable ignored) {
+        }
+        if (jvmDb == null) {
+            // Plain JUnit4 mockable Android stubs return null; operate cleanly in no-disk mode.
+            return null;
+        }
+        return new JvmSqliteFallbackDriver(jvmDb);
     }
 
     private void createTablesLocked(DbDriver db) throws Exception {

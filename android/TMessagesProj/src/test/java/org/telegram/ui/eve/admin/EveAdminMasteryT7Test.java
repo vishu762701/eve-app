@@ -11,7 +11,9 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
 import org.telegram.ui.eve.auth.EveBackendClient;
+import org.telegram.ui.eve.storage.EveStorage;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -415,5 +417,26 @@ public class EveAdminMasteryT7Test {
         EveAdminModels.RevenueAnalyticsData emptyRev = EveAdminModels.RevenueAnalyticsData.fromJson(null);
         assertEquals("INR", emptyRev.currency);
         assertEquals(0L, emptyRev.grossRevenueInr);
+    }
+
+    @Test
+    public void eveStorage_plainJunit4Env_opensWithout10SecondOpenSyncStall() {
+        long startNs = System.nanoTime();
+        File probeFile = new File(System.getProperty("java.io.tmpdir", "/tmp"), "eve_junit4_probe.db");
+        EveStorage probe = EveStorage.createIsolatedForTest(0, probeFile);
+        try {
+            probe.saveKvCache("probe_key", "probe_val", true);
+            assertNotNull(probe.loadKvCache("probe_key"));
+            probe.deleteKvCache("probe_key");
+            probe.deleteKvCacheByPrefix("probe_");
+            assertTrue(probe.isUsingJvmFallback());
+        } finally {
+            probe.close();
+            if (probeFile.exists()) {
+                probeFile.delete();
+            }
+        }
+        long elapsedMs = (System.nanoTime() - startNs) / 1_000_000L;
+        assertTrue("EveStorage stalled in plain JUnit4 JVM test (" + elapsedMs + "ms)", elapsedMs < 2_000L);
     }
 }
