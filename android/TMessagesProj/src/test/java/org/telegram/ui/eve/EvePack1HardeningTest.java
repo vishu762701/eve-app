@@ -9,18 +9,25 @@ import static org.junit.Assert.fail;
 
 import android.app.Application;
 import android.content.Context;
+import android.location.Location;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.TextView;
 
+import androidx.core.util.Consumer;
 import androidx.test.core.app.ApplicationProvider;
 
 import org.json.JSONObject;
+import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
+import org.telegram.messenger.ApplicationLoader;
+import org.telegram.messenger.ILocationServiceProvider;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.eve.admin.EveAdminConfig;
@@ -28,6 +35,7 @@ import org.telegram.ui.eve.admin.EveAdminConfigSubScreens;
 import org.telegram.ui.eve.admin.EveAdminControlCenterActivity;
 import org.telegram.ui.eve.admin.EveAdminLeaderboardThemeTest;
 import org.telegram.ui.eve.admin.EveAdminMaintenanceConfigFragment;
+import org.telegram.ui.eve.admin.EveAdminMission5FragmentsSmokeTest;
 import org.telegram.ui.eve.admin.EveAdminModels;
 import org.telegram.ui.eve.admin.EveHiddenAdminPortalFragment;
 import org.telegram.ui.eve.auth.EveBackendClient;
@@ -62,10 +70,55 @@ import java.util.concurrent.atomic.AtomicInteger;
                 EveAdminLeaderboardThemeTest.ShadowConnectionsManager.class,
                 EveAdminLeaderboardThemeTest.ShadowMessagesStorage.class,
                 EveAdminLeaderboardThemeTest.ShadowLocalization.class,
-                EveAdminLeaderboardThemeTest.ShadowLocationController.class
+                EveAdminLeaderboardThemeTest.ShadowLocationController.class,
+                EveAdminMission5FragmentsSmokeTest.ShadowResLottieMeta.class,
+                EveAdminMission5FragmentsSmokeTest.ShadowRLottieDrawable.class
         }
 )
 public class EvePack1HardeningTest {
+
+    @Before
+    public void setUp() {
+        Context context = ApplicationProvider.getApplicationContext();
+        ApplicationLoader.applicationContext = context;
+        ApplicationLoader.applicationHandler = new Handler(Looper.getMainLooper());
+        if (ApplicationLoader.applicationLoaderInstance == null) {
+            ApplicationLoader.applicationLoaderInstance = new ApplicationLoader() {
+                @Override
+                protected String onGetApplicationId() {
+                    return "com.eve.app";
+                }
+
+                @Override
+                protected ILocationServiceProvider onCreateLocationServiceProvider() {
+                    return new ILocationServiceProvider() {
+                        @Override public void init(Context ctx) {}
+                        @Override public ILocationRequest onCreateLocationRequest() {
+                            return new ILocationRequest() {
+                                @Override public void setPriority(int priority) {}
+                                @Override public void setInterval(long interval) {}
+                                @Override public void setFastestInterval(long interval) {}
+                            };
+                        }
+                        @Override public IMapApiClient onCreateLocationServicesAPI(
+                                Context ctx,
+                                IAPIConnectionCallbacks connectionCallbacks,
+                                IAPIOnConnectionFailedListener failedListener) {
+                            return new IMapApiClient() {
+                                @Override public void connect() {}
+                                @Override public void disconnect() {}
+                            };
+                        }
+                        @Override public boolean checkServices() { return false; }
+                        @Override public void getLastLocation(Consumer<Location> callback) {}
+                        @Override public void requestLocationUpdates(ILocationRequest request, ILocationListener locationListener) {}
+                        @Override public void removeLocationUpdates(ILocationListener locationListener) {}
+                        @Override public void checkLocationSettings(ILocationRequest request, Consumer<Integer> callback) {}
+                    };
+                }
+            };
+        }
+    }
 
     @Test
     public void backendClient_discriminatesStrictMaintenance503FromGenericErrors() {
