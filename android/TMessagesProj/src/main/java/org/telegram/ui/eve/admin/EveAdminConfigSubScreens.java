@@ -199,10 +199,8 @@ public final class EveAdminConfigSubScreens {
         private static final int ID_MSG = 102;
         private static final int ID_ETA_PRESETS = 103;
         private static final int ID_END = 105;
-        private static final int ID_NOTICE_TONE = 107;
         private static final int ID_TIMER_STYLE = 108;
         private static final int ID_BYPASS = 109;
-        private static final int ID_VISUAL = 110;
         private static final int ID_PREVIEW_SCREEN = 111;
         private static final int ID_POOL_ADD = 116;
         private static final int ID_POOL_CLEAR = 117;
@@ -319,7 +317,7 @@ public final class EveAdminConfigSubScreens {
             visualPicker = new EveTelegramAvatarPicker(this, true, new EveTelegramAvatarPicker.Delegate() {
                 @Override
                 public void onAvatarCaptured(byte[] imageBytes, String mimeType, @Nullable Bitmap previewBitmap) {
-                    uploadMaintenanceVisual(imageBytes, mimeType, null);
+                    // Photo fallback retired; pool visuals use Telegram stickers and animated emojis.
                 }
 
                 @Override
@@ -340,7 +338,7 @@ public final class EveAdminConfigSubScreens {
 
                 @Override
                 public void onAvatarRemoved() {
-                    removeMaintenanceVisual();
+                    // No-op: visual pool manages removal individually or via Clear Visual Pool.
                 }
             });
             visualPicker.setHideBackgroundPicker(true);
@@ -381,11 +379,11 @@ public final class EveAdminConfigSubScreens {
             int blueBg = Theme.multAlpha(Theme.getColor(Theme.key_featuredStickers_addButton, rp), 0.12f);
             int blueTxt = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp);
             row.addView(makePresetChip(context, "Server Upgrade", blueTxt, blueBg, () ->
-                    applyNoticeTemplate("We are upgrading EVE servers for faster mock tests. Back shortly!")));
-            row.addView(makePresetChip(context, "Adding New Tests", blueTxt, blueBg, () ->
-                    applyNoticeTemplate("Adding fresh mock tests and question banks. Check back soon!")));
-            row.addView(makePresetChip(context, "Quick Fix", blueTxt, blueBg, () ->
-                    applyNoticeTemplate("Applying a quick stability fix. Everything will be back up soon.")));
+                    applyNoticeTemplate("Server upgrade in progress. Back shortly.\n\u0938\u0930\u094D\u0935\u0930 \u0905\u092A\u0917\u094D\u0930\u0947\u0921 \u091A\u0932 \u0930\u0939\u093E \u0939\u0948, \u0939\u092E \u091C\u0932\u094D\u0926 \u0935\u093E\u092A\u0938 \u0906\u090F\u0902\u0917\u0947\u0964")));
+            row.addView(makePresetChip(context, "Database Maintenance", blueTxt, blueBg, () ->
+                    applyNoticeTemplate("Database maintenance underway. Back soon.\n\u0921\u0947\u091F\u093E\u092C\u0947\u0938 \u0930\u0916\u0930\u0916\u093E\u0935 \u091C\u093E\u0930\u0940 \u0939\u0948, \u0915\u0943\u092A\u092F\u093E \u0925\u094B\u0921\u093C\u0940 \u0926\u0947\u0930 \u092A\u094D\u0930\u0924\u0940\u0915\u094D\u0937\u093E \u0915\u0930\u0947\u0902\u0964")));
+            row.addView(makePresetChip(context, "Quick Bug Fix", blueTxt, blueBg, () ->
+                    applyNoticeTemplate("Applying a quick bug fix. Back shortly.\n\u090F\u0915 \u091B\u094B\u091F\u093E \u092C\u0917 \u0920\u0940\u0915 \u0915\u093F\u092F\u093E \u091C\u093E \u0930\u0939\u093E \u0939\u0948, \u091C\u0932\u094D\u0926 \u0939\u0940 \u0938\u0947\u0935\u093E \u0936\u0941\u0930\u0942 \u0939\u094B\u0917\u0940\u0964"), true));
             scroll.addView(row);
             return scroll;
         }
@@ -432,7 +430,6 @@ public final class EveAdminConfigSubScreens {
             row.addView(makePresetChip(context, "+15m", blueTxt, blueBg, () -> applyRelativeEtaMinutes(15)));
             row.addView(makePresetChip(context, "+30m", blueTxt, blueBg, () -> applyRelativeEtaMinutes(30)));
             row.addView(makePresetChip(context, "+1h", blueTxt, blueBg, () -> applyRelativeEtaMinutes(60)));
-            row.addView(makePresetChip(context, "+2h", blueTxt, blueBg, () -> applyRelativeEtaMinutes(120)));
             row.addView(makePresetChip(context, "Pick Time", blueTxt, blueBg, this::pickEndDateTime));
             row.addView(makePresetChip(context, "Clear", redTxt, redBg, this::clearEtaSchedule, true));
             scroll.addView(row);
@@ -492,22 +489,13 @@ public final class EveAdminConfigSubScreens {
 
             items.add(UItem.asHeader("Student Notice"));
             items.add(UItem.asCustom(ID_MSG, msgCard));
-            boolean isUrgent = "warning".equals(bannerType);
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_NOTICE_TONE,
-                    isUrgent ? IconBackgroundColors.RED.top : IconBackgroundColors.BLUE.top,
-                    isUrgent ? IconBackgroundColors.RED.bottom : IconBackgroundColors.BLUE.bottom,
-                    R.drawable.msg_info,
-                    "Notice Tone",
-                    isUrgent ? "Urgent warning tone for critical downtime" : "Calm info tone for scheduled upgrades",
-                    isUrgent ? "Urgent" : "Info"));
-            items.add(UItem.asShadow(null));
+            items.add(UItem.asShadow("Tap a bilingual preset above or write your own message (max 200 chars)."));
 
             items.add(UItem.asHeader("ETA Countdown & Auto-Reopen"));
             long nowMs = System.currentTimeMillis();
             String endSub;
             if (maintenanceEndAt > nowMs) {
-                endSub = "Auto-reopens " + EveAdminUiChrome.formatDateTime(maintenanceEndAt);
+                endSub = "Auto-ends at " + EveAdminUiChrome.formatDateTime(maintenanceEndAt);
             } else if (maintenanceMode && maintenanceEndAt > 0L) {
                 endSub = "Selected time is in the past";
             } else {
@@ -571,21 +559,6 @@ public final class EveAdminConfigSubScreens {
             if (!maintenanceAvatarPool.isEmpty()) {
                 items.add(UItem.asButton(ID_POOL_CLEAR, R.drawable.msg_delete, "Clear Visual Pool").red());
             }
-
-            boolean hasPhotoFallback = !TextUtils.isEmpty(maintenanceAvatarUrl);
-            items.add(EveAdminUiChrome.AvatarRowCell.Factory.of(
-                    ID_VISUAL,
-                    "maintenance_visual",
-                    new EveAdminUiChrome.AvatarRowCell.Payload(
-                            "eve_maintenance_visual",
-                            "Static Photo Fallback",
-                            hasPhotoFallback ? "Shown only if stickers cannot load" : "Optional photo fallback (uses Telegram duck if empty)",
-                            maintenanceAvatarUrl,
-                            "",
-                            4,
-                            hasPhotoFallback ? "Photo" : "Default",
-                            EveAdminUiChrome.AvatarRowCell.BADGE_NEUTRAL,
-                            false)));
             items.add(UItem.asShadow(null));
 
             items.add(UItem.asHeader("Admin Access"));
@@ -600,8 +573,6 @@ public final class EveAdminConfigSubScreens {
                 confirmToggleMaintenance();
             } else if (item.id == ID_PREVIEW_SCREEN) {
                 launchLocalStudentPreview();
-            } else if (item.id == ID_NOTICE_TONE) {
-                showNoticeToneSheet();
             } else if (item.id == ID_TIMER_STYLE) {
                 showTimerStyleSheet();
             } else if (item.id == ID_END) {
@@ -617,12 +588,6 @@ public final class EveAdminConfigSubScreens {
                 refresh();
             } else if (item.id >= ID_POOL_ITEM_BASE && item.id < ID_POOL_ITEM_BASE + maintenanceAvatarPool.size()) {
                 openPoolItemOptions(item.id - ID_POOL_ITEM_BASE);
-            } else if (item.id == ID_VISUAL) {
-                replacePoolIndex = -1;
-                if (visualPicker != null) {
-                    boolean hasPhotoFallback = !TextUtils.isEmpty(maintenanceAvatarUrl);
-                    visualPicker.open(hasPhotoFallback);
-                }
             } else if (item.id == ID_BYPASS) {
                 adminBypass = !adminBypass;
                 refresh();
@@ -651,50 +616,6 @@ public final class EveAdminConfigSubScreens {
                 default:
                     return "01:23:32 (Minimal bold)";
             }
-        }
-
-        private void showNoticeToneSheet() {
-            Activity act = getParentActivity();
-            if (act == null) return;
-            Theme.ResourcesProvider rp = getResourceProvider();
-            LinearLayout root = new LinearLayout(act);
-            root.setOrientation(LinearLayout.VERTICAL);
-            root.setPadding(0, dp(6), 0, dp(12));
-
-            TextView titleTv = new TextView(act);
-            titleTv.setText("Notice Tone");
-            titleTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18);
-            titleTv.setTypeface(AndroidUtilities.bold());
-            titleTv.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, rp));
-            titleTv.setPadding(dp(22), dp(12), dp(22), dp(8));
-            root.addView(titleTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-
-            BottomSheet[] holder = new BottomSheet[1];
-            RadioButtonCell infoCell = new RadioButtonCell(act, true);
-            infoCell.setBackground(Theme.getSelectorDrawable(false));
-            infoCell.setTextAndValue("Info", "Calm blue tone for scheduled upgrades", false, "info".equals(bannerType));
-            infoCell.setOnClickListener(v -> {
-                bannerType = "info";
-                if (holder[0] != null) holder[0].dismiss();
-                refresh();
-            });
-            root.addView(infoCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-
-            RadioButtonCell warnCell = new RadioButtonCell(act, true);
-            warnCell.setBackground(Theme.getSelectorDrawable(false));
-            warnCell.setTextAndValue("Urgent", "High-contrast warning for unexpected downtime", false, "warning".equals(bannerType));
-            warnCell.setOnClickListener(v -> {
-                bannerType = "warning";
-                if (holder[0] != null) holder[0].dismiss();
-                refresh();
-            });
-            root.addView(warnCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-
-            BottomSheet.Builder builder = new BottomSheet.Builder(act, false, rp);
-            builder.setCustomView(root);
-            BottomSheet sheet = builder.create();
-            holder[0] = sheet;
-            showDialog(sheet);
         }
 
         private void showTimerStyleSheet() {
@@ -876,83 +797,6 @@ public final class EveAdminConfigSubScreens {
             b.setView(container);
             b.setPositiveButton("Close", null);
             showDialog(b.create());
-        }
-
-        private void uploadMaintenanceVisual(byte[] bytes, String mimeType, @Nullable String avatarEmojiDescriptor) {
-            if (destroyed || saving) return;
-            saving = true;
-            EveAdminRepository repo = EveAdminRepository.getInstance();
-            EveAdminRepository.ResultCallback<EveAdminModels.AppConfigModel> cb =
-                    new EveAdminRepository.ResultCallback<EveAdminModels.AppConfigModel>() {
-                        @Override
-                        public void onSuccess(EveAdminModels.AppConfigModel data) {
-                            if (destroyed) return;
-                            saving = false;
-                            if (data != null) {
-                                maintenanceAvatarUrl = data.maintenanceAvatarUrl != null ? data.maintenanceAvatarUrl : "";
-                                maintenanceAvatarEmoji = data.maintenanceAvatarEmoji != null ? data.maintenanceAvatarEmoji : "";
-                                if (onSaved != null) {
-                                    onSaved.onSaved(data);
-                                }
-                            }
-                            refresh();
-                            if (getParentLayout() != null) {
-                                BulletinFactory.of(MaintenanceSubFragment.this)
-                                        .createSimpleBulletin(R.raw.contact_check, "Maintenance visual updated")
-                                        .show();
-                            }
-                        }
-
-                        @Override
-                        public void onError(String message, int httpStatus) {
-                            if (destroyed) return;
-                            saving = false;
-                            if (getParentLayout() != null) {
-                                BulletinFactory.of(MaintenanceSubFragment.this)
-                                        .createErrorBulletin(!TextUtils.isEmpty(message) ? message : "Failed to upload maintenance visual.")
-                                        .show();
-                            }
-                        }
-                    };
-            repo.runWithAdminToken(cb, token -> repo.postSuccess(
-                    cb, repo.uploadMaintenanceAvatar(token, bytes, mimeType, avatarEmojiDescriptor)));
-        }
-
-        private void removeMaintenanceVisual() {
-            if (destroyed || saving) return;
-            saving = true;
-            EveAdminRepository repo = EveAdminRepository.getInstance();
-            EveAdminRepository.ResultCallback<EveAdminModels.AppConfigModel> cb =
-                    new EveAdminRepository.ResultCallback<EveAdminModels.AppConfigModel>() {
-                        @Override
-                        public void onSuccess(EveAdminModels.AppConfigModel data) {
-                            if (destroyed) return;
-                            saving = false;
-                            maintenanceAvatarUrl = data != null && data.maintenanceAvatarUrl != null ? data.maintenanceAvatarUrl : "";
-                            maintenanceAvatarEmoji = data != null && data.maintenanceAvatarEmoji != null ? data.maintenanceAvatarEmoji : "";
-                            if (onSaved != null && data != null) {
-                                onSaved.onSaved(data);
-                            }
-                            refresh();
-                            if (getParentLayout() != null) {
-                                BulletinFactory.of(MaintenanceSubFragment.this)
-                                        .createSimpleBulletin(R.raw.ic_delete, "Maintenance visual reset to default")
-                                        .show();
-                            }
-                        }
-
-                        @Override
-                        public void onError(String message, int httpStatus) {
-                            if (destroyed) return;
-                            saving = false;
-                            if (getParentLayout() != null) {
-                                BulletinFactory.of(MaintenanceSubFragment.this)
-                                        .createErrorBulletin(!TextUtils.isEmpty(message) ? message : "Failed to reset maintenance visual.")
-                                        .show();
-                            }
-                        }
-                    };
-            repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.deleteMaintenanceAvatar(token)));
         }
 
         private void confirmToggleMaintenance() {

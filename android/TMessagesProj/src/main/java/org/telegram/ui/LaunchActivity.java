@@ -6750,8 +6750,8 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
             return;
         }
         BaseFragment top = actionBarLayout.getLastFragment();
-        if (top instanceof LoginActivity
-                || top instanceof IntroActivity) {
+        if (top instanceof LoginActivity || top instanceof IntroActivity
+                || org.telegram.ui.eve.auth.EveMaintenanceFragment.isMaintenanceBlockedByActiveTest(top)) {
             return;
         }
         if (top instanceof org.telegram.ui.eve.auth.EveMaintenanceFragment) {

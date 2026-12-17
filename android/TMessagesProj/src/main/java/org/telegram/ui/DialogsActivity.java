@@ -543,7 +543,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     }
 
     private void presentEveMaintenanceBlocker(String message, String eta, String bannerType, String avatarUrl, String avatarEmoji, long maintenanceEndAt, long serverTime, String timerStyle) {
-        if (parentLayout == null || getParentActivity() == null) {
+        if (parentLayout == null || getParentActivity() == null || org.telegram.ui.eve.auth.EveMaintenanceFragment.isMaintenanceBlockedByActiveTest(parentLayout.getLastFragment())) {
             return;
         }
         BaseFragment top = parentLayout.getLastFragment();

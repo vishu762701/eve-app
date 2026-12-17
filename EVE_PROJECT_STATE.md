@@ -1,8 +1,8 @@
 # EVE Project State
 
 ## Current Work Position
-**ADMIN DASHBOARD & EXAM DETAIL CLEANUP COMPLETE ON `main`: TELEGRAM-NATIVE, ZERO-BLOAT.**
-Cleaned `adminDashboard.ts`, `EveAdminControlCenterActivity`, `EveAdminExamDetailFragment`, models/repos, and aligned backend + Android unit tests.
+**PACK 1 REBUILD & HARDENING COMPLETE ON `main`: DIRECT ADMIN ENTRY, SMART DASHBOARD & POLICY MAINTENANCE.**
+Bypassed intermediate admin portal, hardened Telegram-native dashboard/config UI, and enforced policy-based D1 maintenance.
 
 ## A. Project Identity
 - Repo: https://github.com/vishu762701/eve-app (`main`). Pinned Telegram upstream: `21f7d109da6ab3506c9e9577f98c6a38771ab335`.
@@ -12,7 +12,12 @@ Cleaned `adminDashboard.ts`, `EveAdminControlCenterActivity`, `EveAdminExamDetai
 - Live Worker: https://eve-backend.anyqueairdrop.workers.dev.
 
 ## B. Recent Phases
-- **Admin Dashboard & Exam Detail Cleanup** (current `main` batch):
+- **Pack 1: Admin Entry, Dashboard & Global Maintenance Hardening** (current `main` batch):
+  - Entry & Dashboard: `EveHiddenAdminPortalFragment` opens `EveAdminControlCenterActivity` directly with `/api/auth/me` re-verify; `ItemOptions` `"Admin"` popup, Smart Action Strip, search fix.
+  - Config & Maintenance UI: 4-row Hub + quiet `Advanced` (`App Updates`), removed `Change History`/`Notice Tone`/`+2h`/`Static Photo`, added bilingual reason chips and `"Auto-ends at <time>"`.
+  - Backend Maintenance: `/api/app-config` bypasses caches (`Cache-Control: no-store`); policy allowlist in `authMiddleware.ts` protects in-flight `attempt_sessions` & payment webhooks; strict 503.
+  - Android Resilience & Dashboard API: `adminDashboard.ts` adds `openReportsCount` + `appStatus`; active `EveTestPlayerFragment` never covered by maintenance; 0-10s expiry jitter & 503 sync.
+- **Admin Dashboard & Exam Detail Cleanup** (prior `main` batch):
   - Backend (`adminDashboard.ts`): removed retired autopilot/cron fields from dashboard & export, added `officialSyllabusUrl`/`syllabusHash`/`syllabusCheckedAt`, `pendingReviewTests`, and `appStatus`.
   - Control Center: dropped 2x2 KPI grid (`1010`), dead IDs, and redundant `loadLiveAppConfig()`; wired `pendingReviewTests`, `appStatus`, and direct search test routing.
   - Exam Detail: removed autopilot remnants, collapsed 4-row Readiness to `ID_SETUP_READINESS`, trimmed `TAB_SYLLABUS` & PDF sheet, and enforced per-tab lazy loading.

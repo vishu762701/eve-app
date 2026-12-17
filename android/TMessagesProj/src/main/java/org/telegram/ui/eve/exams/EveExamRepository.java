@@ -280,6 +280,7 @@ public final class EveExamRepository {
 
     private EveExamRepository() {
         this(new EveBackendClient(), null, true, null, null);
+        EveBackendClient.setMaintenanceSignalObserver(this::applyMaintenanceSignal);
     }
 
     EveExamRepository(
@@ -2046,6 +2047,27 @@ public final class EveExamRepository {
         }
     }
 
+    public void applyMaintenanceSignal(@Nullable EveBackendClient.MaintenanceSignal signal) {
+        if (signal == null) {
+            return;
+        }
+        EveBackendClient.AppConfigResult updated =
+                EveBackendClient.AppConfigResult.withMaintenanceSignal(cachedAppConfig, signal);
+        cachedAppConfig = updated;
+        lastAppConfigSuccessMs = 0L;
+        try {
+            storage().saveKvCache(EveStorage.KV_APP_CONFIG, updated.toJson().toString(), false);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static boolean isCachedMaintenanceExpired(@Nullable EveBackendClient.AppConfigResult cfg) {
+        if (cfg == null || !cfg.maintenanceMode || cfg.maintenanceEndAt <= 0L || cfg.serverTime <= 0L) {
+            return false;
+        }
+        return cfg.getAuthoritativeNowMs(android.os.SystemClock.elapsedRealtime()) >= cfg.maintenanceEndAt;
+    }
+
     public void fetchAppConfig(ApiCallback<EveBackendClient.AppConfigResult> callback) {
         fetchAppConfig(false, callback);
     }
@@ -2060,7 +2082,8 @@ public final class EveExamRepository {
             ApiCallback<EveBackendClient.AppConfigResult> callback) {
         EveBackendClient.AppConfigResult cached = cachedAppConfig;
         long now = System.currentTimeMillis();
-        if (!forceRefresh && cached != null && lastAppConfigSuccessMs > 0L
+        boolean countdownExpired = isCachedMaintenanceExpired(cached);
+        if (!forceRefresh && !countdownExpired && cached != null && lastAppConfigSuccessMs > 0L
                 && (now - lastAppConfigSuccessMs) < STARTUP_FRESHNESS_TTL_MS) {
             if (callback != null) {
                 if (postCallbackOnMainThread) {
@@ -2091,6 +2114,9 @@ public final class EveExamRepository {
                 EveBackendClient.AppConfigResult cfg = backendGateway.fetchPublicAppConfig();
                 cachedAppConfig = cfg;
                 if (cfg != null) {
+                    if (!cfg.maintenanceMode) {
+                        EveBackendClient.clearLastMaintenanceSignal();
+                    }
                     lastAppConfigSuccessMs = System.currentTimeMillis();
                     storage().saveKvCache(EveStorage.KV_APP_CONFIG, cfg.toJson().toString(), false);
                 }

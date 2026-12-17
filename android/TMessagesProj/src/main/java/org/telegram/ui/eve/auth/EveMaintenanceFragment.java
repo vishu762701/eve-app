@@ -72,6 +72,7 @@ public class EveMaintenanceFragment extends BaseFragment {
     private static final int VISUAL_EMOJI_SIZE_DP = 132;
     private static final long PREMIUM_EFFECT_SAFETY_TIMEOUT_MS = 6000L;
     static final long MAINTENANCE_POLL_INTERVAL_MS = 5000L;
+    static final long EXPIRY_RECHECK_JITTER_MAX_MS = 10_000L;
     private static final String PREFS_MAINT_VISUAL = "eve_maintenance_visual_prefs";
     private static final String KEY_LAST_PICKED_VISUAL = "last_picked_visual";
 
@@ -128,8 +129,14 @@ public class EveMaintenanceFragment extends BaseFragment {
     private TextView etaBadgeView;
     private TextView switchAccountButton;
     private TextView closePreviewButton;
+    private final java.util.Random expiryJitterRandom = new java.security.SecureRandom();
     private final Runnable countdownTicker = this::tickCountdown;
     private final Runnable pollTicker = this::pollMaintenanceStatus;
+    private final Runnable expiryRecheckRunnable = () -> {
+        if (!destroyed && !previewMode) {
+            recheckMaintenance();
+        }
+    };
     private final Runnable effectSafetyTimeoutRunnable = this::stopPremiumStickerEffect;
 
     public EveMaintenanceFragment(String maintenanceMessage, Runnable onResolved) {
@@ -677,6 +684,7 @@ public class EveMaintenanceFragment extends BaseFragment {
 
     private void bindEtaDisplay() {
         AndroidUtilities.cancelRunOnUIThread(countdownTicker);
+        AndroidUtilities.cancelRunOnUIThread(expiryRecheckRunnable);
         if (etaPillContainer == null || etaBadgeView == null || etaCountdownView == null) {
             return;
         }
@@ -815,7 +823,9 @@ public class EveMaintenanceFragment extends BaseFragment {
         if (remainingMs <= 0L) {
             if (!previewMode && !expiryRecheckTriggered) {
                 expiryRecheckTriggered = true;
-                recheckMaintenance();
+                long jitterMs = computeExpiryRecheckJitterMs(expiryJitterRandom);
+                AndroidUtilities.cancelRunOnUIThread(expiryRecheckRunnable);
+                AndroidUtilities.runOnUIThread(expiryRecheckRunnable, jitterMs);
             }
             return;
         }
@@ -1391,6 +1401,62 @@ public class EveMaintenanceFragment extends BaseFragment {
                 || !TextUtils.equals(nextStyle, maintenanceTimerStyle);
     }
 
+    public static long computeExpiryRecheckJitterMs(@Nullable java.util.Random rng) {
+        if (rng == null) {
+            return 0L;
+        }
+        return Math.max(0L, Math.min(EXPIRY_RECHECK_JITTER_MAX_MS, rng.nextInt((int) EXPIRY_RECHECK_JITTER_MAX_MS + 1)));
+    }
+
+    public static boolean isMaintenanceBlockedByActiveTest(@Nullable BaseFragment top) {
+        if (top instanceof org.telegram.ui.eve.exams.EveTestPlayerFragment
+                && !((org.telegram.ui.eve.exams.EveTestPlayerFragment) top).isAttemptFinished()) {
+            return true;
+        }
+        return org.telegram.ui.eve.exams.EveTestPlayerFragment.hasActiveAttemptInProgress();
+    }
+
+    public static boolean hasPendingAuthoritativeMaintenance() {
+        if (EveAdminConfig.isAdminAvailable()) {
+            return false;
+        }
+        EveBackendClient.AppConfigResult cfg = EveExamRepository.getInstance().getCachedAppConfig();
+        if (cfg != null && cfg.maintenanceMode && !EveExamRepository.isCachedMaintenanceExpired(cfg)) {
+            return true;
+        }
+        return EveBackendClient.getLastMaintenanceSignal() != null && (cfg == null || cfg.maintenanceMode);
+    }
+
+    public static void applyPendingMaintenanceIfNeeded(@Nullable org.telegram.ui.ActionBar.INavigationLayout layout) {
+        if (layout == null || !hasPendingAuthoritativeMaintenance()) {
+            return;
+        }
+        BaseFragment top = layout.getLastFragment();
+        if (isMaintenanceBlockedByActiveTest(top) || top instanceof EveMaintenanceFragment) {
+            return;
+        }
+        EveBackendClient.AppConfigResult cfg = EveExamRepository.getInstance().getCachedAppConfig();
+        EveBackendClient.MaintenanceSignal signal = EveBackendClient.getLastMaintenanceSignal();
+        String msg = (cfg != null && !TextUtils.isEmpty(cfg.maintenanceMessage))
+                ? cfg.maintenanceMessage
+                : (signal != null ? signal.message : "");
+        String eta = cfg != null ? cfg.maintenanceEta : (signal != null ? signal.eta : "");
+        String bannerType = cfg != null ? cfg.maintenanceBannerType : (signal != null ? signal.bannerType : "info");
+        String avatarUrl = cfg != null ? cfg.maintenanceAvatarUrl : "";
+        String avatarEmoji = cfg != null ? cfg.maintenanceAvatarEmoji : "";
+        long endAt = cfg != null && cfg.maintenanceEndAt > 0L
+                ? cfg.maintenanceEndAt
+                : (signal != null ? signal.endAt : 0L);
+        long serverNow = cfg != null && cfg.serverTime > 0L
+                ? cfg.serverTime
+                : (signal != null ? signal.serverNow : 0L);
+        String timerStyle = cfg != null
+                ? cfg.maintenanceTimerStyle
+                : (signal != null ? signal.maintenanceTimerStyle : "minimal_bold");
+        layout.presentFragment(new EveMaintenanceFragment(
+                msg, eta, bannerType, avatarUrl, avatarEmoji, endAt, serverNow, timerStyle, null));
+    }
+
     @Override
     public void onResume() {
         super.onResume();
@@ -1410,6 +1476,7 @@ public class EveMaintenanceFragment extends BaseFragment {
         resumed = false;
         stopPolling();
         AndroidUtilities.cancelRunOnUIThread(countdownTicker);
+        AndroidUtilities.cancelRunOnUIThread(expiryRecheckRunnable);
         stopPremiumStickerEffect();
         if (defaultLottieView != null) {
             defaultLottieView.stopAnimation();
@@ -1423,6 +1490,7 @@ public class EveMaintenanceFragment extends BaseFragment {
         resumed = false;
         stopPolling();
         AndroidUtilities.cancelRunOnUIThread(countdownTicker);
+        AndroidUtilities.cancelRunOnUIThread(expiryRecheckRunnable);
         stopPremiumStickerEffect();
         clearPreloadedTapEffect();
         if (defaultLottieView != null) {

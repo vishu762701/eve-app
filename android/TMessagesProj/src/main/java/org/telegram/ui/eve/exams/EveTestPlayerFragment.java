@@ -216,6 +216,17 @@ public class EveTestPlayerFragment extends BaseFragment {
         }
     }
 
+    private static volatile EveTestPlayerFragment activePlayerInstance;
+
+    public static boolean hasActiveAttemptInProgress() {
+        EveTestPlayerFragment active = activePlayerInstance;
+        return active != null && !active.destroyed && !active.finishedAttempt && !active.allQuestions.isEmpty();
+    }
+
+    public boolean isAttemptFinished() {
+        return destroyed || finishedAttempt;
+    }
+
     private boolean submitting = false;
     private boolean finishedAttempt = false;
     private volatile boolean destroyed = false;
@@ -903,6 +914,7 @@ public class EveTestPlayerFragment extends BaseFragment {
 
                 clientAttemptId = res.clientAttemptId != null ? res.clientAttemptId : "";
                 allQuestions = cleanQuestions;
+                activePlayerInstance = this;
                 timeLimitSeconds = Math.max(0, res.timeLimitSeconds);
                 remainingSeconds = res.remainingSeconds > 0 ? res.remainingSeconds : timeLimitSeconds;
                 timerAnchorElapsedMs = SystemClock.elapsedRealtime();
@@ -964,6 +976,9 @@ public class EveTestPlayerFragment extends BaseFragment {
                 return;
             }
             finishedAttempt = true;
+            if (activePlayerInstance == this) {
+                activePlayerInstance = null;
+            }
             openResultSafely(attemptResult);
         });
     }
@@ -1532,8 +1547,12 @@ public class EveTestPlayerFragment extends BaseFragment {
                 return;
             }
             finishedAttempt = true;
+            if (activePlayerInstance == this) {
+                activePlayerInstance = null;
+            }
             clearSavedDraft();
             openResultSafely(result);
+            org.telegram.ui.eve.auth.EveMaintenanceFragment.applyPendingMaintenanceIfNeeded(getParentLayout());
         });
     }
 
@@ -1568,6 +1587,9 @@ public class EveTestPlayerFragment extends BaseFragment {
                 saveDraftAnswers();
                 EveExamRepository.getInstance().pauseAttempt(attemptKey);
                 finishedAttempt = true;
+                if (activePlayerInstance == this) {
+                    activePlayerInstance = null;
+                }
                 finishFragment();
             } else if (which == 1) {
                 performSubmit(false);
@@ -1606,7 +1628,11 @@ public class EveTestPlayerFragment extends BaseFragment {
 
     @Override
     public void onFragmentDestroy() {
+        org.telegram.ui.ActionBar.INavigationLayout layout = getParentLayout();
         destroyed = true;
+        if (activePlayerInstance == this) {
+            activePlayerInstance = null;
+        }
         timerHandler.removeCallbacks(timerRunnable);
         if (!finishedAttempt && !allQuestions.isEmpty()) {
             recordCurrentQuestionTime();
@@ -1615,6 +1641,9 @@ public class EveTestPlayerFragment extends BaseFragment {
             EveExamRepository.getInstance().pauseAttempt(attemptKey);
         }
         super.onFragmentDestroy();
+        if (layout != null && !hasActiveAttemptInProgress()) {
+            org.telegram.ui.eve.auth.EveMaintenanceFragment.applyPendingMaintenanceIfNeeded(layout);
+        }
     }
 
     private String draftKey() {

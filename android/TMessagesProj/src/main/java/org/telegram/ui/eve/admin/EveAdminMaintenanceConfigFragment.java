@@ -33,14 +33,14 @@ import java.util.ArrayList;
 import java.util.Locale;
 
 /**
- * 7-row Telegram Settings hub for Maintenance & App Config:
- *   1. Maintenance
- *   2. App Updates
- *   3. Exam Publishing
- *   4. AI Test Factory
- *   5. Telegram Links
- *   6. Legal & App Copy
- *   7. Change History
+ * Clean Telegram Settings hub for Maintenance & App Config:
+ *   Primary:
+ *     1. Maintenance
+ *     2. Exam Publishing
+ *     3. Telegram Links
+ *     4. About
+ *   Advanced:
+ *     5. App Updates
  */
 public class EveAdminMaintenanceConfigFragment extends BaseFragment {
 
@@ -50,7 +50,6 @@ public class EveAdminMaintenanceConfigFragment extends BaseFragment {
     private static final int ID_HUB_PUBLISHING = 103;
     private static final int ID_HUB_TELEGRAM_LINKS = 105;
     private static final int ID_HUB_LEGAL_COPY = 106;
-    private static final int ID_HUB_CHANGE_HISTORY = 107;
 
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
     @Nullable
@@ -296,13 +295,13 @@ public class EveAdminMaintenanceConfigFragment extends BaseFragment {
             return;
         }
 
-        items.add(UItem.asHeader("App Control & Releases"));
+        items.add(UItem.asHeader("App & Configuration"));
         long nowMs = System.currentTimeMillis();
         boolean maintActive = isMaintenanceEffectivelyActive(config, nowMs);
         String maintSub;
         if (maintActive && config.maintenanceEndAt > nowMs) {
-            maintSub = "Active • " + formatRemainingCompact(config.maintenanceEndAt - nowMs)
-                    + " left • Ends " + EveAdminUiChrome.formatDateTime(config.maintenanceEndAt);
+            maintSub = "Active \u2022 " + formatRemainingCompact(config.maintenanceEndAt - nowMs)
+                    + " left \u2022 Auto-ends at " + EveAdminUiChrome.formatDateTime(config.maintenanceEndAt);
         } else if (maintActive) {
             maintSub = "Student access blocked";
         } else {
@@ -317,22 +316,12 @@ public class EveAdminMaintenanceConfigFragment extends BaseFragment {
                 maintSub,
                 maintActive ? "Active" : "Online"));
         items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_HUB_UPDATES,
-                IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
-                R.drawable.msg_download,
-                "App Updates",
-                "Latest v" + config.latestVersionCode + " • Minimum v" + config.minSupportedVersionCode,
-                "v" + config.latestVersionCode));
-        items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_HUB_PUBLISHING,
                 IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
                 R.drawable.msg_folders,
                 "Exam Publishing",
                 "Default publish mode for Inherit exams",
                 "live".equalsIgnoreCase(config.defaultPublishMode) ? "Live" : "Draft"));
-        items.add(UItem.asShadow(null));
-
-        items.add(UItem.asHeader("Services & Integrations"));
         String cleanSup = EveAdminConfigSubScreens.normalizeTelegramUsername(config.officialTelegramSupportUsername);
         String supSummary = !TextUtils.isEmpty(cleanSup) ? ("Support @" + cleanSup) : "Official support username";
         items.add(SettingsActivity.SettingCell.Factory.of(
@@ -342,9 +331,6 @@ public class EveAdminMaintenanceConfigFragment extends BaseFragment {
                 "Telegram Links",
                 supSummary,
                 !TextUtils.isEmpty(cleanSup) ? ("@" + cleanSup) : "Set"));
-        items.add(UItem.asShadow(null));
-
-        items.add(UItem.asHeader("Pages & Audit"));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_HUB_LEGAL_COPY,
                 IconBackgroundColors.BLUE_DEEP.top, IconBackgroundColors.BLUE_DEEP.bottom,
@@ -352,18 +338,17 @@ public class EveAdminMaintenanceConfigFragment extends BaseFragment {
                 "About",
                 "About EVE, Privacy Policy & Terms of Service",
                 "Open"));
-        if (EveAdminUiChrome.hasAnyCachedAdminRight(
-                EveAdminModels.RIGHT_VIEW_ANALYTICS_LOGS,
-                EveAdminModels.RIGHT_MANAGE_CONFIG)) {
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_HUB_CHANGE_HISTORY,
-                    IconBackgroundColors.GRAY.top, IconBackgroundColors.GRAY.bottom,
-                    R.drawable.msg_log,
-                    "Change History",
-                    "Audit log of configuration edits",
-                    "View"));
-        }
         items.add(UItem.asShadow(null));
+
+        items.add(UItem.asHeader("Advanced"));
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_HUB_UPDATES,
+                IconBackgroundColors.GRAY.top, IconBackgroundColors.GRAY.bottom,
+                R.drawable.msg_download,
+                "App Updates",
+                "Force update & supported app version targets",
+                null));
+        items.add(UItem.asShadow("Changes are recorded in the admin audit log."));
     }
 
     private void onClick(UItem item, View view, int pos, float x, float y) {
@@ -379,12 +364,6 @@ public class EveAdminMaintenanceConfigFragment extends BaseFragment {
             EveAdminUiChrome.safePresentFragment(this, new EveAdminConfigSubScreens.TelegramLinksSubFragment(config, this::onSubConfigSaved));
         } else if (item.id == ID_HUB_LEGAL_COPY) {
             EveAdminUiChrome.safePresentFragment(this, new EveAdminConfigSubScreens.LegalCopyHubSubFragment());
-        } else if (item.id == ID_HUB_CHANGE_HISTORY) {
-            if (EveAdminUiChrome.hasAnyCachedAdminRight(
-                    EveAdminModels.RIGHT_VIEW_ANALYTICS_LOGS,
-                    EveAdminModels.RIGHT_MANAGE_CONFIG)) {
-                EveAdminUiChrome.safePresentFragment(this, new EveAdminAuditLogFragment(true));
-            }
         }
     }
 

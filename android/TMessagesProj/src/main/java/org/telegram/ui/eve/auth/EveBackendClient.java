@@ -79,10 +79,55 @@ public final class EveBackendClient {
         void onMaintenanceDetected(String message);
     }
 
+    public interface MaintenanceSignalObserver {
+        void onMaintenanceSignal(MaintenanceSignal signal);
+    }
+
+    public static final class MaintenanceSignal {
+        public final String message;
+        public final String eta;
+        public final long endAt;
+        public final long serverNow;
+        public final String bannerType;
+        public final String maintenanceTimerStyle;
+        public final long receivedElapsedMs;
+
+        public MaintenanceSignal(
+                String message,
+                String eta,
+                long endAt,
+                long serverNow,
+                String bannerType,
+                String maintenanceTimerStyle,
+                long receivedElapsedMs) {
+            this.message = message != null ? message : "";
+            this.eta = eta != null ? eta.trim() : "";
+            this.endAt = Math.max(0L, endAt);
+            this.serverNow = Math.max(0L, serverNow);
+            this.bannerType = "warning".equalsIgnoreCase(bannerType) ? "warning" : "info";
+            this.maintenanceTimerStyle = normalizeMaintenanceTimerStyle(maintenanceTimerStyle);
+            this.receivedElapsedMs = receivedElapsedMs;
+        }
+    }
+
     private static volatile MaintenanceSignalListener maintenanceSignalListener;
+    private static volatile MaintenanceSignalObserver maintenanceSignalObserver;
+    private static volatile MaintenanceSignal lastMaintenanceSignal;
 
     public static void setMaintenanceSignalListener(MaintenanceSignalListener listener) {
         maintenanceSignalListener = listener;
+    }
+
+    public static void setMaintenanceSignalObserver(MaintenanceSignalObserver observer) {
+        maintenanceSignalObserver = observer;
+    }
+
+    public static MaintenanceSignal getLastMaintenanceSignal() {
+        return lastMaintenanceSignal;
+    }
+
+    public static void clearLastMaintenanceSignal() {
+        lastMaintenanceSignal = null;
     }
 
     public static String normalizeMaintenanceTimerStyle(String raw) {
@@ -453,6 +498,50 @@ public final class EveBackendClient {
         public long getAuthoritativeNowMs(long currentElapsedMs) {
             long delta = Math.max(0L, currentElapsedMs - fetchedElapsedMs);
             return serverTime + delta;
+        }
+
+        public static AppConfigResult withMaintenanceSignal(AppConfigResult prev, MaintenanceSignal signal) {
+            if (signal == null) {
+                return prev;
+            }
+            AppConfigResult base = prev != null
+                    ? prev
+                    : new AppConfigResult(false, "", 1, "draft", "Announcements", "", "", "", "gemini", "", "");
+            long effectiveServerNow = signal.serverNow > 0L ? signal.serverNow : base.serverTime;
+            boolean hasOffset = signal.serverNow > 0L || base.hasClockOffset;
+            long offsetMs = signal.serverNow > 0L
+                    ? computeClockOffsetMs(signal.serverNow, System.currentTimeMillis())
+                    : base.clockOffsetMs;
+            long effectiveElapsed = signal.serverNow > 0L ? signal.receivedElapsedMs : base.fetchedElapsedMs;
+            return new AppConfigResult(
+                    true,
+                    !signal.message.isEmpty() ? signal.message : base.maintenanceMessage,
+                    !signal.eta.isEmpty() ? signal.eta : base.maintenanceEta,
+                    base.maintenanceStartAt,
+                    signal.endAt > 0L ? signal.endAt : base.maintenanceEndAt,
+                    signal.bannerType,
+                    base.maintenanceAdminBypass,
+                    base.minSupportedVersionCode,
+                    base.latestVersionCode,
+                    base.updateUrl,
+                    base.updateMessage,
+                    base.defaultPublishMode,
+                    base.announcementChannelName,
+                    base.announcementChannelAvatarUrl,
+                    base.announcementChannelAvatarEmoji,
+                    base.officialTelegramChannelUsername,
+                    base.officialTelegramSupportUsername,
+                    base.aiProvider,
+                    base.aiModel,
+                    base.leaderboardTheme,
+                    base.maintenanceAvatarUrl,
+                    base.maintenanceAvatarEmoji,
+                    base.maintenanceAvatarPool,
+                    effectiveServerNow,
+                    offsetMs,
+                    hasOffset,
+                    effectiveElapsed,
+                    signal.maintenanceTimerStyle);
         }
 
         private static String etaTrimStatic(String s) {
@@ -1137,12 +1226,8 @@ public final class EveBackendClient {
                 throw new BackendException(401, path, serverCode.isEmpty() ? "AUTH_REQUIRED" : serverCode,
                         ErrorKind.UNAUTHORIZED, errMsg.isEmpty() ? "Authentication expired." : errMsg);
             }
-            if (code == 503 && ("MAINTENANCE_MODE".equalsIgnoreCase(serverCode) || "MAINTENANCE_ACTIVE".equalsIgnoreCase(serverCode))) {
-                String maintMsg = parsedErr != null
-                        ? optCleanString(parsedErr, "maintenanceMessage", errMsg)
-                        : errMsg;
-                notifyMaintenanceDetected(maintMsg);
-                throw new BackendException(503, path, serverCode.isEmpty() ? "MAINTENANCE_ACTIVE" : serverCode, ErrorKind.MAINTENANCE_MODE, maintMsg, maintMsg);
+            if (code == 503 && isMaintenance503Code(serverCode)) {
+                throw handleMaintenance503(path, serverCode, parsedErr);
             }
             if (errMsg.isEmpty()) errMsg = "Upload failed (" + code + ").";
             throw new BackendException(code, path, serverCode, ErrorKind.CLIENT_BAD_REQUEST, errMsg);
@@ -1240,13 +1325,8 @@ public final class EveBackendClient {
                     : "Request rejected (" + response.statusCode + ").";
             throw new BackendException(response.statusCode, path, serverCode, ErrorKind.CLIENT_BAD_REQUEST, err);
         }
-        if (response.statusCode == 503 && ("MAINTENANCE_MODE".equalsIgnoreCase(serverCode) || "MAINTENANCE_ACTIVE".equalsIgnoreCase(serverCode))) {
-            String fallbackMsg = "Eve Mock Test is currently undergoing scheduled maintenance. Please check back shortly.";
-            String err = parsed != null
-                    ? optCleanString(parsed, "maintenanceMessage", optCleanString(parsed, "error", fallbackMsg))
-                    : fallbackMsg;
-            notifyMaintenanceDetected(err);
-            throw new BackendException(503, path, serverCode.isEmpty() ? "MAINTENANCE_ACTIVE" : serverCode, ErrorKind.MAINTENANCE_MODE, err, err);
+        if (response.statusCode == 503 && isMaintenance503Code(serverCode)) {
+            throw handleMaintenance503(path, serverCode, parsed);
         }
         if (response.statusCode < 200 || response.statusCode >= 300) {
             String err = parsed != null
@@ -1265,11 +1345,42 @@ public final class EveBackendClient {
         return parsed;
     }
 
-    private static void notifyMaintenanceDetected(String message) {
+    public static boolean isMaintenance503Code(String serverCode) {
+        return "MAINTENANCE_MODE".equalsIgnoreCase(serverCode) || "MAINTENANCE_ACTIVE".equalsIgnoreCase(serverCode);
+    }
+
+    static BackendException handleMaintenance503(String path, String serverCode, JSONObject parsed) {
+        String fallbackMsg = "Eve Mock Test is currently undergoing scheduled maintenance. Please check back shortly.";
+        String msg = parsed != null
+                ? optCleanString(parsed, "maintenanceMessage", optCleanString(parsed, "error", fallbackMsg))
+                : fallbackMsg;
+        String eta = parsed != null ? optCleanString(parsed, "eta", optCleanString(parsed, "maintenanceEta", "")) : "";
+        long endAt = parsed != null ? (parsed.has("endAt") ? parsed.optLong("endAt", 0L) : parsed.optLong("maintenanceEndAt", 0L)) : 0L;
+        long serverNow = parsed != null ? (parsed.has("serverNow") ? parsed.optLong("serverNow", 0L) : parsed.optLong("serverTime", 0L)) : 0L;
+        String bannerType = parsed != null ? optCleanString(parsed, "bannerType", optCleanString(parsed, "maintenanceBannerType", "info")) : "info";
+        String timerStyle = parsed != null ? optCleanString(parsed, "maintenanceTimerStyle", "minimal_bold") : "minimal_bold";
+        MaintenanceSignal signal = new MaintenanceSignal(msg, eta, endAt, serverNow, bannerType, timerStyle, android.os.SystemClock.elapsedRealtime());
+        notifyMaintenanceDetected(signal);
+        String resolvedCode = (serverCode == null || serverCode.trim().isEmpty()) ? "MAINTENANCE_ACTIVE" : serverCode;
+        return new BackendException(503, path, resolvedCode, ErrorKind.MAINTENANCE_MODE, msg, msg);
+    }
+
+    private static void notifyMaintenanceDetected(MaintenanceSignal signal) {
+        if (signal == null) {
+            return;
+        }
+        lastMaintenanceSignal = signal;
+        MaintenanceSignalObserver observer = maintenanceSignalObserver;
+        if (observer != null) {
+            try {
+                observer.onMaintenanceSignal(signal);
+            } catch (Throwable ignored) {
+            }
+        }
         MaintenanceSignalListener listener = maintenanceSignalListener;
         if (listener != null) {
             try {
-                listener.onMaintenanceDetected(message != null ? message : "");
+                listener.onMaintenanceDetected(signal.message);
             } catch (Throwable ignored) {
             }
         }

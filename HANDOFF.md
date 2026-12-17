@@ -1,6 +1,6 @@
 # EVE App Handoff (Authoritative Base = `android/` & `backend/`)
-- **Branch**: `main` — **Admin Dashboard & Exam Detail Cleanup Complete (Telegram-Native, Zero-Bloat)**.
-- **Latest Cleanup**: Removed retired autopilot fields from `adminDashboard.ts` (added `pendingReviewTests`, `appStatus`, `officialSyllabusUrl`/`syllabusHash`/`syllabusCheckedAt`); removed custom 2x2 KPI card, dead IDs, and redundant `loadLiveAppConfig()` from `EveAdminControlCenterActivity`; collapsed Exam Detail readiness, trimmed `TAB_SYLLABUS`/PDF sheet, and enforced per-tab lazy loading.
-- **Mission 2 (`b607ec08`..`b8ccd6ec`)**: Reorganised `EveAdminExamDetailFragment` into 3 tabs (`Tests` | `Syllabus` | `Settings`), added Status row + hide confirm, Telegram Readiness/Health cells, Draft sub-exam badges, exam-scoped `EveAdminGeneratedTestsReviewFragment`, and per-row RBAC gating.
-- **Mission 1 (`e1234496`..`ec11312f`, CI `49970702774`)**: Enforced exam visibility across backend (`exams`, `generatedTests`, `sync`, `attempts`, `publishMode`, `edgeCache`), Android student catalog, and 3-tab `EveAdminExamsFragment`.
-- **Next for Owner**: Proceed to Phase 4 (EVE Remote MCP enhancements) and run `Deploy Eve Worker & Apply D1 Migrations` manually when ready to roll out backend updates.
+- **Branch**: `main` — **Pack 1 Admin Panel & Global Maintenance Rebuild/Hardening Complete**.
+- **Pack 1 Highlights**: Direct Hidden Admin Entry with `/api/auth/me` re-verify, `ItemOptions` `"Admin"` menu, Smart Action Strip, exact search `testId` open, 4+1 Hub + clean `MaintenanceSubFragment` + bilingual chips, primary-D1 uncached `/api/app-config`, policy allowlist protecting in-flight attempts & payments, strict `MAINTENANCE_ACTIVE` 503 contract, and `EveTestPlayerFragment` protection.
+- **Prior Batch**: Removed retired autopilot fields from `adminDashboard.ts`, KPI grid, and Exam Detail readiness/tab bloat.
+- **Mission 2 (`b607ec08`..`b8ccd6ec`)**: Reorganised `EveAdminExamDetailFragment` into 3 tabs (`Tests` | `Syllabus` | `Settings`), Status row + hide confirm, RBAC gating, exam-scoped review queue.
+- **Next for Owner**: Verify Pack 1 on Android device (`Deploy Eve Worker & Apply D1 Migrations` manually for Worker updates) and proceed to next Pack.
