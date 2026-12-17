@@ -227,6 +227,10 @@ public class EveTestPlayerFragment extends BaseFragment {
         return destroyed || finishedAttempt;
     }
 
+    public boolean isAttemptActive() {
+        return !destroyed && !finishedAttempt && !allQuestions.isEmpty();
+    }
+
     private boolean submitting = false;
     private boolean finishedAttempt = false;
     private volatile boolean destroyed = false;

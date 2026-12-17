@@ -1410,7 +1410,7 @@ public class EveMaintenanceFragment extends BaseFragment {
 
     public static boolean isMaintenanceBlockedByActiveTest(@Nullable BaseFragment top) {
         if (top instanceof org.telegram.ui.eve.exams.EveTestPlayerFragment
-                && !((org.telegram.ui.eve.exams.EveTestPlayerFragment) top).isAttemptFinished()) {
+                && ((org.telegram.ui.eve.exams.EveTestPlayerFragment) top).isAttemptActive()) {
             return true;
         }
         return org.telegram.ui.eve.exams.EveTestPlayerFragment.hasActiveAttemptInProgress();

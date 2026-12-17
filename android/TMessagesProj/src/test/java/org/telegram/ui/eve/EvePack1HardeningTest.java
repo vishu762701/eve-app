@@ -418,9 +418,15 @@ public class EvePack1HardeningTest {
             // Verify bilingual quick reason chips exist and +2h chip is removed inside rendered views
             List<String> chipTexts = new ArrayList<>();
             collectTextViews(root, chipTexts);
+            for (UItem item : maintItems) {
+                if (item != null && item.view != null) {
+                    collectTextViews(item.view, chipTexts);
+                }
+            }
             assertTrue("Server Upgrade quick preset must exist", chipTexts.contains("Server Upgrade"));
             assertTrue("Database Maintenance quick preset must exist", chipTexts.contains("Database Maintenance"));
             assertTrue("Quick Bug Fix quick preset must exist", chipTexts.contains("Quick Bug Fix"));
+            assertTrue("+15m preset chip must exist", chipTexts.contains("+15m"));
             assertFalse("+2h preset chip must be removed", chipTexts.contains("+2h"));
         } finally {
             maintSub.onFragmentDestroy();
