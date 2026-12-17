@@ -58,6 +58,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.BooleanSupplier;
 
 /**
  * Clean Exam / Sub-Exam Management Workspace:
@@ -2240,31 +2241,79 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     }
 
     private void confirmSafeDeleteExam() {
+        if (exam == null) return;
+        promptSafeDeleteExam(
+                this,
+                repo,
+                exam,
+                childSubExams != null ? childSubExams.size() : 0,
+                () -> destroyed,
+                () -> {
+                    if (onExamMutated != null) {
+                        onExamMutated.run();
+                    }
+                    finishFragment();
+                });
+    }
+
+    public static void promptSafeDeleteExam(
+            @NonNull BaseFragment fragment,
+            @NonNull EveAdminRepository repo,
+            @NonNull EveAdminModels.AdminExamItem exam,
+            int fallbackSubExamCount,
+            @NonNull BooleanSupplier isDestroyed,
+            @NonNull Runnable onDeleted) {
+        if (fragment == null || repo == null || exam == null) return;
+        final boolean fallbackLive = !exam.isPaused() && !exam.isDraft() && !exam.isArchived();
         EveAdminRepository.ResultCallback<JSONObject> cb = new EveAdminRepository.ResultCallback<JSONObject>() {
             @Override
             public void onSuccess(JSONObject data) {
                 showDeleteExamConfirmDialog(
+                        fragment,
+                        repo,
+                        exam,
                         data != null ? data.optInt("attemptCount", 0) : 0,
                         data != null ? data.optInt("testCount", 0) : 0,
                         data != null ? data.optInt("questionCount", 0) : 0,
-                        data != null ? data.optInt("subExams", 0) : 0,
-                        data != null ? data.optBoolean("isLive", !exam.isPaused() && !exam.isArchived()) : (!exam.isPaused() && !exam.isArchived()));
+                        data != null ? data.optInt("subExams", fallbackSubExamCount) : fallbackSubExamCount,
+                        data != null ? data.optBoolean("isLive", fallbackLive) : fallbackLive,
+                        isDestroyed,
+                        onDeleted);
             }
 
             @Override
             public void onError(String message, int httpStatus) {
                 EveErrorReporter.reportAsyncFailure("EveAdminExamDetailFragment", "fetchExamDeletionInfo", message, httpStatus);
-                showDeleteExamConfirmDialog(0, 0, 0, childSubExams != null ? childSubExams.size() : 0,
-                        !exam.isPaused() && !exam.isArchived());
+                showDeleteExamConfirmDialog(
+                        fragment,
+                        repo,
+                        exam,
+                        0,
+                        0,
+                        0,
+                        fallbackSubExamCount,
+                        fallbackLive,
+                        isDestroyed,
+                        onDeleted);
             }
         };
         repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.fetchExamDeletionInfo(token, exam.id)));
     }
 
-    private void showDeleteExamConfirmDialog(int attempts, int tests, int questions, int subExams, boolean isLive) {
-        Activity act = getParentActivity();
-        if (act == null || destroyed) return;
-        Theme.ResourcesProvider rp = getResourceProvider();
+    private static void showDeleteExamConfirmDialog(
+            @NonNull BaseFragment fragment,
+            @NonNull EveAdminRepository repo,
+            @NonNull EveAdminModels.AdminExamItem exam,
+            int attempts,
+            int tests,
+            int questions,
+            int subExams,
+            boolean isLive,
+            @NonNull BooleanSupplier isDestroyed,
+            @NonNull Runnable onDeleted) {
+        Activity act = fragment.getParentActivity();
+        if (act == null || isDestroyed.getAsBoolean()) return;
+        Theme.ResourcesProvider rp = fragment.getResourceProvider();
         String safeName = EveAnimatedEmojiHelper.stripMarkupToPlainText(exam.examName).trim();
 
         LinearLayout container = new LinearLayout(act);
@@ -2301,7 +2350,8 @@ public class EveAdminExamDetailFragment extends BaseFragment {
         AlertDialog dialog = new AlertDialog.Builder(act, rp)
                 .setTitle("Permanently Delete Exam?")
                 .setView(container)
-                .setPositiveButton("Delete Forever", (d, w) -> executeDeleteExam())
+                .setPositiveButton("Delete Forever", (d, w) ->
+                        executeSafeDeleteExam(fragment, repo, exam, isDestroyed, onDeleted))
                 .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
                 .makeRed(AlertDialog.BUTTON_POSITIVE)
                 .create();
@@ -2326,26 +2376,31 @@ public class EveAdminExamDetailFragment extends BaseFragment {
             });
         });
         dialog.setOnDismissListener(d -> AndroidUtilities.hideKeyboard(confirmInput));
-        showDialog(dialog);
+        fragment.showDialog(dialog);
     }
 
-    private void executeDeleteExam() {
+    private static void executeSafeDeleteExam(
+            @NonNull BaseFragment fragment,
+            @NonNull EveAdminRepository repo,
+            @NonNull EveAdminModels.AdminExamItem exam,
+            @NonNull BooleanSupplier isDestroyed,
+            @NonNull Runnable onDeleted) {
         EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
             @Override
             public void onSuccess(Void data) {
+                if (isDestroyed.getAsBoolean()) return;
                 repo.invalidateCache();
-                BulletinFactory.of(EveAdminExamDetailFragment.this)
+                BulletinFactory.of(fragment)
                         .createSimpleBulletin(R.raw.ic_delete,
                                 "Deleted " + EveAnimatedEmojiHelper.stripMarkupToPlainText(exam.examName)).show();
-                if (onExamMutated != null) {
-                    onExamMutated.run();
-                }
-                finishFragment();
+                onDeleted.run();
             }
 
             @Override
             public void onError(String message, int httpStatus) {
-                BulletinFactory.of(EveAdminExamDetailFragment.this).createErrorBulletin(message).show();
+                if (isDestroyed.getAsBoolean()) return;
+                BulletinFactory.of(fragment)
+                        .createErrorBulletin(message != null ? message : "Delete failed.").show();
             }
         };
         repo.runWithAdminToken(cb, token -> {

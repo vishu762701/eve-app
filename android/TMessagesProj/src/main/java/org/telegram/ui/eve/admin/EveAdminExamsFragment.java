@@ -3,36 +3,27 @@ package org.telegram.ui.eve.admin;
 import static org.telegram.messenger.AndroidUtilities.dp;
 
 import android.content.Context;
-import android.view.Gravity;
 import android.view.View;
-import android.view.ViewGroup;
 import android.widget.EditText;
-import android.widget.FrameLayout;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
-import org.telegram.messenger.AndroidUtilities;
-import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.ActionBarMenuItem;
-import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
 import org.telegram.ui.ActionBar.SimpleActionBarMenuItem;
-import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.IconBackgroundColors;
 import org.telegram.ui.Components.ItemOptions;
-import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.StickerEmptyView;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalRecyclerView;
-import org.telegram.ui.Components.ViewPagerFixed;
 import org.telegram.ui.SettingsActivity;
 import org.telegram.ui.eve.exams.EveExamModels;
 import org.telegram.ui.eve.exams.EveExamTestsFragment;
@@ -49,13 +40,15 @@ import java.util.Set;
 
 /**
  * Edge-to-Edge Exam Directory for EVE Admin Control Center.
- * Supports 0ms SWR cache open, 2-tab status filter (Active | Drafts & Archived),
- * at-a-glance health signals, Smart Sort, Multi-Select Bulk Actions, Clone, and drag-to-reorder.
+ * Supports 0ms SWR cache open, 3-tab status filter (Live | Hidden | Archived),
+ * parent-annotated sub-exams in Hidden & Archived tabs, Smart Sort,
+ * Multi-Select Bulk Actions, Clone, and drag-to-reorder in Live tab.
  */
 public class EveAdminExamsFragment extends BaseFragment {
 
-    public static final int TAB_ACTIVE = 0;
-    public static final int TAB_DRAFTS_ARCHIVED = 1;
+    public static final int TAB_LIVE = 0;
+    public static final int TAB_HIDDEN = 1;
+    public static final int TAB_ARCHIVED = 2;
 
     private static final int MENU_SEARCH = 1;
     private static final int MENU_ADD = 3;
@@ -63,7 +56,6 @@ public class EveAdminExamsFragment extends BaseFragment {
     private static final int SUB_SORT = 41;
     private static final int SUB_REORDER = 42;
     private static final int SUB_MULTI_SELECT = 43;
-    private static final int SUB_FRESHNESS = 44;
 
     private static final int ACTION_BULK_LIVE = 51;
     private static final int ACTION_BULK_PAUSE = 52;
@@ -91,7 +83,7 @@ public class EveAdminExamsFragment extends BaseFragment {
     private boolean destroyed = false;
     private boolean reorderMode = false;
     private boolean selectionMode = false;
-    private int statusFilter = TAB_ACTIVE;
+    private int statusFilter = TAB_LIVE;
     private int sortMode = SORT_MANUAL;
     private boolean forbidden = false;
     private String errorText = "";
@@ -100,6 +92,7 @@ public class EveAdminExamsFragment extends BaseFragment {
 
     private List<EveAdminModels.AdminExamItem> exams = Collections.emptyList();
     private final List<EveAdminModels.AdminExamItem> filteredExams = new ArrayList<>();
+    private final Map<String, String> parentNameById = new HashMap<>();
     private List<EveAdminModels.AdminGeneratedTestItem> generatedTests = Collections.emptyList();
     private final EveAdminUiChrome.AutoSyncController autoSync = new EveAdminUiChrome.AutoSyncController(this::reload);
     private final EveAdminUiChrome.TransitionRefreshGate initialRefreshGate =
@@ -131,26 +124,6 @@ public class EveAdminExamsFragment extends BaseFragment {
 
     private boolean canManageExams() {
         return EveAdminUiChrome.hasCachedAdminRight(EveAdminModels.RIGHT_MANAGE_EXAMS);
-    }
-
-    private boolean canViewFreshness() {
-        return EveAdminUiChrome.hasAnyCachedAdminRight(
-                EveAdminModels.RIGHT_MANAGE_EXAMS,
-                EveAdminModels.RIGHT_MANAGE_QUESTIONS);
-    }
-
-    private boolean canOpenMockTests() {
-        return EveAdminUiChrome.hasAnyCachedAdminRight(
-                EveAdminModels.RIGHT_MANAGE_EXAMS,
-                EveAdminModels.RIGHT_MANAGE_GENERATED_TESTS);
-    }
-
-    private boolean canOpenTopics() {
-        return EveAdminUiChrome.hasAnyCachedAdminRight(
-                EveAdminModels.RIGHT_MANAGE_EXAMS,
-                EveAdminModels.RIGHT_MANAGE_SYLLABUS,
-                EveAdminModels.RIGHT_MANAGE_GENERATED_TESTS,
-                EveAdminModels.RIGHT_MANAGE_QUESTIONS);
     }
 
     @Override
@@ -262,8 +235,6 @@ public class EveAdminExamsFragment extends BaseFragment {
                             if (canManageExams()) toggleReorderMode(!reorderMode);
                         } else if (id == SUB_MULTI_SELECT) {
                             if (canManageExams()) startMultiSelectMode(null);
-                        } else if (id == SUB_FRESHNESS) {
-                            if (canViewFreshness()) openFreshnessPicker();
                         } else if (id == ACTION_BULK_LIVE) {
                             if (canManageExams()) applyBulkPublishMode("live");
                         } else if (id == ACTION_BULK_PAUSE) {
@@ -282,7 +253,6 @@ public class EveAdminExamsFragment extends BaseFragment {
                 }
         );
         final boolean allowManageExams = canManageExams();
-        final boolean allowFreshness = canViewFreshness();
         listView = chrome.listView;
         listView.setReorderLongPressEnabled(allowManageExams);
         if (allowManageExams) {
@@ -293,10 +263,10 @@ public class EveAdminExamsFragment extends BaseFragment {
                 chrome,
                 simpleActionBar,
                 getResourceProvider(),
-                new String[]{"Active", "Drafts & Archived"},
+                new String[]{"Live", "Hidden", "Archived"},
                 statusFilter,
                 page -> {
-                    if (page != null && page >= TAB_ACTIVE && page <= TAB_DRAFTS_ARCHIVED && statusFilter != page) {
+                    if (page != null && page >= TAB_LIVE && page <= TAB_ARCHIVED && statusFilter != page) {
                         if (reorderMode) toggleReorderMode(false);
                         statusFilter = page;
                         applyFilter();
@@ -351,9 +321,6 @@ public class EveAdminExamsFragment extends BaseFragment {
                 reorderSubItem = moreMenuItem.addSubItem(SUB_REORDER, R.drawable.msg_list, "Reorder Exams");
                 moreMenuItem.addSubItem(SUB_MULTI_SELECT, R.drawable.msg_select, "Select Multiple");
             }
-            if (allowFreshness) {
-                moreMenuItem.addSubItem(SUB_FRESHNESS, R.drawable.msg_stats, "Question Freshness");
-            }
         }
 
         applyFilter();
@@ -392,9 +359,9 @@ public class EveAdminExamsFragment extends BaseFragment {
     }
 
     private void toggleReorderMode(boolean enable) {
-        if (enable && (!searchQuery.trim().isEmpty() || statusFilter != TAB_ACTIVE || sortMode != SORT_MANUAL || filteredExams.size() < 2)) {
+        if (enable && (!searchQuery.trim().isEmpty() || statusFilter != TAB_LIVE || sortMode != SORT_MANUAL || filteredExams.size() < 2)) {
             BulletinFactory.of(this).createSimpleBulletin(
-                    R.raw.info, "Clear search, switch to Active tab & Manual Order to reorder.").show();
+                    R.raw.info, "Clear search, switch to Live tab & Manual Order to reorder.").show();
             return;
         }
         if (enable && selectionMode) {
@@ -451,30 +418,55 @@ public class EveAdminExamsFragment extends BaseFragment {
     }
 
     public static boolean matchesStatusFilter(@NonNull EveAdminModels.AdminExamItem exam, int filter) {
-        if (filter == TAB_ACTIVE) {
-            return !exam.isDraft() && !exam.isArchived();
+        if (filter == TAB_LIVE) {
+            return !exam.isPaused() && !exam.isDraft() && !exam.isArchived();
         }
-        if (filter == TAB_DRAFTS_ARCHIVED) {
-            return exam.isDraft() || exam.isArchived();
+        if (filter == TAB_HIDDEN) {
+            return exam.isDraft() || exam.isPaused();
+        }
+        if (filter == TAB_ARCHIVED) {
+            return exam.isArchived();
         }
         return true;
     }
 
+    public static boolean shouldIncludeExamInDirectory(
+            @NonNull EveAdminModels.AdminExamItem exam,
+            int filter,
+            @Nullable String query) {
+        if (!matchesStatusFilter(exam, filter)) {
+            return false;
+        }
+        boolean hasQuery = query != null && !query.trim().isEmpty();
+        if (hasQuery || filter == TAB_HIDDEN || filter == TAB_ARCHIVED) {
+            return true;
+        }
+        return exam.parentExamId.trim().isEmpty();
+    }
+
     private void applyFilter() {
         filteredExams.clear();
+        parentNameById.clear();
+        for (EveAdminModels.AdminExamItem exam : exams) {
+            if (exam == null || exam.id.trim().isEmpty()) continue;
+            String plain = EveAnimatedEmojiHelper.stripMarkupToPlainText(exam.examName).trim();
+            if (!plain.isEmpty()) {
+                parentNameById.put(exam.id.trim(), plain);
+            }
+        }
         String q = searchQuery != null ? searchQuery.trim().toLowerCase(Locale.US) : "";
         for (EveAdminModels.AdminExamItem exam : exams) {
-            boolean isTopLevel = exam.parentExamId.trim().isEmpty();
-            if (!matchesStatusFilter(exam, statusFilter)) continue;
+            if (exam == null || !shouldIncludeExamInDirectory(exam, statusFilter, q)) continue;
             if (q.isEmpty()) {
-                if (isTopLevel) {
-                    filteredExams.add(exam);
-                }
+                filteredExams.add(exam);
             } else {
                 String plainName = EveAnimatedEmojiHelper.stripMarkupToPlainText(exam.examName).toLowerCase(Locale.US);
+                String parentId = exam.parentExamId.trim();
+                String parentName = !parentId.isEmpty() ? parentNameById.get(parentId) : null;
                 if (plainName.contains(q)
                         || exam.examName.toLowerCase(Locale.US).contains(q)
-                        || exam.category.toLowerCase(Locale.US).contains(q)) {
+                        || exam.category.toLowerCase(Locale.US).contains(q)
+                        || (parentName != null && parentName.toLowerCase(Locale.US).contains(q))) {
                     filteredExams.add(exam);
                 }
             }
@@ -495,7 +487,7 @@ public class EveAdminExamsFragment extends BaseFragment {
             moreMenuItem.setVisibility(exams.isEmpty() ? View.GONE : View.VISIBLE);
         }
         if (reorderSubItem != null) {
-            boolean canReorder = q.isEmpty() && statusFilter == TAB_ACTIVE && sortMode == SORT_MANUAL && filteredExams.size() > 1;
+            boolean canReorder = q.isEmpty() && statusFilter == TAB_LIVE && sortMode == SORT_MANUAL && filteredExams.size() > 1;
             reorderSubItem.setVisibility(canReorder || reorderMode ? View.VISIBLE : View.GONE);
         }
         if (pinnedTabs != null) {
@@ -585,13 +577,28 @@ public class EveAdminExamsFragment extends BaseFragment {
             int subCount,
             int testCount,
             int topicCount) {
+        return buildExamRowSubtitle(exam, subCount, testCount, topicCount, null);
+    }
+
+    @NonNull
+    public static String buildExamRowSubtitle(
+            @NonNull EveAdminModels.AdminExamItem exam,
+            int subCount,
+            int testCount,
+            int topicCount,
+            @Nullable String parentName) {
         if (subCount > 0) {
             return subCount + (subCount == 1 ? " sub-exam" : " sub-exams")
                     + " \u2022 " + testCount + (testCount == 1 ? " test" : " tests");
         }
         StringBuilder sub = new StringBuilder();
         if (!exam.parentExamId.trim().isEmpty()) {
-            sub.append("Sub-exam \u2022 ");
+            String cleanParent = parentName != null ? parentName.trim() : "";
+            if (!cleanParent.isEmpty()) {
+                sub.append("Under ").append(cleanParent).append(" \u2022 ");
+            } else {
+                sub.append("Sub-exam \u2022 ");
+            }
         }
         sub.append(testCount).append(testCount == 1 ? " test" : " tests");
         if (topicCount >= 0) {
@@ -720,7 +727,9 @@ public class EveAdminExamsFragment extends BaseFragment {
                 statusLabel = "\u2713 Selected";
                 badgeStyle = EveAdminUiChrome.AvatarRowCell.BADGE_BLUE;
             }
-            String subText = buildExamRowSubtitle(exam, subCount, testCount, topicCount);
+            String parentId = exam.parentExamId.trim();
+            String parentName = !parentId.isEmpty() ? parentNameById.get(parentId) : null;
+            String subText = buildExamRowSubtitle(exam, subCount, testCount, topicCount, parentName);
             items.add(EveAdminUiChrome.AvatarRowCell.Factory.of(
                     BASE_EXAM_ID + i,
                     exam,
@@ -810,6 +819,25 @@ public class EveAdminExamsFragment extends BaseFragment {
         }
     }
 
+    @NonNull
+    public static List<String> getValidLongPressStatusActions(@NonNull EveAdminModels.AdminExamItem exam) {
+        List<String> actions = new ArrayList<>(3);
+        boolean isLiveOrInherit = !exam.isPaused() && !exam.isDraft() && !exam.isArchived();
+        if (!isLiveOrInherit) {
+            actions.add("live");
+        }
+        if (!exam.isPaused()) {
+            actions.add("paused");
+        }
+        if (!exam.isDraft()) {
+            actions.add("draft");
+        }
+        if (!exam.isArchived()) {
+            actions.add("archived");
+        }
+        return actions;
+    }
+
     private boolean onLongClick(UItem item, View view, int position, float x, float y) {
         if (reorderMode || item == null || item.id < BASE_EXAM_ID || view == null) {
             return false;
@@ -828,36 +856,28 @@ public class EveAdminExamsFragment extends BaseFragment {
             return true;
         }
         boolean allowManageExams = canManageExams();
-        boolean canPublish = exam.isPaused() || exam.isArchived() || exam.isDraft();
-        boolean hasSubs = exam.parentExamId.trim().isEmpty() && countSubExams(exam.id) > 0;
         ItemOptions options = ItemOptions.makeOptions(this, view);
-        if (!hasSubs) {
-            if (canOpenMockTests()) {
-                options.add(R.drawable.msg_list, "Mock Tests", () ->
-                        EveAdminUiChrome.safePresentFragment(this, new EveAdminGeneratedTestsFragment(exam)));
-            }
-            if (canOpenTopics()) {
-                options.add(R.drawable.msg_folders, "Topics & Topic Tests", () ->
-                        EveAdminUiChrome.safePresentFragment(this, new EveAdminExamTopicsFragment(exam, this::reload)));
-            }
-            if (canViewFreshness()) {
-                options.add(R.drawable.msg_stats, "Question Freshness", () ->
-                        EveAdminUiChrome.safePresentFragment(this, new EveAdminQuestionFreshnessFragment(exam)));
-            }
-        }
         if (allowManageExams) {
-            options.add(R.drawable.msg_edit, "Edit Settings", () ->
+            options.add(R.drawable.msg_edit, "Edit", () ->
                     EveAdminUiChrome.safePresentFragment(this, EveAdminExamEditorFragment.forEditExam(exam, this::reload)));
-            options.add(R.drawable.msg_copy, "Clone / Duplicate", () ->
-                    EveAdminUiChrome.safePresentFragment(this, EveAdminExamEditorFragment.forCloneExam(exam, this::reload)));
-            options.add(canPublish ? R.drawable.msg_select : R.drawable.msg_block,
-                    canPublish ? "Publish Live" : "Pause Exam",
-                    () -> quickToggleExamPublish(exam, canPublish ? "live" : "paused"));
+            for (String targetMode : getValidLongPressStatusActions(exam)) {
+                if ("live".equals(targetMode)) {
+                    options.add(R.drawable.msg_select, "Make Live", () -> quickToggleExamPublish(exam, "live"));
+                } else if ("paused".equals(targetMode)) {
+                    options.add(R.drawable.msg_block, "Pause", () -> quickToggleExamPublish(exam, "paused"));
+                } else if ("draft".equals(targetMode)) {
+                    options.add(R.drawable.msg_edit, "Move to Draft", () -> quickToggleExamPublish(exam, "draft"));
+                } else if ("archived".equals(targetMode)) {
+                    options.add(R.drawable.msg_archive, "Archive", () -> quickToggleExamPublish(exam, "archived"));
+                }
+            }
         }
         options.add(R.drawable.msg_openin, "Preview as Student", () -> previewExamAsStudent(exam));
         if (allowManageExams) {
+            options.add(R.drawable.msg_copy, "Clone", () ->
+                    EveAdminUiChrome.safePresentFragment(this, EveAdminExamEditorFragment.forCloneExam(exam, this::reload)));
             options.add(R.drawable.msg_select, "Select Multiple", () -> startMultiSelectMode(exam));
-            options.add(R.drawable.msg_delete, "Delete Exam", true, () -> confirmDeleteExamWithUndo(exam));
+            options.add(R.drawable.msg_delete, "Delete", true, () -> confirmSafeDeleteExam(exam));
         }
         options.show();
         return true;
@@ -866,26 +886,6 @@ public class EveAdminExamsFragment extends BaseFragment {
     private void showAddExamChooser() {
         EveAdminUiChrome.safePresentFragment(
                 this, EveAdminExamEditorFragment.forCreateExam(this::reload));
-    }
-
-    private void openFreshnessPicker() {
-        List<EveAdminModels.AdminExamItem> leafExams = new ArrayList<>();
-        for (EveAdminModels.AdminExamItem item : exams) {
-            if (item == null) continue;
-            if (item.parentExamId.trim().isEmpty() && countSubExams(item.id) > 0) continue;
-            leafExams.add(item);
-        }
-        if (leafExams.isEmpty()) {
-            BulletinFactory.of(this).createSimpleBulletin(R.raw.info, "Create a leaf exam or sub-exam first.").show();
-            return;
-        }
-        EveAdminUiChrome.safePresentFragment(this, new EveAdminExamPickerFragment(
-                "Question Freshness",
-                "Pick exam to scan",
-                EveAdminControlCenterActivity.KEY_LAST_PROMPT_EXAM_ID,
-                leafExams,
-                (pickerFragment, picked, all) -> EveAdminUiChrome.safePresentFragment(
-                        pickerFragment, new EveAdminQuestionFreshnessFragment(picked), true)));
     }
 
     private void showSmartSortSheet() {
@@ -935,6 +935,34 @@ public class EveAdminExamsFragment extends BaseFragment {
         updateList();
     }
 
+    public static final class BulkStatusUpdateResult {
+        public final int succeeded;
+        public final int failed;
+        public final String firstError;
+
+        public BulkStatusUpdateResult(int succeeded, int failed, @Nullable String firstError) {
+            this.succeeded = Math.max(0, succeeded);
+            this.failed = Math.max(0, failed);
+            this.firstError = firstError != null ? firstError.trim() : "";
+        }
+    }
+
+    @NonNull
+    public static String formatBulkUpdateMessage(
+            int succeeded,
+            int failed,
+            @NonNull String label,
+            @Nullable String firstError) {
+        String errSuffix = firstError != null && !firstError.trim().isEmpty() ? (": " + firstError.trim()) : "";
+        if (failed <= 0) {
+            return "Updated " + succeeded + " exam(s) to " + label;
+        }
+        if (succeeded > 0) {
+            return "Updated " + succeeded + " exam(s) to " + label + "; " + failed + " failed" + errSuffix;
+        }
+        return "Failed to update " + failed + " exam(s) to " + label + errSuffix;
+    }
+
     private void applyBulkPublishMode(@NonNull String targetMode) {
         if (destroyed || selectedIds.isEmpty()) return;
         List<EveAdminModels.AdminExamItem> targets = new ArrayList<>();
@@ -951,12 +979,18 @@ public class EveAdminExamsFragment extends BaseFragment {
         String label = EveAdminDialogUi.formatPublishModeLabel(targetMode);
         BulletinFactory.of(this).createSimpleBulletin(
                 R.raw.info, "Updating " + targets.size() + " exam(s) to " + label + "...").show();
-        EveAdminRepository.ResultCallback<Integer> cb = new EveAdminRepository.ResultCallback<Integer>() {
+        EveAdminRepository.ResultCallback<BulkStatusUpdateResult> cb =
+                new EveAdminRepository.ResultCallback<BulkStatusUpdateResult>() {
             @Override
-            public void onSuccess(Integer count) {
-                if (destroyed) return;
-                BulletinFactory.of(EveAdminExamsFragment.this).createSimpleBulletin(
-                        R.raw.contact_check, "Updated " + count + " exam(s) to " + label).show();
+            public void onSuccess(BulkStatusUpdateResult res) {
+                if (destroyed || res == null) return;
+                String msg = formatBulkUpdateMessage(res.succeeded, res.failed, label, res.firstError);
+                if (res.failed > 0) {
+                    BulletinFactory.of(EveAdminExamsFragment.this).createErrorBulletin(msg).show();
+                } else {
+                    BulletinFactory.of(EveAdminExamsFragment.this)
+                            .createSimpleBulletin(R.raw.contact_check, msg).show();
+                }
                 reload();
             }
 
@@ -969,13 +1003,22 @@ public class EveAdminExamsFragment extends BaseFragment {
             }
         };
         repo.runWithAdminToken(cb, token -> {
-            int updated = 0;
+            int succeeded = 0;
+            int failed = 0;
+            String firstError = "";
             for (EveAdminModels.AdminExamItem item : targets) {
-                repo.updateExam(token, item.id, item.examName, item.category, item.timeLimitMinutes,
-                        item.questionCount, item.negativeMarkingText, targetMode);
-                updated++;
+                try {
+                    repo.updateExam(token, item.id, item.examName, item.category, item.timeLimitMinutes,
+                            item.questionCount, item.negativeMarkingText, targetMode);
+                    succeeded++;
+                } catch (Exception ex) {
+                    failed++;
+                    if (firstError.isEmpty() && ex.getMessage() != null) {
+                        firstError = ex.getMessage();
+                    }
+                }
             }
-            repo.postSuccess(cb, updated);
+            repo.postSuccess(cb, new BulkStatusUpdateResult(succeeded, failed, firstError));
         });
     }
 
@@ -995,10 +1038,20 @@ public class EveAdminExamsFragment extends BaseFragment {
                         .createErrorBulletin(message != null ? message : "Failed to update exam status.").show();
             }
         };
+        final String successMsg;
+        if ("live".equals(targetMode)) {
+            successMsg = "Exam published Live";
+        } else if ("paused".equals(targetMode)) {
+            successMsg = "Exam paused";
+        } else if ("draft".equals(targetMode)) {
+            successMsg = "Exam moved to Draft";
+        } else {
+            successMsg = "Exam archived";
+        }
         repo.runWithAdminToken(cb, token -> {
             repo.updateExam(token, exam.id, exam.examName, exam.category, exam.timeLimitMinutes,
                     exam.questionCount, exam.negativeMarkingText, targetMode);
-            repo.postSuccess(cb, "live".equals(targetMode) ? "Exam published LIVE" : "Exam paused");
+            repo.postSuccess(cb, successMsg);
         });
     }
 
@@ -1008,52 +1061,28 @@ public class EveAdminExamsFragment extends BaseFragment {
                 exam.questionCount, exam.testNumber, exam.negativeMarkingText,
                 exam.parentExamId, exam.publishMode, exam.lastGenerationTimeMs, 0, exam.testNumber, 0,
                 false, exam.avatarUrl, exam.avatarEmoji, exam.avatarColor,
-                exam.syllabusUrl, exam.syllabusFileName, exam.cutoffs, exam.autoGenCount);
+                exam.syllabusUrl, exam.syllabusFileName, exam.cutoffs, exam.autoGenCount, exam.aiLanguage);
         EveAdminUiChrome.safePresentFragment(this, new EveExamTestsFragment(summary));
     }
 
-    private void confirmDeleteExamWithUndo(EveAdminModels.AdminExamItem exam) {
-        if (getParentActivity() == null || exam == null) return;
-        AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity(), getResourceProvider())
-                .setTitle("Delete Exam")
-                .setMessage("Delete \"" + EveAnimatedEmojiHelper.stripMarkupToPlainText(exam.examName) + "\" and its sub-data?")
-                .setPositiveButton(LocaleController.getString(R.string.Delete), (d, w) -> {
-                    final List<EveAdminModels.AdminExamItem> prev = new ArrayList<>(exams);
+    private void confirmSafeDeleteExam(@NonNull EveAdminModels.AdminExamItem exam) {
+        EveAdminExamDetailFragment.promptSafeDeleteExam(
+                this,
+                repo,
+                exam,
+                countSubExams(exam.id),
+                () -> destroyed,
+                () -> {
+                    if (destroyed) return;
                     List<EveAdminModels.AdminExamItem> remaining = new ArrayList<>(exams.size());
                     for (EveAdminModels.AdminExamItem e : exams) {
-                        if (!exam.id.equals(e.id)) remaining.add(e);
+                        if (e != null && !exam.id.equals(e.id) && !exam.id.equals(e.parentExamId.trim())) {
+                            remaining.add(e);
+                        }
                     }
-                    EveAdminUiChrome.runWithUndo(
-                            this,
-                            "Exam deleted",
-                            () -> {
-                                exams = remaining;
-                                applyFilter();
-                            },
-                            () -> {
-                                if (destroyed) return;
-                                exams = prev;
-                                applyFilter();
-                            },
-                            () -> {
-                                EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
-                                    @Override public void onSuccess(Void data) { if (!destroyed) reload(); }
-                                    @Override public void onError(String message, int httpStatus) {
-                                        if (destroyed) return;
-                                        exams = prev;
-                                        applyFilter();
-                                        BulletinFactory.of(EveAdminExamsFragment.this)
-                                                .createErrorBulletin(message != null ? message : "Delete failed.").show();
-                                    }
-                                };
-                                repo.runWithAdminToken(cb, token -> {
-                                    repo.deleteExam(token, exam.id);
-                                    repo.postSuccess(cb, null);
-                                });
-                            });
-                })
-                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
-                .makeRed(AlertDialog.BUTTON_POSITIVE);
-        showDialog(builder.create());
+                    exams = remaining;
+                    applyFilter();
+                    reload();
+                });
     }
 }

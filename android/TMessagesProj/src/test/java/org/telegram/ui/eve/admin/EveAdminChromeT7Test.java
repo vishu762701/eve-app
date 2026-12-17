@@ -623,30 +623,77 @@ public class EveAdminChromeT7Test {
             EveAdminUiChrome.PinnedTabs tabs = (EveAdminUiChrome.PinnedTabs) tabsField.get(dirFrag);
             assertNotNull(tabs);
             assertEquals(View.GONE, tabs.dividerView.getVisibility());
-            assertEquals(2, tabs.getTabCount());
-            assertEquals("Active", tabs.getLabels()[0]);
-            assertEquals("Drafts & Archived", tabs.getLabels()[1]);
+            assertEquals(3, tabs.getTabCount());
+            assertEquals("Live", tabs.getLabels()[0]);
+            assertEquals("Hidden", tabs.getLabels()[1]);
+            assertEquals("Archived", tabs.getLabels()[2]);
+            java.lang.reflect.Field moreField = EveAdminExamsFragment.class.getDeclaredField("moreMenuItem");
+            moreField.setAccessible(true);
+            assertNotNull(moreField.get(dirFrag));
         } finally {
             dirFrag.onFragmentDestroy();
         }
 
-        // 2-tab status filter verification (Active = live+paused; Drafts & Archived = draft+archived)
+        // 3-tab status filter verification (Live = live+inherit; Hidden = draft+paused; Archived = archived)
         EveAdminModels.AdminExamItem liveExam = new EveAdminModels.AdminExamItem(
                 "e-live", "Live Exam", "SSC", 60, 100, "T1", "0.25", "live", "");
+        EveAdminModels.AdminExamItem inheritExam = new EveAdminModels.AdminExamItem(
+                "e-inh", "Inherit Exam", "SSC", 60, 100, "T1", "0.25", "inherit", "");
         EveAdminModels.AdminExamItem pausedExam = new EveAdminModels.AdminExamItem(
                 "e-paused", "Paused Exam", "SSC", 60, 100, "T1", "0.25", "paused", "");
         EveAdminModels.AdminExamItem draftExam = new EveAdminModels.AdminExamItem(
                 "e-draft", "Draft Exam", "SSC", 60, 100, "T1", "0.25", "draft", "");
         EveAdminModels.AdminExamItem archivedExam = new EveAdminModels.AdminExamItem(
                 "e-arch", "Archived Exam", "SSC", 60, 100, "T1", "0.25", "archived", "");
-        assertTrue(EveAdminExamsFragment.matchesStatusFilter(liveExam, EveAdminExamsFragment.TAB_ACTIVE));
-        assertTrue(EveAdminExamsFragment.matchesStatusFilter(pausedExam, EveAdminExamsFragment.TAB_ACTIVE));
-        assertFalse(EveAdminExamsFragment.matchesStatusFilter(draftExam, EveAdminExamsFragment.TAB_ACTIVE));
-        assertFalse(EveAdminExamsFragment.matchesStatusFilter(archivedExam, EveAdminExamsFragment.TAB_ACTIVE));
-        assertFalse(EveAdminExamsFragment.matchesStatusFilter(liveExam, EveAdminExamsFragment.TAB_DRAFTS_ARCHIVED));
-        assertFalse(EveAdminExamsFragment.matchesStatusFilter(pausedExam, EveAdminExamsFragment.TAB_DRAFTS_ARCHIVED));
-        assertTrue(EveAdminExamsFragment.matchesStatusFilter(draftExam, EveAdminExamsFragment.TAB_DRAFTS_ARCHIVED));
-        assertTrue(EveAdminExamsFragment.matchesStatusFilter(archivedExam, EveAdminExamsFragment.TAB_DRAFTS_ARCHIVED));
+        assertTrue(EveAdminExamsFragment.matchesStatusFilter(liveExam, EveAdminExamsFragment.TAB_LIVE));
+        assertTrue(EveAdminExamsFragment.matchesStatusFilter(inheritExam, EveAdminExamsFragment.TAB_LIVE));
+        assertFalse(EveAdminExamsFragment.matchesStatusFilter(pausedExam, EveAdminExamsFragment.TAB_LIVE));
+        assertFalse(EveAdminExamsFragment.matchesStatusFilter(draftExam, EveAdminExamsFragment.TAB_LIVE));
+        assertFalse(EveAdminExamsFragment.matchesStatusFilter(archivedExam, EveAdminExamsFragment.TAB_LIVE));
+
+        assertFalse(EveAdminExamsFragment.matchesStatusFilter(liveExam, EveAdminExamsFragment.TAB_HIDDEN));
+        assertFalse(EveAdminExamsFragment.matchesStatusFilter(inheritExam, EveAdminExamsFragment.TAB_HIDDEN));
+        assertTrue(EveAdminExamsFragment.matchesStatusFilter(pausedExam, EveAdminExamsFragment.TAB_HIDDEN));
+        assertTrue(EveAdminExamsFragment.matchesStatusFilter(draftExam, EveAdminExamsFragment.TAB_HIDDEN));
+        assertFalse(EveAdminExamsFragment.matchesStatusFilter(archivedExam, EveAdminExamsFragment.TAB_HIDDEN));
+
+        assertFalse(EveAdminExamsFragment.matchesStatusFilter(liveExam, EveAdminExamsFragment.TAB_ARCHIVED));
+        assertFalse(EveAdminExamsFragment.matchesStatusFilter(inheritExam, EveAdminExamsFragment.TAB_ARCHIVED));
+        assertFalse(EveAdminExamsFragment.matchesStatusFilter(pausedExam, EveAdminExamsFragment.TAB_ARCHIVED));
+        assertFalse(EveAdminExamsFragment.matchesStatusFilter(draftExam, EveAdminExamsFragment.TAB_ARCHIVED));
+        assertTrue(EveAdminExamsFragment.matchesStatusFilter(archivedExam, EveAdminExamsFragment.TAB_ARCHIVED));
+
+        // Hidden & Archived tabs include matching sub-exams even with empty query; Live tab keeps top-level only
+        EveAdminModels.AdminExamItem subLive = new EveAdminModels.AdminExamItem(
+                "s-live", "Sub Live", "SSC", 60, 100, "T1", "0.25", "live", "", "e-live", "", "", "");
+        EveAdminModels.AdminExamItem subDraft = new EveAdminModels.AdminExamItem(
+                "s-draft", "Sub Draft", "SSC", 60, 100, "T1", "0.25", "draft", "", "e-live", "", "", "");
+        EveAdminModels.AdminExamItem subArchived = new EveAdminModels.AdminExamItem(
+                "s-arch", "Sub Archived", "SSC", 60, 100, "T1", "0.25", "archived", "", "e-live", "", "", "");
+        assertFalse(EveAdminExamsFragment.shouldIncludeExamInDirectory(subLive, EveAdminExamsFragment.TAB_LIVE, ""));
+        assertTrue(EveAdminExamsFragment.shouldIncludeExamInDirectory(subDraft, EveAdminExamsFragment.TAB_HIDDEN, ""));
+        assertTrue(EveAdminExamsFragment.shouldIncludeExamInDirectory(subArchived, EveAdminExamsFragment.TAB_ARCHIVED, ""));
+        assertTrue(EveAdminExamsFragment.buildExamRowSubtitle(subDraft, 0, 2, 3, "Live Exam").startsWith("Under Live Exam \u2022 "));
+
+        // Valid long-press status transitions exclude current mode
+        assertEquals(java.util.Arrays.asList("paused", "draft", "archived"),
+                EveAdminExamsFragment.getValidLongPressStatusActions(liveExam));
+        assertEquals(java.util.Arrays.asList("paused", "draft", "archived"),
+                EveAdminExamsFragment.getValidLongPressStatusActions(inheritExam));
+        assertEquals(java.util.Arrays.asList("live", "draft", "archived"),
+                EveAdminExamsFragment.getValidLongPressStatusActions(pausedExam));
+        assertEquals(java.util.Arrays.asList("live", "paused", "archived"),
+                EveAdminExamsFragment.getValidLongPressStatusActions(draftExam));
+        assertEquals(java.util.Arrays.asList("live", "paused", "draft"),
+                EveAdminExamsFragment.getValidLongPressStatusActions(archivedExam));
+
+        // Bulk status change reporting
+        assertEquals("Updated 3 exam(s) to Hidden",
+                EveAdminExamsFragment.formatBulkUpdateMessage(3, 0, "Hidden", null));
+        assertEquals("Updated 2 exam(s) to Live; 1 failed: Timeout",
+                EveAdminExamsFragment.formatBulkUpdateMessage(2, 1, "Live", "Timeout"));
+        assertEquals("Failed to update 2 exam(s) to Archived: Forbidden",
+                EveAdminExamsFragment.formatBulkUpdateMessage(0, 2, "Archived", "Forbidden"));
 
         // 3. Parent Container vs Leaf 3-Tab Workspace & Legacy Direct Tests guard
         EveAdminModels.AdminExamItem parentExam = new EveAdminModels.AdminExamItem(
