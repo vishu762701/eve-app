@@ -12,11 +12,11 @@ Mission 1 (`ec11312f`, CI `49970702774`) passed all jobs; Mission 2 reorganises 
 - Live Worker: https://eve-backend.anyqueairdrop.workers.dev.
 
 ## B. Recent Phases
-- **Mission 2: Admin Exam Detail Reorganisation** (`b607ec08`..`ff106c46`, fixed forward on `main`):
+- **Mission 2: Admin Exam Detail Reorganisation** (`b607ec08`..`b8ccd6ec`, fixed forward on `main`):
   - `EveAdminGeneratedTestsReviewFragment`: added `scopedExamId`/`scopedExamName` filtering (`filterTestsForExamScope`, `filterFailuresForExamScope`).
   - `EveAdminExamDetailFragment`: 3 leaf tabs (`Tests` | `Syllabus` | `Settings`), top header + Status row with hide confirmation, Draft sub-exam badge, Telegram Readiness/Health cells, RBAC gating.
-  - Tests: updated `EveAdminPart2OverhaulTest`, `EveAdminChromeT7Test`, `EveAdminRbacHardeningTest` (permission visibility, parent vs leaf, pending-review scope).
-  - Build Fix: SHA `ff106c46` (CI `49978619866`) failed at `EveAdminExamDetailFragment.java:1694,1697` (duplicate switch cases); removed duplicate `ID_GENERATE_TEST`/`ID_CREATE_WITH_GEMINI` cases.
+  - Tests: updated `EveAdminPart2OverhaulTest`, `EveAdminChromeT7Test`, `EveAdminRbacHardeningTest`, `EveAdminLeaderboardThemeTest` (Settings tab + permissions + scope).
+  - Fixes: `ff106c46` (`49978619866`) `EveAdminExamDetailFragment.java:1694` (dupe switch); `b8ccd6ec` (`49979402821`) `EveAdminLeaderboardThemeTest.java:381`.
 - **Mission 1: Exam Visibility & Admin Exams Overhaul** (`e1234496`..`ec11312f`, CI [49970702774](https://github.com/vishu762701/eve-app/actions/runs/49970702774)):
   - Backend: enforce non-staff visibility across exam/test/sync/attempts routes, fix `resolvePublishStatus("archived")`, fix `purgeEdgeCache` prefixes, add `exam_visibility.test.mjs`.
   - Android Student & Admin: hide hidden/archived/draft & hidden-parent exams in catalog; 3 tabs (Live/Hidden/Archived), sub-exam parent labels, typed-name delete, bulk status report.

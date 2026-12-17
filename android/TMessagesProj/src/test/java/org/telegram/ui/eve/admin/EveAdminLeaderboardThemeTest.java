@@ -350,6 +350,8 @@ public class EveAdminLeaderboardThemeTest {
     @Test
     public void examDetailCompactLayout_leafTestsTabHasSettingsAndHidesAutoGenRows() throws Exception {
         Context context = ApplicationProvider.getApplicationContext();
+        EveAdminModels.AdminProfile ownerProfile = new EveAdminModels.AdminProfile(
+                "owner@example.com", true, "Owner", Collections.emptySet());
         EveAdminModels.AdminExamItem autoOffExam = new EveAdminModels.AdminExamItem(
                 "ex-compact", "1st Grade", "Teaching", 90, 150, "Test 1", "0.33", "live", "",
                 "", "", "", "", "", "", -1, "", "english", "mixed",
@@ -357,9 +359,13 @@ public class EveAdminLeaderboardThemeTest {
                 EveExamModels.LeaderboardTheme.EMPTY, 42);
 
         EveAdminExamDetailFragment leafFragment = new EveAdminExamDetailFragment(
-                autoOffExam, Collections.emptyList(), null);
+                autoOffExam, Collections.emptyList(), null, ownerProfile);
         leafFragment.createSimpleActionBar(context);
         assertNotNull(leafFragment.createView(context));
+
+        Field activeTabField = EveAdminExamDetailFragment.class.getDeclaredField("activeTab");
+        activeTabField.setAccessible(true);
+        activeTabField.setInt(leafFragment, EveAdminExamDetailFragment.TAB_SETTINGS);
 
         Method fillItems = EveAdminExamDetailFragment.class.getDeclaredMethod(
                 "fillItems", ArrayList.class, org.telegram.ui.Components.UniversalAdapter.class);
@@ -378,8 +384,8 @@ public class EveAdminLeaderboardThemeTest {
             if (u.id == 201) hasCapitalizedSettings = true;
             if (u.id == 213) hasLeaderboardTheme = true;
         }
-        assertTrue("Exam Settings row (id=201) must exist on Tests tab", hasCapitalizedSettings);
-        assertTrue("Leaderboard Appearance row (id=213) must exist on Tests tab", hasLeaderboardTheme);
+        assertTrue("Exam Settings row (id=201) must exist on Settings tab", hasCapitalizedSettings);
+        assertTrue("Leaderboard Appearance row (id=213) must exist on Settings tab", hasLeaderboardTheme);
         assertFalse("Retired Next Daily Run Time must stay absent", hasPickTime);
         assertFalse("Retired Tests per Run must stay absent", hasTestsPerRun);
         leafFragment.onFragmentDestroy();
