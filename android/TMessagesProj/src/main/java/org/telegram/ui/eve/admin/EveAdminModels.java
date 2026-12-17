@@ -1908,6 +1908,7 @@ public final class EveAdminModels {
         public final int archivedExams;
         public final int totalTests;
         public final int liveTests;
+        public final int pendingReviewTests;
         public final int draftTests;
         public final int totalAttempts;
         public final int completedAttempts;
@@ -1918,6 +1919,10 @@ public final class EveAdminModels {
         public final int activePremiumUsers;
         public final int pendingReports;
         public final double averageScorePct;
+        public final boolean hasAppStatus;
+        public final boolean appMaintenanceMode;
+        public final long appMaintenanceEndAt;
+        public final int appMinSupportedVersionCode;
         public final List<AdminExamItem> exams;
         public final List<AdminGeneratedTestItem> generatedTests;
         public final List<AuditLogEntry> recentActions;
@@ -2045,6 +2050,49 @@ public final class EveAdminModels {
                 List<String> partialWarnings,
                 long loadedAtMs,
                 long loadDurationMs) {
+            this(adminProfile, totalStudents, activeStudents, totalExams, publishedExams, draftExams,
+                    pausedExams, archivedExams, totalTests, liveTests, draftTests, draftTests,
+                    totalAttempts, completedAttempts, totalTransactions, paidTransactions, totalRevenueInr,
+                    pendingTransactions, activePremiumUsers, pendingReports, averageScorePct,
+                    false, false, 0L, 1,
+                    exams, generatedTests, recentActions,
+                    isFromCache, isStale, partialWarnings, loadedAtMs, loadDurationMs);
+        }
+
+        public DashboardSnapshot(
+                AdminProfile adminProfile,
+                int totalStudents,
+                int activeStudents,
+                int totalExams,
+                int publishedExams,
+                int draftExams,
+                int pausedExams,
+                int archivedExams,
+                int totalTests,
+                int liveTests,
+                int pendingReviewTests,
+                int draftTests,
+                int totalAttempts,
+                int completedAttempts,
+                int totalTransactions,
+                int paidTransactions,
+                long totalRevenueInr,
+                int pendingTransactions,
+                int activePremiumUsers,
+                int pendingReports,
+                double averageScorePct,
+                boolean hasAppStatus,
+                boolean appMaintenanceMode,
+                long appMaintenanceEndAt,
+                int appMinSupportedVersionCode,
+                List<AdminExamItem> exams,
+                List<AdminGeneratedTestItem> generatedTests,
+                List<AuditLogEntry> recentActions,
+                boolean isFromCache,
+                boolean isStale,
+                List<String> partialWarnings,
+                long loadedAtMs,
+                long loadDurationMs) {
             this.adminProfile = adminProfile;
             this.totalStudents = totalStudents;
             this.activeStudents = activeStudents;
@@ -2055,6 +2103,7 @@ public final class EveAdminModels {
             this.archivedExams = Math.max(0, archivedExams);
             this.totalTests = totalTests;
             this.liveTests = liveTests;
+            this.pendingReviewTests = Math.max(0, pendingReviewTests);
             this.draftTests = draftTests;
             this.totalAttempts = totalAttempts;
             this.completedAttempts = completedAttempts;
@@ -2065,6 +2114,10 @@ public final class EveAdminModels {
             this.activePremiumUsers = activePremiumUsers;
             this.pendingReports = pendingReports;
             this.averageScorePct = averageScorePct;
+            this.hasAppStatus = hasAppStatus;
+            this.appMaintenanceMode = appMaintenanceMode;
+            this.appMaintenanceEndAt = Math.max(0L, appMaintenanceEndAt);
+            this.appMinSupportedVersionCode = Math.max(1, appMinSupportedVersionCode);
             this.exams = exams != null ? exams : Collections.emptyList();
             this.generatedTests = generatedTests != null ? generatedTests : Collections.emptyList();
             this.recentActions = recentActions != null ? recentActions : Collections.emptyList();
@@ -2079,10 +2132,11 @@ public final class EveAdminModels {
             return new DashboardSnapshot(
                     adminProfile, totalStudents, activeStudents,
                     totalExams, publishedExams, draftExams, pausedExams, archivedExams,
-                    totalTests, liveTests, draftTests,
+                    totalTests, liveTests, pendingReviewTests, draftTests,
                     totalAttempts, completedAttempts,
                     totalTransactions, paidTransactions, totalRevenueInr,
                     pendingTransactions, activePremiumUsers, pendingReports, averageScorePct,
+                    hasAppStatus, appMaintenanceMode, appMaintenanceEndAt, appMinSupportedVersionCode,
                     exams, generatedTests, recentActions,
                     true, stale, partialWarnings, loadedAtMs, loadDurationMs);
         }

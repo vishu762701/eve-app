@@ -127,9 +127,17 @@ public final class EveAdminSystemRepository {
         }
 
         int liveTests = 0;
+        int pendingReviewTests = 0;
         int draftTests = 0;
         for (EveAdminModels.AdminGeneratedTestItem test : tests) {
-            if (test.isLive()) liveTests++; else draftTests++;
+            if (test.isLive()) {
+                liveTests++;
+            } else {
+                draftTests++;
+                if (!test.isRejected() && !"paused".equalsIgnoreCase(test.status)) {
+                    pendingReviewTests++;
+                }
+            }
         }
 
         Future<JSONObject> userStatsFuture = core.executor.submit(() -> {
@@ -252,6 +260,7 @@ public final class EveAdminSystemRepository {
                 archivedExams,
                 tests.size(),
                 liveTests,
+                pendingReviewTests,
                 draftTests,
                 totalAttempts,
                 totalAttempts,
@@ -262,6 +271,10 @@ public final class EveAdminSystemRepository {
                 activePremiumUsers,
                 pendingReports,
                 averageScorePct,
+                false,
+                false,
+                0L,
+                1,
                 exams,
                 tests,
                 recentActions,

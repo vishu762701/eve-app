@@ -74,8 +74,18 @@ public final class EveAdminSystemModels {
         int totalTests = metrics.optInt("totalTests", tests.size());
         int liveTests = metrics.optInt("liveTests", 0);
         int draftTests = metrics.optInt("draftTests", Math.max(0, totalTests - liveTests));
+        int pendingReviewTests = metrics.has("pendingReviewTests")
+                ? Math.max(0, metrics.optInt("pendingReviewTests", 0))
+                : draftTests;
         int totalAttempts = metrics.optInt("totalAttempts", 0);
         int completedAttempts = metrics.optInt("completedAttempts", totalAttempts);
+        JSONObject appStatus = data.optJSONObject("appStatus");
+        boolean hasAppStatus = appStatus != null;
+        boolean appMaintenanceMode = appStatus != null && appStatus.optBoolean("maintenanceMode", false);
+        long appMaintenanceEndAt = appStatus != null ? Math.max(0L, appStatus.optLong("maintenanceEndAt", 0L)) : 0L;
+        int appMinSupportedVersionCode = appStatus != null
+                ? Math.max(1, appStatus.optInt("minSupportedVersionCode", 1))
+                : 1;
         long loadedAt = data.optLong("loadedAt", System.currentTimeMillis());
         long durationMs = fallbackDurationMs > 0 ? fallbackDurationMs : data.optLong("durationMs", 0L);
 
@@ -90,6 +100,7 @@ public final class EveAdminSystemModels {
                 archivedExams,
                 totalTests,
                 liveTests,
+                pendingReviewTests,
                 draftTests,
                 totalAttempts,
                 completedAttempts,
@@ -100,6 +111,10 @@ public final class EveAdminSystemModels {
                 metrics.optInt("activePremiumUsers", 0),
                 metrics.optInt("pendingReports", 0),
                 metrics.optDouble("averageScorePct", 0.0),
+                hasAppStatus,
+                appMaintenanceMode,
+                appMaintenanceEndAt,
+                appMinSupportedVersionCode,
                 exams,
                 tests,
                 recent,
@@ -136,6 +151,7 @@ public final class EveAdminSystemModels {
             m.put("archivedExams", s.archivedExams);
             m.put("totalTests", s.totalTests);
             m.put("liveTests", s.liveTests);
+            m.put("pendingReviewTests", s.pendingReviewTests);
             m.put("draftTests", s.draftTests);
             m.put("totalAttempts", s.totalAttempts);
             m.put("completedAttempts", s.completedAttempts);
@@ -147,6 +163,13 @@ public final class EveAdminSystemModels {
             m.put("pendingReports", s.pendingReports);
             m.put("averageScorePct", s.averageScorePct);
             root.put("metrics", m);
+            if (s.hasAppStatus) {
+                JSONObject st = new JSONObject();
+                st.put("maintenanceMode", s.appMaintenanceMode);
+                st.put("maintenanceEndAt", s.appMaintenanceEndAt);
+                st.put("minSupportedVersionCode", s.appMinSupportedVersionCode);
+                root.put("appStatus", st);
+            }
 
             JSONArray exArr = new JSONArray();
             for (EveAdminModels.AdminExamItem ex : s.exams) {
@@ -156,13 +179,22 @@ public final class EveAdminSystemModels {
                 o.put("category", ex.category);
                 o.put("timeLimitMinutes", ex.timeLimitMinutes);
                 o.put("questionCount", ex.questionCount);
+                if (ex.bankQuestionCount >= 0) o.put("bankQuestionCount", ex.bankQuestionCount);
+                if (ex.topicCount >= 0) o.put("topicCount", ex.topicCount);
                 o.put("testNumber", ex.testNumber);
                 o.put("negativeMarkingText", ex.negativeMarkingText);
                 o.put("publishMode", ex.publishMode);
                 o.put("parentExamId", ex.parentExamId);
                 o.put("syllabusFileName", ex.syllabusFileName);
                 o.put("syllabusUrl", ex.syllabusUrl);
+                o.put("syllabusOutline", ex.syllabusOutline);
+                o.put("officialSyllabusUrl", ex.officialSyllabusUrl);
+                o.put("syllabusHash", ex.syllabusHash);
+                o.put("syllabusCheckedAt", ex.syllabusCheckedAtMs);
                 o.put("imageUrl", ex.imageUrl);
+                o.put("avatarUrl", ex.avatarUrl);
+                o.put("avatarEmoji", ex.avatarEmoji);
+                if (ex.avatarColor >= 0) o.put("avatarColor", ex.avatarColor);
                 exArr.put(o);
             }
             root.put("exams", exArr);

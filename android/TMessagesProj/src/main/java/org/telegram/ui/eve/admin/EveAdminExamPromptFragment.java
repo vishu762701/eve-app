@@ -68,6 +68,7 @@ public class EveAdminExamPromptFragment extends BaseFragment {
     private static final int ID_OFFICIAL_SYLLABUS_URL = 203;
     private static final int ID_OPEN_REVIEW_QUEUE = 304;
 
+    public static final String KEY_LAST_PROMPT_EXAM_ID = "last_ai_prompt_exam_id";
     public static final String TEST_KIND_FULL = "full";
     public static final String TEST_KIND_TOPIC = "topic";
     public static final String TEST_KIND_PYQ = "pyq";
@@ -105,7 +106,7 @@ public class EveAdminExamPromptFragment extends BaseFragment {
         EveAdminUiChrome.safePresentFragment(fragment, new EveAdminExamPickerFragment(
                 "Generate Mock Test",
                 "Pick exam",
-                EveAdminControlCenterActivity.KEY_LAST_PROMPT_EXAM_ID,
+                KEY_LAST_PROMPT_EXAM_ID,
                 exams,
                 (pickerFragment, picked, allExams) -> EveAdminUiChrome.safePresentFragment(pickerFragment,
                         new EveAdminExamPromptFragment(picked, allExams, onGenerated), true)));
@@ -589,7 +590,7 @@ public class EveAdminExamPromptFragment extends BaseFragment {
         Runnable proceed = () -> EveAdminUiChrome.safePresentFragment(this, new EveAdminExamPickerFragment(
                 "Switch Exam",
                 "AI Prompt Studio",
-                EveAdminControlCenterActivity.KEY_LAST_PROMPT_EXAM_ID,
+                KEY_LAST_PROMPT_EXAM_ID,
                 availableExams,
                 (pickerFragment, picked, all) -> {
                     this.exam = picked;

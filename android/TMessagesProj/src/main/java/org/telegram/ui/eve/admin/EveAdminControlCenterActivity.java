@@ -1,19 +1,9 @@
 package org.telegram.ui.eve.admin;
 
-import static org.telegram.messenger.AndroidUtilities.dp;
-
 import android.app.Activity;
 import android.content.Context;
-import android.content.SharedPreferences;
-import android.text.Editable;
 import android.text.TextUtils;
-import android.text.TextWatcher;
-import android.util.TypedValue;
-import android.view.Gravity;
 import android.view.View;
-import android.widget.LinearLayout;
-import android.widget.ScrollView;
-import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -23,14 +13,10 @@ import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.BaseFragment;
-import org.telegram.ui.ActionBar.BottomSheet;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
-import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.BulletinFactory;
-import org.telegram.ui.Components.EditTextBoldCursor;
 import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.IconBackgroundColors;
-import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
@@ -46,9 +32,9 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * EVE Admin Control Center organized cleanly into a compact Status card with a
- * read-only Maintenance indicator chip and 3 grouped Telegram Settings cards
- * (consolidated Content & Exams, People & Revenue, and Quality & System).
+ * EVE Admin Control Center organized cleanly into a compact Status card,
+ * a single Maintenance & Status row, and 3 grouped Telegram Settings cards
+ * (Content & Exams, People & Revenue, and Quality & System).
  *
  * <p>Scope note: Authoritative Android admin workflows live natively here.
  * The Cloudflare Worker Telegram Mini App ({@code /admin-miniapp}) stays
@@ -57,40 +43,29 @@ import java.util.Locale;
 public class EveAdminControlCenterActivity extends BaseFragment {
 
     public static final String PREFS_ADMIN_UI = "eve_admin_ui";
-    public static final String KEY_LAST_PROMPT_EXAM_ID = "last_ai_prompt_exam_id";
     public static final String KEY_LAST_QUESTIONS_EXAM_ID = "last_questions_exam_id";
 
     private static final int ID_ADMIN_REFRESH = 1001;
     private static final int ID_ADMIN_SIGN_IN = 1002;
     private static final int ID_OWNER_STATUS_CARD = 1003;
     private static final int ID_STATUS_CHIP_ROW = 1004;
-    private static final int ID_LIVE_OVERVIEW_CARD = 1010;
 
-    // 1. Content
+    // 1. Content & Exams
     private static final int ID_MOD_EXAMS = 1101;
     private static final int ID_MOD_BANNERS = 1104;
     private static final int ID_MOD_ANNOUNCEMENTS_QUIZZES = 1105;
     private static final int ID_MOD_TEST_REVIEW_QUEUE = 1107;
     private static final int ID_MOD_LEADERBOARD_APPEARANCE = 1108;
 
-    // 2. People
+    // 2. People & Revenue
     private static final int ID_MOD_STUDENTS = 1301;
     private static final int ID_MOD_ADMINS = 1302;
-
-    // 3. Revenue
     private static final int ID_MOD_PREMIUM_HUB = 1501;
 
-    // 4. Quality
-    private static final int ID_MOD_REPORTS = 1601;
-    private static final int ID_MOD_FEEDBACK = 1602;
-    private static final int ID_MOD_CRASHES = 1603;
+    // 3. Quality & System
     private static final int ID_MOD_MODERATION_INBOX = 1604;
-
-    // 5. System
     private static final int ID_MOD_INSIGHTS_SYSTEM = 1701;
-    private static final int ID_MOD_APP_CONFIG = 1703;
     private static final int ID_MOD_AUDIT = 1704;
-    private static final int ID_MOD_INCIDENTS_BOARD = 1705;
 
     private static final int MENU_GLOBAL_SEARCH = 1;
     private static final int BASE_SEARCH_STUDENT_ID = 2000;
@@ -121,37 +96,6 @@ public class EveAdminControlCenterActivity extends BaseFragment {
         );
     }
 
-    @NonNull
-    public static List<EveAdminModels.AdminExamItem> sortAndFilterPromptExams(
-            @Nullable List<EveAdminModels.AdminExamItem> exams,
-            @Nullable String query,
-            @Nullable String lastExamId) {
-        List<EveAdminModels.AdminExamItem> matches = new ArrayList<>();
-        if (exams == null || exams.isEmpty()) {
-            return matches;
-        }
-        String q = query != null ? query.trim().toLowerCase(Locale.US) : "";
-        String preferredId = lastExamId != null ? lastExamId.trim() : "";
-        EveAdminModels.AdminExamItem preferredItem = null;
-        for (EveAdminModels.AdminExamItem item : exams) {
-            if (item == null) continue;
-            String plainName = EveAnimatedEmojiHelper.stripMarkupToPlainText(item.examName).toLowerCase(Locale.US);
-            String category = item.category != null ? item.category.toLowerCase(Locale.US) : "";
-            if (!q.isEmpty() && !plainName.contains(q) && !category.contains(q) && !item.id.toLowerCase(Locale.US).contains(q)) {
-                continue;
-            }
-            if (!preferredId.isEmpty() && preferredId.equals(item.id)) {
-                preferredItem = item;
-            } else {
-                matches.add(item);
-            }
-        }
-        if (preferredItem != null) {
-            matches.add(0, preferredItem);
-        }
-        return matches;
-    }
-
     private UniversalRecyclerView listView;
     private EveAdminUiChrome.Chrome chrome;
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
@@ -164,19 +108,16 @@ public class EveAdminControlCenterActivity extends BaseFragment {
     private EveAdminRepository.ResultCallback<EveAdminModels.DashboardSnapshot> activeCallback;
     private EveAdminModels.DashboardSnapshot snapshot;
     private EveAdminModels.AppConfigModel appConfig;
+    private boolean preferLocalConfigUntilRefresh = false;
     private String globalSearchQuery = "";
     private int globalSearchSeq = 0;
     private boolean globalSearchLoading = false;
     private String globalSearchError = "";
     private EveAdminModels.GlobalSearchResult globalSearchResult;
-    private long lastAppConfigFetchUptimeMs = 0L;
     private final Runnable debouncedSearchRunnable = this::executeGlobalSearch;
     private final EveAdminUiChrome.AutoSyncController autoSync = new EveAdminUiChrome.AutoSyncController(this::refreshDashboard);
     private final EveAdminUiChrome.TransitionRefreshGate initialRefreshGate =
-            new EveAdminUiChrome.TransitionRefreshGate(() -> {
-                refreshDashboard();
-                loadLiveAppConfig(true);
-            });
+            new EveAdminUiChrome.TransitionRefreshGate(this::refreshDashboard);
 
     @Override
     public boolean onBackPressed(boolean invoked) {
@@ -304,18 +245,12 @@ public class EveAdminControlCenterActivity extends BaseFragment {
             if ((latestCached != null && latestCached.isStale) || repo.getCachedSnapshotAtMs() == 0L) {
                 refreshDashboard();
             }
-            loadLiveAppConfig(false);
         }
         autoSync.onResume();
     }
 
-    private void loadLiveAppConfig(boolean force) {
+    private void loadLiveAppConfigAfterEdit() {
         if (destroyed) return;
-        long now = android.os.SystemClock.uptimeMillis();
-        if (!force && lastAppConfigFetchUptimeMs > 0L && (now - lastAppConfigFetchUptimeMs) < 10_000L) {
-            return;
-        }
-        lastAppConfigFetchUptimeMs = now;
         EveAdminRepository.ResultCallback<EveAdminModels.AppConfigModel> cb =
                 new EveAdminRepository.ResultCallback<EveAdminModels.AppConfigModel>() {
                     @Override
@@ -334,7 +269,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                     @Override
                     public void onError(String message, int httpStatus) {
                         if (destroyed) return;
-                        EveErrorReporter.reportAsyncFailure("EveAdminControlCenterActivity", "loadLiveAppConfig", message, httpStatus);
+                        EveErrorReporter.reportAsyncFailure("EveAdminControlCenterActivity", "loadLiveAppConfigAfterEdit", message, httpStatus);
                     }
                 };
         repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.fetchAppConfig(token)));
@@ -404,6 +339,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                         loading = false;
                         loadError = "";
                         lastHttpStatus = 200;
+                        preferLocalConfigUntilRefresh = false;
                         snapshot = data;
                         autoSync.markSynced();
                         updateHeaderSubtitle();
@@ -544,22 +480,18 @@ public class EveAdminControlCenterActivity extends BaseFragment {
 
         EveAdminModels.AppConfigModel effectiveCfg = appConfig != null ? appConfig : repo.getCachedAppConfig();
         long nowMs = System.currentTimeMillis();
-        boolean maintenanceActive = effectiveCfg != null && effectiveCfg.maintenanceMode
-                && (effectiveCfg.maintenanceEndAt == 0L || effectiveCfg.maintenanceEndAt > nowMs);
-        int minVer = effectiveCfg != null ? Math.max(1, effectiveCfg.minSupportedVersionCode) : 1;
+        boolean useSnapshotStatus = snapshot != null && snapshot.hasAppStatus && !preferLocalConfigUntilRefresh;
+        long maintEndAt = useSnapshotStatus
+                ? snapshot.appMaintenanceEndAt
+                : (effectiveCfg != null ? effectiveCfg.maintenanceEndAt : 0L);
+        boolean maintenanceActive = resolveMaintenanceActive(snapshot, effectiveCfg, preferLocalConfigUntilRefresh, nowMs);
+        int minVer = resolveMinSupportedVersion(snapshot, effectiveCfg, preferLocalConfigUntilRefresh);
         boolean canOpenConfig = canConfig;
-
-        List<OverviewKpiTile> kpiTiles = buildOverviewKpiTiles(profile, snapshot, effectiveCfg, nowMs);
-        Context kpiCtx = getParentActivity() != null ? getParentActivity() : (listView != null ? listView.getContext() : null);
-        if (!kpiTiles.isEmpty() && kpiCtx != null) {
-            items.add(UItem.asCustom(ID_LIVE_OVERVIEW_CARD, buildLiveOverviewCardView(kpiCtx, kpiTiles, profile, snapshot, maintenanceActive)));
-            items.add(UItem.asShadow(null));
-        }
 
         // Status & Config Hub Entry Row (Maintenance & Version visibility; tapping opens App Config & Maintenance Hub)
         StringBuilder statusSub = new StringBuilder();
-        if (maintenanceActive && effectiveCfg.maintenanceEndAt > nowMs) {
-            statusSub.append("Ends ").append(EveAdminUiChrome.formatDateTime(effectiveCfg.maintenanceEndAt));
+        if (maintenanceActive && maintEndAt > nowMs) {
+            statusSub.append("Ends ").append(EveAdminUiChrome.formatDateTime(maintEndAt));
         } else {
             statusSub.append(maintenanceActive ? "Active" : "Online").append(" \u2022 Min v").append(minVer);
         }
@@ -593,17 +525,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                         String.valueOf(snapshot.totalExams)));
             }
             if (canGeneratedTests) {
-                int pendingReviewCount = 0;
-                if (!snapshot.generatedTests.isEmpty()) {
-                    for (EveAdminModels.AdminGeneratedTestItem t : snapshot.generatedTests) {
-                        if (t != null && EveAdminGeneratedTestsReviewFragment.classifyReviewTab(t)
-                                == EveAdminGeneratedTestsReviewFragment.TAB_PENDING) {
-                            pendingReviewCount++;
-                        }
-                    }
-                } else {
-                    pendingReviewCount = Math.max(0, snapshot.draftTests);
-                }
+                int pendingReviewCount = resolvePendingReviewCount(snapshot);
                 if (pendingReviewCount > 0) {
                     items.add(SettingsActivity.SettingCell.Factory.of(
                             ID_MOD_TEST_REVIEW_QUEUE,
@@ -767,23 +689,8 @@ public class EveAdminControlCenterActivity extends BaseFragment {
             case ID_MOD_MODERATION_INBOX:
                 EveAdminUiChrome.safePresentFragment(this, new EveAdminModerationInboxFragment());
                 break;
-            case ID_MOD_REPORTS:
-                EveAdminUiChrome.safePresentFragment(this, new EveAdminFlaggedReportsFragment());
-                break;
-            case ID_MOD_FEEDBACK:
-                EveAdminUiChrome.safePresentFragment(this, new EveAdminFeedbackFragment());
-                break;
-            case ID_MOD_INCIDENTS_BOARD:
-                EveAdminUiChrome.safePresentFragment(this, new EveAdminIncidentsBoardFragment(profile));
-                break;
-            case ID_MOD_CRASHES:
-                EveAdminUiChrome.safePresentFragment(this, new EveAdminCrashReportsFragment(profile));
-                break;
             case ID_MOD_INSIGHTS_SYSTEM:
                 EveAdminUiChrome.safePresentFragment(this, new EveAdminInsightsAndSystemFragment(profile));
-                break;
-            case ID_MOD_APP_CONFIG:
-                openMaintenanceEditor();
                 break;
             case ID_MOD_AUDIT:
                 EveAdminUiChrome.safePresentFragment(this, new EveAdminAuditLogFragment());
@@ -859,11 +766,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                 { ID_MOD_ADMINS, "Admin Roles", "People & Revenue" },
                 { ID_MOD_PREMIUM_HUB, "Premium", "People & Revenue" },
                 { ID_MOD_MODERATION_INBOX, "Reported Questions", "Quality & System" },
-                { ID_MOD_REPORTS, "Flagged Questions & Reports", "Quality & System" },
-                { ID_MOD_FEEDBACK, "Student Feedback", "Quality & System" },
                 { ID_MOD_INSIGHTS_SYSTEM, "Analytics & Health", "Quality & System" },
-                { ID_MOD_INCIDENTS_BOARD, "Health & Incidents Board", "Quality & System" },
-                { ID_MOD_CRASHES, "Crash Reports", "Quality & System" },
                 { ID_STATUS_CHIP_ROW, "Maintenance & Config", "Quality & System" },
                 { ID_MOD_AUDIT, "Audit Log", "Quality & System" },
         };
@@ -996,7 +899,6 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                 return EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_SEND_BROADCASTS)
                         || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MODERATE_FEEDBACK);
             case ID_MOD_LEADERBOARD_APPEARANCE:
-            case ID_MOD_APP_CONFIG:
             case ID_STATUS_CHIP_ROW:
                 return EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_CONFIG);
             case ID_MOD_STUDENTS:
@@ -1006,12 +908,8 @@ public class EveAdminControlCenterActivity extends BaseFragment {
             case ID_MOD_PREMIUM_HUB:
                 return EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_PREMIUM);
             case ID_MOD_MODERATION_INBOX:
-            case ID_MOD_REPORTS:
-            case ID_MOD_FEEDBACK:
                 return EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MODERATE_FEEDBACK);
-            case ID_MOD_CRASHES:
             case ID_MOD_INSIGHTS_SYSTEM:
-            case ID_MOD_INCIDENTS_BOARD:
             case ID_MOD_AUDIT:
                 return EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_VIEW_ANALYTICS_LOGS);
             default:
@@ -1021,6 +919,48 @@ public class EveAdminControlCenterActivity extends BaseFragment {
 
     public static int resolveActiveExamsCount(@Nullable EveAdminModels.DashboardSnapshot snapshot) {
         return snapshot != null ? Math.max(0, snapshot.publishedExams) : 0;
+    }
+
+    public static int resolvePendingReviewCount(@Nullable EveAdminModels.DashboardSnapshot snapshot) {
+        if (snapshot == null) {
+            return 0;
+        }
+        if (!snapshot.generatedTests.isEmpty()) {
+            int count = 0;
+            for (EveAdminModels.AdminGeneratedTestItem t : snapshot.generatedTests) {
+                if (t != null && EveAdminGeneratedTestsReviewFragment.classifyReviewTab(t)
+                        == EveAdminGeneratedTestsReviewFragment.TAB_PENDING) {
+                    count++;
+                }
+            }
+            return count;
+        }
+        return Math.max(0, snapshot.pendingReviewTests);
+    }
+
+    public static boolean resolveMaintenanceActive(
+            @Nullable EveAdminModels.DashboardSnapshot snapshot,
+            @Nullable EveAdminModels.AppConfigModel cfg,
+            boolean preferCfg,
+            long nowMs) {
+        boolean useSnapshotStatus = snapshot != null && snapshot.hasAppStatus && !preferCfg;
+        boolean rawMaint = useSnapshotStatus
+                ? snapshot.appMaintenanceMode
+                : (cfg != null && cfg.maintenanceMode);
+        long maintEndAt = useSnapshotStatus
+                ? snapshot.appMaintenanceEndAt
+                : (cfg != null ? cfg.maintenanceEndAt : 0L);
+        return rawMaint && (maintEndAt == 0L || maintEndAt > nowMs);
+    }
+
+    public static int resolveMinSupportedVersion(
+            @Nullable EveAdminModels.DashboardSnapshot snapshot,
+            @Nullable EveAdminModels.AppConfigModel cfg,
+            boolean preferCfg) {
+        if (snapshot != null && snapshot.hasAppStatus && !preferCfg) {
+            return Math.max(1, snapshot.appMinSupportedVersionCode);
+        }
+        return cfg != null ? Math.max(1, cfg.minSupportedVersionCode) : 1;
     }
 
     public static String buildCompactSummary(
@@ -1038,212 +978,6 @@ public class EveAdminControlCenterActivity extends BaseFragment {
             }
         }
         return sb.toString();
-    }
-
-    public static final class OverviewKpiTile {
-        public final String key;
-        public final String label;
-        public final String value;
-        public final String subtitle;
-
-        public OverviewKpiTile(String key, String label, String value, String subtitle) {
-            this.key = key;
-            this.label = label;
-            this.value = value;
-            this.subtitle = subtitle;
-        }
-    }
-
-    @NonNull
-    public static List<OverviewKpiTile> buildOverviewKpiTiles(
-            @Nullable EveAdminModels.AdminProfile profile,
-            @Nullable EveAdminModels.DashboardSnapshot snapshot,
-            @Nullable EveAdminModels.AppConfigModel cfg,
-            long nowMs) {
-        List<OverviewKpiTile> tiles = new ArrayList<>();
-        if (profile == null || snapshot == null) {
-            return tiles;
-        }
-        boolean canExams = EveAdminUiChrome.hasAnyRight(profile,
-                EveAdminModels.RIGHT_MANAGE_EXAMS,
-                EveAdminModels.RIGHT_MANAGE_SYLLABUS,
-                EveAdminModels.RIGHT_MANAGE_GENERATED_TESTS,
-                EveAdminModels.RIGHT_MANAGE_QUESTIONS);
-        boolean canStudents = EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_USERS);
-        boolean canAnalytics = EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_VIEW_ANALYTICS_LOGS);
-        boolean canModeration = EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MODERATE_FEEDBACK);
-        boolean canPremium = EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_PREMIUM);
-        boolean canConfig = EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_CONFIG);
-
-        if (canExams) {
-            int liveCount = resolveActiveExamsCount(snapshot);
-            int reviewCount = Math.max(0, snapshot.draftTests);
-            tiles.add(new OverviewKpiTile(
-                    "exams",
-                    "Active Exams",
-                    liveCount + " live",
-                    reviewCount + " pending review"
-            ));
-        }
-        if (canStudents || canAnalytics) {
-            tiles.add(new OverviewKpiTile(
-                    "students",
-                    "Students",
-                    String.valueOf(snapshot.totalStudents),
-                    snapshot.activeStudents + " online now"
-            ));
-        }
-        if (canModeration || canPremium) {
-            int flags = canModeration ? Math.max(0, snapshot.pendingReports) : 0;
-            int orders = canPremium ? Math.max(0, snapshot.pendingTransactions) : 0;
-            String sub;
-            if (canModeration && canPremium) {
-                sub = flags + " flags \u2022 " + orders + " orders";
-            } else if (canModeration) {
-                sub = flags + " flagged reports";
-            } else {
-                sub = orders + " pending orders";
-            }
-            tiles.add(new OverviewKpiTile(
-                    "pending",
-                    "Pending Actions",
-                    String.valueOf(flags + orders),
-                    sub
-            ));
-        }
-        if (canConfig || canAnalytics) {
-            boolean maintOn = cfg != null && cfg.maintenanceMode
-                    && (cfg.maintenanceEndAt == 0L || cfg.maintenanceEndAt > nowMs);
-            int minVer = cfg != null ? Math.max(1, cfg.minSupportedVersionCode) : 1;
-            tiles.add(new OverviewKpiTile(
-                    "system",
-                    "System Status",
-                    maintOn ? "Maintenance ON" : "Healthy",
-                    "Min v" + minVer
-            ));
-        }
-        return tiles;
-    }
-
-    private View buildLiveOverviewCardView(
-            @NonNull Context context,
-            @NonNull List<OverviewKpiTile> tiles,
-            @NonNull EveAdminModels.AdminProfile profile,
-            @NonNull EveAdminModels.DashboardSnapshot snap,
-            boolean maintenanceActive) {
-        Theme.ResourcesProvider rp = getResourceProvider();
-        LinearLayout wrapper = new LinearLayout(context);
-        wrapper.setOrientation(LinearLayout.VERTICAL);
-        wrapper.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite, rp));
-        wrapper.setPadding(dp(12), dp(10), dp(12), dp(10));
-
-        TextView headerTv = new TextView(context);
-        headerTv.setText("Live Overview");
-        headerTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
-        headerTv.setTypeface(AndroidUtilities.bold());
-        headerTv.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueHeader, rp));
-        headerTv.setPadding(dp(4), 0, dp(4), dp(8));
-        wrapper.addView(headerTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-
-        int tileBg = Theme.getColor(Theme.key_windowBackgroundGray, rp);
-        int tilePressed = Theme.getColor(Theme.key_listSelector, rp);
-        int titleColor = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
-        int valueColor = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
-        int subColor = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText2, rp);
-        int alertColor = Theme.getColor(Theme.key_text_RedBold, rp);
-        int okColor = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText4, rp);
-
-        for (int i = 0; i < tiles.size(); i += 2) {
-            LinearLayout row = new LinearLayout(context);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            for (int col = 0; col < 2; col++) {
-                int idx = i + col;
-                if (idx >= tiles.size()) {
-                    View spacer = new View(context);
-                    row.addView(spacer, LayoutHelper.createLinear(0, 1, 1f, col == 1 ? 8 : 0, 0, 0, 0));
-                    continue;
-                }
-                OverviewKpiTile t = tiles.get(idx);
-                LinearLayout tileView = new LinearLayout(context);
-                tileView.setOrientation(LinearLayout.VERTICAL);
-                tileView.setPadding(dp(12), dp(10), dp(12), dp(10));
-                tileView.setBackground(Theme.createSimpleSelectorRoundRectDrawable(dp(12), tileBg, tilePressed));
-
-                TextView labelTv = new TextView(context);
-                labelTv.setText(t.label);
-                labelTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
-                labelTv.setTextColor(titleColor);
-                labelTv.setMaxLines(1);
-                labelTv.setEllipsize(TextUtils.TruncateAt.END);
-                tileView.addView(labelTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-
-                TextView valueTv = new TextView(context);
-                valueTv.setText(t.value);
-                valueTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
-                valueTv.setTypeface(AndroidUtilities.bold());
-                boolean highlightWarn = ("system".equals(t.key) && maintenanceActive)
-                        || ("pending".equals(t.key) && !("0".equals(t.value)));
-                valueTv.setTextColor("system".equals(t.key) && !maintenanceActive ? okColor : (highlightWarn ? alertColor : valueColor));
-                valueTv.setMaxLines(1);
-                valueTv.setEllipsize(TextUtils.TruncateAt.END);
-                valueTv.setPadding(0, dp(2), 0, dp(2));
-                tileView.addView(valueTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-
-                TextView subTv = new TextView(context);
-                subTv.setText(t.subtitle);
-                subTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
-                subTv.setTextColor(subColor);
-                subTv.setMaxLines(1);
-                subTv.setEllipsize(TextUtils.TruncateAt.END);
-                tileView.addView(subTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-
-                tileView.setOnClickListener(v -> handleKpiTileClick(t.key, profile, snap, maintenanceActive));
-                row.addView(tileView, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, col == 1 ? 8 : 0, 0, 0, 0));
-            }
-            wrapper.addView(row, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, (i + 2 < tiles.size()) ? 8 : 0));
-        }
-        return wrapper;
-    }
-
-    private void handleKpiTileClick(
-            @NonNull String key,
-            @NonNull EveAdminModels.AdminProfile profile,
-            @NonNull EveAdminModels.DashboardSnapshot snap,
-            boolean maintenanceActive) {
-        if (!EveAdminConfig.isAdminAvailable()) return;
-        if ("exams".equals(key)) {
-            boolean onlyGenTests = EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_GENERATED_TESTS)
-                    && !EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_EXAMS)
-                    && !EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_SYLLABUS)
-                    && !EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_QUESTIONS);
-            if (onlyGenTests && snap.draftTests > 0) {
-                EveAdminUiChrome.safePresentFragment(this, new EveAdminGeneratedTestsReviewFragment());
-            } else {
-                EveAdminUiChrome.safePresentFragment(this, new EveAdminExamsFragment());
-            }
-        } else if ("students".equals(key)) {
-            if (EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_USERS)) {
-                EveAdminUiChrome.safePresentFragment(this, new EveAdminStudentsFragment());
-            } else {
-                EveAdminUiChrome.safePresentFragment(this, new EveAdminInsightsAndSystemFragment(profile));
-            }
-        } else if ("pending".equals(key)) {
-            boolean canMod = EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MODERATE_FEEDBACK);
-            boolean canPrem = EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_PREMIUM);
-            if (canMod && (!canPrem || snap.pendingReports >= snap.pendingTransactions)) {
-                EveAdminUiChrome.safePresentFragment(this, new EveAdminModerationInboxFragment());
-            } else if (canPrem) {
-                EveAdminUiChrome.safePresentFragment(this, new EveAdminPaymentsFragment());
-            }
-        } else if ("system".equals(key)) {
-            boolean canCfg = EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_CONFIG);
-            boolean canAna = EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_VIEW_ANALYTICS_LOGS);
-            if (canCfg && (maintenanceActive || !canAna)) {
-                openMaintenanceEditor();
-            } else if (canAna) {
-                EveAdminUiChrome.safePresentFragment(this, new EveAdminSystemHealthFragment(null));
-            }
-        }
     }
 
     private void handleGlobalSearchClick(int id) {
@@ -1264,7 +998,27 @@ public class EveAdminControlCenterActivity extends BaseFragment {
         } else if (id >= BASE_SEARCH_TEST_ID && id < BASE_SEARCH_QUESTION_ID) {
             int idx = id - BASE_SEARCH_TEST_ID;
             if (idx >= 0 && idx < globalSearchResult.generatedTests.size()) {
-                EveAdminUiChrome.safePresentFragment(this, new EveAdminGeneratedTestsReviewFragment());
+                EveAdminModels.AdminGeneratedTestItem t = globalSearchResult.generatedTests.get(idx);
+                EveAdminModels.AdminExamItem parentExam = findExamById(t.examId);
+                EveAdminModels.AdminProfile profile = snapshot != null ? snapshot.adminProfile : null;
+                if (EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_GENERATED_TESTS)) {
+                    EveAdminUiChrome.safePresentFragment(
+                            this, new EveAdminGeneratedTestDetailFragment(t, parentExam, this::refreshDashboard));
+                } else if (parentExam != null) {
+                    EveAdminUiChrome.safePresentFragment(
+                            this, new EveAdminExamDetailFragment(
+                                    parentExam,
+                                    snapshot != null ? snapshot.generatedTests : null,
+                                    this::refreshDashboard));
+                } else {
+                    int initialTab = t.isRejected()
+                            ? EveAdminGeneratedTestsReviewFragment.TAB_REJECTED
+                            : (t.isLive()
+                                    ? EveAdminGeneratedTestsReviewFragment.TAB_APPROVED
+                                    : EveAdminGeneratedTestsReviewFragment.TAB_PENDING);
+                    EveAdminUiChrome.safePresentFragment(
+                            this, new EveAdminGeneratedTestsReviewFragment(initialTab, t.examId, t.examName));
+                }
             }
         } else if (id >= BASE_SEARCH_QUESTION_ID && id < BASE_SEARCH_BROADCAST_ID) {
             int idx = id - BASE_SEARCH_QUESTION_ID;
@@ -1302,7 +1056,9 @@ public class EveAdminControlCenterActivity extends BaseFragment {
     private void openMaintenanceEditor() {
         EveAdminUiChrome.safePresentFragment(this, new EveAdminMaintenanceConfigFragment(appConfig, () -> {
             appConfig = repo.getCachedAppConfig();
-            loadLiveAppConfig(true);
+            preferLocalConfigUntilRefresh = true;
+            updateList();
+            loadLiveAppConfigAfterEdit();
             refreshDashboard();
         }));
     }
