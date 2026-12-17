@@ -616,7 +616,9 @@ public class EveAdminChromeT7Test {
 
         EveAdminExamsFragment dirFrag = new EveAdminExamsFragment();
         try {
-            dirFrag.createSimpleActionBar(context);
+            java.lang.reflect.Field sabField = BaseFragment.class.getDeclaredField("simpleActionBar");
+            sabField.setAccessible(true);
+            sabField.set(dirFrag, dirFrag.createSimpleActionBar(context));
             assertNotNull(dirFrag.createView(context));
             java.lang.reflect.Field tabsField = EveAdminExamsFragment.class.getDeclaredField("pinnedTabs");
             tabsField.setAccessible(true);
@@ -629,7 +631,11 @@ public class EveAdminChromeT7Test {
             assertEquals("Archived", tabs.getLabels()[2]);
             java.lang.reflect.Field moreField = EveAdminExamsFragment.class.getDeclaredField("moreMenuItem");
             moreField.setAccessible(true);
-            assertNotNull(moreField.get(dirFrag));
+            org.telegram.ui.ActionBar.ActionBarMenuItem moreItem =
+                    (org.telegram.ui.ActionBar.ActionBarMenuItem) moreField.get(dirFrag);
+            assertNotNull(moreItem);
+            assertNotNull(moreItem.getSubItem(41));
+            assertNull(moreItem.getSubItem(44));
         } finally {
             dirFrag.onFragmentDestroy();
         }
