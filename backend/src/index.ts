@@ -8,10 +8,9 @@ import { HTTPException } from "hono/http-exception";
 import { operationMonitor } from "./middleware/operationMonitor";
 import { Hono, Context } from "hono";
 import { cors } from "hono/cors";
-import { isMaintenanceWindowActive, readAppConfig, toPublicAppConfig } from "./util/appConfig";
+import { readAppConfig, toPublicAppConfig } from "./util/appConfig";
 import { serveStoredAvatarResponse } from "./util/avatarMedia";
 import { getReadDb } from "./util/d1Session";
-import { matchStudentEdgeCache, storeStudentEdgeCache } from "./util/edgeCache";
 import { authMiddleware } from "./middleware/authMiddleware";
 import { ipRateLimit, userRateLimit } from "./middleware/rateLimiter";
 import { adminRoutes } from "./routes/admin";
@@ -93,21 +92,14 @@ app.get("/api/health", (c) => {
 });
 
 // Public App Config (Student-safe: maintenance, updates, telegram links, channel branding ONLY)
+// Always read directly from primary D1 with Cache-Control: no-store so maintenance toggles propagate globally.
 app.get("/api/app-config", async (c) => {
+  c.header("Cache-Control", "no-store");
   try {
-    const cached = await matchStudentEdgeCache(c);
-    if (cached) {
-      return cached;
-    }
-    const config = await readAppConfig(getReadDb(c.env.DB));
+    const config = await readAppConfig(c.env.DB);
     const publicConfig = toPublicAppConfig(config);
-    if (isMaintenanceWindowActive(config)) {
-      c.header("Cache-Control", "no-store");
-      return c.json({ success: true, data: publicConfig });
-    }
-    return await storeStudentEdgeCache(c, c.json({ success: true, data: publicConfig }));
+    return c.json({ success: true, data: publicConfig });
   } catch {
-    c.header("Cache-Control", "no-store");
     return c.json({ success: false, error: "App configuration unavailable" }, 503);
   }
 });

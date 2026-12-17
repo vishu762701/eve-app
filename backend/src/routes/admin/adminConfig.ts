@@ -477,6 +477,13 @@ async function handleUpdateAppConfig(c: Context<AdminAppEnv>) {
     ...cleanPrevConfig
   } = prevConfig;
 
+  const now = Date.now();
+  const prevMaintMode = Boolean(prevConfig.maintenance_mode ?? prevConfig.maintenanceMode);
+  const prevMaintStartedAt = Number(prevConfig.maintenance_started_at ?? prevConfig.maintenanceStartedAt ?? 0) || 0;
+  const maintenanceStartedAt = maintenanceMode
+    ? (!prevMaintMode ? now : (prevMaintStartedAt > 0 ? prevMaintStartedAt : now))
+    : 0;
+
   const configObj: Record<string, any> = {
     ...cleanPrevConfig,
     minimum_supported_version_code: minVersion,
@@ -490,6 +497,12 @@ async function handleUpdateAppConfig(c: Context<AdminAppEnv>) {
     ai_thinking_level: aiThinkingLevel,
     aiThinkingLevel,
   };
+  if (maintenanceMode) {
+    configObj.maintenance_started_at = maintenanceStartedAt;
+  } else {
+    delete configObj.maintenance_started_at;
+    delete configObj.maintenanceStartedAt;
+  }
   if (rawLatestVerProvided !== undefined || hasStoredLatest) {
     configObj.latest_version_code = latestVersion;
     configObj.latestVersionCode = latestVersion;
@@ -579,6 +592,18 @@ async function handleUpdateAppConfig(c: Context<AdminAppEnv>) {
   }
   if (rawMaintModeProvided !== undefined && rawMaintModeProvided !== null) {
     patch.maintenance_mode = maintenanceMode;
+  }
+  if (maintenanceMode) {
+    if (!prevMaintMode || prevMaintStartedAt <= 0) {
+      patch.maintenance_started_at = maintenanceStartedAt;
+    }
+  } else {
+    if (prevConfig.maintenance_started_at !== undefined) {
+      patch.maintenance_started_at = null;
+    }
+    if (prevConfig.maintenanceStartedAt !== undefined) {
+      patch.maintenanceStartedAt = null;
+    }
   }
   if (rawMaintMsgProvided !== undefined && rawMaintMsgProvided !== null) {
     patch.maintenance_message = maintenanceMessage;
@@ -714,7 +739,6 @@ async function handleUpdateAppConfig(c: Context<AdminAppEnv>) {
 
   try {
     const user = c.get("user");
-    const now = Date.now();
     const saveStmt = db
       .prepare(
         "INSERT INTO app_content (id, title, body, updated_at, updated_by) VALUES ('app_config', 'App Configuration', ?, ?, ?) ON CONFLICT(id) DO UPDATE SET body = json_patch(app_content.body, ?), updated_at = excluded.updated_at, updated_by = excluded.updated_by"

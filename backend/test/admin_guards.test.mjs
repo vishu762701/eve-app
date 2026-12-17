@@ -405,7 +405,15 @@ test("maintenance-only on/off writes preserve unrelated config and audit each wr
     });
     assert.equal(response.status, 200);
     const body = await response.json();
-    assert.deepEqual(body.data, { ...original, maintenance_mode: enabled });
+    if (enabled) {
+      assert.equal(typeof body.data.maintenance_started_at, "number");
+      assert.ok(body.data.maintenance_started_at > 0);
+      const { maintenance_started_at: _started, ...rest } = body.data;
+      assert.deepEqual(rest, { ...original, maintenance_mode: true });
+    } else {
+      assert.equal(body.data.maintenance_started_at, undefined);
+      assert.deepEqual(body.data, { ...original, maintenance_mode: false });
+    }
     assert.deepEqual(JSON.parse(sqlite.prepare("SELECT body FROM app_content WHERE id='app_config'").get().body), body.data);
   }
   assert.equal(sqlite.prepare("SELECT count(*) as n FROM admin_audit_log WHERE action_type='MAINTENANCE_TOGGLED'").get().n, 2);
@@ -439,5 +447,8 @@ test("maintenance merge preserves an unrelated edit made after its initial read"
     method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ maintenance_mode: true }),
   });
   assert.equal(response.status, 200);
-  assert.deepEqual((await response.json()).data, { ...original, maintenance_mode: true, maintenance_message: "concurrent message", minimum_supported_version_code: 82 });
+  const resBody = (await response.json()).data;
+  assert.ok(typeof resBody.maintenance_started_at === "number" && resBody.maintenance_started_at > 0);
+  const { maintenance_started_at: _ms, ...withoutStarted } = resBody;
+  assert.deepEqual(withoutStarted, { ...original, maintenance_mode: true, maintenance_message: "concurrent message", minimum_supported_version_code: 82 });
 });

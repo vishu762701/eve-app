@@ -7,21 +7,179 @@ import { AdminRight, getAdminPermissions, isUserAdmin, peekJwtAlgorithm, verifyF
 import { AuthUser, Env } from "../types";
 import { isMaintenanceWindowActive, readAppConfig } from "../util/appConfig";
 
-export function isStudentMaintenanceGuardedPath(path: string): boolean {
-  return (
-    path === "/api/users/sync" ||
-    path === "/api/auth/sync" ||
-    path === "/api/exams" ||
-    path.startsWith("/api/exams/") ||
-    path === "/api/generated-tests" ||
-    path.startsWith("/api/generated-tests/") ||
-    path === "/api/attempts" ||
-    path.startsWith("/api/attempts/") ||
-    path === "/api/leaderboard" ||
-    path.startsWith("/api/leaderboard/") ||
-    path === "/api/polls" ||
-    path.startsWith("/api/polls/")
-  );
+export type MaintenanceRoutePolicy = "ALLOW" | "BLOCK" | "ACTIVE_ATTEMPT_ONLY";
+
+export function getStudentMaintenanceRoutePolicy(
+  path: string,
+  method: string = "GET"
+): MaintenanceRoutePolicy {
+  const cleanMethod = (method || "GET").toUpperCase();
+
+  // 1. Explicitly ALLOW: health, diagnostics, app-config, sync, legal, verified admin routes, MCP, OAuth, Telegram webhooks
+  if (
+    path === "/api/health" ||
+    path.startsWith("/api/health/") ||
+    path.startsWith("/api/diag/") ||
+    path === "/api/app-config" ||
+    path === "/api/sync" ||
+    path.startsWith("/api/sync/") ||
+    path === "/legal" ||
+    path.startsWith("/legal/") ||
+    path === "/api/admin" ||
+    path.startsWith("/api/admin/") ||
+    path === "/mcp" ||
+    path.startsWith("/mcp/") ||
+    path.startsWith("/oauth/") ||
+    path.startsWith("/.well-known/") ||
+    path === "/admin-miniapp" ||
+    path === "/api/telegram/webhook" ||
+    path.startsWith("/api/telegram/miniapp/")
+  ) {
+    return "ALLOW";
+  }
+
+  // 2. Explicitly ALLOW: Auth routes (while /api/users/sync and /api/auth/sync remain guarded under maintenance)
+  if (
+    path === "/api/auth/me" ||
+    path === "/api/auth/telegram-student-session" ||
+    path === "/api/auth/fcm-token" ||
+    path === "/api/auth/presence" ||
+    path === "/api/auth/profile" ||
+    path === "/api/auth/username/check" ||
+    path === "/api/auth/account"
+  ) {
+    return "ALLOW";
+  }
+
+  // 3. Explicitly ALLOW: Payment webhooks, order status verification, and entitlement status
+  if (
+    path === "/api/premium/webhook" ||
+    path === "/api/premium/status" ||
+    /^\/api\/premium\/orders\/[^/]+\/status$/.test(path)
+  ) {
+    return "ALLOW";
+  }
+
+  // 4. Explicitly ALLOW: Read-only media, avatar, syllabus, and public content reads
+  if (
+    cleanMethod === "GET" &&
+    (path === "/api/floating-link" ||
+      path === "/api/typography/published" ||
+      path.startsWith("/api/app-content/") ||
+      path === "/api/announcement-channel/avatar" ||
+      path === "/api/maintenance/avatar" ||
+      path.startsWith("/api/emoji/assets/") ||
+      (path.startsWith("/api/banners/") && path.endsWith("/media")) ||
+      (path.startsWith("/api/broadcasts/") && path.endsWith("/media")) ||
+      (path.startsWith("/api/exams/") && (path.endsWith("/avatar") || path.endsWith("/syllabus"))) ||
+      (path.startsWith("/api/generated-tests/") && path.endsWith("/avatar")) ||
+      (path.startsWith("/api/rooms/") && path.endsWith("/media") && !path.includes("/messages/")))
+  ) {
+    return "ALLOW";
+  }
+
+  // 5. ACTIVE_ATTEMPT_ONLY: Permit continuation/submission only for an authenticated user's existing IN_PROGRESS attempt
+  if (
+    path === "/api/attempts/start" ||
+    path === "/api/attempts/pause" ||
+    path === "/api/attempts/resume" ||
+    path === "/api/attempts/submit" ||
+    path === "/api/attempts/heartbeat" ||
+    path === "/api/attempts/autosave" ||
+    path === "/api/attempts/sessions" ||
+    /^\/api\/attempts\/sessions\/[^/]+$/.test(path)
+  ) {
+    return "ACTIVE_ATTEMPT_ONLY";
+  }
+
+  // 6. Default fail-closed: BLOCK all other student API endpoints during Full-App maintenance
+  return "BLOCK";
+}
+
+export function isStudentMaintenanceGuardedPath(path: string, method: string = "GET"): boolean {
+  return getStudentMaintenanceRoutePolicy(path, method) !== "ALLOW";
+}
+
+async function hasActiveInFlightAttempt(
+  c: Context<{ Bindings: Env; Variables: any }, any, any>,
+  user: AuthUser,
+  path: string
+): Promise<boolean> {
+  const db = c.env.DB;
+  if (!db || !user?.uid) return false;
+
+  if (path === "/api/attempts/sessions") {
+    const row = await db
+      .prepare(
+        `SELECT 1 AS ok FROM attempt_sessions
+         WHERE user_id = ? AND UPPER(COALESCE(status, 'RUNNING')) IN ('RUNNING', 'ACTIVE', 'PAUSED', 'IN_PROGRESS')
+         LIMIT 1`
+      )
+      .bind(user.uid)
+      .first<{ ok: number }>();
+    return Boolean(row);
+  }
+
+  let body: Record<string, any> | null = null;
+  try {
+    if (c.req.raw && typeof c.req.raw.clone === "function") {
+      body = (await c.req.raw.clone().json().catch(() => null)) as Record<string, any> | null;
+    }
+  } catch {
+    body = null;
+  }
+
+  const rawExamId = typeof body?.examId === "string" ? body.examId.trim() : "";
+  const clientAttemptId = typeof body?.clientAttemptId === "string" ? body.clientAttemptId.trim() : "";
+
+  if (path === "/api/attempts/submit" && clientAttemptId) {
+    const submitted = await db
+      .prepare(
+        "SELECT 1 AS ok FROM attempts WHERE user_id = ? AND (client_attempt_id = ? OR server_session_id = ?) LIMIT 1"
+      )
+      .bind(user.uid, clientAttemptId, clientAttemptId)
+      .first<{ ok: number }>();
+    if (submitted) return true;
+  }
+
+  if (rawExamId) {
+    let resolvedExamKey = rawExamId;
+    if (!rawExamId.includes("__")) {
+      const direct = await db
+        .prepare("SELECT exam_id FROM generated_tests WHERE id = ?")
+        .bind(rawExamId)
+        .first<{ exam_id: string }>();
+      if (direct?.exam_id) {
+        resolvedExamKey = `${direct.exam_id}__${rawExamId}`;
+      }
+    }
+
+    const activeByKey = await db
+      .prepare(
+        `SELECT id FROM attempt_sessions
+         WHERE (id = ? OR id = ?) AND user_id = ?
+           AND UPPER(COALESCE(status, 'RUNNING')) IN ('RUNNING', 'ACTIVE', 'PAUSED', 'IN_PROGRESS')
+         LIMIT 1`
+      )
+      .bind(`${user.uid}_${resolvedExamKey}`, `${user.uid}_${rawExamId}`, user.uid)
+      .first<{ id: string }>();
+    if (activeByKey) return true;
+  }
+
+  if (clientAttemptId) {
+    const activeByInstance = await db
+      .prepare(
+        `SELECT id FROM attempt_sessions
+         WHERE user_id = ? AND session_instance_id = ?
+           AND UPPER(COALESCE(status, 'RUNNING')) IN ('RUNNING', 'ACTIVE', 'PAUSED', 'IN_PROGRESS')
+         LIMIT 1`
+      )
+      .bind(user.uid, clientAttemptId)
+      .first<{ id: string }>();
+    if (activeByInstance) return true;
+  }
+
+  return false;
 }
 
 async function recordSecurityEvent(
@@ -54,29 +212,55 @@ export async function enforceStudentMaintenanceMode(
   user: AuthUser,
   path: string
 ) {
-  if (isStudentMaintenanceGuardedPath(path)) {
+  const policy = getStudentMaintenanceRoutePolicy(path, c.req.method);
+  if (policy === "ALLOW") {
+    return null;
+  }
+
+  let config: Awaited<ReturnType<typeof readAppConfig>>;
+  try {
+    config = await readAppConfig(c.env.DB);
+  } catch {
+    // Never return MAINTENANCE_ACTIVE if D1 itself fails to read config.
+    return null;
+  }
+
+  const bypass = Boolean(user?.isAdmin && config.maintenanceAdminBypass);
+  if (bypass || !isMaintenanceWindowActive(config)) {
+    return null;
+  }
+
+  if (policy === "ACTIVE_ATTEMPT_ONLY") {
     try {
-      const config = await readAppConfig(c.env.DB);
-      const bypass = Boolean(user.isAdmin && config.maintenanceAdminBypass);
-      if (!bypass && isMaintenanceWindowActive(config)) {
-        return c.json(
-          {
-            success: false,
-            code: "MAINTENANCE_ACTIVE",
-            error: config.maintenanceMessage,
-            maintenanceMessage: config.maintenanceMessage,
-            eta: config.maintenanceEta || "",
-            bannerType: config.maintenanceBannerType || "info",
-            maintenanceTimerStyle: config.maintenanceTimerStyle || "minimal_bold",
-          },
-          503
-        );
+      if (await hasActiveInFlightAttempt(c, user, path)) {
+        return null;
       }
     } catch {
-      // Keep API functional if optional config row is temporarily unreadable.
+      // Do not falsely return MAINTENANCE_ACTIVE if D1 fails during session verification.
+      return null;
     }
   }
-  return null;
+
+  const serverNow = Date.now();
+  const endAt = config.maintenanceEndAt > 0 ? config.maintenanceEndAt : 0;
+  c.header("Cache-Control", "no-store");
+  if (endAt > serverNow) {
+    c.header("Retry-After", String(Math.max(1, Math.ceil((endAt - serverNow) / 1000))));
+  }
+  return c.json(
+    {
+      success: false,
+      code: "MAINTENANCE_ACTIVE",
+      error: config.maintenanceMessage,
+      maintenanceMessage: config.maintenanceMessage,
+      eta: config.maintenanceEta || "",
+      endAt,
+      serverNow,
+      bannerType: config.maintenanceBannerType || "info",
+      maintenanceTimerStyle: config.maintenanceTimerStyle || "minimal_bold",
+    },
+    503
+  );
 }
 
 export async function authMiddleware(c: Context<{ Bindings: Env; Variables: { user: AuthUser } }>, next: Next) {

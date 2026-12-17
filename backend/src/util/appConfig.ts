@@ -258,6 +258,7 @@ export interface NormalizedAppConfig {
   maintenance_mode: boolean;
   maintenance_message: string;
   maintenance_eta: string;
+  maintenance_started_at: number;
   maintenance_start_at: number;
   maintenance_end_at: number;
   maintenance_banner_type: MaintenanceBannerType;
@@ -284,6 +285,7 @@ export interface NormalizedAppConfig {
   maintenanceMode: boolean;
   maintenanceMessage: string;
   maintenanceEta: string;
+  maintenanceStartedAt: number;
   maintenanceStartAt: number;
   maintenanceEndAt: number;
   maintenanceBannerType: MaintenanceBannerType;
@@ -382,6 +384,10 @@ export function normalizeAppConfigObject(
   const etaRaw = src.maintenance_eta ?? src.maintenanceEta;
   const maintenanceEta = typeof etaRaw === "string" ? etaRaw.trim().slice(0, 80) : "";
 
+  const startedRaw = Number(src.maintenance_started_at ?? src.maintenanceStartedAt ?? 0);
+  const maintenanceStartedAt =
+    maintenanceMode && Number.isFinite(startedRaw) && startedRaw > 0 ? Math.floor(startedRaw) : 0;
+
   const startRaw = Number(src.maintenance_start_at ?? src.maintenanceStartAt ?? 0);
   const maintenanceStartAt = Number.isFinite(startRaw) && startRaw > 0 ? Math.floor(startRaw) : 0;
 
@@ -474,6 +480,7 @@ export function normalizeAppConfigObject(
     maintenance_mode: maintenanceMode,
     maintenance_message: maintenanceMessage,
     maintenance_eta: maintenanceEta,
+    maintenance_started_at: maintenanceStartedAt,
     maintenance_start_at: maintenanceStartAt,
     maintenance_end_at: maintenanceEndAt,
     maintenance_banner_type: maintenanceBannerType,
@@ -500,6 +507,7 @@ export function normalizeAppConfigObject(
     maintenanceMode,
     maintenanceMessage,
     maintenanceEta,
+    maintenanceStartedAt,
     maintenanceStartAt,
     maintenanceEndAt,
     maintenanceBannerType,
@@ -550,6 +558,8 @@ export function toPublicAppConfig(cfg: NormalizedAppConfig) {
     maintenanceMessage: cfg.maintenanceMessage,
     maintenance_eta: cfg.maintenanceEta,
     maintenanceEta: cfg.maintenanceEta,
+    maintenance_started_at: effectiveMaint ? cfg.maintenanceStartedAt : 0,
+    maintenanceStartedAt: effectiveMaint ? cfg.maintenanceStartedAt : 0,
     maintenance_start_at: cfg.maintenanceStartAt,
     maintenanceStartAt: cfg.maintenanceStartAt,
     maintenance_end_at: cfg.maintenanceEndAt,

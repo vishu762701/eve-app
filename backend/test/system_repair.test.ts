@@ -667,9 +667,13 @@ test('GET /api/admin/dashboard aggregates metrics in one request with RBAC enfor
   assert.equal(payload.data.metrics.totalTests, 4);
   assert.equal(payload.data.metrics.liveTests, 1);
   assert.equal(payload.data.metrics.pendingReviewTests, 1);
-  assert.equal(payload.data.metrics.draftTests, 3);
+  assert.equal(payload.data.metrics.draftTests, 1);
+  assert.equal(payload.data.metrics.pausedTests, 1);
+  assert.equal(payload.data.metrics.rejectedTests, 1);
+  assert.equal(payload.data.metrics.openReportsCount, 1);
   assert.deepEqual(payload.data.appStatus, {
     maintenanceMode: true,
+    maintenanceStartedAt: 0,
     maintenanceEndAt: now + 60000,
     minSupportedVersionCode: 42,
   });

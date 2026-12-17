@@ -92,7 +92,7 @@ adminDashboardRoutes.get("/dashboard", async (c) => {
   const cutoff = startedAt - ONLINE_WINDOW_MS;
   const emptyExamsAgg = { total: 0, published_count: 0, draft_count: 0, paused_count: 0, archived_count: 0 };
 
-  const appConfig = await readAppConfig(db).catch(() => null);
+  const appConfig = await readAppConfig(c.env.DB).catch(() => null);
   const defaultMode = appConfig?.defaultPublishMode === "live" ? "live" : "draft";
 
   const [examsAgg, examsResult, testsAgg, usersAgg, attemptsAgg, auditRows, ordersAgg, premiumAgg, reportsAgg, questionCounts, topicCounts] = await Promise.all([
@@ -136,21 +136,36 @@ adminDashboardRoutes.get("/dashboard", async (c) => {
         })
       : Promise.resolve([] as any[]),
     canViewExamCatalog
-      ? runSafely("GENERATED_TESTS_QUERY_FAILED", { total: 0, live_count: 0, pending_review_count: 0 }, async () => {
-          const row = await db
-            .prepare(
-              `SELECT COUNT(*) AS total,
-                      COALESCE(SUM(CASE WHEN LOWER(COALESCE(status, '')) IN ('live', 'published') THEN 1 ELSE 0 END), 0) AS live_count,
-                      COALESCE(SUM(CASE
-                        WHEN LOWER(COALESCE(status, 'draft')) NOT IN ('live', 'published', 'paused', 'rejected')
-                             AND LOWER(COALESCE(review_status, '')) != 'rejected'
-                        THEN 1 ELSE 0 END), 0) AS pending_review_count
-               FROM generated_tests`
-            )
-            .first<{ total: number; live_count: number; pending_review_count: number }>();
-          return row || { total: 0, live_count: 0, pending_review_count: 0 };
-        })
-      : Promise.resolve({ total: 0, live_count: 0, pending_review_count: 0 }),
+      ? runSafely(
+          "GENERATED_TESTS_QUERY_FAILED",
+          { total: 0, live_count: 0, draft_count: 0, paused_count: 0, rejected_count: 0, pending_review_count: 0 },
+          async () => {
+            const row = await db
+              .prepare(
+                `SELECT COUNT(*) AS total,
+                        COALESCE(SUM(CASE WHEN LOWER(COALESCE(status, '')) IN ('live', 'published') THEN 1 ELSE 0 END), 0) AS live_count,
+                        COALESCE(SUM(CASE WHEN LOWER(COALESCE(status, '')) = 'rejected' OR LOWER(COALESCE(review_status, '')) = 'rejected' THEN 1 ELSE 0 END), 0) AS rejected_count,
+                        COALESCE(SUM(CASE WHEN LOWER(COALESCE(status, '')) = 'paused' AND LOWER(COALESCE(review_status, '')) != 'rejected' THEN 1 ELSE 0 END), 0) AS paused_count,
+                        COALESCE(SUM(CASE WHEN LOWER(COALESCE(status, 'draft')) NOT IN ('live', 'published', 'paused', 'rejected') AND LOWER(COALESCE(review_status, '')) != 'rejected' THEN 1 ELSE 0 END), 0) AS draft_count,
+                        COALESCE(SUM(CASE
+                          WHEN LOWER(COALESCE(review_status, '')) = 'pending'
+                               OR (LOWER(COALESCE(status, 'draft')) NOT IN ('live', 'published', 'paused', 'rejected')
+                                   AND LOWER(COALESCE(review_status, '')) NOT IN ('rejected', 'approved'))
+                          THEN 1 ELSE 0 END), 0) AS pending_review_count
+                 FROM generated_tests`
+              )
+              .first<{
+                total: number;
+                live_count: number;
+                draft_count: number;
+                paused_count: number;
+                rejected_count: number;
+                pending_review_count: number;
+              }>();
+            return row || { total: 0, live_count: 0, draft_count: 0, paused_count: 0, rejected_count: 0, pending_review_count: 0 };
+          }
+        )
+      : Promise.resolve({ total: 0, live_count: 0, draft_count: 0, paused_count: 0, rejected_count: 0, pending_review_count: 0 }),
     canManageUsers
       ? runSafely("USERS_QUERY_FAILED", { total: 0, active: 0 }, async () => {
           const row = await db
@@ -300,8 +315,11 @@ adminDashboardRoutes.get("/dashboard", async (c) => {
   const archivedExams = canViewExamCatalog ? Number(examsAgg.archived_count || 0) : 0;
   const totalTests = canViewExamCatalog ? Number(testsAgg.total || 0) : 0;
   const liveTests = canViewExamCatalog ? Number(testsAgg.live_count || 0) : 0;
+  const draftTests = canViewExamCatalog ? Number(testsAgg.draft_count || 0) : 0;
+  const pausedTests = canViewExamCatalog ? Number(testsAgg.paused_count || 0) : 0;
+  const rejectedTests = canViewExamCatalog ? Number(testsAgg.rejected_count || 0) : 0;
   const pendingReviewTests = canViewExamCatalog ? Number(testsAgg.pending_review_count || 0) : 0;
-  const draftTests = canViewExamCatalog ? Math.max(0, totalTests - liveTests) : 0;
+  const openReportsCount = canModerate ? Number(reportsAgg.pending_count || 0) : 0;
   const totalAttempts = Number(attemptsAgg.total || 0);
   const avgScorePct = Math.round(Number(attemptsAgg.avg_score || 0) * 10.0) / 10.0;
 
@@ -317,6 +335,7 @@ adminDashboardRoutes.get("/dashboard", async (c) => {
       appStatus: appConfig
         ? {
             maintenanceMode: Boolean(appConfig.maintenanceMode),
+            maintenanceStartedAt: Number(appConfig.maintenanceStartedAt || 0),
             maintenanceEndAt: Number(appConfig.maintenanceEndAt || 0),
             minSupportedVersionCode: Math.max(1, Number(appConfig.minSupportedVersionCode || 1)),
           }
@@ -333,6 +352,8 @@ adminDashboardRoutes.get("/dashboard", async (c) => {
         liveTests,
         pendingReviewTests,
         draftTests,
+        pausedTests,
+        rejectedTests,
         totalAttempts,
         completedAttempts: totalAttempts,
         averageScorePct: avgScorePct,
@@ -341,7 +362,8 @@ adminDashboardRoutes.get("/dashboard", async (c) => {
         pendingTransactions: Number(ordersAgg.pending_count || 0),
         totalRevenueInr: Number(ordersAgg.revenue_inr || 0),
         activePremiumUsers: Number(premiumAgg.active_count || 0),
-        pendingReports: Number(reportsAgg.pending_count || 0),
+        pendingReports: openReportsCount,
+        openReportsCount,
       },
       exams: canViewExamCatalog ? exams : [],
       examPagination: {
