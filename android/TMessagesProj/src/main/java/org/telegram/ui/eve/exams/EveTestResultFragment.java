@@ -100,7 +100,7 @@ public class EveTestResultFragment extends BaseFragment {
     private static final int BASE_ANSWER_ID = 1000;
 
     private static final String[] CUTOFF_CATEGORIES = new String[] {
-            "General", "EWS", "OBC (NCL)", "MBC (NCL)", "SC", "ST"
+            "General", "EWS", "OBC (NCL)", "MBC (NCL)", "SC", "ST", "PwD"
     };
     private static final String[] OPTION_LETTERS = new String[] { "A", "B", "C", "D" };
 
@@ -109,11 +109,14 @@ public class EveTestResultFragment extends BaseFragment {
         public final boolean cleared;
         public final boolean calibrating;
         public final boolean isDynamic;
+        public final boolean estimated;
+        public final boolean insufficientData;
+        public final int sampleCount;
         public final String category;
         public final String label;
 
         public CutoffEvaluation(boolean hasCutoff, boolean cleared, String category, String label) {
-            this(hasCutoff, cleared, false, false, category, label);
+            this(hasCutoff, cleared, false, false, false, false, -1, category, label);
         }
 
         public CutoffEvaluation(
@@ -123,10 +126,26 @@ public class EveTestResultFragment extends BaseFragment {
                 boolean calibrating,
                 String category,
                 String label) {
+            this(hasCutoff, cleared, isDynamic, calibrating, isDynamic, false, -1, category, label);
+        }
+
+        public CutoffEvaluation(
+                boolean hasCutoff,
+                boolean cleared,
+                boolean isDynamic,
+                boolean calibrating,
+                boolean estimated,
+                boolean insufficientData,
+                int sampleCount,
+                String category,
+                String label) {
             this.hasCutoff = hasCutoff;
             this.cleared = cleared;
             this.isDynamic = isDynamic;
             this.calibrating = calibrating;
+            this.estimated = estimated;
+            this.insufficientData = insufficientData;
+            this.sampleCount = sampleCount;
             this.category = category != null && !category.trim().isEmpty() ? category.trim() : "General";
             this.label = label != null ? label : "";
         }
@@ -591,19 +610,36 @@ public class EveTestResultFragment extends BaseFragment {
                 : "General";
         EveExamModels.ExamSummary resolvedExam = resolveExamSummary();
         Double manual = resolvedExam != null ? resolvedExam.getCutoffForCategory(cat) : null;
-        if (manual == null && "OBC (NCL)".equalsIgnoreCase(cat)) {
-            manual = resolvedExam != null ? resolvedExam.getCutoffForCategory("OBC") : null;
-        } else if (manual == null && "MBC (NCL)".equalsIgnoreCase(cat)) {
-            manual = resolvedExam != null ? resolvedExam.getCutoffForCategory("MBC") : null;
-        }
         if (manual != null) {
-            return evaluateCutoffStatus(result.score, cat, manual, false, false);
+            double diff = result.score - manual;
+            boolean cleared = diff >= -1e-6;
+            String diffStr = formatScore(Math.abs(diff));
+            String lbl = cleared
+                    ? ("Manual Cutoff (" + cat + ") \u2022 Qualified (+" + diffStr + ")")
+                    : ("Manual Cutoff (" + cat + ") \u2022 Below (-" + diffStr + ")");
+            return new CutoffEvaluation(true, cleared, false, false, false, false, -1, cat, lbl);
         }
         Double dynamic = leaderboardStats != null ? leaderboardStats.getCutoffForCategory(cat) : null;
-        if (dynamic == null && "OBC (NCL)".equalsIgnoreCase(cat)) {
-            dynamic = leaderboardStats != null ? leaderboardStats.getCutoffForCategory("OBC") : null;
-        } else if (dynamic == null && "MBC (NCL)".equalsIgnoreCase(cat)) {
-            dynamic = leaderboardStats != null ? leaderboardStats.getCutoffForCategory("MBC") : null;
+        int sampleCnt = leaderboardStats != null ? leaderboardStats.getCategorySampleCount(cat) : -1;
+        boolean insData = leaderboardStats != null && leaderboardStats.isCategoryInsufficientData(cat);
+        boolean isEst = leaderboardStats != null && (leaderboardStats.estimated
+                || "auto".equalsIgnoreCase(leaderboardStats.cutoffMode)
+                || "smart_auto".equalsIgnoreCase(leaderboardStats.cutoffSource));
+        int minSample = leaderboardStats != null ? leaderboardStats.autoCutoffMinSample : 30;
+        if (dynamic == null && (insData || leaderboardStats == null || leaderboardStats.calibrating)) {
+            String msg = "Insufficient data"
+                    + (sampleCnt >= 0 ? (" (" + sampleCnt + "/" + minSample + " attempts)") : (" (<" + minSample + " attempts)"));
+            return new CutoffEvaluation(true, false, true, true, true, true, sampleCnt, cat, msg);
+        }
+        if (dynamic != null && isEst) {
+            double diff = result.score - dynamic;
+            boolean cleared = diff >= -1e-6;
+            String diffStr = formatScore(Math.abs(diff));
+            String estTag = sampleCnt >= 0 ? ("Estimated (" + sampleCnt + " attempts)") : "Estimated";
+            String lbl = cleared
+                    ? (estTag + " (" + cat + ") \u2022 Qualified (+" + diffStr + ")")
+                    : (estTag + " (" + cat + ") \u2022 Below (-" + diffStr + ")");
+            return new CutoffEvaluation(true, cleared, true, false, true, insData, sampleCnt, cat, lbl);
         }
         boolean calibrating = leaderboardStats == null || leaderboardStats.calibrating || leaderboardStats.participants < 3;
         return evaluateCutoffStatus(result.score, cat, dynamic, true, calibrating);
@@ -627,16 +663,46 @@ public class EveTestResultFragment extends BaseFragment {
     private void showCategoryCutoffPicker() {
         Activity activity = getParentActivity();
         if (activity == null) return;
+        List<String> dynamicCats = new ArrayList<>();
+        for (String base : CUTOFF_CATEGORIES) {
+            dynamicCats.add(base);
+        }
+        EveExamModels.ExamSummary resolvedExam = resolveExamSummary();
+        if (resolvedExam != null) {
+            appendUniqueKeys(dynamicCats, resolvedExam.cutoffs);
+            appendUniqueKeys(dynamicCats, resolvedExam.officialCutoffs);
+        }
+        if (leaderboardStats != null) {
+            appendUniqueKeys(dynamicCats, leaderboardStats.dynamicCutoffs);
+            appendUniqueKeys(dynamicCats, leaderboardStats.officialCutoffs);
+        }
+        final String[] options = dynamicCats.toArray(new String[0]);
         AlertDialog.Builder builder = new AlertDialog.Builder(activity, getResourceProvider());
         builder.setTitle("Inspect Category Cutoff");
-        builder.setItems(CUTOFF_CATEGORIES, (d, which) -> {
-            if (which >= 0 && which < CUTOFF_CATEGORIES.length) {
-                selectedCutoffCategory = CUTOFF_CATEGORIES[which];
+        builder.setItems(options, (d, which) -> {
+            if (which >= 0 && which < options.length) {
+                selectedCutoffCategory = options[which];
                 updateList();
             }
         });
         builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
         showDialog(builder.create());
+    }
+
+    private static void appendUniqueKeys(@NonNull List<String> dest, @Nullable java.util.Map<String, Double> src) {
+        if (src == null || src.isEmpty()) return;
+        for (String k : src.keySet()) {
+            if (k == null || k.trim().isEmpty()) continue;
+            String clean = "OBC".equalsIgnoreCase(k.trim()) ? "OBC (NCL)" : k.trim();
+            boolean seen = false;
+            for (String existing : dest) {
+                if (existing.equalsIgnoreCase(clean)) {
+                    seen = true;
+                    break;
+                }
+            }
+            if (!seen) dest.add(clean);
+        }
     }
 
     private void openDetailMode(int mode) {
@@ -716,16 +782,24 @@ public class EveTestResultFragment extends BaseFragment {
         // 4. Cutoff Verdict Card (Interactive Category Picker)
         final CutoffEvaluation cutoffEval = resolveCutoffEvaluationForCategory(selectedCutoffCategory);
         final Double requiredCutoff = resolveRequiredCutoffValue(selectedCutoffCategory);
+        final EveExamModels.ExamSummary resolvedExamForCutoff = resolveExamSummary();
+        final Double officialPyCutoff = leaderboardStats != null && leaderboardStats.getOfficialCutoffForCategory(selectedCutoffCategory) != null
+                ? leaderboardStats.getOfficialCutoffForCategory(selectedCutoffCategory)
+                : (resolvedExamForCutoff != null ? resolvedExamForCutoff.getOfficialCutoffForCategory(selectedCutoffCategory) : null);
+        final int officialPyYear = leaderboardStats != null && leaderboardStats.officialCutoffYear > 0
+                ? leaderboardStats.officialCutoffYear
+                : (resolvedExamForCutoff != null ? resolvedExamForCutoff.officialCutoffYear : 0);
         items.add(ResultCardFactory.of(ID_CUTOFF_VERDICT, new CardBinder() {
             @Override
             public void bind(LinearLayout root, Theme.ResourcesProvider rp) {
-                bindCutoffVerdictCard(root, rp, result, selectedCutoffCategory, requiredCutoff, cutoffEval,
+                bindCutoffVerdictCard(root, rp, result, selectedCutoffCategory, requiredCutoff,
+                        officialPyCutoff, officialPyYear, cutoffEval,
                         v -> showCategoryCutoffPicker());
             }
 
             @Override
             public String key() {
-                return "ov_cutoff_" + selectedCutoffCategory + "_" + cutoffEval.label + "_" + requiredCutoff;
+                return "ov_cutoff_" + selectedCutoffCategory + "_" + cutoffEval.label + "_" + requiredCutoff + "_" + officialPyCutoff;
             }
         }));
         items.add(UItem.asShadow(null));
@@ -909,6 +983,10 @@ public class EveTestResultFragment extends BaseFragment {
     }
 
     private void fillLeaderboardTab(ArrayList<UItem> items) {
+        if ((result != null && !result.leaderboardEnabled) || (exam != null && !exam.enableLeaderboard)) {
+            items.add(UItem.asShadow("Leaderboard is disabled for this exam."));
+            return;
+        }
         final EveExamModels.LeaderboardStats statsSnapshot = leaderboardStats;
         items.add(ResultCardFactory.of(ID_LB_HERO, new CardBinder() {
             @Override
@@ -1178,7 +1256,7 @@ public class EveTestResultFragment extends BaseFragment {
         root.addView(row, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
 
         TextView scoreTv = new TextView(ctx);
-        scoreTv.setText(formatScore(r.score) + " / " + r.total);
+        scoreTv.setText(formatScore(r.score) + " / " + formatScore(r.getScoreDenominator()));
         scoreTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 28);
         scoreTv.setTypeface(AndroidUtilities.bold());
         scoreTv.setTextColor(black);
@@ -1199,6 +1277,29 @@ public class EveTestResultFragment extends BaseFragment {
         meta.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
         meta.setTextColor(gray);
         root.addView(meta);
+
+        if (r.disqualifiedBlankRule) {
+            int red = Theme.getColor(Theme.key_text_RedRegular, rp);
+            TextView dqWarn = new TextView(ctx);
+            dqWarn.setText(String.format(Locale.US,
+                    "\u26A0 OMR Disqualification Rule Triggered: %d blank question(s) exceeded %.0f%% unmarked limit (Blank penalty: -%s).",
+                    r.unmarkedCount, r.disqualifyBlankPct, formatScore(r.blankPenaltyTotal)));
+            dqWarn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+            dqWarn.setTypeface(AndroidUtilities.bold());
+            dqWarn.setTextColor(red);
+            dqWarn.setPadding(dp(12), dp(8), dp(12), dp(8));
+            dqWarn.setBackground(Theme.createRoundRectDrawable(dp(10), Theme.multAlpha(red, 0.12f)));
+            root.addView(dqWarn, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 10, 0, 0));
+        } else if (r.omrFifthOptionEnabled && (r.blankPenaltyTotal > 0.001 || r.explicitECount > 0)) {
+            int orange = Theme.getColor(Theme.key_color_orange, rp);
+            TextView omrLine = new TextView(ctx);
+            omrLine.setText("Option E (Not Attempted): " + r.explicitECount
+                    + "  \u2022  Blank Unmarked: " + r.unmarkedCount
+                    + (r.blankPenaltyTotal > 0.001 ? (" (-" + formatScore(r.blankPenaltyTotal) + " penalty)") : ""));
+            omrLine.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+            omrLine.setTextColor(r.blankPenaltyTotal > 0.001 ? orange : gray);
+            root.addView(omrLine, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 8, 0, 0));
+        }
     }
 
     private static void bindStatisticsSectionCard(
@@ -1223,6 +1324,16 @@ public class EveTestResultFragment extends BaseFragment {
         addMetricTile(row, String.valueOf(r.wrong), "Wrong", red, 3);
         addMetricTile(row, String.valueOf(r.unattempted), "Unattempted", gray, 3);
         addMetricTile(row, r.getAccuracyPercent() + "%", "Accuracy", accent, 3);
+
+        if (r.blankPenaltyTotal > 0.001 || r.explicitECount > 0) {
+            TextView extra = new TextView(ctx);
+            extra.setText("Option E: " + r.explicitECount
+                    + "  \u2022  Unmarked: " + r.unmarkedCount
+                    + "  \u2022  Blank Penalty: -" + formatScore(r.blankPenaltyTotal));
+            extra.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
+            extra.setTextColor(r.blankPenaltyTotal > 0.001 ? red : gray);
+            root.addView(extra, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 8, 0, 0));
+        }
     }
 
     private static void bindStandingSectionCard(
@@ -1288,6 +1399,8 @@ public class EveTestResultFragment extends BaseFragment {
             EveExamModels.AttemptResult r,
             String selectedCategory,
             @Nullable Double requiredCutoff,
+            @Nullable Double officialPyCutoff,
+            int officialPyYear,
             CutoffEvaluation eval,
             View.OnClickListener onPickCategory) {
         Context ctx = root.getContext();
@@ -1308,7 +1421,7 @@ public class EveTestResultFragment extends BaseFragment {
         root.addView(topRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 10));
 
         TextView titleTv = new TextView(ctx);
-        titleTv.setText("Cutoff Verdict");
+        titleTv.setText(eval.estimated ? "Cutoff Verdict (Estimated)" : "Cutoff Verdict");
         titleTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15.5f);
         titleTv.setTypeface(AndroidUtilities.bold());
         titleTv.setTextColor(black);
@@ -1327,14 +1440,17 @@ public class EveTestResultFragment extends BaseFragment {
 
         String badgeLabel;
         int badgeColor;
-        if (eval.calibrating || !eval.hasCutoff) {
+        if (eval.insufficientData) {
+            badgeLabel = "Insufficient Data";
+            badgeColor = orange;
+        } else if (eval.calibrating || !eval.hasCutoff) {
             badgeLabel = "Calibrating";
             badgeColor = blueText;
         } else if (eval.cleared) {
-            badgeLabel = "Qualified";
+            badgeLabel = eval.estimated ? "Est. Qualified" : "Qualified";
             badgeColor = green;
         } else {
-            badgeLabel = "Not Qualified";
+            badgeLabel = eval.estimated ? "Est. Below" : "Not Qualified";
             badgeColor = red;
         }
 
@@ -1358,7 +1474,7 @@ public class EveTestResultFragment extends BaseFragment {
         if (!TextUtils.isEmpty(eval.label)) {
             explainTv.setText(eval.label);
         } else {
-            explainTv.setText("Auto cutoff for " + selectedCategory + " calibrates once 3+ students complete this test.");
+            explainTv.setText("Smart Auto cutoff needs enough student attempts for " + selectedCategory + ".");
             explainTv.setTextColor(gray);
         }
         midRow.addView(explainTv, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
@@ -1372,7 +1488,8 @@ public class EveTestResultFragment extends BaseFragment {
         root.addView(compareRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
         TextView reqTv = new TextView(ctx);
-        reqTv.setText("Required (" + selectedCategory + "): " + (requiredCutoff != null ? formatScore(requiredCutoff) : "Calibrating"));
+        String reqPrefix = eval.estimated ? ("Estimated (" + selectedCategory + "): ") : ("Target (" + selectedCategory + "): ");
+        reqTv.setText(reqPrefix + (requiredCutoff != null ? formatScore(requiredCutoff) : "Insufficient data"));
         reqTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
         reqTv.setTextColor(requiredCutoff != null ? orange : gray);
         reqTv.setTypeface(AndroidUtilities.bold());
@@ -1384,6 +1501,16 @@ public class EveTestResultFragment extends BaseFragment {
         yoursTv.setTypeface(AndroidUtilities.bold());
         yoursTv.setTextColor(black);
         compareRow.addView(yoursTv);
+
+        if (officialPyCutoff != null) {
+            TextView offTv = new TextView(ctx);
+            offTv.setText("Official Previous-Year"
+                    + (officialPyYear > 0 ? (" (" + officialPyYear + ")") : "")
+                    + ": " + formatScore(officialPyCutoff));
+            offTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
+            offTv.setTextColor(blueText);
+            root.addView(offTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 6, 0, 0));
+        }
     }
 
     private static void bindAnalyticsSummaryCard(
@@ -1700,9 +1827,11 @@ public class EveTestResultFragment extends BaseFragment {
             solBox.setPadding(dp(12), dp(10), dp(12), dp(10));
             solBox.setBackground(Theme.createRoundRectDrawable(dp(10), Theme.multAlpha(accent, 0.08f)));
 
-            String yourLabel = ans.isUnattempted()
-                    ? "Skipped"
-                    : (ans.selected + (!ans.getLocalizedSelectedText(hi).isEmpty() ? (" \u2014 " + ans.getLocalizedSelectedText(hi)) : ""));
+            String yourLabel = ans.isExplicitE()
+                    ? "E \u2014 Question Not Attempted (0 penalty)"
+                    : (ans.isUnattempted()
+                            ? "Unmarked (Blank)"
+                            : (ans.selected + (!ans.getLocalizedSelectedText(hi).isEmpty() ? (" \u2014 " + ans.getLocalizedSelectedText(hi)) : "")));
             String corrLabel = ans.correct + (!ans.getLocalizedCorrectText(hi).isEmpty() ? (" \u2014 " + ans.getLocalizedCorrectText(hi)) : "");
 
             TextView ansSummary = EveAnimatedEmojiHelper.createEmojiTextView(ctx);
@@ -1801,7 +1930,7 @@ public class EveTestResultFragment extends BaseFragment {
         root.addView(chips, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 10));
 
         TextView scoreChip = new TextView(ctx);
-        scoreChip.setText("Score: " + formatScore(r.score) + " / " + r.total);
+        scoreChip.setText("Score: " + formatScore(r.score) + " / " + formatScore(r.getScoreDenominator()));
         scoreChip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
         scoreChip.setTypeface(AndroidUtilities.bold());
         scoreChip.setTextColor(accent);

@@ -1,0 +1,695 @@
+package org.telegram.ui.eve.admin;
+
+import android.text.TextUtils;
+
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.regex.Pattern;
+
+/**
+ * Pure Pack 5A business-logic helper for {@link EveAdminExamEditorFragment}:
+ * rational marking rules builder, hard/soft validators, extensible keyed cutoffs,
+ * full API payload serializer (including atomic bundles <= 10), and local draft JSON persistence.
+ */
+public final class EveAdminExamEditorHelper {
+
+    public static final int MAX_QUESTIONS = 500;
+    public static final int MAX_MINUTES = 600;
+    public static final int MAX_BUNDLE_SUB_EXAMS = 10;
+    public static final int DEFAULT_AUTO_CUTOFF_MIN_SAMPLE = 30;
+
+    private static final Pattern ISO_DATE_PATTERN = Pattern.compile("^\\d{4}-\\d{2}-\\d{2}$");
+
+    public static final List<String> STANDARD_CUTOFF_CATEGORIES = Collections.unmodifiableList(Arrays.asList(
+            "General",
+            "EWS",
+            "OBC (NCL)",
+            "MBC (NCL)",
+            "SC",
+            "ST",
+            "PwD"
+    ));
+
+    private EveAdminExamEditorHelper() {
+    }
+
+    public static final class Pack5AValidation {
+        public String nameError = "";
+        public String minutesError = "";
+        public String countError = "";
+        public String totalMarksError = "";
+        public String wrongPenaltyError = "";
+        public String blankPenaltyError = "";
+        public String disqualifyPctError = "";
+        public String extraMinutesError = "";
+        public String sectionsError = "";
+        public String accessError = "";
+        public String targetDateError = "";
+        public String cutoffError = "";
+        public String officialCutoffError = "";
+        public String minSampleError = "";
+
+        public boolean isValid() {
+            return nameError.isEmpty()
+                    && minutesError.isEmpty()
+                    && countError.isEmpty()
+                    && totalMarksError.isEmpty()
+                    && wrongPenaltyError.isEmpty()
+                    && blankPenaltyError.isEmpty()
+                    && disqualifyPctError.isEmpty()
+                    && extraMinutesError.isEmpty()
+                    && sectionsError.isEmpty()
+                    && accessError.isEmpty()
+                    && targetDateError.isEmpty()
+                    && cutoffError.isEmpty()
+                    && officialCutoffError.isEmpty()
+                    && minSampleError.isEmpty();
+        }
+
+        @NonNull
+        public String firstSummary() {
+            for (String e : new String[] {
+                    nameError, minutesError, countError, totalMarksError,
+                    wrongPenaltyError, blankPenaltyError, disqualifyPctError, extraMinutesError,
+                    sectionsError, accessError, targetDateError, cutoffError, officialCutoffError, minSampleError
+            }) {
+                if (!e.isEmpty()) {
+                    return e;
+                }
+            }
+            return "";
+        }
+    }
+
+    @NonNull
+    public static EveAdminModels.MarkingRules buildMarkingRules(
+            int questionCount,
+            @Nullable String totalMarksRaw,
+            @Nullable String wrongPenaltyRaw,
+            boolean omrFifthOptionEnabled,
+            @Nullable String explicitEPenaltyRaw,
+            @Nullable String blankPenaltyRaw,
+            @Nullable String disqualifyBlankPctRaw,
+            @Nullable String extraMinutesForERaw) {
+        int safeQs = Math.max(1, questionCount);
+        double parsedTotalMarks = parsePositiveDoubleOrFallback(totalMarksRaw, safeQs);
+        long scaledTotal = Math.max(1L, Math.round(parsedTotalMarks * 10000.0));
+        long scaledQs = (long) safeQs * 10000L;
+        int[] mpqFrac = reduceLongFraction(scaledTotal, scaledQs);
+        double exactTotalMarks = Math.round(((mpqFrac[0] * (double) safeQs) / Math.max(1, mpqFrac[1])) * 10000.0) / 10000.0;
+
+        String cleanWrong = normalizePenaltyText(wrongPenaltyRaw, "0");
+        int[] wrongFrac = EveAdminModels.MarkingRules.parseRatio(cleanWrong);
+
+        String cleanE = omrFifthOptionEnabled ? normalizePenaltyText(explicitEPenaltyRaw, "0") : "0";
+        int[] eFrac = omrFifthOptionEnabled ? EveAdminModels.MarkingRules.parseRatio(cleanE) : new int[] { 0, 1 };
+
+        String cleanBlank = omrFifthOptionEnabled ? normalizePenaltyText(blankPenaltyRaw, "0") : "0";
+        int[] blankFrac = omrFifthOptionEnabled ? EveAdminModels.MarkingRules.parseRatio(cleanBlank) : new int[] { 0, 1 };
+
+        double dqPct = parsePositiveDoubleOrFallback(disqualifyBlankPctRaw, 10.0);
+        if (dqPct < 1.0 || dqPct > 100.0) {
+            dqPct = 10.0;
+        }
+        int extraMins = 0;
+        if (omrFifthOptionEnabled && extraMinutesForERaw != null && !extraMinutesForERaw.trim().isEmpty()) {
+            try {
+                extraMins = Math.max(0, Math.min(60, Integer.parseInt(extraMinutesForERaw.trim())));
+            } catch (NumberFormatException ignored) {
+                extraMins = 0;
+            }
+        }
+        return new EveAdminModels.MarkingRules(
+                exactTotalMarks,
+                safeQs,
+                mpqFrac[0],
+                mpqFrac[1],
+                wrongFrac[0],
+                wrongFrac[1],
+                cleanWrong,
+                omrFifthOptionEnabled,
+                eFrac[0],
+                eFrac[1],
+                cleanE,
+                blankFrac[0],
+                blankFrac[1],
+                cleanBlank,
+                dqPct,
+                extraMins
+        );
+    }
+
+    @NonNull
+    public static Pack5AValidation validatePack5AForm(
+            @Nullable String name,
+            @Nullable String minutesRaw,
+            @Nullable String countRaw,
+            @Nullable String totalMarksRaw,
+            @Nullable String wrongPenaltyRaw,
+            boolean omrFifthOptionEnabled,
+            @Nullable String blankPenaltyRaw,
+            @Nullable String disqualifyBlankPctRaw,
+            @Nullable String extraMinutesForERaw,
+            @Nullable List<EveAdminModels.ExamSectionItem> sections,
+            @Nullable String accessRule,
+            @Nullable String freeMockLimitRaw,
+            @Nullable String targetExamDate,
+            @Nullable String cutoffMode,
+            @Nullable String autoCutoffMinSampleRaw,
+            @Nullable Map<String, String> rawManualCutoffs,
+            @Nullable String officialCutoffYearRaw,
+            @Nullable Map<String, String> rawOfficialCutoffs,
+            int bundleSubExamCount) {
+        Pack5AValidation errs = new Pack5AValidation();
+        String trimmedName = name != null ? name.trim() : "";
+        if (trimmedName.isEmpty()) {
+            errs.nameError = "Exam name cannot be empty.";
+        }
+
+        int mins = -1;
+        try {
+            mins = Integer.parseInt(minutesRaw != null ? minutesRaw.trim() : "");
+            if (mins < 1 || mins > MAX_MINUTES) {
+                errs.minutesError = "Time limit must be between 1 and " + MAX_MINUTES + " minutes.";
+            }
+        } catch (NumberFormatException ex) {
+            errs.minutesError = "Enter a valid time limit (1\u2013" + MAX_MINUTES + " min).";
+        }
+
+        int qCount = -1;
+        try {
+            qCount = Integer.parseInt(countRaw != null ? countRaw.trim() : "");
+            if (qCount < 1 || qCount > MAX_QUESTIONS) {
+                errs.countError = "Questions per test must be between 1 and " + MAX_QUESTIONS + ".";
+            }
+        } catch (NumberFormatException ex) {
+            errs.countError = "Enter a valid question count (1\u2013" + MAX_QUESTIONS + ").";
+        }
+
+        if (totalMarksRaw != null && !totalMarksRaw.trim().isEmpty()) {
+            try {
+                double tm = Double.parseDouble(totalMarksRaw.trim());
+                if (Double.isNaN(tm) || Double.isInfinite(tm) || tm <= 0.0 || tm > 5000.0) {
+                    errs.totalMarksError = "Total marks must be greater than 0 (up to 5000).";
+                }
+            } catch (NumberFormatException ex) {
+                errs.totalMarksError = "Enter a valid Total Marks value.";
+            }
+        } else {
+            errs.totalMarksError = "Total marks cannot be empty.";
+        }
+
+        if (!isValidPenaltyInput(wrongPenaltyRaw, true)) {
+            errs.wrongPenaltyError = "Invalid wrong penalty (use 0, 1/3, 1/4, 0.25, etc.).";
+        }
+
+        if (omrFifthOptionEnabled) {
+            if (!isValidPenaltyInput(blankPenaltyRaw, true)) {
+                errs.blankPenaltyError = "Invalid blank penalty ratio (use 0, 1/3, 0.33, etc.).";
+            }
+            if (disqualifyBlankPctRaw != null && !disqualifyBlankPctRaw.trim().isEmpty()) {
+                try {
+                    double dq = Double.parseDouble(disqualifyBlankPctRaw.trim());
+                    if (Double.isNaN(dq) || Double.isInfinite(dq) || dq < 1.0 || dq > 100.0) {
+                        errs.disqualifyPctError = "Blank disqualification threshold must be 1%\u2013100%.";
+                    }
+                } catch (NumberFormatException ex) {
+                    errs.disqualifyPctError = "Enter a valid disqualification percentage (1\u2013100).";
+                }
+            }
+            if (extraMinutesForERaw != null && !extraMinutesForERaw.trim().isEmpty()) {
+                try {
+                    int em = Integer.parseInt(extraMinutesForERaw.trim());
+                    if (em < 0 || em > 60) {
+                        errs.extraMinutesError = "Extra minutes for Option E must be 0\u201360.";
+                    }
+                } catch (NumberFormatException ex) {
+                    errs.extraMinutesError = "Enter a valid extra minutes integer (0\u201360).";
+                }
+            }
+        }
+
+        if (sections != null && !sections.isEmpty()) {
+            int sum = 0;
+            for (EveAdminModels.ExamSectionItem s : sections) {
+                if (s == null || s.name.isEmpty()) {
+                    errs.sectionsError = "Every section must have a name.";
+                    break;
+                }
+                if (s.questionCount <= 0) {
+                    errs.sectionsError = "Section '" + s.name + "' must have at least 1 question.";
+                    break;
+                }
+                sum += s.questionCount;
+            }
+            if (errs.sectionsError.isEmpty() && qCount > 0 && sum != qCount) {
+                errs.sectionsError = "Section question sum (" + sum + ") must equal Total Questions (" + qCount + ").";
+            }
+        }
+
+        if (bundleSubExamCount > MAX_BUNDLE_SUB_EXAMS) {
+            errs.sectionsError = "At most " + MAX_BUNDLE_SUB_EXAMS + " bundle sub-exams allowed in one batch.";
+        }
+
+        String acc = accessRule != null ? accessRule.trim().toLowerCase(Locale.US) : "free";
+        if ("first_n_free".equals(acc)) {
+            try {
+                int limit = Integer.parseInt(freeMockLimitRaw != null ? freeMockLimitRaw.trim() : "0");
+                if (limit < 1 || limit > 100) {
+                    errs.accessError = "Free mock limit must be 1\u2013100 for First N Mocks Free.";
+                }
+            } catch (NumberFormatException ex) {
+                errs.accessError = "Enter a valid free mock limit (1\u2013100).";
+            }
+        }
+
+        String cleanDate = targetExamDate != null ? targetExamDate.trim() : "";
+        if (!cleanDate.isEmpty() && !ISO_DATE_PATTERN.matcher(cleanDate).matches()) {
+            errs.targetDateError = "Target exam date must be YYYY-MM-DD (or left blank).";
+        }
+
+        String cMode = cutoffMode != null ? cutoffMode.trim().toLowerCase(Locale.US) : "off";
+        if ("manual".equals(cMode) && rawManualCutoffs != null) {
+            String err = validateCutoffMapInputs(rawManualCutoffs);
+            if (!err.isEmpty()) {
+                errs.cutoffError = err;
+            }
+        } else if ("auto".equals(cMode)) {
+            try {
+                int minSample = Integer.parseInt(autoCutoffMinSampleRaw != null ? autoCutoffMinSampleRaw.trim() : "30");
+                if (minSample < 5 || minSample > 500) {
+                    errs.minSampleError = "Auto cutoff min sample must be between 5 and 500.";
+                }
+            } catch (NumberFormatException ex) {
+                errs.minSampleError = "Enter a valid integer (5\u2013500) for auto cutoff min sample.";
+            }
+        }
+
+        if (officialCutoffYearRaw != null && !officialCutoffYearRaw.trim().isEmpty()) {
+            try {
+                int y = Integer.parseInt(officialCutoffYearRaw.trim());
+                if (y != 0 && (y < 1990 || y > 2100)) {
+                    errs.officialCutoffError = "Official cutoff year must be between 1990 and 2100.";
+                }
+            } catch (NumberFormatException ex) {
+                errs.officialCutoffError = "Enter a valid official cutoff year (e.g. 2024).";
+            }
+        }
+        if (errs.officialCutoffError.isEmpty() && rawOfficialCutoffs != null) {
+            String offErr = validateCutoffMapInputs(rawOfficialCutoffs);
+            if (!offErr.isEmpty()) {
+                errs.officialCutoffError = offErr;
+            }
+        }
+
+        return errs;
+    }
+
+    @NonNull
+    private static String validateCutoffMapInputs(@NonNull Map<String, String> rawMap) {
+        for (Map.Entry<String, String> e : rawMap.entrySet()) {
+            String cat = e.getKey() != null ? e.getKey().trim() : "";
+            String v = e.getValue() != null ? e.getValue().trim() : "";
+            if (cat.isEmpty() || v.isEmpty()) {
+                continue;
+            }
+            try {
+                double d = Double.parseDouble(v);
+                if (Double.isNaN(d) || Double.isInfinite(d) || d < 0.0) {
+                    return cat + " cutoff must be 0 or higher.";
+                }
+            } catch (NumberFormatException ex) {
+                return cat + " cutoff must be a valid number.";
+            }
+        }
+        return "";
+    }
+
+    /**
+     * Option A Soft Publish Readiness check:
+     * Never hard-blocks saving Draft/Paused or valid configuration, only warns admin
+     * before setting status = Live when syllabus is missing or exam has 0 live tests.
+     */
+    @NonNull
+    public static String buildSoftPublishWarning(
+            @Nullable String publishMode,
+            @Nullable String syllabusUrl,
+            @Nullable String syllabusFileName,
+            boolean hasPendingSyllabusUpload,
+            int existingLiveTestCount,
+            int bundleSubExamCount) {
+        if (!"live".equalsIgnoreCase(publishMode != null ? publishMode.trim() : "")) {
+            return "";
+        }
+        boolean hasSyllabus = hasPendingSyllabusUpload
+                || (syllabusUrl != null && !syllabusUrl.trim().isEmpty())
+                || (syllabusFileName != null && !syllabusFileName.trim().isEmpty());
+        boolean zeroLiveTests = existingLiveTestCount <= 0 && bundleSubExamCount <= 0;
+        if (!hasSyllabus && zeroLiveTests) {
+            return "This exam has no syllabus (URL/PDF) and 0 live tests. Publish Live anyway?";
+        }
+        if (!hasSyllabus) {
+            return "Syllabus PDF or URL is missing. Publish Live anyway?";
+        }
+        if (zeroLiveTests) {
+            return "This exam currently has 0 live tests (students will see an empty catalog until tests are added). Publish Live anyway?";
+        }
+        return "";
+    }
+
+    @NonNull
+    public static Map<String, Double> buildCutoffMapFromInputs(@Nullable Map<String, String> rawInputs) {
+        if (rawInputs == null || rawInputs.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        Map<String, Double> map = new LinkedHashMap<>();
+        for (Map.Entry<String, String> entry : rawInputs.entrySet()) {
+            String key = entry.getKey() != null ? entry.getKey().trim() : "";
+            String rawVal = entry.getValue() != null ? entry.getValue().trim() : "";
+            if (key.isEmpty() || rawVal.isEmpty()) {
+                continue;
+            }
+            try {
+                double d = Double.parseDouble(rawVal);
+                if (!Double.isNaN(d) && !Double.isInfinite(d) && d >= 0.0) {
+                    map.put(key, d);
+                }
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return map;
+    }
+
+    @NonNull
+    public static JSONObject buildExamPayload(
+            @NonNull String examName,
+            @NonNull String category,
+            int timeLimitMinutes,
+            int questionCount,
+            @NonNull EveAdminModels.MarkingRules markingRules,
+            @NonNull String publishMode,
+            @NonNull String aiLanguage,
+            @Nullable String parentExamId,
+            @Nullable String generationPrompt,
+            @Nullable String syllabusUrl,
+            @Nullable String syllabusOutline,
+            @Nullable String targetExamDate,
+            @Nullable String avatarEmoji,
+            int avatarColor,
+            @NonNull String accessRule,
+            int freeMockLimit,
+            boolean enableFullTests,
+            boolean enableTopicTests,
+            boolean enablePyqTests,
+            boolean enableLeaderboard,
+            @NonNull String cutoffMode,
+            @Nullable Map<String, Double> manualCutoffs,
+            int officialCutoffYear,
+            @Nullable Map<String, Double> officialCutoffs,
+            int autoCutoffMinSample,
+            @Nullable List<EveAdminModels.ExamSectionItem> sections,
+            @Nullable List<EveAdminModels.PresetSubExamBlueprint> bundleSubExams) {
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("examName", examName.trim());
+            payload.put("category", !category.trim().isEmpty() ? category.trim() : "General");
+            payload.put("timeLimitMinutes", Math.max(1, timeLimitMinutes));
+            payload.put("questionCount", Math.max(1, questionCount));
+            payload.put("negativeMarkingText", markingRules.wrongPenaltyText);
+            payload.put("publishMode", publishMode.trim());
+            payload.put("aiLanguage", aiLanguage.trim());
+            if (parentExamId != null && !parentExamId.trim().isEmpty()) {
+                payload.put("parentExamId", parentExamId.trim());
+            }
+            if (generationPrompt != null) {
+                payload.put("generationPrompt", generationPrompt.trim());
+            }
+            payload.put("syllabusUrl", syllabusUrl != null ? syllabusUrl.trim() : "");
+            payload.put("syllabusOutline", syllabusOutline != null ? syllabusOutline.trim() : "");
+            payload.put("targetExamDate", targetExamDate != null ? targetExamDate.trim() : "");
+
+            if (avatarEmoji != null) {
+                payload.put("avatarEmoji", avatarEmoji.trim());
+            }
+            if (avatarColor >= 0) {
+                payload.put("avatarColor", avatarColor);
+            }
+
+            payload.put("accessRule", accessRule.trim());
+            payload.put("freeMockLimit", "first_n_free".equals(accessRule) ? Math.max(1, freeMockLimit) : 0);
+            payload.put("enableFullTests", enableFullTests);
+            payload.put("enableTopicTests", enableTopicTests);
+            payload.put("enablePyqTests", enablePyqTests);
+            payload.put("enableLeaderboard", enableLeaderboard);
+
+            payload.put("cutoffMode", cutoffMode.trim());
+            payload.put("cutoffs", mapToJson(manualCutoffs));
+            payload.put("officialCutoffYear", Math.max(0, officialCutoffYear));
+            payload.put("officialCutoffs", mapToJson(officialCutoffs));
+            payload.put("autoCutoffMinSample", Math.max(5, Math.min(500, autoCutoffMinSample)));
+
+            payload.put("markingRules", markingRules.toJson());
+            payload.put("sections", EveAdminModels.ExamSectionItem.toJsonArray(sections));
+
+            if (bundleSubExams != null && !bundleSubExams.isEmpty() && (parentExamId == null || parentExamId.trim().isEmpty())) {
+                JSONArray subArr = new JSONArray();
+                int count = Math.min(MAX_BUNDLE_SUB_EXAMS, bundleSubExams.size());
+                for (int i = 0; i < count; i++) {
+                    EveAdminModels.PresetSubExamBlueprint sub = bundleSubExams.get(i);
+                    if (sub == null || sub.examName.isEmpty()) continue;
+                    JSONObject sObj = sub.toJson();
+                    sObj.put("publishMode", publishMode.trim());
+                    sObj.put("aiLanguage", aiLanguage.trim());
+                    sObj.put("accessRule", accessRule.trim());
+                    sObj.put("freeMockLimit", "first_n_free".equals(accessRule) ? Math.max(1, freeMockLimit) : 0);
+                    sObj.put("enableFullTests", enableFullTests);
+                    sObj.put("enableTopicTests", enableTopicTests);
+                    sObj.put("enablePyqTests", enablePyqTests);
+                    sObj.put("enableLeaderboard", enableLeaderboard);
+                    sObj.put("cutoffMode", cutoffMode.trim());
+                    sObj.put("cutoffs", mapToJson(manualCutoffs));
+                    sObj.put("officialCutoffYear", Math.max(0, officialCutoffYear));
+                    sObj.put("officialCutoffs", mapToJson(officialCutoffs));
+                    sObj.put("autoCutoffMinSample", Math.max(5, Math.min(500, autoCutoffMinSample)));
+                    subArr.put(sObj);
+                }
+                if (subArr.length() > 0) {
+                    payload.put("subExams", subArr);
+                }
+            }
+        } catch (JSONException ignored) {
+        }
+        return payload;
+    }
+
+    @NonNull
+    public static String buildDraftKey(
+            int mode,
+            @Nullable String existingId,
+            @Nullable String parentId) {
+        if (mode == EveAdminExamEditorFragment.MODE_EDIT_EXAM && existingId != null && !existingId.trim().isEmpty()) {
+            return "edit_" + existingId.trim();
+        }
+        if (mode == EveAdminExamEditorFragment.MODE_CREATE_SUB_EXAM && parentId != null && !parentId.trim().isEmpty()) {
+            return "sub_" + parentId.trim();
+        }
+        if (mode == EveAdminExamEditorFragment.MODE_CLONE_EXAM && existingId != null && !existingId.trim().isEmpty()) {
+            return "clone_" + existingId.trim();
+        }
+        return "create_root";
+    }
+
+    @NonNull
+    public static String serializeDraftJson(
+            @NonNull String name,
+            @NonNull String category,
+            @NonNull String minutes,
+            @NonNull String questionCount,
+            @NonNull String totalMarks,
+            @NonNull String wrongPenalty,
+            boolean omrFifth,
+            @NonNull String explicitEPenalty,
+            @NonNull String blankPenalty,
+            @NonNull String disqualifyBlankPct,
+            @NonNull String extraMinutesForE,
+            @NonNull String publishMode,
+            @NonNull String aiLanguage,
+            @NonNull String syllabusUrl,
+            @NonNull String syllabusOutline,
+            @NonNull String targetExamDate,
+            @NonNull String accessRule,
+            @NonNull String freeMockLimit,
+            boolean enableFull,
+            boolean enableTopic,
+            boolean enablePyq,
+            boolean enableLeaderboard,
+            @NonNull String cutoffMode,
+            @NonNull String autoCutoffMinSample,
+            @Nullable Map<String, String> rawManualCutoffs,
+            @NonNull String officialCutoffYear,
+            @Nullable Map<String, String> rawOfficialCutoffs,
+            @NonNull String promptNotes,
+            @Nullable List<EveAdminModels.ExamSectionItem> sections) {
+        JSONObject obj = new JSONObject();
+        try {
+            obj.put("savedAt", System.currentTimeMillis());
+            obj.put("name", name);
+            obj.put("category", category);
+            obj.put("minutes", minutes);
+            obj.put("questionCount", questionCount);
+            obj.put("totalMarks", totalMarks);
+            obj.put("wrongPenalty", wrongPenalty);
+            obj.put("omrFifth", omrFifth);
+            obj.put("explicitEPenalty", explicitEPenalty);
+            obj.put("blankPenalty", blankPenalty);
+            obj.put("disqualifyBlankPct", disqualifyBlankPct);
+            obj.put("extraMinutesForE", extraMinutesForE);
+            obj.put("publishMode", publishMode);
+            obj.put("aiLanguage", aiLanguage);
+            obj.put("syllabusUrl", syllabusUrl);
+            obj.put("syllabusOutline", syllabusOutline);
+            obj.put("targetExamDate", targetExamDate);
+            obj.put("accessRule", accessRule);
+            obj.put("freeMockLimit", freeMockLimit);
+            obj.put("enableFull", enableFull);
+            obj.put("enableTopic", enableTopic);
+            obj.put("enablePyq", enablePyq);
+            obj.put("enableLeaderboard", enableLeaderboard);
+            obj.put("cutoffMode", cutoffMode);
+            obj.put("autoCutoffMinSample", autoCutoffMinSample);
+            obj.put("rawManualCutoffs", stringMapToJson(rawManualCutoffs));
+            obj.put("officialCutoffYear", officialCutoffYear);
+            obj.put("rawOfficialCutoffs", stringMapToJson(rawOfficialCutoffs));
+            obj.put("promptNotes", promptNotes);
+            obj.put("sections", EveAdminModels.ExamSectionItem.toJsonArray(sections));
+        } catch (JSONException ignored) {
+        }
+        return obj.toString();
+    }
+
+    @Nullable
+    public static JSONObject parseDraftJson(@Nullable String raw) {
+        if (raw == null || raw.trim().isEmpty()) {
+            return null;
+        }
+        try {
+            return new JSONObject(raw);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    @NonNull
+    public static Map<String, String> jsonToStringMap(@Nullable JSONObject obj) {
+        Map<String, String> out = new LinkedHashMap<>();
+        if (obj == null) return out;
+        Iterator<String> it = obj.keys();
+        while (it.hasNext()) {
+            String k = it.next();
+            if (k == null || k.trim().isEmpty()) continue;
+            String v = obj.optString(k, "").trim();
+            if (!v.isEmpty()) {
+                out.put(k.trim(), v);
+            }
+        }
+        return out;
+    }
+
+    private static JSONObject mapToJson(@Nullable Map<String, Double> map) {
+        JSONObject obj = new JSONObject();
+        if (map == null || map.isEmpty()) return obj;
+        for (Map.Entry<String, Double> e : map.entrySet()) {
+            if (e.getKey() == null || e.getValue() == null) continue;
+            try {
+                obj.put(e.getKey(), e.getValue());
+            } catch (JSONException ignored) {
+            }
+        }
+        return obj;
+    }
+
+    private static JSONObject stringMapToJson(@Nullable Map<String, String> map) {
+        JSONObject obj = new JSONObject();
+        if (map == null || map.isEmpty()) return obj;
+        for (Map.Entry<String, String> e : map.entrySet()) {
+            if (e.getKey() == null || e.getValue() == null) continue;
+            try {
+                obj.put(e.getKey(), e.getValue());
+            } catch (JSONException ignored) {
+            }
+        }
+        return obj;
+    }
+
+    private static boolean isValidPenaltyInput(@Nullable String raw, boolean allowZero) {
+        String s = raw != null ? raw.trim() : "";
+        if (s.isEmpty() || "0".equals(s) || "0.0".equals(s) || "none".equalsIgnoreCase(s)) {
+            return allowZero;
+        }
+        if (s.contains("/")) {
+            String[] parts = s.split("/");
+            if (parts.length != 2) return false;
+            try {
+                int a = Integer.parseInt(parts[0].trim());
+                int b = Integer.parseInt(parts[1].trim());
+                return a >= 0 && b > 0 && a <= b;
+            } catch (NumberFormatException ex) {
+                return false;
+            }
+        }
+        try {
+            double d = Double.parseDouble(s);
+            return !Double.isNaN(d) && !Double.isInfinite(d) && d >= 0.0 && d <= 2.0;
+        } catch (NumberFormatException ex) {
+            return false;
+        }
+    }
+
+    @NonNull
+    public static String normalizePenaltyText(@Nullable String raw, @NonNull String fallback) {
+        String s = raw != null ? raw.trim() : "";
+        if (s.isEmpty()) return fallback;
+        if ("none".equalsIgnoreCase(s) || "0.0".equals(s)) return "0";
+        return s;
+    }
+
+    public static double parsePositiveDoubleOrFallback(@Nullable String raw, double fallback) {
+        if (raw == null || raw.trim().isEmpty()) {
+            return fallback;
+        }
+        try {
+            double val = Double.parseDouble(raw.trim());
+            return (!Double.isNaN(val) && !Double.isInfinite(val) && val > 0.0) ? val : fallback;
+        } catch (NumberFormatException ex) {
+            return fallback;
+        }
+    }
+
+    private static int[] reduceLongFraction(long num, long den) {
+        if (num <= 0 || den <= 0) {
+            return new int[] { 1, 1 };
+        }
+        long a = num;
+        long b = den;
+        while (b != 0) {
+            long t = a % b;
+            a = b;
+            b = t;
+        }
+        long g = a <= 0 ? 1 : a;
+        return new int[] { (int) (num / g), (int) (den / g) };
+    }
+}

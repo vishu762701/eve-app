@@ -10,6 +10,8 @@ import { recordAdminAction } from "../../util/auditLog";
 import { normalizeLeaderboardTheme, readAppConfig } from "../../util/appConfig";
 import { getReadDb } from "../../util/d1Session";
 import { AdminAppEnv, adminError } from "./common";
+import { loadExamGroupedCounts } from "../exams";
+import { resolveCanonicalMarkingRules, safeStoredCutoffs } from "../../util/examScoring";
 
 const DEFAULT_DASHBOARD_EXAMS_LIMIT = 100;
 const MAX_DASHBOARD_EXAMS_LIMIT = 200;
@@ -113,6 +115,7 @@ adminDashboardRoutes.get("/dashboard", async (c) => {
                    ELSE ?
                  END AS effective_mode
                  FROM exams
+                 WHERE COALESCE(deleted_at, 0) = 0
                )`
             )
             .bind(defaultMode)
@@ -129,7 +132,7 @@ adminDashboardRoutes.get("/dashboard", async (c) => {
     canViewExamCatalog
       ? runSafely("EXAMS_QUERY_FAILED", [] as any[], async () => {
           const { results } = await db
-            .prepare("SELECT * FROM exams ORDER BY exam_name ASC LIMIT ? OFFSET ?")
+            .prepare("SELECT * FROM exams WHERE COALESCE(deleted_at, 0) = 0 ORDER BY display_order ASC, exam_name ASC LIMIT ? OFFSET ?")
             .bind(examLimit, examOffset)
             .all<any>();
           return results || [];
@@ -267,23 +270,43 @@ adminDashboardRoutes.get("/dashboard", async (c) => {
       : Promise.resolve(new Map<string, number>()),
   ]);
 
+  const groupedCounts = canViewExamCatalog && examsResult.length > 0
+    ? await loadExamGroupedCounts(db, examsResult)
+    : new Map();
+
   const exams = examsResult.map((r) => {
     const mode = String(r.publish_mode || "inherit").toLowerCase();
-    let parsedCutoffs: Record<string, number> = {};
+    const parsedCutoffs = safeStoredCutoffs(r.cutoffs_json);
+    const officialCutoffs = safeStoredCutoffs(r.official_cutoffs_json);
+    let parsedSections: any[] = [];
     try {
-      const raw = JSON.parse(String(r.cutoffs_json || "{}"));
-      if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-        parsedCutoffs = raw;
-      }
+      const sec = JSON.parse(String(r.sections_json || "[]"));
+      if (Array.isArray(sec)) parsedSections = sec;
     } catch {}
+    let rawMarking: Record<string, unknown> = {};
+    try {
+      const mr = JSON.parse(String(r.marking_rules_json || "{}"));
+      if (mr && typeof mr === "object" && !Array.isArray(mr)) rawMarking = mr;
+    } catch {}
+    const markingRules = resolveCanonicalMarkingRules(rawMarking, {
+      questionCount: r.question_count ?? 20,
+      negativeMarkingText: r.negative_marking_text || "0",
+    });
+    const counts = groupedCounts.get(r.id);
+    const bankCount = counts ? counts.questionBankCount : (questionCounts.get(r.id) ?? 0);
+    const tCount = counts ? counts.topicCount : (topicCounts.get(r.id) ?? 0);
     return {
       id: r.id,
       examName: r.exam_name,
       category: r.category || "General",
       timeLimitMinutes: r.time_limit_minutes ?? 30,
       questionCount: r.question_count ?? 20,
-      bankQuestionCount: questionCounts.get(r.id) ?? 0,
-      topicCount: topicCounts.get(r.id) ?? 0,
+      bankQuestionCount: bankCount,
+      questionBankCount: bankCount,
+      topicCount: tCount,
+      liveTestCount: counts ? counts.liveTestCount : 0,
+      totalTestCount: counts ? counts.totalTestCount : 0,
+      subExamCount: counts ? counts.subExamCount : 0,
       testNumber: r.test_number || "Test 1",
       negativeMarkingText: r.negative_marking_text || "0",
       publishMode: mode,
@@ -300,6 +323,20 @@ adminDashboardRoutes.get("/dashboard", async (c) => {
       aiLanguage: String(r.ai_language || "english").trim().toLowerCase() || "english",
       aiDifficulty: String(r.ai_difficulty || "mixed").trim().toLowerCase() || "mixed",
       cutoffs: parsedCutoffs,
+      officialCutoffs,
+      officialCutoffYear: Math.max(0, Number(r.official_cutoff_year || 0)),
+      cutoffMode: String(r.cutoff_mode || "off"),
+      autoCutoffMinSample: Math.max(5, Number(r.auto_cutoff_min_sample ?? 30) || 30),
+      accessRule: String(r.access_rule || "free"),
+      freeMockLimit: Math.max(0, Number(r.free_mock_limit || 0)),
+      targetExamDate: String(r.target_exam_date || ""),
+      enableFullTests: r.enable_full_tests === undefined ? true : Boolean(r.enable_full_tests),
+      enableTopicTests: r.enable_topic_tests === undefined ? true : Boolean(r.enable_topic_tests),
+      enablePyqTests: r.enable_pyq_tests === undefined ? true : Boolean(r.enable_pyq_tests),
+      enableLeaderboard: r.enable_leaderboard === undefined ? true : Boolean(r.enable_leaderboard),
+      markingRules,
+      sections: parsedSections,
+      displayOrder: Number(r.display_order || 0),
       syllabusOutline: String(r.syllabus_outline || ""),
       officialSyllabusUrl: String(r.official_syllabus_url || ""),
       syllabusHash: String(r.syllabus_hash || ""),

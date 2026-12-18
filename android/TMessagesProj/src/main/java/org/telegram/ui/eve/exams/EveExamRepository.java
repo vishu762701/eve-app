@@ -32,6 +32,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -1010,7 +1011,13 @@ public final class EveExamRepository {
                         parsed.startedAtMs,
                         parsed.timeLimitSeconds,
                         parsed.remainingSeconds,
-                        fallbackQs
+                        fallbackQs,
+                        parsed.omrFifthOptionEnabled,
+                        parsed.extraMinutesForE,
+                        parsed.marksPerQuestion,
+                        parsed.wrongPenaltyText,
+                        parsed.blankPenaltyText,
+                        parsed.disqualifyBlankPct
                 );
             }
             if (parsed.alreadySubmitted) {
@@ -2633,6 +2640,20 @@ public final class EveExamRepository {
         int timeLimit = data.optInt("timeLimitSeconds", 0);
         int remaining = data.optInt("remainingSeconds", timeLimit);
         List<EveExamModels.TestQuestion> questions = parseQuestionsArray(data.optJSONArray("questions"), fallbackExamId, "");
+        JSONObject mr = data.optJSONObject("markingRules");
+        boolean omrEnabled = data.optBoolean("omrFifthOptionEnabled",
+                mr != null && mr.optBoolean("omrFifthOptionEnabled", false));
+        int extraMinutesForE = data.optInt("extraMinutesForE",
+                mr != null ? mr.optInt("extraMinutesForE", 0) : 0);
+        int mpqNum = mr != null ? mr.optInt("marksPerQuestionNum", 1) : 1;
+        int mpqDen = mr != null ? mr.optInt("marksPerQuestionDen", 1) : 1;
+        double mpq = mpqDen > 0 ? ((double) mpqNum / (double) mpqDen) : 1.0;
+        if (mpq <= 0.0) {
+            mpq = 1.0;
+        }
+        String wrongText = mr != null ? firstNonEmpty(mr, "wrongPenaltyText", "") : "0";
+        String blankText = mr != null ? firstNonEmpty(mr, "blankPenaltyText", "") : "0";
+        double disqualifyBlankPct = mr != null ? mr.optDouble("disqualifyBlankPct", 10.0) : 10.0;
         return new EveExamModels.StartAttemptResult(
                 alreadySubmitted,
                 completedAttemptId,
@@ -2640,7 +2661,13 @@ public final class EveExamRepository {
                 startedAt,
                 timeLimit,
                 remaining,
-                questions
+                questions,
+                omrEnabled,
+                extraMinutesForE,
+                mpq,
+                wrongText,
+                blankText,
+                disqualifyBlankPct
         );
     }
 
@@ -2704,6 +2731,41 @@ public final class EveExamRepository {
         }
         String attemptId = firstNonEmpty(data, "attemptId", "id");
         List<EveExamModels.AttemptAnswerReview> answers = parseAnswerReviewList(data.optJSONArray("answers"));
+        int total = data.optInt("total", answers.size());
+        int correct = data.optInt("correct", 0);
+        JSONObject mr = data.optJSONObject("markingRulesSnapshot");
+        int mpqNum = mr != null ? mr.optInt("marksPerQuestionNum", 1) : 1;
+        int mpqDen = mr != null ? mr.optInt("marksPerQuestionDen", 1) : 1;
+        double mpq = mpqDen > 0 ? ((double) mpqNum / (double) mpqDen) : 1.0;
+        if (mpq <= 0.0) {
+            mpq = 1.0;
+        }
+        double defaultMax = mr != null ? mr.optDouble("totalMarks", total * mpq) : total * mpq;
+        double maxScore = data.optDouble("maxScore", defaultMax);
+        if (Double.isNaN(maxScore) || Double.isInfinite(maxScore) || maxScore <= 0.0) {
+            maxScore = Math.max(1, total) * mpq;
+        }
+        double positiveTotal = data.optDouble("positiveTotal", correct * mpq);
+        if (Double.isNaN(positiveTotal) || Double.isInfinite(positiveTotal)) {
+            positiveTotal = correct * mpq;
+        }
+        double wrongPenaltyTotal = data.optDouble("wrongPenaltyTotal", 0.0);
+        if (Double.isNaN(wrongPenaltyTotal) || Double.isInfinite(wrongPenaltyTotal)) {
+            wrongPenaltyTotal = 0.0;
+        }
+        double blankPenaltyTotal = data.optDouble("blankPenaltyTotal", 0.0);
+        if (Double.isNaN(blankPenaltyTotal) || Double.isInfinite(blankPenaltyTotal)) {
+            blankPenaltyTotal = 0.0;
+        }
+        int unattempted = data.optInt("unattempted", 0);
+        int unmarkedCount = data.optInt("unmarkedCount", unattempted);
+        int explicitECount = data.optInt("explicitECount", 0);
+        boolean disqualifiedBlankRule = data.optBoolean("disqualifiedBlankRule", false);
+        boolean omrEnabled = mr != null && mr.optBoolean("omrFifthOptionEnabled", false);
+        double dqPct = mr != null ? mr.optDouble("disqualifyBlankPct", 10.0) : 10.0;
+        String wrongText = mr != null ? firstNonEmpty(mr, "wrongPenaltyText", "") : "0";
+        String blankText = mr != null ? firstNonEmpty(mr, "blankPenaltyText", "") : "0";
+        boolean lbEnabled = !data.has("leaderboardEnabled") || data.optBoolean("leaderboardEnabled", true);
         return new EveExamModels.AttemptResult(
                 attemptId,
                 firstNonEmpty(data, "examId", "").isEmpty() ? (fallbackExamId != null ? fallbackExamId : "") : data.optString("examId", ""),
@@ -2711,14 +2773,27 @@ public final class EveExamRepository {
                 firstNonEmpty(data, "category", "").isEmpty() ? (fallbackCategory != null ? fallbackCategory : "General") : data.optString("category", "General"),
                 firstNonEmpty(data, "displayName", "").isEmpty() ? (fallbackDisplayName != null ? fallbackDisplayName : "Student") : data.optString("displayName", "Student"),
                 data.optDouble("score", 0.0),
-                data.optInt("total", answers.size()),
-                data.optInt("correct", 0),
+                total,
+                correct,
                 data.optInt("wrong", 0),
-                data.optInt("unattempted", 0),
+                unattempted,
                 data.optLong("timestamp", System.currentTimeMillis()),
                 data.optInt("timeTakenSeconds", 0),
                 data.optInt("counted", 1),
-                answers
+                answers,
+                maxScore,
+                positiveTotal,
+                wrongPenaltyTotal,
+                blankPenaltyTotal,
+                unmarkedCount,
+                explicitECount,
+                disqualifiedBlankRule,
+                omrEnabled,
+                dqPct,
+                mpq,
+                wrongText,
+                blankText,
+                lbEnabled
         );
     }
 
@@ -2813,9 +2888,19 @@ public final class EveExamRepository {
             cutoffsObj = obj.optJSONObject("cutoffs");
         }
         Map<String, Double> dynamicCutoffs = parseCutoffsMap(cutoffsObj);
-        String cutoffSource = firstNonEmpty(obj, "mode", "cutoffSource");
+        String cutoffSource = firstNonEmpty(obj, "cutoffSource", "mode");
         if (cutoffSource.isEmpty()) cutoffSource = "auto";
+        String cutoffMode = firstNonEmpty(obj, "cutoffMode", "mode");
+        if (cutoffMode.isEmpty()) cutoffMode = cutoffSource;
         boolean calibrating = obj.optBoolean("calibrating", false);
+        boolean estimated = obj.optBoolean("estimated",
+                "auto".equalsIgnoreCase(cutoffMode) || "smart_auto".equalsIgnoreCase(cutoffSource));
+        int officialCutoffYear = obj.optInt("officialCutoffYear", 0);
+        Map<String, Double> officialCutoffs = parseCutoffsMap(obj.optJSONObject("officialCutoffs"));
+        JSONObject smartObj = obj.optJSONObject("smartAutoCutoffs");
+        int minSample = smartObj != null ? smartObj.optInt("minSample", 30) : 30;
+        Map<String, Integer> sampleCountMap = parseIntMap(smartObj != null ? smartObj.optJSONObject("sampleCount") : null);
+        Map<String, String> statusByCat = parseStringMap(smartObj != null ? smartObj.optJSONObject("statusByCategory") : null);
         return new EveExamModels.LeaderboardStats(
                 obj.optInt("participants", 0),
                 obj.optDouble("topperScore", 0.0),
@@ -2831,7 +2916,14 @@ public final class EveExamRepository {
                 nextRankScoreGap,
                 nextRankTargetRank,
                 nextRankScore,
-                selfPublicId
+                selfPublicId,
+                cutoffMode,
+                estimated,
+                officialCutoffYear,
+                officialCutoffs,
+                minSample,
+                sampleCountMap,
+                statusByCat
         );
     }
 
@@ -2999,19 +3091,38 @@ public final class EveExamRepository {
                     continue;
                 }
             }
-            int liveCount = liveCountByExam.containsKey(id) ? liveCountByExam.get(id) : 0;
+            boolean hasServerLiveCount = obj.has("liveTestCount") && !obj.isNull("liveTestCount");
+            int parsedLiveCount = liveCountByExam.containsKey(id) ? liveCountByExam.get(id) : 0;
+            int liveCount = hasServerLiveCount ? Math.max(0, obj.optInt("liveTestCount", 0)) : parsedLiveCount;
+            int totalTestCount = obj.has("totalTestCount") && !obj.isNull("totalTestCount")
+                    ? Math.max(liveCount, obj.optInt("totalTestCount", liveCount))
+                    : liveCount;
+            int subExamCount = Math.max(0, obj.optInt("subExamCount", 0));
             EveExamModels.GeneratedTestSummary latestTest = latestLiveByExam.get(id);
             String nextLabel = latestTest != null ? latestTest.getDisplayTitle() : "";
             long lastGenTimeMs = obj.optLong("lastGenerationTime", 0L);
             long bestTimeMs = latestTest != null && latestTest.generatedAtMs > 0 ? latestTest.generatedAtMs : lastGenTimeMs;
             int dateSec = bestTimeMs > 0 ? (int) (bestTimeMs / 1000L) : 0;
 
+            JSONObject mr = obj.optJSONObject("markingRules");
+            int qCount = obj.optInt("questionCount", 20);
+            int mpqNum = mr != null ? mr.optInt("marksPerQuestionNum", 1) : 1;
+            int mpqDen = mr != null ? mr.optInt("marksPerQuestionDen", 1) : 1;
+            double mpq = mpqDen > 0 ? ((double) mpqNum / (double) mpqDen) : 1.0;
+            if (mpq <= 0.0) mpq = 1.0;
+            double totalMarks = mr != null ? mr.optDouble("totalMarks", qCount * mpq) : (qCount * mpq);
+            boolean omrFifth = obj.optBoolean("omrFifthOptionEnabled",
+                    mr != null && mr.optBoolean("omrFifthOptionEnabled", false));
+            String blankPenaltyText = mr != null ? firstNonEmpty(mr, "blankPenaltyText", "") : "0";
+            double dqPct = mr != null ? mr.optDouble("disqualifyBlankPct", 10.0) : 10.0;
+            int extraMinE = mr != null ? mr.optInt("extraMinutesForE", 0) : 0;
+
             EveExamModels.ExamSummary summary = new EveExamModels.ExamSummary(
                     id,
                     obj.optString("examName", ""),
                     obj.optInt("timeLimitMinutes", 30),
                     obj.optString("category", "General"),
-                    obj.optInt("questionCount", 20),
+                    qCount,
                     obj.optString("testNumber", "Test 1"),
                     obj.optString("negativeMarkingText", "0"),
                     parentExamId,
@@ -3028,7 +3139,26 @@ public final class EveExamRepository {
                     firstNonEmpty(obj, "syllabusFileName", "syllabus_file_name"),
                     parseCutoffsMap(obj.optJSONObject("cutoffs")),
                     Math.max(1, Math.min(10, obj.optInt("autoGenCount", obj.optInt("auto_gen_count", 1)))),
-                    firstNonEmpty(obj, "aiLanguage", "ai_language")
+                    firstNonEmpty(obj, "aiLanguage", "ai_language"),
+                    totalTestCount,
+                    subExamCount,
+                    firstNonEmpty(obj, "accessRule", "access_rule"),
+                    obj.optInt("freeMockLimit", obj.optInt("free_mock_limit", 0)),
+                    firstNonEmpty(obj, "targetExamDate", "target_exam_date"),
+                    !obj.has("enableFullTests") || obj.optBoolean("enableFullTests", true),
+                    !obj.has("enableTopicTests") || obj.optBoolean("enableTopicTests", true),
+                    !obj.has("enablePyqTests") || obj.optBoolean("enablePyqTests", true),
+                    !obj.has("enableLeaderboard") || obj.optBoolean("enableLeaderboard", true),
+                    firstNonEmpty(obj, "cutoffMode", "cutoff_mode"),
+                    obj.optInt("officialCutoffYear", obj.optInt("official_cutoff_year", 0)),
+                    parseCutoffsMap(obj.optJSONObject("officialCutoffs")),
+                    obj.optInt("autoCutoffMinSample", obj.optInt("auto_cutoff_min_sample", 30)),
+                    totalMarks,
+                    mpq,
+                    omrFifth,
+                    blankPenaltyText,
+                    dqPct,
+                    extraMinE
             );
             if (!mainExamsOnly || summary.isMainExam()) {
                 list.add(summary);
@@ -3043,14 +3173,53 @@ public final class EveExamRepository {
             return Collections.emptyMap();
         }
         Map<String, Double> map = new LinkedHashMap<>();
-        String[] keys = new String[] { "General", "OBC", "SC", "ST", "EWS" };
-        for (String key : keys) {
-            if (!cutoffsObj.has(key) || cutoffsObj.isNull(key)) {
+        Iterator<String> it = cutoffsObj.keys();
+        while (it.hasNext()) {
+            String key = it.next();
+            if (key == null || key.trim().isEmpty() || cutoffsObj.isNull(key)) {
                 continue;
             }
             double val = cutoffsObj.optDouble(key, Double.NaN);
             if (!Double.isNaN(val) && !Double.isInfinite(val) && val >= 0.0) {
-                map.put(key, val);
+                map.put(key.trim(), val);
+            }
+        }
+        return map.isEmpty() ? Collections.emptyMap() : Collections.unmodifiableMap(map);
+    }
+
+    private static Map<String, Integer> parseIntMap(JSONObject obj) {
+        if (obj == null || obj.length() == 0) {
+            return Collections.emptyMap();
+        }
+        Map<String, Integer> map = new LinkedHashMap<>();
+        Iterator<String> it = obj.keys();
+        while (it.hasNext()) {
+            String key = it.next();
+            if (key == null || key.trim().isEmpty() || obj.isNull(key)) {
+                continue;
+            }
+            int val = obj.optInt(key, -1);
+            if (val >= 0) {
+                map.put(key.trim(), val);
+            }
+        }
+        return map.isEmpty() ? Collections.emptyMap() : Collections.unmodifiableMap(map);
+    }
+
+    private static Map<String, String> parseStringMap(JSONObject obj) {
+        if (obj == null || obj.length() == 0) {
+            return Collections.emptyMap();
+        }
+        Map<String, String> map = new LinkedHashMap<>();
+        Iterator<String> it = obj.keys();
+        while (it.hasNext()) {
+            String key = it.next();
+            if (key == null || key.trim().isEmpty() || obj.isNull(key)) {
+                continue;
+            }
+            String val = obj.optString(key, "").trim();
+            if (!val.isEmpty()) {
+                map.put(key.trim(), val);
             }
         }
         return map.isEmpty() ? Collections.emptyMap() : Collections.unmodifiableMap(map);

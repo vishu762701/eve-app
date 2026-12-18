@@ -1,8 +1,8 @@
 # EVE Project State
 
 ## Current Work Position
-**PACK 3 COMPLETE: BANNERS, PROMOTIONS & FESTIVAL WISHES ENGINE (BACKEND + ANDROID + CLEANUP).**
-Multi-placement (`home`/`popup`/`exam`), GIF/Video/Sticker Wish/Countdown engine, per-device caps, IST daily analytics, no-store kill switches & legacy clutter removal shipped.
+**PACK 5A COMPLETE: EXAMS DIRECTORY, FULL-PARITY EXAM EDITOR, CENTRAL RATIONAL SCORING & OMR 5TH-OPTION ENGINE.**
+Zero `0 tests` SWR flash via SQL grouped counts, server Presets & 1-tap Bundles, exact BigInt scoring + frozen snapshots, `omr_fifth_option_*`, extensible cutoffs & honest Smart Auto Cutoff.
 
 ## A. Project Identity
 - Repo: https://github.com/vishu762701/eve-app (`main`). Pinned Telegram upstream: `21f7d109da6ab3506c9e9577f98c6a38771ab335`.
@@ -12,7 +12,16 @@ Multi-placement (`home`/`popup`/`exam`), GIF/Video/Sticker Wish/Countdown engine
 - Live Worker: https://eve-backend.anyqueairdrop.workers.dev.
 
 ## B. Recent Phases
-- **Pack 4: Students Directory, Live Presence, Bulk Engine & Student 360** (current `main` batch):
+- **Pack 5A: Exams Directory, Full-Parity Exam Editor, Central Scoring & OMR 5th-Option** (current `main` batch):
+  - Backend (`0058`, `examScoring.ts`, `examPresets.ts`, `adminExamPresets.ts`, `exams.ts`, `attempts.ts`, `generatedTests.ts`, `leaderboard.ts`, `deletion.ts`, `sync.ts`):
+    - SQL grouped counts (`liveTestCount`, `totalTestCount`, `subExamCount`, bank/topic counts) w/ tree rollup, `Cache-Control: no-store` on admin, `30s`+SWR student cache.
+    - 29 seeded Rajasthan+India presets/bundles (`exam_presets`), atomic `subExams[] <= 10` (`db.batch()`), soft-delete/archive/restore, `409` block deleting attempted exams.
+    - BigInt rational scoring + frozen `marking_rules_snapshot_json`, `omr_fifth_option_*` (Option `E`, blank penalty, `>10%` blank disqualification, extra mins), access & module enforcement.
+    - Extensible keyed cutoffs (`General`, `EWS`, `OBC (NCL)`, `MBC (NCL)`, `SC`, `ST`, `PwD` + custom) + Official PY Cutoffs + honest Smart Auto (`estimated: true`, `minSample = 30`).
+  - Android Admin & Student (`EveAdminExamsFragment`, `Editor`, `Helper`, `Detail`, `EveExam*`, `Player`, `Result`, `ResultDetail`, `Leaderboard`):
+    - SQL counts (removed `countTestsForExamTree`), clean sort (removed `!autoGenerationEnabled` penalty), compact `ItemOptions` + Undo bulletin.
+    - Full 4-mode Editor w/ presets (`Stale` badge), bundles, DP/Emoji picker, Simulator, Sections, Syllabus/Date, Access/Toggles, Cutoffs & Drafts.
+- **Pack 4: Students Directory, Live Presence, Bulk Engine & Student 360** (prior `main` batch):
   - Backend (`0057`, `adminUsers.ts`, `adminUsersBulk.ts`, `auth.ts`, `attempts.ts`): `180s` presence lease, Rajasthan+India categories w/ separate nullable `pwd`, masked phone + audit-logged reveal.
   - Keyset pagination (`last_active`, `online_first`, `newest`, `name`), indexed prefix search, 5 Smart Segments, `<= 1MB` magic-byte DP proxy (no bot tokens), `student_notifications` & ledger history.
   - Bulk Engine (`<= 100`): Dry-Run preview (`previewId`), atomic `db.batch()` (`<= 100` params/stmt) + guaranteed notifications, `<= 40`/chunk FCM push w/ diagnostics, 10m safe Ledger Undo.

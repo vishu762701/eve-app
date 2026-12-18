@@ -1122,27 +1122,37 @@ public class EveLeaderboardFragment extends BaseFragment {
         private static void appendDynamicCutoffsSummary(StringBuilder sb, EveExamModels.LeaderboardStats stats) {
             if (stats == null) return;
             if (stats.dynamicCutoffs == null || stats.dynamicCutoffs.isEmpty()) {
-                if (stats.calibrating) {
-                    sb.append("\nAuto Cutoff: Calibrating (needs 3+ attempts)");
+                if ("auto".equalsIgnoreCase(stats.cutoffMode) || "smart_auto".equalsIgnoreCase(stats.cutoffSource) || stats.calibrating) {
+                    sb.append("\nSmart Auto Cutoff: Insufficient data (needs ")
+                            .append(stats.autoCutoffMinSample).append("+ attempts)");
+                }
+                if (stats.officialCutoffs != null && !stats.officialCutoffs.isEmpty()) {
+                    Double genOff = stats.getOfficialCutoffForCategory("General");
+                    if (genOff != null) {
+                        sb.append("\nOfficial PY").append(stats.officialCutoffYear > 0 ? " (" + stats.officialCutoffYear + ")" : "")
+                                .append(": Gen ").append(formatScore(genOff));
+                    }
                 }
                 return;
             }
-            String[] cats = new String[] { "General", "OBC", "EWS", "SC", "ST" };
-            String[] shortNames = new String[] { "Gen", "OBC", "EWS", "SC", "ST" };
+            String[] cats = new String[] { "General", "EWS", "OBC (NCL)", "MBC (NCL)", "SC", "ST", "PwD" };
+            String[] shortNames = new String[] { "Gen", "EWS", "OBC", "MBC", "SC", "ST", "PwD" };
             StringBuilder line = new StringBuilder();
             for (int i = 0; i < cats.length; i++) {
-                Double val = stats.dynamicCutoffs.get(cats[i]);
+                Double val = stats.getCutoffForCategory(cats[i]);
                 if (val == null) continue;
                 if (line.length() > 0) line.append(" \u2022 ");
                 line.append(shortNames[i]).append(" ").append(formatScore(val));
             }
             if (line.length() > 0) {
-                String label = "manual".equalsIgnoreCase(stats.cutoffSource) ? "Target Cutoff" : "Auto Cutoff";
+                String label = "manual".equalsIgnoreCase(stats.cutoffSource)
+                        ? "Manual Cutoff"
+                        : (stats.estimated ? "Estimated Auto Cutoff" : "Auto Cutoff");
                 if (sb.length() > 0) sb.append("\n");
                 sb.append(label).append(": ").append(line);
             } else if (stats.dynamicCutoffs.containsKey("overall")) {
                 if (sb.length() > 0) sb.append("\n");
-                sb.append("Auto Cutoff: Overall ").append(formatScore(stats.dynamicCutoffs.get("overall")));
+                sb.append("Estimated Cutoff: Overall ").append(formatScore(stats.dynamicCutoffs.get("overall")));
             }
         }
 

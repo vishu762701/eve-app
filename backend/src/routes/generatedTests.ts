@@ -64,12 +64,41 @@ generatedTestRoutes.get("/", async (c) => {
 
   query += " ORDER BY generated_at ASC";
 
-  const [{ results }, visibleExamIds] = await Promise.all([
+  const [{ results }, visibleExamIds, examModulesRes] = await Promise.all([
     db.prepare(query).bind(...params).all<GeneratedTestRow>(),
     isStaff ? Promise.resolve<Set<string> | null>(null) : loadVisibleExamIdSet(db),
+    isStaff
+      ? Promise.resolve({ results: [] as any[] })
+      : db
+          .prepare(
+            `SELECT id, COALESCE(enable_full_tests, 1) AS eft,
+                    COALESCE(enable_topic_tests, 1) AS ett,
+                    COALESCE(enable_pyq_tests, 1) AS ept
+             FROM exams`
+          )
+          .all<{ id: string; eft: number; ett: number; ept: number }>()
+          .catch(() => ({ results: [] as any[] })),
   ]);
+  const examModuleMap = new Map<string, { eft: boolean; ett: boolean; ept: boolean }>();
+  for (const em of examModulesRes.results || []) {
+    if (em?.id) {
+      examModuleMap.set(em.id, {
+        eft: Boolean(em.eft ?? 1),
+        ett: Boolean(em.ett ?? 1),
+        ept: Boolean(em.ept ?? 1),
+      });
+    }
+  }
   const visibleResults = visibleExamIds
-    ? (results || []).filter((r) => visibleExamIds.has(r.exam_id))
+    ? (results || []).filter((r) => {
+        if (!visibleExamIds.has(r.exam_id)) return false;
+        const mod = examModuleMap.get(r.exam_id);
+        if (!mod) return true;
+        const tk = normalizeTestKind(r.test_kind, r.topic_id);
+        if (tk === "pyq") return mod.ept;
+        if (tk === "topic") return mod.ett;
+        return mod.eft;
+      })
     : (results || []);
   const serverNow = Date.now();
   const topicTitleMap = new Map<string, string>();
@@ -289,11 +318,25 @@ generatedTestRoutes.get("/:id", async (c) => {
   }
   if (!isStaff) {
     const examRow = await db
-      .prepare("SELECT id, publish_mode, parent_exam_id FROM exams WHERE id = ?")
+      .prepare(
+        `SELECT id, publish_mode, parent_exam_id, COALESCE(deleted_at, 0) AS deleted_at,
+                COALESCE(enable_full_tests, 1) AS enable_full_tests,
+                COALESCE(enable_topic_tests, 1) AS enable_topic_tests,
+                COALESCE(enable_pyq_tests, 1) AS enable_pyq_tests
+         FROM exams WHERE id = ?`
+      )
       .bind(row.exam_id)
-      .first<{ id: string; publish_mode: string; parent_exam_id: string }>();
+      .first<ExamRow>();
     if (!(await isExamRowVisibleToStudents(db, examRow))) {
       return c.json({ success: false, error: "Test is not available" }, 403);
+    }
+    const testKind = normalizeTestKind(row.test_kind, row.topic_id);
+    if (
+      (testKind === "full" && examRow && examRow.enable_full_tests === 0) ||
+      (testKind === "topic" && examRow && examRow.enable_topic_tests === 0) ||
+      (testKind === "pyq" && examRow && examRow.enable_pyq_tests === 0)
+    ) {
+      return c.json({ success: false, code: "MODULE_DISABLED", error: "This test module is disabled for this exam." }, 403);
     }
   }
 

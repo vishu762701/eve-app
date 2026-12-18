@@ -4,6 +4,8 @@ import { extractStorageAvatarKey } from '../util/avatarMedia';
 
 export interface CascadeDeleteResult {
   deleted: boolean;
+  blockedByAttempts?: boolean;
+  attemptCount?: number;
   avatarKeys: string[];
   syllabusPaths: string[];
 }
@@ -131,7 +133,8 @@ export async function deletionInfo(db: Env['DB'], id: string, kind: 'exam' | 'te
   };
   const rootRow = treeRows.find((r) => String(r.id) === id);
   const rootMode = String(rootRow?.publish_mode || 'live').toLowerCase();
-  const isLive = rootMode !== 'paused' && rootMode !== 'draft';
+  const isLive = rootMode !== 'paused' && rootMode !== 'draft' && rootMode !== 'archived';
+  const hasAttempts = counts.attempts > 0;
 
   return {
     attempts: counts.attempts,
@@ -143,16 +146,20 @@ export async function deletionInfo(db: Env['DB'], id: string, kind: 'exam' | 'te
     testCount: counts.testCount,
     questionCount: counts.questionCount,
     isLive,
-    canDelete: true,
-    code: null,
-    message: null,
-    safeAction: null,
+    canDelete: !hasAttempts,
+    canPermanentDelete: !hasAttempts,
+    canSoftDelete: true,
+    code: hasAttempts ? 'EXAM_HAS_ATTEMPTS' : null,
+    message: hasAttempts
+      ? `Permanent deletion is blocked because ${counts.attempts} student attempt(s) exist. Archive or soft-delete this exam instead to preserve student history.`
+      : null,
+    safeAction: hasAttempts ? 'soft_delete' : null,
   };
 }
 
 /**
- * Permanently and atomically cascade-deletes any exam/sub-exam or specific mock test
- * regardless of live/paused/draft status or existing attempts/sessions/children.
+ * Permanently and atomically cascade-deletes any test or an exam that has zero recorded
+ * student attempts. Exams with recorded attempts are blocked from permanent deletion.
  */
 export async function cascadeDeleteRecord(
   db: Env['DB'],
@@ -231,6 +238,22 @@ export async function cascadeDeleteRecord(
 
   const examIds = examRows.map((r) => String(r.id)).filter(Boolean);
   const idsJson = JSON.stringify(examIds);
+
+  const attemptMatchPrecheck = "EXISTS (SELECT 1 FROM json_each(?1) t WHERE exam_id = t.value OR substr(exam_id, 1, length(t.value) + 2) = t.value || '__')";
+  const attemptCountRow = await db
+    .prepare(`SELECT COUNT(*) AS cnt FROM attempts WHERE ${attemptMatchPrecheck}`)
+    .bind(idsJson)
+    .first<{ cnt: number }>();
+  const existingAttemptCount = Number(attemptCountRow?.cnt || 0);
+  if (existingAttemptCount > 0) {
+    return {
+      deleted: false,
+      blockedByAttempts: true,
+      attemptCount: existingAttemptCount,
+      avatarKeys: [],
+      syllabusPaths: [],
+    };
+  }
 
   const avatarKeySet = new Set<string>();
   const syllabusPathSet = new Set<string>();

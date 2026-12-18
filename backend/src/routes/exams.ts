@@ -29,6 +29,17 @@ import { GeneratedTestRow } from "../types";
 import { extractTextFromPdfBytes } from "../util/pdfText";
 import { filterVisibleExamsForStudents, isExamRowVisibleToStudents } from "../util/publishMode";
 import { computeStoredSyllabusHash, validateOfficialSyllabusUrl } from "../util/syllabusSync";
+import {
+  AccessRule,
+  CanonicalMarkingRules,
+  CutoffMode,
+  ExamSectionRule,
+  normalizeFlexibleCutoffs,
+  resolveCanonicalMarkingRules,
+  safeStoredCutoffs,
+  validateAndNormalizeSections,
+  validateMarkingRulesInput,
+} from "../util/examScoring";
 
 export { parseNegativeMarking };
 
@@ -94,20 +105,188 @@ export function safeSyllabusFilename(value: unknown): string {
   return clean || "syllabus.pdf";
 }
 
-const cutoffCategories = new Set(["General", "OBC", "SC", "ST", "EWS"]);
 function normalizeCutoffs(value: unknown): Record<string, number> | null {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  const result: Record<string, number> = {};
-  for (const [category, cutoff] of Object.entries(value)) {
-    if (!cutoffCategories.has(category) || typeof cutoff !== "number" || !Number.isFinite(cutoff) || cutoff < 0) return null;
-    result[category] = cutoff;
-  }
-  return result;
+  return normalizeFlexibleCutoffs(value);
 }
+
 function storedCutoffs(raw: string | undefined): Record<string, number> {
-  const value = normalizeCutoffs(JSON.parse(raw || "{}"));
-  if (!value) throw new Error("Stored exam cutoff settings are invalid");
-  return value;
+  return safeStoredCutoffs(raw);
+}
+
+function normalizeAccessRule(raw: unknown, fallback: AccessRule = "free"): AccessRule | null {
+  if (raw === undefined || raw === null || raw === "") return fallback;
+  const val = String(raw).trim().toLowerCase();
+  if (val === "free" || val === "premium" || val === "first_n_free") return val;
+  return null;
+}
+
+function normalizeCutoffMode(raw: unknown, fallback: CutoffMode = "off"): CutoffMode | null {
+  if (raw === undefined || raw === null || raw === "") return fallback;
+  const val = String(raw).trim().toLowerCase();
+  if (val === "off" || val === "manual" || val === "auto") return val;
+  return null;
+}
+
+function normalizeTargetExamDate(raw: unknown, fallback: string = ""): { valid: boolean; value: string } {
+  if (raw === undefined) return { valid: true, value: fallback };
+  if (raw === null) return { valid: true, value: "" };
+  const val = String(raw).trim();
+  if (!val) return { valid: true, value: "" };
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(val) || !Number.isFinite(Date.parse(val))) {
+    return { valid: false, value: "" };
+  }
+  return { valid: true, value: val };
+}
+
+function normalizeAvatarUrlInput(raw: unknown, fallback: string = ""): { valid: boolean; value: string } {
+  if (raw === undefined) return { valid: true, value: fallback };
+  if (raw === null) return { valid: true, value: "" };
+  const val = String(raw).trim();
+  if (!val) return { valid: true, value: "" };
+  if (val.length > 500) return { valid: false, value: "" };
+  if (val.startsWith("/api/exams/") || val.startsWith("https://") || val.startsWith("http://")) {
+    return { valid: true, value: val };
+  }
+  return { valid: false, value: "" };
+}
+
+function parseJsonObjectSafe(raw: unknown): Record<string, unknown> {
+  if (!raw) return {};
+  if (typeof raw === "object" && !Array.isArray(raw)) return raw as Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(String(raw));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function parseJsonSectionsSafe(raw: unknown): ExamSectionRule[] {
+  if (!raw) return [];
+  if (Array.isArray(raw)) return raw as ExamSectionRule[];
+  try {
+    const parsed = JSON.parse(String(raw));
+    return Array.isArray(parsed) ? (parsed as ExamSectionRule[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export interface ExamGroupedCounts {
+  liveTestCount: number;
+  totalTestCount: number;
+  subExamCount: number;
+  questionBankCount: number;
+  topicCount: number;
+}
+
+export async function loadExamGroupedCounts(
+  db: D1Database,
+  examRows: ReadonlyArray<Pick<ExamRow, "id" | "parent_exam_id" | "deleted_at">>
+): Promise<Map<string, ExamGroupedCounts>> {
+  const bankCountMap = new Map<string, number>();
+  const topicCountMap = new Map<string, number>();
+  const subCountMap = new Map<string, number>();
+  const directTestCounts = new Map<string, { live: number; total: number }>();
+
+  await Promise.all([
+    db
+      .prepare("SELECT exam_id, COUNT(*) AS cnt FROM questions GROUP BY exam_id")
+      .all<{ exam_id: string; cnt: number }>()
+      .then(({ results }) => {
+        for (const r of results || []) {
+          if (r?.exam_id) bankCountMap.set(r.exam_id, Number(r.cnt || 0));
+        }
+      })
+      .catch(() => {}),
+    db
+      .prepare("SELECT exam_id, COUNT(*) AS cnt FROM exam_topics GROUP BY exam_id")
+      .all<{ exam_id: string; cnt: number }>()
+      .then(({ results }) => {
+        for (const r of results || []) {
+          if (r?.exam_id) topicCountMap.set(r.exam_id, Number(r.cnt || 0));
+        }
+      })
+      .catch(() => {}),
+    db
+      .prepare(
+        `SELECT exam_id,
+                COUNT(*) AS total_cnt,
+                COALESCE(SUM(CASE WHEN LOWER(COALESCE(status, '')) IN ('live', 'published') THEN 1 ELSE 0 END), 0) AS live_cnt
+         FROM generated_tests
+         GROUP BY exam_id`
+      )
+      .all<{ exam_id: string; total_cnt: number; live_cnt: number }>()
+      .then(({ results }) => {
+        for (const r of results || []) {
+          if (r?.exam_id) {
+            directTestCounts.set(r.exam_id, {
+              live: Number(r.live_cnt || 0),
+              total: Number(r.total_cnt || 0),
+            });
+          }
+        }
+      })
+      .catch(() => {}),
+    db
+      .prepare(
+        `SELECT parent_exam_id, COUNT(*) AS cnt
+         FROM exams
+         WHERE COALESCE(deleted_at, 0) = 0 AND COALESCE(parent_exam_id, '') != ''
+         GROUP BY parent_exam_id`
+      )
+      .all<{ parent_exam_id: string; cnt: number }>()
+      .then(({ results }) => {
+        for (const r of results || []) {
+          if (r?.parent_exam_id) subCountMap.set(r.parent_exam_id, Number(r.cnt || 0));
+        }
+      })
+      .catch(async () => {
+        try {
+          const { results } = await db
+            .prepare(
+              `SELECT parent_exam_id, COUNT(*) AS cnt
+               FROM exams
+               WHERE COALESCE(parent_exam_id, '') != ''
+               GROUP BY parent_exam_id`
+            )
+            .all<{ parent_exam_id: string; cnt: number }>();
+          for (const r of results || []) {
+            if (r?.parent_exam_id) subCountMap.set(r.parent_exam_id, Number(r.cnt || 0));
+          }
+        } catch {}
+      }),
+  ]);
+
+  const childLiveSum = new Map<string, number>();
+  const childTotalSum = new Map<string, number>();
+  for (const row of examRows) {
+    if (!row || Number(row.deleted_at || 0) > 0) continue;
+    const pid = String(row.parent_exam_id || "").trim();
+    if (!pid) continue;
+    const direct = directTestCounts.get(row.id);
+    if (direct) {
+      childLiveSum.set(pid, (childLiveSum.get(pid) || 0) + direct.live);
+      childTotalSum.set(pid, (childTotalSum.get(pid) || 0) + direct.total);
+    }
+  }
+
+  const out = new Map<string, ExamGroupedCounts>();
+  for (const row of examRows) {
+    if (!row?.id) continue;
+    const direct = directTestCounts.get(row.id) || { live: 0, total: 0 };
+    const subCount = subCountMap.get(row.id) ?? 0;
+    const liveTestCount = direct.live + (childLiveSum.get(row.id) || 0);
+    const totalTestCount = direct.total + (childTotalSum.get(row.id) || 0);
+    out.set(row.id, {
+      liveTestCount,
+      totalTestCount,
+      subExamCount: subCount,
+      questionBankCount: bankCountMap.get(row.id) ?? 0,
+      topicCount: topicCountMap.get(row.id) ?? 0,
+    });
+  }
+  return out;
 }
 
 /** Shared destination guard for both name-edit entry points. Values remain bound. */
@@ -166,10 +345,28 @@ export async function canViewExamPrompts(
 export function mapExamRow(
   row: ExamRow,
   emojiPlacement?: EmojiPlacementPublic,
-  bankQuestionCount?: number,
+  bankQuestionCountOrCounts?: number | Partial<ExamGroupedCounts>,
   topicCount?: number,
   includeAdminPrompts: boolean = false
 ) {
+  const countsObj: Partial<ExamGroupedCounts> =
+    typeof bankQuestionCountOrCounts === "object" && bankQuestionCountOrCounts !== null
+      ? bankQuestionCountOrCounts
+      : {
+          questionBankCount: bankQuestionCountOrCounts,
+          topicCount,
+        };
+  const bankQCount = countsObj.questionBankCount;
+  const effectiveTopicCount = countsObj.topicCount;
+  const markingRules = resolveCanonicalMarkingRules(parseJsonObjectSafe(row.marking_rules_json), {
+    questionCount: row.question_count,
+    negativeMarkingText: row.negative_marking_text,
+    negativeMarkingValue: row.negative_marking_value,
+  });
+  const sections = parseJsonSectionsSafe(row.sections_json);
+  const accessRule = normalizeAccessRule(row.access_rule, "free") || "free";
+  const cutoffMode = normalizeCutoffMode(row.cutoff_mode, "off") || "off";
+
   return {
     id: row.id,
     examName: row.exam_name,
@@ -177,9 +374,26 @@ export function mapExamRow(
     category: row.category,
     syllabus: row.syllabus || "",
     questionCount: row.question_count,
-    ...(typeof bankQuestionCount === "number" ? { bankQuestionCount } : {}),
-    ...(typeof topicCount === "number" ? { topicCount } : {}),
+    ...(typeof bankQCount === "number" ? { bankQuestionCount: bankQCount, questionBankCount: bankQCount } : {}),
+    ...(typeof effectiveTopicCount === "number" ? { topicCount: effectiveTopicCount } : {}),
+    ...(typeof countsObj.liveTestCount === "number" ? { liveTestCount: countsObj.liveTestCount } : {}),
+    ...(typeof countsObj.totalTestCount === "number" ? { totalTestCount: countsObj.totalTestCount } : {}),
+    ...(typeof countsObj.subExamCount === "number" ? { subExamCount: countsObj.subExamCount } : {}),
     cutoffs: storedCutoffs(row.cutoffs_json),
+    officialCutoffs: storedCutoffs(row.official_cutoffs_json),
+    officialCutoffYear: Math.max(0, Number(row.official_cutoff_year || 0)),
+    cutoffMode,
+    autoCutoffMinSample: Math.max(5, Math.min(500, Number(row.auto_cutoff_min_sample ?? 30) || 30)),
+    accessRule,
+    freeMockLimit: Math.max(0, Number(row.free_mock_limit || 0)),
+    targetExamDate: String(row.target_exam_date || ""),
+    enableFullTests: row.enable_full_tests === undefined ? true : Boolean(row.enable_full_tests),
+    enableTopicTests: row.enable_topic_tests === undefined ? true : Boolean(row.enable_topic_tests),
+    enablePyqTests: row.enable_pyq_tests === undefined ? true : Boolean(row.enable_pyq_tests),
+    enableLeaderboard: row.enable_leaderboard === undefined ? true : Boolean(row.enable_leaderboard),
+    deletedAt: Number(row.deleted_at || 0),
+    markingRules,
+    sections,
     ...(includeAdminPrompts ? { customPromptNotes: row.custom_prompt_notes || "" } : {}),
     autoGenerationEnabled: Boolean(row.auto_generation_enabled),
     autoGenTime: row.auto_gen_time,
@@ -233,10 +447,11 @@ export function mapExamRow(
   };
 }
 
-// GET /api/exams - List all exams
+// GET /api/exams - List all exams with SQL grouped test & sub-exam counts
 examRoutes.get("/", async (c) => {
   const db = getReadDb(c.env.DB);
   const isStaff = Boolean(c.get("user")?.isAdmin);
+  const includeDeleted = isStaff && c.req.query("includeDeleted") === "1";
   const includeAdminPrompts = await canViewExamPrompts(db, c.get("user"), c.env);
   if (!isStaff) {
     const cached = await matchStudentEdgeCache(c);
@@ -245,7 +460,9 @@ examRoutes.get("/", async (c) => {
   const { results } = await db
     .prepare("SELECT * FROM exams ORDER BY display_order ASC, exam_name ASC")
     .all<ExamRow>();
-  const visibleRows = isStaff ? (results || []) : filterVisibleExamsForStudents(results || []);
+  const allRows = results || [];
+  const activeRows = includeDeleted ? allRows : allRows.filter((r) => Number(r.deleted_at || 0) === 0);
+  const visibleRows = isStaff ? activeRows : filterVisibleExamsForStudents(activeRows);
 
   let examPlacements = new Map<string, EmojiPlacementPublic>();
   let categoryPlacements: Record<string, EmojiPlacementPublic> = {};
@@ -255,45 +472,27 @@ examRoutes.get("/", async (c) => {
     categoryPlacements = placements.categoryPlacements;
   } catch {}
 
-  const bankCountMap = new Map<string, number>();
-  const topicCountMap = new Map<string, number>();
-  await Promise.all([
-    db
-      .prepare("SELECT exam_id, COUNT(*) AS cnt FROM questions GROUP BY exam_id")
-      .all<{ exam_id: string; cnt: number }>()
-      .then(({ results: qCounts }) => {
-        for (const qRow of qCounts || []) {
-          if (qRow?.exam_id) {
-            bankCountMap.set(qRow.exam_id, Number(qRow.cnt || 0));
-          }
-        }
-      })
-      .catch(() => {}),
-    db
-      .prepare("SELECT exam_id, COUNT(*) AS cnt FROM exam_topics GROUP BY exam_id")
-      .all<{ exam_id: string; cnt: number }>()
-      .then(({ results: tCounts }) => {
-        for (const tRow of tCounts || []) {
-          if (tRow?.exam_id) {
-            topicCountMap.set(tRow.exam_id, Number(tRow.cnt || 0));
-          }
-        }
-      })
-      .catch(() => {}),
-  ]);
+  const groupedCounts = await loadExamGroupedCounts(db, activeRows);
 
   const list = visibleRows.map((r) =>
     mapExamRow(
       r,
       examPlacements.get(r.id),
-      bankCountMap.get(r.id) ?? 0,
-      topicCountMap.get(r.id) ?? 0,
+      groupedCounts.get(r.id) ?? {
+        liveTestCount: 0,
+        totalTestCount: 0,
+        subExamCount: 0,
+        questionBankCount: 0,
+        topicCount: 0,
+      },
+      undefined,
       includeAdminPrompts
     )
   );
   if (!isStaff) {
     return storeStudentEdgeCache(c, c.json({ success: true, data: list, categoryEmoji: categoryPlacements }));
   }
+  c.header("Cache-Control", "no-store");
   return c.json({ success: true, data: list, categoryEmoji: categoryPlacements });
 });
 
@@ -304,7 +503,7 @@ examRoutes.get("/:id", async (c) => {
   const isStaff = Boolean(c.get("user")?.isAdmin);
   const row = await db.prepare("SELECT * FROM exams WHERE id = ?").bind(id).first<ExamRow>();
 
-  if (!row) {
+  if (!row || (!isStaff && Number(row.deleted_at || 0) > 0)) {
     return c.json({ success: false, error: "Exam not found" }, 404);
   }
   if (!isStaff && !(await isExamRowVisibleToStudents(db, row))) {
@@ -317,51 +516,44 @@ examRoutes.get("/:id", async (c) => {
     emojiPlacement = examPlacements.get(id);
   } catch {}
 
-  let bankQuestionCount = 0;
-  let topicCount = 0;
-  await Promise.all([
-    db
-      .prepare("SELECT COUNT(*) AS cnt FROM questions WHERE exam_id = ?")
-      .bind(id)
-      .first<{ cnt: number }>()
-      .then((cntRow) => {
-        bankQuestionCount = Number(cntRow?.cnt || 0);
-      })
-      .catch(() => {}),
-    db
-      .prepare("SELECT COUNT(*) AS cnt FROM exam_topics WHERE exam_id = ?")
-      .bind(id)
-      .first<{ cnt: number }>()
-      .then((tRow) => {
-        topicCount = Number(tRow?.cnt || 0);
-      })
-      .catch(() => {}),
-  ]);
+  const { results: treeRows } = await db
+    .prepare("SELECT id, parent_exam_id, COALESCE(deleted_at, 0) AS deleted_at FROM exams WHERE id = ? OR parent_exam_id = ?")
+    .bind(id, id)
+    .all<ExamRow>()
+    .catch(() => ({ results: [row] }));
+  const groupedCounts = await loadExamGroupedCounts(db, treeRows || [row]);
 
   const includeAdminPrompts = await canViewExamPrompts(db, c.get("user"), c.env);
+  if (isStaff) {
+    c.header("Cache-Control", "no-store");
+  }
   return c.json({
     success: true,
-    data: mapExamRow(row, emojiPlacement, bankQuestionCount, topicCount, includeAdminPrompts),
+    data: mapExamRow(row, emojiPlacement, groupedCounts.get(id), undefined, includeAdminPrompts),
   });
 });
 
-// GET /api/exams/:id/tests - Student-safe tests list for a single exam (includes testKind & topicId/topicTitle)
+// GET /api/exams/:id/tests - Student-safe tests list for a single exam (enforces module toggles & visibility)
 examRoutes.get("/:id/tests", async (c) => {
   const id = c.req.param("id") || "";
   const user = c.get("user");
   const db = getReadDb(c.env.DB);
   const isStaff = Boolean(user?.isAdmin);
-  if (!isStaff) {
-    const examRow = await db
-      .prepare("SELECT id, publish_mode, parent_exam_id FROM exams WHERE id = ?")
-      .bind(id)
-      .first<{ id: string; publish_mode: string; parent_exam_id: string }>();
-    if (!examRow) {
-      return c.json({ success: false, error: "Exam not found" }, 404);
-    }
-    if (!(await isExamRowVisibleToStudents(db, examRow))) {
-      return c.json({ success: false, error: "Exam is not available" }, 403);
-    }
+  const examRow = await db
+    .prepare(
+      `SELECT id, publish_mode, parent_exam_id, COALESCE(deleted_at, 0) AS deleted_at,
+              COALESCE(enable_full_tests, 1) AS enable_full_tests,
+              COALESCE(enable_topic_tests, 1) AS enable_topic_tests,
+              COALESCE(enable_pyq_tests, 1) AS enable_pyq_tests
+       FROM exams WHERE id = ?`
+    )
+    .bind(id)
+    .first<ExamRow>();
+  if (!examRow || (!isStaff && Number(examRow.deleted_at || 0) > 0)) {
+    return c.json({ success: false, error: "Exam not found" }, 404);
+  }
+  if (!isStaff && !(await isExamRowVisibleToStudents(db, examRow))) {
+    return c.json({ success: false, error: "Exam is not available" }, 403);
   }
   const canManage = isStaff && (await getAdminPermissions(db, user.email, c.env))?.rights.includes("manage_generated_tests") === true;
 
@@ -383,7 +575,19 @@ examRoutes.get("/:id/tests", async (c) => {
     }
   } catch {}
 
-  const list = (results || []).map((r) => {
+  const allowFull = examRow.enable_full_tests === undefined || Boolean(examRow.enable_full_tests);
+  const allowTopic = examRow.enable_topic_tests === undefined || Boolean(examRow.enable_topic_tests);
+  const allowPyq = examRow.enable_pyq_tests === undefined || Boolean(examRow.enable_pyq_tests);
+
+  const list = (results || [])
+    .filter((r) => {
+      if (isStaff) return true;
+      const tk = normalizeTestKind(r.test_kind, r.topic_id);
+      if (tk === "pyq") return allowPyq;
+      if (tk === "topic") return allowTopic;
+      return allowFull;
+    })
+    .map((r) => {
     let questionCount = r.question_count;
     if (!questionCount && r.questions_json) {
       try {
@@ -482,7 +686,50 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
     }
     aiDifficulty = diff;
   }
-  const imageUrl = String(body.imageUrl || "").trim();
+  const imageUrlInput = normalizeAvatarUrlInput(body.imageUrl, "");
+  if (!imageUrlInput.valid) {
+    return c.json({ success: false, error: "Invalid imageUrl" }, 400);
+  }
+  const avatarUrlInput = normalizeAvatarUrlInput(body.avatarUrl ?? body.imageUrl, "");
+  if (!avatarUrlInput.valid) {
+    return c.json({ success: false, error: "Invalid avatarUrl" }, 400);
+  }
+  const imageUrl = imageUrlInput.value || avatarUrlInput.value;
+  const avatarUrl = avatarUrlInput.value;
+  const avatarEmoji = String(body.avatarEmoji ?? body.avatar_emoji ?? "").trim().slice(0, 64);
+  const rawAvatarColor = body.avatarColor ?? body.avatar_color;
+  const hasAvatarColor = rawAvatarColor !== undefined && rawAvatarColor !== null && String(rawAvatarColor).trim() !== "";
+  const avatarColor = hasAvatarColor ? Math.round(Number(rawAvatarColor)) : -1;
+  if (hasAvatarColor && (!Number.isInteger(avatarColor) || avatarColor < -1 || avatarColor > 30)) {
+    return c.json({ success: false, error: "avatarColor must be an integer between -1 and 30" }, 400);
+  }
+
+  const syllabusUrl = String(body.syllabusUrl ?? body.syllabus_url ?? "").trim().slice(0, 500);
+  const syllabusFileName = String(body.syllabusFileName ?? body.syllabus_file_name ?? "").trim().slice(0, 180);
+
+  const accessRule = normalizeAccessRule(body.accessRule ?? body.access_rule, "free");
+  if (!accessRule) {
+    return c.json({ success: false, error: "accessRule must be 'free', 'premium', or 'first_n_free'" }, 400);
+  }
+  const freeMockLimitRaw = body.freeMockLimit ?? body.free_mock_limit;
+  const freeMockLimit = freeMockLimitRaw !== undefined && freeMockLimitRaw !== null && String(freeMockLimitRaw).trim() !== ""
+    ? Number(freeMockLimitRaw)
+    : (accessRule === "first_n_free" ? 1 : 0);
+  if (!Number.isInteger(freeMockLimit) || freeMockLimit < 0 || freeMockLimit > 1000) {
+    return c.json({ success: false, error: "freeMockLimit must be an integer between 0 and 1000" }, 400);
+  }
+
+  const targetDateCheck = normalizeTargetExamDate(body.targetExamDate ?? body.target_exam_date, "");
+  if (!targetDateCheck.valid) {
+    return c.json({ success: false, error: "targetExamDate must use YYYY-MM-DD format" }, 400);
+  }
+  const targetExamDate = targetDateCheck.value;
+
+  const enableFullTests = (body.enableFullTests ?? body.enable_full_tests ?? true) ? 1 : 0;
+  const enableTopicTests = (body.enableTopicTests ?? body.enable_topic_tests ?? true) ? 1 : 0;
+  const enablePyqTests = (body.enablePyqTests ?? body.enable_pyq_tests ?? true) ? 1 : 0;
+  const enableLeaderboard = (body.enableLeaderboard ?? body.enable_leaderboard ?? true) ? 1 : 0;
+
   const parentExamId = String(body.parentExamId || "").trim();
 
   let publishMode = "inherit";
@@ -494,17 +741,54 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
     publishMode = mode;
   }
 
+  let cutoffsObj: Record<string, number> = {};
   let cutoffsJson = "{}";
   if (body.cutoffs !== undefined) {
     const cutoffs = normalizeCutoffs(body.cutoffs);
     if (!cutoffs) {
-      return c.json({ success: false, error: "Cutoffs must contain non-negative numeric General/OBC/SC/ST/EWS values" }, 400);
+      return c.json({ success: false, error: "Cutoffs must map valid category names to non-negative numeric values" }, 400);
     }
+    cutoffsObj = cutoffs;
     cutoffsJson = JSON.stringify(cutoffs);
+  }
+
+  let officialCutoffsObj: Record<string, number> = {};
+  let officialCutoffsJson = "{}";
+  if ((body.officialCutoffs ?? body.official_cutoffs) !== undefined) {
+    const offCutoffs = normalizeCutoffs(body.officialCutoffs ?? body.official_cutoffs);
+    if (!offCutoffs) {
+      return c.json({ success: false, error: "officialCutoffs must map valid category names to non-negative numeric values" }, 400);
+    }
+    officialCutoffsObj = offCutoffs;
+    officialCutoffsJson = JSON.stringify(offCutoffs);
+  }
+
+  const officialYearRaw = body.officialCutoffYear ?? body.official_cutoff_year ?? 0;
+  const officialCutoffYear = Math.round(Number(officialYearRaw) || 0);
+  if (officialYearRaw !== undefined && officialYearRaw !== null && officialCutoffYear !== 0 &&
+      (!Number.isInteger(officialCutoffYear) || officialCutoffYear < 1990 || officialCutoffYear > 2100)) {
+    return c.json({ success: false, error: "officialCutoffYear must be 0 or between 1990 and 2100" }, 400);
+  }
+
+  const cutoffModeDefault: CutoffMode = Object.keys(cutoffsObj).length > 0 ? "manual" : "off";
+  const cutoffMode = normalizeCutoffMode(body.cutoffMode ?? body.cutoff_mode, cutoffModeDefault);
+  if (!cutoffMode) {
+    return c.json({ success: false, error: "cutoffMode must be 'off', 'manual', or 'auto'" }, 400);
+  }
+
+  const minSampleRaw = body.autoCutoffMinSample ?? body.auto_cutoff_min_sample;
+  const autoCutoffMinSample = minSampleRaw !== undefined && minSampleRaw !== null && String(minSampleRaw).trim() !== ""
+    ? Number(minSampleRaw)
+    : 30;
+  if (!Number.isInteger(autoCutoffMinSample) || autoCutoffMinSample < 5 || autoCutoffMinSample > 500) {
+    return c.json({ success: false, error: "autoCutoffMinSample must be an integer between 5 and 500" }, 400);
   }
 
   if (!name) {
     return c.json({ success: false, error: "Exam name cannot be empty" }, 400);
+  }
+  if (!Number.isInteger(questionCount) || questionCount < 1 || questionCount > 500) {
+    return c.json({ success: false, error: "questionCount must be an integer between 1 and 500" }, 400);
   }
   if (isNaN(minutes) || minutes < 1 || minutes > 600) {
     return c.json({ success: false, error: "Enter minutes between 1 and 600" }, 400);
@@ -512,7 +796,8 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
 
   let negText = "0";
   let negValue = 0;
-  if (body.negativeMarkingText !== undefined && body.negativeMarkingText !== null) {
+  const hasExplicitNegText = body.negativeMarkingText !== undefined && body.negativeMarkingText !== null;
+  if (hasExplicitNegText) {
     const parsed = parseNegativeMarking(String(body.negativeMarkingText));
     if (!parsed) {
       return c.json({ success: false, error: "Enter like 1/3, 1/4, 0.25 or 0" }, 400);
@@ -521,11 +806,36 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
     negValue = parsed.value;
   }
 
+  const rawMarkingInput =
+    body.markingRules && typeof body.markingRules === "object" && !Array.isArray(body.markingRules)
+      ? { ...(body.markingRules as Record<string, unknown>) }
+      : {};
+  if (hasExplicitNegText && rawMarkingInput.wrongPenalty === undefined && rawMarkingInput.wrongPenaltyNum === undefined) {
+    rawMarkingInput.wrongPenalty = negText;
+  }
+  const markingCheck = validateMarkingRulesInput(rawMarkingInput, questionCount);
+  if (!markingCheck.valid) {
+    return c.json({ success: false, error: markingCheck.error }, 400);
+  }
+  const markingRules = markingCheck.rules;
+  if (!hasExplicitNegText && (markingRules.wrongPenaltyNum > 0 || markingRules.wrongPenaltyText !== "0")) {
+    negText = markingRules.wrongPenaltyText;
+    negValue = markingRules.wrongPenaltyNum / markingRules.wrongPenaltyDen;
+  }
+  const markingRulesJson = JSON.stringify(markingRules);
+
+  const sectionsCheck = validateAndNormalizeSections(body.sections, questionCount);
+  if (!sectionsCheck.valid) {
+    return c.json({ success: false, error: sectionsCheck.error }, 400);
+  }
+  const sectionsJson = JSON.stringify(sectionsCheck.sections);
+
   const db = c.env.DB;
+  const examCols = await getTableColumns(db, "exams");
 
   if (parentExamId) {
-    const parent = await db.prepare("SELECT id, parent_exam_id FROM exams WHERE id = ?").bind(parentExamId).first<ExamRow>();
-    if (!parent) {
+    const parent = await db.prepare("SELECT id, parent_exam_id, COALESCE(deleted_at, 0) AS deleted_at FROM exams WHERE id = ?").bind(parentExamId).first<ExamRow>();
+    if (!parent || Number(parent.deleted_at || 0) > 0) {
       return c.json({ success: false, error: "Parent exam not found" }, 400);
     }
     if (parent.parent_exam_id && parent.parent_exam_id.trim() !== "") {
@@ -533,8 +843,169 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
     }
   }
 
+  // Validate optional atomic subExams[] bundle creation (<= 10 sub-exams)
+  interface PreparedSubExam {
+    id: string;
+    name: string;
+    category: string;
+    minutes: number;
+    questionCount: number;
+    negText: string;
+    negValue: number;
+    publishMode: string;
+    syllabusText: string;
+    syllabusOutline: string;
+    officialSyllabusUrl: string;
+    syllabusHash: string;
+    aiLanguage: string;
+    aiDifficulty: string;
+    effectivePrompt: string;
+    avatarUrl: string;
+    avatarEmoji: string;
+    avatarColor: number;
+    cutoffsJson: string;
+    officialCutoffsJson: string;
+    officialCutoffYear: number;
+    cutoffMode: CutoffMode;
+    autoCutoffMinSample: number;
+    accessRule: AccessRule;
+    freeMockLimit: number;
+    targetExamDate: string;
+    enableFullTests: number;
+    enableTopicTests: number;
+    enablePyqTests: number;
+    enableLeaderboard: number;
+    markingRules: CanonicalMarkingRules;
+    markingRulesJson: string;
+    sections: ExamSectionRule[];
+    sectionsJson: string;
+  }
+  const preparedSubExams: PreparedSubExam[] = [];
+  if (body.subExams !== undefined && body.subExams !== null) {
+    if (!Array.isArray(body.subExams)) {
+      return c.json({ success: false, error: "subExams must be an array" }, 400);
+    }
+    if (parentExamId) {
+      return c.json({ success: false, error: "Sub-exams cannot themselves contain nested subExams" }, 400);
+    }
+    if (body.subExams.length > 10) {
+      return c.json({ success: false, code: "SUB_EXAM_LIMIT_EXCEEDED", error: "At most 10 sub-exams can be created atomically in one batch" }, 400);
+    }
+    const seenSubNames = new Set<string>();
+    for (let i = 0; i < body.subExams.length; i++) {
+      const sub = body.subExams[i];
+      if (!sub || typeof sub !== "object" || Array.isArray(sub)) {
+        return c.json({ success: false, error: `subExams[${i}] must be an object` }, 400);
+      }
+      const sObj = sub as Record<string, unknown>;
+      const sName = String(sObj.examName ?? sObj.name ?? "").trim();
+      if (!sName) {
+        return c.json({ success: false, error: `subExams[${i}].examName cannot be empty` }, 400);
+      }
+      if (seenSubNames.has(sName.toLowerCase())) {
+        return c.json({ success: false, error: `Duplicate sub-exam name '${sName}' in bundle` }, 409);
+      }
+      seenSubNames.add(sName.toLowerCase());
+      const sCat = String(sObj.category || category).trim() || category;
+      const sMins = sObj.timeLimitMinutes !== undefined ? Number(sObj.timeLimitMinutes) : minutes;
+      if (!Number.isInteger(sMins) || sMins < 1 || sMins > 600) {
+        return c.json({ success: false, error: `Sub-exam '${sName}' minutes must be 1..600` }, 400);
+      }
+      const sQs = sObj.questionCount !== undefined ? Number(sObj.questionCount) : questionCount;
+      if (!Number.isInteger(sQs) || sQs < 1 || sQs > 500) {
+        return c.json({ success: false, error: `Sub-exam '${sName}' questionCount must be 1..500` }, 400);
+      }
+      let sNegText = negText;
+      let sNegVal = negValue;
+      const hasSubNeg = sObj.negativeMarkingText !== undefined && sObj.negativeMarkingText !== null;
+      if (hasSubNeg) {
+        const pNeg = parseNegativeMarking(String(sObj.negativeMarkingText));
+        if (!pNeg) return c.json({ success: false, error: `Sub-exam '${sName}' has invalid negativeMarkingText` }, 400);
+        sNegText = pNeg.text;
+        sNegVal = pNeg.value;
+      }
+      const sRulesInput = sObj.markingRules && typeof sObj.markingRules === "object" && !Array.isArray(sObj.markingRules)
+        ? { ...(sObj.markingRules as Record<string, unknown>) }
+        : { ...rawMarkingInput };
+      if (hasSubNeg && (sRulesInput as any).wrongPenalty === undefined && (sRulesInput as any).wrongPenaltyNum === undefined) {
+        (sRulesInput as any).wrongPenalty = sNegText;
+      }
+      const sMarkVal = validateMarkingRulesInput(sRulesInput, sQs);
+      if (!sMarkVal.valid) return c.json({ success: false, error: `Sub-exam '${sName}': ${sMarkVal.error}` }, 400);
+      if (!hasSubNeg) {
+        sNegText = sMarkVal.rules.wrongPenaltyText;
+        sNegVal = sMarkVal.rules.wrongPenaltyNum / sMarkVal.rules.wrongPenaltyDen;
+      }
+      const sSecVal = validateAndNormalizeSections(sObj.sections !== undefined ? sObj.sections : [], sQs);
+      if (!sSecVal.valid) return c.json({ success: false, error: `Sub-exam '${sName}': ${sSecVal.error}` }, 400);
+      const sPublish = sObj.publishMode !== undefined ? String(sObj.publishMode).trim().toLowerCase() : "inherit";
+      if (!["inherit", "live", "paused", "draft", "archived"].includes(sPublish)) {
+        return c.json({ success: false, error: `Sub-exam '${sName}' has invalid publishMode` }, 400);
+      }
+      const sAccess = normalizeAccessRule(sObj.accessRule ?? accessRule, accessRule);
+      if (!sAccess) return c.json({ success: false, error: `Sub-exam '${sName}' has invalid accessRule` }, 400);
+      const sFreeLim = sObj.freeMockLimit !== undefined ? Number(sObj.freeMockLimit) : freeMockLimit;
+      if (!Number.isInteger(sFreeLim) || sFreeLim < 0 || sFreeLim > 1000) {
+        return c.json({ success: false, error: `Sub-exam '${sName}' has invalid freeMockLimit` }, 400);
+      }
+      const sDate = normalizeTargetExamDate(sObj.targetExamDate, targetExamDate);
+      if (!sDate.valid) return c.json({ success: false, error: `Sub-exam '${sName}' has invalid targetExamDate` }, 400);
+      const sCutoffs = sObj.cutoffs !== undefined ? normalizeCutoffs(sObj.cutoffs) : cutoffsObj;
+      if (!sCutoffs) return c.json({ success: false, error: `Sub-exam '${sName}' has invalid cutoffs` }, 400);
+      const sOffCutoffs = sObj.officialCutoffs !== undefined ? normalizeCutoffs(sObj.officialCutoffs) : officialCutoffsObj;
+      if (!sOffCutoffs) return c.json({ success: false, error: `Sub-exam '${sName}' has invalid officialCutoffs` }, 400);
+      const sCutoffMode = normalizeCutoffMode(sObj.cutoffMode, cutoffMode) || cutoffMode;
+      const sLang = sObj.aiLanguage ? normalizeAiLanguage(sObj.aiLanguage) : aiLanguage;
+      const sDiff = sObj.aiDifficulty ? normalizeAiDifficulty(sObj.aiDifficulty) : aiDifficulty;
+      const sSyl = sObj.syllabus !== undefined ? String(sObj.syllabus || "").trim().slice(0, 10_000) : syllabusText;
+      const sOut = sObj.syllabusOutline !== undefined ? String(sObj.syllabusOutline || "").trim().slice(0, 4000) : syllabusOutline;
+      const sOffUrlCheck = validateOfficialSyllabusUrl(sObj.officialSyllabusUrl !== undefined ? sObj.officialSyllabusUrl : officialSyllabusUrl);
+      if (!sOffUrlCheck.valid) return c.json({ success: false, error: `Sub-exam '${sName}': ${sOffUrlCheck.error}` }, 400);
+      const sHash = await computeStoredSyllabusHash(sSyl, sOut);
+      preparedSubExams.push({
+        id: crypto.randomUUID(),
+        name: sName,
+        category: sCat,
+        minutes: sMins,
+        questionCount: sQs,
+        negText: sNegText,
+        negValue: sNegVal,
+        publishMode: sPublish,
+        syllabusText: sSyl,
+        syllabusOutline: sOut,
+        officialSyllabusUrl: sOffUrlCheck.url,
+        syllabusHash: sHash,
+        aiLanguage: sLang,
+        aiDifficulty: sDiff,
+        effectivePrompt: String(sObj.aiPrompt ?? sObj.generationPrompt ?? effectivePrompt).trim().slice(0, 4000),
+        avatarUrl: normalizeAvatarUrlInput(sObj.avatarUrl ?? avatarUrl, avatarUrl).value,
+        avatarEmoji: String(sObj.avatarEmoji ?? avatarEmoji).trim().slice(0, 64),
+        avatarColor: sObj.avatarColor !== undefined ? Number(sObj.avatarColor) : avatarColor,
+        cutoffsJson: JSON.stringify(sCutoffs),
+        officialCutoffsJson: JSON.stringify(sOffCutoffs),
+        officialCutoffYear: sObj.officialCutoffYear !== undefined ? Number(sObj.officialCutoffYear) : officialCutoffYear,
+        cutoffMode: sCutoffMode,
+        autoCutoffMinSample: sObj.autoCutoffMinSample !== undefined ? Number(sObj.autoCutoffMinSample) : autoCutoffMinSample,
+        accessRule: sAccess,
+        freeMockLimit: sFreeLim,
+        targetExamDate: sDate.value,
+        enableFullTests: (sObj.enableFullTests ?? (enableFullTests === 1)) ? 1 : 0,
+        enableTopicTests: (sObj.enableTopicTests ?? (enableTopicTests === 1)) ? 1 : 0,
+        enablePyqTests: (sObj.enablePyqTests ?? (enablePyqTests === 1)) ? 1 : 0,
+        enableLeaderboard: (sObj.enableLeaderboard ?? (enableLeaderboard === 1)) ? 1 : 0,
+        markingRules: sMarkVal.rules,
+        markingRulesJson: JSON.stringify(sMarkVal.rules),
+        sections: sSecVal.sections,
+        sectionsJson: JSON.stringify(sSecVal.sections),
+      });
+    }
+  }
+
+  const dupSql = examCols.has("deleted_at")
+    ? "SELECT 1 FROM exams WHERE LOWER(exam_name) = LOWER(?) AND COALESCE(parent_exam_id, '') = ? AND COALESCE(deleted_at, 0) = 0"
+    : "SELECT 1 FROM exams WHERE LOWER(exam_name) = LOWER(?) AND COALESCE(parent_exam_id, '') = ?";
   const duplicate = await db
-    .prepare("SELECT 1 FROM exams WHERE LOWER(exam_name) = LOWER(?) AND COALESCE(parent_exam_id, '') = ?")
+    .prepare(dupSql)
     .bind(name, parentExamId)
     .first();
   if (duplicate) {
@@ -543,11 +1014,7 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
 
   const id = crypto.randomUUID();
   const maxOrder = await db.prepare("SELECT MAX(display_order) as m FROM exams").first<{ m: number | null }>();
-  const examCols = await getTableColumns(db, "exams");
-  const hasEasyCycleCol = examCols.has("easy_every_n_tests");
-  const hasSyllabusOutlineCol = examCols.has("syllabus_outline");
-  const hasOfficialSyllabusUrlCol = examCols.has("official_syllabus_url");
-  const hasSyllabusHashCol = examCols.has("syllabus_hash");
+  const baseOrder = (maxOrder?.m ?? -1) + 1;
   const insertCols = [
     "id",
     "exam_name",
@@ -571,10 +1038,28 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
     "cutoffs_json",
     "auto_gen_count",
     "display_order",
-    ...(hasEasyCycleCol ? ["easy_every_n_tests"] : []),
-    ...(hasSyllabusOutlineCol ? ["syllabus_outline"] : []),
-    ...(hasOfficialSyllabusUrlCol ? ["official_syllabus_url"] : []),
-    ...(hasSyllabusHashCol ? ["syllabus_hash"] : []),
+    ...(examCols.has("avatar_url") ? ["avatar_url"] : []),
+    ...(examCols.has("avatar_emoji") ? ["avatar_emoji"] : []),
+    ...(examCols.has("avatar_color") ? ["avatar_color"] : []),
+    ...(examCols.has("syllabus_url") ? ["syllabus_url"] : []),
+    ...(examCols.has("syllabus_file_name") ? ["syllabus_file_name"] : []),
+    ...(examCols.has("easy_every_n_tests") ? ["easy_every_n_tests"] : []),
+    ...(examCols.has("syllabus_outline") ? ["syllabus_outline"] : []),
+    ...(examCols.has("official_syllabus_url") ? ["official_syllabus_url"] : []),
+    ...(examCols.has("syllabus_hash") ? ["syllabus_hash"] : []),
+    ...(examCols.has("access_rule") ? ["access_rule"] : []),
+    ...(examCols.has("free_mock_limit") ? ["free_mock_limit"] : []),
+    ...(examCols.has("target_exam_date") ? ["target_exam_date"] : []),
+    ...(examCols.has("enable_full_tests") ? ["enable_full_tests"] : []),
+    ...(examCols.has("enable_topic_tests") ? ["enable_topic_tests"] : []),
+    ...(examCols.has("enable_pyq_tests") ? ["enable_pyq_tests"] : []),
+    ...(examCols.has("enable_leaderboard") ? ["enable_leaderboard"] : []),
+    ...(examCols.has("cutoff_mode") ? ["cutoff_mode"] : []),
+    ...(examCols.has("official_cutoff_year") ? ["official_cutoff_year"] : []),
+    ...(examCols.has("auto_cutoff_min_sample") ? ["auto_cutoff_min_sample"] : []),
+    ...(examCols.has("marking_rules_json") ? ["marking_rules_json"] : []),
+    ...(examCols.has("sections_json") ? ["sections_json"] : []),
+    ...(examCols.has("official_cutoffs_json") ? ["official_cutoffs_json"] : []),
   ];
   const insertVals: Array<string | number> = [
     id,
@@ -598,26 +1083,101 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
     aiDifficulty,
     cutoffsJson,
     autoGenCount,
-    (maxOrder?.m ?? -1) + 1,
-    ...(hasEasyCycleCol ? [easyEveryNTests] : []),
-    ...(hasSyllabusOutlineCol ? [syllabusOutline] : []),
-    ...(hasOfficialSyllabusUrlCol ? [officialSyllabusUrl] : []),
-    ...(hasSyllabusHashCol ? [initialSyllabusHash] : []),
+    baseOrder,
+    ...(examCols.has("avatar_url") ? [avatarUrl] : []),
+    ...(examCols.has("avatar_emoji") ? [avatarEmoji] : []),
+    ...(examCols.has("avatar_color") ? [avatarColor] : []),
+    ...(examCols.has("syllabus_url") ? [syllabusUrl] : []),
+    ...(examCols.has("syllabus_file_name") ? [syllabusFileName] : []),
+    ...(examCols.has("easy_every_n_tests") ? [easyEveryNTests] : []),
+    ...(examCols.has("syllabus_outline") ? [syllabusOutline] : []),
+    ...(examCols.has("official_syllabus_url") ? [officialSyllabusUrl] : []),
+    ...(examCols.has("syllabus_hash") ? [initialSyllabusHash] : []),
+    ...(examCols.has("access_rule") ? [accessRule] : []),
+    ...(examCols.has("free_mock_limit") ? [freeMockLimit] : []),
+    ...(examCols.has("target_exam_date") ? [targetExamDate] : []),
+    ...(examCols.has("enable_full_tests") ? [enableFullTests] : []),
+    ...(examCols.has("enable_topic_tests") ? [enableTopicTests] : []),
+    ...(examCols.has("enable_pyq_tests") ? [enablePyqTests] : []),
+    ...(examCols.has("enable_leaderboard") ? [enableLeaderboard] : []),
+    ...(examCols.has("cutoff_mode") ? [cutoffMode] : []),
+    ...(examCols.has("official_cutoff_year") ? [officialCutoffYear] : []),
+    ...(examCols.has("auto_cutoff_min_sample") ? [autoCutoffMinSample] : []),
+    ...(examCols.has("marking_rules_json") ? [markingRulesJson] : []),
+    ...(examCols.has("sections_json") ? [sectionsJson] : []),
+    ...(examCols.has("official_cutoffs_json") ? [officialCutoffsJson] : []),
   ];
 
-  const insertStmt = db
-    .prepare(
-      `INSERT INTO exams (${insertCols.join(", ")}) VALUES (${insertCols.map(() => "?").join(", ")})`
-    )
-    .bind(...insertVals);
+  const insertSql = `INSERT INTO exams (${insertCols.join(", ")}) VALUES (${insertCols.map(() => "?").join(", ")})`;
+  const insertStmt = db.prepare(insertSql).bind(...insertVals);
+
+  const subStmts: D1PreparedStatement[] = preparedSubExams.map((sub, idx) => {
+    const subVals: Array<string | number> = [
+      sub.id,
+      sub.name,
+      sub.minutes,
+      sub.category,
+      sub.syllabusText,
+      testNumber,
+      sub.questionCount,
+      autoGenEnabled,
+      autoGenTime,
+      timezone,
+      sub.effectivePrompt,
+      sub.avatarUrl,
+      sub.negText,
+      sub.negValue,
+      id,
+      sub.publishMode,
+      sub.effectivePrompt,
+      sub.aiLanguage,
+      sub.aiDifficulty,
+      sub.cutoffsJson,
+      autoGenCount,
+      baseOrder + idx + 1,
+      ...(examCols.has("avatar_url") ? [sub.avatarUrl] : []),
+      ...(examCols.has("avatar_emoji") ? [sub.avatarEmoji] : []),
+      ...(examCols.has("avatar_color") ? [sub.avatarColor] : []),
+      ...(examCols.has("syllabus_url") ? [syllabusUrl] : []),
+      ...(examCols.has("syllabus_file_name") ? [syllabusFileName] : []),
+      ...(examCols.has("easy_every_n_tests") ? [easyEveryNTests] : []),
+      ...(examCols.has("syllabus_outline") ? [sub.syllabusOutline] : []),
+      ...(examCols.has("official_syllabus_url") ? [sub.officialSyllabusUrl] : []),
+      ...(examCols.has("syllabus_hash") ? [sub.syllabusHash] : []),
+      ...(examCols.has("access_rule") ? [sub.accessRule] : []),
+      ...(examCols.has("free_mock_limit") ? [sub.freeMockLimit] : []),
+      ...(examCols.has("target_exam_date") ? [sub.targetExamDate] : []),
+      ...(examCols.has("enable_full_tests") ? [sub.enableFullTests] : []),
+      ...(examCols.has("enable_topic_tests") ? [sub.enableTopicTests] : []),
+      ...(examCols.has("enable_pyq_tests") ? [sub.enablePyqTests] : []),
+      ...(examCols.has("enable_leaderboard") ? [sub.enableLeaderboard] : []),
+      ...(examCols.has("cutoff_mode") ? [sub.cutoffMode] : []),
+      ...(examCols.has("official_cutoff_year") ? [sub.officialCutoffYear] : []),
+      ...(examCols.has("auto_cutoff_min_sample") ? [sub.autoCutoffMinSample] : []),
+      ...(examCols.has("marking_rules_json") ? [sub.markingRulesJson] : []),
+      ...(examCols.has("sections_json") ? [sub.sectionsJson] : []),
+      ...(examCols.has("official_cutoffs_json") ? [sub.officialCutoffsJson] : []),
+    ];
+    return db.prepare(insertSql).bind(...subVals);
+  });
 
   const user = c.get("user");
   const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
-    actionType: "EXAM_CREATED",
-    description: `Created exam '${name}' (${category})`,
+    actionType: preparedSubExams.length > 0 ? "EXAM_BUNDLE_CREATED" : "EXAM_CREATED",
+    description: preparedSubExams.length > 0
+      ? `Created exam bundle '${name}' (${category}) with ${preparedSubExams.length} sub-exam(s)`
+      : `Created exam '${name}' (${category})`,
     targetType: "exam",
     targetId: id,
-    metadata: { examName: name, category, parentExamId },
+    metadata: {
+      examName: name,
+      category,
+      parentExamId,
+      accessRule,
+      cutoffMode,
+      omrFifthOptionEnabled: markingRules.omrFifthOptionEnabled,
+      subExamCount: preparedSubExams.length,
+    },
   });
 
   const suppliedTopics = normalizeDiscoveredTopics(body.topics, 30);
@@ -643,7 +1203,7 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
     } catch {}
   }
 
-  await db.batch([insertStmt, auditStmt, ...topicStmts]);
+  await db.batch([insertStmt, ...subStmts, auditStmt, ...topicStmts]);
   await purgeEdgeCache(c, ["/api/exams"]);
 
   const topicAutoGenScheduled = false;
@@ -653,9 +1213,48 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
       success: true,
       data: {
         id,
+        examName: name,
+        category,
+        timeLimitMinutes: minutes,
+        questionCount,
+        negativeMarkingText: negText,
+        negativeMarkingValue: negValue,
+        parentExamId,
         publishMode,
         aiLanguage,
-        cutoffs: JSON.parse(cutoffsJson),
+        avatarUrl,
+        avatarEmoji,
+        avatarColor: hasAvatarColor ? avatarColor : null,
+        accessRule,
+        freeMockLimit,
+        targetExamDate,
+        enableFullTests: enableFullTests === 1,
+        enableTopicTests: enableTopicTests === 1,
+        enablePyqTests: enablePyqTests === 1,
+        enableLeaderboard: enableLeaderboard === 1,
+        cutoffMode,
+        officialCutoffYear,
+        officialCutoffs: officialCutoffsObj,
+        autoCutoffMinSample,
+        markingRules,
+        sections: sectionsCheck.sections,
+        cutoffs: cutoffsObj,
+        subExamCount: preparedSubExams.length,
+        liveTestCount: 0,
+        totalTestCount: 0,
+        subExams: preparedSubExams.map((s) => ({
+          id: s.id,
+          examName: s.name,
+          category: s.category,
+          parentExamId: id,
+          timeLimitMinutes: s.minutes,
+          questionCount: s.questionCount,
+          negativeMarkingText: s.negText,
+          publishMode: s.publishMode,
+          markingRules: s.markingRules,
+          sections: s.sections,
+          accessRule: s.accessRule,
+        })),
         autoGenerationEnabled: autoGenEnabled === 1,
         autoGenTime,
         autoGenCount,
@@ -748,12 +1347,139 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
 
   const testNumber = body.testNumber !== undefined ? String(body.testNumber).trim() : existing.test_number;
   const questionCount = body.questionCount !== undefined ? Number(body.questionCount) : existing.question_count;
+  if (!Number.isInteger(questionCount) || questionCount < 1 || questionCount > 500) {
+    return c.json({ success: false, error: "questionCount must be an integer between 1 and 500" }, 400);
+  }
+  const hasMarkingRulesUpdate = body.markingRules !== undefined;
+  let markingRulesJson = String(existing.marking_rules_json || "{}");
+  if (hasMarkingRulesUpdate || body.negativeMarkingText !== undefined || body.questionCount !== undefined) {
+    const baseRules = hasMarkingRulesUpdate
+      ? (body.markingRules && typeof body.markingRules === "object" && !Array.isArray(body.markingRules)
+          ? { ...(body.markingRules as Record<string, unknown>) }
+          : null)
+      : parseJsonObjectSafe(existing.marking_rules_json);
+    if (!baseRules) {
+      return c.json({ success: false, error: "markingRules must be a JSON object" }, 400);
+    }
+    if (body.negativeMarkingText !== undefined && baseRules.wrongPenalty === undefined && baseRules.wrongPenaltyNum === undefined) {
+      baseRules.wrongPenalty = negText;
+    }
+    const markVal = validateMarkingRulesInput(baseRules, questionCount);
+    if (!markVal.valid) {
+      return c.json({ success: false, error: markVal.error }, 400);
+    }
+    markingRulesJson = JSON.stringify(markVal.rules);
+    if (hasMarkingRulesUpdate && body.negativeMarkingText === undefined) {
+      negText = markVal.rules.wrongPenaltyText;
+      negValue = markVal.rules.wrongPenaltyNum / markVal.rules.wrongPenaltyDen;
+    }
+  }
+
+  const hasSectionsUpdate = body.sections !== undefined;
+  const rawSectionsCandidate = hasSectionsUpdate
+    ? body.sections
+    : parseJsonSectionsSafe(existing.sections_json);
+  let sectionsJson = String(existing.sections_json || "[]");
+  if (hasSectionsUpdate || (body.questionCount !== undefined && Array.isArray(rawSectionsCandidate) && rawSectionsCandidate.length > 0)) {
+    const secVal = validateAndNormalizeSections(rawSectionsCandidate, questionCount);
+    if (!secVal.valid) {
+      return c.json({ success: false, error: secVal.error }, 400);
+    }
+    sectionsJson = JSON.stringify(secVal.sections);
+  }
+
   let cutoffsJson = existing.cutoffs_json || "{}";
   if (body.cutoffs !== undefined) {
     const cutoffs = normalizeCutoffs(body.cutoffs);
-    if (!cutoffs) return c.json({ success: false, error: "Cutoffs must contain non-negative numeric General/OBC/SC/ST/EWS values" }, 400);
+    if (!cutoffs) return c.json({ success: false, error: "Cutoffs must map valid category names to non-negative numeric values" }, 400);
     cutoffsJson = JSON.stringify(cutoffs);
   }
+  const hasOfficialCutoffsUpdate = body.officialCutoffs !== undefined || body.official_cutoffs !== undefined;
+  let officialCutoffsJson = String(existing.official_cutoffs_json || "{}");
+  if (hasOfficialCutoffsUpdate) {
+    const offCutoffs = normalizeCutoffs(body.officialCutoffs ?? body.official_cutoffs);
+    if (!offCutoffs) return c.json({ success: false, error: "officialCutoffs must map valid category names to non-negative numeric values" }, 400);
+    officialCutoffsJson = JSON.stringify(offCutoffs);
+  }
+
+  const hasOfficialYearUpdate = body.officialCutoffYear !== undefined || body.official_cutoff_year !== undefined;
+  const officialCutoffYear = hasOfficialYearUpdate
+    ? Math.round(Number(body.officialCutoffYear ?? body.official_cutoff_year ?? 0) || 0)
+    : Number(existing.official_cutoff_year || 0);
+  if (hasOfficialYearUpdate && officialCutoffYear !== 0 && (officialCutoffYear < 1990 || officialCutoffYear > 2100)) {
+    return c.json({ success: false, error: "officialCutoffYear must be 0 or between 1990 and 2100" }, 400);
+  }
+
+  const hasCutoffModeUpdate = body.cutoffMode !== undefined || body.cutoff_mode !== undefined;
+  const cutoffMode = hasCutoffModeUpdate
+    ? normalizeCutoffMode(body.cutoffMode ?? body.cutoff_mode, "off")
+    : normalizeCutoffMode(existing.cutoff_mode, "off");
+  if (!cutoffMode) {
+    return c.json({ success: false, error: "cutoffMode must be 'off', 'manual', or 'auto'" }, 400);
+  }
+
+  const hasMinSampleUpdate = body.autoCutoffMinSample !== undefined || body.auto_cutoff_min_sample !== undefined;
+  const autoCutoffMinSample = hasMinSampleUpdate
+    ? Number(body.autoCutoffMinSample ?? body.auto_cutoff_min_sample)
+    : Number(existing.auto_cutoff_min_sample ?? 30);
+  if (hasMinSampleUpdate && (!Number.isInteger(autoCutoffMinSample) || autoCutoffMinSample < 5 || autoCutoffMinSample > 500)) {
+    return c.json({ success: false, error: "autoCutoffMinSample must be an integer between 5 and 500" }, 400);
+  }
+
+  const hasAccessRuleUpdate = body.accessRule !== undefined || body.access_rule !== undefined;
+  const accessRule = hasAccessRuleUpdate
+    ? normalizeAccessRule(body.accessRule ?? body.access_rule, "free")
+    : normalizeAccessRule(existing.access_rule, "free");
+  if (!accessRule) {
+    return c.json({ success: false, error: "accessRule must be 'free', 'premium', or 'first_n_free'" }, 400);
+  }
+
+  const hasFreeLimitUpdate = body.freeMockLimit !== undefined || body.free_mock_limit !== undefined;
+  const freeMockLimit = hasFreeLimitUpdate
+    ? Number(body.freeMockLimit ?? body.free_mock_limit)
+    : Number(existing.free_mock_limit || 0);
+  if (hasFreeLimitUpdate && (!Number.isInteger(freeMockLimit) || freeMockLimit < 0 || freeMockLimit > 1000)) {
+    return c.json({ success: false, error: "freeMockLimit must be an integer between 0 and 1000" }, 400);
+  }
+
+  const hasTargetDateUpdate = body.targetExamDate !== undefined || body.target_exam_date !== undefined;
+  const targetDateCheck = normalizeTargetExamDate(
+    hasTargetDateUpdate ? (body.targetExamDate ?? body.target_exam_date) : undefined,
+    String(existing.target_exam_date || "")
+  );
+  if (!targetDateCheck.valid) {
+    return c.json({ success: false, error: "targetExamDate must use YYYY-MM-DD format" }, 400);
+  }
+  const targetExamDate = targetDateCheck.value;
+
+  const hasAvatarUrlUpdate = body.avatarUrl !== undefined || body.imageUrl !== undefined;
+  const nextAvatarUrlCheck = normalizeAvatarUrlInput(
+    body.avatarUrl !== undefined ? body.avatarUrl : body.imageUrl,
+    String(existing.avatar_url || existing.image_url || "")
+  );
+  if (hasAvatarUrlUpdate && !nextAvatarUrlCheck.valid) {
+    return c.json({ success: false, error: "Invalid avatarUrl" }, 400);
+  }
+  const hasAvatarEmojiUpdate = body.avatarEmoji !== undefined || body.avatar_emoji !== undefined;
+  const nextAvatarEmoji = hasAvatarEmojiUpdate
+    ? String(body.avatarEmoji ?? body.avatar_emoji ?? "").trim().slice(0, 64)
+    : String(existing.avatar_emoji || "");
+  const hasAvatarColorUpdate = body.avatarColor !== undefined || body.avatar_color !== undefined;
+  const nextAvatarColor = hasAvatarColorUpdate
+    ? (body.avatarColor === null || body.avatar_color === null ? -1 : Math.round(Number(body.avatarColor ?? body.avatar_color)))
+    : Number(existing.avatar_color ?? -1);
+  if (hasAvatarColorUpdate && (!Number.isInteger(nextAvatarColor) || nextAvatarColor < -1 || nextAvatarColor > 30)) {
+    return c.json({ success: false, error: "avatarColor must be an integer between -1 and 30" }, 400);
+  }
+
+  const hasFullToggle = body.enableFullTests !== undefined || body.enable_full_tests !== undefined;
+  const enableFullTests = (hasFullToggle ? (body.enableFullTests ?? body.enable_full_tests) : (existing.enable_full_tests ?? 1)) ? 1 : 0;
+  const hasTopicToggle = body.enableTopicTests !== undefined || body.enable_topic_tests !== undefined;
+  const enableTopicTests = (hasTopicToggle ? (body.enableTopicTests ?? body.enable_topic_tests) : (existing.enable_topic_tests ?? 1)) ? 1 : 0;
+  const hasPyqToggle = body.enablePyqTests !== undefined || body.enable_pyq_tests !== undefined;
+  const enablePyqTests = (hasPyqToggle ? (body.enablePyqTests ?? body.enable_pyq_tests) : (existing.enable_pyq_tests ?? 1)) ? 1 : 0;
+  const hasLbToggle = body.enableLeaderboard !== undefined || body.enable_leaderboard !== undefined;
+  const enableLeaderboard = (hasLbToggle ? (body.enableLeaderboard ?? body.enable_leaderboard) : (existing.enable_leaderboard ?? 1)) ? 1 : 0;
   const autoGenEnabled = body.autoGenEnabled !== undefined
     ? (body.autoGenEnabled ? 1 : 0)
     : (body.autoGenerationEnabled !== undefined ? (body.autoGenerationEnabled ? 1 : 0) : existing.auto_generation_enabled);
@@ -954,11 +1680,28 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
   add("ai_prompt", aiPrompt, hasPromptUpdate && examCols.has("ai_prompt"));
   add("ai_language", aiLanguage, body.aiLanguage != null && examCols.has("ai_language"));
   add("ai_difficulty", aiDifficulty, body.aiDifficulty != null && examCols.has("ai_difficulty"));
-  add("negative_marking_text", negText, body.negativeMarkingText != null);
-  add("negative_marking_value", negValue, body.negativeMarkingText != null);
+  add("negative_marking_text", negText, body.negativeMarkingText != null || hasMarkingRulesUpdate);
+  add("negative_marking_value", negValue, body.negativeMarkingText != null || hasMarkingRulesUpdate);
+  add("marking_rules_json", markingRulesJson, (hasMarkingRulesUpdate || body.negativeMarkingText !== undefined || body.questionCount !== undefined) && examCols.has("marking_rules_json"));
+  add("sections_json", sectionsJson, (hasSectionsUpdate || body.questionCount !== undefined) && examCols.has("sections_json"));
   add("parent_exam_id", parentExamId, body.parentExamId !== undefined);
   add("publish_mode", publishMode, body.publishMode != null);
   add("cutoffs_json", cutoffsJson, body.cutoffs !== undefined);
+  add("official_cutoffs_json", officialCutoffsJson, hasOfficialCutoffsUpdate && examCols.has("official_cutoffs_json"));
+  add("official_cutoff_year", officialCutoffYear, hasOfficialYearUpdate && examCols.has("official_cutoff_year"));
+  add("cutoff_mode", cutoffMode, hasCutoffModeUpdate && examCols.has("cutoff_mode"));
+  add("auto_cutoff_min_sample", autoCutoffMinSample, hasMinSampleUpdate && examCols.has("auto_cutoff_min_sample"));
+  add("access_rule", accessRule, hasAccessRuleUpdate && examCols.has("access_rule"));
+  add("free_mock_limit", freeMockLimit, hasFreeLimitUpdate && examCols.has("free_mock_limit"));
+  add("target_exam_date", targetExamDate, hasTargetDateUpdate && examCols.has("target_exam_date"));
+  add("enable_full_tests", enableFullTests, hasFullToggle && examCols.has("enable_full_tests"));
+  add("enable_topic_tests", enableTopicTests, hasTopicToggle && examCols.has("enable_topic_tests"));
+  add("enable_pyq_tests", enablePyqTests, hasPyqToggle && examCols.has("enable_pyq_tests"));
+  add("enable_leaderboard", enableLeaderboard, hasLbToggle && examCols.has("enable_leaderboard"));
+  add("image_url", nextAvatarUrlCheck.value, hasAvatarUrlUpdate);
+  add("avatar_url", nextAvatarUrlCheck.value, hasAvatarUrlUpdate && examCols.has("avatar_url"));
+  add("avatar_emoji", nextAvatarEmoji, hasAvatarEmojiUpdate && examCols.has("avatar_emoji"));
+  add("avatar_color", nextAvatarColor, hasAvatarColorUpdate && examCols.has("avatar_color"));
   const hasThemeUpdate = body.leaderboardTheme !== undefined || body.leaderboard_theme !== undefined;
   let leaderboardThemeJson = existing.leaderboard_theme || "";
   if (hasThemeUpdate) {
@@ -1171,12 +1914,131 @@ examRoutes.post('/:id/unpublish-tests', requirePermission("manage_exams"), async
   return c.json({ success: true, message: 'Tests unpublished and automatic generation disabled. History and ongoing sessions preserved.' });
 });
 
+examRoutes.post("/:id/archive", requirePermission("manage_exams"), async (c) => {
+  const user = c.get("user");
+  const id = c.req.param("id") || "";
+  const db = c.env.DB;
+  const existing = await db.prepare("SELECT id, exam_name, publish_mode FROM exams WHERE id = ?").bind(id).first<ExamRow>();
+  if (!existing) {
+    return c.json({ success: false, error: "Exam not found" }, 404);
+  }
+  const previousPublishMode = String(existing.publish_mode || "inherit");
+  const updateStmt = db.prepare("UPDATE exams SET publish_mode = 'archived' WHERE id = ?").bind(id);
+  const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
+    actionType: "EXAM_ARCHIVED",
+    description: `Archived exam '${existing.exam_name}' (${id})`,
+    targetType: "exam",
+    targetId: id,
+    metadata: { previousPublishMode },
+    condition: { sql: "EXISTS (SELECT 1 FROM exams WHERE id = ?)", bindings: [id] },
+  });
+  await runBatch(db, [updateStmt, auditStmt]);
+  await purgeEdgeCache(c, ["/api/exams", "/api/generated-tests", `/api/generated-tests?examId=${encodeURIComponent(id)}`]);
+  return c.json({ success: true, data: { id, publishMode: "archived", previousPublishMode } });
+});
+
+examRoutes.post("/:id/soft-delete", requirePermission("manage_exams"), async (c) => {
+  const user = c.get("user");
+  const id = c.req.param("id") || "";
+  const db = c.env.DB;
+  const examCols = await getTableColumns(db, "exams");
+  if (!examCols.has("deleted_at")) {
+    return c.json({ success: false, error: "Soft-delete requires migration 0058" }, 503);
+  }
+  const existing = await db.prepare("SELECT id, exam_name, parent_exam_id, COALESCE(deleted_at, 0) AS deleted_at FROM exams WHERE id = ?").bind(id).first<ExamRow>();
+  if (!existing) {
+    return c.json({ success: false, error: "Exam not found" }, 404);
+  }
+  const nowMs = Date.now();
+  const softStmt = db
+    .prepare("UPDATE exams SET deleted_at = ? WHERE (id = ? OR parent_exam_id = ?) AND COALESCE(deleted_at, 0) = 0")
+    .bind(nowMs, id, id);
+  const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
+    actionType: "EXAM_SOFT_DELETED",
+    description: `Soft-deleted exam '${existing.exam_name}' (${id})`,
+    targetType: "exam",
+    targetId: id,
+    metadata: { deletedAt: nowMs },
+    condition: { sql: "EXISTS (SELECT 1 FROM exams WHERE id = ?)", bindings: [id] },
+  });
+  await runBatch(db, [softStmt, auditStmt]);
+  await purgeEdgeCache(c, ["/api/exams", "/api/generated-tests", `/api/generated-tests?examId=${encodeURIComponent(id)}`]);
+  return c.json({ success: true, data: { id, deletedAt: nowMs } });
+});
+
+examRoutes.post("/:id/restore", requirePermission("manage_exams"), async (c) => {
+  const user = c.get("user");
+  const id = c.req.param("id") || "";
+  const db = c.env.DB;
+  const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+  const examCols = await getTableColumns(db, "exams");
+  const existing = await db.prepare("SELECT * FROM exams WHERE id = ?").bind(id).first<ExamRow>();
+  if (!existing) {
+    return c.json({ success: false, error: "Exam not found" }, 404);
+  }
+
+  let nextMode: string | null = null;
+  if (body.publishMode !== undefined && body.publishMode !== null) {
+    const candidate = String(body.publishMode).trim().toLowerCase();
+    if (["inherit", "live", "paused", "draft"].includes(candidate)) {
+      nextMode = candidate;
+    }
+  } else if (String(existing.publish_mode || "").toLowerCase() === "archived" && Number(existing.deleted_at || 0) === 0) {
+    nextMode = "draft";
+  }
+
+  const stmts: D1PreparedStatement[] = [];
+  if (examCols.has("deleted_at")) {
+    const prevDeletedAt = Number(existing.deleted_at || 0);
+    if (prevDeletedAt > 0) {
+      stmts.push(
+        db
+          .prepare("UPDATE exams SET deleted_at = 0 WHERE id = ? OR (parent_exam_id = ? AND deleted_at = ?)")
+          .bind(id, id, prevDeletedAt)
+      );
+    } else if (nextMode === null) {
+      stmts.push(db.prepare("UPDATE exams SET deleted_at = 0 WHERE id = ?").bind(id));
+    }
+  }
+  if (nextMode !== null) {
+    stmts.push(db.prepare("UPDATE exams SET publish_mode = ? WHERE id = ?").bind(nextMode, id));
+  }
+  if (stmts.length === 0) {
+    return c.json({ success: true, data: { id, deletedAt: 0, publishMode: existing.publish_mode || "inherit" } });
+  }
+  const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
+    actionType: "EXAM_RESTORED",
+    description: `Restored exam '${existing.exam_name}' (${id})`,
+    targetType: "exam",
+    targetId: id,
+    metadata: { nextPublishMode: nextMode ?? existing.publish_mode ?? "inherit" },
+    condition: { sql: "EXISTS (SELECT 1 FROM exams WHERE id = ?)", bindings: [id] },
+  });
+  await runBatch(db, [...stmts, auditStmt]);
+  await purgeEdgeCache(c, ["/api/exams", "/api/generated-tests", `/api/generated-tests?examId=${encodeURIComponent(id)}`]);
+  return c.json({
+    success: true,
+    data: { id, deletedAt: 0, publishMode: nextMode ?? (existing.publish_mode || "inherit") },
+  });
+});
+
 examRoutes.delete("/:id", requirePermission("manage_exams"), async (c) => {
   const user = c.get("user");
   const id = c.req.param("id") || "";
   const db = c.env.DB;
 
   const res = await cascadeDeleteRecord(db, id, "exam", user);
+  if (res.blockedByAttempts) {
+    return c.json(
+      {
+        success: false,
+        code: "EXAM_HAS_ATTEMPTS",
+        attemptCount: res.attemptCount || 0,
+        error: `Cannot permanently delete this exam because ${res.attemptCount || 1} student attempt(s) have already been recorded. Archive or soft-delete it instead to preserve student history.`,
+      },
+      409
+    );
+  }
   if (!res.deleted) {
     return c.json({ success: false, error: "Record not found" }, 404);
   }

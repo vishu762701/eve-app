@@ -386,7 +386,7 @@ test('deletion preview, unpublishing, and deletes strictly reject student access
  assert.equal((await student('/api/exams/exam', undefined, 'DELETE')).status, 403);
  assert.equal((await student('/api/generated-tests/test', undefined, 'DELETE')).status, 403);
 });
-test('live exam cascade deletion deletes child sub-exams, tests, questions, and student attempts atomically; unpublish preserves history', async () => {
+test('attempted exam tree hard-blocks permanent deletion while unpublish, soft-delete, and restore preserve student history', async () => {
  const db = new LocalD1(); seed(db, 3, 'live'); const admin = harness(db, true);
  db.sqlite.exec("INSERT INTO exams (id, exam_name, category, time_limit_minutes, question_count, parent_exam_id, publish_mode) VALUES ('child','Child','General',10,3,'exam','live')");
  db.sqlite.exec("INSERT INTO questions (id, exam_id, question_text, option_a, option_b, option_c, option_d, correct_answer) VALUES ('q_child','child','Child Q','A','B','C','D','A')");
@@ -395,22 +395,34 @@ test('live exam cascade deletion deletes child sub-exams, tests, questions, and 
  assert.equal((await student('/api/attempts/submit', { ...picks(), clientAttemptId: started.clientAttemptId })).status, 200);
  const preview = await admin('/api/exams/exam/deletion-info');
  assert.equal(preview.status, 200); const previewData = (await preview.json() as any).data;
- assert.equal(previewData.canDelete, true); assert.ok(previewData.attempts > 0); assert.equal(previewData.subExams, 1);
+ assert.equal(previewData.canDelete, false); assert.equal(previewData.canPermanentDelete, false); assert.equal(previewData.canSoftDelete, true);
+ assert.equal(previewData.code, 'EXAM_HAS_ATTEMPTS'); assert.ok(previewData.attempts > 0); assert.equal(previewData.subExams, 1);
 
  // Unpublishing still preserves history
  assert.equal((await admin('/api/exams/exam/unpublish-tests', {})).status, 200);
  assert.equal(db.count('attempts'), 1); assert.equal(db.count('attempt_answers'), 3);
  assert.equal(db.sqlite.prepare("SELECT status FROM generated_tests").get()!.status, 'paused');
 
- // Cascade delete removes live/paused exam tree, sub-exams, tests, questions, attempts, and sessions atomically
- const response = await admin('/api/exams/exam', undefined, 'DELETE');
- assert.equal(response.status, 200);
- assert.equal(db.count('exams'), 0);
- assert.equal(db.count('generated_tests'), 0);
- assert.equal(db.count('questions'), 0);
- assert.equal(db.count('attempts'), 0);
- assert.equal(db.count('attempt_answers'), 0);
- assert.equal(db.count('attempt_sessions'), 0);
+ // Permanent DELETE is hard-blocked with 409 because student attempts exist
+ const blockedDel = await admin('/api/exams/exam', undefined, 'DELETE');
+ assert.equal(blockedDel.status, 409);
+ assert.equal((await blockedDel.json() as any).code, 'EXAM_HAS_ATTEMPTS');
+ assert.equal(db.count('exams'), 2);
+ assert.equal(db.count('attempts'), 1);
+ assert.equal(db.count('attempt_answers'), 3);
+
+ // Soft-delete hides tree from catalog while preserving attempts, and restore brings parent + child back
+ const softRes = await admin('/api/exams/exam/soft-delete', {});
+ assert.equal(softRes.status, 200);
+ const listedAfterSoft = (await (await admin('/api/exams')).json() as any).data;
+ assert.equal(listedAfterSoft.length, 0);
+ assert.equal(db.count('attempts'), 1);
+ assert.equal(db.count('attempt_answers'), 3);
+
+ const restoreRes = await admin('/api/exams/exam/restore', {});
+ assert.equal(restoreRes.status, 200);
+ const listedAfterRestore = (await (await admin('/api/exams')).json() as any).data;
+ assert.equal(listedAfterRestore.length, 2);
 });
 test('legacy reattempt endpoint protects ongoing work, other users and the three-attempt limit', async () => {
  const db = new LocalD1(); seed(db); const student = harness(db);

@@ -33,11 +33,16 @@ export const apiErrorContract: MiddlewareHandler = async (c, next) => {
 const textFields = new Set(['email', 'examId', 'questionId', 'examName', 'title', 'message',
   'question', 'questionText', 'optionA', 'optionB', 'optionC', 'optionD', 'explanation',
   'category', 'topic', 'pyqPaper', 'generationPrompt', 'customPromptNotes', 'autoGenTime',
-  'timezone', 'testNumber', 'negativeMarkingText', 'syllabus', 'syllabusFileName', 'imageUrl',
+  'timezone', 'testNumber', 'negativeMarkingText', 'syllabus', 'syllabusFileName', 'syllabusOutline',
+  'officialSyllabusUrl', 'imageUrl', 'avatarUrl', 'avatarEmoji', 'accessRule', 'targetExamDate',
+  'cutoffMode', 'region', 'slug', 'name', 'officialSourceUrl', 'verifiedOn',
   'linkUrl', 'linkLabel', 'customTitle', 'packName', 'packTitle', 'altEmoji', 'url', 'label', 'planName',
   'reply', 'status']);
-const booleanFields = new Set(['enabled', 'active', 'isLifetime', 'confirmLifetime', 'isPyq', 'autoGenerationEnabled', 'disabled']);
-const numericFields = new Set(['timeLimitMinutes', 'questionCount', 'durationDays', 'pyqYear', 'scheduledAt']);
+const booleanFields = new Set(['enabled', 'active', 'isLifetime', 'confirmLifetime', 'isPyq',
+  'autoGenerationEnabled', 'disabled', 'isBundle', 'enableFullTests', 'enableTopicTests',
+  'enablePyqTests', 'enableLeaderboard', 'omrFifthOptionEnabled']);
+const numericFields = new Set(['timeLimitMinutes', 'questionCount', 'durationDays', 'pyqYear',
+  'scheduledAt', 'freeMockLimit', 'officialCutoffYear', 'autoCutoffMinSample', 'avatarColor']);
 
 /** Authenticate first; validate admin JSON without consuming the route's request body. */
 export const adminJsonContract: MiddlewareHandler<{ Bindings: Env; Variables: { user: AuthUser } }> = async (c, next) => {

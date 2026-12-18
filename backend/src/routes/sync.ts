@@ -24,7 +24,7 @@ import { fetchActiveBannersPayload } from "./banners";
 import { fetchBookmarksPayload } from "./bookmarks";
 import { fetchBroadcastsPayload } from "./broadcasts";
 import { getActiveEmojiPlacements } from "./emoji";
-import { canViewExamPrompts, mapExamRow } from "./exams";
+import { canViewExamPrompts, loadExamGroupedCounts, mapExamRow } from "./exams";
 import { filterVisibleExamsForStudents } from "../util/publishMode";
 import { fetchPollsPayload } from "./polls";
 
@@ -102,7 +102,20 @@ async function computeSyncVersion(
                 COALESCE(last_generation_time, 0) AS lgt,
                 COALESCE(avatar_url, image_url, '') AS av, COALESCE(avatar_emoji, '') AS aem,
                 COALESCE(ai_language, '') AS ail, COALESCE(official_syllabus_url, '') AS osu,
-                COALESCE(syllabus_hash, '') AS sh
+                COALESCE(syllabus_hash, '') AS sh,
+                COALESCE(deleted_at, 0) AS da,
+                COALESCE(access_rule, 'free') AS ar,
+                COALESCE(free_mock_limit, 0) AS fml,
+                COALESCE(target_exam_date, '') AS ted,
+                COALESCE(enable_full_tests, 1) AS eft,
+                COALESCE(enable_topic_tests, 1) AS ett,
+                COALESCE(enable_pyq_tests, 1) AS ept,
+                COALESCE(enable_leaderboard, 1) AS elb,
+                COALESCE(cutoff_mode, 'off') AS cm,
+                COALESCE(official_cutoff_year, 0) AS ocy,
+                COALESCE(marking_rules_json, '{}') AS mr,
+                COALESCE(sections_json, '[]') AS sec,
+                COALESCE(official_cutoffs_json, '{}') AS oc
          FROM exams
          ORDER BY id ASC`
       )
@@ -456,21 +469,39 @@ syncRoutes.get("/", async (c) => {
     if (tr?.id) topicTitleMap.set(tr.id, String(tr.title || ""));
   }
 
-  const rawExamRows = examsResult.results || [];
+  const rawExamRows = (examsResult.results || []).filter((r) => Number(r.deleted_at || 0) === 0);
   const visibleExamRows = isStaff ? rawExamRows : filterVisibleExamsForStudents(rawExamRows);
   const visibleExamIds = new Set(visibleExamRows.map((e) => e.id));
+  const examById = new Map(rawExamRows.map((e) => [e.id, e]));
+  const groupedCounts = await loadExamGroupedCounts(db, rawExamRows);
   const exams = visibleExamRows.map((r) =>
     mapExamRow(
       r,
       placementsResult.examPlacements.get(r.id),
-      bankCountMap.get(r.id) ?? 0,
-      topicCountMap.get(r.id) ?? 0,
+      groupedCounts.get(r.id) ?? {
+        liveTestCount: 0,
+        totalTestCount: 0,
+        subExamCount: 0,
+        questionBankCount: bankCountMap.get(r.id) ?? 0,
+        topicCount: topicCountMap.get(r.id) ?? 0,
+      },
+      undefined,
       includeAdminPrompts
     )
   );
 
   const rawTestRows = testsResult.results || [];
-  const visibleTestRows = isStaff ? rawTestRows : rawTestRows.filter((t) => visibleExamIds.has(t.exam_id));
+  const visibleTestRows = isStaff
+    ? rawTestRows
+    : rawTestRows.filter((t) => {
+        if (!visibleExamIds.has(t.exam_id)) return false;
+        const parentExam = examById.get(t.exam_id);
+        if (!parentExam) return false;
+        const tk = normalizeTestKind(t.test_kind, t.topic_id);
+        if (tk === "pyq") return parentExam.enable_pyq_tests === undefined || Boolean(parentExam.enable_pyq_tests);
+        if (tk === "topic") return parentExam.enable_topic_tests === undefined || Boolean(parentExam.enable_topic_tests);
+        return parentExam.enable_full_tests === undefined || Boolean(parentExam.enable_full_tests);
+      });
   const tests = visibleTestRows.map((r) => {
     const topicId = String(r.topic_id || "").trim();
     const testKind = normalizeTestKind(r.test_kind, topicId);
@@ -535,23 +566,38 @@ syncRoutes.get("/", async (c) => {
     });
   }
 
-  const attempts = (attemptsResult.results || []).map((a) => ({
-    id: a.id,
-    userId: a.user_id,
-    displayName: a.display_name,
-    examId: a.exam_id,
-    examName: a.exam_name,
-    category: a.category,
-    score: a.score,
-    total: a.total,
-    correct: a.correct,
-    wrong: a.wrong,
-    unattempted: a.unattempted,
-    timestamp: a.timestamp,
-    timeTakenSeconds: a.time_taken_seconds || 0,
-    counted: a.counted !== undefined ? a.counted : 1,
-    answers: answersByAttempt.get(a.id) || [],
-  }));
+  const attempts = (attemptsResult.results || []).map((a) => {
+    let markingRulesSnapshot: Record<string, unknown> | null = null;
+    if (a.marking_rules_snapshot_json) {
+      try {
+        const parsed = JSON.parse(String(a.marking_rules_snapshot_json));
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          markingRulesSnapshot = parsed;
+        }
+      } catch {}
+    }
+    return {
+      id: a.id,
+      userId: a.user_id,
+      displayName: a.display_name,
+      examId: a.exam_id,
+      examName: a.exam_name,
+      category: a.category,
+      score: a.score,
+      total: a.total,
+      correct: a.correct,
+      wrong: a.wrong,
+      unattempted: a.unattempted,
+      blankPenaltyTotal: Number(a.blank_penalty_total || 0),
+      unmarkedCount: Number(a.unmarked_count || 0),
+      disqualifiedBlankRule: Boolean(a.disqualified_blank_rule),
+      ...(markingRulesSnapshot ? { markingRulesSnapshot } : {}),
+      timestamp: a.timestamp,
+      timeTakenSeconds: a.time_taken_seconds || 0,
+      counted: a.counted !== undefined ? a.counted : 1,
+      answers: answersByAttempt.get(a.id) || [],
+    };
+  });
 
   const sessions = (sessionsResult.results || []).map((row) => {
     const startedAt = Number(row.started_at || 0);

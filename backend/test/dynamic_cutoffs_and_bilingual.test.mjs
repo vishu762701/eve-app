@@ -7,8 +7,8 @@ import { isolatedD1 } from "./support/sqliteD1.mjs";
 
 const OWNER_EMAIL = "owner@eve.test";
 
-test("computeDynamicCategoryCutoffs computes category cutoffs from scores and respects manual overrides", () => {
-  const rows = [
+test("computeDynamicCategoryCutoffs enforces honest sample thresholds, extensible categories, and manual overrides", () => {
+  const sparseRows = [
     { score: 92, total: 100, studentCategory: "General" },
     { score: 84, total: 100, studentCategory: "General" },
     { score: 78, total: 100, studentCategory: "General" },
@@ -20,29 +20,42 @@ test("computeDynamicCategoryCutoffs computes category cutoffs from scores and re
     { score: 64, total: 100, studentCategory: "SC" },
   ];
 
-  const sparse = computeDynamicCategoryCutoffs(rows.slice(0, 2), {});
-  assert.equal(sparse.mode, "auto");
-  assert.equal(sparse.calibrating, true);
-  assert.deepEqual(sparse.dynamicCutoffs, {});
+  // With default minSample = 30, 9 samples must honestly return insufficient_data (never fabricate estimates)
+  const defaultMinCheck = computeDynamicCategoryCutoffs(sparseRows, {});
+  assert.equal(defaultMinCheck.cutoffMode, "auto");
+  assert.equal(defaultMinCheck.calibrating, true);
+  assert.equal(defaultMinCheck.smartAutoCutoffs.estimated, true);
+  assert.equal(defaultMinCheck.smartAutoCutoffs.minSample, 30);
+  assert.equal(defaultMinCheck.smartAutoCutoffs.statusByCategory.General, "insufficient_data");
+  assert.equal(defaultMinCheck.smartAutoCutoffs.categories["OBC (NCL)"].sampleCount, 4);
+  assert.equal(defaultMinCheck.smartAutoCutoffs.categories["OBC (NCL)"].status, "insufficient_data");
+  assert.deepEqual(defaultMinCheck.dynamicCutoffs, {});
 
-  const autoOnly = computeDynamicCategoryCutoffs(rows, {});
-  assert.equal(autoOnly.cutoffSource, "auto");
-  assert.equal(autoOnly.mode, "auto");
-  assert.equal(autoOnly.calibrating, false);
-  assert.equal(autoOnly.dynamicCutoffs.overall, autoOnly.dynamicCutoffs.General);
-  assert.equal(typeof autoOnly.dynamicCutoffs.General, "number");
-  assert.equal(typeof autoOnly.dynamicCutoffs.OBC, "number");
-  assert.equal(typeof autoOnly.dynamicCutoffs.EWS, "number");
-  assert.equal(typeof autoOnly.dynamicCutoffs.SC, "number");
-  assert.equal(typeof autoOnly.dynamicCutoffs.ST, "number");
-  assert.ok(autoOnly.dynamicCutoffs.General >= autoOnly.dynamicCutoffs.OBC);
-  assert.ok(autoOnly.dynamicCutoffs.General >= autoOnly.dynamicCutoffs.EWS);
-  assert.ok(autoOnly.dynamicCutoffs.SC >= autoOnly.dynamicCutoffs.ST);
+  // With >= 30 samples in General & OBC (NCL), only those categories become ready while SC remains insufficient_data
+  const largeRows = [];
+  for (let i = 0; i < 32; i++) {
+    largeRows.push({ score: 65 + i, total: 100, studentCategory: "General" });
+    largeRows.push({ score: 58 + i, total: 100, studentCategory: "OBC (NCL)" });
+  }
+  largeRows.push({ score: 60, total: 100, studentCategory: "SC" });
+  const autoReady = computeDynamicCategoryCutoffs(largeRows, {});
+  assert.equal(autoReady.cutoffSource, "auto");
+  assert.equal(autoReady.estimated, true);
+  assert.equal(autoReady.calibrating, false);
+  assert.equal(autoReady.smartAutoCutoffs.statusByCategory.General, "ready");
+  assert.equal(autoReady.smartAutoCutoffs.statusByCategory["OBC (NCL)"], "ready");
+  assert.equal(autoReady.smartAutoCutoffs.statusByCategory.SC, "insufficient_data");
+  assert.equal(typeof autoReady.dynamicCutoffs.General, "number");
+  assert.equal(typeof autoReady.dynamicCutoffs["OBC (NCL)"], "number");
+  assert.equal(autoReady.dynamicCutoffs.SC, undefined);
+  assert.ok(autoReady.dynamicCutoffs.General >= autoReady.dynamicCutoffs["OBC (NCL)"]);
 
-  const mixed = computeDynamicCategoryCutoffs(rows, { OBC: 77.5 });
+  // Manual override on MBC (NCL) + PwD produces mixed source without fabricating missing categories
+  const mixed = computeDynamicCategoryCutoffs(largeRows, { "MBC (NCL)": 77.5, PwD: 55 });
   assert.equal(mixed.cutoffSource, "mixed");
-  assert.equal(mixed.effectiveCutoffs.OBC, 77.5);
-  assert.equal(mixed.effectiveCutoffs.General, autoOnly.dynamicCutoffs.General);
+  assert.equal(mixed.effectiveCutoffs["MBC (NCL)"], 77.5);
+  assert.equal(mixed.effectiveCutoffs.PwD, 55);
+  assert.equal(mixed.effectiveCutoffs.General, autoReady.dynamicCutoffs.General);
 });
 
 test("GET /api/leaderboard/stats returns live category auto-cutoffs and POST /api/exams defaults to bilingual", async () => {
@@ -64,7 +77,7 @@ test("GET /api/leaderboard/stats returns live category auto-cutoffs and POST /ap
     const env = { DB: db, OWNER_EMAILS: OWNER_EMAIL };
     const req = (path, init = {}) => app.fetch(new Request("https://example.test" + path, init), env, {});
 
-    // Create exam without specifying aiLanguage -> defaults to "bilingual"
+    // Create exam in auto cutoff mode (minSample = 5) without specifying aiLanguage -> defaults to "bilingual"
     const createRes = await req("/api/exams", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -75,6 +88,8 @@ test("GET /api/leaderboard/stats returns live category auto-cutoffs and POST /ap
         questionCount: 150,
         negativeMarkingText: "0",
         publishMode: "live",
+        cutoffMode: "auto",
+        autoCutoffMinSample: 5,
       }),
     });
     assert.equal(createRes.status, 201);
@@ -98,14 +113,15 @@ test("GET /api/leaderboard/stats returns live category auto-cutoffs and POST /ap
     const enJson = await enRes.json();
     assert.equal(enJson.data.aiLanguage, "english");
 
-    // Seed student users & leaderboard entries across categories
+    // Seed student users & leaderboard entries across categories (5 General + 1 OBC + 1 SC)
     const testKey = `${examId}__mock1`;
     const students = [
       ["u1", "General", 132],
       ["u2", "General", 120],
       ["u3", "General", 108],
       ["u4", "General", 96],
-      ["u5", "OBC", 118],
+      ["u4b", "General", 114],
+      ["u5", "OBC (NCL)", 118],
       ["u6", "SC", 94],
     ];
     for (const [uid, cat, score] of students) {
@@ -129,13 +145,14 @@ test("GET /api/leaderboard/stats returns live category auto-cutoffs and POST /ap
     assert.equal(statsRes.status, 200);
     const statsJson = await statsRes.json();
     assert.equal(statsJson.success, true);
-    assert.equal(statsJson.data.participants, 6);
+    assert.equal(statsJson.data.participants, 7);
     assert.equal(statsJson.data.cutoffSource, "auto");
+    assert.equal(statsJson.data.estimated, true);
     assert.ok(statsJson.data.dynamicCutoffs.General > 0);
-    assert.ok(statsJson.data.dynamicCutoffs.OBC > 0);
-    assert.ok(statsJson.data.dynamicCutoffs.SC > 0);
-    assert.ok(statsJson.data.dynamicCutoffs.ST > 0);
-    assert.ok(statsJson.data.dynamicCutoffs.EWS > 0);
+    assert.equal(statsJson.data.smartAutoCutoffs.statusByCategory.General, "ready");
+    assert.equal(statsJson.data.smartAutoCutoffs.statusByCategory["OBC (NCL)"], "insufficient_data");
+    assert.equal(statsJson.data.smartAutoCutoffs.statusByCategory.SC, "insufficient_data");
+    assert.equal(statsJson.data.dynamicCutoffs.SC, undefined);
     assert.deepEqual(statsJson.data.cutoffs, statsJson.data.dynamicCutoffs);
   });
 });

@@ -41,6 +41,7 @@ import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalRecyclerView;
+import org.telegram.ui.eve.admin.EveAdminModels;
 import org.telegram.ui.eve.admin.EveAdminUiChrome;
 
 import java.util.ArrayList;
@@ -89,13 +90,53 @@ public class EveResultDetailFragment extends BaseFragment {
                 double negativeDeduction,
                 double netScore,
                 String negativeRuleLabel) {
+            this(correctCount, wrongCount, unattemptedCount, marksPerCorrect, positiveMarks,
+                    negativeDeduction, negativeDeduction, 0.0, unattemptedCount, 0,
+                    false, false, 10.0, netScore, marksPerCorrect * Math.max(1, correctCount + wrongCount + unattemptedCount),
+                    negativeRuleLabel);
+        }
+
+        public final double wrongDeduction;
+        public final double blankDeduction;
+        public final int unmarkedCount;
+        public final int explicitECount;
+        public final boolean omrFifthOptionEnabled;
+        public final boolean disqualifiedBlankRule;
+        public final double disqualifyBlankPct;
+        public final double maxScore;
+
+        public MarkingBreakdown(
+                int correctCount,
+                int wrongCount,
+                int unattemptedCount,
+                double marksPerCorrect,
+                double positiveMarks,
+                double totalDeduction,
+                double wrongDeduction,
+                double blankDeduction,
+                int unmarkedCount,
+                int explicitECount,
+                boolean omrFifthOptionEnabled,
+                boolean disqualifiedBlankRule,
+                double disqualifyBlankPct,
+                double netScore,
+                double maxScore,
+                String negativeRuleLabel) {
             this.correctCount = correctCount;
             this.wrongCount = wrongCount;
             this.unattemptedCount = unattemptedCount;
             this.marksPerCorrect = marksPerCorrect;
             this.positiveMarks = positiveMarks;
-            this.negativeDeduction = negativeDeduction;
+            this.negativeDeduction = totalDeduction;
+            this.wrongDeduction = wrongDeduction;
+            this.blankDeduction = blankDeduction;
+            this.unmarkedCount = unmarkedCount;
+            this.explicitECount = explicitECount;
+            this.omrFifthOptionEnabled = omrFifthOptionEnabled;
+            this.disqualifiedBlankRule = disqualifiedBlankRule;
+            this.disqualifyBlankPct = disqualifyBlankPct;
             this.netScore = netScore;
+            this.maxScore = maxScore;
             this.negativeRuleLabel = negativeRuleLabel != null ? negativeRuleLabel : "";
         }
     }
@@ -147,26 +188,52 @@ public class EveResultDetailFragment extends BaseFragment {
     public static MarkingBreakdown computeMarkingBreakdown(
             @NonNull EveExamModels.AttemptResult result,
             @Nullable EveExamModels.ExamSummary exam) {
-        double marksPerCorrect = 1.0;
-        double positiveMarks = result.correct * marksPerCorrect;
-        double deduction = Math.max(0.0, positiveMarks - result.score);
-        String rawRule = exam != null && exam.negativeMarkingText != null ? exam.negativeMarkingText.trim() : "";
+        double marksPerCorrect = result.marksPerQuestion > 0.0
+                ? result.marksPerQuestion
+                : (exam != null && exam.marksPerQuestion > 0.0 ? exam.marksPerQuestion : 1.0);
+        double positiveMarks = result.positiveTotal > 0.0 || result.correct == 0
+                ? result.positiveTotal
+                : (result.correct * marksPerCorrect);
+        double blankDed = Math.max(0.0, result.blankPenaltyTotal);
+        double wrongDed = result.wrongPenaltyTotal > 0.0 || result.wrong == 0
+                ? result.wrongPenaltyTotal
+                : Math.max(0.0, positiveMarks - result.score - blankDed);
+        double totalDed = Math.max(0.0, wrongDed + blankDed);
+        if (totalDed < 0.0001 && positiveMarks - result.score > 0.001) {
+            totalDed = positiveMarks - result.score;
+            wrongDed = Math.max(0.0, totalDed - blankDed);
+        }
+        String rawRule = !TextUtils.isEmpty(result.wrongPenaltyText) && !"0".equals(result.wrongPenaltyText)
+                ? result.wrongPenaltyText
+                : (exam != null && exam.negativeMarkingText != null ? exam.negativeMarkingText.trim() : "");
         String ruleLabel;
         if (!rawRule.isEmpty() && !"0".equals(rawRule) && !"0.0".equals(rawRule) && !"none".equalsIgnoreCase(rawRule)) {
             ruleLabel = (rawRule.startsWith("-") ? rawRule : ("-" + rawRule)) + " / wrong";
-        } else if (deduction > 0.001 && result.wrong > 0) {
-            ruleLabel = "-" + formatScore(deduction / result.wrong) + " / wrong";
+        } else if (wrongDed > 0.001 && result.wrong > 0) {
+            ruleLabel = "-" + formatScore(wrongDed / result.wrong) + " / wrong";
         } else {
             ruleLabel = "No negative marking";
         }
+        if (result.omrFifthOptionEnabled && !TextUtils.isEmpty(result.blankPenaltyText) && !"0".equals(result.blankPenaltyText)) {
+            ruleLabel += " \u2022 -" + result.blankPenaltyText + " / blank";
+        }
+        double maxSc = result.getScoreDenominator();
         return new MarkingBreakdown(
                 result.correct,
                 result.wrong,
                 result.unattempted,
                 marksPerCorrect,
                 positiveMarks,
-                deduction,
+                totalDed,
+                wrongDed,
+                blankDed,
+                result.unmarkedCount,
+                result.explicitECount,
+                result.omrFifthOptionEnabled,
+                result.disqualifiedBlankRule,
+                result.disqualifyBlankPct,
                 result.score,
+                maxSc,
                 ruleLabel);
     }
 
@@ -323,8 +390,9 @@ public class EveResultDetailFragment extends BaseFragment {
     }
 
     public static int computeScorePercent(@NonNull EveExamModels.AttemptResult result) {
-        if (result.total > 0) {
-            return Math.max(0, Math.min(100, (int) Math.round((result.score * 100.0) / result.total)));
+        double denom = result.getScoreDenominator();
+        if (denom > 0.0) {
+            return Math.max(0, Math.min(100, (int) Math.round((result.score * 100.0) / denom)));
         }
         return Math.max(0, result.getAccuracyPercent());
     }
@@ -702,7 +770,7 @@ public class EveResultDetailFragment extends BaseFragment {
         root.addView(row, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
 
         TextView scoreTv = new TextView(root.getContext());
-        scoreTv.setText(formatScore(r.score) + " / " + r.total);
+        scoreTv.setText(formatScore(r.score) + " / " + formatScore(r.getScoreDenominator()));
         scoreTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 28);
         scoreTv.setTypeface(AndroidUtilities.bold());
         scoreTv.setTextColor(black);
@@ -734,23 +802,35 @@ public class EveResultDetailFragment extends BaseFragment {
         int green = Theme.getColor(Theme.key_color_green, rp);
         int red = Theme.getColor(Theme.key_text_RedRegular, rp);
         int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
-        int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
         int accent = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
         int divider = Theme.getColor(Theme.key_divider, rp);
 
         addKeyValueRow(root, "Correct Answers (" + b.correctCount + " \u00d7 +" + formatScore(b.marksPerCorrect) + ")",
                 "+" + formatScore(b.positiveMarks), green, rp);
-        addKeyValueRow(root, "Negative Marking Deduction (" + b.wrongCount + " wrong)",
-                b.negativeDeduction > 0.001 ? ("-" + formatScore(b.negativeDeduction)) : "0",
-                b.negativeDeduction > 0.001 ? red : gray, rp);
-        addKeyValueRow(root, "Unattempted Questions (" + b.unattemptedCount + ")", "0", gray, rp);
+        addKeyValueRow(root, "Wrong Answer Penalty (" + b.wrongCount + " wrong)",
+                b.wrongDeduction > 0.001 ? ("-" + formatScore(b.wrongDeduction)) : "0",
+                b.wrongDeduction > 0.001 ? red : gray, rp);
+        if (b.omrFifthOptionEnabled || b.blankDeduction > 0.001 || b.explicitECount > 0) {
+            addKeyValueRow(root, "Option E Marked (" + b.explicitECount + ")", "0", gray, rp);
+            addKeyValueRow(root, "Blank / Unmarked Penalty (" + b.unmarkedCount + " blank)",
+                    b.blankDeduction > 0.001 ? ("-" + formatScore(b.blankDeduction)) : "0",
+                    b.blankDeduction > 0.001 ? red : gray, rp);
+            if (b.disqualifiedBlankRule) {
+                addKeyValueRow(root, "OMR Disqualification Check",
+                        "Triggered (>" + EveAdminModels.MarkingRules.formatCompactNumber(b.disqualifyBlankPct) + "% blank)",
+                        red, rp, true);
+            }
+        } else {
+            addKeyValueRow(root, "Unattempted Questions (" + b.unattemptedCount + ")", "0", gray, rp);
+        }
         addKeyValueRow(root, "Rule Applied", b.negativeRuleLabel, gray, rp);
 
         View sep = new View(root.getContext());
         sep.setBackgroundColor(divider);
         root.addView(sep, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 1, 0, 8, 0, 8));
 
-        addKeyValueRow(root, "Final Net Score", formatScore(b.netScore) + " / " + totalQuestions, accent, rp, true);
+        double denom = b.maxScore > 0.0 ? b.maxScore : totalQuestions;
+        addKeyValueRow(root, "Final Net Score", formatScore(b.netScore) + " / " + formatScore(denom), accent, rp, true);
     }
 
     private static void buildFourTileSummary(LinearLayout root, Theme.ResourcesProvider rp, EveExamModels.AttemptResult r) {

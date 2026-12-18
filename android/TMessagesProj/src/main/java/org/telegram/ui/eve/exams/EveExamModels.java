@@ -51,6 +51,25 @@ public final class EveExamModels {
         public final Map<String, Double> cutoffs;
         public final int autoGenCount;
         public final String aiLanguage;
+        public final int totalTestCount;
+        public final int subExamCount;
+        public final String accessRule;
+        public final int freeMockLimit;
+        public final String targetExamDate;
+        public final boolean enableFullTests;
+        public final boolean enableTopicTests;
+        public final boolean enablePyqTests;
+        public final boolean enableLeaderboard;
+        public final String cutoffMode;
+        public final int officialCutoffYear;
+        public final Map<String, Double> officialCutoffs;
+        public final int autoCutoffMinSample;
+        public final double totalMarks;
+        public final double marksPerQuestion;
+        public final boolean omrFifthOptionEnabled;
+        public final String blankPenaltyText;
+        public final double disqualifyBlankPct;
+        public final int extraMinutesForE;
 
         public ExamSummary(
                 String id,
@@ -194,6 +213,58 @@ public final class EveExamModels {
                 Map<String, Double> cutoffs,
                 int autoGenCount,
                 String aiLanguage) {
+            this(id, examName, timeLimitMinutes, category, questionCount, testNumber,
+                    negativeMarkingText, parentExamId, publishMode, lastGenerationTimeMs,
+                    liveTestCount, nextTestLabel, latestTestTimestampSec, isPinned,
+                    avatarUrl, avatarEmoji, avatarColor, syllabusUrl, syllabusFileName,
+                    cutoffs, autoGenCount, aiLanguage,
+                    liveTestCount, 0, "free", 0, "", true, true, true, true,
+                    cutoffs != null && !cutoffs.isEmpty() ? "manual" : "off",
+                    0, null, 30, Math.max(0, questionCount), 1.0, false, "0", 10.0, 0);
+        }
+
+        public ExamSummary(
+                String id,
+                String examName,
+                int timeLimitMinutes,
+                String category,
+                int questionCount,
+                String testNumber,
+                String negativeMarkingText,
+                String parentExamId,
+                String publishMode,
+                long lastGenerationTimeMs,
+                int liveTestCount,
+                String nextTestLabel,
+                int latestTestTimestampSec,
+                boolean isPinned,
+                String avatarUrl,
+                String avatarEmoji,
+                int avatarColor,
+                String syllabusUrl,
+                String syllabusFileName,
+                Map<String, Double> cutoffs,
+                int autoGenCount,
+                String aiLanguage,
+                int totalTestCount,
+                int subExamCount,
+                String accessRule,
+                int freeMockLimit,
+                String targetExamDate,
+                boolean enableFullTests,
+                boolean enableTopicTests,
+                boolean enablePyqTests,
+                boolean enableLeaderboard,
+                String cutoffMode,
+                int officialCutoffYear,
+                Map<String, Double> officialCutoffs,
+                int autoCutoffMinSample,
+                double totalMarks,
+                double marksPerQuestion,
+                boolean omrFifthOptionEnabled,
+                String blankPenaltyText,
+                double disqualifyBlankPct,
+                int extraMinutesForE) {
             this.id = id != null ? id : "";
             this.examName = examName != null ? examName : "";
             this.timeLimitMinutes = timeLimitMinutes;
@@ -219,6 +290,29 @@ public final class EveExamModels {
             this.autoGenCount = Math.max(1, Math.min(10, autoGenCount));
             String lang = aiLanguage != null ? aiLanguage.trim().toLowerCase() : "";
             this.aiLanguage = ("english".equals(lang) || "hindi".equals(lang) || "bilingual".equals(lang)) ? lang : "bilingual";
+            this.totalTestCount = Math.max(this.liveTestCount, totalTestCount);
+            this.subExamCount = Math.max(0, subExamCount);
+            String acc = accessRule != null ? accessRule.trim().toLowerCase(Locale.US) : "free";
+            this.accessRule = ("premium".equals(acc) || "first_n_free".equals(acc)) ? acc : "free";
+            this.freeMockLimit = Math.max(0, freeMockLimit);
+            this.targetExamDate = targetExamDate != null ? targetExamDate.trim() : "";
+            this.enableFullTests = enableFullTests;
+            this.enableTopicTests = enableTopicTests;
+            this.enablePyqTests = enablePyqTests;
+            this.enableLeaderboard = enableLeaderboard;
+            String cMode = cutoffMode != null ? cutoffMode.trim().toLowerCase(Locale.US) : "off";
+            this.cutoffMode = ("manual".equals(cMode) || "auto".equals(cMode)) ? cMode : "off";
+            this.officialCutoffYear = Math.max(0, officialCutoffYear);
+            this.officialCutoffs = officialCutoffs != null && !officialCutoffs.isEmpty()
+                    ? Collections.unmodifiableMap(new LinkedHashMap<>(officialCutoffs))
+                    : Collections.emptyMap();
+            this.autoCutoffMinSample = Math.max(5, autoCutoffMinSample > 0 ? autoCutoffMinSample : 30);
+            this.marksPerQuestion = marksPerQuestion > 0.0 ? marksPerQuestion : 1.0;
+            this.totalMarks = totalMarks > 0.0 ? totalMarks : (Math.max(1, questionCount) * this.marksPerQuestion);
+            this.omrFifthOptionEnabled = omrFifthOptionEnabled;
+            this.blankPenaltyText = blankPenaltyText != null && !blankPenaltyText.trim().isEmpty() ? blankPenaltyText.trim() : "0";
+            this.disqualifyBlankPct = (disqualifyBlankPct >= 1.0 && disqualifyBlankPct <= 100.0) ? disqualifyBlankPct : 10.0;
+            this.extraMinutesForE = omrFifthOptionEnabled ? Math.max(0, extraMinutesForE) : 0;
         }
 
         public ExamSummary withPinned(boolean nextPinned) {
@@ -226,7 +320,11 @@ public final class EveExamModels {
                     id, examName, timeLimitMinutes, category, questionCount, testNumber,
                     negativeMarkingText, parentExamId, publishMode, lastGenerationTimeMs,
                     liveTestCount, nextTestLabel, latestTestTimestampSec, nextPinned,
-                    avatarUrl, avatarEmoji, avatarColor, syllabusUrl, syllabusFileName, cutoffs, autoGenCount, aiLanguage);
+                    avatarUrl, avatarEmoji, avatarColor, syllabusUrl, syllabusFileName, cutoffs, autoGenCount, aiLanguage,
+                    totalTestCount, subExamCount, accessRule, freeMockLimit, targetExamDate,
+                    enableFullTests, enableTopicTests, enablePyqTests, enableLeaderboard,
+                    cutoffMode, officialCutoffYear, officialCutoffs, autoCutoffMinSample,
+                    totalMarks, marksPerQuestion, omrFifthOptionEnabled, blankPenaltyText, disqualifyBlankPct, extraMinutesForE);
         }
 
         public boolean isBilingual() {
@@ -242,16 +340,33 @@ public final class EveExamModels {
         }
 
         public Double getCutoffForCategory(String studentCategory) {
-            if (cutoffs.isEmpty()) {
+            return lookupCategoryScore(cutoffs, studentCategory);
+        }
+
+        public Double getOfficialCutoffForCategory(String studentCategory) {
+            return lookupCategoryScore(officialCutoffs, studentCategory);
+        }
+
+        public static Double lookupCategoryScore(@Nullable Map<String, Double> map, @Nullable String studentCategory) {
+            if (map == null || map.isEmpty()) {
                 return null;
             }
             String normalized = studentCategory != null ? studentCategory.trim() : "";
-            for (Map.Entry<String, Double> entry : cutoffs.entrySet()) {
+            for (Map.Entry<String, Double> entry : map.entrySet()) {
                 if (entry.getKey().equalsIgnoreCase(normalized)) {
                     return entry.getValue();
                 }
             }
-            return cutoffs.get("General");
+            if ("OBC (NCL)".equalsIgnoreCase(normalized) && map.containsKey("OBC")) {
+                return map.get("OBC");
+            }
+            if ("OBC".equalsIgnoreCase(normalized) && map.containsKey("OBC (NCL)")) {
+                return map.get("OBC (NCL)");
+            }
+            if ("MBC".equalsIgnoreCase(normalized) && map.containsKey("MBC (NCL)")) {
+                return map.get("MBC (NCL)");
+            }
+            return map.get("General");
         }
 
         public boolean isMainExam() {
@@ -523,6 +638,12 @@ public final class EveExamModels {
         public final int timeLimitSeconds;
         public final int remainingSeconds;
         public final List<TestQuestion> questions;
+        public final boolean omrFifthOptionEnabled;
+        public final int extraMinutesForE;
+        public final double marksPerQuestion;
+        public final String wrongPenaltyText;
+        public final String blankPenaltyText;
+        public final double disqualifyBlankPct;
 
         public StartAttemptResult(
                 boolean alreadySubmitted,
@@ -532,6 +653,25 @@ public final class EveExamModels {
                 int timeLimitSeconds,
                 int remainingSeconds,
                 List<TestQuestion> questions) {
+            this(alreadySubmitted, completedAttemptId, clientAttemptId, startedAtMs,
+                    timeLimitSeconds, remainingSeconds, questions,
+                    false, 0, 1.0, "0", "0", 10.0);
+        }
+
+        public StartAttemptResult(
+                boolean alreadySubmitted,
+                String completedAttemptId,
+                String clientAttemptId,
+                long startedAtMs,
+                int timeLimitSeconds,
+                int remainingSeconds,
+                List<TestQuestion> questions,
+                boolean omrFifthOptionEnabled,
+                int extraMinutesForE,
+                double marksPerQuestion,
+                String wrongPenaltyText,
+                String blankPenaltyText,
+                double disqualifyBlankPct) {
             this.alreadySubmitted = alreadySubmitted;
             this.completedAttemptId = completedAttemptId != null ? completedAttemptId : "";
             this.clientAttemptId = clientAttemptId != null ? clientAttemptId : "";
@@ -539,6 +679,12 @@ public final class EveExamModels {
             this.timeLimitSeconds = Math.max(0, timeLimitSeconds);
             this.remainingSeconds = Math.max(0, remainingSeconds);
             this.questions = questions != null ? Collections.unmodifiableList(questions) : Collections.emptyList();
+            this.omrFifthOptionEnabled = omrFifthOptionEnabled;
+            this.extraMinutesForE = omrFifthOptionEnabled ? Math.max(0, extraMinutesForE) : 0;
+            this.marksPerQuestion = marksPerQuestion > 0.0 ? marksPerQuestion : 1.0;
+            this.wrongPenaltyText = wrongPenaltyText != null && !wrongPenaltyText.trim().isEmpty() ? wrongPenaltyText.trim() : "0";
+            this.blankPenaltyText = blankPenaltyText != null && !blankPenaltyText.trim().isEmpty() ? blankPenaltyText.trim() : "0";
+            this.disqualifyBlankPct = (disqualifyBlankPct >= 1.0 && disqualifyBlankPct <= 100.0) ? disqualifyBlankPct : 10.0;
         }
     }
 
@@ -596,6 +742,10 @@ public final class EveExamModels {
             return selected.trim().isEmpty();
         }
 
+        public boolean isExplicitE() {
+            return "E".equalsIgnoreCase(selected.trim());
+        }
+
         public boolean isCorrect() {
             return !isUnattempted() && selected.equalsIgnoreCase(correct);
         }
@@ -639,6 +789,19 @@ public final class EveExamModels {
         public final int timeTakenSeconds;
         public final int counted;
         public final List<AttemptAnswerReview> answers;
+        public final double maxScore;
+        public final double positiveTotal;
+        public final double wrongPenaltyTotal;
+        public final double blankPenaltyTotal;
+        public final int unmarkedCount;
+        public final int explicitECount;
+        public final boolean disqualifiedBlankRule;
+        public final boolean omrFifthOptionEnabled;
+        public final double disqualifyBlankPct;
+        public final double marksPerQuestion;
+        public final String wrongPenaltyText;
+        public final String blankPenaltyText;
+        public final boolean leaderboardEnabled;
 
         public AttemptResult(
                 String attemptId,
@@ -655,6 +818,40 @@ public final class EveExamModels {
                 int timeTakenSeconds,
                 int counted,
                 List<AttemptAnswerReview> answers) {
+            this(attemptId, examId, examName, category, displayName,
+                    score, total, correct, wrong, unattempted, timestampMs, timeTakenSeconds, counted, answers,
+                    Math.max(0, total), Math.max(0, correct), 0.0, 0.0,
+                    Math.max(0, unattempted), 0, false, false, 10.0, 1.0, "0", "0", true);
+        }
+
+        public AttemptResult(
+                String attemptId,
+                String examId,
+                String examName,
+                String category,
+                String displayName,
+                double score,
+                int total,
+                int correct,
+                int wrong,
+                int unattempted,
+                long timestampMs,
+                int timeTakenSeconds,
+                int counted,
+                List<AttemptAnswerReview> answers,
+                double maxScore,
+                double positiveTotal,
+                double wrongPenaltyTotal,
+                double blankPenaltyTotal,
+                int unmarkedCount,
+                int explicitECount,
+                boolean disqualifiedBlankRule,
+                boolean omrFifthOptionEnabled,
+                double disqualifyBlankPct,
+                double marksPerQuestion,
+                String wrongPenaltyText,
+                String blankPenaltyText,
+                boolean leaderboardEnabled) {
             this.attemptId = attemptId != null ? attemptId : "";
             this.examId = examId != null ? examId : "";
             this.examName = examName != null ? examName : "";
@@ -669,6 +866,23 @@ public final class EveExamModels {
             this.timeTakenSeconds = Math.max(0, timeTakenSeconds);
             this.counted = counted;
             this.answers = answers != null ? Collections.unmodifiableList(answers) : Collections.emptyList();
+            this.marksPerQuestion = marksPerQuestion > 0.0 ? marksPerQuestion : 1.0;
+            this.maxScore = maxScore > 0.0 ? maxScore : (this.total * this.marksPerQuestion);
+            this.positiveTotal = Math.max(0.0, positiveTotal);
+            this.wrongPenaltyTotal = Math.max(0.0, wrongPenaltyTotal);
+            this.blankPenaltyTotal = Math.max(0.0, blankPenaltyTotal);
+            this.unmarkedCount = Math.max(0, unmarkedCount);
+            this.explicitECount = Math.max(0, explicitECount);
+            this.disqualifiedBlankRule = disqualifiedBlankRule;
+            this.omrFifthOptionEnabled = omrFifthOptionEnabled;
+            this.disqualifyBlankPct = (disqualifyBlankPct >= 1.0 && disqualifyBlankPct <= 100.0) ? disqualifyBlankPct : 10.0;
+            this.wrongPenaltyText = wrongPenaltyText != null && !wrongPenaltyText.trim().isEmpty() ? wrongPenaltyText.trim() : "0";
+            this.blankPenaltyText = blankPenaltyText != null && !blankPenaltyText.trim().isEmpty() ? blankPenaltyText.trim() : "0";
+            this.leaderboardEnabled = leaderboardEnabled;
+        }
+
+        public double getScoreDenominator() {
+            return maxScore > 0.0 ? maxScore : Math.max(1, total);
         }
 
         public int getAccuracyPercent() {
@@ -755,6 +969,13 @@ public final class EveExamModels {
         public final Map<String, Double> dynamicCutoffs;
         public final String cutoffSource;
         public final boolean calibrating;
+        public final String cutoffMode;
+        public final boolean estimated;
+        public final int officialCutoffYear;
+        public final Map<String, Double> officialCutoffs;
+        public final int autoCutoffMinSample;
+        public final Map<String, Integer> cutoffSampleCount;
+        public final Map<String, String> cutoffStatusByCategory;
 
         public LeaderboardStats(
                 int participants,
@@ -813,6 +1034,36 @@ public final class EveExamModels {
                 @Nullable Integer nextRankTargetRank,
                 @Nullable Double nextRankScore,
                 String selfPublicId) {
+            this(participants, topperScore, averageScore, myRank, myScore, myTimeSeconds, myPercentile,
+                    dynamicCutoffs, cutoffSource, calibrating, myRankDelta, nextRankScoreGap,
+                    nextRankTargetRank, nextRankScore, selfPublicId,
+                    cutoffSource, "smart_auto".equalsIgnoreCase(cutoffSource) || "auto".equalsIgnoreCase(cutoffSource),
+                    0, Collections.emptyMap(), 30, Collections.emptyMap(), Collections.emptyMap());
+        }
+
+        public LeaderboardStats(
+                int participants,
+                double topperScore,
+                double averageScore,
+                Integer myRank,
+                Double myScore,
+                Integer myTimeSeconds,
+                Double myPercentile,
+                Map<String, Double> dynamicCutoffs,
+                String cutoffSource,
+                boolean calibrating,
+                @Nullable Integer myRankDelta,
+                @Nullable Double nextRankScoreGap,
+                @Nullable Integer nextRankTargetRank,
+                @Nullable Double nextRankScore,
+                String selfPublicId,
+                String cutoffMode,
+                boolean estimated,
+                int officialCutoffYear,
+                Map<String, Double> officialCutoffs,
+                int autoCutoffMinSample,
+                Map<String, Integer> cutoffSampleCount,
+                Map<String, String> cutoffStatusByCategory) {
             this.participants = Math.max(0, participants);
             this.topperScore = topperScore;
             this.averageScore = averageScore;
@@ -830,20 +1081,67 @@ public final class EveExamModels {
                     : Collections.emptyMap();
             this.cutoffSource = cutoffSource != null && !cutoffSource.trim().isEmpty() ? cutoffSource.trim() : "auto";
             this.calibrating = calibrating;
+            this.cutoffMode = cutoffMode != null && !cutoffMode.trim().isEmpty() ? cutoffMode.trim() : this.cutoffSource;
+            this.estimated = estimated;
+            this.officialCutoffYear = Math.max(0, officialCutoffYear);
+            this.officialCutoffs = officialCutoffs != null && !officialCutoffs.isEmpty()
+                    ? Collections.unmodifiableMap(new LinkedHashMap<>(officialCutoffs))
+                    : Collections.emptyMap();
+            this.autoCutoffMinSample = Math.max(5, autoCutoffMinSample > 0 ? autoCutoffMinSample : 30);
+            this.cutoffSampleCount = cutoffSampleCount != null && !cutoffSampleCount.isEmpty()
+                    ? Collections.unmodifiableMap(new LinkedHashMap<>(cutoffSampleCount))
+                    : Collections.emptyMap();
+            this.cutoffStatusByCategory = cutoffStatusByCategory != null && !cutoffStatusByCategory.isEmpty()
+                    ? Collections.unmodifiableMap(new LinkedHashMap<>(cutoffStatusByCategory))
+                    : Collections.emptyMap();
         }
 
         public Double getCutoffForCategory(String studentCategory) {
-            if (dynamicCutoffs.isEmpty()) {
-                return null;
+            return ExamSummary.lookupCategoryScore(dynamicCutoffs, studentCategory);
+        }
+
+        public Double getOfficialCutoffForCategory(String studentCategory) {
+            return ExamSummary.lookupCategoryScore(officialCutoffs, studentCategory);
+        }
+
+        public int getCategorySampleCount(String studentCategory) {
+            if (cutoffSampleCount.isEmpty()) {
+                return -1;
             }
             String normalized = studentCategory != null ? studentCategory.trim() : "";
-            for (Map.Entry<String, Double> entry : dynamicCutoffs.entrySet()) {
+            for (Map.Entry<String, Integer> entry : cutoffSampleCount.entrySet()) {
                 if (entry.getKey().equalsIgnoreCase(normalized)) {
-                    return entry.getValue();
+                    return entry.getValue() != null ? entry.getValue() : 0;
                 }
             }
-            Double general = dynamicCutoffs.get("General");
-            return general != null ? general : dynamicCutoffs.get("overall");
+            if ("OBC (NCL)".equalsIgnoreCase(normalized) && cutoffSampleCount.containsKey("OBC")) {
+                Integer v = cutoffSampleCount.get("OBC");
+                return v != null ? v : 0;
+            }
+            if ("OBC".equalsIgnoreCase(normalized) && cutoffSampleCount.containsKey("OBC (NCL)")) {
+                Integer v = cutoffSampleCount.get("OBC (NCL)");
+                return v != null ? v : 0;
+            }
+            return -1;
+        }
+
+        public boolean isCategoryInsufficientData(String studentCategory) {
+            String normalized = studentCategory != null ? studentCategory.trim() : "";
+            for (Map.Entry<String, String> entry : cutoffStatusByCategory.entrySet()) {
+                if (entry.getKey().equalsIgnoreCase(normalized) && "insufficient_data".equalsIgnoreCase(entry.getValue())) {
+                    return true;
+                }
+            }
+            if ("OBC (NCL)".equalsIgnoreCase(normalized) && "insufficient_data".equalsIgnoreCase(cutoffStatusByCategory.get("OBC"))) {
+                return true;
+            }
+            int sample = getCategorySampleCount(studentCategory);
+            if ((estimated || "auto".equalsIgnoreCase(cutoffMode) || "smart_auto".equalsIgnoreCase(cutoffSource))
+                    && sample >= 0 && sample < autoCutoffMinSample) {
+                return true;
+            }
+            return "insufficient_data".equalsIgnoreCase(cutoffSource)
+                    && getCutoffForCategory(studentCategory) == null;
         }
     }
 

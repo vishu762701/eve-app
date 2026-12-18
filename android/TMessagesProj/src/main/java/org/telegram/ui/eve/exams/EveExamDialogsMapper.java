@@ -77,8 +77,18 @@ public final class EveExamDialogsMapper {
         }
         if (!exam.nextTestLabel.trim().isEmpty()) {
             sb.append(" • ").append(exam.nextTestLabel.trim());
+        } else if (exam.liveTestCount > 0) {
+            sb.append(" • ").append(exam.liveTestCount).append(exam.liveTestCount == 1 ? " test" : " tests");
         } else if (!exam.testNumber.trim().isEmpty()) {
             sb.append(" • ").append(exam.testNumber.trim());
+        }
+        if ("premium".equalsIgnoreCase(exam.accessRule)) {
+            sb.append(" • Premium");
+        } else if ("first_n_free".equalsIgnoreCase(exam.accessRule)) {
+            sb.append(" • ").append(Math.max(1, exam.freeMockLimit)).append(" Free");
+        }
+        if (!exam.targetExamDate.trim().isEmpty()) {
+            sb.append(" • ").append(exam.targetExamDate.trim());
         }
         return sb.toString();
     }

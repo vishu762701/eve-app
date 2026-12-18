@@ -2,16 +2,55 @@
 // Attempt Submission, Results History, Mistakes, Streak, and Anti-Cheat Locking
 // ============================================================================
 
-import { parseAndValidateQuestions } from "../util/questionValidation";
+import { parseAndValidateQuestions, normalizeTestKind } from "../util/questionValidation";
 import { Hono } from "hono";
 import { AttemptAnswerRow, AttemptRow, AttemptSessionRow, AuthUser, Env, ExamRow, GeneratedTestRow, QuestionRow } from "../types";
 import { hideAnswers } from "../util/clientProtocol";
 import { getReadDb } from "../util/d1Session";
 import { purgeEdgeCache } from "../util/edgeCache";
 import { isExamRowVisibleToStudents } from "../util/publishMode";
+import { getTableColumns } from "../util/avatarMedia";
+import {
+  AccessRule,
+  CanonicalMarkingRules,
+  evaluateAttemptRational,
+  resolveCanonicalMarkingRules,
+} from "../util/examScoring";
 import { isUserPremium } from "./premium";
 
 export const attemptRoutes = new Hono<{ Bindings: Env; Variables: { user: AuthUser } }>();
+
+function safeJsonParseObject(raw: unknown): Record<string, unknown> {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(String(raw));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function resolveExamAccessRule(row: Partial<ExamRow> | null | undefined): AccessRule {
+  const raw = String(row?.access_rule || "free").trim().toLowerCase();
+  if (raw === "premium" || raw === "first_n_free") return raw;
+  return "free";
+}
+
+function resolveEffectiveMarkingRules(
+  examRow: Partial<ExamRow> | null | undefined,
+  generatedTestRow?: Partial<GeneratedTestRow> | null,
+  fallbackQuestionCount: number = 100
+): CanonicalMarkingRules {
+  const examRules = safeJsonParseObject(examRow?.marking_rules_json);
+  const testRules = safeJsonParseObject(generatedTestRow?.marking_rules_json);
+  const merged = { ...examRules, ...testRules };
+  const questionCount = Number(generatedTestRow?.question_count || examRow?.question_count || fallbackQuestionCount || 100);
+  return resolveCanonicalMarkingRules(merged, {
+    questionCount,
+    negativeMarkingText: examRow?.negative_marking_text,
+    negativeMarkingValue: examRow?.negative_marking_value,
+  });
+}
 
 export const ATTEMPT_KEY_SEP = "__";
 
@@ -41,7 +80,8 @@ export function parseGeneratedQuestionId(questionId: string): { testId: string; 
   return { testId, index };
 }
 
-const VALID_OPTIONS = new Set(["A", "B", "C", "D"]);
+const VALID_CORRECT_OPTIONS = new Set(["A", "B", "C", "D"]);
+const VALID_OMR_OPTIONS = new Set(["A", "B", "C", "D", "E"]);
 const BASE_FREE_ATTEMPT_LIMIT = 3;
 
 interface AttemptAllowanceState {
@@ -52,13 +92,19 @@ interface AttemptAllowanceState {
   nextBonusId: string | null;
   allowed: boolean;
   remainingBeforeSubmit: number;
+  denyStatus?: 403 | 409;
+  denyCode?: string;
+  denyError?: string;
 }
 
 async function evaluateStudentAttemptAllowance(
   db: D1Database,
   uid: string,
   examId: string,
-  bypassLimits: boolean
+  bypassLimits: boolean,
+  accessRule: AccessRule = "free",
+  freeMockLimit: number = 0,
+  sourceExamId: string = examId
 ): Promise<AttemptAllowanceState> {
   if (bypassLimits) {
     return {
@@ -137,6 +183,48 @@ async function evaluateStudentAttemptAllowance(
     nextBonusId = null;
   }
 
+  if (accessRule === "premium" && bonusRemaining <= 0) {
+    return {
+      isPremium: false,
+      resetAfter,
+      completedSinceReset,
+      bonusRemaining,
+      nextBonusId,
+      allowed: false,
+      remainingBeforeSubmit: 0,
+      denyStatus: 403,
+      denyCode: "PREMIUM_REQUIRED",
+      denyError: "This exam requires EVE Premium.",
+    };
+  }
+
+  if (accessRule === "first_n_free") {
+    const limit = Math.max(0, freeMockLimit);
+    const { results: unlockedRows } = await db
+      .prepare(
+        `SELECT DISTINCT exam_id FROM attempts
+         WHERE user_id = ? AND (exam_id = ? OR substr(exam_id, 1, length(?) + 2) = ? || '__')`
+      )
+      .bind(uid, sourceExamId, sourceExamId, sourceExamId)
+      .all<{ exam_id: string }>();
+    const unlockedTests = new Set((unlockedRows || []).map((r) => String(r.exam_id || "")));
+    const alreadyUnlockedThisTest = unlockedTests.has(examId);
+    if (!alreadyUnlockedThisTest && unlockedTests.size >= limit && bonusRemaining <= 0) {
+      return {
+        isPremium: false,
+        resetAfter,
+        completedSinceReset,
+        bonusRemaining,
+        nextBonusId,
+        allowed: false,
+        remainingBeforeSubmit: 0,
+        denyStatus: 403,
+        denyCode: "FREE_MOCK_LIMIT_REACHED",
+        denyError: `Free limit reached (${limit} free mock${limit === 1 ? "" : "s"} used). Upgrade to Premium to unlock all tests.`,
+      };
+    }
+  }
+
   const baseRemaining = Math.max(0, BASE_FREE_ATTEMPT_LIMIT - completedSinceReset);
   const remainingBeforeSubmit = baseRemaining + bonusRemaining;
   return {
@@ -197,27 +285,31 @@ attemptRoutes.post("/start", async (c) => {
   }
 
 
-  // Read exam row for time limit and visibility
+  // Read full exam row for time limit, visibility, access rule, module toggles, and marking rules
   const examRow = await db
-    .prepare("SELECT id, time_limit_minutes, negative_marking_value, publish_mode, parent_exam_id FROM exams WHERE id = ?")
+    .prepare("SELECT * FROM exams WHERE id = ?")
     .bind(sourceExamId)
-    .first<{
-      id: string;
-      time_limit_minutes: number;
-      negative_marking_value: number;
-      publish_mode?: string;
-      parent_exam_id?: string;
-    }>();
+    .first<ExamRow>();
 
   if (!examRow) return c.json({ success: false, error: "Exam not found" }, 404);
-  const limitSeconds = examRow && typeof examRow.time_limit_minutes === "number" ? examRow.time_limit_minutes * 60 : 0;
+  const accessRule = String(examRow.access_rule || "free").trim().toLowerCase() === "premium"
+    ? "premium"
+    : String(examRow.access_rule || "free").trim().toLowerCase() === "first_n_free"
+    ? "first_n_free"
+    : "free";
+  const freeMockLimit = Math.max(0, Number(examRow.free_mock_limit || 0));
 
-  // Non-admin with maximum attempts (3) reached -> 409
-  // Premium users have unlimited eligible reattempts
-  const lockKey = `${uid}_${examId}`;
-  const allowance = await evaluateStudentAttemptAllowance(db, uid, examId, Boolean(user.isAdmin));
+  // Enforce access rule & attempt limit (Premium, First-N-Free, or default 3 base attempts)
+  const allowance = await evaluateStudentAttemptAllowance(db, uid, examId, Boolean(user.isAdmin), accessRule, freeMockLimit, sourceExamId);
   if (!allowance.allowed) {
-    return c.json({ success: false, error: "You have reached the maximum limit of 3 attempts for this test." }, 409);
+    return c.json(
+      {
+        success: false,
+        code: allowance.denyCode || "ATTEMPT_LIMIT_REACHED",
+        error: allowance.denyError || "You have reached the maximum limit of 3 attempts for this test.",
+      },
+      allowance.denyStatus || 409
+    );
   }
 
   const activeSession = await db.prepare("SELECT * FROM attempt_sessions WHERE id = ?").bind(`${uid}_${examId}`).first<AttemptSessionRow>();
@@ -259,12 +351,54 @@ attemptRoutes.post("/start", async (c) => {
     }
   }
 
-  const effectiveMinutes =
+  const testKind = generatedTestRow
+    ? normalizeTestKind(generatedTestRow.test_kind, generatedTestRow.topic_id)
+    : "full";
+  const moduleEnabled =
+    testKind === "pyq"
+      ? examRow.enable_pyq_tests === undefined || Boolean(examRow.enable_pyq_tests)
+      : testKind === "topic"
+      ? examRow.enable_topic_tests === undefined || Boolean(examRow.enable_topic_tests)
+      : examRow.enable_full_tests === undefined || Boolean(examRow.enable_full_tests);
+  if (!user.isAdmin && !activeSession && !moduleEnabled) {
+    return c.json(
+      {
+        success: false,
+        code: "MODULE_DISABLED",
+        error: "This test module is disabled for this exam.",
+      },
+      403
+    );
+  }
+
+  const examRulesStart = (() => {
+    try {
+      const p = JSON.parse(String(examRow.marking_rules_json || "{}"));
+      return p && typeof p === "object" && !Array.isArray(p) ? p : {};
+    } catch { return {}; }
+  })();
+  const testRulesStart = (() => {
+    try {
+      const p = JSON.parse(String(generatedTestRow?.marking_rules_json || "{}"));
+      return p && typeof p === "object" && !Array.isArray(p) ? p : {};
+    } catch { return {}; }
+  })();
+  const effectiveRulesStart = resolveCanonicalMarkingRules(
+    { ...examRulesStart, ...testRulesStart },
+    {
+      questionCount: Number(generatedTestRow?.question_count || examRow.question_count || 100),
+      negativeMarkingText: examRow.negative_marking_text,
+      negativeMarkingValue: examRow.negative_marking_value,
+    }
+  );
+  const extraOmrMinutes = effectiveRulesStart.omrFifthOptionEnabled ? effectiveRulesStart.extraMinutesForE : 0;
+  const baseMinutes =
     generatedTestRow && Number(generatedTestRow.time_limit_minutes || 0) > 0
       ? Number(generatedTestRow.time_limit_minutes)
       : examRow && typeof examRow.time_limit_minutes === "number"
       ? examRow.time_limit_minutes
       : 0;
+  const effectiveMinutes = baseMinutes > 0 ? baseMinutes + extraOmrMinutes : 0;
   const effectiveLimitSeconds = effectiveMinutes * 60;
 
   let snapshotQuestions: any[];
@@ -285,18 +419,39 @@ attemptRoutes.post("/start", async (c) => {
     snapshotQuestions = (await db.prepare("SELECT * FROM questions WHERE exam_id = ? AND (is_pyq = 0 OR is_pyq IS NULL) ORDER BY RANDOM()").bind(sourceExamId).all<QuestionRow>()).results || [];
   }
 
-  // Idempotent: INSERT OR IGNORE then SELECT
+  const sessionRules = resolveCanonicalMarkingRules(
+    { ...examRulesStart, ...testRulesStart },
+    {
+      questionCount: snapshotQuestions.length || effectiveRulesStart.questionCount,
+      negativeMarkingText: examRow.negative_marking_text,
+      negativeMarkingValue: examRow.negative_marking_value,
+    }
+  );
+  const sessionSnapshotJson = JSON.stringify(sessionRules);
+
+  // Idempotent: INSERT OR IGNORE then SELECT (freezes both questions_json & marking_rules_snapshot_json)
   const sessionId = `${uid}_${examId}`;
   const now = Date.now();
-
-  await db
-    .prepare(
-      `INSERT OR IGNORE INTO attempt_sessions (
-         id, user_id, exam_key, started_at, time_limit_seconds, accumulated_active_seconds, status, last_resumed_at, questions_json, negative_marking_value, session_instance_id
-       ) SELECT ?, ?, ?, ?, ?, 0, 'RUNNING', ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM exams WHERE id = ?) AND (? = '' OR EXISTS (SELECT 1 FROM generated_tests WHERE id = ? AND exam_id = ?))`
-    )
-    .bind(sessionId, uid, examId, now, effectiveLimitSeconds, now, JSON.stringify(snapshotQuestions), examRow.negative_marking_value ?? 0, crypto.randomUUID(), sourceExamId, generatedTestId || '', generatedTestId || '', sourceExamId)
-    .run();
+  const sessionCols = await getTableColumns(db, "attempt_sessions");
+  if (sessionCols.has("marking_rules_snapshot_json")) {
+    await db
+      .prepare(
+        `INSERT OR IGNORE INTO attempt_sessions (
+           id, user_id, exam_key, started_at, time_limit_seconds, accumulated_active_seconds, status, last_resumed_at, questions_json, negative_marking_value, session_instance_id, marking_rules_snapshot_json
+         ) SELECT ?, ?, ?, ?, ?, 0, 'RUNNING', ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM exams WHERE id = ?) AND (? = '' OR EXISTS (SELECT 1 FROM generated_tests WHERE id = ? AND exam_id = ?))`
+      )
+      .bind(sessionId, uid, examId, now, effectiveLimitSeconds, now, JSON.stringify(snapshotQuestions), examRow.negative_marking_value ?? 0, crypto.randomUUID(), sessionSnapshotJson, sourceExamId, generatedTestId || '', generatedTestId || '', sourceExamId)
+      .run();
+  } else {
+    await db
+      .prepare(
+        `INSERT OR IGNORE INTO attempt_sessions (
+           id, user_id, exam_key, started_at, time_limit_seconds, accumulated_active_seconds, status, last_resumed_at, questions_json, negative_marking_value, session_instance_id
+         ) SELECT ?, ?, ?, ?, ?, 0, 'RUNNING', ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM exams WHERE id = ?) AND (? = '' OR EXISTS (SELECT 1 FROM generated_tests WHERE id = ? AND exam_id = ?))`
+      )
+      .bind(sessionId, uid, examId, now, effectiveLimitSeconds, now, JSON.stringify(snapshotQuestions), examRow.negative_marking_value ?? 0, crypto.randomUUID(), sourceExamId, generatedTestId || '', generatedTestId || '', sourceExamId)
+      .run();
+  }
 
   await db.prepare("UPDATE attempt_sessions SET session_instance_id = ? WHERE id = ? AND session_instance_id = ''").bind(crypto.randomUUID(), sessionId).run();
 
@@ -307,8 +462,14 @@ attemptRoutes.post("/start", async (c) => {
 
   if (!session) return c.json({ success: false, code: 'TEST_REMOVED', error: 'This test was removed before the attempt could start. Refresh the exam list.' }, 404);
 
+  const frozenRules = session.marking_rules_snapshot_json
+    ? resolveCanonicalMarkingRules((() => { try { return JSON.parse(session.marking_rules_snapshot_json); } catch { return {}; } })(), {
+        questionCount: snapshotQuestions.length || sessionRules.questionCount,
+      })
+    : sessionRules;
+
   let startedAt = now;
-  let timeLimitSeconds = limitSeconds;
+  let timeLimitSeconds = effectiveLimitSeconds;
   let accumulatedActiveSeconds = 0;
   let status = "RUNNING";
   let lastResumedAt = now;
@@ -380,6 +541,9 @@ attemptRoutes.post("/start", async (c) => {
       timeLimitSeconds,
       remainingSeconds,
       activeSeconds,
+      omrFifthOptionEnabled: frozenRules.omrFifthOptionEnabled,
+      extraMinutesForE: frozenRules.extraMinutesForE,
+      markingRules: frozenRules,
       ...(questions !== undefined ? { questions } : {}),
     },
   });
@@ -509,6 +673,9 @@ attemptRoutes.post("/submit", async (c) => {
         .bind(existing.id)
         .all<AttemptAnswerRow>();
 
+      const cachedRules = existing.marking_rules_snapshot_json
+        ? safeJsonParseObject(existing.marking_rules_snapshot_json)
+        : null;
       return c.json({
         success: true,
         data: {
@@ -518,6 +685,10 @@ attemptRoutes.post("/submit", async (c) => {
           correct: existing.correct,
           wrong: existing.wrong,
           unattempted: existing.unattempted,
+          blankPenaltyTotal: Number(existing.blank_penalty_total || 0),
+          unmarkedCount: Number(existing.unmarked_count || 0),
+          disqualifiedBlankRule: Boolean(existing.disqualified_blank_rule),
+          ...(cachedRules ? { markingRulesSnapshot: cachedRules } : {}),
           timeTakenSeconds: existing.time_taken_seconds || 0,
           counted: existing.counted !== undefined ? existing.counted : 1,
           answers: (answers || []).map((a) => ({
@@ -550,13 +721,6 @@ attemptRoutes.post("/submit", async (c) => {
   const isPractice = Boolean(body.practice || body.topic || body.pyqYear);
   const lockKey = `${uid}_${examId}`;
 
-  // 2. Anti-cheat lock check: Max 3 base attempts + active bonus/unlocked attempts for non-admins on non-practice tests
-  // Premium users have unlimited eligible reattempts
-  const submitAllowance = await evaluateStudentAttemptAllowance(db, uid, examId, Boolean(isPractice || user.isAdmin));
-  if (!submitAllowance.allowed) {
-    return c.json({ success: false, error: "You have reached the maximum limit of 3 attempts for this test." }, 409);
-  }
-
   const { sourceExamId, generatedTestId } = parseAttemptKey(examId);
 
   const sessionId = `${uid}_${examId}`;
@@ -568,18 +732,36 @@ attemptRoutes.post("/submit", async (c) => {
   }
 
   const examRow = await db
-    .prepare("SELECT id, time_limit_minutes, negative_marking_value, publish_mode, parent_exam_id FROM exams WHERE id = ?")
+    .prepare("SELECT * FROM exams WHERE id = ?")
     .bind(sourceExamId)
-    .first<{
-      id: string;
-      time_limit_minutes: number;
-      negative_marking_value: number;
-      publish_mode?: string;
-      parent_exam_id?: string;
-    }>();
+    .first<ExamRow>();
 
   if (!user.isAdmin && !session && examRow && !(await isExamRowVisibleToStudents(db, examRow))) {
     return c.json({ success: false, error: "Exam is not available" }, 403);
+  }
+
+  const accessRule = resolveExamAccessRule(examRow);
+  const freeMockLimit = Math.max(0, Number(examRow?.free_mock_limit || 0));
+
+  // Enforce access rule & attempt limit (Premium, First-N-Free, or default 3 base attempts)
+  const submitAllowance = await evaluateStudentAttemptAllowance(
+    db,
+    uid,
+    examId,
+    Boolean(isPractice || user.isAdmin),
+    accessRule,
+    freeMockLimit,
+    sourceExamId
+  );
+  if (!submitAllowance.allowed) {
+    return c.json(
+      {
+        success: false,
+        code: submitAllowance.denyCode || "ATTEMPT_LIMIT_REACHED",
+        error: submitAllowance.denyError || "You have reached the maximum limit of 3 attempts for this test.",
+      },
+      submitAllowance.denyStatus || 409
+    );
   }
 
 
@@ -799,7 +981,30 @@ attemptRoutes.post("/submit", async (c) => {
     }
   }
 
-  if (expectedQuestions.some((q) => !VALID_OPTIONS.has(q.correctAnswer))) return c.json({ success: false, error: "Test has an invalid answer key. Contact an administrator." }, 409);
+  if (expectedQuestions.some((q) => !VALID_CORRECT_OPTIONS.has(q.correctAnswer))) return c.json({ success: false, error: "Test has an invalid answer key. Contact an administrator." }, 409);
+
+  // Resolve immutable marking rules snapshot:
+  // If session already froze marking_rules_snapshot_json at /start, honor that exact snapshot.
+  // Else preserve legacy session.negative_marking_value or compute from current exam/test config.
+  let effectiveRules: CanonicalMarkingRules;
+  if (session?.marking_rules_snapshot_json && session.marking_rules_snapshot_json.trim() !== "") {
+    effectiveRules = resolveCanonicalMarkingRules(safeJsonParseObject(session.marking_rules_snapshot_json), {
+      questionCount: expectedQuestions.length || examRow?.question_count,
+    });
+  } else if (session && typeof session.negative_marking_value === "number") {
+    effectiveRules = resolveCanonicalMarkingRules(safeJsonParseObject(examRow?.marking_rules_json), {
+      questionCount: expectedQuestions.length || examRow?.question_count,
+      negativeMarkingValue: session.negative_marking_value,
+      negativeMarkingText:
+        examRow && Number(examRow.negative_marking_value) === session.negative_marking_value
+          ? examRow.negative_marking_text
+          : String(session.negative_marking_value),
+    });
+  } else {
+    effectiveRules = resolveEffectiveMarkingRules(examRow, null, expectedQuestions.length || 100);
+  }
+  const markingRulesSnapshotJson = JSON.stringify(effectiveRules);
+  const allowedStudentOptions = effectiveRules.omrFifthOptionEnabled ? VALID_OMR_OPTIONS : VALID_CORRECT_OPTIONS;
 
   // Filter student picks against expected question set
   const submittedPicksMap = new Map<
@@ -812,12 +1017,19 @@ attemptRoutes.post("/submit", async (c) => {
     if (!qId || !expectedMap.has(qId) || submittedPicksMap.has(qId)) return c.json({ success: false, error: "Unknown or duplicate question ID" }, 400);
 
     const selectedRaw = String(a?.selected || "").trim().toUpperCase();
-    if (selectedRaw && !VALID_OPTIONS.has(selectedRaw)) return c.json({ success: false, error: "Invalid answer option" }, 400);
+    if (selectedRaw) {
+      if (selectedRaw === "E" && !effectiveRules.omrFifthOptionEnabled) {
+        return c.json({ success: false, error: "Option E is only enabled for OMR 5th-option exams" }, 400);
+      }
+      if (!allowedStudentOptions.has(selectedRaw)) {
+        return c.json({ success: false, error: "Invalid answer option" }, 400);
+      }
+    }
     const timeTaken = Math.max(0, Math.min(7200, parseInt(a?.timeTakenSeconds, 10) || 0));
 
     submittedPicksMap.set(qId, {
       number: expectedMap.get(qId)!.defaultNumber,
-      selected: VALID_OPTIONS.has(selectedRaw) ? selectedRaw : "",
+      selected: allowedStudentOptions.has(selectedRaw) ? selectedRaw : "",
       isBookmarked: Boolean(a?.isBookmarked),
       timeTakenSeconds: timeTaken,
     });
@@ -917,10 +1129,6 @@ attemptRoutes.post("/submit", async (c) => {
     }
   }
 
-  let correct = 0;
-  let wrong = 0;
-  let unattempted = 0;
-
   const answersData: Array<{
     questionId: string;
     number: number;
@@ -946,43 +1154,58 @@ attemptRoutes.post("/submit", async (c) => {
     const timeTaken = pick ? Math.min(clampTimeMax, pick.timeTakenSeconds) : 0;
     const number = pick && pick.number > 0 ? pick.number : i + 1;
 
-    const attempted = selected.length > 0;
-    const isCorrect = attempted && selected === q.correctAnswer;
-    const isWrong = attempted && !isCorrect;
-
-    if (!attempted) unattempted++;
-    else if (isCorrect) correct++;
-    else wrong++;
+    const isExplicitE = selected === "E";
+    const selectedTextVal = isExplicitE
+      ? "Question Not Attempted"
+      : selected
+      ? questionOptionText(q, selected)
+      : "";
+    const selectedTextHiVal = isExplicitE
+      ? "प्रश्न अनुत्तरित"
+      : selected
+      ? questionOptionTextHi(q, selected)
+      : "";
 
     answersData.push({
       questionId: q.id,
       number,
       questionText: q.questionText,
       selected,
-      selectedText: selected ? questionOptionText(q, selected) : "",
+      selectedText: selectedTextVal,
       correct: q.correctAnswer,
       correctText: questionOptionText(q, q.correctAnswer),
       explanation: q.explanation,
       isBookmarked,
       topic: q.topic,
       questionTextHi: q.questionTextHi,
-      selectedTextHi: selected ? questionOptionTextHi(q, selected) : "",
+      selectedTextHi: selectedTextHiVal,
       correctTextHi: questionOptionTextHi(q, q.correctAnswer),
       explanationHi: q.explanationHi,
       timeTakenSeconds: timeTaken,
     });
   }
 
-  const total = answersData.length;
-  const negativeMarking = session?.negative_marking_value ?? (examRow && typeof examRow.negative_marking_value === "number" ? examRow.negative_marking_value : 0.0);
-  const score = Math.round((correct - wrong * negativeMarking) * 100) / 100;
+  const rationalEval = evaluateAttemptRational(
+    answersData.map((a) => ({ correctAnswer: a.correct, selected: a.selected })),
+    effectiveRules
+  );
+  const total = rationalEval.total;
+  const correct = rationalEval.correct;
+  const wrong = rationalEval.wrong;
+  const unattempted = rationalEval.unattempted;
+  const score = rationalEval.score;
+  const maxScore = rationalEval.maxScore;
+  const blankPenaltyTotal = rationalEval.blankPenaltyTotal;
+  const unmarkedCount = rationalEval.unmarkedCount;
+  const explicitECount = rationalEval.explicitECount;
+  const disqualifiedBlankRule = rationalEval.disqualifiedBlankRule;
   const attemptId = crypto.randomUUID();
 
   const batchStatements: D1PreparedStatement[] = [];
 
   // 1. Consume bonus attempt if beyond base limit and lock test ONLY when 0 attempts remain after this submission
   if (!isPractice && !user.isAdmin && !submitAllowance.isPremium) {
-    if (submitAllowance.completedSinceReset >= BASE_FREE_ATTEMPT_LIMIT && submitAllowance.nextBonusId) {
+    if ((accessRule !== "free" || submitAllowance.completedSinceReset >= BASE_FREE_ATTEMPT_LIMIT) && submitAllowance.nextBonusId) {
       batchStatements.push(
         db
           .prepare(
@@ -1007,31 +1230,64 @@ attemptRoutes.post("/submit", async (c) => {
     batchStatements.push(db.prepare("DELETE FROM attempt_sessions WHERE id = ?").bind(sessionId));
   }
 
-  // 3. Insert attempt
+  // 3. Insert attempt with immutable marking_rules_snapshot_json & OMR 5th-option metrics
+  const attemptCols = await getTableColumns(db, "attempts");
+  const hasSnapshotAttempts = attemptCols.has("marking_rules_snapshot_json");
   batchStatements.push(
-    db
-      .prepare(
-        `INSERT INTO attempts (id, user_id, display_name, exam_id, exam_name, category, score, total, correct, wrong, unattempted, timestamp, time_taken_seconds, client_attempt_id, counted, server_session_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .bind(
-        attemptId,
-        uid,
-        displayName,
-        examId,
-        examName,
-        category,
-        score,
-        total,
-        correct,
-        wrong,
-        unattempted,
-        now,
-        attemptTimeTakenSeconds,
-        clientAttemptId,
-        counted,
-        serverSessionId
-      )
+    hasSnapshotAttempts
+      ? db
+          .prepare(
+            `INSERT INTO attempts (
+               id, user_id, display_name, exam_id, exam_name, category, score, total, correct, wrong, unattempted,
+               timestamp, time_taken_seconds, client_attempt_id, counted, server_session_id,
+               marking_rules_snapshot_json, blank_penalty_total, unmarked_count, disqualified_blank_rule
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .bind(
+            attemptId,
+            uid,
+            displayName,
+            examId,
+            examName,
+            category,
+            score,
+            total,
+            correct,
+            wrong,
+            unattempted,
+            now,
+            attemptTimeTakenSeconds,
+            clientAttemptId,
+            counted,
+            serverSessionId,
+            markingRulesSnapshotJson,
+            blankPenaltyTotal,
+            unmarkedCount,
+            disqualifiedBlankRule ? 1 : 0
+          )
+      : db
+          .prepare(
+            `INSERT INTO attempts (id, user_id, display_name, exam_id, exam_name, category, score, total, correct, wrong, unattempted, timestamp, time_taken_seconds, client_attempt_id, counted, server_session_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .bind(
+            attemptId,
+            uid,
+            displayName,
+            examId,
+            examName,
+            category,
+            score,
+            total,
+            correct,
+            wrong,
+            unattempted,
+            now,
+            attemptTimeTakenSeconds,
+            clientAttemptId,
+            counted,
+            serverSessionId
+          )
   );
 
   // One JSON set insert avoids one query per answer and stays within free D1 query limits.
@@ -1117,13 +1373,17 @@ attemptRoutes.post("/submit", async (c) => {
         .bind(examUserMarker, examId, uid, now)
     );
 
-    // Upsert admin_analytics_questions per evaluated answer
-    const questionStats = answersData.map((answer) => ({
-      ...answer, key: `${examId}_${answer.questionId}`,
-      isCorrect: answer.selected !== '' && answer.selected === answer.correct ? 1 : 0,
-      isWrong: answer.selected !== '' && answer.selected !== answer.correct ? 1 : 0,
-      isUnattempted: answer.selected === '' ? 1 : 0,
-    }));
+    // Upsert admin_analytics_questions per evaluated answer (treat 'E' as unattempted, never wrong)
+    const questionStats = answersData.map((answer) => {
+      const isExplE = answer.selected === "E";
+      return {
+        ...answer,
+        key: `${examId}_${answer.questionId}`,
+        isCorrect: answer.selected !== "" && !isExplE && answer.selected === answer.correct ? 1 : 0,
+        isWrong: answer.selected !== "" && !isExplE && answer.selected !== answer.correct ? 1 : 0,
+        isUnattempted: answer.selected === "" || isExplE ? 1 : 0,
+      };
+    });
     batchStatements.push(db.prepare(`INSERT INTO admin_analytics_questions (
       id, exam_id, exam_name, question_id, question_number, question_text, topic,
       attempts, correct, wrong, unattempted, total_time_seconds
@@ -1159,10 +1419,20 @@ attemptRoutes.post("/submit", async (c) => {
     data: {
       attemptId,
       score,
+      maxScore,
       total,
       correct,
       wrong,
       unattempted,
+      explicitECount,
+      unmarkedCount,
+      blankPenaltyTotal,
+      disqualifiedBlankRule,
+      positiveTotal: rationalEval.positiveTotal,
+      wrongPenaltyTotal: rationalEval.wrongPenaltyTotal,
+      explicitEPenaltyTotal: rationalEval.explicitEPenaltyTotal,
+      markingRulesSnapshot: effectiveRules,
+      leaderboardEnabled: examRow?.enable_leaderboard === undefined ? true : Boolean(examRow.enable_leaderboard),
       timeTakenSeconds: attemptTimeTakenSeconds,
       counted,
       answers: answersData,
@@ -1221,23 +1491,30 @@ attemptRoutes.get("/", async (c) => {
     });
   }
 
-  const list = attempts.map((a) => ({
-    id: a.id,
-    userId: a.user_id,
-    displayName: a.display_name,
-    examId: a.exam_id,
-    examName: a.exam_name,
-    category: a.category,
-    score: a.score,
-    total: a.total,
-    correct: a.correct,
-    wrong: a.wrong,
-    unattempted: a.unattempted,
-    timestamp: a.timestamp,
-    timeTakenSeconds: a.time_taken_seconds || 0,
-    counted: a.counted !== undefined ? a.counted : 1,
-    answers: answersByAttempt.get(a.id) || [],
-  }));
+  const list = attempts.map((a) => {
+    const snapshot = a.marking_rules_snapshot_json ? safeJsonParseObject(a.marking_rules_snapshot_json) : null;
+    return {
+      id: a.id,
+      userId: a.user_id,
+      displayName: a.display_name,
+      examId: a.exam_id,
+      examName: a.exam_name,
+      category: a.category,
+      score: a.score,
+      total: a.total,
+      correct: a.correct,
+      wrong: a.wrong,
+      unattempted: a.unattempted,
+      blankPenaltyTotal: Number(a.blank_penalty_total || 0),
+      unmarkedCount: Number(a.unmarked_count || 0),
+      disqualifiedBlankRule: Boolean(a.disqualified_blank_rule),
+      ...(snapshot ? { markingRulesSnapshot: snapshot } : {}),
+      timestamp: a.timestamp,
+      timeTakenSeconds: a.time_taken_seconds || 0,
+      counted: a.counted !== undefined ? a.counted : 1,
+      answers: answersByAttempt.get(a.id) || [],
+    };
+  });
 
   return c.json({ success: true, data: list });
 });

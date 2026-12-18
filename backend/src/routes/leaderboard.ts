@@ -7,6 +7,12 @@ import { AuthUser, Env, LeaderboardRow, OverallLeaderboardRow } from "../types";
 import { EMPTY_LEADERBOARD_THEME, LeaderboardTheme, readAppConfig, resolveLeaderboardTheme } from "../util/appConfig";
 import { batchReadRows, getReadDb } from "../util/d1Session";
 import {
+  normalizeCutoffCategoryKey,
+  normalizeFlexibleCutoffs,
+  safeStoredCutoffs,
+  STANDARD_CUTOFF_CATEGORIES,
+} from "../util/examScoring";
+import {
   matchPublicJsonCache,
   matchStudentEdgeCache,
   storePublicJsonCache,
@@ -51,32 +57,21 @@ function getUtcDayKey(nowMs: number): string {
   return new Date(nowMs).toISOString().slice(0, 10);
 }
 
-export const CUTOFF_CATEGORIES = ["General", "OBC", "EWS", "SC", "ST"] as const;
-export type CutoffCategory = (typeof CUTOFF_CATEGORIES)[number];
+export const CUTOFF_CATEGORIES = STANDARD_CUTOFF_CATEGORIES;
+export type CutoffCategory = string;
 
-const CATEGORY_PERCENTILE: Record<CutoffCategory, number> = {
+const CATEGORY_PERCENTILE: Record<string, number> = {
   General: 0.75,
   EWS: 0.70,
-  OBC: 0.68,
+  "OBC (NCL)": 0.68,
+  "MBC (NCL)": 0.66,
   SC: 0.60,
   ST: 0.55,
+  PwD: 0.50,
 };
 
-const CATEGORY_RATIO_TO_GENERAL: Record<CutoffCategory, number> = {
-  General: 1.0,
-  EWS: 0.93,
-  OBC: 0.90,
-  SC: 0.80,
-  ST: 0.74,
-};
-
-export function normalizeStudentCategory(raw?: string | null): CutoffCategory {
-  const clean = String(raw || "").trim().toLowerCase();
-  if (clean === "obc" || clean.includes("obc")) return "OBC";
-  if (clean === "ews") return "EWS";
-  if (clean === "sc") return "SC";
-  if (clean === "st") return "ST";
-  return "General";
+export function normalizeStudentCategory(raw?: string | null, isPwd?: boolean): string {
+  return normalizeCutoffCategoryKey(raw, isPwd);
 }
 
 function roundHalfMark(val: number): number {
@@ -95,112 +90,202 @@ function percentileScore(sortedDesc: number[], percentile: number): number {
   return sortedAsc[lo] * (1 - frac) + sortedAsc[hi] * frac;
 }
 
+export interface SmartAutoCategoryEntry {
+  status: "ready" | "insufficient_data";
+  cutoff: number | null;
+  sampleCount: number;
+  requiredSample: number;
+  estimated: true;
+}
+
+export interface SmartAutoCutoffsSummary {
+  estimated: true;
+  minSample: number;
+  totalSampleCount: number;
+  sampleCount: Record<string, number>;
+  statusByCategory: Record<string, "ready" | "insufficient_data">;
+  categories: Record<string, SmartAutoCategoryEntry>;
+}
+
 export interface DynamicCutoffComputation {
   dynamicCutoffs: Record<string, number>;
   manualCutoffs: Record<string, number>;
+  officialCutoffs: Record<string, number>;
+  officialCutoffYear: number;
   effectiveCutoffs: Record<string, number>;
-  cutoffSource: "none" | "auto" | "manual" | "mixed";
+  cutoffMode: "off" | "manual" | "auto";
+  cutoffSource: "none" | "auto" | "manual" | "mixed" | "official";
   mode: "auto" | "manual" | "mixed";
   calibrating: boolean;
+  estimated: boolean;
+  smartAutoCutoffs: SmartAutoCutoffsSummary;
+}
+
+export interface CutoffComputationOptions {
+  minSample?: number;
+  cutoffMode?: "off" | "manual" | "auto" | null;
+  officialCutoffs?: Record<string, number> | null;
+  officialCutoffYear?: number;
 }
 
 /**
- * Computes dynamic category-wise qualifying cutoffs from live student leaderboard scores.
- * Requires at least 3 ranked participants before publishing live auto-cutoffs (otherwise marks
- * calibrating: true). Uses direct category percentiles when >= 3 ranked students exist in a
- * category and falls back to standard competitive exam ratios relative to General.
- * Explicit admin manual overrides take precedence per category.
+ * Computes honest category-wise Smart Auto Cutoffs + Manual Overrides + Official PY Cutoffs:
+ * - Extensible keyed category registry (General, EWS, OBC (NCL), MBC (NCL), SC, ST, PwD, plus custom keys)
+ * - Smart Auto Cutoff always sets `estimated: true`, per-category `sampleCount`, and `"insufficient_data"`
+ *   whenever a category has fewer than `minSample` (default 30) real EVE attempts — never fabricating
+ *   synthetic estimates for unrepresented categories or conflating estimates with official cutoffs.
  */
 export function computeDynamicCategoryCutoffs(
-  rows: Array<{ score: number; total?: number | null; studentCategory?: string | null }>,
-  manualCutoffsInput?: Record<string, number> | null
+  rows: Array<{ score: number; total?: number | null; studentCategory?: string | null; isPwd?: number | boolean | null }>,
+  manualCutoffsInput?: Record<string, number> | null,
+  options?: CutoffComputationOptions
 ): DynamicCutoffComputation {
-  const manualCutoffs: Record<string, number> = {};
-  if (manualCutoffsInput && typeof manualCutoffsInput === "object") {
-    for (const cat of CUTOFF_CATEGORIES) {
-      const v = manualCutoffsInput[cat];
-      if (typeof v === "number" && Number.isFinite(v) && v >= 0) {
-        manualCutoffs[cat] = Math.round(v * 100) / 100;
-      }
-    }
+  const minSample = Math.max(1, Math.round(Number(options?.minSample ?? 30) || 30));
+  const manualCutoffs = normalizeFlexibleCutoffs(manualCutoffsInput) || {};
+  const officialCutoffs = normalizeFlexibleCutoffs(options?.officialCutoffs) || {};
+  const officialCutoffYear = Math.max(0, Math.round(Number(options?.officialCutoffYear || 0)));
+
+  const orderedCategories = new Set<string>(CUTOFF_CATEGORIES);
+  for (const k of Object.keys(manualCutoffs)) orderedCategories.add(k);
+  for (const k of Object.keys(officialCutoffs)) orderedCategories.add(k);
+
+  const byCategory = new Map<string, number[]>();
+  for (const cat of orderedCategories) {
+    byCategory.set(cat, []);
   }
 
-  const allScores: number[] = [];
-  const byCategory: Record<CutoffCategory, number[]> = {
-    General: [],
-    OBC: [],
-    EWS: [],
-    SC: [],
-    ST: [],
-  };
-
+  let totalSampleCount = 0;
   for (const row of rows || []) {
     const score = Number(row?.score);
     if (!Number.isFinite(score)) continue;
-    allScores.push(score);
-    const cat = normalizeStudentCategory(row?.studentCategory);
-    byCategory[cat].push(score);
+    totalSampleCount++;
+    const cat = normalizeStudentCategory(row?.studentCategory, Boolean(row?.isPwd));
+    if (!byCategory.has(cat)) {
+      orderedCategories.add(cat);
+      byCategory.set(cat, []);
+    }
+    byCategory.get(cat)!.push(score);
   }
 
-  const calibrating = allScores.length < 3;
+  const sampleCount: Record<string, number> = {};
+  const statusByCategory: Record<string, "ready" | "insufficient_data"> = {};
+  const smartCategories: Record<string, SmartAutoCategoryEntry> = {};
   const dynamicCutoffs: Record<string, number> = {};
-  if (!calibrating) {
-    allScores.sort((a, b) => b - a);
-    const generalPool = byCategory.General.length >= 3
-      ? [...byCategory.General].sort((a, b) => b - a)
-      : allScores;
 
-    const generalCutoff = roundHalfMark(percentileScore(generalPool, CATEGORY_PERCENTILE.General));
-    dynamicCutoffs.General = generalCutoff;
-    dynamicCutoffs.overall = generalCutoff;
+  const generalScores = byCategory.get("General") || [];
+  let generalCutoff: number | null = null;
+  if (generalScores.length >= minSample) {
+    const sortedGen = [...generalScores].sort((a, b) => b - a);
+    generalCutoff = roundHalfMark(percentileScore(sortedGen, CATEGORY_PERCENTILE.General));
+  }
 
-    for (const cat of CUTOFF_CATEGORIES) {
-      if (cat === "General") continue;
-      const pool = byCategory[cat];
-      let val: number;
-      if (pool.length >= 3) {
-        const sorted = [...pool].sort((a, b) => b - a);
-        const rawPct = roundHalfMark(percentileScore(sorted, CATEGORY_PERCENTILE[cat]));
-        val = Math.min(generalCutoff, rawPct);
-      } else {
-        val = roundHalfMark(generalCutoff * CATEGORY_RATIO_TO_GENERAL[cat]);
+  for (const cat of orderedCategories) {
+    const pool = byCategory.get(cat) || [];
+    const cnt = pool.length;
+    sampleCount[cat] = cnt;
+    if (cnt >= minSample) {
+      const sorted = [...pool].sort((a, b) => b - a);
+      const pct = CATEGORY_PERCENTILE[cat] ?? 0.68;
+      let val = roundHalfMark(percentileScore(sorted, pct));
+      if (cat !== "General" && generalCutoff !== null) {
+        val = Math.min(generalCutoff, val);
       }
-      dynamicCutoffs[cat] = Math.max(0, val);
+      val = Math.max(0, val);
+      dynamicCutoffs[cat] = val;
+      statusByCategory[cat] = "ready";
+      smartCategories[cat] = {
+        status: "ready",
+        cutoff: val,
+        sampleCount: cnt,
+        requiredSample: minSample,
+        estimated: true,
+      };
+    } else {
+      statusByCategory[cat] = "insufficient_data";
+      smartCategories[cat] = {
+        status: "insufficient_data",
+        cutoff: null,
+        sampleCount: cnt,
+        requiredSample: minSample,
+        estimated: true,
+      };
     }
   }
-
-  const effectiveCutoffs: Record<string, number> = {};
-  for (const cat of CUTOFF_CATEGORIES) {
-    if (manualCutoffs[cat] !== undefined) {
-      effectiveCutoffs[cat] = manualCutoffs[cat];
-    } else if (dynamicCutoffs[cat] !== undefined) {
-      effectiveCutoffs[cat] = dynamicCutoffs[cat];
-    }
-  }
-  if (dynamicCutoffs.overall !== undefined && effectiveCutoffs.General !== undefined) {
-    effectiveCutoffs.overall = effectiveCutoffs.General;
+  if (dynamicCutoffs.General !== undefined) {
+    dynamicCutoffs.overall = dynamicCutoffs.General;
   }
 
   const manualKeys = Object.keys(manualCutoffs).length;
-  const dynamicKeys = Object.keys(dynamicCutoffs).length;
-  let cutoffSource: "none" | "auto" | "manual" | "mixed" = "none";
-  if (manualKeys > 0 && dynamicKeys > 0 && manualKeys < CUTOFF_CATEGORIES.length) {
+  const dynamicKeys = Object.keys(dynamicCutoffs).filter((k) => k !== "overall").length;
+  const requestedMode = options?.cutoffMode ?? null;
+  const resolvedCutoffMode: "off" | "manual" | "auto" =
+    requestedMode === "off" || requestedMode === "manual" || requestedMode === "auto"
+      ? requestedMode
+      : dynamicKeys > 0
+      ? "auto"
+      : manualKeys > 0
+      ? "manual"
+      : "auto";
+
+  const effectiveCutoffs: Record<string, number> = {};
+  if (resolvedCutoffMode === "manual") {
+    for (const [k, v] of Object.entries(manualCutoffs)) {
+      effectiveCutoffs[k] = v;
+    }
+  } else if (resolvedCutoffMode === "auto") {
+    for (const cat of orderedCategories) {
+      if (manualCutoffs[cat] !== undefined) {
+        effectiveCutoffs[cat] = manualCutoffs[cat];
+      } else if (dynamicCutoffs[cat] !== undefined) {
+        effectiveCutoffs[cat] = dynamicCutoffs[cat];
+      }
+    }
+    // Preserve direct legacy "OBC" key if provided manually
+    if (manualCutoffs.OBC !== undefined && effectiveCutoffs.OBC === undefined) {
+      effectiveCutoffs.OBC = manualCutoffs.OBC;
+    }
+  }
+  if (effectiveCutoffs.General !== undefined) {
+    effectiveCutoffs.overall = effectiveCutoffs.General;
+  }
+
+  let cutoffSource: "none" | "auto" | "manual" | "mixed" | "official" = "none";
+  if (resolvedCutoffMode === "off") {
+    cutoffSource = Object.keys(officialCutoffs).length > 0 ? "official" : "none";
+  } else if (manualKeys > 0 && dynamicKeys > 0 && resolvedCutoffMode === "auto") {
     cutoffSource = "mixed";
   } else if (manualKeys > 0) {
     cutoffSource = "manual";
   } else if (dynamicKeys > 0) {
     cutoffSource = "auto";
+  } else if (Object.keys(officialCutoffs).length > 0) {
+    cutoffSource = "official";
   }
+
   const mode: "auto" | "manual" | "mixed" =
-    cutoffSource === "manual" ? "manual" : (cutoffSource === "mixed" ? "mixed" : "auto");
+    cutoffSource === "manual" ? "manual" : cutoffSource === "mixed" ? "mixed" : "auto";
+  const calibrating =
+    resolvedCutoffMode === "auto" && manualKeys === 0 && dynamicKeys === 0;
 
   return {
     dynamicCutoffs,
     manualCutoffs,
+    officialCutoffs,
+    officialCutoffYear,
     effectiveCutoffs,
+    cutoffMode: resolvedCutoffMode,
     cutoffSource,
     mode,
-    calibrating: manualKeys === 0 && calibrating,
+    calibrating,
+    estimated: resolvedCutoffMode === "auto" && dynamicKeys > 0,
+    smartAutoCutoffs: {
+      estimated: true,
+      minSample,
+      totalSampleCount,
+      sampleCount,
+      statusByCategory,
+      categories: smartCategories,
+    },
   };
 }
 
@@ -221,11 +306,16 @@ interface ExamPublicStatsBase {
   topperScore: number;
   averageScore: number;
   mode: "auto" | "manual" | "mixed";
+  cutoffMode: "off" | "manual" | "auto";
   calibrating: boolean;
+  estimated: boolean;
   cutoffs: Record<string, number>;
   dynamicCutoffs: Record<string, number>;
   manualCutoffs: Record<string, number>;
-  cutoffSource: "none" | "auto" | "manual" | "mixed";
+  officialCutoffs: Record<string, number>;
+  officialCutoffYear: number;
+  smartAutoCutoffs: SmartAutoCutoffsSummary;
+  cutoffSource: "none" | "auto" | "manual" | "mixed" | "official";
   showRankDelta: boolean;
 }
 
@@ -476,61 +566,100 @@ async function persistSnapshotAndPublicIdsBestEffort(
 }
 
 function parseManualCutoffsJson(rawCutoffsStr: string | null | undefined): Record<string, number> {
-  try {
-    const parsed = JSON.parse(String(rawCutoffsStr || "{}"));
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      return parsed;
-    }
-  } catch {}
-  return {};
+  return safeStoredCutoffs(rawCutoffsStr);
 }
 
 async function fetchCutoffScoreRows(
   db: D1Database,
   examId: string,
   participants: number
-): Promise<Array<{ score: number; total?: number | null; studentCategory?: string | null }>> {
+): Promise<Array<{ score: number; total?: number | null; studentCategory?: string | null; isPwd?: number | boolean | null }>> {
   if (participants <= 0) {
     return [];
   }
   try {
     const { results } = await db
       .prepare(
-        "SELECT l.score, l.total, COALESCE(u.category, 'General') AS studentCategory FROM leaderboard l LEFT JOIN users u ON u.uid = l.user_id WHERE l.exam_id = ?"
+        `SELECT l.score, l.total, COALESCE(u.category, 'General') AS studentCategory, COALESCE(u.pwd, 0) AS isPwd
+         FROM leaderboard l
+         LEFT JOIN users u ON (u.id = l.user_id OR u.uid = l.user_id)
+         WHERE l.exam_id = ?`
       )
       .bind(examId)
-      .all<{ score: number; total?: number | null; studentCategory?: string | null }>();
+      .all<{ score: number; total?: number | null; studentCategory?: string | null; isPwd?: number | null }>();
     return results || [];
   } catch {
-    const { results } = await db
-      .prepare("SELECT score, total FROM leaderboard WHERE exam_id = ?")
-      .bind(examId)
-      .all<{ score: number; total?: number | null }>();
-    return results || [];
+    try {
+      const { results } = await db
+        .prepare(
+          `SELECT l.score, l.total, COALESCE(u.category, 'General') AS studentCategory
+           FROM leaderboard l
+           LEFT JOIN users u ON (u.id = l.user_id OR u.uid = l.user_id)
+           WHERE l.exam_id = ?`
+        )
+        .bind(examId)
+        .all<{ score: number; total?: number | null; studentCategory?: string | null }>();
+      return results || [];
+    } catch {
+      const { results } = await db
+        .prepare("SELECT score, total FROM leaderboard WHERE exam_id = ?")
+        .bind(examId)
+        .all<{ score: number; total?: number | null }>();
+      return results || [];
+    }
   }
+}
+
+interface ExamCutoffRowMeta {
+  cutoffs_json?: string | null;
+  cutoff_mode?: string | null;
+  official_cutoff_year?: number | null;
+  official_cutoffs_json?: string | null;
+  auto_cutoff_min_sample?: number | null;
+  enable_leaderboard?: number | null;
 }
 
 function buildExamPublicStatsBase(
   agg: { participants?: number; topperScore?: number | null; avgScore?: number | null } | undefined,
-  cutoffScoreRows: Array<{ score: number; total?: number | null; studentCategory?: string | null }>,
-  rawCutoffsStr: string | null | undefined,
+  cutoffScoreRows: Array<{ score: number; total?: number | null; studentCategory?: string | null; isPwd?: number | boolean | null }>,
+  examRowOrCutoffs: string | ExamCutoffRowMeta | null | undefined,
   showRankDelta: boolean = true
 ): ExamPublicStatsBase {
   const participants = Number(agg?.participants || 0);
   const topperScore = agg?.topperScore !== null && agg?.topperScore !== undefined ? Number(agg.topperScore) : 0;
   const averageScore =
     agg?.avgScore !== null && agg?.avgScore !== undefined ? Math.round(Number(agg.avgScore) * 10) / 10 : 0;
-  const parsedManualCutoffs = parseManualCutoffsJson(rawCutoffsStr);
-  const cutoffInfo = computeDynamicCategoryCutoffs(cutoffScoreRows, parsedManualCutoffs);
+  const meta: ExamCutoffRowMeta =
+    typeof examRowOrCutoffs === "string" || !examRowOrCutoffs
+      ? { cutoffs_json: typeof examRowOrCutoffs === "string" ? examRowOrCutoffs : "{}" }
+      : examRowOrCutoffs;
+  const parsedManualCutoffs = parseManualCutoffsJson(meta.cutoffs_json);
+  const parsedOfficialCutoffs = parseManualCutoffsJson(meta.official_cutoffs_json);
+  const officialYear = Math.max(0, Number(meta.official_cutoff_year || 0));
+  const minSample = Math.max(1, Number(meta.auto_cutoff_min_sample ?? 30) || 30);
+  const rawMode = String(meta.cutoff_mode || "").trim().toLowerCase();
+  const explicitMode: "off" | "manual" | "auto" | null =
+    rawMode === "off" || rawMode === "manual" || rawMode === "auto" ? rawMode : null;
+  const cutoffInfo = computeDynamicCategoryCutoffs(cutoffScoreRows, parsedManualCutoffs, {
+    minSample,
+    cutoffMode: explicitMode,
+    officialCutoffs: parsedOfficialCutoffs,
+    officialCutoffYear: officialYear,
+  });
   return {
     participants,
     topperScore,
     averageScore,
     mode: cutoffInfo.mode,
+    cutoffMode: cutoffInfo.cutoffMode,
     calibrating: cutoffInfo.calibrating,
+    estimated: cutoffInfo.estimated,
     cutoffs: cutoffInfo.effectiveCutoffs,
     dynamicCutoffs: cutoffInfo.dynamicCutoffs,
     manualCutoffs: cutoffInfo.manualCutoffs,
+    officialCutoffs: cutoffInfo.officialCutoffs,
+    officialCutoffYear: cutoffInfo.officialCutoffYear,
+    smartAutoCutoffs: cutoffInfo.smartAutoCutoffs,
     cutoffSource: cutoffInfo.cutoffSource,
     showRankDelta,
   };
@@ -713,15 +842,31 @@ leaderboardRoutes.get("/", async (c) => {
   const includeStatsRaw = String(c.req.query("includeStats") || "").trim().toLowerCase();
   const includeStats = includeStatsRaw === "1" || includeStatsRaw === "true";
 
+  const db = getReadDb(c.env.DB);
+  const writeDb = c.env.DB;
+  const user = c.get("user");
+  const now = Date.now();
+  const baseExamIdForToggle = examId.includes("__") ? examId.split("__")[0] : examId;
+  if (examId !== "overall" && baseExamIdForToggle && !user?.isAdmin) {
+    try {
+      const lbRow = await db
+        .prepare("SELECT COALESCE(enable_leaderboard, 1) AS elb FROM exams WHERE id = ?")
+        .bind(baseExamIdForToggle)
+        .first<{ elb: number }>();
+      if (lbRow && lbRow.elb === 0) {
+        return c.json(
+          { success: false, code: "LEADERBOARD_DISABLED", error: "Leaderboard is disabled for this exam." },
+          403
+        );
+      }
+    } catch {}
+  }
+
   if (!includeStats && period === "all_time") {
     const cached = await matchStudentEdgeCache(c, undefined, { allowPublicAdminRead: true });
     if (cached) return cached;
   }
 
-  const db = getReadDb(c.env.DB);
-  const writeDb = c.env.DB;
-  const user = c.get("user");
-  const now = Date.now();
   const selfPublicId = user?.uid ? await makeOpaqueLeaderboardId(user.uid, c.env) : "";
 
   if (period !== "all_time") {
@@ -731,9 +876,17 @@ leaderboardRoutes.get("/", async (c) => {
       readAppConfig(db).catch(() => null),
       examId !== "overall" && baseExamId
         ? db
-            .prepare("SELECT leaderboard_theme, cutoffs_json FROM exams WHERE id = ?")
+            .prepare(
+              `SELECT leaderboard_theme, cutoffs_json,
+                      COALESCE(cutoff_mode, 'off') AS cutoff_mode,
+                      COALESCE(official_cutoff_year, 0) AS official_cutoff_year,
+                      COALESCE(official_cutoffs_json, '{}') AS official_cutoffs_json,
+                      COALESCE(auto_cutoff_min_sample, 30) AS auto_cutoff_min_sample,
+                      COALESCE(enable_leaderboard, 1) AS enable_leaderboard
+               FROM exams WHERE id = ?`
+            )
             .bind(baseExamId)
-            .first<{ leaderboard_theme?: string | null; cutoffs_json?: string | null }>()
+            .first<ExamCutoffRowMeta & { leaderboard_theme?: string | null }>()
             .catch(() => null)
         : Promise.resolve(null),
       queryWindowedRankedRows(db, examId, windowStart, null),
@@ -859,7 +1012,7 @@ leaderboardRoutes.get("/", async (c) => {
     const publicStats = buildExamPublicStatsBase(
       { participants, topperScore, avgScore },
       cutoffRows,
-      examMeta?.cutoffs_json,
+      examMeta,
       showRankDelta
     );
     return c.json({
@@ -1110,7 +1263,14 @@ leaderboardRoutes.get("/", async (c) => {
           )
           .bind(examId, limit),
         db
-          .prepare("SELECT leaderboard_theme, cutoffs_json FROM exams WHERE id = ?")
+          .prepare(
+            `SELECT leaderboard_theme, cutoffs_json,
+                    COALESCE(cutoff_mode, 'off') AS cutoff_mode,
+                    COALESCE(official_cutoff_year, 0) AS official_cutoff_year,
+                    COALESCE(official_cutoffs_json, '{}') AS official_cutoffs_json,
+                    COALESCE(auto_cutoff_min_sample, 30) AS auto_cutoff_min_sample
+             FROM exams WHERE id = ?`
+          )
           .bind(baseExamId),
         db
           .prepare(
@@ -1124,7 +1284,7 @@ leaderboardRoutes.get("/", async (c) => {
       resolvePreviousRankMap(db, examId, "all_time", now),
     ]);
     const [topRows, examRows, aggRows, myRows] = lbBatch;
-    const examRow = examRows[0] as { leaderboard_theme?: string | null; cutoffs_json?: string | null } | undefined;
+    const examRow = examRows[0] as (ExamCutoffRowMeta & { leaderboard_theme?: string | null }) | undefined;
     const agg = aggRows[0] as { participants: number; topperScore: number | null; avgScore: number | null } | undefined;
     prefetchedMyDoc = (myRows[0] || null) as { score: number; time_taken_seconds: number; timestamp: number } | null;
 
@@ -1158,7 +1318,7 @@ leaderboardRoutes.get("/", async (c) => {
 
     const participants = Number(agg?.participants || 0);
     const cutoffScoreRows = await fetchCutoffScoreRows(db, examId, participants);
-    const publicStats = buildExamPublicStatsBase(agg, cutoffScoreRows, examRow?.cutoffs_json, showRankDelta);
+    const publicStats = buildExamPublicStatsBase(agg, cutoffScoreRows, examRow, showRankDelta);
     const prevRankObj: Record<string, number> = {};
     for (const [k, v] of prevRankMap.entries()) prevRankObj[k] = v;
 
@@ -1209,6 +1369,22 @@ leaderboardRoutes.get("/rank", async (c) => {
       success: true,
       data: myRank,
     });
+  }
+
+  const baseExamId = examId.includes("__") ? examId.split("__")[0] : examId;
+  if (baseExamId && !user?.isAdmin) {
+    try {
+      const lbRow = await db
+        .prepare("SELECT COALESCE(enable_leaderboard, 1) AS elb FROM exams WHERE id = ?")
+        .bind(baseExamId)
+        .first<{ elb: number }>();
+      if (lbRow && lbRow.elb === 0) {
+        return c.json(
+          { success: false, code: "LEADERBOARD_DISABLED", error: "Leaderboard is disabled for this exam." },
+          403
+        );
+      }
+    } catch {}
   }
 
   const [myDoc, total] = await Promise.all([
@@ -1274,16 +1450,30 @@ leaderboardRoutes.get("/stats", async (c) => {
       .prepare("SELECT score, time_taken_seconds, timestamp FROM leaderboard WHERE exam_id = ? AND user_id = ?")
       .bind(examId, user.uid),
     db
-      .prepare("SELECT cutoffs_json FROM exams WHERE id = ?")
+      .prepare(
+        `SELECT cutoffs_json,
+                COALESCE(cutoff_mode, 'off') AS cutoff_mode,
+                COALESCE(official_cutoff_year, 0) AS official_cutoff_year,
+                COALESCE(official_cutoffs_json, '{}') AS official_cutoffs_json,
+                COALESCE(auto_cutoff_min_sample, 30) AS auto_cutoff_min_sample,
+                COALESCE(enable_leaderboard, 1) AS enable_leaderboard
+         FROM exams WHERE id = ?`
+      )
       .bind(baseExamId),
   ]);
+  const examMeta = (examCutoffRow[0] || {}) as ExamCutoffRowMeta;
+  if (!user?.isAdmin && examMeta.enable_leaderboard === 0) {
+    return c.json(
+      { success: false, code: "LEADERBOARD_DISABLED", error: "Leaderboard is disabled for this exam." },
+      403
+    );
+  }
   const agg = aggRows[0] as { participants: number; topperScore: number | null; avgScore: number | null } | undefined;
   const myDoc = (myRows[0] || null) as { score: number; time_taken_seconds: number; timestamp: number } | null;
-  const rawCutoffsStr = String((examCutoffRow[0] as { cutoffs_json?: string } | undefined)?.cutoffs_json || "{}");
 
   const participants = Number(agg?.participants || 0);
   const cutoffScoreRows = await fetchCutoffScoreRows(db, examId, participants);
-  const publicStats = buildExamPublicStatsBase(agg, cutoffScoreRows, rawCutoffsStr);
+  const publicStats = buildExamPublicStatsBase(agg, cutoffScoreRows, examMeta);
   const userRank = await resolveExamUserRank(db, examId, user.uid, participants, myDoc);
 
   return c.json({

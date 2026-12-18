@@ -3,6 +3,7 @@
 // ============================================================================
 
 import { normalizeForDedupe, QuestionDepthLevel } from "../ai/dedupe";
+import { normalizeFlexibleCutoffs } from "./examScoring";
 
 export interface GeneratedQuestionItem {
   questionText: string;
@@ -435,22 +436,16 @@ export interface DiscoveredExamBlueprint {
 function normalizeCutoffsObject(raw: any): Record<string, number> {
   const defaults: Record<string, number> = {
     General: 65,
-    OBC: 60,
+    EWS: 60,
+    "OBC (NCL)": 60,
+    "MBC (NCL)": 58,
     SC: 52,
     ST: 48,
-    EWS: 60,
+    PwD: 45,
   };
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return defaults;
-  const out: Record<string, number> = {};
-  for (const key of ["General", "OBC", "SC", "ST", "EWS"]) {
-    const val = Number(raw[key] ?? raw[key.toLowerCase()]);
-    if (Number.isFinite(val) && val >= 0) {
-      out[key] = Math.round(val * 100) / 100;
-    } else {
-      out[key] = defaults[key];
-    }
-  }
-  return out;
+  const normalized = normalizeFlexibleCutoffs(raw);
+  if (!normalized || Object.keys(normalized).length === 0) return defaults;
+  return { ...defaults, ...normalized };
 }
 
 /** Normalizes and deduplicates an array of topic descriptors. */

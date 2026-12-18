@@ -16,6 +16,25 @@ public final class EveAdminExamModels {
     private EveAdminExamModels() {
     }
 
+    public static Map<String, Double> parseFlexibleCutoffs(JSONObject cObj) {
+        Map<String, Double> parsedCutoffs = new LinkedHashMap<>();
+        if (cObj == null) {
+            return parsedCutoffs;
+        }
+        java.util.Iterator<String> keys = cObj.keys();
+        while (keys.hasNext()) {
+            String k = keys.next();
+            if (k == null) continue;
+            String cleanKey = k.trim();
+            if (cleanKey.isEmpty() || cObj.isNull(k)) continue;
+            double v = cObj.optDouble(k, Double.NaN);
+            if (!Double.isNaN(v) && !Double.isInfinite(v) && v >= 0.0) {
+                parsedCutoffs.put(cleanKey, v);
+            }
+        }
+        return parsedCutoffs;
+    }
+
     public static List<EveAdminModels.AdminExamItem> parseExamList(JSONArray arr) {
         List<EveAdminModels.AdminExamItem> out = new ArrayList<>();
         if (arr == null) return out;
@@ -28,27 +47,40 @@ public final class EveAdminExamModels {
             int avColor = o.isNull("avatarColor") ? -1 : o.optInt("avatarColor", -1);
             String genPrompt = EveAdminSystemModels.clean(o, "generationPrompt", "");
             String aiPromptVal = EveAdminSystemModels.clean(o, "aiPrompt", genPrompt);
-            Map<String, Double> parsedCutoffs = new LinkedHashMap<>();
-            JSONObject cObj = o.optJSONObject("cutoffs");
-            if (cObj != null) {
-                String[] keys = new String[] { "General", "OBC", "SC", "ST", "EWS" };
-                for (String k : keys) {
-                    if (cObj.has(k) && !cObj.isNull(k)) {
-                        double v = cObj.optDouble(k, Double.NaN);
-                        if (!Double.isNaN(v) && !Double.isInfinite(v) && v >= 0.0) {
-                            parsedCutoffs.put(k, v);
-                        }
-                    }
-                }
-            }
+            Map<String, Double> parsedCutoffs = parseFlexibleCutoffs(o.optJSONObject("cutoffs"));
+            Map<String, Double> parsedOfficialCutoffs = parseFlexibleCutoffs(
+                    o.optJSONObject("officialCutoffs") != null
+                            ? o.optJSONObject("officialCutoffs")
+                            : o.optJSONObject("official_cutoffs"));
+            int qCount = o.optInt("questionCount", 20);
+            String negText = EveAdminSystemModels.clean(o, "negativeMarkingText", "0");
+            EveAdminModels.MarkingRules markingRules = EveAdminModels.MarkingRules.fromJson(
+                    o.optJSONObject("markingRules") != null
+                            ? o.optJSONObject("markingRules")
+                            : o.optJSONObject("marking_rules"),
+                    qCount,
+                    negText);
+            List<EveAdminModels.ExamSectionItem> sections = EveAdminModels.ExamSectionItem.parseList(
+                    o.optJSONArray("sections"));
+
+            int bankQCount = o.has("questionBankCount")
+                    ? Math.max(0, o.optInt("questionBankCount", 0))
+                    : (o.has("bankQuestionCount")
+                            ? Math.max(0, o.optInt("bankQuestionCount", 0))
+                            : (o.has("bank_question_count") ? Math.max(0, o.optInt("bank_question_count", 0)) : -1));
+            int liveTestCount = o.has("liveTestCount") ? Math.max(0, o.optInt("liveTestCount", 0)) : -1;
+            int totalTestCount = o.has("totalTestCount") ? Math.max(0, o.optInt("totalTestCount", 0)) : -1;
+            int subExamCount = o.has("subExamCount") ? Math.max(0, o.optInt("subExamCount", 0)) : -1;
+            String defaultCutoffMode = parsedCutoffs.isEmpty() ? "off" : "manual";
+
             out.add(new EveAdminModels.AdminExamItem(
                     EveAdminSystemModels.clean(o, "id", ""),
                     EveAdminSystemModels.clean(o, "examName", "Untitled Exam"),
                     EveAdminSystemModels.clean(o, "category", "General"),
                     o.optInt("timeLimitMinutes", 30),
-                    o.optInt("questionCount", 20),
+                    qCount,
                     EveAdminSystemModels.clean(o, "testNumber", "Test 1"),
-                    EveAdminSystemModels.clean(o, "negativeMarkingText", "0"),
+                    negText,
                     EveAdminSystemModels.clean(o, "publishMode", "inherit"),
                     genPrompt,
                     EveAdminSystemModels.clean(o, "parentExamId", ""),
@@ -76,9 +108,7 @@ public final class EveAdminExamModels {
                             o.optJSONObject("leaderboardTheme") != null
                                     ? o.optJSONObject("leaderboardTheme")
                                     : o.optJSONObject("leaderboard_theme")),
-                    o.has("bankQuestionCount")
-                            ? Math.max(0, o.optInt("bankQuestionCount", 0))
-                            : (o.has("bank_question_count") ? Math.max(0, o.optInt("bank_question_count", 0)) : -1),
+                    bankQCount,
                     o.optInt("easyEveryNTests", o.optInt("easy_every_n_tests", 0)),
                     EveAdminSystemModels.clean(o, "syllabusOutline", EveAdminSystemModels.clean(o, "syllabus_outline", "")),
                     o.has("topicCount")
@@ -95,7 +125,24 @@ public final class EveAdminExamModels {
                     o.optLong("lastManualGeneratedAt", o.optLong("last_manual_generated_at", 0L)),
                     EveAdminSystemModels.clean(o, "officialSyllabusUrl", EveAdminSystemModels.clean(o, "official_syllabus_url", "")),
                     EveAdminSystemModels.clean(o, "syllabusHash", EveAdminSystemModels.clean(o, "syllabus_hash", "")),
-                    o.optLong("syllabusCheckedAt", o.optLong("syllabus_checked_at", 0L))
+                    o.optLong("syllabusCheckedAt", o.optLong("syllabus_checked_at", 0L)),
+                    liveTestCount,
+                    totalTestCount,
+                    subExamCount,
+                    EveAdminSystemModels.clean(o, "accessRule", EveAdminSystemModels.clean(o, "access_rule", "free")),
+                    o.optInt("freeMockLimit", o.optInt("free_mock_limit", 0)),
+                    EveAdminSystemModels.clean(o, "targetExamDate", EveAdminSystemModels.clean(o, "target_exam_date", "")),
+                    o.optBoolean("enableFullTests", o.optInt("enable_full_tests", 1) != 0),
+                    o.optBoolean("enableTopicTests", o.optInt("enable_topic_tests", 1) != 0),
+                    o.optBoolean("enablePyqTests", o.optInt("enable_pyq_tests", 1) != 0),
+                    o.optBoolean("enableLeaderboard", o.optInt("enable_leaderboard", 1) != 0),
+                    EveAdminSystemModels.clean(o, "cutoffMode", EveAdminSystemModels.clean(o, "cutoff_mode", defaultCutoffMode)),
+                    o.optInt("officialCutoffYear", o.optInt("official_cutoff_year", 0)),
+                    parsedOfficialCutoffs,
+                    o.optInt("autoCutoffMinSample", o.optInt("auto_cutoff_min_sample", 30)),
+                    o.optLong("deletedAt", o.optLong("deleted_at", 0L)),
+                    markingRules,
+                    sections
             ));
         }
         return out;

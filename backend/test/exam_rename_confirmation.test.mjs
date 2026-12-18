@@ -171,7 +171,7 @@ test("metadata persists cutoff settings and preserves hidden settings",async t=>
 });
 test("metadata rejects malformed cutoffs before changes or audit",async t=>{
   const {sqlite,sendMetadata,audits}=fixture(t); seed(sqlite,"exam","Old");
-  for(const cutoffs of [null,[],{General:-1},{General:"70"},{Unknown:1},{General:null}])
+  for(const cutoffs of [null,[],{General:-1},{General:"70"},{"":1},{General:null}])
     assert.equal((await sendMetadata("exam",{examName:"Must not change",cutoffs})).status,400);
   assert.equal(sqlite.prepare("SELECT exam_name FROM exams WHERE id='exam'").get().exam_name,"Old"); assert.equal(audits(),0);
 });

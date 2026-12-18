@@ -94,6 +94,20 @@ export interface ExamRow {
   official_syllabus_url?: string;
   syllabus_hash?: string;
   syllabus_checked_at?: number;
+  access_rule?: string;
+  free_mock_limit?: number;
+  target_exam_date?: string;
+  enable_full_tests?: number;
+  enable_topic_tests?: number;
+  enable_pyq_tests?: number;
+  enable_leaderboard?: number;
+  cutoff_mode?: string;
+  official_cutoff_year?: number;
+  auto_cutoff_min_sample?: number;
+  deleted_at?: number;
+  marking_rules_json?: string;
+  sections_json?: string;
+  official_cutoffs_json?: string;
 }
 
 export interface ExamTopicRow {
@@ -154,6 +168,10 @@ export interface AttemptRow {
   time_taken_seconds?: number;
   client_attempt_id?: string;
   counted?: number;
+  marking_rules_snapshot_json?: string;
+  blank_penalty_total?: number;
+  unmarked_count?: number;
+  disqualified_blank_rule?: number;
 }
 
 export interface AttemptAnswerRow {
@@ -342,6 +360,7 @@ export interface GeneratedTestRow {
   review_status?: string;
   review_note?: string;
   time_limit_minutes?: number;
+  marking_rules_json?: string;
 }
 
 export interface AttemptSessionRow {
@@ -356,6 +375,7 @@ export interface AttemptSessionRow {
   questions_json?: string;
   negative_marking_value?: number | null;
   session_instance_id?: string;
+  marking_rules_snapshot_json?: string;
 }
 
 export interface AdminAnalyticsQuestionRow {

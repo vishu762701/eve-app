@@ -204,7 +204,9 @@ public class EveSubExamsFragment extends BaseFragment {
                     .setSearchFieldHint("Search sub-exams");
 
             SimpleActionBarMenuItem moreItem = menu.addItem(MENU_MORE, R.drawable.ic_ab_other, getResourceProvider());
-            moreItem.addSubItem(SUB_LEADERBOARD, R.drawable.msg_stats, LocaleController.getString(R.string.EveLeaderboard));
+            if (parentExam.enableLeaderboard) {
+                moreItem.addSubItem(SUB_LEADERBOARD, R.drawable.msg_stats, LocaleController.getString(R.string.EveLeaderboard));
+            }
             moreItem.addSubItem(SUB_HISTORY, R.drawable.msg_recent, LocaleController.getString(R.string.EveResultHistory));
             moreItem.addSubItem(SUB_EXAM_INFO, R.drawable.msg_info, "Exam Info");
             if (parentExam.hasSyllabus()) {
@@ -263,10 +265,18 @@ public class EveSubExamsFragment extends BaseFragment {
     }
 
     private String buildParentMetaSubtitle() {
-        return String.format(Locale.US, "%d min \u2022 %d Qs \u2022 %d sub-exams",
+        StringBuilder sb = new StringBuilder();
+        sb.append(String.format(Locale.US, "%d min \u2022 %d Qs \u2022 %d sub-exams",
                 Math.max(1, parentExam.timeLimitMinutes),
                 Math.max(1, parentExam.questionCount),
-                allSubExams.size());
+                Math.max(allSubExams.size(), parentExam.subExamCount)));
+        if (parentExam.liveTestCount > 0) {
+            sb.append(" \u2022 ").append(parentExam.liveTestCount).append(" tests");
+        }
+        if (!TextUtils.isEmpty(parentExam.targetExamDate)) {
+            sb.append(" \u2022 ").append(parentExam.targetExamDate);
+        }
+        return sb.toString();
     }
 
     private void openParentLeaderboard() {

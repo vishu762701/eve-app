@@ -447,8 +447,21 @@ public class EveAdminExamDetailFragment extends BaseFragment {
         String neg = TextUtils.isEmpty(exam.negativeMarkingText) || "0".equals(exam.negativeMarkingText)
                 ? "0 neg"
                 : ("-" + exam.negativeMarkingText + " neg");
-        return String.format(Locale.US, "%d min \u2022 %d Qs \u2022 %s \u2022 %s",
-                exam.timeLimitMinutes, exam.questionCount, neg, mode);
+        StringBuilder sb = new StringBuilder();
+        sb.append(String.format(Locale.US, "%d min \u2022 %d Qs \u2022 %s \u2022 %s",
+                exam.timeLimitMinutes, exam.questionCount, neg, mode));
+        if (exam.markingRules != null && exam.markingRules.omrFifthOptionEnabled) {
+            sb.append(" \u2022 OMR E");
+        }
+        if ("premium".equalsIgnoreCase(exam.accessRule)) {
+            sb.append(" \u2022 Premium");
+        } else if ("first_n_free".equalsIgnoreCase(exam.accessRule)) {
+            sb.append(" \u2022 ").append(Math.max(1, exam.freeMockLimit)).append(" Free");
+        }
+        if (!TextUtils.isEmpty(exam.targetExamDate)) {
+            sb.append(" \u2022 Target ").append(exam.targetExamDate);
+        }
+        return sb.toString();
     }
 
     public static boolean doesDeleteConfirmationMatch(@Nullable String examName, @Nullable String typedInput) {
@@ -1863,12 +1876,24 @@ public class EveAdminExamDetailFragment extends BaseFragment {
         if (destroyed || exam == null) {
             return;
         }
+        double totalMarks = exam.markingRules != null ? exam.markingRules.totalMarks : Math.max(1, exam.questionCount);
+        double mpq = exam.markingRules != null ? exam.markingRules.marksPerQuestion() : 1.0;
+        boolean omrEnabled = exam.markingRules != null && exam.markingRules.omrFifthOptionEnabled;
+        String blankText = exam.markingRules != null ? exam.markingRules.blankPenaltyText : "0";
+        double dqPct = exam.markingRules != null ? exam.markingRules.disqualifyBlankPct : 10.0;
+        int extraMinE = exam.markingRules != null ? exam.markingRules.extraMinutesForE : 0;
         EveExamModels.ExamSummary summary = new EveExamModels.ExamSummary(
                 exam.id, exam.examName, exam.timeLimitMinutes, exam.category,
                 exam.questionCount, exam.testNumber, exam.negativeMarkingText,
-                exam.parentExamId, exam.publishMode, exam.lastGenerationTimeMs, 0, exam.testNumber, 0,
+                exam.parentExamId, exam.publishMode, exam.lastGenerationTimeMs,
+                Math.max(0, exam.liveTestCount), exam.testNumber, 0,
                 false, exam.avatarUrl, exam.avatarEmoji, exam.avatarColor,
-                exam.syllabusUrl, exam.syllabusFileName, exam.cutoffs, exam.autoGenCount, exam.aiLanguage);
+                exam.syllabusUrl, exam.syllabusFileName, exam.cutoffs, exam.autoGenCount, exam.aiLanguage,
+                Math.max(0, exam.totalTestCount), Math.max(0, exam.subExamCount),
+                exam.accessRule, exam.freeMockLimit, exam.targetExamDate,
+                exam.enableFullTests, exam.enableTopicTests, exam.enablePyqTests, exam.enableLeaderboard,
+                exam.cutoffMode, exam.officialCutoffYear, exam.officialCutoffs, exam.autoCutoffMinSample,
+                totalMarks, mpq, omrEnabled, blankText, dqPct, extraMinE);
         EveAdminUiChrome.safePresentFragment(this, new EveExamTestsFragment(summary));
     }
 
@@ -2484,6 +2509,31 @@ public class EveAdminExamDetailFragment extends BaseFragment {
         Theme.ResourcesProvider rp = fragment.getResourceProvider();
         String safeName = EveAnimatedEmojiHelper.stripMarkupToPlainText(exam.examName).trim();
 
+        // Hard-block permanent deletion whenever student attempts already exist.
+        if (attempts > 0) {
+            StringBuilder blockedMsg = new StringBuilder();
+            blockedMsg.append("Permanent deletion is blocked because \"").append(safeName).append("\" already has ")
+                    .append(attempts).append(" recorded student attempt(s). Preserving it protects historical scores and OMR snapshots.\n\n")
+                    .append("\u2022 Generated tests: ").append(tests).append("\n")
+                    .append("\u2022 Question bank items: ").append(questions);
+            if (subExams > 0) {
+                blockedMsg.append("\n\u2022 Sub-exams: ").append(subExams);
+            }
+            blockedMsg.append("\n\nChoose Soft-Delete (Move to Trash) or Archive to hide it cleanly from students.");
+            AlertDialog blockedDlg = new AlertDialog.Builder(act, rp)
+                    .setTitle("Permanent Delete Blocked")
+                    .setMessage(blockedMsg.toString())
+                    .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
+                    .setNeutralButton("Archive", (d, w) ->
+                            executeSoftDeleteOrArchive(fragment, repo, exam, false, isDestroyed, onDeleted))
+                    .setPositiveButton("Soft-Delete", (d, w) ->
+                            executeSoftDeleteOrArchive(fragment, repo, exam, true, isDestroyed, onDeleted))
+                    .makeRed(AlertDialog.BUTTON_POSITIVE)
+                    .create();
+            fragment.showDialog(blockedDlg);
+            return;
+        }
+
         LinearLayout container = new LinearLayout(act);
         container.setOrientation(LinearLayout.VERTICAL);
         container.setPadding(dp(22), dp(8), dp(22), dp(8));
@@ -2498,12 +2548,12 @@ public class EveAdminExamDetailFragment extends BaseFragment {
         msg.append("The following will be permanently deleted (and audit-logged):\n")
                 .append("\u2022 Generated tests: ").append(tests).append("\n")
                 .append("\u2022 Question bank items: ").append(questions).append("\n")
-                .append("\u2022 Student attempts: ").append(attempts).append("\n")
+                .append("\u2022 Student attempts: 0\n")
                 .append("\u2022 Syllabus PDF: ").append(!TextUtils.isEmpty(exam.syllabusFileName) ? exam.syllabusFileName : "None");
         if (subExams > 0) {
             msg.append("\n\u2022 Sub-exams: ").append(subExams);
         }
-        msg.append("\n\nType the exact exam name below to confirm:\n\"").append(safeName).append("\"");
+        msg.append("\n\nType the exact exam name below to delete forever, or choose Soft-Delete:\n\"").append(safeName).append("\"");
         detailsTv.setText(msg.toString());
         container.addView(detailsTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 10));
 
@@ -2516,10 +2566,12 @@ public class EveAdminExamDetailFragment extends BaseFragment {
         container.addView(confirmInput, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
         AlertDialog dialog = new AlertDialog.Builder(act, rp)
-                .setTitle("Permanently Delete Exam?")
+                .setTitle("Delete Exam?")
                 .setView(container)
                 .setPositiveButton("Delete Forever", (d, w) ->
                         executeSafeDeleteExam(fragment, repo, exam, isDestroyed, onDeleted))
+                .setNeutralButton("Soft-Delete", (d, w) ->
+                        executeSoftDeleteOrArchive(fragment, repo, exam, true, isDestroyed, onDeleted))
                 .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
                 .makeRed(AlertDialog.BUTTON_POSITIVE)
                 .create();
@@ -2545,6 +2597,70 @@ public class EveAdminExamDetailFragment extends BaseFragment {
         });
         dialog.setOnDismissListener(d -> AndroidUtilities.hideKeyboard(confirmInput));
         fragment.showDialog(dialog);
+    }
+
+    private static void executeSoftDeleteOrArchive(
+            @NonNull BaseFragment fragment,
+            @NonNull EveAdminRepository repo,
+            @NonNull EveAdminModels.AdminExamItem exam,
+            boolean isSoftDelete,
+            @NonNull BooleanSupplier isDestroyed,
+            @NonNull Runnable onDeleted) {
+        final String previousMode = !TextUtils.isEmpty(exam.publishMode) ? exam.publishMode.trim() : "live";
+        final String actionMsg = isSoftDelete ? "Moved to trash" : "Exam archived";
+        EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
+            @Override
+            public void onSuccess(Void unused) {
+                if (isDestroyed.getAsBoolean()) return;
+                repo.invalidateCache();
+                if (!(fragment instanceof EveAdminExamDetailFragment) && BulletinFactory.canShowBulletin(fragment)) {
+                    BulletinFactory.of(fragment)
+                            .createUndoBulletin(actionMsg,
+                                    () -> {
+                                        EveAdminRepository.ResultCallback<Void> rCb = new EveAdminRepository.ResultCallback<Void>() {
+                                            @Override
+                                            public void onSuccess(Void v) {
+                                                repo.invalidateCache();
+                                                if (!isDestroyed.getAsBoolean() && BulletinFactory.canShowBulletin(fragment)) {
+                                                    BulletinFactory.of(fragment).createSimpleBulletin(R.raw.contact_check, "Exam restored").show();
+                                                }
+                                                onDeleted.run();
+                                            }
+
+                                            @Override
+                                            public void onError(String message, int httpStatus) {
+                                                if (!isDestroyed.getAsBoolean() && BulletinFactory.canShowBulletin(fragment)) {
+                                                    BulletinFactory.of(fragment).createErrorBulletin(message != null ? message : "Restore failed.").show();
+                                                }
+                                            }
+                                        };
+                                        repo.runWithAdminToken(rCb, token -> {
+                                            repo.exams.restoreExam(token, exam.id, previousMode);
+                                            repo.postSuccess(rCb, null);
+                                        });
+                                    },
+                                    () -> {})
+                            .show();
+                } else if (BulletinFactory.canShowBulletin(fragment)) {
+                    BulletinFactory.of(fragment).createSimpleBulletin(R.raw.ic_delete, actionMsg).show();
+                }
+                onDeleted.run();
+            }
+
+            @Override
+            public void onError(String message, int httpStatus) {
+                if (isDestroyed.getAsBoolean()) return;
+                BulletinFactory.of(fragment).createErrorBulletin(message != null ? message : "Operation failed.").show();
+            }
+        };
+        repo.runWithAdminToken(cb, token -> {
+            if (isSoftDelete) {
+                repo.exams.softDeleteExam(token, exam.id);
+            } else {
+                repo.exams.archiveExam(token, exam.id);
+            }
+            repo.postSuccess(cb, null);
+        });
     }
 
     private static void executeSafeDeleteExam(

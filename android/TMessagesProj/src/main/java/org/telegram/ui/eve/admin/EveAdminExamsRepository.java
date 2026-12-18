@@ -189,6 +189,98 @@ public final class EveAdminExamsRepository {
         return data != null ? data.optString("id", "") : "";
     }
 
+    public JSONObject createExamFullPayload(String token, JSONObject payload) throws EveBackendClient.BackendException {
+        JSONObject root = core.client.postJsonRoot("/api/exams", token, payload != null ? payload : new JSONObject());
+        core.invalidateExamAndTestCaches(null);
+        return root != null ? root.optJSONObject("data") : null;
+    }
+
+    public void updateExamFullPayload(String token, String examId, JSONObject payload) throws EveBackendClient.BackendException {
+        core.client.putJsonRoot("/api/exams/" + EveAdminRepoCore.encode(examId), token, payload != null ? payload : new JSONObject());
+        core.invalidateExamAndTestCaches(examId);
+    }
+
+    @SuppressWarnings("unchecked")
+    public List<EveAdminModels.ExamPresetItem> getCachedExamPresets() {
+        Object mem = core.parsedMemoryCache.get("parsed:exam_presets");
+        if (mem instanceof List<?>) {
+            return (List<EveAdminModels.ExamPresetItem>) mem;
+        }
+        String raw = core.getSwrJson("exam_presets");
+        if (raw.isEmpty()) return Collections.emptyList();
+        try {
+            List<EveAdminModels.ExamPresetItem> parsed =
+                    Collections.unmodifiableList(EveAdminModels.ExamPresetItem.parseList(new JSONArray(raw)));
+            core.parsedMemoryCache.put("parsed:exam_presets", parsed);
+            return parsed;
+        } catch (Throwable ignored) {
+            return Collections.emptyList();
+        }
+    }
+
+    public List<EveAdminModels.ExamPresetItem> fetchExamPresets(
+            String token,
+            @Nullable String region,
+            @Nullable String query) throws EveBackendClient.BackendException {
+        StringBuilder path = new StringBuilder("/api/admin/exam-presets");
+        String sep = "?";
+        if (region != null && !region.trim().isEmpty()) {
+            path.append(sep).append("region=").append(EveAdminRepoCore.encode(region.trim()));
+            sep = "&";
+        }
+        if (query != null && !query.trim().isEmpty()) {
+            path.append(sep).append("q=").append(EveAdminRepoCore.encode(query.trim()));
+        }
+        JSONObject root = core.client.getJsonRoot(path.toString(), token);
+        JSONArray arr = root != null ? root.optJSONArray("data") : null;
+        if (arr != null && (region == null || region.trim().isEmpty()) && (query == null || query.trim().isEmpty())) {
+            core.putSwrJson("exam_presets", arr.toString());
+        }
+        List<EveAdminModels.ExamPresetItem> parsed =
+                Collections.unmodifiableList(EveAdminModels.ExamPresetItem.parseList(arr));
+        if ((region == null || region.trim().isEmpty()) && (query == null || query.trim().isEmpty())) {
+            core.parsedMemoryCache.put("parsed:exam_presets", parsed);
+        }
+        return parsed;
+    }
+
+    public EveAdminModels.ExamPresetItem saveExamPreset(
+            String token,
+            @Nullable String presetId,
+            JSONObject payload) throws EveBackendClient.BackendException {
+        JSONObject root = (presetId == null || presetId.trim().isEmpty())
+                ? core.client.postJsonRoot("/api/admin/exam-presets", token, payload)
+                : core.client.putJsonRoot("/api/admin/exam-presets/" + EveAdminRepoCore.encode(presetId.trim()), token, payload);
+        core.parsedMemoryCache.remove("parsed:exam_presets");
+        JSONObject data = root != null ? root.optJSONObject("data") : null;
+        return EveAdminModels.ExamPresetItem.fromJson(data);
+    }
+
+    public JSONObject archiveExam(String token, String examId) throws EveBackendClient.BackendException {
+        JSONObject root = core.client.postJsonRoot("/api/exams/" + EveAdminRepoCore.encode(examId) + "/archive", token, new JSONObject());
+        core.invalidateExamAndTestCaches(examId);
+        return root != null ? root.optJSONObject("data") : null;
+    }
+
+    public JSONObject softDeleteExam(String token, String examId) throws EveBackendClient.BackendException {
+        JSONObject root = core.client.postJsonRoot("/api/exams/" + EveAdminRepoCore.encode(examId) + "/soft-delete", token, new JSONObject());
+        core.invalidateExamAndTestCaches(examId);
+        return root != null ? root.optJSONObject("data") : null;
+    }
+
+    public JSONObject restoreExam(String token, String examId, @Nullable String publishMode) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        if (publishMode != null && !publishMode.trim().isEmpty()) {
+            try {
+                payload.put("publishMode", publishMode.trim());
+            } catch (JSONException ignored) {
+            }
+        }
+        JSONObject root = core.client.postJsonRoot("/api/exams/" + EveAdminRepoCore.encode(examId) + "/restore", token, payload);
+        core.invalidateExamAndTestCaches(examId);
+        return root != null ? root.optJSONObject("data") : null;
+    }
+
     public void updateExamSettings(
             String token,
             String examId,

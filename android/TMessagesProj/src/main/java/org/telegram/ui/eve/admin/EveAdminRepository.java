@@ -654,6 +654,44 @@ public final class EveAdminRepository {
         exams.deleteExam(token, examId);
     }
 
+    public JSONObject createExamFullPayload(String token, JSONObject payload) throws EveBackendClient.BackendException {
+        return exams.createExamFullPayload(token, payload);
+    }
+
+    public void updateExamFullPayload(String token, String examId, JSONObject payload) throws EveBackendClient.BackendException {
+        exams.updateExamFullPayload(token, examId, payload);
+    }
+
+    public List<EveAdminModels.ExamPresetItem> getCachedExamPresets() {
+        return exams.getCachedExamPresets();
+    }
+
+    public List<EveAdminModels.ExamPresetItem> fetchExamPresets(
+            String token,
+            @Nullable String region,
+            @Nullable String query) throws EveBackendClient.BackendException {
+        return exams.fetchExamPresets(token, region, query);
+    }
+
+    public EveAdminModels.ExamPresetItem saveExamPreset(
+            String token,
+            @Nullable String presetId,
+            JSONObject payload) throws EveBackendClient.BackendException {
+        return exams.saveExamPreset(token, presetId, payload);
+    }
+
+    public JSONObject archiveExam(String token, String examId) throws EveBackendClient.BackendException {
+        return exams.archiveExam(token, examId);
+    }
+
+    public JSONObject softDeleteExam(String token, String examId) throws EveBackendClient.BackendException {
+        return exams.softDeleteExam(token, examId);
+    }
+
+    public JSONObject restoreExam(String token, String examId, @Nullable String publishMode) throws EveBackendClient.BackendException {
+        return exams.restoreExam(token, examId, publishMode);
+    }
+
     public JSONObject uploadExamAvatarImage(String token, String examId, byte[] imageBytes, String mimeType) throws EveBackendClient.BackendException {
         return exams.uploadExamAvatarImage(token, examId, imageBytes, mimeType, null);
     }

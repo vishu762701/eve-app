@@ -126,6 +126,7 @@ public class EveExamTestsFragment extends BaseFragment {
     private String errorMessage = "";
     private String searchQuery = "";
     private int testKindFilter = TEST_FILTER_ALL;
+    private final List<Integer> visibleTabFilters = new ArrayList<>();
     private boolean userPickedTab = false;
     private final EveAdminUiChrome.AutoSyncController autoSync = new EveAdminUiChrome.AutoSyncController(this::loadAll);
     private final EveAdminUiChrome.TransitionRefreshGate initialRefreshGate =
@@ -497,10 +498,9 @@ public class EveExamTestsFragment extends BaseFragment {
                 new String[] { "Full Mocks (0)", "Topic-Wise (0)", "PYQ (0)" },
                 0,
                 page -> {
-                    if (page == null) return;
-                    int nextFilter = page == 2
-                            ? TEST_FILTER_PYQ
-                            : (page == 1 ? TEST_FILTER_TOPIC : TEST_FILTER_FULL);
+                    if (page == null || visibleTabFilters.isEmpty()) return;
+                    if (page < 0 || page >= visibleTabFilters.size()) return;
+                    int nextFilter = visibleTabFilters.get(page);
                     if (testKindFilter != nextFilter) {
                         userPickedTab = true;
                         testKindFilter = nextFilter;
@@ -570,7 +570,9 @@ public class EveExamTestsFragment extends BaseFragment {
             searchItem.setSearchFieldHint("Search mock tests");
 
             SimpleActionBarMenuItem moreItem = menu.addItem(MENU_MORE, R.drawable.ic_ab_other, getResourceProvider());
-            moreItem.addSubItem(SUB_LEADERBOARD, R.drawable.msg_stats, LocaleController.getString(R.string.EveLeaderboard));
+            if (exam == null || exam.enableLeaderboard) {
+                moreItem.addSubItem(SUB_LEADERBOARD, R.drawable.msg_stats, LocaleController.getString(R.string.EveLeaderboard));
+            }
             moreItem.addSubItem(SUB_HISTORY, R.drawable.msg_recent, LocaleController.getString(R.string.EveResultHistory));
             moreItem.addSubItem(SUB_EXAM_INFO, R.drawable.msg_info, "Exam Info");
             if (exam != null && exam.hasSyllabus()) {
@@ -924,42 +926,67 @@ public class EveExamTestsFragment extends BaseFragment {
 
     private void applyFilter(String query) {
         searchQuery = query != null ? query.trim() : "";
+        boolean fullAllowed = exam == null || exam.enableFullTests;
+        boolean topicAllowed = exam == null || exam.enableTopicTests;
+        boolean pyqAllowed = exam == null || exam.enablePyqTests;
+
         int fullCount = 0;
         int topicCount = 0;
         int pyqCount = 0;
         for (EveExamModels.GeneratedTestSummary t : liveTests) {
             if (t == null) continue;
-            if (t.isPyq()) pyqCount++;
-            else if (t.isTopicWise()) topicCount++;
-            else fullCount++;
+            if (t.isPyq()) {
+                if (pyqAllowed) pyqCount++;
+            } else if (t.isTopicWise()) {
+                if (topicAllowed) topicCount++;
+            } else {
+                if (fullAllowed) fullCount++;
+            }
         }
-        if (testKindFilter == TEST_FILTER_ALL || !userPickedTab) {
-            if (fullCount > 0) {
+
+        visibleTabFilters.clear();
+        List<String> tabLabels = new ArrayList<>(3);
+        if (fullAllowed) {
+            visibleTabFilters.add(TEST_FILTER_FULL);
+            tabLabels.add("Full Mocks (" + fullCount + ")");
+        }
+        if (topicAllowed) {
+            visibleTabFilters.add(TEST_FILTER_TOPIC);
+            tabLabels.add("Topic-Wise (" + topicCount + ")");
+        }
+        if (pyqAllowed) {
+            visibleTabFilters.add(TEST_FILTER_PYQ);
+            tabLabels.add("PYQ (" + pyqCount + ")");
+        }
+
+        if (visibleTabFilters.isEmpty()) {
+            testKindFilter = TEST_FILTER_ALL;
+        } else if (!visibleTabFilters.contains(testKindFilter) || !userPickedTab) {
+            if (fullAllowed && (fullCount > 0 || (!topicAllowed && !pyqAllowed) || (topicCount == 0 && pyqCount == 0))) {
                 testKindFilter = TEST_FILTER_FULL;
-            } else if (topicCount > 0) {
+            } else if (topicAllowed && (topicCount > 0 || !pyqAllowed)) {
                 testKindFilter = TEST_FILTER_TOPIC;
-            } else if (pyqCount > 0) {
+            } else if (pyqAllowed) {
                 testKindFilter = TEST_FILTER_PYQ;
             } else {
-                testKindFilter = TEST_FILTER_FULL;
+                testKindFilter = visibleTabFilters.get(0);
             }
         }
 
         if (pinnedTabs != null) {
-            pinnedTabs.tabsContainer.setVisibility(View.VISIBLE);
-            if (chrome != null) {
-                chrome.setExtraTopInsetPx(dp(EveAdminUiChrome.TABS_BAR_HEIGHT_DP));
+            if (visibleTabFilters.size() <= 1 && visibleTabFilters.isEmpty()) {
+                pinnedTabs.tabsContainer.setVisibility(View.GONE);
+                if (chrome != null) {
+                    chrome.setExtraTopInsetPx(0);
+                }
+            } else {
+                pinnedTabs.tabsContainer.setVisibility(View.VISIBLE);
+                if (chrome != null) {
+                    chrome.setExtraTopInsetPx(dp(EveAdminUiChrome.TABS_BAR_HEIGHT_DP));
+                }
+                int selectedTab = Math.max(0, visibleTabFilters.indexOf(testKindFilter));
+                pinnedTabs.setTabs(tabLabels.toArray(new String[0]), selectedTab);
             }
-            int selectedTab = testKindFilter == TEST_FILTER_PYQ
-                    ? 2
-                    : (testKindFilter == TEST_FILTER_TOPIC ? 1 : 0);
-            pinnedTabs.setTabs(
-                    new String[] {
-                            "Full Mocks (" + fullCount + ")",
-                            "Topic-Wise (" + topicCount + ")",
-                            "PYQ (" + pyqCount + ")"
-                    },
-                    selectedTab);
         }
 
         filteredTests.clear();
@@ -1022,7 +1049,12 @@ public class EveExamTestsFragment extends BaseFragment {
             return;
         }
 
-        if (searchQuery.isEmpty() && leaderboardBundle != null) {
+        if (visibleTabFilters.isEmpty()) {
+            items.add(UItem.asShadow("All test modules are currently disabled for this exam."));
+            return;
+        }
+
+        if (searchQuery.isEmpty() && leaderboardBundle != null && exam.enableLeaderboard) {
             LeaderboardPreviewMeta previewMeta = buildLeaderboardPreviewMeta(leaderboardBundle, currentUid);
             items.add(LeaderboardPreviewFactory.of(ID_LEADERBOARD_PREVIEW, previewMeta));
         }
@@ -1137,6 +1169,10 @@ public class EveExamTestsFragment extends BaseFragment {
     }
 
     private void openExamLeaderboard() {
+        if (exam != null && !exam.enableLeaderboard) {
+            BulletinFactory.of(this).createErrorBulletin("Leaderboard is disabled for this exam.").show();
+            return;
+        }
         String target = exam != null && !exam.id.isEmpty() ? exam.id : "overall";
         String lbTitle = exam != null && !exam.examName.isEmpty() ? exam.examName : LocaleController.getString(R.string.EveLeaderboard);
         EveAdminUiChrome.safePresentFragment(this, new EveLeaderboardFragment(target, lbTitle));
@@ -1371,10 +1407,31 @@ public class EveExamTestsFragment extends BaseFragment {
         if (activity == null || exam == null) return;
         StringBuilder sb = new StringBuilder();
         sb.append(LocaleController.getString(R.string.EveCategory)).append(": ").append(exam.category).append("\n");
-        sb.append(LocaleController.getString(R.string.EveTimeLimit)).append(": ").append(exam.timeLimitMinutes).append(" min\n");
-        sb.append(LocaleController.getString(R.string.EveQuestionsPerTest)).append(": ").append(exam.questionCount).append("\n");
+        sb.append(LocaleController.getString(R.string.EveTimeLimit)).append(": ").append(exam.timeLimitMinutes).append(" min");
+        if (exam.omrFifthOptionEnabled && exam.extraMinutesForE > 0) {
+            sb.append(" (+").append(exam.extraMinutesForE).append("m Option E)");
+        }
+        sb.append("\n");
+        sb.append(LocaleController.getString(R.string.EveQuestionsPerTest)).append(": ").append(exam.questionCount)
+                .append(" (Total Marks: ").append(org.telegram.ui.eve.admin.EveAdminModels.MarkingRules.formatCompactNumber(exam.totalMarks)).append(")\n");
         sb.append(LocaleController.getString(R.string.EveNegativeMarking)).append(": ").append(exam.negativeMarkingText).append("\n");
-        sb.append("Live Mock Tests: ").append(liveTests.size());
+        if (exam.omrFifthOptionEnabled) {
+            sb.append("OMR 5th Option (Option E): Active (Blank penalty: ")
+                    .append(exam.blankPenaltyText)
+                    .append(", >").append(org.telegram.ui.eve.admin.EveAdminModels.MarkingRules.formatCompactNumber(exam.disqualifyBlankPct))
+                    .append("% unmarked disqualifies)\n");
+        }
+        if ("premium".equalsIgnoreCase(exam.accessRule)) {
+            sb.append("Access: EVE Premium Required\n");
+        } else if ("first_n_free".equalsIgnoreCase(exam.accessRule)) {
+            sb.append("Access: First ").append(Math.max(1, exam.freeMockLimit)).append(" Mock Test(s) Free\n");
+        } else {
+            sb.append("Access: Free for All\n");
+        }
+        if (!TextUtils.isEmpty(exam.targetExamDate)) {
+            sb.append("Target Exam Date: ").append(exam.targetExamDate).append("\n");
+        }
+        sb.append("Live Mock Tests: ").append(Math.max(liveTests.size(), exam.liveTestCount));
         if (!TextUtils.isEmpty(exam.nextTestLabel)) {
             sb.append("\nLatest Test: ").append(exam.nextTestLabel);
         }
@@ -1565,13 +1622,15 @@ public class EveExamTestsFragment extends BaseFragment {
         });
         sheetContainer.addView(startCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48));
 
-        BottomSheet.BottomSheetCell leaderboardCell = new BottomSheet.BottomSheetCell(activity, 0, rp);
-        leaderboardCell.setTextAndIcon(LocaleController.getString(R.string.EveLeaderboard), R.drawable.msg_stats);
-        leaderboardCell.setOnClickListener(v -> {
-            sheet.dismiss();
-            EveAdminUiChrome.safePresentFragment(this, new EveLeaderboardFragment(attemptKey, selected.getDisplayTitle()));
-        });
-        sheetContainer.addView(leaderboardCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48));
+        if (exam == null || exam.enableLeaderboard) {
+            BottomSheet.BottomSheetCell leaderboardCell = new BottomSheet.BottomSheetCell(activity, 0, rp);
+            leaderboardCell.setTextAndIcon(LocaleController.getString(R.string.EveLeaderboard), R.drawable.msg_stats);
+            leaderboardCell.setOnClickListener(v -> {
+                sheet.dismiss();
+                EveAdminUiChrome.safePresentFragment(this, new EveLeaderboardFragment(attemptKey, selected.getDisplayTitle()));
+            });
+            sheetContainer.addView(leaderboardCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48));
+        }
 
         BottomSheet.BottomSheetCell cancelCell = new BottomSheet.BottomSheetCell(activity, 0, rp);
         cancelCell.setTextAndIcon(LocaleController.getString(R.string.Cancel), R.drawable.msg_close);

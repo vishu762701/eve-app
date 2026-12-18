@@ -944,12 +944,26 @@ public class EveAdminChromeT7Test {
             cloneFrag.onFragmentDestroy();
         }
 
-        assertEquals(5, EveAdminExamEditorFragment.INDIAN_PRESETS.size());
+        // Server-driven ExamPresetItem replaces legacy hardcoded INDIAN_PRESETS
+        java.util.Map<String, Double> rasPresetCutoffs = new java.util.LinkedHashMap<>();
+        rasPresetCutoffs.put("General", 100.0);
+        rasPresetCutoffs.put("OBC (NCL)", 98.0);
+        rasPresetCutoffs.put("MBC (NCL)", 94.0);
+        rasPresetCutoffs.put("PwD", 72.0);
+        EveAdminModels.MarkingRules rasRules = new EveAdminModels.MarkingRules(
+                200, 150, 4, 3, 1, 3, "1/3", true, 0, 1, "0", 1, 3, "1/3", 10.0, 10);
+        EveAdminModels.ExamPresetItem rasPreset = new EveAdminModels.ExamPresetItem(
+                "preset-ras", "rpsc-ras-pre", "RPSC RAS Pre", "Rajasthan", "rajasthan",
+                false, 180, 150, "1/3", "bilingual", "", -1,
+                "https://rpsc.rajasthan.gov.in/", "2026-01-15", false,
+                rasRules, java.util.Collections.emptyList(), rasPresetCutoffs, 2024,
+                rasPresetCutoffs, java.util.Collections.emptyList());
+
         EveAdminExamEditorFragment createFrag = EveAdminExamEditorFragment.forCreateExam(null);
         try {
             createFrag.createSimpleActionBar(context);
             assertNotNull(createFrag.createView(context));
-            createFrag.applyPreset(0); // RPSC
+            createFrag.applyExamPreset(rasPreset);
             java.lang.reflect.Field minF = EveAdminExamEditorFragment.class.getDeclaredField("minutesInput");
             java.lang.reflect.Field cntF = EveAdminExamEditorFragment.class.getDeclaredField("countInput");
             java.lang.reflect.Field negF = EveAdminExamEditorFragment.class.getDeclaredField("selectedNeg");

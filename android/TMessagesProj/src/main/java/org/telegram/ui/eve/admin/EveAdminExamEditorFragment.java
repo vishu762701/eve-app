@@ -3,7 +3,12 @@ package org.telegram.ui.eve.admin;
 import static org.telegram.messenger.AndroidUtilities.dp;
 
 import android.app.Activity;
+import android.app.DatePickerDialog;
 import android.content.Context;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.net.Uri;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextUtils;
@@ -19,12 +24,19 @@ import android.widget.TextView;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
 import org.telegram.messenger.AndroidUtilities;
+import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.R;
+import org.telegram.messenger.UserConfig;
 import org.telegram.ui.ActionBar.ActionBar;
+import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
 import org.telegram.ui.ActionBar.Theme;
+import org.telegram.ui.Components.AvatarDrawable;
+import org.telegram.ui.Components.BackupImageView;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.EditTextBoldCursor;
 import org.telegram.ui.Components.EditTextEmoji;
@@ -37,17 +49,27 @@ import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalRecyclerView;
 import org.telegram.ui.SettingsActivity;
+import org.telegram.ui.eve.storage.EveStorage;
 
 import java.util.ArrayList;
+import java.util.Calendar;
+import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
 /**
- * Full-screen Telegram-native Exam & Sub-Exam Editor modeled on ChannelEditActivity.
- * Supports Create Exam, Edit Exam Settings, and Create Sub-Exam with Outlined fields,
- * emoji-capable exam titles, inline validation, ActionBar checkmark + spinner,
- * keyboard auto-focus, Discard Changes guard, and BulletinFactory feedback.
+ * Full-screen Telegram-native Exam & Sub-Exam Editor (Pack 5A Full Parity).
+ * Supports Create Exam, Edit Exam, Create Sub-Exam (inheriting all parent defaults),
+ * and Clone Exam with:
+ * - Searchable Server-Driven India & Rajasthan Presets & 1-Tap Atomic Bundles
+ * - Inline DP / Telegram Emoji Avatar picker (works during both Create and Edit)
+ * - Exact Rational Marking + OMR 5th-Option Engine (omr_fifth_option_*) & Live Simulator
+ * - Collapsible Sections Builder (optional), Syllabus PDF/URL/Outline, Optional Target Exam Date
+ * - Access Rules (free | premium | first_n_free) & Independent Module Toggles
+ * - Extensible Keyed Cutoffs (Off | Manual | Smart Auto) + Optional Official PY Cutoffs + Year
+ * - Hard Blocker vs Option-A Soft Publish Readiness Confirmation + Local Draft Persistence
  */
 public class EveAdminExamEditorFragment extends BaseFragment {
 
@@ -57,69 +79,50 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     public static final int MODE_CLONE_EXAM = 3;
 
     private static final int MENU_SAVE = 1;
+    private static final int REQ_PICK_SYLLABUS_PDF = 6402;
+    private static final int MAX_SYLLABUS_PDF_BYTES = 18 * 1024 * 1024;
 
     private static final int ID_PRESETS_CARD = 100;
+    private static final int ID_BROWSE_PRESETS = 105;
+    private static final int ID_CLEAR_BUNDLE = 106;
     private static final int ID_IDENTITY_CARD = 101;
-    private static final int ID_RULES_CARD = 102;
-    private static final int ID_PUBLISH_MODE = 201;
-    private static final int ID_LANGUAGE_MODE = 202;
-    private static final int ID_CUTOFF_MODE = 301;
-    private static final int ID_CUTOFF_CARD = 302;
-    private static final int ID_PROMPT_CARD = 501;
-    private static final int ID_LIVE_SUMMARY_CARD = 601;
+    private static final int ID_PICK_AVATAR = 102;
+    private static final int ID_RULES_CARD = 103;
+    private static final int ID_LIVE_SIMULATOR_CARD = 104;
 
-    private static final String[] NEG_PRESETS = new String[] { "0", "0.25", "1/3", "0.5", "Custom" };
-    private static final String[] CUTOFF_CATS = new String[] { "General", "OBC", "SC", "ST", "EWS" };
+    private static final int ID_SECTION_TOGGLE = 200;
+    private static final int ID_SECTION_ADD = 201;
+    private static final int ID_SECTION_ROW_BASE = 220;
 
-    public static final class ExamPreset {
-        public final String label;
-        public final String category;
-        public final int minutes;
-        public final int questionCount;
-        public final String negText;
-        public final String language;
-        public final Map<String, Double> cutoffs;
+    private static final int ID_SYLLABUS_TOGGLE = 300;
+    private static final int ID_SYLLABUS_PDF = 301;
+    private static final int ID_TARGET_DATE = 302;
+    private static final int ID_SYLLABUS_CARD = 303;
 
-        public ExamPreset(
-                String label,
-                String category,
-                int minutes,
-                int questionCount,
-                String negText,
-                String language,
-                Map<String, Double> cutoffs) {
-            this.label = label;
-            this.category = category;
-            this.minutes = minutes;
-            this.questionCount = questionCount;
-            this.negText = negText;
-            this.language = language;
-            this.cutoffs = cutoffs != null ? java.util.Collections.unmodifiableMap(new LinkedHashMap<>(cutoffs)) : java.util.Collections.emptyMap();
-        }
-    }
+    private static final int ID_PUBLISH_MODE = 400;
+    private static final int ID_LANGUAGE_MODE = 401;
+    private static final int ID_ACCESS_RULE = 402;
+    private static final int ID_FREE_LIMIT_CARD = 403;
+    private static final int ID_MOD_FULL = 410;
+    private static final int ID_MOD_TOPIC = 411;
+    private static final int ID_MOD_PYQ = 412;
+    private static final int ID_MOD_LEADERBOARD = 413;
 
-    public static final java.util.List<ExamPreset> INDIAN_PRESETS;
-    static {
-        java.util.List<ExamPreset> list = new ArrayList<>();
-        Map<String, Double> rpsc = new LinkedHashMap<>();
-        rpsc.put("General", 65.0); rpsc.put("OBC", 62.0); rpsc.put("SC", 52.0); rpsc.put("ST", 48.0); rpsc.put("EWS", 60.0);
-        list.add(new ExamPreset("RPSC", "RPSC", 180, 150, "1/3", "bilingual", rpsc));
+    private static final int ID_CUTOFFS_TOGGLE = 500;
+    private static final int ID_CUTOFF_MODE = 501;
+    private static final int ID_CUTOFF_CARD = 502;
+    private static final int ID_CUTOFF_ADD_CAT = 503;
+    private static final int ID_OFFICIAL_CUTOFFS_TOGGLE = 504;
+    private static final int ID_OFFICIAL_CUTOFFS_CARD = 505;
 
-        Map<String, Double> ssc = new LinkedHashMap<>();
-        ssc.put("General", 72.0); ssc.put("OBC", 68.0); ssc.put("SC", 58.0); ssc.put("ST", 54.0); ssc.put("EWS", 68.0);
-        list.add(new ExamPreset("SSC", "SSC", 60, 100, "0.25", "bilingual", ssc));
+    private static final int ID_PROMPT_TOGGLE = 600;
+    private static final int ID_PROMPT_CARD = 601;
 
-        Map<String, Double> upsc = new LinkedHashMap<>();
-        upsc.put("General", 55.0); upsc.put("OBC", 52.0); upsc.put("SC", 45.0); upsc.put("ST", 42.0); upsc.put("EWS", 50.0);
-        list.add(new ExamPreset("UPSC", "UPSC", 120, 100, "1/3", "bilingual", upsc));
-
-        Map<String, Double> reet = new LinkedHashMap<>();
-        reet.put("General", 60.0); reet.put("OBC", 55.0); reet.put("SC", 55.0); reet.put("ST", 55.0); reet.put("EWS", 55.0);
-        list.add(new ExamPreset("REET", "Teaching", 150, 150, "0", "bilingual", reet));
-
-        list.add(new ExamPreset("Quick Mock", "Practice", 20, 25, "0.25", "bilingual", null));
-        INDIAN_PRESETS = java.util.Collections.unmodifiableList(list);
-    }
+    private static final String[] NEG_PRESETS = new String[] { "0", "1/3", "0.25", "1/5", "0.5", "Custom" };
+    private static final String[] BLANK_PRESETS = new String[] { "0", "1/3", "0.25", "1/5", "Custom" };
+    private static final String[] CUTOFF_CATS = new String[] {
+            "General", "EWS", "OBC (NCL)", "MBC (NCL)", "SC", "ST", "PwD"
+    };
 
     public static final class ExamFormValidation {
         public String nameError = "";
@@ -177,20 +180,29 @@ public class EveAdminExamEditorFragment extends BaseFragment {
 
     private UniversalRecyclerView listView;
     @Nullable private EveAdminUiChrome.DoneButtonHandle doneButton;
+    @Nullable private EveTelegramAvatarPicker avatarPicker;
 
-    // Form cards & inputs
+    // Presets (Server-driven)
+    private List<EveAdminModels.ExamPresetItem> serverPresets = new ArrayList<>();
     @Nullable private LinearLayout presetsCard;
+    @Nullable private LinearLayout presetsChipRow;
     @Nullable private TextView presetsHeaderView;
-    private final TextView[] presetChipViews = new TextView[INDIAN_PRESETS.size()];
-    private int selectedPresetIndex = -1;
+    @Nullable private EveAdminModels.ExamPresetItem appliedPreset;
+    private String selectedPresetSlug = "";
+    private final List<EveAdminModels.PresetSubExamBlueprint> activeBundleSubExams = new ArrayList<>();
 
+    // Identity + Avatar
     private LinearLayout identityCard;
+    @Nullable private BackupImageView avatarPreviewView;
+    @Nullable private AvatarDrawable avatarDrawable;
+    @Nullable private TextView avatarHintView;
     private OutlineTextContainerView nameOutline;
     private EditTextEmoji nameInput;
     private TextView nameErrorView;
     @Nullable private OutlineTextContainerView categoryOutline;
     @Nullable private EditTextBoldCursor categoryInput;
 
+    // Marking Rules & OMR 5th-Option
     private LinearLayout rulesCard;
     private OutlineTextContainerView minutesOutline;
     private EditTextBoldCursor minutesInput;
@@ -198,44 +210,132 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     private OutlineTextContainerView countOutline;
     private EditTextBoldCursor countInput;
     private TextView countErrorView;
+    private OutlineTextContainerView totalMarksOutline;
+    private EditTextBoldCursor totalMarksInput;
+    private TextView totalMarksErrorView;
+
     private TextView negLabelView;
     private final TextView[] negChipViews = new TextView[NEG_PRESETS.length];
     private OutlineTextContainerView customNegOutline;
     private EditTextBoldCursor customNegInput;
     private TextView negErrorView;
 
-    @Nullable private LinearLayout cutoffsCard;
-    private final OutlineTextContainerView[] cutoffOutlines = new OutlineTextContainerView[CUTOFF_CATS.length];
-    private final EditTextBoldCursor[] cutoffInputs = new EditTextBoldCursor[CUTOFF_CATS.length];
-    @Nullable private TextView cutoffErrorView;
-    @Nullable private TextView cutoffSanityHintView;
-
-    @Nullable private LinearLayout promptCard;
-    @Nullable private OutlineTextContainerView promptOutline;
-    @Nullable private EditTextBoldCursor promptInput;
+    private TextView omrToggleTitleView;
+    private org.telegram.ui.Cells.TextCheckCell omrToggleCell;
+    private LinearLayout omrContainer;
+    private TextView blankLabelView;
+    private final TextView[] blankChipViews = new TextView[BLANK_PRESETS.length];
+    private OutlineTextContainerView customBlankOutline;
+    private EditTextBoldCursor customBlankInput;
+    private OutlineTextContainerView disqualifyPctOutline;
+    private EditTextBoldCursor disqualifyPctInput;
+    private OutlineTextContainerView extraMinutesOutline;
+    private EditTextBoldCursor extraMinutesInput;
+    private TextView omrErrorView;
 
     @Nullable private LinearLayout liveSummaryCard;
     @Nullable private TextView liveSummaryTitleView;
     @Nullable private TextView liveSummaryTextView;
 
-    // State
+    // Syllabus + Target Date
+    @Nullable private LinearLayout syllabusCard;
+    @Nullable private OutlineTextContainerView syllabusUrlOutline;
+    @Nullable private EditTextBoldCursor syllabusUrlInput;
+    @Nullable private OutlineTextContainerView syllabusOutlineBox;
+    @Nullable private EditTextBoldCursor syllabusOutlineInput;
+
+    // Access / Free mock limit
+    @Nullable private LinearLayout freeLimitCard;
+    @Nullable private OutlineTextContainerView freeLimitOutline;
+    @Nullable private EditTextBoldCursor freeLimitInput;
+
+    // Cutoffs (Manual + Auto + Official PY)
+    private final List<String> cutoffCategories = new ArrayList<>();
+    @Nullable private LinearLayout cutoffsCard;
+    private final Map<String, OutlineTextContainerView> manualCutoffOutlines = new LinkedHashMap<>();
+    private final Map<String, EditTextBoldCursor> manualCutoffInputs = new LinkedHashMap<>();
+    @Nullable private OutlineTextContainerView minSampleOutline;
+    @Nullable private EditTextBoldCursor minSampleInput;
+    @Nullable private TextView cutoffErrorView;
+    @Nullable private TextView cutoffSanityHintView;
+
+    @Nullable private LinearLayout officialCutoffsCard;
+    @Nullable private OutlineTextContainerView officialYearOutline;
+    @Nullable private EditTextBoldCursor officialYearInput;
+    private final Map<String, OutlineTextContainerView> officialCutoffOutlines = new LinkedHashMap<>();
+    private final Map<String, EditTextBoldCursor> officialCutoffInputs = new LinkedHashMap<>();
+    @Nullable private TextView officialCutoffErrorView;
+
+    // Generation Prompt Notes (always non-null after createView for reflection compatibility)
+    @Nullable private LinearLayout promptCard;
+    @Nullable private OutlineTextContainerView promptOutline;
+    @Nullable private EditTextBoldCursor promptInput;
+
+    // Form State (preserving reflected field names: initialName, selectedLanguage, selectedNeg)
     private String initialName = "";
     private String initialCategory = "SSC";
     private String initialMinutes = "60";
     private String initialCount = "25";
+    private String initialTotalMarks = "25";
     private String initialNeg = "0.25";
     private String selectedNeg = "0.25";
     private boolean customNegVisible = false;
+
+    private boolean omrFifthOptionEnabled = false;
+    private String initialBlank = "0";
+    private String selectedBlank = "0";
+    private boolean customBlankVisible = false;
+    private String initialDisqualifyPct = "10";
+    private String initialExtraMinE = "0";
+
     private String initialPublishMode = "live";
     private String selectedPublishMode = "live";
     private String initialLanguage = "bilingual";
     private String selectedLanguage = "bilingual";
-    private boolean initialManualCutoff = false;
-    private boolean manualCutoffEnabled = false;
+
+    private String accessRule = "free";
+    private String initialFreeLimit = "2";
+    private boolean enableFullTests = true;
+    private boolean enableTopicTests = true;
+    private boolean enablePyqTests = true;
+    private boolean enableLeaderboard = true;
+
+    private String targetExamDate = "";
+    private String initialSyllabusUrl = "";
+    private String initialSyllabusFileName = "";
+    private String initialSyllabusOutline = "";
+    @Nullable private byte[] pendingSyllabusBytes;
+    private String pendingSyllabusFileName = "";
+    private boolean clearPendingSyllabus = false;
+
+    private String avatarUrl = "";
+    private String avatarEmoji = "";
+    private int avatarColor = -1;
+    @Nullable private byte[] pendingAvatarBytes;
+    private String pendingAvatarMime = "image/jpeg";
+    private String pendingAvatarEmojiDescriptor = "";
+    private boolean pendingAvatarRemoved = false;
+
+    private final List<EveAdminModels.ExamSectionItem> sections = new ArrayList<>();
+
+    private String cutoffMode = "off"; // off | manual | auto
+    private String initialMinSample = "30";
+    private final Map<String, String> initialManualCutoffStrings = new LinkedHashMap<>();
+    private String initialOfficialYear = "";
+    private final Map<String, String> initialOfficialCutoffStrings = new LinkedHashMap<>();
+
+    // Collapsible sections
+    private boolean expandSections = false;
+    private boolean expandSyllabus = false;
+    private boolean expandCutoffs = false;
+    private boolean expandOfficialCutoffs = false;
+    private boolean expandPromptNotes = false;
 
     private boolean saving = false;
     private boolean destroyed = false;
     private boolean autoFocusTriggered = false;
+    private boolean draftPromptChecked = false;
+    private boolean suppressDraftSave = false;
 
     private EveAdminExamEditorFragment(
             int mode,
@@ -250,57 +350,159 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     }
 
     private void initInitialValues() {
-        if (mode == MODE_EDIT_EXAM && existing != null) {
-            initialName = existing.examName != null ? existing.examName : "";
-            initialCategory = !TextUtils.isEmpty(existing.category) ? existing.category : "SSC";
-            initialMinutes = String.valueOf(existing.timeLimitMinutes > 0 ? existing.timeLimitMinutes : 60);
-            initialCount = String.valueOf(existing.questionCount > 0 ? existing.questionCount : 25);
-            initialNeg = !TextUtils.isEmpty(existing.negativeMarkingText) ? existing.negativeMarkingText : "0.25";
-            initialPublishMode = EveAdminDialogUi.normalizePublishMode(existing.publishMode);
-            String lang = !TextUtils.isEmpty(existing.aiLanguage)
-                    ? existing.aiLanguage.trim().toLowerCase(Locale.US)
-                    : "bilingual";
-            initialLanguage = ("english".equals(lang) || "hindi".equals(lang) || "bilingual".equals(lang))
-                    ? lang
-                    : "bilingual";
-            initialManualCutoff = !existing.cutoffs.isEmpty();
-        } else if (mode == MODE_CLONE_EXAM && existing != null) {
-            String baseName = existing.examName != null ? existing.examName.trim() : "Exam";
-            initialName = baseName.isEmpty() ? "Exam (Copy)" : (baseName + " (Copy)");
-            initialCategory = !TextUtils.isEmpty(existing.category) ? existing.category : "SSC";
-            initialMinutes = String.valueOf(existing.timeLimitMinutes > 0 ? existing.timeLimitMinutes : 60);
-            initialCount = String.valueOf(existing.questionCount > 0 ? existing.questionCount : 25);
-            initialNeg = !TextUtils.isEmpty(existing.negativeMarkingText) ? existing.negativeMarkingText : "0.25";
-            String normMode = EveAdminDialogUi.normalizePublishMode(existing.publishMode);
-            initialPublishMode = "archived".equals(normMode) ? "draft" : normMode;
-            initialLanguage = "bilingual";
-            initialManualCutoff = !existing.cutoffs.isEmpty();
+        cutoffCategories.clear();
+        cutoffCategories.addAll(EveAdminExamEditorHelper.STANDARD_CUTOFF_CATEGORIES);
+
+        final EveAdminModels.AdminExamItem seed;
+        if ((mode == MODE_EDIT_EXAM || mode == MODE_CLONE_EXAM) && existing != null) {
+            seed = existing;
         } else if (mode == MODE_CREATE_SUB_EXAM && parentExam != null) {
-            initialName = "";
-            initialCategory = !TextUtils.isEmpty(parentExam.category) ? parentExam.category : "SSC";
-            initialMinutes = String.valueOf(parentExam.timeLimitMinutes > 0 ? parentExam.timeLimitMinutes : 60);
-            initialCount = String.valueOf(parentExam.questionCount > 0 ? parentExam.questionCount : 25);
-            initialNeg = !TextUtils.isEmpty(parentExam.negativeMarkingText) ? parentExam.negativeMarkingText : "0.25";
-            initialPublishMode = "live";
-            initialLanguage = !TextUtils.isEmpty(parentExam.aiLanguage) ? parentExam.aiLanguage : "bilingual";
+            seed = parentExam;
+        } else {
+            seed = null;
+        }
+
+        if (seed != null) {
+            if (mode == MODE_EDIT_EXAM) {
+                initialName = seed.examName != null ? seed.examName : "";
+                initialPublishMode = EveAdminDialogUi.normalizePublishMode(seed.publishMode);
+                avatarUrl = seed.avatarUrl != null ? seed.avatarUrl : "";
+                initialSyllabusFileName = seed.syllabusFileName != null ? seed.syllabusFileName : "";
+            } else if (mode == MODE_CLONE_EXAM) {
+                String baseName = seed.examName != null ? seed.examName.trim() : "Exam";
+                initialName = baseName.isEmpty() ? "Exam (Copy)" : (baseName + " (Copy)");
+                String normMode = EveAdminDialogUi.normalizePublishMode(seed.publishMode);
+                initialPublishMode = "archived".equals(normMode) ? "draft" : normMode;
+            } else {
+                // MODE_CREATE_SUB_EXAM: empty name, full parent defaults inherited and freely editable!
+                initialName = "";
+                initialPublishMode = "live";
+            }
+
+            initialCategory = !TextUtils.isEmpty(seed.category) ? seed.category : "SSC";
+            initialMinutes = String.valueOf(seed.timeLimitMinutes > 0 ? seed.timeLimitMinutes : 60);
+            initialCount = String.valueOf(seed.questionCount > 0 ? seed.questionCount : 25);
+            initialNeg = !TextUtils.isEmpty(seed.negativeMarkingText) ? seed.negativeMarkingText : "0";
+            String lang = !TextUtils.isEmpty(seed.aiLanguage)
+                    ? seed.aiLanguage.trim().toLowerCase(Locale.US)
+                    : "bilingual";
+            initialLanguage = (mode == MODE_CLONE_EXAM)
+                    ? "bilingual"
+                    : (("english".equals(lang) || "hindi".equals(lang) || "bilingual".equals(lang)) ? lang : "bilingual");
+
+            avatarEmoji = seed.avatarEmoji != null ? seed.avatarEmoji : "";
+            avatarColor = seed.avatarColor;
+            initialSyllabusUrl = seed.syllabusUrl != null ? seed.syllabusUrl : "";
+            initialSyllabusOutline = seed.syllabusOutline != null ? seed.syllabusOutline : "";
+            targetExamDate = seed.targetExamDate != null ? seed.targetExamDate : "";
+            accessRule = !TextUtils.isEmpty(seed.accessRule) ? seed.accessRule : "free";
+            initialFreeLimit = seed.freeMockLimit > 0 ? String.valueOf(seed.freeMockLimit) : "2";
+            enableFullTests = seed.enableFullTests;
+            enableTopicTests = seed.enableTopicTests;
+            enablePyqTests = seed.enablePyqTests;
+            enableLeaderboard = seed.enableLeaderboard;
+
+            EveAdminModels.MarkingRules mr = seed.markingRules;
+            if (mr != null) {
+                initialTotalMarks = EveAdminModels.MarkingRules.formatCompactNumber(mr.totalMarks);
+                initialNeg = !TextUtils.isEmpty(mr.wrongPenaltyText) ? mr.wrongPenaltyText : initialNeg;
+                omrFifthOptionEnabled = mr.omrFifthOptionEnabled;
+                initialBlank = !TextUtils.isEmpty(mr.blankPenaltyText) ? mr.blankPenaltyText : "0";
+                initialDisqualifyPct = EveAdminModels.MarkingRules.formatCompactNumber(mr.disqualifyBlankPct);
+                initialExtraMinE = String.valueOf(Math.max(0, mr.extraMinutesForE));
+            } else {
+                initialTotalMarks = initialCount;
+            }
+
+            if (seed.sections != null && !seed.sections.isEmpty()) {
+                sections.addAll(seed.sections);
+                expandSections = true;
+            }
+
+            String cMode = !TextUtils.isEmpty(seed.cutoffMode) ? seed.cutoffMode.trim().toLowerCase(Locale.US) : "";
+            if ("manual".equals(cMode) || "auto".equals(cMode) || "off".equals(cMode)) {
+                cutoffMode = cMode;
+            } else {
+                cutoffMode = !seed.cutoffs.isEmpty() ? "manual" : "off";
+            }
+            initialMinSample = String.valueOf(seed.autoCutoffMinSample >= 5 ? seed.autoCutoffMinSample : 30);
+
+            if (seed.cutoffs != null && !seed.cutoffs.isEmpty()) {
+                populateCutoffStrings(seed.cutoffs, initialManualCutoffStrings);
+                if ("manual".equals(cutoffMode)) {
+                    expandCutoffs = true;
+                }
+            }
+            if (seed.officialCutoffYear > 0) {
+                initialOfficialYear = String.valueOf(seed.officialCutoffYear);
+                expandOfficialCutoffs = true;
+            }
+            if (seed.officialCutoffs != null && !seed.officialCutoffs.isEmpty()) {
+                populateCutoffStrings(seed.officialCutoffs, initialOfficialCutoffStrings);
+                expandOfficialCutoffs = true;
+            }
+            if (!initialSyllabusUrl.isEmpty() || !initialSyllabusFileName.isEmpty()
+                    || !initialSyllabusOutline.isEmpty() || !targetExamDate.isEmpty()) {
+                expandSyllabus = true;
+            }
         } else {
             initialName = "";
             initialCategory = "SSC";
             initialMinutes = "60";
             initialCount = "25";
+            initialTotalMarks = "25";
             initialNeg = "0.25";
             initialPublishMode = "live";
             initialLanguage = "bilingual";
+            omrFifthOptionEnabled = false;
+            initialBlank = "0";
+            initialDisqualifyPct = "10";
+            initialExtraMinE = "0";
+            cutoffMode = "off";
+            initialMinSample = "30";
         }
+
         selectedNeg = initialNeg;
-        customNegVisible = !isPresetNegValue(initialNeg);
+        customNegVisible = !isPresetValue(NEG_PRESETS, initialNeg);
+        selectedBlank = initialBlank;
+        customBlankVisible = !isPresetValue(BLANK_PRESETS, initialBlank);
         selectedPublishMode = initialPublishMode;
         selectedLanguage = initialLanguage;
-        manualCutoffEnabled = initialManualCutoff;
     }
 
-    private static boolean isPresetNegValue(@Nullable String val) {
-        return "0".equals(val) || "0.25".equals(val) || "1/3".equals(val) || "0.5".equals(val);
+    private void populateCutoffStrings(
+            @NonNull Map<String, Double> source,
+            @NonNull Map<String, String> dest) {
+        for (Map.Entry<String, Double> entry : source.entrySet()) {
+            String key = entry.getKey() != null ? entry.getKey().trim() : "";
+            if (key.isEmpty() || entry.getValue() == null) continue;
+            if ("OBC".equalsIgnoreCase(key) && source.containsKey("OBC (NCL)")) {
+                continue;
+            }
+            String canonical = "OBC".equalsIgnoreCase(key) ? "OBC (NCL)" : key;
+            if (!containsCategoryIgnoreCase(cutoffCategories, canonical)) {
+                cutoffCategories.add(canonical);
+            }
+            dest.put(canonical, EveAdminModels.MarkingRules.formatCompactNumber(entry.getValue()));
+        }
+    }
+
+    private static boolean containsCategoryIgnoreCase(@NonNull List<String> list, @NonNull String target) {
+        for (String item : list) {
+            if (item.equalsIgnoreCase(target)) return true;
+        }
+        return false;
+    }
+
+    private static boolean isPresetValue(String[] presets, @Nullable String val) {
+        if (val == null) return true;
+        String clean = val.trim();
+        for (String p : presets) {
+            if (!"Custom".equals(p) && p.equals(clean)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override
@@ -356,7 +558,10 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         }
         if (hasUnsavedChanges()) {
             if (invoked) {
-                EveAdminUiChrome.showDiscardChangesDialog(this, this::finishFragment);
+                EveAdminUiChrome.showDiscardChangesDialog(this, () -> {
+                    clearSavedDraftSafely();
+                    finishFragment();
+                });
             }
             return false;
         }
@@ -383,8 +588,53 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             subtitle = "Under " + EveAnimatedEmojiHelper.stripMarkupToPlainText(parentExam.examName);
         } else {
             title = "New Exam";
-            subtitle = "Exam setup & marking";
+            subtitle = "Presets, marking, syllabus & access";
         }
+
+        avatarPicker = new EveTelegramAvatarPicker(this, true, new EveTelegramAvatarPicker.Delegate() {
+            @Override
+            public void onAvatarCaptured(@NonNull byte[] imageBytes, @NonNull String mimeType, @Nullable Bitmap previewBitmap) {
+                handlePickedAvatar(imageBytes, mimeType, "", previewBitmap);
+            }
+
+            @Override
+            public void onAnimatedEmojiAvatarCaptured(
+                    long documentId,
+                    @NonNull int[] backgroundColors,
+                    @NonNull byte[] fallbackPngBytes,
+                    @NonNull String mimeType,
+                    @Nullable Bitmap previewBitmap) {
+                String descriptor = EveAnimatedEmojiHelper.encodeAnimatedAvatarDescriptor(documentId, backgroundColors);
+                handlePickedAvatar(fallbackPngBytes, mimeType, descriptor, previewBitmap);
+            }
+
+            @Override
+            public void onAnimatedStickerAvatarCaptured(
+                    long stickersetId,
+                    long stickersetAccessHash,
+                    @Nullable String stickersetShortName,
+                    long stickerId,
+                    @NonNull int[] backgroundColors,
+                    @NonNull byte[] fallbackPngBytes,
+                    @NonNull String mimeType,
+                    @Nullable Bitmap previewBitmap) {
+                String descriptor = EveAnimatedEmojiHelper.encodeAnimatedStickerAvatarDescriptor(
+                        stickersetId, stickersetAccessHash, stickersetShortName, stickerId, backgroundColors, null);
+                handlePickedAvatar(fallbackPngBytes, mimeType, descriptor, previewBitmap);
+            }
+
+            @Override
+            public void onAvatarRemoved() {
+                pendingAvatarBytes = null;
+                pendingAvatarEmojiDescriptor = "";
+                pendingAvatarRemoved = true;
+                avatarUrl = "";
+                avatarEmoji = "";
+                refreshAvatarPreview();
+                updateList();
+                persistDraftSafely();
+            }
+        });
 
         EveAdminUiChrome.Chrome chrome = EveAdminUiChrome.setup(
                 this,
@@ -407,7 +657,10 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                             if (hasUnsavedChanges()) {
                                 EveAdminUiChrome.showDiscardChangesDialog(
                                         EveAdminExamEditorFragment.this,
-                                        EveAdminExamEditorFragment.this::finishFragment);
+                                        () -> {
+                                            clearSavedDraftSafely();
+                                            finishFragment();
+                                        });
                             } else {
                                 finishFragment();
                             }
@@ -420,18 +673,18 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         );
         listView = chrome.listView;
 
+        loadCachedPresetsAndRefresh();
         if (mode == MODE_CREATE_EXAM) {
             buildPresetsCard(context, rp);
         }
         buildIdentityCard(context, chrome.rootView, rp);
         buildRulesCard(context, rp);
-        if (mode != MODE_CREATE_SUB_EXAM) {
-            buildCutoffsCard(context, rp);
-        }
-        if (mode != MODE_EDIT_EXAM) {
-            buildPromptCard(context, rp);
-        }
         buildLiveSummaryCard(context, rp);
+        buildSyllabusCard(context, rp);
+        buildFreeLimitCard(context, rp);
+        buildCutoffsCard(context, rp);
+        buildOfficialCutoffsCard(context, rp);
+        buildPromptCard(context, rp);
 
         if (simpleActionBar != null) {
             SimpleActionBarMenu menu = simpleActionBar.createMenu();
@@ -439,14 +692,178 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                     menu, MENU_SAVE, context, rp, mode == MODE_EDIT_EXAM ? "Save" : (mode == MODE_CLONE_EXAM ? "Clone" : "Create"));
             syncDoneButtonState();
         }
+        refreshAvatarPreview();
         refreshLiveSummary();
         refreshCutoffSanityHint();
         if (listView != null && listView.adapter != null) {
             listView.adapter.update(false);
         }
 
+        maybeOfferDraftRestore();
+
         fragmentView = chrome.rootView;
         return chrome.rootView;
+    }
+
+    private void loadCachedPresetsAndRefresh() {
+        try {
+            List<EveAdminModels.ExamPresetItem> cached = repo.exams.getCachedExamPresets();
+            if (cached != null && !cached.isEmpty()) {
+                serverPresets = new ArrayList<>(cached);
+                rebuildPresetChips();
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            if (!EveAdminConfig.isAdminAvailable()) return;
+            EveAdminRepository.ResultCallback<List<EveAdminModels.ExamPresetItem>> cb =
+                    new EveAdminRepository.ResultCallback<List<EveAdminModels.ExamPresetItem>>() {
+                        @Override
+                        public void onSuccess(List<EveAdminModels.ExamPresetItem> items) {
+                            if (destroyed || items == null) return;
+                            serverPresets = new ArrayList<>(items);
+                            rebuildPresetChips();
+                            updateList();
+                        }
+
+                        @Override
+                        public void onError(String message, int httpStatus) {
+                            // Keep cached presets silently if offline
+                        }
+                    };
+            repo.runWithAdminToken(cb, token -> {
+                List<EveAdminModels.ExamPresetItem> fetched = repo.exams.fetchExamPresets(token, null, null);
+                repo.postSuccess(cb, fetched);
+            });
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void handlePickedAvatar(
+            @NonNull byte[] imageBytes,
+            @NonNull String mimeType,
+            @NonNull String descriptor,
+            @Nullable Bitmap previewBitmap) {
+        pendingAvatarBytes = imageBytes;
+        pendingAvatarMime = mimeType;
+        pendingAvatarEmojiDescriptor = descriptor;
+        pendingAvatarRemoved = false;
+        if (!descriptor.isEmpty()) {
+            avatarEmoji = descriptor;
+        }
+        if (avatarPreviewView != null && previewBitmap != null && !previewBitmap.isRecycled()) {
+            avatarPreviewView.setImageBitmap(previewBitmap);
+        } else if (avatarPreviewView != null && imageBytes.length > 0) {
+            Bitmap decoded = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.length);
+            if (decoded != null) {
+                avatarPreviewView.setImageBitmap(decoded);
+            }
+        }
+        if (avatarHintView != null) {
+            avatarHintView.setText(mode == MODE_EDIT_EXAM ? "Tap to change DP / Emoji (will save on update)" : "Avatar queued (uploads right on Create)");
+        }
+        persistDraftSafely();
+        updateList();
+    }
+
+    private void openAvatarPicker() {
+        if (avatarPicker == null || saving) return;
+        boolean hasExisting = pendingAvatarBytes != null
+                || (!avatarUrl.trim().isEmpty() && !pendingAvatarRemoved)
+                || !avatarEmoji.trim().isEmpty();
+        avatarPicker.open(hasExisting);
+    }
+
+    private void refreshAvatarPreview() {
+        if (avatarPreviewView == null || avatarDrawable == null) return;
+        if (pendingAvatarBytes != null && pendingAvatarBytes.length > 0) {
+            Bitmap bmp = BitmapFactory.decodeByteArray(pendingAvatarBytes, 0, pendingAvatarBytes.length);
+            if (bmp != null) {
+                EveAdminAvatarChrome.enforceCircularOutline(avatarPreviewView, 52);
+                avatarPreviewView.setImageBitmap(bmp);
+                return;
+            }
+        }
+        String previewName = nameInput != null ? EveAnimatedEmojiHelper.stripMarkupToPlainText(
+                EveAnimatedEmojiHelper.encode(nameInput.getText())) : initialName;
+        if (previewName.trim().isEmpty()) {
+            previewName = !initialCategory.isEmpty() ? initialCategory : "Exam";
+        }
+        EveAdminAvatarChrome.bindExamAvatar(
+                avatarPreviewView,
+                avatarDrawable,
+                existing != null ? existing.id : "new-exam",
+                previewName,
+                pendingAvatarRemoved ? "" : avatarUrl,
+                pendingAvatarRemoved ? "" : avatarEmoji,
+                avatarColor,
+                52,
+                getResourceProvider());
+    }
+
+    @Override
+    public void onActivityResultFragment(int requestCode, int resultCode, Intent data) {
+        if (requestCode == REQ_PICK_SYLLABUS_PDF && resultCode == Activity.RESULT_OK && data != null && data.getData() != null) {
+            handlePickedSyllabusUri(data.getData());
+            return;
+        }
+        if (avatarPicker != null) {
+            avatarPicker.onActivityResult(requestCode, resultCode, data);
+        }
+        super.onActivityResultFragment(requestCode, resultCode, data);
+    }
+
+    @Override
+    public void onRequestPermissionsResultFragment(int requestCode, String[] permissions, int[] grantResults) {
+        if (avatarPicker != null) {
+            avatarPicker.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        }
+        super.onRequestPermissionsResultFragment(requestCode, permissions, grantResults);
+    }
+
+    private void launchSyllabusPdfPicker() {
+        Activity act = getParentActivity();
+        if (act == null || saving) return;
+        Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/pdf");
+        startActivityForResult(Intent.createChooser(intent, "Select Syllabus PDF"), REQ_PICK_SYLLABUS_PDF);
+    }
+
+    private void handlePickedSyllabusUri(@NonNull Uri uri) {
+        Activity act = getParentActivity();
+        if (act == null) return;
+        org.telegram.messenger.Utilities.globalQueue.postRunnable(() -> {
+            try {
+                byte[] bytes = EveAdminExamPromptFragment.readUriBytes(act, uri, MAX_SYLLABUS_PDF_BYTES);
+                String name = EveAdminExamPromptFragment.resolveFileName(act, uri);
+                AndroidUtilities.runOnUIThread(() -> {
+                    if (destroyed) return;
+                    if (bytes == null || bytes.length == 0) {
+                        if (BulletinFactory.canShowBulletin(this)) {
+                            BulletinFactory.of(this).createErrorBulletin("PDF could not be read or exceeds 18 MB.").show();
+                        }
+                        return;
+                    }
+                    pendingSyllabusBytes = bytes;
+                    pendingSyllabusFileName = TextUtils.isEmpty(name) ? "syllabus.pdf" : name;
+                    clearPendingSyllabus = false;
+                    expandSyllabus = true;
+                    persistDraftSafely();
+                    updateList();
+                    if (BulletinFactory.canShowBulletin(this)) {
+                        BulletinFactory.of(this).createSimpleBulletin(
+                                R.raw.contact_check, "Selected PDF: " + pendingSyllabusFileName).show();
+                    }
+                });
+            } catch (Throwable t) {
+                AndroidUtilities.runOnUIThread(() -> {
+                    if (!destroyed && BulletinFactory.canShowBulletin(this)) {
+                        BulletinFactory.of(this).createErrorBulletin("Could not read PDF file.").show();
+                    }
+                });
+            }
+        });
     }
 
     @Override
@@ -466,16 +883,14 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     @Override
     public void onResume() {
         super.onResume();
-        if (nameInput != null) {
-            nameInput.onResume();
-        }
+        if (nameInput != null) nameInput.onResume();
+        if (avatarPicker != null) avatarPicker.onResume();
     }
 
     @Override
     public void onPause() {
-        if (nameInput != null) {
-            nameInput.onPause();
-        }
+        if (nameInput != null) nameInput.onPause();
+        if (avatarPicker != null) avatarPicker.onPause();
         if (fragmentView != null) {
             AndroidUtilities.hideKeyboard(fragmentView);
         }
@@ -485,9 +900,8 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     @Override
     public void onFragmentDestroy() {
         destroyed = true;
-        if (nameInput != null) {
-            nameInput.onDestroy();
-        }
+        if (nameInput != null) nameInput.onDestroy();
+        if (avatarPicker != null) avatarPicker.destroy();
         super.onFragmentDestroy();
     }
 
@@ -497,7 +911,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         presetsCard.setPadding(dp(16), dp(12), dp(16), dp(12));
 
         presetsHeaderView = new TextView(context);
-        presetsHeaderView.setText("1-Tap Indian Exam Presets");
+        presetsHeaderView.setText("Server Exam Presets & Bundles (Rajasthan + India)");
         presetsHeaderView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
         presetsHeaderView.setTypeface(AndroidUtilities.bold());
         presetsCard.addView(presetsHeaderView, LayoutHelper.createLinear(
@@ -505,89 +919,204 @@ public class EveAdminExamEditorFragment extends BaseFragment {
 
         HorizontalScrollView scroll = new HorizontalScrollView(context);
         scroll.setHorizontalScrollBarEnabled(false);
-        LinearLayout row = new LinearLayout(context);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        for (int i = 0; i < INDIAN_PRESETS.size(); i++) {
-            final int idx = i;
-            ExamPreset preset = INDIAN_PRESETS.get(i);
+        presetsChipRow = new LinearLayout(context);
+        presetsChipRow.setOrientation(LinearLayout.HORIZONTAL);
+        scroll.addView(presetsChipRow);
+        presetsCard.addView(scroll, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        rebuildPresetChips();
+    }
+
+    private void rebuildPresetChips() {
+        if (presetsChipRow == null) return;
+        Context context = presetsChipRow.getContext();
+        Theme.ResourcesProvider rp = getResourceProvider();
+        presetsChipRow.removeAllViews();
+        if (serverPresets.isEmpty()) {
+            TextView loadingChip = new TextView(context);
+            loadingChip.setText("Tap 'Browse Presets & Bundles' below to load Rajasthan + India templates");
+            loadingChip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+            loadingChip.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText2, rp));
+            presetsChipRow.addView(loadingChip);
+            return;
+        }
+        int limit = Math.min(8, serverPresets.size());
+        int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
+        int gray = Theme.getColor(Theme.key_windowBackgroundGray, rp);
+        int accent = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
+        int orange = Theme.getColor(Theme.key_color_orange, rp);
+        for (int i = 0; i < limit; i++) {
+            final EveAdminModels.ExamPresetItem preset = serverPresets.get(i);
             TextView chip = new TextView(context);
-            chip.setText(preset.label);
+            StringBuilder label = new StringBuilder();
+            if (!preset.avatarEmoji.isEmpty()) label.append(preset.avatarEmoji).append(" ");
+            label.append(preset.name);
+            if (preset.isBundle) label.append(" [Bundle]");
+            if (preset.isStale) label.append(" \u2022 Stale");
+            chip.setText(label.toString());
             chip.setSingleLine(true);
             chip.setMaxLines(1);
             chip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
             chip.setTypeface(AndroidUtilities.bold());
             chip.setGravity(Gravity.CENTER);
             chip.setPadding(dp(13), dp(8), dp(13), dp(8));
-            chip.setOnClickListener(v -> applyPreset(idx));
-            presetChipViews[i] = chip;
-            row.addView(chip, LayoutHelper.createLinear(
-                    LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, i == INDIAN_PRESETS.size() - 1 ? 0 : 8, 0));
+            boolean active = preset.slug.equals(selectedPresetSlug);
+            chip.setTextColor(active ? accent : (preset.isStale ? orange : black));
+            chip.setBackground(Theme.createRoundRectDrawable(
+                    dp(8), active ? Theme.multAlpha(accent, 0.16f) : gray));
+            chip.setOnClickListener(v -> applyExamPreset(preset));
+            presetsChipRow.addView(chip, LayoutHelper.createLinear(
+                    LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, i == limit - 1 ? 0 : 8, 0));
         }
-        scroll.addView(row);
-        presetsCard.addView(scroll, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-        updatePresetChipStyles(rp);
     }
 
-    public void applyPreset(int presetIndex) {
-        if (presetIndex < 0 || presetIndex >= INDIAN_PRESETS.size()) {
-            return;
-        }
-        ExamPreset preset = INDIAN_PRESETS.get(presetIndex);
-        selectedPresetIndex = presetIndex;
-        if (categoryInput != null) {
-            categoryInput.setText(preset.category);
-        }
-        if (minutesInput != null) {
-            minutesInput.setText(String.valueOf(preset.minutes));
-        }
-        if (countInput != null) {
-            countInput.setText(String.valueOf(preset.questionCount));
-        }
-        if (isPresetNegValue(preset.negText)) {
-            customNegVisible = false;
-            selectedNeg = preset.negText;
-            if (customNegOutline != null) customNegOutline.setVisibility(View.GONE);
-        } else {
-            customNegVisible = true;
-            if (customNegOutline != null) customNegOutline.setVisibility(View.VISIBLE);
-            if (customNegInput != null) customNegInput.setText(preset.negText);
-        }
-        selectedLanguage = preset.language;
-        if (promptInput != null) {
-            promptInput.setText("");
-        }
-        if (preset.cutoffs.isEmpty()) {
-            manualCutoffEnabled = false;
-            for (EditTextBoldCursor et : cutoffInputs) {
-                if (et != null) et.setText("");
+    public void applyExamPreset(@NonNull EveAdminModels.ExamPresetItem preset) {
+        appliedPreset = preset;
+        selectedPresetSlug = preset.slug;
+        suppressDraftSave = true;
+        try {
+            if (nameInput != null && TextUtils.isEmpty(EveAnimatedEmojiHelper.encode(nameInput.getText()).trim())) {
+                nameInput.setText(preset.name);
             }
-        } else {
-            manualCutoffEnabled = true;
-            for (int i = 0; i < CUTOFF_CATS.length; i++) {
-                Double val = preset.cutoffs.get(CUTOFF_CATS[i]);
-                if (cutoffInputs[i] != null) {
-                    cutoffInputs[i].setText(val != null ? formatNumericCompact(val) : "");
+            if (categoryInput != null) {
+                categoryInput.setText(preset.category);
+            } else {
+                initialCategory = preset.category;
+            }
+            if (minutesInput != null) {
+                minutesInput.setText(String.valueOf(preset.timeLimitMinutes));
+            }
+            if (countInput != null) {
+                countInput.setText(String.valueOf(preset.questionCount));
+            }
+            EveAdminModels.MarkingRules mr = preset.markingRules;
+            if (totalMarksInput != null) {
+                totalMarksInput.setText(EveAdminModels.MarkingRules.formatCompactNumber(mr.totalMarks));
+            }
+            String negTxt = !TextUtils.isEmpty(mr.wrongPenaltyText) ? mr.wrongPenaltyText : preset.negativeMarkingText;
+            if (isPresetValue(NEG_PRESETS, negTxt)) {
+                customNegVisible = false;
+                selectedNeg = negTxt;
+                if (customNegOutline != null) customNegOutline.setVisibility(View.GONE);
+            } else {
+                customNegVisible = true;
+                if (customNegOutline != null) customNegOutline.setVisibility(View.VISIBLE);
+                if (customNegInput != null) customNegInput.setText(negTxt);
+            }
+
+            omrFifthOptionEnabled = mr.omrFifthOptionEnabled;
+            if (omrToggleCell != null) omrToggleCell.setChecked(omrFifthOptionEnabled);
+            if (omrContainer != null) omrContainer.setVisibility(omrFifthOptionEnabled ? View.VISIBLE : View.GONE);
+            if (isPresetValue(BLANK_PRESETS, mr.blankPenaltyText)) {
+                customBlankVisible = false;
+                selectedBlank = mr.blankPenaltyText;
+                if (customBlankOutline != null) customBlankOutline.setVisibility(View.GONE);
+            } else {
+                customBlankVisible = true;
+                if (customBlankOutline != null) customBlankOutline.setVisibility(View.VISIBLE);
+                if (customBlankInput != null) customBlankInput.setText(mr.blankPenaltyText);
+            }
+            if (disqualifyPctInput != null) {
+                disqualifyPctInput.setText(EveAdminModels.MarkingRules.formatCompactNumber(mr.disqualifyBlankPct));
+            }
+            if (extraMinutesInput != null) {
+                extraMinutesInput.setText(String.valueOf(mr.extraMinutesForE));
+            }
+
+            selectedLanguage = preset.aiLanguage;
+            if (promptInput != null) {
+                promptInput.setText("");
+            }
+
+            if (!preset.avatarEmoji.isEmpty() && pendingAvatarBytes == null && !pendingAvatarRemoved) {
+                avatarEmoji = preset.avatarEmoji;
+                if (preset.avatarColor >= 0) avatarColor = preset.avatarColor;
+            }
+            if (!preset.officialSourceUrl.isEmpty() && syllabusUrlInput != null
+                    && TextUtils.isEmpty(textOr(syllabusUrlInput, ""))) {
+                syllabusUrlInput.setText(preset.officialSourceUrl);
+            }
+
+            sections.clear();
+            if (preset.sections != null && !preset.sections.isEmpty()) {
+                sections.addAll(preset.sections);
+                expandSections = true;
+            }
+
+            activeBundleSubExams.clear();
+            if (mode == MODE_CREATE_EXAM && preset.isBundle && preset.bundleSubExams != null && !preset.bundleSubExams.isEmpty()) {
+                int cap = Math.min(EveAdminExamEditorHelper.MAX_BUNDLE_SUB_EXAMS, preset.bundleSubExams.size());
+                for (int i = 0; i < cap; i++) {
+                    activeBundleSubExams.add(preset.bundleSubExams.get(i));
                 }
             }
+
+            if (preset.cutoffs != null && !preset.cutoffs.isEmpty()) {
+                cutoffMode = "manual";
+                expandCutoffs = true;
+                applyCutoffsToInputs(preset.cutoffs, manualCutoffInputs, true);
+            } else {
+                cutoffMode = "off";
+            }
+
+            if (preset.officialCutoffYear > 0 && officialYearInput != null) {
+                officialYearInput.setText(String.valueOf(preset.officialCutoffYear));
+                expandOfficialCutoffs = true;
+            }
+            if (preset.officialCutoffs != null && !preset.officialCutoffs.isEmpty()) {
+                expandOfficialCutoffs = true;
+                applyCutoffsToInputs(preset.officialCutoffs, officialCutoffInputs, false);
+            }
+        } finally {
+            suppressDraftSave = false;
         }
+
         Theme.ResourcesProvider rp = getResourceProvider();
-        updatePresetChipStyles(rp);
+        rebuildPresetChips();
         updateNegChipStyles(rp);
+        updateBlankChipStyles(rp);
         clearCutoffErrors();
+        refreshAvatarPreview();
         refreshCutoffSanityHint();
         refreshLiveSummary();
         updateList();
+        persistDraftSafely();
+
         if (BulletinFactory.canShowBulletin(this)) {
-            BulletinFactory.of(this).createSimpleBulletin(
-                    R.raw.contact_check, "Applied " + preset.label + " preset").show();
+            String msg = "Applied " + preset.name + (activeBundleSubExams.isEmpty() ? "" : " (" + activeBundleSubExams.size() + " bundle sub-exams)");
+            if (preset.isStale) {
+                msg += " — Note: Preset verified " + preset.verifiedOn + " (>12m stale)";
+            }
+            BulletinFactory.of(this).createSimpleBulletin(R.raw.contact_check, msg).show();
         }
     }
 
-    private static String formatNumericCompact(double val) {
-        if (Math.abs(val - Math.rint(val)) < 1e-6) {
-            return String.valueOf((long) Math.rint(val));
+    private void applyCutoffsToInputs(
+            @NonNull Map<String, Double> source,
+            @NonNull Map<String, EditTextBoldCursor> targetInputs,
+            boolean clearMissing) {
+        if (clearMissing) {
+            for (EditTextBoldCursor et : targetInputs.values()) {
+                if (et != null) et.setText("");
+            }
         }
-        return String.valueOf(val);
+        for (Map.Entry<String, Double> entry : source.entrySet()) {
+            String rawKey = entry.getKey();
+            if (rawKey == null || entry.getValue() == null) continue;
+            String canonical = "OBC".equalsIgnoreCase(rawKey) ? "OBC (NCL)" : rawKey;
+            if (!containsCategoryIgnoreCase(cutoffCategories, canonical)) {
+                cutoffCategories.add(canonical);
+            }
+            EditTextBoldCursor et = targetInputs.get(canonical);
+            if (et != null) {
+                et.setText(EveAdminModels.MarkingRules.formatCompactNumber(entry.getValue()));
+            }
+        }
+        if (getParentActivity() != null && cutoffsCard != null && officialCutoffsCard != null) {
+            Context ctx = cutoffsCard.getContext();
+            Theme.ResourcesProvider rp = getResourceProvider();
+            rebuildCutoffCardRows(ctx, rp, cutoffsCard, manualCutoffOutlines, manualCutoffInputs, true);
+            rebuildCutoffCardRows(ctx, rp, officialCutoffsCard, officialCutoffOutlines, officialCutoffInputs, false);
+        }
     }
 
     private void buildIdentityCard(
@@ -598,8 +1127,19 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         identityCard.setOrientation(LinearLayout.VERTICAL);
         identityCard.setPadding(dp(16), dp(14), dp(16), dp(14));
 
+        // Inline Avatar + Name row
+        LinearLayout topRow = new LinearLayout(context);
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        avatarDrawable = new AvatarDrawable();
+        avatarPreviewView = new BackupImageView(context);
+        avatarPreviewView.setRoundRadius(dp(26));
+        avatarPreviewView.setOnClickListener(v -> openAvatarPicker());
+        topRow.addView(avatarPreviewView, LayoutHelper.createLinear(52, 52, 0, 0, 12, 0));
+
         String nameLabel = mode == MODE_CREATE_SUB_EXAM ? "Sub-Exam Name" : "Exam Name";
-        String nameHint = mode == MODE_CREATE_SUB_EXAM ? "e.g. Tier 1 Maths" : "e.g. SSC CGL Tier 1";
+        String nameHint = mode == MODE_CREATE_SUB_EXAM ? "e.g. REET Level 1" : "e.g. RPSC RAS Pre";
         nameOutline = new OutlineTextContainerView(context, rp);
         nameOutline.setText(nameLabel);
         nameInput = EveAnimatedEmojiHelper.createEditTextEmoji(
@@ -612,8 +1152,10 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
                 @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
                 @Override public void afterTextChanged(Editable s) {
-                    clearNameError();
+                    setFieldError(nameOutline, nameErrorView, "");
                     syncDoneButtonState();
+                    refreshAvatarPreview();
+                    persistDraftSafely();
                 }
             });
             nameOutline.attachEditText(innerName);
@@ -621,23 +1163,31 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         nameOutline.addView(nameInput, LayoutHelper.createFrame(
                 LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL, 12, 4, 8, 4));
         nameOutline.animateSelection(false, true, false);
-        identityCard.addView(nameOutline, LayoutHelper.createLinear(
-                LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 4));
+        topRow.addView(nameOutline, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
+        identityCard.addView(topRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 4));
+
+        avatarHintView = new TextView(context);
+        avatarHintView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
+        avatarHintView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText2, rp));
+        avatarHintView.setText("Tap avatar to pick photo or animated Telegram emoji DP");
+        identityCard.addView(avatarHintView, LayoutHelper.createLinear(
+                LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 4, 0, 4, 6));
 
         nameErrorView = makeErrorLabel(context, rp);
         identityCard.addView(nameErrorView, LayoutHelper.createLinear(
                 LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 4, 0, 4, 6));
 
-        if (mode != MODE_CREATE_SUB_EXAM) {
-            categoryOutline = new OutlineTextContainerView(context, rp);
-            categoryOutline.setText("Category (SSC, UPSC, Banking, Railways)");
-            categoryInput = createOutlinedEditText(
-                    context, categoryOutline, initialCategory, "e.g. SSC",
-                    InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS, rp);
-            categoryInput.addTextChangedListener(clearErrorWatcher(this::refreshLiveSummary));
-            identityCard.addView(categoryOutline, LayoutHelper.createLinear(
-                    LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 4, 0, 0));
-        }
+        categoryOutline = new OutlineTextContainerView(context, rp);
+        categoryOutline.setText("Category (Rajasthan, SSC, UPSC, Teaching, Railways)");
+        categoryInput = createOutlinedEditText(
+                context, categoryOutline, initialCategory, "e.g. Rajasthan",
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS, rp);
+        categoryInput.addTextChangedListener(clearErrorWatcher(() -> {
+            refreshLiveSummary();
+            persistDraftSafely();
+        }));
+        identityCard.addView(categoryOutline, LayoutHelper.createLinear(
+                LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 4, 0, 0));
     }
 
     private void buildRulesCard(Context context, Theme.ResourcesProvider rp) {
@@ -646,39 +1196,50 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         rulesCard.setPadding(dp(16), dp(14), dp(16), dp(14));
 
         minutesOutline = new OutlineTextContainerView(context, rp);
-        minutesOutline.setText("Time Limit (minutes, 1–600)");
+        minutesOutline.setText("Time Limit (minutes, 1\u2013600)");
         minutesInput = createOutlinedEditText(
                 context, minutesOutline, initialMinutes, "60", InputType.TYPE_CLASS_NUMBER, rp);
         minutesInput.addTextChangedListener(clearErrorWatcher(() -> {
             setFieldError(minutesOutline, minutesErrorView, "");
             refreshLiveSummary();
+            persistDraftSafely();
         }));
-        rulesCard.addView(minutesOutline, LayoutHelper.createLinear(
-                LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 2));
+        rulesCard.addView(minutesOutline, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 2));
         minutesErrorView = makeErrorLabel(context, rp);
-        rulesCard.addView(minutesErrorView, LayoutHelper.createLinear(
-                LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 4, 0, 4, 8));
+        rulesCard.addView(minutesErrorView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 4, 0, 4, 8));
 
         countOutline = new OutlineTextContainerView(context, rp);
-        countOutline.setText("Questions Per Test (1–200)");
+        countOutline.setText("Total Questions (1\u2013500)");
         countInput = createOutlinedEditText(
-                context, countOutline, initialCount, "25", InputType.TYPE_CLASS_NUMBER, rp);
+                context, countOutline, initialCount, "150", InputType.TYPE_CLASS_NUMBER, rp);
         countInput.addTextChangedListener(clearErrorWatcher(() -> {
             setFieldError(countOutline, countErrorView, "");
             refreshLiveSummary();
+            persistDraftSafely();
         }));
-        rulesCard.addView(countOutline, LayoutHelper.createLinear(
-                LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 2));
+        rulesCard.addView(countOutline, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 2));
         countErrorView = makeErrorLabel(context, rp);
-        rulesCard.addView(countErrorView, LayoutHelper.createLinear(
-                LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 4, 0, 4, 10));
+        rulesCard.addView(countErrorView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 4, 0, 4, 8));
+
+        totalMarksOutline = new OutlineTextContainerView(context, rp);
+        totalMarksOutline.setText("Total Marks (exact rational marks/Q)");
+        totalMarksInput = createOutlinedEditText(
+                context, totalMarksOutline, initialTotalMarks, "200",
+                InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL, rp);
+        totalMarksInput.addTextChangedListener(clearErrorWatcher(() -> {
+            setFieldError(totalMarksOutline, totalMarksErrorView, "");
+            refreshLiveSummary();
+            persistDraftSafely();
+        }));
+        rulesCard.addView(totalMarksOutline, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 2));
+        totalMarksErrorView = makeErrorLabel(context, rp);
+        rulesCard.addView(totalMarksErrorView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 4, 0, 4, 10));
 
         negLabelView = new TextView(context);
-        negLabelView.setText("Negative Marking");
+        negLabelView.setText("Wrong Answer Negative Ratio");
         negLabelView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
         negLabelView.setTypeface(AndroidUtilities.bold());
-        rulesCard.addView(negLabelView, LayoutHelper.createLinear(
-                LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 2, 0, 0, 6));
+        rulesCard.addView(negLabelView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 2, 0, 0, 6));
 
         HorizontalScrollView negScroll = new HorizontalScrollView(context);
         negScroll.setHorizontalScrollBarEnabled(false);
@@ -686,15 +1247,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         chipsRow.setOrientation(LinearLayout.HORIZONTAL);
         for (int i = 0; i < NEG_PRESETS.length; i++) {
             final String preset = NEG_PRESETS[i];
-            TextView chip = new TextView(context);
-            chip.setText(preset);
-            chip.setSingleLine(true);
-            chip.setMaxLines(1);
-            chip.setMinWidth(dp(48));
-            chip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
-            chip.setTypeface(AndroidUtilities.bold());
-            chip.setGravity(Gravity.CENTER);
-            chip.setPadding(dp(12), dp(8), dp(12), dp(8));
+            TextView chip = createChipView(context, preset);
             chip.setOnClickListener(v -> {
                 if ("Custom".equals(preset)) {
                     customNegVisible = true;
@@ -708,66 +1261,130 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 setFieldError(customNegOutline, negErrorView, "");
                 updateNegChipStyles(rp);
                 refreshLiveSummary();
+                persistDraftSafely();
             });
             negChipViews[i] = chip;
             chipsRow.addView(chip, LayoutHelper.createLinear(
                     LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, i == NEG_PRESETS.length - 1 ? 0 : 6, 0));
         }
         negScroll.addView(chipsRow);
-        rulesCard.addView(negScroll, LayoutHelper.createLinear(
-                LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
+        rulesCard.addView(negScroll, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
 
         customNegOutline = new OutlineTextContainerView(context, rp);
-        customNegOutline.setText("Custom Negative Mark (e.g. 1/4)");
+        customNegOutline.setText("Custom Wrong Ratio (e.g. 1/3 or 0.25)");
         customNegInput = createOutlinedEditText(
-                context, customNegOutline, customNegVisible ? initialNeg : "", "e.g. 0.33 or 1/4",
+                context, customNegOutline, customNegVisible ? initialNeg : "", "e.g. 1/3 or 0.25",
                 InputType.TYPE_CLASS_TEXT, rp);
         customNegInput.addTextChangedListener(clearErrorWatcher(() -> {
             setFieldError(customNegOutline, negErrorView, "");
             refreshLiveSummary();
+            persistDraftSafely();
         }));
         customNegOutline.setVisibility(customNegVisible ? View.VISIBLE : View.GONE);
-        rulesCard.addView(customNegOutline, LayoutHelper.createLinear(
-                LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 2));
+        rulesCard.addView(customNegOutline, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 2));
 
         negErrorView = makeErrorLabel(context, rp);
-        rulesCard.addView(negErrorView, LayoutHelper.createLinear(
-                LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 4, 0, 4, 0));
+        rulesCard.addView(negErrorView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 4, 0, 4, 10));
 
-        updateNegChipStyles(rp);
-    }
+        // OMR 5th Option Toggle & Controls
+        omrToggleTitleView = new TextView(context);
+        omrToggleTitleView.setText("OMR 5th Option Rule (Option E: Question Not Attempted)");
+        omrToggleTitleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+        omrToggleTitleView.setTypeface(AndroidUtilities.bold());
+        rulesCard.addView(omrToggleTitleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 2, 4, 0, 2));
 
-    private void buildCutoffsCard(Context context, Theme.ResourcesProvider rp) {
-        cutoffsCard = new LinearLayout(context);
-        cutoffsCard.setOrientation(LinearLayout.VERTICAL);
-        cutoffsCard.setPadding(dp(16), dp(10), dp(16), dp(14));
-        for (int i = 0; i < CUTOFF_CATS.length; i++) {
-            OutlineTextContainerView outline = new OutlineTextContainerView(context, rp);
-            outline.setText(CUTOFF_CATS[i] + " Override Score");
-            Double existingVal = existing != null ? existing.getCutoffForCategory(CUTOFF_CATS[i]) : null;
-            String valStr = existingVal != null ? String.valueOf(existingVal) : "";
-            EditTextBoldCursor et = createOutlinedEditText(
-                    context, outline, valStr, "Optional",
-                    InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL, rp);
-            et.addTextChangedListener(clearErrorWatcher(() -> {
-                clearCutoffErrors();
-                refreshCutoffSanityHint();
-            }));
-            cutoffOutlines[i] = outline;
-            cutoffInputs[i] = et;
-            cutoffsCard.addView(outline, LayoutHelper.createLinear(
-                    LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, i == 0 ? 0 : 8, 0, 0));
+        omrToggleCell = new org.telegram.ui.Cells.TextCheckCell(context, rp);
+        omrToggleCell.setTextAndCheck("Enable Option E (OMR 5th Option)", omrFifthOptionEnabled, false);
+        omrToggleCell.setOnClickListener(v -> {
+            omrFifthOptionEnabled = !omrFifthOptionEnabled;
+            omrToggleCell.setChecked(omrFifthOptionEnabled);
+            omrContainer.setVisibility(omrFifthOptionEnabled ? View.VISIBLE : View.GONE);
+            refreshLiveSummary();
+            persistDraftSafely();
+        });
+        rulesCard.addView(omrToggleCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, -8, 0, -8, 4));
+
+        omrContainer = new LinearLayout(context);
+        omrContainer.setOrientation(LinearLayout.VERTICAL);
+        omrContainer.setVisibility(omrFifthOptionEnabled ? View.VISIBLE : View.GONE);
+
+        blankLabelView = new TextView(context);
+        blankLabelView.setText("Completely Blank (Unmarked) Penalty Ratio");
+        blankLabelView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+        blankLabelView.setTypeface(AndroidUtilities.bold());
+        omrContainer.addView(blankLabelView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 2, 4, 0, 6));
+
+        HorizontalScrollView blankScroll = new HorizontalScrollView(context);
+        blankScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout blankRow = new LinearLayout(context);
+        blankRow.setOrientation(LinearLayout.HORIZONTAL);
+        for (int i = 0; i < BLANK_PRESETS.length; i++) {
+            final String preset = BLANK_PRESETS[i];
+            TextView chip = createChipView(context, preset);
+            chip.setOnClickListener(v -> {
+                if ("Custom".equals(preset)) {
+                    customBlankVisible = true;
+                    customBlankOutline.setVisibility(View.VISIBLE);
+                    customBlankInput.requestFocus();
+                } else {
+                    customBlankVisible = false;
+                    customBlankOutline.setVisibility(View.GONE);
+                    selectedBlank = preset;
+                }
+                setFieldError(null, omrErrorView, "");
+                updateBlankChipStyles(rp);
+                refreshLiveSummary();
+                persistDraftSafely();
+            });
+            blankChipViews[i] = chip;
+            blankRow.addView(chip, LayoutHelper.createLinear(
+                    LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, i == BLANK_PRESETS.length - 1 ? 0 : 6, 0));
         }
-        cutoffErrorView = makeErrorLabel(context, rp);
-        cutoffsCard.addView(cutoffErrorView, LayoutHelper.createLinear(
-                LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 4, 4, 4, 0));
+        blankScroll.addView(blankRow);
+        omrContainer.addView(blankScroll, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
 
-        cutoffSanityHintView = new TextView(context);
-        cutoffSanityHintView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
-        cutoffSanityHintView.setTextColor(Theme.getColor(Theme.key_color_orange, rp));
-        cutoffSanityHintView.setVisibility(View.GONE);
-        cutoffsCard.addView(cutoffSanityHintView, LayoutHelper.createLinear(
-                LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 4, 6, 4, 0));
+        customBlankOutline = new OutlineTextContainerView(context, rp);
+        customBlankOutline.setText("Custom Blank Penalty Ratio (e.g. 1/3)");
+        customBlankInput = createOutlinedEditText(
+                context, customBlankOutline, customBlankVisible ? initialBlank : "", "e.g. 1/3",
+                InputType.TYPE_CLASS_TEXT, rp);
+        customBlankInput.addTextChangedListener(clearErrorWatcher(() -> {
+            setFieldError(customBlankOutline, omrErrorView, "");
+            refreshLiveSummary();
+            persistDraftSafely();
+        }));
+        customBlankOutline.setVisibility(customBlankVisible ? View.VISIBLE : View.GONE);
+        omrContainer.addView(customBlankOutline, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
+
+        disqualifyPctOutline = new OutlineTextContainerView(context, rp);
+        disqualifyPctOutline.setText("Disqualify if Completely Blank > % (default 10)");
+        disqualifyPctInput = createOutlinedEditText(
+                context, disqualifyPctOutline, initialDisqualifyPct, "10",
+                InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL, rp);
+        disqualifyPctInput.addTextChangedListener(clearErrorWatcher(() -> {
+            setFieldError(disqualifyPctOutline, omrErrorView, "");
+            refreshLiveSummary();
+            persistDraftSafely();
+        }));
+        omrContainer.addView(disqualifyPctOutline, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
+
+        extraMinutesOutline = new OutlineTextContainerView(context, rp);
+        extraMinutesOutline.setText("Extra Time for Option E (minutes, 0\u201360)");
+        extraMinutesInput = createOutlinedEditText(
+                context, extraMinutesOutline, initialExtraMinE, "10", InputType.TYPE_CLASS_NUMBER, rp);
+        extraMinutesInput.addTextChangedListener(clearErrorWatcher(() -> {
+            setFieldError(extraMinutesOutline, omrErrorView, "");
+            refreshLiveSummary();
+            persistDraftSafely();
+        }));
+        omrContainer.addView(extraMinutesOutline, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 4));
+
+        omrErrorView = makeErrorLabel(context, rp);
+        omrContainer.addView(omrErrorView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 4, 2, 4, 0));
+
+        rulesCard.addView(omrContainer, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        updateNegChipStyles(rp);
+        updateBlankChipStyles(rp);
     }
 
     private void buildLiveSummaryCard(Context context, Theme.ResourcesProvider rp) {
@@ -776,18 +1393,151 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         liveSummaryCard.setPadding(dp(16), dp(12), dp(16), dp(14));
 
         liveSummaryTitleView = new TextView(context);
-        liveSummaryTitleView.setText("Live Rule Summary");
+        liveSummaryTitleView.setText("Live Marking Simulator");
         liveSummaryTitleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
         liveSummaryTitleView.setTypeface(AndroidUtilities.bold());
-        liveSummaryCard.addView(liveSummaryTitleView, LayoutHelper.createLinear(
-                LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 4));
+        liveSummaryCard.addView(liveSummaryTitleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 4));
 
         liveSummaryTextView = new TextView(context);
-        liveSummaryTextView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f);
+        liveSummaryTextView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
         liveSummaryTextView.setTypeface(AndroidUtilities.bold());
-        liveSummaryCard.addView(liveSummaryTextView, LayoutHelper.createLinear(
-                LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        liveSummaryCard.addView(liveSummaryTextView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
         updateLiveSummaryColors(rp);
+    }
+
+    private void buildSyllabusCard(Context context, Theme.ResourcesProvider rp) {
+        syllabusCard = new LinearLayout(context);
+        syllabusCard.setOrientation(LinearLayout.VERTICAL);
+        syllabusCard.setPadding(dp(16), dp(12), dp(16), dp(14));
+
+        syllabusUrlOutline = new OutlineTextContainerView(context, rp);
+        syllabusUrlOutline.setText("Official Syllabus URL (Optional)");
+        syllabusUrlInput = createOutlinedEditText(
+                context, syllabusUrlOutline, initialSyllabusUrl, "https://...",
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI, rp);
+        syllabusUrlInput.addTextChangedListener(clearErrorWatcher(this::persistDraftSafely));
+        syllabusCard.addView(syllabusUrlOutline, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 10));
+
+        syllabusOutlineBox = new OutlineTextContainerView(context, rp);
+        syllabusOutlineBox.setText("Syllabus Outline / Topics Summary (Optional)");
+        syllabusOutlineInput = createOutlinedEditText(
+                context, syllabusOutlineBox, initialSyllabusOutline, "Unit 1: History, Unit 2: Polity...",
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES, rp);
+        syllabusOutlineInput.setSingleLine(false);
+        syllabusOutlineInput.setMinLines(3);
+        syllabusOutlineInput.setMaxLines(6);
+        syllabusOutlineInput.setGravity(Gravity.TOP | Gravity.START);
+        syllabusOutlineInput.addTextChangedListener(clearErrorWatcher(this::persistDraftSafely));
+        syllabusCard.addView(syllabusOutlineBox, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+    }
+
+    private void buildFreeLimitCard(Context context, Theme.ResourcesProvider rp) {
+        freeLimitCard = new LinearLayout(context);
+        freeLimitCard.setOrientation(LinearLayout.VERTICAL);
+        freeLimitCard.setPadding(dp(16), dp(10), dp(16), dp(14));
+
+        freeLimitOutline = new OutlineTextContainerView(context, rp);
+        freeLimitOutline.setText("Free Mocks Limit (first N tests unlocked)");
+        freeLimitInput = createOutlinedEditText(
+                context, freeLimitOutline, initialFreeLimit, "2", InputType.TYPE_CLASS_NUMBER, rp);
+        freeLimitInput.addTextChangedListener(clearErrorWatcher(this::persistDraftSafely));
+        freeLimitCard.addView(freeLimitOutline, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+    }
+
+    private void buildCutoffsCard(Context context, Theme.ResourcesProvider rp) {
+        cutoffsCard = new LinearLayout(context);
+        cutoffsCard.setOrientation(LinearLayout.VERTICAL);
+        cutoffsCard.setPadding(dp(16), dp(10), dp(16), dp(14));
+        rebuildCutoffCardRows(context, rp, cutoffsCard, manualCutoffOutlines, manualCutoffInputs, true);
+    }
+
+    private void buildOfficialCutoffsCard(Context context, Theme.ResourcesProvider rp) {
+        officialCutoffsCard = new LinearLayout(context);
+        officialCutoffsCard.setOrientation(LinearLayout.VERTICAL);
+        officialCutoffsCard.setPadding(dp(16), dp(10), dp(16), dp(14));
+        rebuildCutoffCardRows(context, rp, officialCutoffsCard, officialCutoffOutlines, officialCutoffInputs, false);
+    }
+
+    private void rebuildCutoffCardRows(
+            Context context,
+            Theme.ResourcesProvider rp,
+            LinearLayout container,
+            Map<String, OutlineTextContainerView> outlinesMap,
+            Map<String, EditTextBoldCursor> inputsMap,
+            boolean isManualCard) {
+        Map<String, String> preserved = new LinkedHashMap<>();
+        for (Map.Entry<String, EditTextBoldCursor> e : inputsMap.entrySet()) {
+            preserved.put(e.getKey(), textOr(e.getValue(), ""));
+        }
+        Map<String, String> initSource = isManualCard ? initialManualCutoffStrings : initialOfficialCutoffStrings;
+        for (Map.Entry<String, String> e : initSource.entrySet()) {
+            if (!preserved.containsKey(e.getKey())) {
+                preserved.put(e.getKey(), e.getValue());
+            }
+        }
+        String preservedMinSample = minSampleInput != null ? textOr(minSampleInput, initialMinSample) : initialMinSample;
+        String preservedYear = officialYearInput != null ? textOr(officialYearInput, initialOfficialYear) : initialOfficialYear;
+
+        container.removeAllViews();
+        outlinesMap.clear();
+        inputsMap.clear();
+
+        if (isManualCard && "auto".equals(cutoffMode)) {
+            minSampleOutline = new OutlineTextContainerView(context, rp);
+            minSampleOutline.setText("Smart Auto Min Sample Per Category (default 30)");
+            minSampleInput = createOutlinedEditText(
+                    context, minSampleOutline, preservedMinSample, "30", InputType.TYPE_CLASS_NUMBER, rp);
+            minSampleInput.addTextChangedListener(clearErrorWatcher(this::persistDraftSafely));
+            container.addView(minSampleOutline, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 6));
+
+            TextView honestNote = new TextView(context);
+            honestNote.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
+            honestNote.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText2, rp));
+            honestNote.setText("Categories below minimum attempts show \"Insufficient data\" and estimates are labeled \"Estimated (N attempts)\".");
+            container.addView(honestNote, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 2, 2, 2, 0));
+            return;
+        }
+
+        if (!isManualCard) {
+            officialYearOutline = new OutlineTextContainerView(context, rp);
+            officialYearOutline.setText("Official Previous-Year Cutoff Year (Optional, e.g. 2024)");
+            officialYearInput = createOutlinedEditText(
+                    context, officialYearOutline, preservedYear, "2024", InputType.TYPE_CLASS_NUMBER, rp);
+            officialYearInput.addTextChangedListener(clearErrorWatcher(this::persistDraftSafely));
+            container.addView(officialYearOutline, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
+        }
+
+        for (int i = 0; i < cutoffCategories.size(); i++) {
+            String cat = cutoffCategories.get(i);
+            OutlineTextContainerView outline = new OutlineTextContainerView(context, rp);
+            outline.setText(cat + (isManualCard ? " Manual Cutoff" : " Official PY Cutoff"));
+            String valStr = preserved.containsKey(cat) ? preserved.get(cat) : "";
+            EditTextBoldCursor et = createOutlinedEditText(
+                    context, outline, valStr, "Optional",
+                    InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL, rp);
+            et.addTextChangedListener(clearErrorWatcher(() -> {
+                clearCutoffErrors();
+                refreshCutoffSanityHint();
+                persistDraftSafely();
+            }));
+            outlinesMap.put(cat, outline);
+            inputsMap.put(cat, et);
+            container.addView(outline, LayoutHelper.createLinear(
+                    LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, i == 0 ? 0 : 8, 0, 0));
+        }
+
+        TextView err = makeErrorLabel(context, rp);
+        container.addView(err, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 4, 4, 4, 0));
+        if (isManualCard) {
+            cutoffErrorView = err;
+            cutoffSanityHintView = new TextView(context);
+            cutoffSanityHintView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+            cutoffSanityHintView.setTextColor(Theme.getColor(Theme.key_color_orange, rp));
+            cutoffSanityHintView.setVisibility(View.GONE);
+            container.addView(cutoffSanityHintView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 4, 6, 4, 0));
+        } else {
+            officialCutoffErrorView = err;
+        }
     }
 
     private void buildPromptCard(Context context, Theme.ResourcesProvider rp) {
@@ -796,16 +1546,29 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         promptCard.setPadding(dp(16), dp(14), dp(16), dp(14));
 
         promptOutline = new OutlineTextContainerView(context, rp);
-        promptOutline.setText("AI Generation Prompt Notes (Optional)");
+        promptOutline.setText("Exam Notes / Reference Pattern (Optional)");
         promptInput = createOutlinedEditText(
-                context, promptOutline, "", "Syllabus focus, pattern, or difficulty hints...",
+                context, promptOutline, "", "Syllabus focus, paper pattern, or difficulty notes...",
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES, rp);
         promptInput.setSingleLine(false);
         promptInput.setMinLines(3);
         promptInput.setMaxLines(6);
         promptInput.setGravity(Gravity.TOP | Gravity.START);
-        promptCard.addView(promptOutline, LayoutHelper.createLinear(
-                LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        promptInput.addTextChangedListener(clearErrorWatcher(this::persistDraftSafely));
+        promptCard.addView(promptOutline, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+    }
+
+    private static TextView createChipView(Context context, String text) {
+        TextView chip = new TextView(context);
+        chip.setText(text);
+        chip.setSingleLine(true);
+        chip.setMaxLines(1);
+        chip.setMinWidth(dp(44));
+        chip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+        chip.setTypeface(AndroidUtilities.bold());
+        chip.setGravity(Gravity.CENTER);
+        chip.setPadding(dp(12), dp(8), dp(12), dp(8));
+        return chip;
     }
 
     private static EditTextBoldCursor createOutlinedEditText(
@@ -829,8 +1592,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         et.setPadding(dp(16), dp(14), dp(16), dp(12));
         et.setOnFocusChangeListener((v, hasFocus) -> outline.animateSelection(hasFocus ? 1f : 0f));
         outline.attachEditText(et);
-        outline.addView(et, LayoutHelper.createFrame(
-                LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL));
+        outline.addView(et, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL));
         outline.animateSelection(false, true, false);
         return et;
     }
@@ -847,23 +1609,15 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         return new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
-            @Override public void afterTextChanged(Editable s) {
-                action.run();
-            }
+            @Override public void afterTextChanged(Editable s) { action.run(); }
         };
     }
 
-    private void clearNameError() {
-        setFieldError(nameOutline, nameErrorView, "");
-    }
-
     private void clearCutoffErrors() {
-        for (OutlineTextContainerView o : cutoffOutlines) {
-            if (o != null) o.animateError(0f);
-        }
-        if (cutoffErrorView != null) {
-            cutoffErrorView.setVisibility(View.GONE);
-        }
+        for (OutlineTextContainerView o : manualCutoffOutlines.values()) if (o != null) o.animateError(0f);
+        for (OutlineTextContainerView o : officialCutoffOutlines.values()) if (o != null) o.animateError(0f);
+        if (cutoffErrorView != null) cutoffErrorView.setVisibility(View.GONE);
+        if (officialCutoffErrorView != null) officialCutoffErrorView.setVisibility(View.GONE);
     }
 
     private static void setFieldError(
@@ -871,23 +1625,39 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             @Nullable TextView errorView,
             @Nullable String message) {
         boolean hasErr = !TextUtils.isEmpty(message);
-        if (outline != null) {
-            outline.animateError(hasErr ? 1f : 0f);
-        }
+        if (outline != null) outline.animateError(hasErr ? 1f : 0f);
         if (errorView != null) {
             errorView.setText(hasErr ? message : "");
             errorView.setVisibility(hasErr ? View.VISIBLE : View.GONE);
         }
     }
 
-    private void updatePresetChipStyles(Theme.ResourcesProvider rp) {
+    private void updateNegChipStyles(Theme.ResourcesProvider rp) {
         int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
         int gray = Theme.getColor(Theme.key_windowBackgroundGray, rp);
         int accent = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
-        for (int i = 0; i < presetChipViews.length; i++) {
-            TextView chip = presetChipViews[i];
+        for (int i = 0; i < NEG_PRESETS.length; i++) {
+            TextView chip = negChipViews[i];
             if (chip == null) continue;
-            boolean active = i == selectedPresetIndex;
+            String p = NEG_PRESETS[i];
+            boolean active = ("Custom".equals(p) && customNegVisible)
+                    || (!"Custom".equals(p) && !customNegVisible && p.equals(selectedNeg));
+            chip.setTextColor(active ? accent : black);
+            chip.setBackground(Theme.createRoundRectDrawable(
+                    dp(8), active ? Theme.multAlpha(accent, 0.16f) : gray));
+        }
+    }
+
+    private void updateBlankChipStyles(Theme.ResourcesProvider rp) {
+        int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
+        int gray = Theme.getColor(Theme.key_windowBackgroundGray, rp);
+        int accent = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
+        for (int i = 0; i < BLANK_PRESETS.length; i++) {
+            TextView chip = blankChipViews[i];
+            if (chip == null) continue;
+            String p = BLANK_PRESETS[i];
+            boolean active = ("Custom".equals(p) && customBlankVisible)
+                    || (!"Custom".equals(p) && !customBlankVisible && p.equals(selectedBlank));
             chip.setTextColor(active ? accent : black);
             chip.setBackground(Theme.createRoundRectDrawable(
                     dp(8), active ? Theme.multAlpha(accent, 0.16f) : gray));
@@ -905,25 +1675,47 @@ public class EveAdminExamEditorFragment extends BaseFragment {
 
     private void refreshCutoffSanityHint() {
         if (cutoffSanityHintView == null) return;
-        if (!manualCutoffEnabled) {
+        if (!"manual".equals(cutoffMode)) {
             cutoffSanityHintView.setVisibility(View.GONE);
             return;
         }
-        String[] rawCutoffs = new String[CUTOFF_CATS.length];
-        for (int i = 0; i < CUTOFF_CATS.length; i++) {
-            rawCutoffs[i] = cutoffInputs[i] != null ? textOr(cutoffInputs[i], "") : "";
+        String[] cats = cutoffCategories.toArray(new String[0]);
+        String[] vals = new String[cats.length];
+        for (int i = 0; i < cats.length; i++) {
+            vals[i] = textOr(manualCutoffInputs.get(cats[i]), "");
         }
-        String hint = buildCutoffSanityHint(CUTOFF_CATS, rawCutoffs);
+        String hint = buildCutoffSanityHint(cats, vals);
         cutoffSanityHintView.setText(hint);
         cutoffSanityHintView.setVisibility(hint.isEmpty() ? View.GONE : View.VISIBLE);
     }
 
+    private EveAdminModels.MarkingRules buildCurrentMarkingRules() {
+        int qCount = parseBoundedPositive(textOr(countInput, initialCount), 25);
+        String wrongRaw = customNegVisible ? textOr(customNegInput, "0") : selectedNeg;
+        String blankRaw = customBlankVisible ? textOr(customBlankInput, "0") : selectedBlank;
+        return EveAdminExamEditorHelper.buildMarkingRules(
+                qCount,
+                textOr(totalMarksInput, String.valueOf(qCount)),
+                wrongRaw,
+                omrFifthOptionEnabled,
+                "0",
+                blankRaw,
+                textOr(disqualifyPctInput, "10"),
+                textOr(extraMinutesInput, "0"));
+    }
+
     private void refreshLiveSummary() {
         if (liveSummaryTextView == null) return;
-        int qCount = parseBoundedPositive(textOr(countInput, initialCount), 25);
+        EveAdminModels.MarkingRules rules = buildCurrentMarkingRules();
         int mins = parseBoundedPositive(textOr(minutesInput, initialMinutes), 60);
-        String neg = customNegVisible ? textOr(customNegInput, "0") : selectedNeg;
-        liveSummaryTextView.setText(formatLiveRuleSummary(qCount, mins, neg, selectedLanguage, selectedPublishMode));
+        StringBuilder sb = new StringBuilder(rules.formatSimulatorSummary());
+        sb.append(" \u00b7 ").append(mins).append(" min");
+        if (!sections.isEmpty()) {
+            int secSum = 0;
+            for (EveAdminModels.ExamSectionItem s : sections) secSum += s.questionCount;
+            sb.append(" \u00b7 ").append(sections.size()).append(" sections (").append(secSum).append("/").append(rules.questionCount).append(" Qs)");
+        }
+        liveSummaryTextView.setText(sb.toString());
     }
 
     private static int parseBoundedPositive(@Nullable String raw, int fallback) {
@@ -950,7 +1742,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 if (Double.isNaN(d) || Double.isInfinite(d) || d < 0.0) continue;
                 String cat = categories[i];
                 if (d > 100.0) {
-                    return "Hint: " + cat + " cutoff (" + formatNumericCompact(d) + ") is > 100 — verify if using marks instead of %.";
+                    return "Hint: " + cat + " cutoff (" + formatNumericCompact(d) + ") is > 100 \u2014 verify if using marks instead of %.";
                 }
                 if ("General".equalsIgnoreCase(cat)) gen = d;
                 else if ("SC".equalsIgnoreCase(cat)) sc = d;
@@ -959,9 +1751,16 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             }
         }
         if (gen != null && ((sc != null && gen < sc) || (st != null && gen < st))) {
-            return "Hint: General cutoff is lower than SC/ST cutoff — double check before saving.";
+            return "Hint: General cutoff is lower than SC/ST cutoff \u2014 double check before saving.";
         }
         return "";
+    }
+
+    private static String formatNumericCompact(double val) {
+        if (Math.abs(val - Math.rint(val)) < 1e-6) {
+            return String.valueOf((long) Math.rint(val));
+        }
+        return String.valueOf(val);
     }
 
     @NonNull
@@ -982,47 +1781,31 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 Math.max(1, qCount), Math.max(1, minutes), negLabel, langLabel, modeLabel);
     }
 
-    private void updateNegChipStyles(Theme.ResourcesProvider rp) {
-        int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
-        int gray = Theme.getColor(Theme.key_windowBackgroundGray, rp);
-        int accent = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
-        for (int i = 0; i < NEG_PRESETS.length; i++) {
-            TextView chip = negChipViews[i];
-            if (chip == null) continue;
-            String p = NEG_PRESETS[i];
-            boolean active = ("Custom".equals(p) && customNegVisible)
-                    || (!"Custom".equals(p) && !customNegVisible && p.equals(selectedNeg));
-            chip.setTextColor(active ? accent : black);
-            chip.setBackground(Theme.createRoundRectDrawable(
-                    dp(8), active ? Theme.multAlpha(accent, 0.16f) : gray));
-        }
-    }
-
     private void updateEditorColors() {
         Theme.ResourcesProvider rp = getResourceProvider();
         for (OutlineTextContainerView o : new OutlineTextContainerView[] {
-                nameOutline, categoryOutline, minutesOutline, countOutline, customNegOutline, promptOutline
+                nameOutline, categoryOutline, minutesOutline, countOutline, totalMarksOutline,
+                customNegOutline, customBlankOutline, disqualifyPctOutline, extraMinutesOutline,
+                syllabusUrlOutline, syllabusOutlineBox, freeLimitOutline, minSampleOutline,
+                officialYearOutline, promptOutline
         }) {
             if (o != null) o.updateColor();
         }
-        for (OutlineTextContainerView o : cutoffOutlines) {
-            if (o != null) o.updateColor();
-        }
-        if (presetsHeaderView != null) {
-            presetsHeaderView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueHeader, rp));
-        }
-        if (negLabelView != null) {
-            negLabelView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueHeader, rp));
-        }
-        if (cutoffSanityHintView != null) {
-            cutoffSanityHintView.setTextColor(Theme.getColor(Theme.key_color_orange, rp));
-        }
-        updatePresetChipStyles(rp);
+        for (OutlineTextContainerView o : manualCutoffOutlines.values()) if (o != null) o.updateColor();
+        for (OutlineTextContainerView o : officialCutoffOutlines.values()) if (o != null) o.updateColor();
+
+        int blueHeader = Theme.getColor(Theme.key_windowBackgroundWhiteBlueHeader, rp);
+        if (presetsHeaderView != null) presetsHeaderView.setTextColor(blueHeader);
+        if (negLabelView != null) negLabelView.setTextColor(blueHeader);
+        if (omrToggleTitleView != null) omrToggleTitleView.setTextColor(blueHeader);
+        if (blankLabelView != null) blankLabelView.setTextColor(blueHeader);
+        if (cutoffSanityHintView != null) cutoffSanityHintView.setTextColor(Theme.getColor(Theme.key_color_orange, rp));
+
+        rebuildPresetChips();
         updateNegChipStyles(rp);
+        updateBlankChipStyles(rp);
         updateLiveSummaryColors(rp);
-        if (doneButton != null) {
-            doneButton.updateColors(rp);
-        }
+        if (doneButton != null) doneButton.updateColors(rp);
     }
 
     private void syncDoneButtonState() {
@@ -1033,49 +1816,162 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     }
 
     private boolean hasUnsavedChanges() {
-        if (nameInput == null) {
-            return false;
-        }
+        if (nameInput == null) return false;
         String curName = EveAnimatedEmojiHelper.encode(nameInput.getText()).trim();
         String curCat = categoryInput != null ? textOr(categoryInput, initialCategory) : initialCategory;
         String curMin = textOr(minutesInput, "");
         String curCount = textOr(countInput, "");
+        String curMarks = textOr(totalMarksInput, "");
         String curNeg = customNegVisible ? textOr(customNegInput, "") : selectedNeg;
+        String curUrl = textOr(syllabusUrlInput, "");
+        String curOutline = textOr(syllabusOutlineInput, "");
         String curPrompt = promptInput != null ? textOr(promptInput, "") : "";
         return !TextUtils.equals(curName, initialName.trim())
                 || !TextUtils.equals(curCat, initialCategory)
                 || !TextUtils.equals(curMin, initialMinutes)
                 || !TextUtils.equals(curCount, initialCount)
+                || !TextUtils.equals(curMarks, initialTotalMarks)
                 || !TextUtils.equals(curNeg, initialNeg)
                 || !TextUtils.equals(selectedPublishMode, initialPublishMode)
                 || !TextUtils.equals(selectedLanguage, initialLanguage)
-                || manualCutoffEnabled != initialManualCutoff
+                || !TextUtils.equals(curUrl, initialSyllabusUrl)
+                || !TextUtils.equals(curOutline, initialSyllabusOutline)
+                || pendingAvatarBytes != null
+                || pendingAvatarRemoved
+                || pendingSyllabusBytes != null
+                || clearPendingSyllabus
+                || !activeBundleSubExams.isEmpty()
                 || !curPrompt.isEmpty();
     }
 
     private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
         EveAdminUiChrome.addTopSpace(items);
 
+        // 1. Presets & Atomic Bundles
         if (mode == MODE_CREATE_EXAM && presetsCard != null) {
             items.add(UItem.asCustom(ID_PRESETS_CARD, presetsCard));
-            items.add(UItem.asShadow(null));
         }
-
-        items.add(UItem.asHeader(mode == MODE_CREATE_SUB_EXAM ? "Sub-Exam Identity" : "Exam Identity"));
-        if (identityCard != null) {
-            items.add(UItem.asCustom(ID_IDENTITY_CARD, identityCard));
-        }
-        items.add(UItem.asShadow(mode == MODE_CREATE_SUB_EXAM
-                ? "Sub-exams inherit category and default language from their parent exam."
-                : "Supports Telegram emojis inside the exam title."));
-
-        items.add(UItem.asHeader("Timing & Negative Marking"));
-        if (rulesCard != null) {
-            items.add(UItem.asCustom(ID_RULES_CARD, rulesCard));
+        String presetSubtitle = serverPresets.isEmpty()
+                ? "Rajasthan + India templates & 1-tap bundles"
+                : (serverPresets.size() + " official Rajasthan + India presets"
+                        + (appliedPreset != null ? " \u2022 Active: " + appliedPreset.name : ""));
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_BROWSE_PRESETS,
+                IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
+                R.drawable.msg_search,
+                "Browse Exam Presets & Bundles",
+                presetSubtitle,
+                appliedPreset != null ? appliedPreset.name : "Browse"));
+        if (!activeBundleSubExams.isEmpty()) {
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_CLEAR_BUNDLE,
+                    IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
+                    R.drawable.msg_folders,
+                    "Atomic Sub-Exam Bundle Active",
+                    "Creates " + activeBundleSubExams.size() + " child exams atomically on save (tap to detach)",
+                    activeBundleSubExams.size() + " papers"));
         }
         items.add(UItem.asShadow(null));
 
-        items.add(UItem.asHeader("Visibility & Paper Language"));
+        // 2. Identity & Inline Avatar Picker
+        items.add(UItem.asHeader(mode == MODE_CREATE_SUB_EXAM ? "Sub-Exam Identity & DP" : "Exam Identity & DP"));
+        if (identityCard != null) {
+            items.add(UItem.asCustom(ID_IDENTITY_CARD, identityCard));
+        }
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_PICK_AVATAR,
+                IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
+                R.drawable.msg_photos,
+                "Pick DP / Telegram Emoji",
+                pendingAvatarBytes != null ? "Custom avatar queued for upload" : (!avatarEmoji.isEmpty() ? "Emoji avatar active" : "Photo, camera, or animated Telegram emoji"),
+                pendingAvatarRemoved ? "Removed" : (pendingAvatarBytes != null ? "Ready" : "Choose")));
+        items.add(UItem.asShadow(mode == MODE_CREATE_SUB_EXAM
+                ? "Sub-exams start with all parent defaults and can override any rule."
+                : "Exam names support Telegram emojis and custom DP."));
+
+        // 3. Marking Rules & OMR 5th-Option + Live Simulator
+        items.add(UItem.asHeader("Marking Scheme & OMR 5th-Option"));
+        if (rulesCard != null) {
+            items.add(UItem.asCustom(ID_RULES_CARD, rulesCard));
+        }
+        if (liveSummaryCard != null) {
+            items.add(UItem.asCustom(ID_LIVE_SIMULATOR_CARD, liveSummaryCard));
+        }
+        items.add(UItem.asShadow(null));
+
+        // 4. Optional Sections Builder (Collapsible)
+        items.add(UItem.asHeader("Sections Builder (Optional)"));
+        int secSum = 0;
+        for (EveAdminModels.ExamSectionItem s : sections) secSum += s.questionCount;
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_SECTION_TOGGLE,
+                IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
+                R.drawable.msg_list,
+                expandSections ? "Hide Sections Builder" : "Configure Exam Sections",
+                sections.isEmpty() ? "Optional (split into Part A / Part B or subjects)" : (sections.size() + " sections \u2022 Sum " + secSum + " Qs"),
+                sections.isEmpty() ? "Optional" : (sections.size() + " sec")));
+        if (expandSections) {
+            for (int i = 0; i < sections.size(); i++) {
+                EveAdminModels.ExamSectionItem sec = sections.get(i);
+                StringBuilder secSub = new StringBuilder();
+                secSub.append(sec.questionCount).append(" Qs");
+                if (sec.marksPerQuestionNum > 0) {
+                    secSub.append(" \u2022 ").append(sec.marksPerQuestionNum).append("/").append(sec.marksPerQuestionDen).append(" marks/Q");
+                }
+                if (sec.timeLimitMinutes > 0) {
+                    secSub.append(" \u2022 ").append(sec.timeLimitMinutes).append("m limit");
+                }
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        ID_SECTION_ROW_BASE + i,
+                        IconBackgroundColors.BLUE_DEEP.top, IconBackgroundColors.BLUE_DEEP.bottom,
+                        R.drawable.msg_edit,
+                        (i + 1) + ". " + sec.name,
+                        secSub.toString(),
+                        "Edit"));
+            }
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_SECTION_ADD,
+                    IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
+                    R.drawable.msg_add,
+                    "+ Add Section",
+                    "Set section name, question count, optional marks & time",
+                    null));
+        }
+        items.add(UItem.asShadow(null));
+
+        // 5. Syllabus & Target Exam Date (Available on Create & Edit)
+        items.add(UItem.asHeader("Syllabus & Target Exam Date"));
+        String sylStatus = !pendingSyllabusFileName.isEmpty()
+                ? ("Queued: " + pendingSyllabusFileName)
+                : (!initialSyllabusFileName.isEmpty() && !clearPendingSyllabus ? initialSyllabusFileName : "No PDF attached");
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_SYLLABUS_TOGGLE,
+                IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
+                R.drawable.msg_view_file,
+                expandSyllabus ? "Hide Syllabus URL & Outline" : "Edit Syllabus URL & Outline",
+                sylStatus + (targetExamDate.isEmpty() ? "" : (" \u2022 Exam: " + targetExamDate)),
+                expandSyllabus ? "Hide" : "Edit"));
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_SYLLABUS_PDF,
+                IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
+                R.drawable.msg_link,
+                "Upload Syllabus PDF",
+                sylStatus,
+                !pendingSyllabusFileName.isEmpty() || !initialSyllabusFileName.isEmpty() ? "Replace" : "Pick PDF"));
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_TARGET_DATE,
+                IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
+                R.drawable.msg_calendar,
+                "Target Exam Date (Optional)",
+                targetExamDate.isEmpty() ? "Optional countdown date (YYYY-MM-DD)" : targetExamDate,
+                targetExamDate.isEmpty() ? "Not set" : targetExamDate));
+        if (expandSyllabus && syllabusCard != null) {
+            items.add(UItem.asCustom(ID_SYLLABUS_CARD, syllabusCard));
+        }
+        items.add(UItem.asShadow(null));
+
+        // 6. Access Rules, Visibility & Module Toggles
+        items.add(UItem.asHeader("Access Rule & Module Toggles"));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_PUBLISH_MODE,
                 IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
@@ -1083,54 +1979,143 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 "Publish Mode",
                 "Controls visibility in the student exam catalog",
                 EveAdminDialogUi.formatPublishModeLabel(selectedPublishMode)));
-        if (mode != MODE_CREATE_SUB_EXAM) {
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_LANGUAGE_MODE,
+                IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
+                R.drawable.msg_translate,
+                "Default Paper Language",
+                "Used for mock tests & student pre-test selector",
+                formatLanguagePickerLabel(selectedLanguage)));
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_ACCESS_RULE,
+                IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
+                R.drawable.settings_premium,
+                "Access Rule",
+                "Enforced server-side before starting attempts",
+                formatAccessRuleLabel(accessRule)));
+        if ("first_n_free".equals(accessRule) && freeLimitCard != null) {
+            items.add(UItem.asCustom(ID_FREE_LIMIT_CARD, freeLimitCard));
+        }
+        items.add(UItem.asCheck(ID_MOD_FULL, "Full-Length Mocks").setChecked(enableFullTests));
+        items.add(UItem.asCheck(ID_MOD_TOPIC, "Topic-Wise Tests").setChecked(enableTopicTests));
+        items.add(UItem.asCheck(ID_MOD_PYQ, "PYQ Papers").setChecked(enablePyqTests));
+        items.add(UItem.asCheck(ID_MOD_LEADERBOARD, "Leaderboard & Ranks").setChecked(enableLeaderboard));
+        items.add(UItem.asShadow(null));
+
+        // 7. Cutoffs (Collapsible) + Official Previous-Year Cutoff
+        items.add(UItem.asHeader("Cutoffs & Official Benchmarks"));
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_CUTOFF_MODE,
+                IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
+                R.drawable.msg_stats,
+                "Cutoff Mode",
+                formatCutoffModeSubtitle(cutoffMode),
+                formatCutoffModeLabel(cutoffMode)));
+        if (!"off".equals(cutoffMode) && cutoffsCard != null) {
+            items.add(UItem.asCustom(ID_CUTOFF_CARD, cutoffsCard));
+            if ("manual".equals(cutoffMode)) {
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        ID_CUTOFF_ADD_CAT,
+                        IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
+                        R.drawable.msg_add,
+                        "+ Add Custom Cutoff Category",
+                        "Supports TSP / Non-TSP, Widow, Ex-Serviceman, etc.",
+                        null));
+            }
+        }
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_OFFICIAL_CUTOFFS_TOGGLE,
+                IconBackgroundColors.BLUE_DEEP.top, IconBackgroundColors.BLUE_DEEP.bottom,
+                R.drawable.msg_calendar2,
+                expandOfficialCutoffs ? "Hide Official Previous-Year Cutoff" : "Official Previous-Year Cutoff (+ Year)",
+                "Optional benchmark separated cleanly from Smart Auto estimates",
+                expandOfficialCutoffs ? "Hide" : "Configure"));
+        if (expandOfficialCutoffs && officialCutoffsCard != null) {
+            items.add(UItem.asCustom(ID_OFFICIAL_CUTOFFS_CARD, officialCutoffsCard));
             items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_LANGUAGE_MODE,
-                    IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                    R.drawable.msg_translate,
-                    "Default Paper Language",
-                    "Used for mock tests & student pre-test selector",
-                    formatLanguagePickerLabel(selectedLanguage)));
+                    ID_CUTOFF_ADD_CAT,
+                    IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
+                    R.drawable.msg_add,
+                    "+ Add Custom Category Row",
+                    "Applies to both manual & official previous-year cutoffs",
+                    null));
         }
         items.add(UItem.asShadow(null));
 
-        if (mode != MODE_CREATE_SUB_EXAM) {
-            items.add(UItem.asHeader("Cutoff Settings"));
+        // 8. Optional Exam Notes / Prompt
+        if (promptCard != null) {
             items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_CUTOFF_MODE,
-                    IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
-                    R.drawable.msg_stats,
-                    "Cutoff Mode",
-                    manualCutoffEnabled ? "Using manual score overrides" : "Computed automatically from student scores",
-                    manualCutoffEnabled ? "Manual" : "Auto"));
-            if (manualCutoffEnabled && cutoffsCard != null) {
-                items.add(UItem.asCustom(ID_CUTOFF_CARD, cutoffsCard));
+                    ID_PROMPT_TOGGLE,
+                    IconBackgroundColors.GRAY.top, IconBackgroundColors.GRAY.bottom,
+                    R.drawable.msg_edit,
+                    expandPromptNotes ? "Hide Pattern Notes" : "Pattern / Reference Notes (Optional)",
+                    "Optional admin notes",
+                    expandPromptNotes ? "Hide" : "Expand"));
+            if (expandPromptNotes) {
+                items.add(UItem.asCustom(ID_PROMPT_CARD, promptCard));
             }
-            items.add(UItem.asShadow(null));
-        }
-
-        if (mode != MODE_EDIT_EXAM && promptCard != null) {
-            items.add(UItem.asHeader("Generation Prompt Notes"));
-            items.add(UItem.asCustom(ID_PROMPT_CARD, promptCard));
-            items.add(UItem.asShadow("Optional prompt context passed when preparing mock tests for this exam."));
-        }
-
-        if (liveSummaryCard != null) {
-            items.add(UItem.asCustom(ID_LIVE_SUMMARY_CARD, liveSummaryCard));
             items.add(UItem.asShadow(null));
         }
     }
 
     private void onClick(UItem item, View view, int position, float x, float y) {
-        if (item == null || saving) {
-            return;
-        }
-        if (item.id == ID_PUBLISH_MODE) {
+        if (item == null || saving) return;
+        if (item.id == ID_BROWSE_PRESETS) {
+            openSearchablePresetsDialog();
+        } else if (item.id == ID_CLEAR_BUNDLE) {
+            activeBundleSubExams.clear();
+            appliedPreset = null;
+            selectedPresetSlug = "";
+            rebuildPresetChips();
+            updateList();
+        } else if (item.id == ID_PICK_AVATAR) {
+            openAvatarPicker();
+        } else if (item.id == ID_SECTION_TOGGLE) {
+            expandSections = !expandSections;
+            updateList();
+        } else if (item.id == ID_SECTION_ADD) {
+            openSectionEditorDialog(-1);
+        } else if (item.id >= ID_SECTION_ROW_BASE && item.id < ID_SECTION_ROW_BASE + sections.size()) {
+            openSectionActionsDialog(item.id - ID_SECTION_ROW_BASE);
+        } else if (item.id == ID_SYLLABUS_TOGGLE) {
+            expandSyllabus = !expandSyllabus;
+            updateList();
+        } else if (item.id == ID_SYLLABUS_PDF) {
+            launchSyllabusPdfPicker();
+        } else if (item.id == ID_TARGET_DATE) {
+            openTargetDatePicker();
+        } else if (item.id == ID_PUBLISH_MODE) {
             openPublishModePicker();
         } else if (item.id == ID_LANGUAGE_MODE) {
             openLanguagePicker();
+        } else if (item.id == ID_ACCESS_RULE) {
+            openAccessRulePicker();
+        } else if (item.id == ID_MOD_FULL) {
+            enableFullTests = !enableFullTests;
+            updateList();
+            persistDraftSafely();
+        } else if (item.id == ID_MOD_TOPIC) {
+            enableTopicTests = !enableTopicTests;
+            updateList();
+            persistDraftSafely();
+        } else if (item.id == ID_MOD_PYQ) {
+            enablePyqTests = !enablePyqTests;
+            updateList();
+            persistDraftSafely();
+        } else if (item.id == ID_MOD_LEADERBOARD) {
+            enableLeaderboard = !enableLeaderboard;
+            updateList();
+            persistDraftSafely();
         } else if (item.id == ID_CUTOFF_MODE) {
             openCutoffModePicker();
+        } else if (item.id == ID_CUTOFF_ADD_CAT) {
+            openAddCustomCutoffCategoryDialog();
+        } else if (item.id == ID_OFFICIAL_CUTOFFS_TOGGLE) {
+            expandOfficialCutoffs = !expandOfficialCutoffs;
+            updateList();
+        } else if (item.id == ID_PROMPT_TOGGLE) {
+            expandPromptNotes = !expandPromptNotes;
+            updateList();
         }
     }
 
@@ -1138,6 +2123,368 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         if (listView != null && listView.adapter != null) {
             listView.adapter.update(true);
         }
+    }
+
+    private void openSearchablePresetsDialog() {
+        Activity act = getParentActivity();
+        if (act == null) return;
+        Theme.ResourcesProvider rp = getResourceProvider();
+        LinearLayout root = new LinearLayout(act);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(16), dp(8), dp(16), dp(4));
+
+        EditTextBoldCursor searchEt = new EditTextBoldCursor(act);
+        searchEt.setHint("Search RAS, REET, Patwari, SSC, UPSC, NEET...");
+        searchEt.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
+        searchEt.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
+        searchEt.setHintTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteHintText, rp));
+        searchEt.setBackground(Theme.createRoundRectDrawable(dp(10), Theme.getColor(Theme.key_windowBackgroundGray, rp)));
+        searchEt.setPadding(dp(12), dp(10), dp(12), dp(10));
+        root.addView(searchEt, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
+
+        final String[] regionFilter = new String[] { "all" };
+        LinearLayout filterRow = new LinearLayout(act);
+        filterRow.setOrientation(LinearLayout.HORIZONTAL);
+        final TextView[] regChips = new TextView[3];
+        final String[] regKeys = new String[] { "all", "rajasthan", "india" };
+        final String[] regLabels = new String[] { "All", "Rajasthan", "All India" };
+        root.addView(filterRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
+
+        android.widget.ScrollView listScroll = new android.widget.ScrollView(act);
+        LinearLayout itemsContainer = new LinearLayout(act);
+        itemsContainer.setOrientation(LinearLayout.VERTICAL);
+        listScroll.addView(itemsContainer);
+        root.addView(listScroll, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, dp(320)));
+
+        AlertDialog dialog = new AlertDialog.Builder(act, rp)
+                .setTitle("Exam Presets & 1-Tap Bundles")
+                .setView(root)
+                .setNegativeButton("Close", null)
+                .create();
+
+        Runnable render = () -> {
+            itemsContainer.removeAllViews();
+            String q = searchEt.getText() != null ? searchEt.getText().toString().trim().toLowerCase(Locale.US) : "";
+            int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
+            int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText2, rp);
+            int orange = Theme.getColor(Theme.key_color_orange, rp);
+            int accent = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
+
+            int shown = 0;
+            for (EveAdminModels.ExamPresetItem p : serverPresets) {
+                if (!"all".equals(regionFilter[0]) && !regionFilter[0].equalsIgnoreCase(p.region)) continue;
+                if (!q.isEmpty()
+                        && !p.name.toLowerCase(Locale.US).contains(q)
+                        && !p.category.toLowerCase(Locale.US).contains(q)
+                        && !p.slug.toLowerCase(Locale.US).contains(q)) {
+                    continue;
+                }
+                shown++;
+                LinearLayout row = new LinearLayout(act);
+                row.setOrientation(LinearLayout.VERTICAL);
+                row.setPadding(dp(10), dp(10), dp(10), dp(10));
+                row.setBackground(Theme.createRoundRectDrawable(dp(10), Theme.getColor(Theme.key_windowBackgroundGray, rp)));
+
+                TextView t1 = new TextView(act);
+                t1.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14.5f);
+                t1.setTypeface(AndroidUtilities.bold());
+                t1.setTextColor(black);
+                t1.setText((p.avatarEmoji.isEmpty() ? "" : p.avatarEmoji + " ")
+                        + p.name
+                        + (p.isBundle ? "  [Bundle \u00b7 " + p.bundleSubExams.size() + " papers]" : ""));
+                row.addView(t1);
+
+                TextView t2 = new TextView(act);
+                t2.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+                t2.setTextColor(gray);
+                t2.setText(p.markingRules.formatSimulatorSummary() + " \u00b7 " + p.timeLimitMinutes + "m");
+                row.addView(t2, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 2));
+
+                TextView t3 = new TextView(act);
+                t3.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
+                t3.setTextColor(p.isStale ? orange : accent);
+                String verifiedText = p.verifiedOn.isEmpty() ? "Unverified date" : ("Verified " + p.verifiedOn);
+                t3.setText((p.isStale ? "\u26a0 Stale (>12m) \u00b7 " : "\u2713 ")
+                        + verifiedText
+                        + (p.officialSourceUrl.isEmpty() ? "" : " \u00b7 " + p.officialSourceUrl));
+                row.addView(t3);
+
+                row.setOnClickListener(v -> {
+                    dialog.dismiss();
+                    applyExamPreset(p);
+                });
+                row.setOnLongClickListener(v -> {
+                    openEditPresetMetadataDialog(p, () -> {
+                        dialog.dismiss();
+                        loadCachedPresetsAndRefresh();
+                    });
+                    return true;
+                });
+                itemsContainer.addView(row, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
+            }
+            if (shown == 0) {
+                TextView empty = new TextView(act);
+                empty.setText(serverPresets.isEmpty()
+                        ? "Fetching presets from server... Check internet/admin login."
+                        : "No presets match your filter.");
+                empty.setTextColor(gray);
+                empty.setPadding(dp(8), dp(24), dp(8), dp(24));
+                empty.setGravity(Gravity.CENTER);
+                itemsContainer.addView(empty);
+            }
+        };
+
+        Runnable styleFilterChips = () -> {
+            int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
+            int grayBg = Theme.getColor(Theme.key_windowBackgroundGray, rp);
+            int accent = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
+            for (int i = 0; i < regChips.length; i++) {
+                TextView chip = regChips[i];
+                if (chip == null) continue;
+                boolean active = regKeys[i].equals(regionFilter[0]);
+                chip.setTextColor(active ? accent : black);
+                chip.setBackground(Theme.createRoundRectDrawable(dp(8), active ? Theme.multAlpha(accent, 0.16f) : grayBg));
+            }
+        };
+
+        for (int i = 0; i < regKeys.length; i++) {
+            final int idx = i;
+            TextView chip = createChipView(act, regLabels[i]);
+            chip.setOnClickListener(v -> {
+                regionFilter[0] = regKeys[idx];
+                styleFilterChips.run();
+                render.run();
+            });
+            regChips[i] = chip;
+            filterRow.addView(chip, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 6, 0));
+        }
+        styleFilterChips.run();
+        searchEt.addTextChangedListener(clearErrorWatcher(render));
+        render.run();
+        dialog.show();
+    }
+
+    private void openEditPresetMetadataDialog(@NonNull EveAdminModels.ExamPresetItem preset, @NonNull Runnable onDone) {
+        Activity act = getParentActivity();
+        if (act == null) return;
+        Theme.ResourcesProvider rp = getResourceProvider();
+        LinearLayout box = new LinearLayout(act);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(8), dp(20), dp(4));
+
+        EditTextBoldCursor urlEt = new EditTextBoldCursor(act);
+        urlEt.setHint("Official Source URL (https://...)");
+        urlEt.setText(preset.officialSourceUrl);
+        urlEt.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
+        box.addView(urlEt, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 10));
+
+        EditTextBoldCursor dateEt = new EditTextBoldCursor(act);
+        dateEt.setHint("Verified On (YYYY-MM-DD)");
+        dateEt.setText(preset.verifiedOn);
+        dateEt.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
+        box.addView(dateEt, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        new AlertDialog.Builder(act, rp)
+                .setTitle("Verify Preset: " + preset.name)
+                .setView(box)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Save", (d, w) -> {
+                    String nextUrl = urlEt.getText() != null ? urlEt.getText().toString().trim() : "";
+                    String nextDate = dateEt.getText() != null ? dateEt.getText().toString().trim() : "";
+                    EveAdminRepository.ResultCallback<EveAdminModels.ExamPresetItem> cb =
+                            new EveAdminRepository.ResultCallback<EveAdminModels.ExamPresetItem>() {
+                                @Override
+                                public void onSuccess(EveAdminModels.ExamPresetItem updated) {
+                                    if (destroyed) return;
+                                    onDone.run();
+                                    if (BulletinFactory.canShowBulletin(EveAdminExamEditorFragment.this)) {
+                                        BulletinFactory.of(EveAdminExamEditorFragment.this)
+                                                .createSimpleBulletin(R.raw.contact_check, "Preset metadata updated").show();
+                                    }
+                                }
+
+                                @Override
+                                public void onError(String message, int httpStatus) {
+                                    if (!destroyed && BulletinFactory.canShowBulletin(EveAdminExamEditorFragment.this)) {
+                                        BulletinFactory.of(EveAdminExamEditorFragment.this)
+                                                .createErrorBulletin(message != null ? message : "Failed to update preset").show();
+                                    }
+                                }
+                            };
+                    repo.runWithAdminToken(cb, token -> {
+                        JSONObject p = new JSONObject();
+                        p.put("officialSourceUrl", nextUrl);
+                        p.put("verifiedOn", nextDate);
+                        EveAdminModels.ExamPresetItem updated = repo.exams.saveExamPreset(token, preset.id, p);
+                        repo.postSuccess(cb, updated);
+                    });
+                })
+                .show();
+    }
+
+    private void openSectionEditorDialog(int editIndex) {
+        Activity act = getParentActivity();
+        if (act == null) return;
+        Theme.ResourcesProvider rp = getResourceProvider();
+        EveAdminModels.ExamSectionItem existingSec = (editIndex >= 0 && editIndex < sections.size()) ? sections.get(editIndex) : null;
+
+        LinearLayout box = new LinearLayout(act);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(8), dp(20), dp(4));
+
+        EditTextBoldCursor nameEt = new EditTextBoldCursor(act);
+        nameEt.setHint("Section Name (e.g. Reasoning / Part A)");
+        if (existingSec != null) nameEt.setText(existingSec.name);
+        nameEt.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
+        box.addView(nameEt, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
+
+        EditTextBoldCursor qsEt = new EditTextBoldCursor(act);
+        qsEt.setHint("Question Count (e.g. 25)");
+        qsEt.setInputType(InputType.TYPE_CLASS_NUMBER);
+        if (existingSec != null) qsEt.setText(String.valueOf(existingSec.questionCount));
+        qsEt.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
+        box.addView(qsEt, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
+
+        EditTextBoldCursor marksEt = new EditTextBoldCursor(act);
+        marksEt.setHint("Optional Marks/Question Override (e.g. 2 or 4/3)");
+        if (existingSec != null && existingSec.marksPerQuestionNum > 0) {
+            marksEt.setText(existingSec.marksPerQuestionDen == 1
+                    ? String.valueOf(existingSec.marksPerQuestionNum)
+                    : (existingSec.marksPerQuestionNum + "/" + existingSec.marksPerQuestionDen));
+        }
+        marksEt.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
+        box.addView(marksEt, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
+
+        EditTextBoldCursor timeEt = new EditTextBoldCursor(act);
+        timeEt.setHint("Optional Sectional Time Limit (minutes, 0 = none)");
+        timeEt.setInputType(InputType.TYPE_CLASS_NUMBER);
+        if (existingSec != null && existingSec.timeLimitMinutes > 0) {
+            timeEt.setText(String.valueOf(existingSec.timeLimitMinutes));
+        }
+        timeEt.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
+        box.addView(timeEt, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        new AlertDialog.Builder(act, rp)
+                .setTitle(existingSec == null ? "Add Exam Section" : "Edit Section")
+                .setView(box)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Save", (d, w) -> {
+                    String sName = nameEt.getText() != null ? nameEt.getText().toString().trim() : "";
+                    int sQs = parseBoundedPositive(qsEt.getText() != null ? qsEt.getText().toString() : "", 0);
+                    if (sName.isEmpty() || sQs <= 0) {
+                        if (BulletinFactory.canShowBulletin(this)) {
+                            BulletinFactory.of(this).createErrorBulletin("Section needs a name and question count >= 1.").show();
+                        }
+                        return;
+                    }
+                    int[] mpqFrac = new int[] { 0, 1 };
+                    String mRaw = marksEt.getText() != null ? marksEt.getText().toString().trim() : "";
+                    if (!mRaw.isEmpty()) {
+                        mpqFrac = EveAdminModels.MarkingRules.parseRatio(mRaw);
+                    }
+                    int sTime = 0;
+                    String tRaw = timeEt.getText() != null ? timeEt.getText().toString().trim() : "";
+                    if (!tRaw.isEmpty()) {
+                        try { sTime = Math.max(0, Integer.parseInt(tRaw)); } catch (NumberFormatException ignored) {}
+                    }
+                    String secId = existingSec != null && !existingSec.id.isEmpty() ? existingSec.id : ("sec_" + System.currentTimeMillis());
+                    EveAdminModels.ExamSectionItem nextItem = new EveAdminModels.ExamSectionItem(
+                            secId, sName, sQs, mpqFrac[0], mpqFrac[1], sTime);
+                    if (editIndex >= 0 && editIndex < sections.size()) {
+                        sections.set(editIndex, nextItem);
+                    } else {
+                        sections.add(nextItem);
+                    }
+                    refreshLiveSummary();
+                    updateList();
+                    persistDraftSafely();
+                })
+                .show();
+    }
+
+    private void openSectionActionsDialog(int idx) {
+        if (idx < 0 || idx >= sections.size()) return;
+        EveAdminModels.ExamSectionItem sec = sections.get(idx);
+        List<CharSequence> labels = new ArrayList<>();
+        List<Integer> icons = new ArrayList<>();
+        List<Runnable> actions = new ArrayList<>();
+
+        labels.add("Edit Section");
+        icons.add(R.drawable.msg_edit);
+        actions.add(() -> openSectionEditorDialog(idx));
+
+        if (idx > 0) {
+            labels.add("Move Up");
+            icons.add(R.drawable.msg_forward);
+            actions.add(() -> {
+                Collections.swap(sections, idx, idx - 1);
+                refreshLiveSummary();
+                updateList();
+                persistDraftSafely();
+            });
+        }
+        if (idx < sections.size() - 1) {
+            labels.add("Move Down");
+            icons.add(R.drawable.msg_download);
+            actions.add(() -> {
+                Collections.swap(sections, idx, idx + 1);
+                refreshLiveSummary();
+                updateList();
+                persistDraftSafely();
+            });
+        }
+        labels.add("Delete Section");
+        icons.add(R.drawable.msg_delete);
+        actions.add(() -> {
+            sections.remove(idx);
+            refreshLiveSummary();
+            updateList();
+            persistDraftSafely();
+        });
+
+        int[] iconArr = new int[icons.size()];
+        for (int i = 0; i < icons.size(); i++) iconArr[i] = icons.get(i);
+        EveAdminDialogUi.showIconActionSheet(
+                this,
+                sec.name,
+                labels.toArray(new CharSequence[0]),
+                iconArr,
+                which -> {
+                    if (which >= 0 && which < actions.size()) {
+                        actions.get(which).run();
+                    }
+                });
+    }
+
+    private void openTargetDatePicker() {
+        Activity act = getParentActivity();
+        if (act == null) return;
+        Calendar cal = Calendar.getInstance();
+        if (targetExamDate.matches("^\\d{4}-\\d{2}-\\d{2}$")) {
+            try {
+                String[] parts = targetExamDate.split("-");
+                cal.set(Integer.parseInt(parts[0]), Integer.parseInt(parts[1]) - 1, Integer.parseInt(parts[2]));
+            } catch (Exception ignored) {
+            }
+        }
+        DatePickerDialog dlg = new DatePickerDialog(
+                act,
+                (view, y, m, d) -> {
+                    targetExamDate = String.format(Locale.US, "%04d-%02d-%02d", y, m + 1, d);
+                    updateList();
+                    persistDraftSafely();
+                },
+                cal.get(Calendar.YEAR),
+                cal.get(Calendar.MONTH),
+                cal.get(Calendar.DAY_OF_MONTH));
+        if (!targetExamDate.isEmpty()) {
+            dlg.setButton(DatePickerDialog.BUTTON_NEUTRAL, "Clear Date", (d, w) -> {
+                targetExamDate = "";
+                updateList();
+                persistDraftSafely();
+            });
+        }
+        dlg.show();
     }
 
     private void openPublishModePicker() {
@@ -1163,6 +2510,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                     selectedPublishMode = modeValues[which];
                     refreshLiveSummary();
                     updateList();
+                    persistDraftSafely();
                 });
     }
 
@@ -1183,25 +2531,258 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                     selectedLanguage = langValues[which];
                     refreshLiveSummary();
                     updateList();
+                    persistDraftSafely();
+                });
+    }
+
+    private void openAccessRulePicker() {
+        final String[] labels = new String[] {
+                ("free".equals(accessRule) ? "\u2713 " : "") + "Free for All",
+                ("premium".equals(accessRule) ? "\u2713 " : "") + "Premium Only",
+                ("first_n_free".equals(accessRule) ? "\u2713 " : "") + "First N Mocks Free"
+        };
+        final String[] values = new String[] { "free", "premium", "first_n_free" };
+        final int[] icons = new int[] { R.drawable.msg_select, R.drawable.settings_premium, R.drawable.msg_fave };
+        EveAdminDialogUi.showIconActionSheet(
+                this,
+                "Student Access Rule",
+                labels,
+                icons,
+                which -> {
+                    accessRule = values[which];
+                    updateList();
+                    persistDraftSafely();
                 });
     }
 
     private void openCutoffModePicker() {
-        CharSequence[] labels = new CharSequence[] {
-                (!manualCutoffEnabled ? "\u2713 " : "") + "Auto (From Student Scores)",
-                (manualCutoffEnabled ? "\u2713 " : "") + "Manual Override"
+        final String[] labels = new String[] {
+                ("off".equals(cutoffMode) ? "\u2713 " : "") + "Off",
+                ("manual".equals(cutoffMode) ? "\u2713 " : "") + "Manual Override",
+                ("auto".equals(cutoffMode) ? "\u2713 " : "") + "Smart Auto (Estimated)"
         };
+        final String[] values = new String[] { "off", "manual", "auto" };
+        final int[] icons = new int[] { R.drawable.msg_block, R.drawable.msg_edit, R.drawable.msg_stats };
         EveAdminDialogUi.showIconActionSheet(
                 this,
                 "Select Cutoff Mode",
                 labels,
-                new int[] { R.drawable.msg_stats, R.drawable.msg_edit },
+                icons,
                 which -> {
-                    manualCutoffEnabled = which == 1;
+                    cutoffMode = values[which];
+                    if (cutoffsCard != null && getParentActivity() != null) {
+                        rebuildCutoffCardRows(cutoffsCard.getContext(), getResourceProvider(),
+                                cutoffsCard, manualCutoffOutlines, manualCutoffInputs, true);
+                    }
                     clearCutoffErrors();
                     refreshCutoffSanityHint();
                     updateList();
+                    persistDraftSafely();
                 });
+    }
+
+    private void openAddCustomCutoffCategoryDialog() {
+        Activity act = getParentActivity();
+        if (act == null) return;
+        Theme.ResourcesProvider rp = getResourceProvider();
+        EditTextBoldCursor et = new EditTextBoldCursor(act);
+        et.setHint("e.g. TSP / Non-TSP, Widow, Ex-Serviceman");
+        et.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
+        LinearLayout wrap = new LinearLayout(act);
+        wrap.setPadding(dp(20), dp(8), dp(20), dp(4));
+        wrap.addView(et, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        new AlertDialog.Builder(act, rp)
+                .setTitle("Add Cutoff Category")
+                .setView(wrap)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Add", (d, w) -> {
+                    String cat = et.getText() != null ? et.getText().toString().trim() : "";
+                    if (cat.isEmpty() || containsCategoryIgnoreCase(cutoffCategories, cat)) {
+                        return;
+                    }
+                    cutoffCategories.add(cat);
+                    if (cutoffsCard != null && officialCutoffsCard != null) {
+                        Context ctx = cutoffsCard.getContext();
+                        rebuildCutoffCardRows(ctx, rp, cutoffsCard, manualCutoffOutlines, manualCutoffInputs, true);
+                        rebuildCutoffCardRows(ctx, rp, officialCutoffsCard, officialCutoffOutlines, officialCutoffInputs, false);
+                    }
+                    updateList();
+                })
+                .show();
+    }
+
+    private String currentDraftKey() {
+        return EveAdminExamEditorHelper.buildDraftKey(
+                mode,
+                existing != null ? existing.id : null,
+                parentExam != null ? parentExam.id : null);
+    }
+
+    private void persistDraftSafely() {
+        if (suppressDraftSave || saving || destroyed || nameInput == null) return;
+        if (ApplicationLoader.applicationContext == null) return;
+        try {
+            String rawJson = EveAdminExamEditorHelper.serializeDraftJson(
+                    EveAnimatedEmojiHelper.encode(nameInput.getText()).trim(),
+                    categoryInput != null ? textOr(categoryInput, initialCategory) : initialCategory,
+                    textOr(minutesInput, initialMinutes),
+                    textOr(countInput, initialCount),
+                    textOr(totalMarksInput, initialTotalMarks),
+                    customNegVisible ? textOr(customNegInput, "") : selectedNeg,
+                    omrFifthOptionEnabled,
+                    "0",
+                    customBlankVisible ? textOr(customBlankInput, "") : selectedBlank,
+                    textOr(disqualifyPctInput, initialDisqualifyPct),
+                    textOr(extraMinutesInput, initialExtraMinE),
+                    selectedPublishMode,
+                    selectedLanguage,
+                    textOr(syllabusUrlInput, ""),
+                    textOr(syllabusOutlineInput, ""),
+                    targetExamDate,
+                    accessRule,
+                    textOr(freeLimitInput, initialFreeLimit),
+                    enableFullTests,
+                    enableTopicTests,
+                    enablePyqTests,
+                    enableLeaderboard,
+                    cutoffMode,
+                    textOr(minSampleInput, initialMinSample),
+                    collectStringMap(manualCutoffInputs),
+                    textOr(officialYearInput, ""),
+                    collectStringMap(officialCutoffInputs),
+                    promptInput != null ? textOr(promptInput, "") : "",
+                    sections);
+            EveStorage.getInstance(UserConfig.selectedAccount).saveExamEditorDraft(currentDraftKey(), rawJson);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void clearSavedDraftSafely() {
+        if (ApplicationLoader.applicationContext == null) return;
+        try {
+            EveStorage.getInstance(UserConfig.selectedAccount).clearExamEditorDraft(currentDraftKey());
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void maybeOfferDraftRestore() {
+        if (draftPromptChecked || getParentActivity() == null || ApplicationLoader.applicationContext == null) return;
+        draftPromptChecked = true;
+        try {
+            String raw = EveStorage.getInstance(UserConfig.selectedAccount).loadExamEditorDraft(currentDraftKey());
+            JSONObject draft = EveAdminExamEditorHelper.parseDraftJson(raw);
+            if (draft == null) return;
+            String dName = draft.optString("name", "").trim();
+            if (dName.isEmpty() && mode != MODE_EDIT_EXAM) return;
+            new AlertDialog.Builder(getParentActivity(), getResourceProvider())
+                    .setTitle("Resume Unsaved Draft?")
+                    .setMessage("You have an unsaved local exam draft" + (dName.isEmpty() ? "." : (" for \"" + EveAnimatedEmojiHelper.stripMarkupToPlainText(dName) + "\".")))
+                    .setNegativeButton("Discard", (d, w) -> clearSavedDraftSafely())
+                    .setPositiveButton("Resume", (d, w) -> applyDraftJson(draft))
+                    .show();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void applyDraftJson(@NonNull JSONObject draft) {
+        suppressDraftSave = true;
+        try {
+            if (nameInput != null) nameInput.setText(draft.optString("name", initialName));
+            if (categoryInput != null) categoryInput.setText(draft.optString("category", initialCategory));
+            if (minutesInput != null) minutesInput.setText(draft.optString("minutes", initialMinutes));
+            if (countInput != null) countInput.setText(draft.optString("questionCount", initialCount));
+            if (totalMarksInput != null) totalMarksInput.setText(draft.optString("totalMarks", initialTotalMarks));
+
+            String wp = draft.optString("wrongPenalty", initialNeg);
+            if (isPresetValue(NEG_PRESETS, wp)) {
+                customNegVisible = false;
+                selectedNeg = wp;
+                if (customNegOutline != null) customNegOutline.setVisibility(View.GONE);
+            } else {
+                customNegVisible = true;
+                if (customNegOutline != null) customNegOutline.setVisibility(View.VISIBLE);
+                if (customNegInput != null) customNegInput.setText(wp);
+            }
+
+            omrFifthOptionEnabled = draft.optBoolean("omrFifth", omrFifthOptionEnabled);
+            if (omrToggleCell != null) omrToggleCell.setChecked(omrFifthOptionEnabled);
+            if (omrContainer != null) omrContainer.setVisibility(omrFifthOptionEnabled ? View.VISIBLE : View.GONE);
+
+            String bp = draft.optString("blankPenalty", initialBlank);
+            if (isPresetValue(BLANK_PRESETS, bp)) {
+                customBlankVisible = false;
+                selectedBlank = bp;
+                if (customBlankOutline != null) customBlankOutline.setVisibility(View.GONE);
+            } else {
+                customBlankVisible = true;
+                if (customBlankOutline != null) customBlankOutline.setVisibility(View.VISIBLE);
+                if (customBlankInput != null) customBlankInput.setText(bp);
+            }
+            if (disqualifyPctInput != null) disqualifyPctInput.setText(draft.optString("disqualifyBlankPct", initialDisqualifyPct));
+            if (extraMinutesInput != null) extraMinutesInput.setText(draft.optString("extraMinutesForE", initialExtraMinE));
+
+            selectedPublishMode = draft.optString("publishMode", selectedPublishMode);
+            selectedLanguage = draft.optString("aiLanguage", selectedLanguage);
+            if (syllabusUrlInput != null) syllabusUrlInput.setText(draft.optString("syllabusUrl", ""));
+            if (syllabusOutlineInput != null) syllabusOutlineInput.setText(draft.optString("syllabusOutline", ""));
+            targetExamDate = draft.optString("targetExamDate", "");
+            accessRule = draft.optString("accessRule", accessRule);
+            if (freeLimitInput != null) freeLimitInput.setText(draft.optString("freeMockLimit", initialFreeLimit));
+            enableFullTests = draft.optBoolean("enableFull", true);
+            enableTopicTests = draft.optBoolean("enableTopic", true);
+            enablePyqTests = draft.optBoolean("enablePyq", true);
+            enableLeaderboard = draft.optBoolean("enableLeaderboard", true);
+            cutoffMode = draft.optString("cutoffMode", cutoffMode);
+            initialMinSample = draft.optString("autoCutoffMinSample", initialMinSample);
+            if (minSampleInput != null) minSampleInput.setText(initialMinSample);
+            initialOfficialYear = draft.optString("officialCutoffYear", "");
+            if (officialYearInput != null) officialYearInput.setText(initialOfficialYear);
+
+            Map<String, String> manMap = EveAdminExamEditorHelper.jsonToStringMap(draft.optJSONObject("rawManualCutoffs"));
+            Map<String, String> offMap = EveAdminExamEditorHelper.jsonToStringMap(draft.optJSONObject("rawOfficialCutoffs"));
+            for (String k : manMap.keySet()) {
+                if (!containsCategoryIgnoreCase(cutoffCategories, k)) cutoffCategories.add(k);
+            }
+            for (String k : offMap.keySet()) {
+                if (!containsCategoryIgnoreCase(cutoffCategories, k)) cutoffCategories.add(k);
+            }
+            if (cutoffsCard != null && officialCutoffsCard != null) {
+                Context ctx = cutoffsCard.getContext();
+                Theme.ResourcesProvider rp = getResourceProvider();
+                rebuildCutoffCardRows(ctx, rp, cutoffsCard, manualCutoffOutlines, manualCutoffInputs, true);
+                rebuildCutoffCardRows(ctx, rp, officialCutoffsCard, officialCutoffOutlines, officialCutoffInputs, false);
+                for (Map.Entry<String, String> e : manMap.entrySet()) {
+                    EditTextBoldCursor et = manualCutoffInputs.get(e.getKey());
+                    if (et != null) et.setText(e.getValue());
+                }
+                for (Map.Entry<String, String> e : offMap.entrySet()) {
+                    EditTextBoldCursor et = officialCutoffInputs.get(e.getKey());
+                    if (et != null) et.setText(e.getValue());
+                }
+            }
+            if (promptInput != null) promptInput.setText(draft.optString("promptNotes", ""));
+            sections.clear();
+            sections.addAll(EveAdminModels.ExamSectionItem.parseArray(draft.optJSONArray("sections")));
+            if (!sections.isEmpty()) expandSections = true;
+        } finally {
+            suppressDraftSave = false;
+        }
+        Theme.ResourcesProvider rp = getResourceProvider();
+        updateNegChipStyles(rp);
+        updateBlankChipStyles(rp);
+        refreshAvatarPreview();
+        refreshCutoffSanityHint();
+        refreshLiveSummary();
+        syncDoneButtonState();
+        updateList();
+    }
+
+    private Map<String, String> collectStringMap(@NonNull Map<String, EditTextBoldCursor> inputs) {
+        Map<String, String> map = new LinkedHashMap<>();
+        for (Map.Entry<String, EditTextBoldCursor> e : inputs.entrySet()) {
+            map.put(e.getKey(), textOr(e.getValue(), ""));
+        }
+        return map;
     }
 
     public boolean saveExam() {
@@ -1211,29 +2792,37 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         String name = EveAnimatedEmojiHelper.encode(nameInput.getText()).trim();
         String minutesRaw = textOr(minutesInput, "");
         String countRaw = textOr(countInput, "");
-        String negRaw = customNegVisible ? textOr(customNegInput, "") : selectedNeg;
-        String[] rawCutoffs = new String[CUTOFF_CATS.length];
-        for (int i = 0; i < CUTOFF_CATS.length; i++) {
-            rawCutoffs[i] = cutoffInputs[i] != null ? textOr(cutoffInputs[i], "") : "";
-        }
+        String totalMarksRaw = textOr(totalMarksInput, countRaw);
+        String wrongRaw = customNegVisible ? textOr(customNegInput, "") : selectedNeg;
+        String blankRaw = customBlankVisible ? textOr(customBlankInput, "") : selectedBlank;
+        String dqPctRaw = textOr(disqualifyPctInput, "10");
+        String extraMinRaw = textOr(extraMinutesInput, "0");
+        String freeLimitRaw = textOr(freeLimitInput, "0");
+        String minSampleRaw = textOr(minSampleInput, initialMinSample);
+        String officialYearRaw = textOr(officialYearInput, initialOfficialYear);
 
-        ExamFormValidation validation = validateExamForm(
-                name,
-                minutesRaw,
-                countRaw,
-                customNegVisible,
-                negRaw,
-                manualCutoffEnabled,
-                rawCutoffs);
+        Map<String, String> rawManualCutoffs = collectStringMap(manualCutoffInputs);
+        Map<String, String> rawOfficialCutoffs = collectStringMap(officialCutoffInputs);
+
+        EveAdminExamEditorHelper.Pack5AValidation validation = EveAdminExamEditorHelper.validatePack5AForm(
+                name, minutesRaw, countRaw, totalMarksRaw, wrongRaw,
+                omrFifthOptionEnabled, blankRaw, dqPctRaw, extraMinRaw,
+                sections, accessRule, freeLimitRaw, targetExamDate,
+                cutoffMode, minSampleRaw, rawManualCutoffs,
+                officialYearRaw, rawOfficialCutoffs, activeBundleSubExams.size());
 
         setFieldError(nameOutline, nameErrorView, validation.nameError);
         setFieldError(minutesOutline, minutesErrorView, validation.minutesError);
         setFieldError(countOutline, countErrorView, validation.countError);
-        setFieldError(customNegOutline, negErrorView, validation.negError);
-        if (!validation.cutoffError.isEmpty() && cutoffErrorView != null) {
-            cutoffErrorView.setText(validation.cutoffError);
-            cutoffErrorView.setVisibility(View.VISIBLE);
-        }
+        setFieldError(totalMarksOutline, totalMarksErrorView, validation.totalMarksError);
+        setFieldError(customNegOutline, negErrorView, validation.wrongPenaltyError);
+
+        String omrErr = !validation.blankPenaltyError.isEmpty()
+                ? validation.blankPenaltyError
+                : (!validation.disqualifyPctError.isEmpty() ? validation.disqualifyPctError : validation.extraMinutesError);
+        setFieldError(null, omrErrorView, omrErr);
+        setFieldError(null, cutoffErrorView, validation.cutoffError);
+        setFieldError(null, officialCutoffErrorView, validation.officialCutoffError);
 
         if (!validation.isValid()) {
             if (BulletinFactory.canShowBulletin(this)) {
@@ -1242,123 +2831,192 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             return false;
         }
 
-        int minutes = Integer.parseInt(minutesRaw);
-        int qCount = Integer.parseInt(countRaw);
-        String neg = negRaw.isEmpty() ? "0" : negRaw;
-        String category = categoryInput != null ? textOr(categoryInput, "General") : initialCategory;
-        String prompt = promptInput != null ? textOr(promptInput, "") : "";
-        Map<String, Double> cutoffsMap = buildCutoffOverrideMap(manualCutoffEnabled, CUTOFF_CATS, rawCutoffs);
+        // Option A Soft Publish Readiness Warning before saving Live without syllabus/live tests
+        int existingLiveCount = (mode == MODE_EDIT_EXAM && existing != null) ? Math.max(0, existing.liveTestCount) : 0;
+        boolean hasPendingPdf = pendingSyllabusBytes != null || (!initialSyllabusFileName.isEmpty() && !clearPendingSyllabus);
+        String softWarning = EveAdminExamEditorHelper.buildSoftPublishWarning(
+                selectedPublishMode,
+                textOr(syllabusUrlInput, ""),
+                initialSyllabusFileName,
+                hasPendingPdf,
+                existingLiveCount,
+                activeBundleSubExams.size());
 
-        saving = true;
-        if (doneButton != null) {
-            doneButton.setLoading(true);
+        if (!softWarning.isEmpty() && getParentActivity() != null) {
+            new AlertDialog.Builder(getParentActivity(), getResourceProvider())
+                    .setTitle("Publish Readiness Check")
+                    .setMessage(softWarning)
+                    .setNegativeButton("Keep Editing", null)
+                    .setNeutralButton("Save as Draft", (d, w) -> {
+                        selectedPublishMode = "draft";
+                        executeSaveConfirmed();
+                    })
+                    .setPositiveButton("Publish Anyway", (d, w) -> executeSaveConfirmed())
+                    .show();
+            return true;
         }
-        if (fragmentView != null) {
-            AndroidUtilities.hideKeyboard(fragmentView);
-        }
 
-        if (mode == MODE_CREATE_SUB_EXAM && parentExam != null) {
-            EveAdminRepository.ResultCallback<EveAdminModels.AdminExamItem> cb =
-                    new EveAdminRepository.ResultCallback<EveAdminModels.AdminExamItem>() {
-                        @Override
-                        public void onSuccess(EveAdminModels.AdminExamItem createdItem) {
-                            if (destroyed) return;
-                            saving = false;
-                            if (doneButton != null) doneButton.setLoading(false);
-                            repo.invalidateCache();
-                            if (onSaved != null) onSaved.run();
-                            if (createdItem != null) {
-                                if (BulletinFactory.canShowBulletin(EveAdminExamEditorFragment.this)) {
-                                    BulletinFactory.of(EveAdminExamEditorFragment.this)
-                                            .createSimpleBulletin(R.raw.contact_check,
-                                                    "Sub-exam created! Tap its avatar to customize photo.").show();
-                                }
-                                EveAdminUiChrome.safePresentFragment(
-                                        EveAdminExamEditorFragment.this,
-                                        new EveAdminExamDetailFragment(createdItem, null, onSaved),
-                                        true);
-                            } else {
-                                EveAdminUiChrome.safeFinishWithBulletin(
-                                        EveAdminExamEditorFragment.this, "Sub-exam created.");
-                            }
-                        }
-
-                        @Override
-                        public void onError(String message, int httpStatus) {
-                            if (destroyed) return;
-                            saving = false;
-                            if (doneButton != null) doneButton.setLoading(false);
-                            String err = !TextUtils.isEmpty(message) ? message : "Failed to create sub-exam.";
-                            if (BulletinFactory.canShowBulletin(EveAdminExamEditorFragment.this)) {
-                                BulletinFactory.of(EveAdminExamEditorFragment.this).createErrorBulletin(err).show();
-                            }
-                        }
-                    };
-            repo.runWithAdminToken(cb, token -> {
-                String subLang = !TextUtils.isEmpty(parentExam.aiLanguage) ? parentExam.aiLanguage : "bilingual";
-                String newId = repo.createExamWithParent(
-                        token, name, parentExam.category, minutes, qCount, "Test 1",
-                        neg, selectedPublishMode, prompt, parentExam.id, subLang);
-                EveAdminModels.AdminExamItem item = !newId.isEmpty()
-                        ? new EveAdminModels.AdminExamItem(
-                                newId, name, parentExam.category, minutes, qCount, "Test 1",
-                                neg, selectedPublishMode, prompt, parentExam.id, "", "", "", "", "", -1)
-                        : null;
-                repo.postSuccess(cb, item);
-            });
-        } else {
-            EveAdminRepository.ResultCallback<String> cb =
-                    new EveAdminRepository.ResultCallback<String>() {
-                        @Override
-                        public void onSuccess(String msg) {
-                            if (destroyed) return;
-                            saving = false;
-                            if (doneButton != null) doneButton.setLoading(false);
-                            repo.invalidateCache();
-                            if (onSaved != null) onSaved.run();
-                            EveAdminUiChrome.safeFinishWithBulletin(
-                                    EveAdminExamEditorFragment.this,
-                                    !TextUtils.isEmpty(msg) ? msg : "Exam saved.");
-                        }
-
-                        @Override
-                        public void onError(String message, int httpStatus) {
-                            if (destroyed) return;
-                            saving = false;
-                            if (doneButton != null) doneButton.setLoading(false);
-                            String err = !TextUtils.isEmpty(message) ? message : "Failed to save exam.";
-                            if (BulletinFactory.canShowBulletin(EveAdminExamEditorFragment.this)) {
-                                BulletinFactory.of(EveAdminExamEditorFragment.this).createErrorBulletin(err).show();
-                            }
-                        }
-                    };
-            repo.runWithAdminToken(cb, token -> {
-                if (mode != MODE_EDIT_EXAM) {
-                    String cloneParentId = (mode == MODE_CLONE_EXAM && existing != null) ? existing.parentExamId.trim() : "";
-                    String id = !cloneParentId.isEmpty()
-                            ? repo.createExamWithParent(
-                                    token, name, category, minutes, qCount, "Mock 1",
-                                    neg, selectedPublishMode, prompt, cloneParentId, selectedLanguage)
-                            : repo.createExam(
-                                    token, name, category, minutes, qCount, "Mock 1",
-                                    neg, selectedPublishMode, prompt, selectedLanguage);
-                    if (!cutoffsMap.isEmpty()) {
-                        repo.updateExamSettings(
-                                token, id, name, category, minutes, qCount,
-                                neg, selectedPublishMode, cutoffsMap, null, null, selectedLanguage);
-                    }
-                    repo.postSuccess(cb, mode == MODE_CLONE_EXAM ? "Exam cloned (" + id + ")." : "Exam created (" + id + ").");
-                } else {
-                    repo.updateExamSettings(
-                            token, existing.id, name, category, minutes, qCount,
-                            neg, selectedPublishMode, cutoffsMap, null, null, selectedLanguage);
-                    repo.postSuccess(cb, "Exam settings saved.");
-                }
-            });
-        }
+        executeSaveConfirmed();
         return true;
     }
 
+    private void executeSaveConfirmed() {
+        String name = EveAnimatedEmojiHelper.encode(nameInput.getText()).trim();
+        int minutes = Integer.parseInt(textOr(minutesInput, "60"));
+        int qCount = Integer.parseInt(textOr(countInput, "25"));
+        String wrongRaw = customNegVisible ? textOr(customNegInput, "0") : selectedNeg;
+        String blankRaw = customBlankVisible ? textOr(customBlankInput, "0") : selectedBlank;
+
+        EveAdminModels.MarkingRules rules = EveAdminExamEditorHelper.buildMarkingRules(
+                qCount,
+                textOr(totalMarksInput, String.valueOf(qCount)),
+                wrongRaw,
+                omrFifthOptionEnabled,
+                "0",
+                blankRaw,
+                textOr(disqualifyPctInput, "10"),
+                textOr(extraMinutesInput, "0"));
+
+        String category = categoryInput != null ? textOr(categoryInput, initialCategory) : initialCategory;
+        String syllabusUrl = textOr(syllabusUrlInput, "");
+        String syllabusOutline = textOr(syllabusOutlineInput, "");
+        String prompt = promptInput != null ? textOr(promptInput, "") : "";
+        int freeLimit = parseBoundedPositive(textOr(freeLimitInput, "0"), 0);
+        int minSample = parseBoundedPositive(textOr(minSampleInput, initialMinSample), 30);
+        int officialYear = parseBoundedPositive(textOr(officialYearInput, initialOfficialYear), 0);
+
+        Map<String, Double> manualCutoffs = "manual".equals(cutoffMode)
+                ? EveAdminExamEditorHelper.buildCutoffMapFromInputs(collectStringMap(manualCutoffInputs))
+                : Collections.emptyMap();
+        Map<String, Double> officialCutoffs =
+                EveAdminExamEditorHelper.buildCutoffMapFromInputs(collectStringMap(officialCutoffInputs));
+
+        String effectiveParentId = "";
+        if (mode == MODE_CREATE_SUB_EXAM && parentExam != null) {
+            effectiveParentId = parentExam.id;
+        } else if (mode == MODE_CLONE_EXAM && existing != null) {
+            effectiveParentId = existing.parentExamId.trim();
+        } else if (mode == MODE_EDIT_EXAM && existing != null) {
+            effectiveParentId = existing.parentExamId.trim();
+        }
+
+        final String finalParentId = effectiveParentId;
+        final JSONObject payload = EveAdminExamEditorHelper.buildExamPayload(
+                name, category, minutes, qCount, rules,
+                selectedPublishMode, selectedLanguage, finalParentId, prompt,
+                syllabusUrl, syllabusOutline, targetExamDate,
+                pendingAvatarRemoved ? "" : avatarEmoji, avatarColor,
+                accessRule, freeLimit,
+                enableFullTests, enableTopicTests, enablePyqTests, enableLeaderboard,
+                cutoffMode, manualCutoffs, officialYear, officialCutoffs, minSample,
+                sections, activeBundleSubExams);
+
+        saving = true;
+        if (doneButton != null) doneButton.setLoading(true);
+        if (fragmentView != null) AndroidUtilities.hideKeyboard(fragmentView);
+
+        EveAdminRepository.ResultCallback<EveAdminModels.AdminExamItem> cb =
+                new EveAdminRepository.ResultCallback<EveAdminModels.AdminExamItem>() {
+                    @Override
+                    public void onSuccess(EveAdminModels.AdminExamItem savedItem) {
+                        if (destroyed) return;
+                        saving = false;
+                        if (doneButton != null) doneButton.setLoading(false);
+                        clearSavedDraftSafely();
+                        repo.invalidateCache();
+                        if (onSaved != null) onSaved.run();
+
+                        if (mode == MODE_CREATE_EXAM && activeBundleSubExams.isEmpty()
+                                && savedItem != null && getParentActivity() != null) {
+                            new AlertDialog.Builder(getParentActivity(), getResourceProvider())
+                                    .setTitle("Exam Created")
+                                    .setMessage("Would you like to add a Sub-Exam under \"" + EveAnimatedEmojiHelper.stripMarkupToPlainText(savedItem.examName) + "\" now?")
+                                    .setNegativeButton("Done", (d, w) -> finishFragment())
+                                    .setPositiveButton("Add Sub-Exam", (d, w) -> EveAdminUiChrome.safePresentFragment(
+                                            EveAdminExamEditorFragment.this,
+                                            EveAdminExamEditorFragment.forCreateSubExam(savedItem, onSaved),
+                                            true))
+                                    .show();
+                            return;
+                        }
+
+                        if (mode == MODE_CREATE_SUB_EXAM && savedItem != null) {
+                            if (BulletinFactory.canShowBulletin(EveAdminExamEditorFragment.this)) {
+                                BulletinFactory.of(EveAdminExamEditorFragment.this)
+                                        .createSimpleBulletin(R.raw.contact_check, "Sub-exam created!").show();
+                            }
+                            EveAdminUiChrome.safePresentFragment(
+                                    EveAdminExamEditorFragment.this,
+                                    new EveAdminExamDetailFragment(savedItem, null, onSaved),
+                                    true);
+                            return;
+                        }
+
+                        String doneMsg = mode == MODE_EDIT_EXAM
+                                ? "Exam settings saved."
+                                : (mode == MODE_CLONE_EXAM ? "Exam cloned." : "Exam created.");
+                        EveAdminUiChrome.safeFinishWithBulletin(EveAdminExamEditorFragment.this, doneMsg);
+                    }
+
+                    @Override
+                    public void onError(String message, int httpStatus) {
+                        if (destroyed) return;
+                        saving = false;
+                        if (doneButton != null) doneButton.setLoading(false);
+                        String err = !TextUtils.isEmpty(message) ? message : "Failed to save exam.";
+                        if (BulletinFactory.canShowBulletin(EveAdminExamEditorFragment.this)) {
+                            BulletinFactory.of(EveAdminExamEditorFragment.this).createErrorBulletin(err).show();
+                        }
+                    }
+                };
+
+        repo.runWithAdminToken(cb, token -> {
+            final String targetId;
+            if (mode == MODE_EDIT_EXAM && existing != null) {
+                targetId = existing.id;
+                repo.exams.updateExamFullPayload(token, targetId, payload);
+            } else {
+                JSONObject created = repo.exams.createExamFullPayload(token, payload);
+                targetId = created != null ? created.optString("id", "") : "";
+            }
+            if (!targetId.isEmpty()) {
+                if (pendingAvatarRemoved) {
+                    repo.exams.deleteExamAvatar(token, targetId);
+                } else if (pendingAvatarBytes != null && pendingAvatarBytes.length > 0) {
+                    repo.exams.uploadExamAvatarImage(
+                            token,
+                            targetId,
+                            pendingAvatarBytes,
+                            pendingAvatarMime,
+                            pendingAvatarEmojiDescriptor);
+                }
+                if (clearPendingSyllabus) {
+                    repo.exams.removeSyllabus(token, targetId);
+                } else if (pendingSyllabusBytes != null && pendingSyllabusBytes.length > 0) {
+                    repo.exams.uploadExamSyllabusPdf(
+                            token,
+                            targetId,
+                            !pendingSyllabusFileName.isEmpty() ? pendingSyllabusFileName : "syllabus.pdf",
+                            pendingSyllabusBytes);
+                }
+            }
+            EveAdminModels.AdminExamItem item = !targetId.isEmpty()
+                    ? new EveAdminModels.AdminExamItem(
+                            targetId, name, category, minutes, qCount, "Mock 1",
+                            rules.wrongPenaltyText, selectedPublishMode, prompt, finalParentId,
+                            pendingSyllabusFileName, syllabusUrl, avatarUrl, avatarUrl, avatarEmoji, avatarColor)
+                            .withPack5AConfig(accessRule, freeLimit, targetExamDate,
+                                    enableFullTests, enableTopicTests, enablePyqTests, enableLeaderboard,
+                                    cutoffMode, officialYear, officialCutoffs, minSample,
+                                    rules, sections, syllabusOutline)
+                    : null;
+            repo.postSuccess(cb, item);
+        });
+    }
+
+    /**
+     * Preserved 7-arg signature for backward-compatible validation callers & unit tests.
+     */
     @NonNull
     public static ExamFormValidation validateExamForm(
             @Nullable String name,
@@ -1379,7 +3037,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 errs.minutesError = "Time limit must be between 1 and 600 minutes.";
             }
         } catch (NumberFormatException ex) {
-            errs.minutesError = "Enter a valid time limit (1–600 minutes).";
+            errs.minutesError = "Enter a valid time limit (1\u2013600 minutes).";
         }
         try {
             int cnt = Integer.parseInt(countRaw != null ? countRaw.trim() : "");
@@ -1387,7 +3045,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 errs.countError = "Questions per test must be between 1 and 200.";
             }
         } catch (NumberFormatException ex) {
-            errs.countError = "Enter a valid question count (1–200).";
+            errs.countError = "Enter a valid question count (1\u2013200).";
         }
         if (customNegSelected && (negRaw == null || negRaw.trim().isEmpty())) {
             errs.negError = "Enter a custom negative mark (e.g. 0.25 or 1/4).";
@@ -1422,36 +3080,45 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         int len = Math.min(categories.length, rawValues.length);
         for (int i = 0; i < len; i++) {
             String rawCut = rawValues[i] != null ? rawValues[i].trim() : "";
-            if (rawCut.isEmpty()) {
-                continue;
-            }
+            if (rawCut.isEmpty()) continue;
             try {
                 double val = Double.parseDouble(rawCut);
                 if (!Double.isNaN(val) && !Double.isInfinite(val) && val >= 0.0) {
                     map.put(categories[i], val);
                 }
             } catch (NumberFormatException ignored) {
-                // Non-numeric optional cutoff input is ignored cleanly.
             }
         }
         return map;
     }
 
+    static String formatAccessRuleLabel(@Nullable String rule) {
+        if ("premium".equalsIgnoreCase(rule)) return "Premium Only";
+        if ("first_n_free".equalsIgnoreCase(rule)) return "First N Mocks Free";
+        return "Free for All";
+    }
+
+    static String formatCutoffModeLabel(@Nullable String mode) {
+        if ("manual".equalsIgnoreCase(mode)) return "Manual";
+        if ("auto".equalsIgnoreCase(mode)) return "Smart Auto";
+        return "Off";
+    }
+
+    static String formatCutoffModeSubtitle(@Nullable String mode) {
+        if ("manual".equalsIgnoreCase(mode)) return "Using manual category score cutoffs";
+        if ("auto".equalsIgnoreCase(mode)) return "Smart Auto (shows Estimated & min sample threshold)";
+        return "No target cutoff bar enabled";
+    }
+
     static String formatLanguagePickerLabel(String aiLanguage) {
         String clean = aiLanguage != null ? aiLanguage.trim().toLowerCase(Locale.US) : "";
-        if ("hindi".equals(clean)) {
-            return "Hindi Only";
-        }
-        if ("english".equals(clean)) {
-            return "English Only";
-        }
+        if ("hindi".equals(clean)) return "Hindi Only";
+        if ("english".equals(clean)) return "English Only";
         return "Bilingual (EN + HI)";
     }
 
     private static String textOr(@Nullable EditText et, String fallback) {
-        if (et == null || et.getText() == null) {
-            return fallback;
-        }
+        if (et == null || et.getText() == null) return fallback;
         String val = et.getText().toString().trim();
         return val.isEmpty() ? fallback : val;
     }

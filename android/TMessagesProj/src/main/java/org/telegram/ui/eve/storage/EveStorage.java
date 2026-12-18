@@ -55,6 +55,27 @@ public class EveStorage extends BaseController {
     public static final String KV_ADMIN_PREFIX = "admin_";
     public static final String KV_BANNER_INSTALLATION_ID = "banner_installation_id_v1";
     public static final String KV_BANNER_CAP_STATE = "banner_cap_state_v1";
+    public static final String KV_EXAM_EDITOR_DRAFT_PREFIX = "exam_editor_draft_v1_";
+
+    public void saveExamEditorDraft(@Nullable String draftKey, @Nullable String jsonPayload) {
+        String key = (draftKey == null || draftKey.trim().isEmpty()) ? "new" : draftKey.trim();
+        if (jsonPayload == null || jsonPayload.trim().isEmpty()) {
+            saveKvCache(KV_EXAM_EDITOR_DRAFT_PREFIX + key, "", false);
+        } else {
+            saveKvCache(KV_EXAM_EDITOR_DRAFT_PREFIX + key, jsonPayload, false);
+        }
+    }
+
+    @NonNull
+    public String loadExamEditorDraft(@Nullable String draftKey) {
+        String key = (draftKey == null || draftKey.trim().isEmpty()) ? "new" : draftKey.trim();
+        return loadKvCache(KV_EXAM_EDITOR_DRAFT_PREFIX + key);
+    }
+
+    public void clearExamEditorDraft(@Nullable String draftKey) {
+        String key = (draftKey == null || draftKey.trim().isEmpty()) ? "new" : draftKey.trim();
+        saveKvCache(KV_EXAM_EDITOR_DRAFT_PREFIX + key, "", false);
+    }
 
     private static final String META_SYNC_VERSION = "sync_version";
     private static final String META_LAST_SYNC_AT = "last_sync_at_ms";

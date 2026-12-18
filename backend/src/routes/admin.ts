@@ -13,6 +13,7 @@ import { adminRolesRoutes } from "./admin/adminRoles";
 import { adminTelegramRoutes } from "./admin/adminTelegram";
 import { adminUsersRoutes } from "./admin/adminUsers";
 import { adminExamsOverhaulRoutes } from "./admin/adminExamsOverhaul";
+import { adminExamPresetsRoutes } from "./admin/adminExamPresets";
 
 export const adminRoutes = new Hono<AdminAppEnv>();
 
@@ -27,3 +28,4 @@ adminRoutes.route("/", adminConfigRoutes);
 adminRoutes.route("/", adminPremiumRoutes);
 adminRoutes.route("/", adminTelegramRoutes);
 adminRoutes.route("/", adminExamsOverhaulRoutes);
+adminRoutes.route("/", adminExamPresetsRoutes);

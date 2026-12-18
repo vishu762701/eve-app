@@ -91,6 +91,7 @@ public class EveTestPlayerFragment extends BaseFragment {
     private static final String PAYLOAD_REFRESH = "refresh";
     private static final int ID_TOGGLE_LANG = 1;
     private static final String[] OPTION_LETTERS = new String[] { "A", "B", "C", "D" };
+    private static final String[] OPTION_LETTERS_OMR = new String[] { "A", "B", "C", "D", "E" };
 
     public enum PaletteState {
         UNVISITED,
@@ -205,6 +206,9 @@ public class EveTestPlayerFragment extends BaseFragment {
     private long timerAnchorElapsedMs = 0L;
     private long questionShownElapsedMs = 0L;
     private boolean preferHindi = true;
+    private boolean omrFifthOptionEnabled = false;
+    private double disqualifyBlankPct = 10.0;
+    private String blankPenaltyText = "0";
 
     public static boolean resolveDefaultPreferHindi(
             @Nullable EveExamModels.ExamSummary exam,
@@ -918,6 +922,13 @@ public class EveTestPlayerFragment extends BaseFragment {
 
                 clientAttemptId = res.clientAttemptId != null ? res.clientAttemptId : "";
                 allQuestions = cleanQuestions;
+                omrFifthOptionEnabled = res.omrFifthOptionEnabled || (exam != null && exam.omrFifthOptionEnabled);
+                disqualifyBlankPct = res.disqualifyBlankPct > 0.0
+                        ? res.disqualifyBlankPct
+                        : (exam != null ? exam.disqualifyBlankPct : 10.0);
+                blankPenaltyText = !TextUtils.isEmpty(res.blankPenaltyText) && !"0".equals(res.blankPenaltyText)
+                        ? res.blankPenaltyText
+                        : (exam != null ? exam.blankPenaltyText : "0");
                 activePlayerInstance = this;
                 timeLimitSeconds = Math.max(0, res.timeLimitSeconds);
                 remainingSeconds = res.remainingSeconds > 0 ? res.remainingSeconds : timeLimitSeconds;
@@ -926,6 +937,9 @@ public class EveTestPlayerFragment extends BaseFragment {
                 restoreDraftAnswers();
                 buildSections();
                 applySectionFilter("");
+                if (pagerAdapter != null) {
+                    pagerAdapter.notifyDataSetChanged();
+                }
 
                 boolean anyHindi = false;
                 for (EveExamModels.TestQuestion q : allQuestions) {
@@ -1500,6 +1514,19 @@ public class EveTestPlayerFragment extends BaseFragment {
         int marked = markedForReview.size();
         int unanswered = Math.max(0, allQuestions.size() - answered);
         String body = LocaleController.formatString(R.string.EveSubmitConfirmBody, answered, marked, unanswered);
+        if (omrFifthOptionEnabled && !allQuestions.isEmpty()) {
+            double unmarkedPct = (unanswered * 100.0) / allQuestions.size();
+            if (unmarkedPct > disqualifyBlankPct) {
+                body += String.format(Locale.US,
+                        "\n\n\u26A0 OMR Disqualification Warning: %d question(s) (%.1f%%) are completely blank (>%.0f%% limit). "
+                                + "Blank penalty (%s) + disqualification may apply \u2014 mark Option E for unattempted questions!",
+                        unanswered, unmarkedPct, disqualifyBlankPct, blankPenaltyText);
+            } else if (unanswered > 0 && !"0".equals(blankPenaltyText)) {
+                body += String.format(Locale.US,
+                        "\n\nNote: %d completely blank question(s) will incur blank penalty (%s). Mark Option E to skip safely.",
+                        unanswered, blankPenaltyText);
+            }
+        }
         AlertDialog.Builder builder = new AlertDialog.Builder(activity, getResourceProvider());
         builder.setTitle(LocaleController.getString(R.string.EveSubmitConfirmTitle));
         builder.setMessage(body);
@@ -1854,12 +1881,12 @@ public class EveTestPlayerFragment extends BaseFragment {
             questionHeadingView.setLineSpacing(dp(5), 1f);
             pageContent.addView(questionHeadingView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 18));
 
-            LinearLayout[] optionTiles = new LinearLayout[4];
-            RadioButton[] optionRadios = new RadioButton[4];
-            TextView[] optionTexts = new TextView[4];
-            ButtonBounce[] optionBounces = new ButtonBounce[4];
+            LinearLayout[] optionTiles = new LinearLayout[5];
+            RadioButton[] optionRadios = new RadioButton[5];
+            TextView[] optionTexts = new TextView[5];
+            ButtonBounce[] optionBounces = new ButtonBounce[5];
 
-            for (int i = 0; i < 4; i++) {
+            for (int i = 0; i < 5; i++) {
                 LinearLayout tile = new LinearLayout(context);
                 tile.setOrientation(LinearLayout.HORIZONTAL);
                 tile.setGravity(Gravity.CENTER_VERTICAL);
@@ -1867,6 +1894,9 @@ public class EveTestPlayerFragment extends BaseFragment {
                 tile.setPadding(dp(14), dp(14), dp(14), dp(14));
                 tile.setClickable(true);
                 tile.setFocusable(true);
+                if (i == 4 && !omrFifthOptionEnabled) {
+                    tile.setVisibility(View.GONE);
+                }
 
                 RadioButton radio = new RadioButton(context);
                 radio.setSize(dp(20));
@@ -1917,8 +1947,8 @@ public class EveTestPlayerFragment extends BaseFragment {
                     showReportQuestionDialog(bound);
                 }
             });
-            for (int i = 0; i < 4; i++) {
-                final String letter = OPTION_LETTERS[i];
+            for (int i = 0; i < 5; i++) {
+                final String letter = OPTION_LETTERS_OMR[i];
                 optionTiles[i].setOnClickListener(v -> {
                     EveExamModels.TestQuestion bound = holder.resolveActiveBoundQuestion();
                     if (bound != null) {
@@ -2047,6 +2077,17 @@ public class EveTestPlayerFragment extends BaseFragment {
                     optionTexts[i].setTextColor(black);
                     EveAnimatedEmojiHelper.bindText(optionTexts[i], letter + ". " + q.getOptionText(letter, preferHindi));
                 }
+                if (optionTiles.length > 4) {
+                    if (omrFifthOptionEnabled) {
+                        optionTiles[4].setVisibility(View.VISIBLE);
+                        optionTexts[4].setTextColor(grayText);
+                        optionTexts[4].setText(preferHindi
+                                ? "E. \u092a\u094d\u0930\u0936\u094d\u0928 \u0939\u0932 \u0928\u0939\u0940\u0902 \u0915\u093f\u092f\u093e (Question Not Attempted \u2022 0 penalty)"
+                                : "E. Question Not Attempted (OMR 5th Option \u2022 0 penalty)");
+                    } else {
+                        optionTiles[4].setVisibility(View.GONE);
+                    }
+                }
 
                 updateSelectionAndActions(false);
                 if (resetScroll && !sameQuestion) {
@@ -2076,18 +2117,20 @@ public class EveTestPlayerFragment extends BaseFragment {
                 bookmarkBtn.setContentDescription(LocaleController.getString(bookmarked ? R.string.EveBookmarked : R.string.EveBookmark));
 
                 String picked = selectedAnswers.get(q.id);
-                for (int i = 0; i < 4; i++) {
-                    String letter = OPTION_LETTERS[i];
+                int limit = omrFifthOptionEnabled && optionTiles.length > 4 ? 5 : 4;
+                for (int i = 0; i < limit; i++) {
+                    String letter = OPTION_LETTERS_OMR[i];
                     boolean isPicked = letter.equalsIgnoreCase(picked);
-                    int fillColor = isPicked ? Theme.multAlpha(selectionGreen, 0.12f) : white;
-                    int strokeColor = isPicked ? selectionGreen : Theme.multAlpha(divider, 0.9f);
+                    int activeCol = (i == 4) ? accent : selectionGreen;
+                    int fillColor = isPicked ? Theme.multAlpha(activeCol, 0.12f) : white;
+                    int strokeColor = isPicked ? activeCol : Theme.multAlpha(divider, 0.9f);
                     int strokeWidth = isPicked ? Math.max(2, dp(1.8f)) : Math.max(1, dp(1f));
                     optionTiles[i].setBackground(createRoundedBorderSelectorDrawable(
                             dp(12), fillColor, strokeColor, strokeWidth, selector));
 
-                    optionRadios[i].setColor(grayText, selectionGreen);
+                    optionRadios[i].setColor(grayText, activeCol);
                     optionRadios[i].setChecked(isPicked, animateRadio);
-                    optionTexts[i].setTextColor(black);
+                    optionTexts[i].setTextColor((i == 4 && !isPicked) ? grayText : black);
                 }
             }
         }

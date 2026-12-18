@@ -475,8 +475,12 @@ public class EveAdminExamsFragment extends BaseFragment {
         Map<String, Integer> testCounts = new HashMap<>();
         for (EveAdminModels.AdminExamItem ex : filteredExams) {
             if (ex == null) continue;
-            subCounts.put(ex.id, ex.parentExamId.trim().isEmpty() ? countSubExams(ex.id) : 0);
-            testCounts.put(ex.id, countTestsForExamTree(ex.id));
+            int subCnt = ex.parentExamId.trim().isEmpty()
+                    ? (ex.subExamCount > 0 ? ex.subExamCount : countSubExams(ex.id))
+                    : 0;
+            int testCnt = ex.liveTestCount >= 0 ? ex.liveTestCount : Math.max(0, ex.totalTestCount);
+            subCounts.put(ex.id, subCnt);
+            testCounts.put(ex.id, testCnt);
         }
         sortExams(filteredExams, sortMode, testCounts, subCounts);
 
@@ -551,15 +555,34 @@ public class EveAdminExamsFragment extends BaseFragment {
         return v != null ? v : 0;
     }
 
-    private static int computeAttentionScore(@NonNull EveAdminModels.AdminExamItem exam, int testCount, int subCount) {
-        if (subCount > 0) {
-            return testCount == 0 ? 1 : 0;
-        }
+    public static int computeAttentionScore(@NonNull EveAdminModels.AdminExamItem exam, int testCount, int subCount) {
         int score = 0;
+        if (exam.questionCount <= 0 || exam.timeLimitMinutes <= 0) {
+            score += 3;
+        }
+        if (exam.markingRules != null && exam.markingRules.totalMarks <= 0.0) {
+            score += 2;
+        }
+        if (exam.sections != null && !exam.sections.isEmpty()) {
+            int secSum = 0;
+            for (EveAdminModels.ExamSectionItem s : exam.sections) {
+                if (s != null) {
+                    secSum += Math.max(0, s.questionCount);
+                }
+            }
+            if (secSum != exam.questionCount) {
+                score += 3;
+            }
+        }
+        if (subCount > 0) {
+            if (testCount == 0) {
+                score += 1;
+            }
+            return score;
+        }
         boolean hasSyllabus = !exam.syllabusFileName.trim().isEmpty() || !exam.syllabusUrl.trim().isEmpty();
         if (!hasSyllabus) score += 2;
         if (testCount == 0) score += 2;
-        if (!exam.autoGenerationEnabled) score += 1;
         return score;
     }
 
@@ -618,23 +641,6 @@ public class EveAdminExamsFragment extends BaseFragment {
             }
         }
         return count;
-    }
-
-    private int countTestsForExamTree(String examId) {
-        int total = 0;
-        for (EveAdminModels.AdminGeneratedTestItem t : generatedTests) {
-            if (examId.equals(t.examId)) {
-                total++;
-                continue;
-            }
-            for (EveAdminModels.AdminExamItem child : exams) {
-                if (examId.equals(child.parentExamId.trim()) && child.id.equals(t.examId)) {
-                    total++;
-                    break;
-                }
-            }
-        }
-        return total;
     }
 
     private void updateList() {
@@ -719,8 +725,10 @@ public class EveAdminExamsFragment extends BaseFragment {
                 statusLabel = "Live";
                 badgeStyle = EveAdminUiChrome.AvatarRowCell.BADGE_GREEN;
             }
-            int subCount = exam.parentExamId.trim().isEmpty() ? countSubExams(exam.id) : 0;
-            int testCount = countTestsForExamTree(exam.id);
+            int subCount = exam.parentExamId.trim().isEmpty()
+                    ? (exam.subExamCount > 0 ? exam.subExamCount : countSubExams(exam.id))
+                    : 0;
+            int testCount = exam.liveTestCount >= 0 ? exam.liveTestCount : Math.max(0, exam.totalTestCount);
             int topicCount = subCount > 0 ? -1 : (exam.topicCount >= 0 ? exam.topicCount : repo.exams.getCachedTopicCount(exam.id));
             boolean isSelected = selectionMode && selectedIds.contains(exam.id);
             if (isSelected) {
@@ -856,28 +864,48 @@ public class EveAdminExamsFragment extends BaseFragment {
             return true;
         }
         boolean allowManageExams = canManageExams();
-        ItemOptions options = ItemOptions.makeOptions(this, view);
+        ItemOptions options = ItemOptions.makeOptions(this, view, allowManageExams);
         if (allowManageExams) {
             options.add(R.drawable.msg_edit, "Edit", () ->
                     EveAdminUiChrome.safePresentFragment(this, EveAdminExamEditorFragment.forEditExam(exam, this::reload)));
-            for (String targetMode : getValidLongPressStatusActions(exam)) {
-                if ("live".equals(targetMode)) {
-                    options.add(R.drawable.msg_select, "Make Live", () -> quickToggleExamPublish(exam, "live"));
-                } else if ("paused".equals(targetMode)) {
-                    options.add(R.drawable.msg_block, "Pause", () -> quickToggleExamPublish(exam, "paused"));
-                } else if ("draft".equals(targetMode)) {
-                    options.add(R.drawable.msg_edit, "Move to Draft", () -> quickToggleExamPublish(exam, "draft"));
-                } else if ("archived".equals(targetMode)) {
-                    options.add(R.drawable.msg_archive, "Archive", () -> quickToggleExamPublish(exam, "archived"));
-                }
+            if (exam.parentExamId.trim().isEmpty()) {
+                options.add(R.drawable.msg_add, "Add Sub-Exam", () ->
+                        EveAdminUiChrome.safePresentFragment(this, EveAdminExamEditorFragment.forCreateSubExam(exam, this::reload)));
             }
-        }
-        options.add(R.drawable.msg_openin, "Preview as Student", () -> previewExamAsStudent(exam));
-        if (allowManageExams) {
             options.add(R.drawable.msg_copy, "Clone", () ->
                     EveAdminUiChrome.safePresentFragment(this, EveAdminExamEditorFragment.forCloneExam(exam, this::reload)));
+            ItemOptions statusSub = options.makeSwipeback();
+            statusSub.add(R.drawable.ic_ab_back, "Back", options::closeSwipeback);
+            statusSub.addGap();
+            for (String targetMode : getValidLongPressStatusActions(exam)) {
+                if ("live".equals(targetMode)) {
+                    statusSub.add(R.drawable.msg_select, "Make Live", () -> {
+                        options.dismiss();
+                        quickToggleExamPublish(exam, "live");
+                    });
+                } else if ("paused".equals(targetMode)) {
+                    statusSub.add(R.drawable.msg_block, "Pause", () -> {
+                        options.dismiss();
+                        quickToggleExamPublish(exam, "paused");
+                    });
+                } else if ("draft".equals(targetMode)) {
+                    statusSub.add(R.drawable.msg_edit, "Move to Draft", () -> {
+                        options.dismiss();
+                        quickToggleExamPublish(exam, "draft");
+                    });
+                } else if ("archived".equals(targetMode)) {
+                    statusSub.add(R.drawable.msg_archive, "Archive", () -> {
+                        options.dismiss();
+                        quickArchiveExamWithUndo(exam);
+                    });
+                }
+            }
+            options.add(R.drawable.msg_folders, "Publish / Status...", () -> options.openSwipeback(statusSub));
             options.add(R.drawable.msg_select, "Select Multiple", () -> startMultiSelectMode(exam));
+            options.add(R.drawable.msg_openin, "Preview as Student", () -> previewExamAsStudent(exam));
             options.add(R.drawable.msg_delete, "Delete", true, () -> confirmSafeDeleteExam(exam));
+        } else {
+            options.add(R.drawable.msg_openin, "Preview as Student", () -> previewExamAsStudent(exam));
         }
         options.show();
         return true;
@@ -892,7 +920,7 @@ public class EveAdminExamsFragment extends BaseFragment {
         final int[] modes = new int[] { SORT_MANUAL, SORT_NEEDS_ATTENTION, SORT_MOST_TESTS, SORT_NAME_AZ };
         final String[] rawLabels = new String[] {
                 "Manual Order",
-                "Needs Attention (Missing Syllabus / 0 Tests)",
+                "Needs Attention (Missing Syllabus / 0 Tests / Config)",
                 "Most Tests",
                 "Name A\u2013Z"
         };
@@ -1023,6 +1051,10 @@ public class EveAdminExamsFragment extends BaseFragment {
     }
 
     private void quickToggleExamPublish(@NonNull EveAdminModels.AdminExamItem exam, @NonNull String targetMode) {
+        if ("archived".equals(targetMode)) {
+            quickArchiveExamWithUndo(exam);
+            return;
+        }
         EveAdminRepository.ResultCallback<String> cb = new EveAdminRepository.ResultCallback<String>() {
             @Override
             public void onSuccess(String msg) {
@@ -1043,10 +1075,8 @@ public class EveAdminExamsFragment extends BaseFragment {
             successMsg = "Exam published Live";
         } else if ("paused".equals(targetMode)) {
             successMsg = "Exam paused";
-        } else if ("draft".equals(targetMode)) {
-            successMsg = "Exam moved to Draft";
         } else {
-            successMsg = "Exam archived";
+            successMsg = "Exam moved to Draft";
         }
         repo.runWithAdminToken(cb, token -> {
             repo.updateExam(token, exam.id, exam.examName, exam.category, exam.timeLimitMinutes,
@@ -1055,22 +1085,90 @@ public class EveAdminExamsFragment extends BaseFragment {
         });
     }
 
+    private void quickArchiveExamWithUndo(@NonNull EveAdminModels.AdminExamItem exam) {
+        final String previousMode = exam.publishMode != null && !exam.publishMode.trim().isEmpty()
+                ? exam.publishMode.trim()
+                : "live";
+        EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
+            @Override
+            public void onSuccess(Void unused) {
+                if (destroyed) return;
+                BulletinFactory.of(EveAdminExamsFragment.this)
+                        .createUndoBulletin("Exam archived",
+                                () -> restoreArchivedExam(exam.id, previousMode),
+                                () -> {})
+                        .show();
+                reload();
+            }
+
+            @Override
+            public void onError(String message, int httpStatus) {
+                if (destroyed) return;
+                BulletinFactory.of(EveAdminExamsFragment.this)
+                        .createErrorBulletin(message != null ? message : "Could not archive exam.").show();
+            }
+        };
+        repo.runWithAdminToken(cb, token -> {
+            repo.exams.archiveExam(token, exam.id);
+            repo.postSuccess(cb, null);
+        });
+    }
+
+    private void restoreArchivedExam(@NonNull String examId, @NonNull String previousMode) {
+        if (destroyed) return;
+        EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
+            @Override
+            public void onSuccess(Void unused) {
+                if (destroyed) return;
+                BulletinFactory.of(EveAdminExamsFragment.this)
+                        .createSimpleBulletin(R.raw.contact_check, "Exam restored").show();
+                reload();
+            }
+
+            @Override
+            public void onError(String message, int httpStatus) {
+                if (destroyed) return;
+                BulletinFactory.of(EveAdminExamsFragment.this)
+                        .createErrorBulletin(message != null ? message : "Could not restore exam.").show();
+            }
+        };
+        repo.runWithAdminToken(cb, token -> {
+            repo.exams.restoreExam(token, examId, previousMode);
+            repo.postSuccess(cb, null);
+        });
+    }
+
     private void previewExamAsStudent(@NonNull EveAdminModels.AdminExamItem exam) {
+        double totalMarks = exam.markingRules != null ? exam.markingRules.totalMarks : Math.max(1, exam.questionCount);
+        double mpq = exam.markingRules != null ? exam.markingRules.marksPerQuestion() : 1.0;
+        boolean omrEnabled = exam.markingRules != null && exam.markingRules.omrFifthOptionEnabled;
+        String blankText = exam.markingRules != null ? exam.markingRules.blankPenaltyText : "0";
+        double dqPct = exam.markingRules != null ? exam.markingRules.disqualifyBlankPct : 10.0;
+        int extraMinE = exam.markingRules != null ? exam.markingRules.extraMinutesForE : 0;
         EveExamModels.ExamSummary summary = new EveExamModels.ExamSummary(
                 exam.id, exam.examName, exam.timeLimitMinutes, exam.category,
                 exam.questionCount, exam.testNumber, exam.negativeMarkingText,
-                exam.parentExamId, exam.publishMode, exam.lastGenerationTimeMs, 0, exam.testNumber, 0,
+                exam.parentExamId, exam.publishMode, exam.lastGenerationTimeMs,
+                Math.max(0, exam.liveTestCount), exam.testNumber, 0,
                 false, exam.avatarUrl, exam.avatarEmoji, exam.avatarColor,
-                exam.syllabusUrl, exam.syllabusFileName, exam.cutoffs, exam.autoGenCount, exam.aiLanguage);
+                exam.syllabusUrl, exam.syllabusFileName, exam.cutoffs, exam.autoGenCount, exam.aiLanguage,
+                Math.max(0, exam.totalTestCount), Math.max(0, exam.subExamCount),
+                exam.accessRule, exam.freeMockLimit, exam.targetExamDate,
+                exam.enableFullTests, exam.enableTopicTests, exam.enablePyqTests, exam.enableLeaderboard,
+                exam.cutoffMode, exam.officialCutoffYear, exam.officialCutoffs, exam.autoCutoffMinSample,
+                totalMarks, mpq, omrEnabled, blankText, dqPct, extraMinE);
         EveAdminUiChrome.safePresentFragment(this, new EveExamTestsFragment(summary));
     }
 
     private void confirmSafeDeleteExam(@NonNull EveAdminModels.AdminExamItem exam) {
+        int subCount = exam.parentExamId.trim().isEmpty()
+                ? Math.max(exam.subExamCount, countSubExams(exam.id))
+                : 0;
         EveAdminExamDetailFragment.promptSafeDeleteExam(
                 this,
                 repo,
                 exam,
-                countSubExams(exam.id),
+                subCount,
                 () -> destroyed,
                 () -> {
                     if (destroyed) return;
