@@ -240,30 +240,6 @@ public final class EveAdminDialogUi {
         fragment.showDialog(dialog);
     }
 
-    static void showBulkMockTestsPlaybackDialog(
-            BaseFragment fragment,
-            EveAdminRepository repo,
-            EveAdminModels.AdminExamItem exam,
-            int animatedTestCount,
-            Runnable onUpdated) {
-        if (fragment == null || repo == null || exam == null) {
-            return;
-        }
-        String scopeLabel = animatedTestCount > 0
-                ? (animatedTestCount + " animated mock test" + (animatedTestCount == 1 ? "" : "s"))
-                : "all animated mock tests of '" + EveAnimatedEmojiHelper.stripMarkupToPlainText(exam.examName) + "'";
-        showPlaybackModeDialog(fragment, "DP Animation for All Tests", null, true, mode -> {
-            String modeLabel = EveAnimatedEmojiHelper.getPlaybackModeLabel(mode);
-            confirmAndRunBulkDpApply(
-                    fragment,
-                    "Set DP animation playback to '" + modeLabel + "' for " + scopeLabel + "?",
-                    cb -> repo.runWithAdminToken(cb, token ->
-                            repo.postSuccess(cb, repo.bulkSetExamTestsAvatarPlayback(token, exam.id, mode))),
-                    repo,
-                    onUpdated);
-        });
-    }
-
     public static boolean isNotificationsSwitchTap(View rowView, float x) {
         if (rowView == null) {
             return false;

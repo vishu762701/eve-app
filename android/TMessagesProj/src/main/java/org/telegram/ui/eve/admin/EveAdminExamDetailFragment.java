@@ -2404,7 +2404,9 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                     "Animate DP: " + (animOn ? "ON" : "OFF"),
                     R.drawable.msg_gif,
                     () -> {
-                        String nextDesc = EveAnimatedEmojiHelper.withAnimationEnabled(exam.avatarEmoji, !animOn);
+                        String nextDesc = EveAnimatedEmojiHelper.withAvatarPlaybackMode(
+                                exam.avatarEmoji,
+                                animOn ? EveAnimatedEmojiHelper.PLAYBACK_OFF : EveAnimatedEmojiHelper.PLAYBACK_LOOP);
                         if (!TextUtils.isEmpty(nextDesc)) {
                             saveExamAvatarPlayback(nextDesc);
                         }

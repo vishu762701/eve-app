@@ -342,7 +342,7 @@ public class EveAdminExamPromptFragment extends BaseFragment {
         if (item.id == ID_JUMP_SYLLABUS) {
             if (exam != null) {
                 EveAdminUiChrome.safePresentFragment(this, new EveAdminExamDetailFragment(
-                        exam, availableExams, onChanged, null, EveAdminExamDetailFragment.TAB_SYLLABUS));
+                        exam, java.util.Collections.emptyList(), onChanged, null, EveAdminExamDetailFragment.TAB_SYLLABUS));
             }
             return;
         }

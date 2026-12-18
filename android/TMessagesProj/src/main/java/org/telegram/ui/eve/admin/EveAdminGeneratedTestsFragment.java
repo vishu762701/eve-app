@@ -713,7 +713,9 @@ public class EveAdminGeneratedTestsFragment extends BaseFragment {
                     "Animate DP: " + (animOn ? "ON" : "OFF"),
                     R.drawable.msg_gif,
                     () -> {
-                        String nextDesc = EveAnimatedEmojiHelper.withAnimationEnabled(test.avatarEmoji, !animOn);
+                        String nextDesc = EveAnimatedEmojiHelper.withAvatarPlaybackMode(
+                                test.avatarEmoji,
+                                animOn ? EveAnimatedEmojiHelper.PLAYBACK_OFF : EveAnimatedEmojiHelper.PLAYBACK_LOOP);
                         if (!TextUtils.isEmpty(nextDesc)) {
                             saveTestAvatarPlayback(test, nextDesc);
                         }
