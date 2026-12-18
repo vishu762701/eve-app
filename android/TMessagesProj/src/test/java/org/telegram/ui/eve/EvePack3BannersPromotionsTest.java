@@ -216,7 +216,7 @@ public class EvePack3BannersPromotionsTest {
                 + "\"popupsDisabled\":true,"
                 + "\"serverTime\":" + serverNow
                 + "}");
-        EveBackendClient.AppConfigResult cfg = EveBackendClient.AppConfigResult.fromJson(cfgJson, 5000L);
+        EveBackendClient.AppConfigResult cfg = EveBackendClient.AppConfigResult.fromJson(cfgJson, serverNow + 999_999L, 5000L);
         assertTrue(cfg.bannersDisabled);
         assertTrue(cfg.popupsDisabled);
         assertEquals(serverNow + 3500L, cfg.getAuthoritativeNowMs(8500L));
