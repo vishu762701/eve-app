@@ -168,6 +168,12 @@ public final class EveBannerSessionTracker {
 
     public static boolean isBannerEligibleForDevice(
             @Nullable EveAdminModels.BannerItem banner,
+            long authoritativeNowMs) {
+        return isBannerEligibleForDevice(banner, authoritativeNowMs, EveStorage.getInstance(UserConfig.selectedAccount));
+    }
+
+    public static boolean isBannerEligibleForDevice(
+            @Nullable EveAdminModels.BannerItem banner,
             long authoritativeNowMs,
             @Nullable EveStorage storage) {
         if (banner == null || !banner.isEligibleNow(authoritativeNowMs)) {

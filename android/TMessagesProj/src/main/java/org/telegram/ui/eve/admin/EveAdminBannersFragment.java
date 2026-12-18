@@ -55,7 +55,6 @@ public class EveAdminBannersFragment extends BaseFragment {
     private static final int TAB_EXAMS = 3;
     private static final int TAB_WISHES = 4;
 
-    private SimpleActionBar simpleActionBar;
     private UniversalRecyclerView listView;
     private EveAdminUiChrome.Chrome chrome;
     private EveAdminUiChrome.PinnedTabs pinnedTabs;
@@ -70,14 +69,8 @@ public class EveAdminBannersFragment extends BaseFragment {
     private boolean destroyed = false;
 
     @Override
-    protected boolean hasSimpleActionBar() {
+    protected boolean useSimpleActionBar() {
         return true;
-    }
-
-    @Override
-    protected SimpleActionBar createSimpleActionBar(Context context) {
-        simpleActionBar = new SimpleActionBar(context, getResourceProvider());
-        return simpleActionBar;
     }
 
     @Override
@@ -248,7 +241,7 @@ public class EveAdminBannersFragment extends BaseFragment {
 
     private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
         if (adapter == null) return;
-        EveAdminUiChrome.addTopInsetSpace(items, simpleActionBar, true);
+        EveAdminUiChrome.addTopSpace(items, simpleActionBar);
 
         items.add(UItem.asButton(ID_NEW_BANNER, R.drawable.msg_add, "Create Banner, Promo or Wish"));
         items.add(UItem.asShadow("Supports Home Carousel, Startup Popups & Wishes, Inside Exams, GIFs, Videos & Countdowns."));

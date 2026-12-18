@@ -120,7 +120,6 @@ public class EveAdminBannerEditorFragment extends BaseFragment {
     private final boolean duplicateMode;
     @Nullable private final Runnable onSaved;
 
-    private SimpleActionBar simpleActionBar;
     private UniversalRecyclerView listView;
     private FrameLayout previewHost;
     private EveBannerCardRenderer.CardHandle previewCard;
@@ -243,14 +242,8 @@ public class EveAdminBannerEditorFragment extends BaseFragment {
     }
 
     @Override
-    protected boolean hasSimpleActionBar() {
+    protected boolean useSimpleActionBar() {
         return true;
-    }
-
-    @Override
-    protected SimpleActionBar createSimpleActionBar(Context context) {
-        simpleActionBar = new SimpleActionBar(context, getResourceProvider());
-        return simpleActionBar;
     }
 
     @Override
@@ -376,27 +369,29 @@ public class EveAdminBannerEditorFragment extends BaseFragment {
 
     @Override
     public void onActivityResultFragment(int requestCode, int resultCode, Intent data) {
-        if (avatarPicker != null && avatarPicker.onActivityResult(requestCode, resultCode, data)) {
-            return;
-        }
         super.onActivityResultFragment(requestCode, resultCode, data);
-        if (resultCode != Activity.RESULT_OK || data == null || data.getData() == null) {
+        if (requestCode == REQ_PICK_BANNER_MEDIA || requestCode == REQ_PICK_POSTER_IMAGE) {
+            if (resultCode == Activity.RESULT_OK && data != null && data.getData() != null) {
+                Uri uri = data.getData();
+                if (requestCode == REQ_PICK_BANNER_MEDIA) {
+                    handlePickedMediaUri(uri);
+                } else {
+                    handlePickedPosterUri(uri);
+                }
+            }
             return;
         }
-        Uri uri = data.getData();
-        if (requestCode == REQ_PICK_BANNER_MEDIA) {
-            handlePickedMediaUri(uri);
-        } else if (requestCode == REQ_PICK_POSTER_IMAGE) {
-            handlePickedPosterUri(uri);
+        if (avatarPicker != null) {
+            avatarPicker.onActivityResult(requestCode, resultCode, data);
         }
     }
 
     @Override
     public void onRequestPermissionsResultFragment(int requestCode, String[] permissions, int[] grantResults) {
-        if (avatarPicker != null && avatarPicker.onRequestPermissionsResult(requestCode, permissions, grantResults)) {
-            return;
-        }
         super.onRequestPermissionsResultFragment(requestCode, permissions, grantResults);
+        if (avatarPicker != null) {
+            avatarPicker.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        }
     }
 
     private String buildSubtitle() {
@@ -486,7 +481,7 @@ public class EveAdminBannerEditorFragment extends BaseFragment {
     }
 
     private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
-        EveAdminUiChrome.addTopInsetSpace(items, simpleActionBar, false);
+        EveAdminUiChrome.addTopSpace(items, simpleActionBar);
 
         items.add(UItem.asHeader("Live Student Preview"));
         items.add(UItem.asCustom(ID_PREVIEW, previewHost));
@@ -909,11 +904,14 @@ public class EveAdminBannerEditorFragment extends BaseFragment {
             return;
         }
         float ratio = EveAdminModels.BannerItem.getPresetAspectRatio(sizePreset);
-        EveBannerCropFragment cropper = new EveBannerCropFragment(uri, raw, ratio, "Crop Video Poster Frame");
-        cropper.setDelegate((croppedBytes, mime) -> {
-            pendingPosterBytes = croppedBytes;
-            pendingPosterMime = mime;
-            refreshForm();
+        EveBannerCropFragment cropper = new EveBannerCropFragment(uri, ratio, "Crop Video Poster Frame");
+        cropper.setDelegate(croppedBitmap -> {
+            byte[] jpeg = compressBitmapToJpegBytes(croppedBitmap);
+            if (jpeg != null && jpeg.length > 0) {
+                pendingPosterBytes = jpeg;
+                pendingPosterMime = "image/jpeg";
+                refreshForm();
+            }
         });
         presentFragment(cropper);
     }
@@ -921,17 +919,33 @@ public class EveAdminBannerEditorFragment extends BaseFragment {
     private void launchCropperForImage(@Nullable Uri uri, @Nullable byte[] rawBytes) {
         ensureValidSizePresetForPlacement();
         float ratio = EveAdminModels.BannerItem.getPresetAspectRatio(sizePreset);
-        EveBannerCropFragment cropper = new EveBannerCropFragment(uri, rawBytes, ratio, "Crop Banner Image");
-        cropper.setDelegate((croppedBytes, mime) -> {
-            mediaType = "image";
-            pendingMediaBytes = croppedBytes;
-            pendingMediaMime = mime;
-            pendingMediaFileName = "image/png".equals(mime) ? "banner.png" : "banner.jpg";
-            pendingPosterBytes = null;
-            pendingPosterMime = null;
-            refreshForm();
+        EveBannerCropFragment cropper = new EveBannerCropFragment(uri, ratio, "Crop Banner Image");
+        cropper.setDelegate(croppedBitmap -> {
+            byte[] jpeg = compressBitmapToJpegBytes(croppedBitmap);
+            if (jpeg != null && jpeg.length > 0) {
+                mediaType = "image";
+                pendingMediaBytes = jpeg;
+                pendingMediaMime = "image/jpeg";
+                pendingMediaFileName = "banner.jpg";
+                pendingPosterBytes = null;
+                pendingPosterMime = null;
+                refreshForm();
+            }
         });
         presentFragment(cropper);
+    }
+
+    @Nullable
+    private static byte[] compressBitmapToJpegBytes(@Nullable Bitmap bitmap) {
+        if (bitmap == null) return null;
+        try {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out);
+            return out.toByteArray();
+        } catch (Throwable t) {
+            FileLog.e(t);
+            return null;
+        }
     }
 
     private void extractVideoPosterFrameAsync(Context appContext, Uri videoUri) {
@@ -1217,17 +1231,20 @@ public class EveAdminBannerEditorFragment extends BaseFragment {
     private void showExamPickerDialog(Utilities.Callback<String> onSelected, boolean includeAllExams) {
         Context ctx = getParentActivity();
         if (ctx == null) return;
-        EveAdminModels.DashboardSnapshot cached = EveAdminRepository.getInstance().getCachedDashboard();
-        List<EveAdminModels.ExamItem> exams = cached != null ? cached.exams : new ArrayList<>();
+        org.telegram.ui.eve.exams.EveExamModels.ExamCatalogResult catalog =
+                org.telegram.ui.eve.exams.EveExamRepository.getInstance().getCurrentResult();
+        List<org.telegram.ui.eve.exams.EveExamModels.ExamSummary> exams =
+                catalog != null && catalog.exams != null ? catalog.exams : new ArrayList<>();
         List<String> labels = new ArrayList<>();
         List<String> ids = new ArrayList<>();
         if (includeAllExams) {
             labels.add("All Exams");
             ids.add("");
         }
-        for (EveAdminModels.ExamItem ex : exams) {
+        for (org.telegram.ui.eve.exams.EveExamModels.ExamSummary ex : exams) {
             if (ex != null && !TextUtils.isEmpty(ex.id)) {
-                labels.add(ex.title + " (" + ex.id + ")");
+                String plain = EveAnimatedEmojiHelper.stripMarkupToPlainText(ex.examName);
+                labels.add((!TextUtils.isEmpty(plain) ? plain : ex.id) + " (" + ex.id + ")");
                 ids.add(ex.id);
             }
         }

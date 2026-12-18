@@ -174,7 +174,10 @@ public final class EveBannerPopupController {
         }
 
         long nowMs = repo.getAuthoritativeNowMs();
-        EveAdminModels.BannerItem popup = selectHighestPriorityPopup(candidates, nowMs, null);
+        EveAdminModels.BannerItem popup = selectHighestPriorityPopup(
+                candidates,
+                nowMs,
+                EveStorage.getInstance(org.telegram.messenger.UserConfig.selectedAccount));
         if (popup == null) {
             return;
         }
