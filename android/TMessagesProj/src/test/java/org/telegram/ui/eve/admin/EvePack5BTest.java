@@ -7,15 +7,25 @@ import static org.junit.Assert.assertTrue;
 
 import android.app.Application;
 import android.content.Context;
+import android.location.Location;
+import android.os.Handler;
+import android.os.Looper;
 
+import androidx.core.util.Consumer;
 import androidx.test.core.app.ApplicationProvider;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.junit.After;
+import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
+import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
+import org.telegram.messenger.ApplicationLoader;
+import org.telegram.messenger.ILocationServiceProvider;
+import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.Components.UItem;
 
 import java.lang.reflect.Field;
@@ -32,13 +42,71 @@ import java.util.Set;
  * - Canonical difficulty labels (Random, Performance-Guided, Extreme)
  * - Inherited DP flags & validation status badges on AdminGeneratedTestItem
  * - Exam Detail 3-tab cleanup, Setup Checklist, enriched Health card, and initialTab=TAB_SYLLABUS
- * - Exam Prompt Studio Custom Prompt Notes & Syllabus jump row
+ * - Exam Prompt Studio Custom Prompt Notes & Syllabus jump rows
  * - Scoped Exam Insights (Parent • Sub-Exam formatting, hidden breakdown on single leaf, no SlideView)
  * - 3-tab Review Queue (Pending | Approved | Rejected, validation chips, Approve All Clean)
  */
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 35, manifest = Config.NONE, application = Application.class)
+@Config(
+        sdk = 35,
+        manifest = Config.NONE,
+        application = Application.class,
+        shadows = {
+                EveAdminLeaderboardThemeTest.ShadowConnectionsManager.class,
+                EveAdminLeaderboardThemeTest.ShadowMessagesStorage.class,
+                EveAdminLeaderboardThemeTest.ShadowLocalization.class,
+                EveAdminLeaderboardThemeTest.ShadowLocationController.class
+        }
+)
 public class EvePack5BTest {
+
+    @Before
+    public void setUp() {
+        Context appContext = ApplicationProvider.getApplicationContext();
+        ApplicationLoader.applicationContext = appContext;
+        ApplicationLoader.applicationHandler = new Handler(Looper.getMainLooper());
+        if (ApplicationLoader.applicationLoaderInstance == null) {
+            ApplicationLoader.applicationLoaderInstance = new ApplicationLoader() {
+                @Override
+                protected String onGetApplicationId() {
+                    return "com.eve.app";
+                }
+
+                @Override
+                protected ILocationServiceProvider onCreateLocationServiceProvider() {
+                    return new ILocationServiceProvider() {
+                        @Override public void init(Context context) {}
+                        @Override public ILocationRequest onCreateLocationRequest() {
+                            return new ILocationRequest() {
+                                @Override public void setPriority(int priority) {}
+                                @Override public void setInterval(long interval) {}
+                                @Override public void setFastestInterval(long interval) {}
+                            };
+                        }
+                        @Override public IMapApiClient onCreateLocationServicesAPI(
+                                Context context,
+                                IAPIConnectionCallbacks connectionCallbacks,
+                                IAPIOnConnectionFailedListener failedListener) {
+                            return new IMapApiClient() {
+                                @Override public void connect() {}
+                                @Override public void disconnect() {}
+                            };
+                        }
+                        @Override public boolean checkServices() { return false; }
+                        @Override public void getLastLocation(Consumer<Location> callback) {}
+                        @Override public void requestLocationUpdates(ILocationRequest request, ILocationListener locationListener) {}
+                        @Override public void removeLocationUpdates(ILocationListener locationListener) {}
+                        @Override public void checkLocationSettings(ILocationRequest request, Consumer<Integer> callback) {}
+                    };
+                }
+            };
+        }
+    }
+
+    @After
+    public void tearDown() {
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+    }
 
     private static EveAdminModels.AdminProfile ownerProfile() {
         Set<String> rights = new HashSet<>(Arrays.asList(
@@ -150,12 +218,14 @@ public class EvePack5BTest {
         String healthLine = EveAdminExamDetailFragment.formatHealthCardLine(
                 leaf, health, Collections.singletonList(pending), 1730003600000L);
         assertTrue(healthLine.contains("Bank: 120 Qs"));
-        assertTrue(healthLine.contains("Pending Review: 2"));
-        assertTrue(healthLine.contains("Last Upload:"));
+        assertTrue(healthLine.contains("Topics: 8/10"));
+        assertTrue(healthLine.contains("Weakest: Economy (41%)"));
+        assertTrue(healthLine.contains("Last upload:"));
+        assertTrue(healthLine.contains("Pending: 2"));
 
         EveAdminExamDetailFragment detail = new EveAdminExamDetailFragment(
                 leaf, Collections.singletonList(pending), null, ownerProfile(), EveAdminExamDetailFragment.TAB_SYLLABUS);
-        detail.createSimpleActionBar(context);
+        bindSimpleActionBar(detail, context);
         assertNotNull(detail.createView(context));
 
         Field tabField = EveAdminExamDetailFragment.class.getDeclaredField("activeTab");
@@ -178,7 +248,8 @@ public class EvePack5BTest {
         assertTrue(settingsItems.stream().anyMatch(u -> u.id == EveAdminExamDetailFragment.ID_SETUP_READINESS));
         assertTrue(settingsItems.stream().anyMatch(u -> u.id == EveAdminExamDetailFragment.ID_HEALTH_CARD));
         assertFalse(settingsItems.stream().anyMatch(u ->
-                u.object instanceof CharSequence && u.object.toString().contains("Apply DP to All Mock Tests")));
+                (u.text != null && u.text.toString().contains("Apply DP to All Mock Tests"))
+                        || (u.object instanceof CharSequence && u.object.toString().contains("Apply DP to All Mock Tests"))));
 
         detail.onFragmentDestroy();
     }
@@ -193,7 +264,7 @@ public class EvePack5BTest {
         EveAdminModels.AdminExamItem leaf = new EveAdminModels.AdminExamItem(
                 "ras-p1", "Paper 1", "PSC", 180, 150, "Test 1", "1/3", "live", "");
         EveAdminExamAnalyticsFragment analyticsFrag = new EveAdminExamAnalyticsFragment(leaf);
-        analyticsFrag.createSimpleActionBar(context);
+        bindSimpleActionBar(analyticsFrag, context);
         assertNotNull(analyticsFrag.createView(context));
 
         Field loadingField = EveAdminExamAnalyticsFragment.class.getDeclaredField("loading");
@@ -254,9 +325,7 @@ public class EvePack5BTest {
 
         Context context = ApplicationProvider.getApplicationContext();
         EveAdminGeneratedTestsReviewFragment reviewFrag = new EveAdminGeneratedTestsReviewFragment();
-        Field sabField = org.telegram.ui.ActionBar.BaseFragment.class.getDeclaredField("simpleActionBar");
-        sabField.setAccessible(true);
-        sabField.set(reviewFrag, reviewFrag.createSimpleActionBar(context));
+        bindSimpleActionBar(reviewFrag, context);
         assertNotNull(reviewFrag.createView(context));
 
         CharSequence sub = reviewFrag.getSimpleActionBar() != null ? reviewFrag.getSimpleActionBar().getSubtitle() : "";
@@ -285,7 +354,7 @@ public class EvePack5BTest {
     }
 
     @Test
-    public void examPromptStudio_exposesJumpToSyllabusAndSupportsCustomNotes() throws Exception {
+    public void examPromptStudio_exposesUniqueSyllabusJumpIdsAndSupportsCustomNotes() throws Exception {
         EveAdminModels.AdminExamItem exam = new EveAdminModels.AdminExamItem(
                 "ex-p1", "RAS Prelims", "PSC", 180, 150, "Test 1", "1/3", "live", "")
                 .withAiSettings("Custom base prompt", "bilingual", "random", 0, "Focus on statement-based PYQs.");
@@ -295,9 +364,7 @@ public class EvePack5BTest {
         Context context = ApplicationProvider.getApplicationContext();
         EveAdminExamPromptFragment promptFrag = new EveAdminExamPromptFragment(
                 exam, Collections.singletonList(exam), null);
-        Field sabField = org.telegram.ui.ActionBar.BaseFragment.class.getDeclaredField("simpleActionBar");
-        sabField.setAccessible(true);
-        sabField.set(promptFrag, promptFrag.createSimpleActionBar(context));
+        bindSimpleActionBar(promptFrag, context);
         assertNotNull(promptFrag.createView(context));
 
         ArrayList<UItem> promptItems = new ArrayList<>();
@@ -306,7 +373,15 @@ public class EvePack5BTest {
         fillItems.invoke(promptFrag, promptItems, null);
         assertTrue(promptItems.stream().anyMatch(u ->
                 u.id == EveAdminExamPromptFragment.ID_JUMP_SYLLABUS));
+        assertTrue(promptItems.stream().anyMatch(u ->
+                u.id == EveAdminExamPromptFragment.ID_JUMP_SYLLABUS_PDF));
         promptFrag.onFragmentDestroy();
+    }
+
+    private static void bindSimpleActionBar(BaseFragment fragment, Context context) throws Exception {
+        Field sabField = BaseFragment.class.getDeclaredField("simpleActionBar");
+        sabField.setAccessible(true);
+        sabField.set(fragment, fragment.createSimpleActionBar(context));
     }
 
     private static Object getField(Object target, String name) throws Exception {

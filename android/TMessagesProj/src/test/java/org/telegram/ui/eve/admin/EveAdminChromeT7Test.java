@@ -855,7 +855,7 @@ public class EveAdminChromeT7Test {
             assertTrue("Settings tab shows Exam Insights (214)", tab2Items.stream().anyMatch(u -> u.id == 214));
             assertTrue("Settings tab shows Exam Health (111)", tab2Items.stream().anyMatch(u -> u.id == 111));
             assertTrue("Settings tab shows Question Freshness (106)", tab2Items.stream().anyMatch(u -> u.id == 106));
-            assertTrue("Settings tab shows Exam Photo / Emoji (95)", tab2Items.stream().anyMatch(u -> u.id == 95));
+            assertFalse("Settings tab omits duplicate Exam Photo / Emoji row (95)", tab2Items.stream().anyMatch(u -> u.id == 95));
             assertTrue("Settings tab shows Leaderboard Appearance (213)", tab2Items.stream().anyMatch(u -> u.id == 213));
 
             // Strict per-tab lazy loading: TAB_TESTS never fires topics/freshness/health

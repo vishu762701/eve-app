@@ -64,6 +64,7 @@ public class EveAdminExamPromptFragment extends BaseFragment {
     private static final int ID_SELECT_EXAM = 101;
     private static final int ID_CREATE_WITH_GEMINI = 102;
     static final int ID_JUMP_SYLLABUS = 201;
+    static final int ID_JUMP_SYLLABUS_PDF = 202;
 
     public static final String KEY_LAST_PROMPT_EXAM_ID = "last_ai_prompt_exam_id";
     public static final String TEST_KIND_FULL = "full";
@@ -312,7 +313,7 @@ public class EveAdminExamPromptFragment extends BaseFragment {
                 officialUrlSub,
                 hasOfficialUrl ? "Syllabus \u203a" : "Set \u203a"));
         items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_JUMP_SYLLABUS,
+                ID_JUMP_SYLLABUS_PDF,
                 IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
                 R.drawable.msg_folders,
                 "Syllabus PDF & Outline",
@@ -339,7 +340,7 @@ public class EveAdminExamPromptFragment extends BaseFragment {
         if (item == null) {
             return;
         }
-        if (item.id == ID_JUMP_SYLLABUS) {
+        if (item.id == ID_JUMP_SYLLABUS || item.id == ID_JUMP_SYLLABUS_PDF) {
             if (exam != null) {
                 EveAdminUiChrome.safePresentFragment(this, new EveAdminExamDetailFragment(
                         exam, java.util.Collections.emptyList(), onChanged, null, EveAdminExamDetailFragment.TAB_SYLLABUS));
