@@ -168,10 +168,12 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
     @Override
     public View createView(Context context) {
         setHasOwnBackground(true);
-        SimpleActionBarMenu menu = simpleActionBar.createMenu();
-        SimpleActionBarMenuItem moreItem = menu.addItem(MENU_MORE, R.drawable.ic_ab_other, getResourceProvider());
-        moreItem.addSubItem(MENU_RELOAD, R.drawable.msg_retry, "Refresh Student 360");
-        moreItem.addSubItem(MENU_TOGGLE_STATUS, R.drawable.msg_block, student.disabled ? "Enable Student" : "Suspend Student");
+        if (simpleActionBar != null) {
+            SimpleActionBarMenu menu = simpleActionBar.createMenu();
+            SimpleActionBarMenuItem moreItem = menu.addItem(MENU_MORE, R.drawable.ic_ab_other, getResourceProvider());
+            moreItem.addSubItem(MENU_RELOAD, R.drawable.msg_retry, "Refresh Student 360");
+            moreItem.addSubItem(MENU_TOGGLE_STATUS, R.drawable.msg_block, student.disabled ? "Enable Student" : "Suspend Student");
+        }
 
         chrome = EveAdminUiChrome.setup(
                 this,
@@ -184,7 +186,7 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
                 student.displayName,
                 true,
                 this::fillItems,
-                this::onItemClick,
+                this::onClick,
                 new ActionBar.ActionBarMenuOnItemClick() {
                     @Override
                     public void onItemClick(int id) {
@@ -468,7 +470,7 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
         items.add(UItem.asShadow(null));
     }
 
-    private void onItemClick(UItem item, View view, int position, float x, float y) {
+    private void onClick(UItem item, View view, int position, float x, float y) {
         if (item == null) return;
         switch (item.id) {
             case ID_REVEAL_PHONE:

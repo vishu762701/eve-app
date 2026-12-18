@@ -239,43 +239,45 @@ public class EveAdminStudentsFragment extends BaseFragment {
     @Override
     public View createView(Context context) {
         setHasOwnBackground(true);
-        SimpleActionBarMenu menu = simpleActionBar.createMenu();
-        searchItem = menu.addItem(MENU_SEARCH, R.drawable.outline_header_search, getResourceProvider()).setIsSearchField(true);
-        searchItem.setSearchFieldHint("Search phone, EV-ID, @user, name");
-        searchItem.setActionBarMenuItemSearchListener(new ActionBarMenuItem.ActionBarMenuItemSearchListener() {
-            @Override
-            public void onSearchExpand() {
-                scheduleSearch("");
-            }
+        if (simpleActionBar != null) {
+            SimpleActionBarMenu menu = simpleActionBar.createMenu();
+            searchItem = menu.addItem(MENU_SEARCH, R.drawable.outline_header_search, getResourceProvider()).setIsSearchField(true);
+            searchItem.setSearchFieldHint("Search phone, EV-ID, @user, name");
+            searchItem.setActionBarMenuItemSearchListener(new ActionBarMenuItem.ActionBarMenuItemSearchListener() {
+                @Override
+                public void onSearchExpand() {
+                    scheduleSearch("");
+                }
 
-            @Override
-            public void onSearchCollapse() {
-                scheduleSearch("");
-            }
+                @Override
+                public void onSearchCollapse() {
+                    scheduleSearch("");
+                }
 
-            @Override
-            public void onTextChanged(EditText editText) {
-                String txt = editText.getText() != null ? editText.getText().toString() : "";
-                scheduleSearch(txt);
-            }
-        });
+                @Override
+                public void onTextChanged(EditText editText) {
+                    String txt = editText.getText() != null ? editText.getText().toString() : "";
+                    scheduleSearch(txt);
+                }
+            });
 
-        filterItem = menu.addItem(MENU_FILTER, R.drawable.msg_list, getResourceProvider());
-        filterItem.setContentDescription("Filter Students");
+            filterItem = menu.addItem(MENU_FILTER, R.drawable.msg_list, getResourceProvider());
+            filterItem.setContentDescription("Filter Students");
 
-        SimpleActionBarMenuItem moreItem = menu.addItem(MENU_MORE, R.drawable.ic_ab_other, getResourceProvider());
-        moreItem.addSubItem(MENU_SORT, R.drawable.msg_list, "Sort Order");
-        moreItem.addSubItem(MENU_MULTI_SELECT, R.drawable.msg_select, "Select Multiple (<= 100)");
-        moreItem.addSubItem(MENU_RELOAD, R.drawable.msg_retry, "Refresh List");
+            SimpleActionBarMenuItem moreItem = menu.addItem(MENU_MORE, R.drawable.ic_ab_other, getResourceProvider());
+            moreItem.addSubItem(MENU_SORT, R.drawable.msg_list, "Sort Order");
+            moreItem.addSubItem(MENU_MULTI_SELECT, R.drawable.msg_select, "Select Multiple (<= 100)");
+            moreItem.addSubItem(MENU_RELOAD, R.drawable.msg_retry, "Refresh List");
 
-        // Official Telegram ActionMode bar for <= 100 student bulk operations
-        SimpleActionBarMenu actionMode = simpleActionBar.createActionMode();
-        actionMode.addItem(MODE_BULK_SELECT_ALL, R.drawable.msg_select, getResourceProvider()).setContentDescription("Select up to 100");
-        bulkPremItem = actionMode.addItem(MODE_BULK_PREMIUM, R.drawable.msg_gift_premium, getResourceProvider());
-        bulkPremItem.setContentDescription("Grant Premium (Owner)");
-        actionMode.addItem(MODE_BULK_ATTEMPTS, R.drawable.msg_retry, getResourceProvider()).setContentDescription("Grant / Unlock Attempts");
-        actionMode.addItem(MODE_BULK_ENABLE, R.drawable.msg_online, getResourceProvider()).setContentDescription("Enable Selected");
-        actionMode.addItem(MODE_BULK_SUSPEND, R.drawable.msg_block, getResourceProvider()).setContentDescription("Suspend Selected");
+            // Official Telegram ActionMode bar for <= 100 student bulk operations
+            SimpleActionBarMenu actionMode = simpleActionBar.createActionMode();
+            actionMode.addItem(MODE_BULK_SELECT_ALL, R.drawable.msg_select, getResourceProvider()).setContentDescription("Select up to 100");
+            bulkPremItem = actionMode.addItem(MODE_BULK_PREMIUM, R.drawable.msg_gift_premium, getResourceProvider());
+            bulkPremItem.setContentDescription("Grant Premium (Owner)");
+            actionMode.addItem(MODE_BULK_ATTEMPTS, R.drawable.msg_retry, getResourceProvider()).setContentDescription("Grant / Unlock Attempts");
+            actionMode.addItem(MODE_BULK_ENABLE, R.drawable.msg_online, getResourceProvider()).setContentDescription("Enable Selected");
+            actionMode.addItem(MODE_BULK_SUSPEND, R.drawable.msg_block, getResourceProvider()).setContentDescription("Suspend Selected");
+        }
 
         chrome = EveAdminUiChrome.setup(
                 this,
@@ -288,7 +290,7 @@ public class EveAdminStudentsFragment extends BaseFragment {
                 "Directory",
                 true,
                 this::fillItems,
-                this::onItemClick,
+                this::onClick,
                 new ActionBar.ActionBarMenuOnItemClick() {
                     @Override
                     public void onItemClick(int id) {
@@ -722,7 +724,7 @@ public class EveAdminStudentsFragment extends BaseFragment {
         items.add(UItem.asShadow(null));
     }
 
-    private void onItemClick(UItem item, View view, int position, float x, float y) {
+    private void onClick(UItem item, View view, int position, float x, float y) {
         if (item == null) return;
         if (item.id == ID_FILTER_BANNER) {
             selectedCategory = "";
