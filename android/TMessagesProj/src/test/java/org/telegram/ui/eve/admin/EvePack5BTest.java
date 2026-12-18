@@ -288,8 +288,7 @@ public class EvePack5BTest {
     public void examPromptStudio_exposesJumpToSyllabusAndSupportsCustomNotes() throws Exception {
         EveAdminModels.AdminExamItem exam = new EveAdminModels.AdminExamItem(
                 "ex-p1", "RAS Prelims", "PSC", 180, 150, "Test 1", "1/3", "live", "")
-                .withAiSettings("Custom base prompt", "bilingual", "random", 0)
-                .withCustomPromptNotes("Focus on statement-based PYQs.");
+                .withAiSettings("Custom base prompt", "bilingual", "random", 0, "Focus on statement-based PYQs.");
         assertEquals("Focus on statement-based PYQs.", exam.customPromptNotes);
         assertEquals("Random", EveAdminModels.formatDifficultyLabel(exam.difficultyMode));
 
