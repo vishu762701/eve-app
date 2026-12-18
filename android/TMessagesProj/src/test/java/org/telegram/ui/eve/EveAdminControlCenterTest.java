@@ -745,7 +745,8 @@ public class EveAdminControlCenterTest {
         assertFalse(moduleTitles.contains("Question Bank"));
         assertFalse(moduleTitles.contains("AI Prompt Studio"));
         assertTrue(moduleTitles.contains("Home Banners"));
-        assertTrue(moduleTitles.contains("Announcements & Quizzes"));
+        assertTrue(moduleTitles.contains("Announcements"));
+        assertFalse(moduleTitles.contains("Announcements & Quizzes"));
         assertTrue(moduleTitles.contains("Leaderboard Appearance"));
         assertTrue(moduleTitles.contains("Students"));
         assertTrue(moduleTitles.contains("Admin Roles"));

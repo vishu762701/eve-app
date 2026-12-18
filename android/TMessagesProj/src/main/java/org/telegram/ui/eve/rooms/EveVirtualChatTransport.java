@@ -2465,6 +2465,7 @@ public final class EveVirtualChatTransport {
                         persistSwrState(state);
                     }
                     messageObject.messageOwner.media = EveVirtualMessageMapper.mapPollMedia(msgId, pollObj);
+                    messageObject.quizExplanation = null;
                     ArrayList<MessageObject> arr = new ArrayList<>(1);
                     arr.add(messageObject);
                     AndroidUtilities.runOnUIThread(() -> {

@@ -516,9 +516,10 @@ public class EveAdminChromeT7Test {
         assertTrue("Admin preview must allow back navigation", preview.onBackPressed(true));
         assertTrue("Admin preview must allow swipe-back", preview.isSwipeBackEnabled(null));
 
-        // 6. Telegram Links dynamic verify row
+        // 6. Telegram Links dynamic verify row + preserved external channel link
         EveAdminModels.AppConfigModel linksModel = EveAdminModels.AppConfigModel.fromJson(new JSONObject()
-                .put("officialTelegramSupportUsername", "@eve_help"));
+                .put("officialTelegramSupportUsername", "@eve_help")
+                .put("officialTelegramChannelUsername", "@eve_channel"));
         EveAdminConfigSubScreens.TelegramLinksSubFragment linksSub =
                 new EveAdminConfigSubScreens.TelegramLinksSubFragment(linksModel, null);
         try {
@@ -530,12 +531,22 @@ public class EveAdminChromeT7Test {
             fillLinks.setAccessible(true);
             fillLinks.invoke(linksSub, linkItems, null);
             boolean hasOpenNamedRow = false;
+            boolean hasChannelInputRow = false;
+            boolean hasOpenChannelRow = false;
             for (org.telegram.ui.Components.UItem item : linkItems) {
                 if (item.id == 503 && "Open @eve_help in Telegram".equals(String.valueOf(item.text))) {
                     hasOpenNamedRow = true;
                 }
+                if (item.id == 501) {
+                    hasChannelInputRow = true;
+                }
+                if (item.id == 505 && "Open @eve_channel in Telegram".equals(String.valueOf(item.text))) {
+                    hasOpenChannelRow = true;
+                }
             }
             assertTrue("Telegram Links must include 'Open @eve_help in Telegram' row", hasOpenNamedRow);
+            assertTrue("Telegram Links must preserve External Telegram Channel input (501)", hasChannelInputRow);
+            assertTrue("Telegram Links must include 'Open @eve_channel in Telegram' row (505)", hasOpenChannelRow);
         } finally {
             linksSub.onFragmentDestroy();
         }

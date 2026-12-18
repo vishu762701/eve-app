@@ -91,7 +91,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                 "Exams",
                 "Pending Review",
                 "Home Banners",
-                "Announcements & Quizzes",
+                "Announcements",
                 "Leaderboard Appearance",
                 "Students",
                 "Admin Roles",
@@ -546,7 +546,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                         ID_MOD_ANNOUNCEMENTS_QUIZZES,
                         IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
                         R.drawable.msg_channel,
-                        "Announcements & Quizzes",
+                        "Announcements",
                         "Channel DP, name & scheduled posts",
                         null));
             }
@@ -778,7 +778,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                 { ID_MOD_EXAMS, "Exams", "Content & Exams" },
                 { ID_MOD_TEST_REVIEW_QUEUE, "Pending Review", "Content & Exams" },
                 { ID_MOD_BANNERS, "Home Banners", "Content & Exams" },
-                { ID_MOD_ANNOUNCEMENTS_QUIZZES, "Announcements & Quizzes", "Content & Exams" },
+                { ID_MOD_ANNOUNCEMENTS_QUIZZES, "Announcements", "Content & Exams" },
                 { ID_MOD_LEADERBOARD_APPEARANCE, "Leaderboard Appearance", "Content & Exams" },
                 { ID_MOD_STUDENTS, "Students", "People & Revenue" },
                 { ID_MOD_ADMINS, "Admin Roles", "People & Revenue" },

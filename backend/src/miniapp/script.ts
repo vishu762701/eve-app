@@ -374,7 +374,7 @@ export const MINIAPP_SCRIPT = `
       setHeader((p.examName || 'Exam') + ' · Question Bank', 'Verified Questions & Bulk JSON Import');
       return swrLoad('qbank:' + p.id, '/exams/' + encodeURIComponent(p.id) + '/questions', function (qs) { renderQuestionBank(qs, p); }, opts);
     } else if (r.view === 'contentHub') {
-      setHeader('Content & Moderation', 'Banners, Broadcasts, Polls, Flags & Feedback');
+      setHeader('Content & Moderation', 'Banners, Announcements, Polls, Flags & Feedback');
       var tab = p.tab || 'banners';
       return swrLoad('content', '/content', function (data) { renderContentHub(data, tab); }, opts);
     } else if (r.view === 'flaggedFixer') {
@@ -628,7 +628,7 @@ export const MINIAPP_SCRIPT = `
       pillBtn('banners', 'Banners (' + banners.length + ')', activeTab, 'content-tab') +
       pillBtn('flags', 'Flags (' + flags.length + ')', activeTab, 'content-tab') +
       pillBtn('polls', 'Polls (' + polls.length + ')', activeTab, 'content-tab') +
-      pillBtn('broadcasts', 'Broadcasts (' + broadcasts.length + ')', activeTab, 'content-tab') +
+      pillBtn('broadcasts', 'Announcements (' + broadcasts.length + ')', activeTab, 'content-tab') +
       pillBtn('feedback', 'Feedback (' + feedback.length + ')', activeTab, 'content-tab') +
       '</div>';
 
@@ -695,20 +695,19 @@ export const MINIAPP_SCRIPT = `
       }
     } else if (activeTab === 'broadcasts') {
       html += '<div class="tg-card pad">' +
-        '<div style="font-weight:700;margin-bottom:8px">Official Announcements Channel</div>' +
-        '<div class="tg-field"><label>Channel Display Name</label><input id="chDispName" class="tg-input" value="' + esc(cfg.announcementChannelName || 'EVE Announcements') + '" /></div>' +
-        '<div class="tg-field"><label>Official Telegram Channel (@username)</label><input id="chTgUser" class="tg-input" value="' + esc(cfg.officialTelegramChannelUsername || '') + '" placeholder="@yourchannel" /></div>' +
+        '<div style="font-weight:700;margin-bottom:8px">Announcements Channel</div>' +
+        '<div class="tg-field"><label>Channel Display Name</label><input id="chDispName" class="tg-input" value="' + esc(cfg.announcementChannelName || 'Announcements') + '" /></div>' +
         '<button class="tg-btn sec full" data-act="save-channel-meta">Save Channel Info</button></div>';
 
-      html += '<div class="tg-card pad"><div style="font-weight:700;margin-bottom:8px">Send Broadcast Notification</div>' +
+      html += '<div class="tg-card pad"><div style="font-weight:700;margin-bottom:8px">New Announcement</div>' +
         '<div class="tg-field"><label>Title</label><input id="bcTitle" class="tg-input" placeholder="New Mock Test Live!" /></div>' +
         '<div class="tg-field"><label>Message</label><textarea id="bcMsg" rows="3" class="tg-textarea" placeholder="Announcement message for all students..."></textarea></div>' +
-        '<button class="tg-btn full" data-act="send-broadcast">Send Broadcast Now</button></div>';
+        '<button class="tg-btn full" data-act="send-broadcast">Send Announcement Now</button></div>';
 
-      html += '<div class="tg-section-label">Broadcast History (' + broadcasts.length + ')</div>';
+      html += '<div class="tg-section-label">Announcements (' + broadcasts.length + ')</div>';
       html += '<div class="tg-card full-dividers">';
       if (!broadcasts.length) {
-        html += '<div class="empty-card">No broadcasts sent yet.</div>';
+        html += '<div class="empty-card">No announcements sent yet.</div>';
       } else {
         broadcasts.forEach(function (bc) {
           html += '<div class="tg-row static"><div class="tg-row-body"><div class="tg-row-title">' + esc(bc.title) + '</div>' +
@@ -1561,15 +1560,14 @@ export const MINIAPP_SCRIPT = `
       return;
     }
 
-    // Broadcasts & Polls & Feedback
+    // Announcements & Polls & Feedback
     if (act === 'save-channel-meta') {
       api('/announcement-channel', {
         method: 'PUT',
         body: JSON.stringify({
-          announcementChannelName: document.getElementById('chDispName').value,
-          officialTelegramChannelUsername: document.getElementById('chTgUser').value
+          announcementChannelName: document.getElementById('chDispName').value
         })
-      }).then(function () { haptic('success'); swrInvalidate(['content', 'overview']); toast('Channel updated'); })
+      }).then(function () { haptic('success'); swrInvalidate(['content', 'overview']); toast('Announcements updated'); })
         .catch(function (e) { haptic('error'); toast(e.message); });
       return;
     }
@@ -1577,14 +1575,14 @@ export const MINIAPP_SCRIPT = `
       api('/broadcasts', {
         method: 'POST',
         body: JSON.stringify({ title: document.getElementById('bcTitle').value, message: document.getElementById('bcMsg').value })
-      }).then(function () { haptic('success'); swrInvalidate('content'); toast('Broadcast sent!'); reloadCurrentView(); })
+      }).then(function () { haptic('success'); swrInvalidate('content'); toast('Announcement sent!'); reloadCurrentView(); })
         .catch(function (e) { haptic('error'); toast(e.message); });
       return;
     }
     if (act === 'delete-broadcast') {
-      confirmDialog('Delete this broadcast?', function () {
+      confirmDialog('Delete this announcement?', function () {
         api('/broadcasts/' + encodeURIComponent(id), { method: 'DELETE' }).then(function () {
-          haptic('success'); swrInvalidate('content'); toast('Broadcast deleted'); reloadCurrentView();
+          haptic('success'); swrInvalidate('content'); toast('Announcement deleted'); reloadCurrentView();
         }).catch(function (e) { haptic('error'); toast(e.message); });
       });
       return;

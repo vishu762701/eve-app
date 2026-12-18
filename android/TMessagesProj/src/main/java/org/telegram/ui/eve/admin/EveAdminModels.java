@@ -1868,9 +1868,12 @@ public final class EveAdminModels {
         public final boolean isOwner;
         public final String customTitle;
         public final Set<String> rights;
+        public final long expiresAt;
+        public final boolean isSuspended;
+        public final boolean isExpired;
 
         public AdminMemberItem(String email, boolean isOwner, String customTitle, Set<String> rights) {
-            this(email, "", 0L, "", 0L, isOwner, customTitle, rights);
+            this(email, "", 0L, "", 0L, isOwner, customTitle, rights, 0L, false, false);
         }
 
         public AdminMemberItem(
@@ -1882,6 +1885,21 @@ public final class EveAdminModels {
                 boolean isOwner,
                 String customTitle,
                 Set<String> rights) {
+            this(email, name, lastActive, addedBy, createdAt, isOwner, customTitle, rights, 0L, false, false);
+        }
+
+        public AdminMemberItem(
+                String email,
+                String name,
+                long lastActive,
+                String addedBy,
+                long createdAt,
+                boolean isOwner,
+                String customTitle,
+                Set<String> rights,
+                long expiresAt,
+                boolean isSuspended,
+                boolean isExpired) {
             this.email = email != null ? email : "";
             this.name = name != null ? name.trim() : "";
             this.lastActive = Math.max(0L, lastActive);
@@ -1890,6 +1908,13 @@ public final class EveAdminModels {
             this.isOwner = isOwner;
             this.customTitle = customTitle != null && !customTitle.isEmpty() ? customTitle : (isOwner ? "Owner" : "Admin");
             this.rights = rights != null ? Collections.unmodifiableSet(new HashSet<>(rights)) : Collections.emptySet();
+            this.expiresAt = Math.max(0L, expiresAt);
+            this.isSuspended = isSuspended;
+            this.isExpired = isExpired || (this.expiresAt > 0L && System.currentTimeMillis() >= this.expiresAt);
+        }
+
+        public boolean isInactive() {
+            return isSuspended || isExpired || (expiresAt > 0L && System.currentTimeMillis() >= expiresAt);
         }
 
         public static List<AdminMemberItem> parseList(JSONArray arr) {
@@ -2260,9 +2285,14 @@ public final class EveAdminModels {
         public final boolean isQuiz;
         public final int correctOptionIndex;
         public final String explanation;
+        public final int accuracyPercent;
+        public final String targetCategory;
+        public final String targetExamId;
+        public final boolean isSilent;
+        public final long roomMsgId;
 
         public PollItem(String id, String question, List<String> options, boolean active, int totalVotes) {
-            this(id, question, options, active, totalVotes, null, 0L, 0L, "", true, -1, "");
+            this(id, question, options, active, totalVotes, null, 0L, 0L, "", true, -1, "", -1, "All Users", "", false, 0L);
         }
 
         public PollItem(
@@ -2275,7 +2305,7 @@ public final class EveAdminModels {
                 long createdAt,
                 long endsAt,
                 String createdBy) {
-            this(id, question, options, active, totalVotes, voteCounts, createdAt, endsAt, createdBy, true, -1, "");
+            this(id, question, options, active, totalVotes, voteCounts, createdAt, endsAt, createdBy, true, -1, "", -1, "All Users", "", false, 0L);
         }
 
         public PollItem(
@@ -2291,6 +2321,28 @@ public final class EveAdminModels {
                 boolean isQuiz,
                 int correctOptionIndex,
                 String explanation) {
+            this(id, question, options, active, totalVotes, voteCounts, createdAt, endsAt, createdBy,
+                    isQuiz, correctOptionIndex, explanation, -1, "All Users", "", false, 0L);
+        }
+
+        public PollItem(
+                String id,
+                String question,
+                List<String> options,
+                boolean active,
+                int totalVotes,
+                java.util.Map<Integer, Integer> voteCounts,
+                long createdAt,
+                long endsAt,
+                String createdBy,
+                boolean isQuiz,
+                int correctOptionIndex,
+                String explanation,
+                int accuracyPercent,
+                String targetCategory,
+                String targetExamId,
+                boolean isSilent,
+                long roomMsgId) {
             this.id = id != null ? id : "";
             this.question = question != null ? question : "";
             this.options = options != null ? Collections.unmodifiableList(new ArrayList<>(options)) : Collections.emptyList();
@@ -2305,6 +2357,11 @@ public final class EveAdminModels {
             this.isQuiz = isQuiz;
             this.correctOptionIndex = correctOptionIndex;
             this.explanation = explanation != null ? explanation : "";
+            this.accuracyPercent = accuracyPercent;
+            this.targetCategory = targetCategory != null && !targetCategory.trim().isEmpty() ? targetCategory.trim() : "All Users";
+            this.targetExamId = targetExamId != null ? targetExamId.trim() : "";
+            this.isSilent = isSilent;
+            this.roomMsgId = Math.max(0L, roomMsgId);
         }
 
         public int getVotesForOption(int index) {
@@ -2330,9 +2387,15 @@ public final class EveAdminModels {
         public final String status;
         public final long scheduledAt;
         public final long updatedAt;
+        public final String targetCategory;
+        public final String targetExamId;
+        public final boolean isSilent;
+        public final boolean isPinned;
+        public final long pinnedUntil;
+        public final long roomMsgId;
 
         public BroadcastItem(String id, String title, String message, long sentAt, String sentBy) {
-            this(id, title, message, sentAt, sentBy, "", "", 0, "", "sent", 0L, 0L);
+            this(id, title, message, sentAt, sentBy, "", "", 0, "", "sent", 0L, 0L, "All Users", "", false, false, 0L, 0L);
         }
 
         public BroadcastItem(
@@ -2345,7 +2408,7 @@ public final class EveAdminModels {
                 String stickerAccessHash,
                 int stickerDcId,
                 String stickerEmoji) {
-            this(id, title, message, sentAt, sentBy, stickerDocId, stickerAccessHash, stickerDcId, stickerEmoji, "sent", 0L, 0L);
+            this(id, title, message, sentAt, sentBy, stickerDocId, stickerAccessHash, stickerDcId, stickerEmoji, "sent", 0L, 0L, "All Users", "", false, false, 0L, 0L);
         }
 
         public BroadcastItem(
@@ -2361,6 +2424,29 @@ public final class EveAdminModels {
                 String status,
                 long scheduledAt,
                 long updatedAt) {
+            this(id, title, message, sentAt, sentBy, stickerDocId, stickerAccessHash, stickerDcId, stickerEmoji, status, scheduledAt, updatedAt,
+                    "All Users", "", false, false, 0L, 0L);
+        }
+
+        public BroadcastItem(
+                String id,
+                String title,
+                String message,
+                long sentAt,
+                String sentBy,
+                String stickerDocId,
+                String stickerAccessHash,
+                int stickerDcId,
+                String stickerEmoji,
+                String status,
+                long scheduledAt,
+                long updatedAt,
+                String targetCategory,
+                String targetExamId,
+                boolean isSilent,
+                boolean isPinned,
+                long pinnedUntil,
+                long roomMsgId) {
             this.id = id != null ? id : "";
             this.title = title != null ? title : "";
             this.message = message != null ? message : "";
@@ -2374,6 +2460,12 @@ public final class EveAdminModels {
             this.status = st.isEmpty() ? "sent" : st;
             this.scheduledAt = Math.max(0L, scheduledAt);
             this.updatedAt = Math.max(0L, updatedAt);
+            this.targetCategory = targetCategory != null && !targetCategory.trim().isEmpty() ? targetCategory.trim() : "All Users";
+            this.targetExamId = targetExamId != null ? targetExamId.trim() : "";
+            this.isSilent = isSilent;
+            this.isPinned = isPinned;
+            this.pinnedUntil = Math.max(0L, pinnedUntil);
+            this.roomMsgId = Math.max(0L, roomMsgId);
         }
 
         public boolean isScheduled() {
@@ -2728,6 +2820,7 @@ public final class EveAdminModels {
         public final long updatedAt;
         public final String updatedBy;
         public final org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme leaderboardTheme;
+        public final boolean showLeaderboardRankDelta;
 
         public AppConfigModel(int minSupportedVersionCode, boolean maintenanceMode, String maintenanceMessage, String defaultPublishMode) {
             this(minSupportedVersionCode, maintenanceMode, maintenanceMessage, defaultPublishMode, "Announcements", "", "", "", "gemini", "", "");
@@ -2967,6 +3060,47 @@ public final class EveAdminModels {
                 List<String> maintenanceAvatarPool,
                 String maintenanceTimerStyle) {
             this(minSupportedVersionCode, latestVersionCode, updateUrl, updateMessage, maintenanceMode,
+                    maintenanceMessage, maintenanceEta, maintenanceStartedAt, maintenanceStartAt, maintenanceEndAt,
+                    maintenanceBannerType, maintenanceAdminBypass, defaultPublishMode, announcementChannelName,
+                    announcementChannelAvatarUrl, announcementChannelAvatarEmoji, officialTelegramChannelUsername,
+                    officialTelegramSupportUsername, aiProvider, aiModel, aiThinkingLevel,
+                    aiTimeoutMs, configuredSecrets, updatedAt, updatedBy, leaderboardTheme,
+                    maintenanceAvatarUrl, maintenanceAvatarEmoji, maintenanceAvatarPool, maintenanceTimerStyle, true);
+        }
+
+        public AppConfigModel(
+                int minSupportedVersionCode,
+                int latestVersionCode,
+                String updateUrl,
+                String updateMessage,
+                boolean maintenanceMode,
+                String maintenanceMessage,
+                String maintenanceEta,
+                long maintenanceStartedAt,
+                long maintenanceStartAt,
+                long maintenanceEndAt,
+                String maintenanceBannerType,
+                boolean maintenanceAdminBypass,
+                String defaultPublishMode,
+                String announcementChannelName,
+                String announcementChannelAvatarUrl,
+                String announcementChannelAvatarEmoji,
+                String officialTelegramChannelUsername,
+                String officialTelegramSupportUsername,
+                String aiProvider,
+                String aiModel,
+                String aiThinkingLevel,
+                int aiTimeoutMs,
+                Map<String, Boolean> configuredSecrets,
+                long updatedAt,
+                String updatedBy,
+                org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme leaderboardTheme,
+                String maintenanceAvatarUrl,
+                String maintenanceAvatarEmoji,
+                List<String> maintenanceAvatarPool,
+                String maintenanceTimerStyle,
+                boolean showLeaderboardRankDelta) {
+            this(minSupportedVersionCode, latestVersionCode, updateUrl, updateMessage, maintenanceMode,
                     maintenanceMessage, maintenanceEta, 0L, maintenanceStartAt, maintenanceEndAt,
                     maintenanceBannerType, maintenanceAdminBypass, defaultPublishMode, announcementChannelName,
                     announcementChannelAvatarUrl, announcementChannelAvatarEmoji, officialTelegramChannelUsername,
@@ -3006,6 +3140,47 @@ public final class EveAdminModels {
                 String maintenanceAvatarEmoji,
                 List<String> maintenanceAvatarPool,
                 String maintenanceTimerStyle) {
+            this(minSupportedVersionCode, latestVersionCode, updateUrl, updateMessage, maintenanceMode,
+                    maintenanceMessage, maintenanceEta, maintenanceStartedAt, maintenanceStartAt, maintenanceEndAt,
+                    maintenanceBannerType, maintenanceAdminBypass, defaultPublishMode, announcementChannelName,
+                    announcementChannelAvatarUrl, announcementChannelAvatarEmoji, officialTelegramChannelUsername,
+                    officialTelegramSupportUsername, aiProvider, aiModel, aiThinkingLevel,
+                    aiTimeoutMs, configuredSecrets, updatedAt, updatedBy, leaderboardTheme,
+                    maintenanceAvatarUrl, maintenanceAvatarEmoji, maintenanceAvatarPool, maintenanceTimerStyle, true);
+        }
+
+        public AppConfigModel(
+                int minSupportedVersionCode,
+                int latestVersionCode,
+                String updateUrl,
+                String updateMessage,
+                boolean maintenanceMode,
+                String maintenanceMessage,
+                String maintenanceEta,
+                long maintenanceStartedAt,
+                long maintenanceStartAt,
+                long maintenanceEndAt,
+                String maintenanceBannerType,
+                boolean maintenanceAdminBypass,
+                String defaultPublishMode,
+                String announcementChannelName,
+                String announcementChannelAvatarUrl,
+                String announcementChannelAvatarEmoji,
+                String officialTelegramChannelUsername,
+                String officialTelegramSupportUsername,
+                String aiProvider,
+                String aiModel,
+                String aiThinkingLevel,
+                int aiTimeoutMs,
+                Map<String, Boolean> configuredSecrets,
+                long updatedAt,
+                String updatedBy,
+                org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme leaderboardTheme,
+                String maintenanceAvatarUrl,
+                String maintenanceAvatarEmoji,
+                List<String> maintenanceAvatarPool,
+                String maintenanceTimerStyle,
+                boolean showLeaderboardRankDelta) {
             this.minSupportedVersionCode = Math.max(1, minSupportedVersionCode);
             this.latestVersionCode = Math.max(this.minSupportedVersionCode, latestVersionCode);
             this.updateUrl = updateUrl != null ? updateUrl.trim() : "";
@@ -3049,6 +3224,7 @@ public final class EveAdminModels {
             this.leaderboardTheme = leaderboardTheme != null
                     ? leaderboardTheme
                     : org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme.EMPTY;
+            this.showLeaderboardRankDelta = showLeaderboardRankDelta;
         }
 
         public static boolean isMinimalThinkingUnsupportedModel(String model) {

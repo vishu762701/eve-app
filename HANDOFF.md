@@ -1,6 +1,8 @@
 # EVE App Handoff (Authoritative Base = `android/` & `backend/`)
-- **Branch**: `main` — **Pack 1 Admin Panel & Global Maintenance Rebuild/Hardening Complete**.
-- **Pack 1 Highlights**: Direct Hidden Admin Entry with `/api/auth/me` re-verify, `ItemOptions` `"Admin"` menu, Smart Action Strip, exact search `testId` open, 4+1 Hub + clean `MaintenanceSubFragment` + bilingual chips, primary-D1 uncached `/api/app-config`, policy allowlist protecting in-flight attempts & payments, strict `MAINTENANCE_ACTIVE` 503 contract, and `EveTestPlayerFragment` protection.
-- **Prior Batch**: Removed retired autopilot fields from `adminDashboard.ts`, KPI grid, and Exam Detail readiness/tab bloat.
-- **Mission 2 (`b607ec08`..`b8ccd6ec`)**: Reorganised `EveAdminExamDetailFragment` into 3 tabs (`Tests` | `Syllabus` | `Settings`), Status row + hide confirm, RBAC gating, exam-scoped review queue.
-- **Next for Owner**: Verify Pack 1 on Android device (`Deploy Eve Worker & Apply D1 Migrations` manually for Worker updates) and proceed to next Pack.
+- **Branch**: `main` — **Pack 2 Complete (Announcements, Leaderboard & Admin Roles)** + **Pack 2.1 Announcements Rename**.
+- **Pack 2 Modules**:
+  - Announcements & Quizzes (`EveAdminBroadcastsFragment`, `EveAdminPollCreateFragment`, `EveAdminPollsFragment`, `rooms.ts`, `polls.ts`, `broadcasts.ts`, `audience.ts`, `0055`): Unified Channel DP+Name header, `Posts`/`Quizzes`/`Scheduled` tabs, canonical `eve_room_messages` polls (`db.batch()`), pre-vote quiz secrecy + 500-char solutions, server-enforced targeting + pin expiry + Push/Silent.
+  - Leaderboard (`EveAdminLeaderboardThemeFragment`, `EveLeaderboardFragment`, `leaderboard.ts`, `adminUsers.ts`): Direct-tap Hero/Top-3 slots, `Show Rank Delta`, synthetic `Live Preview`, clean list from `#1` w/ Top-3 overlays, `All-Time`/`Weekly`/`Monthly` tabs, sticky `"Your Rank"` bar w/ marks gap, opaque `pub_...` IDs.
+  - Admin Roles (`EveAdminRolesFragment`, `EveAdminRoleEditFragment`, `auth.ts`, `adminRoles.ts`): 2-line rows w/ `customTitle` badges, DB-backed `is_owner` + last-owner lock, Snapshot Role Presets, `expires_at` + 1-tap `is_suspended` enforced on every request.
+- **Pack 1 (`352ccd55`..`586e543e`, CI `50122222384`)**: Direct Hidden Admin Entry, `ItemOptions` `"Admin"` menu, Smart Action Strip, 4+1 Hub, primary-D1 uncached `/api/app-config`, policy allowlist + active-attempt protection, strict 503 contract.
+- **Next for Owner**: Trigger `Deploy Eve Worker & Apply D1 Migrations` so `0055_pack2_announcements_leaderboard_roles.sql` and Worker routes go live, and test Pack 2 APK on device.

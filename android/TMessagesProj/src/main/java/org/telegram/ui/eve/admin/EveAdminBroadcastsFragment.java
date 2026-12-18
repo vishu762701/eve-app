@@ -47,6 +47,8 @@ import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalRecyclerView;
 import org.telegram.ui.SettingsActivity;
 
+import org.telegram.ui.eve.polls.EvePollModel;
+
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -54,7 +56,7 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Edge-to-Edge Broadcast History & Composer replacing AlertDialog broadcast lists.
+ * Telegram-native Announcements & Quizzes Management Hub (Unified Channel Header, Posts/Quizzes/Scheduled Tabs).
  */
 public class EveAdminBroadcastsFragment extends BaseFragment {
 
@@ -62,15 +64,16 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
     private static final int MENU_ADD = 1;
     private static final int ACTION_BULK_DELETE = 10;
 
+    private static final int TAB_POSTS = 0;
+    private static final int TAB_QUIZZES = 1;
+    private static final int TAB_SCHEDULED = 2;
+
     private static final int ID_RETRY = 101;
-    private static final int ID_CHANNEL_AVATAR = 102;
-    private static final int ID_CHANNEL_NAME = 103;
-    private static final int ID_STUDENT_QUIZZES = 104;
-    private static final int ID_OFFICIAL_TG_CHANNEL = 105;
-    private static final int ID_CHANNEL_ANIMATE_DP = 106;
-    private static final int ID_CHANNEL_PLAYBACK_MODE = 107;
-    private static final int ID_OPEN_ANNOUNCEMENTS_CHAT = 108;
+    private static final int ID_CHANNEL_HEADER = 102;
+    private static final int ID_TAB_BAR = 103;
+    private static final int ID_NEW_QUIZ = 104;
     private static final int BASE_ITEM_ID = 1000;
+    private static final int BASE_QUIZ_ID = 5000;
 
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
     private final boolean openComposerOnStart;
@@ -79,8 +82,14 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
     private EveTelegramAvatarPicker channelAvatarPicker;
     private EveAdminModels.AppConfigModel appConfig;
     private List<EveAdminModels.BroadcastItem> broadcasts = Collections.emptyList();
+    private List<EveAdminModels.PollItem> polls = Collections.emptyList();
     private final List<EveAdminModels.BroadcastItem> filteredBroadcasts = new ArrayList<>();
+    private final List<EveAdminModels.PollItem> filteredPolls = new ArrayList<>();
     private final HashSet<String> selectedIds = new HashSet<>();
+    private final HashSet<String> expandedQuizIds = new HashSet<>();
+    private LinearLayout tabBarView;
+    private TextView[] tabPills;
+    private int activeTab = TAB_POSTS;
     private String searchQuery = "";
     private boolean loading = true;
     private boolean forbidden = false;
@@ -223,7 +232,7 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                 getBaseSimpleGlass(),
                 glassEngine,
                 getResourceProvider(),
-                "Broadcasts",
+                "Announcements",
                 broadcasts.isEmpty() ? "Loading..." : broadcasts.size() + " sent",
                 false,
                 false,
@@ -240,7 +249,11 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                                 finishFragment();
                             }
                         } else if (id == MENU_ADD) {
-                            if (canSendBroadcasts()) showBroadcastComposer();
+                            if (activeTab == TAB_QUIZZES && canModerateQuizzes()) {
+                                openCreateQuiz();
+                            } else if (canSendBroadcasts()) {
+                                showBroadcastComposer();
+                            }
                         } else if (id == ACTION_BULK_DELETE) {
                             if (canSendBroadcasts()) confirmBulkDeleteBroadcasts();
                         }
@@ -249,17 +262,22 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                 null
         );
         listView = chrome.listView;
+        if (!canSendBroadcasts() && canModerateQuizzes()) {
+            activeTab = TAB_QUIZZES;
+        }
+        tabBarView = buildTabStripView(context, getResourceProvider());
         applyFilter();
 
         final boolean allowSendBroadcasts = canSendBroadcasts();
+        final boolean allowQuizzes = canModerateQuizzes();
         if (simpleActionBar != null) {
             if (allowSendBroadcasts) {
                 SimpleActionBarMenu actionMode = simpleActionBar.createActionMode();
                 actionMode.addItem(ACTION_BULK_DELETE, R.drawable.msg_delete, getResourceProvider());
             }
             SimpleActionBarMenu menu = simpleActionBar.createMenu();
-            if (allowSendBroadcasts) {
-                EveAdminUiChrome.attachSearchItem(menu, MENU_SEARCH, "Search broadcasts or sender", getResourceProvider(), q -> {
+            if (allowSendBroadcasts || allowQuizzes) {
+                EveAdminUiChrome.attachSearchItem(menu, MENU_SEARCH, "Search announcements or quizzes", getResourceProvider(), q -> {
                     searchQuery = q;
                     applyFilter();
                 });
@@ -335,37 +353,37 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
 
     private static final class BroadcastsBundle {
         final List<EveAdminModels.BroadcastItem> broadcasts;
+        final List<EveAdminModels.PollItem> polls;
         final EveAdminModels.AppConfigModel config;
 
-        BroadcastsBundle(List<EveAdminModels.BroadcastItem> broadcasts, EveAdminModels.AppConfigModel config) {
+        BroadcastsBundle(
+                List<EveAdminModels.BroadcastItem> broadcasts,
+                List<EveAdminModels.PollItem> polls,
+                EveAdminModels.AppConfigModel config) {
             this.broadcasts = broadcasts != null ? broadcasts : Collections.emptyList();
+            this.polls = polls != null ? polls : Collections.emptyList();
             this.config = config;
         }
     }
 
     private void reload() {
         final boolean allowBroadcasts = canSendBroadcasts();
-        loading = allowBroadcasts && broadcasts.isEmpty();
+        final boolean allowQuizzes = canModerateQuizzes();
+        loading = (allowBroadcasts && broadcasts.isEmpty()) || (allowQuizzes && polls.isEmpty());
         forbidden = false;
         errorText = "";
         if (loading) {
             updateList();
         }
-        if (!allowBroadcasts && !canModerateQuizzes()) {
+        if (!allowBroadcasts && !allowQuizzes) {
             loading = false;
             forbidden = true;
-            errorText = "Permission required: Send Broadcasts or Moderate Feedback.";
+            errorText = "Permission required: Send Announcements or Moderate Feedback.";
             updateSubtitle();
             updateList();
             if (chrome != null) {
                 chrome.showErrorState("Permission Required", errorText, this::reload);
             }
-            return;
-        }
-        if (!allowBroadcasts) {
-            loading = false;
-            broadcasts = Collections.emptyList();
-            applyFilter();
             return;
         }
 
@@ -380,6 +398,7 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                         autoSync.markSynced();
                         if (data != null) {
                             broadcasts = data.broadcasts;
+                            polls = data.polls;
                             if (data.config != null) {
                                 appConfig = data.config;
                             }
@@ -393,18 +412,18 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                         loading = false;
                         forbidden = EveAdminUiChrome.isPermissionDenied(httpStatus, message);
                         autoSync.markSynced();
-                        errorText = message != null ? message : "Unable to load broadcasts.";
+                        errorText = message != null ? message : "Unable to load announcements.";
                         EveErrorReporter.reportAsyncFailure("EveAdminBroadcastsFragment", "loadBroadcasts", errorText, httpStatus);
-                        if (!broadcasts.isEmpty() || appConfig != null) {
+                        if (!broadcasts.isEmpty() || !polls.isEmpty() || appConfig != null) {
                             BulletinFactory.of(EveAdminBroadcastsFragment.this).createErrorBulletin(errorText).show();
                         }
                         updateSubtitle();
                         updateList();
                         if (chrome != null) {
-                            if (!loading && broadcasts.isEmpty() && appConfig == null && !errorText.isEmpty() && !canModerateQuizzes()) {
+                            if (!loading && broadcasts.isEmpty() && polls.isEmpty() && appConfig == null && !errorText.isEmpty()) {
                                 chrome.showErrorState(
-                                        forbidden ? "Permission Required" : "Couldn't Load Broadcasts",
-                                        forbidden ? "Your admin role does not include permission to manage broadcasts." : errorText,
+                                        forbidden ? "Permission Required" : "Couldn't Load Announcements",
+                                        forbidden ? "Your admin role does not include permission to manage announcements." : errorText,
                                         EveAdminBroadcastsFragment.this::reload);
                             } else {
                                 chrome.hideEmptyState();
@@ -413,14 +432,24 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                     }
                 };
         repo.runWithAdminToken(cb, token -> {
-            List<EveAdminModels.BroadcastItem> bc = repo.fetchBroadcasts(token);
-            EveAdminModels.AppConfigModel cfg = null;
-            try {
-                cfg = repo.fetchAppConfig(token);
-            } catch (Throwable t) {
-                EveErrorReporter.report("EveAdminBroadcastsFragment", "fetchAppConfig partial failure", t);
+            List<EveAdminModels.BroadcastItem> bc = allowBroadcasts ? repo.fetchBroadcasts(token) : Collections.emptyList();
+            List<EveAdminModels.PollItem> pl = Collections.emptyList();
+            if (allowQuizzes) {
+                try {
+                    pl = repo.fetchPolls(token);
+                } catch (Throwable t) {
+                    EveErrorReporter.report("EveAdminBroadcastsFragment", "fetchPolls partial failure", t);
+                }
             }
-            repo.postSuccess(cb, new BroadcastsBundle(bc, cfg));
+            EveAdminModels.AppConfigModel cfg = null;
+            if (allowBroadcasts) {
+                try {
+                    cfg = repo.fetchAppConfig(token);
+                } catch (Throwable t) {
+                    EveErrorReporter.report("EveAdminBroadcastsFragment", "fetchAppConfig partial failure", t);
+                }
+            }
+            repo.postSuccess(cb, new BroadcastsBundle(bc, pl, cfg));
         });
     }
 
@@ -443,12 +472,73 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
         }
     }
 
+    private LinearLayout buildTabStripView(Context context, @Nullable Theme.ResourcesProvider rp) {
+        LinearLayout row = new LinearLayout(context);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(dp(16), dp(8), dp(16), dp(8));
+        tabPills = new TextView[3];
+        String[] labels = new String[] { "Posts", "Quizzes", "Scheduled" };
+        for (int i = 0; i < 3; i++) {
+            final int tabIdx = i;
+            TextView pill = new TextView(context);
+            pill.setText(labels[i]);
+            pill.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13f);
+            pill.setTypeface(AndroidUtilities.bold());
+            pill.setGravity(Gravity.CENTER);
+            pill.setPadding(dp(12), dp(8), dp(12), dp(8));
+            pill.setOnClickListener(v -> {
+                if (tabIdx == TAB_POSTS && !canSendBroadcasts()) return;
+                if (tabIdx == TAB_QUIZZES && !canModerateQuizzes()) return;
+                if (tabIdx == TAB_SCHEDULED && !canSendBroadcasts()) return;
+                if (activeTab != tabIdx) {
+                    activeTab = tabIdx;
+                    clearMultiSelect();
+                    applyFilter();
+                }
+            });
+            row.addView(pill, LayoutHelper.createLinear(0, 36, 1f, i == 0 ? 0 : 4, 0, i == 2 ? 0 : 4, 0));
+            tabPills[i] = pill;
+        }
+        refreshTabStripColors(rp);
+        return row;
+    }
+
+    private void refreshTabStripColors(@Nullable Theme.ResourcesProvider rp) {
+        if (tabPills == null) return;
+        int sentCount = 0;
+        int schedCount = 0;
+        for (EveAdminModels.BroadcastItem b : broadcasts) {
+            if (b == null) continue;
+            if (b.isScheduled()) schedCount++;
+            else if (!b.isCancelled()) sentCount++;
+        }
+        String[] labels = new String[] {
+                "Posts" + (sentCount > 0 ? " (" + sentCount + ")" : ""),
+                "Quizzes" + (!polls.isEmpty() ? " (" + polls.size() + ")" : ""),
+                "Scheduled" + (schedCount > 0 ? " (" + schedCount + ")" : "")
+        };
+        int blue = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
+        int selectedText = Theme.getColor(Theme.key_featuredStickers_buttonText, rp);
+        int normalText = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
+        int mutedBg = Theme.multAlpha(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp), 0.10f);
+        for (int i = 0; i < tabPills.length; i++) {
+            TextView pill = tabPills[i];
+            if (pill == null) continue;
+            boolean sel = activeTab == i;
+            boolean enabled = (i == TAB_QUIZZES) ? canModerateQuizzes() : canSendBroadcasts();
+            pill.setVisibility(enabled ? View.VISIBLE : View.GONE);
+            pill.setText(labels[i]);
+            pill.setTextColor(sel ? selectedText : normalText);
+            pill.setBackground(Theme.createRoundRectDrawable(dp(18), sel ? blue : mutedBg));
+        }
+    }
+
     private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
         boolean allowBroadcasts = canSendBroadcasts();
         boolean allowQuizzes = canModerateQuizzes();
-        if (!loading && broadcasts.isEmpty() && appConfig == null && !errorText.isEmpty() && !allowQuizzes && chrome != null) {
+        if (!loading && broadcasts.isEmpty() && polls.isEmpty() && appConfig == null && !errorText.isEmpty() && chrome != null) {
             chrome.showErrorState(
-                    forbidden ? "Permission Required" : "Couldn't Load Broadcasts",
+                    forbidden ? "Permission Required" : "Couldn't Load Announcements",
                     errorText,
                     this::reload);
         } else if (chrome != null) {
@@ -456,78 +546,36 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
         }
         EveAdminUiChrome.addTopSpace(items);
 
-        if (allowBroadcasts || allowQuizzes) {
-            items.add(UItem.asHeader(allowBroadcasts
-                    ? "EVE Announcements Channel & Quizzes"
-                    : "Student Quizzes & Moderation"));
-            if (allowBroadcasts) {
-                String tgChannel = appConfig != null ? appConfig.officialTelegramChannelUsername : "";
-                items.add(SettingsActivity.SettingCell.Factory.of(
-                        ID_OPEN_ANNOUNCEMENTS_CHAT,
-                        IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
-                        R.drawable.msg_channel,
-                        "Open Announcements Channel",
-                        "Post, edit, pin, attach media & run polls in native ChatActivity (100% EVE Backend)",
-                        "Open"));
-                items.add(SettingsActivity.SettingCell.Factory.of(
-                        ID_OFFICIAL_TG_CHANNEL,
-                        IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
-                        R.drawable.msg_link,
-                        "External Telegram Community Link",
-                        TextUtils.isEmpty(tgChannel)
-                                ? "Not linked — optional external @channel link"
-                                : (tgChannel + " • External community link only"),
-                        TextUtils.isEmpty(tgChannel) ? "Link" : "Edit"));
-                String chName = appConfig != null && !TextUtils.isEmpty(appConfig.announcementChannelName)
-                        ? appConfig.announcementChannelName : "Announcements";
-                String chAvatar = appConfig != null ? appConfig.announcementChannelAvatarUrl : "";
-                String chAvatarEmoji = appConfig != null ? appConfig.announcementChannelAvatarEmoji : "";
-                items.add(EveAdminUiChrome.AvatarRowCell.Factory.of(
-                        ID_CHANNEL_AVATAR,
-                        "channel_identity",
-                        new EveAdminUiChrome.AvatarRowCell.Payload(
-                                "eve_announcements",
-                                chName,
-                                "Channel Avatar • Tap to set via Telegram Image Editor",
-                                chAvatar,
-                                chAvatarEmoji,
-                                4,
-                                "Photo",
-                                EveAdminUiChrome.AvatarRowCell.BADGE_BLUE)));
-                EveAnimatedEmojiHelper.AnimatedAvatarSpec chAnimSpec = EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(chAvatarEmoji);
-                if (chAnimSpec != null) {
-                    items.add(UItem.asButtonCheck(
-                            ID_CHANNEL_ANIMATE_DP,
-                            "Animate DP",
-                            EveAdminDialogUi.formatAnimateDpRowSubtitle(chAnimSpec))
-                            .setChecked(chAnimSpec.isAnimationEnabled()));
-                    if (chAnimSpec.isAnimationEnabled()) {
-                        items.add(SettingsActivity.SettingCell.Factory.of(
-                                ID_CHANNEL_PLAYBACK_MODE,
-                                IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                                R.drawable.msg_emoji_activities,
-                                "Animation Playback",
-                                "When students open Announcements",
-                                EveAnimatedEmojiHelper.getPlaybackModeLabel(chAnimSpec.playbackMode)));
-                    }
+        if (allowBroadcasts) {
+            String chName = appConfig != null && !TextUtils.isEmpty(appConfig.announcementChannelName)
+                    ? appConfig.announcementChannelName : "Announcements";
+            String chAvatar = appConfig != null ? appConfig.announcementChannelAvatarUrl : "";
+            String chAvatarEmoji = appConfig != null ? appConfig.announcementChannelAvatarEmoji : "";
+            EveAnimatedEmojiHelper.AnimatedAvatarSpec chAnimSpec =
+                    EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(chAvatarEmoji);
+            StringBuilder profileSub = new StringBuilder();
+            if (chAnimSpec != null) {
+                profileSub.append("Animated DP ")
+                        .append(chAnimSpec.isAnimationEnabled() ? "ON" : "OFF");
+                if (chAnimSpec.isAnimationEnabled()) {
+                    profileSub.append(" (").append(EveAnimatedEmojiHelper.getPlaybackModeLabel(chAnimSpec.playbackMode)).append(")");
                 }
-                items.add(SettingsActivity.SettingCell.Factory.of(
-                        ID_CHANNEL_NAME,
-                        IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
-                        R.drawable.msg_edit,
-                        "Channel Display Name",
-                        EveAnimatedEmojiHelper.decode(chName, null),
-                        "Edit"));
+                profileSub.append(" • ");
             }
-            if (allowQuizzes) {
-                items.add(SettingsActivity.SettingCell.Factory.of(
-                        ID_STUDENT_QUIZZES,
-                        IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                        R.drawable.msg_list,
-                        "Manage Student Quizzes",
-                        "Create Telegram-style quizzes with answer key & explanation",
-                        null));
-            }
+            profileSub.append("Tap to edit Channel DP, Name & Animation");
+            items.add(UItem.asHeader("Announcement Channel"));
+            items.add(EveAdminUiChrome.AvatarRowCell.Factory.of(
+                    ID_CHANNEL_HEADER,
+                    "channel_identity",
+                    new EveAdminUiChrome.AvatarRowCell.Payload(
+                            "eve_announcements",
+                            chName,
+                            profileSub.toString(),
+                            chAvatar,
+                            chAvatarEmoji,
+                            4,
+                            "Edit",
+                            EveAdminUiChrome.AvatarRowCell.BADGE_BLUE)));
             items.add(UItem.asShadow(null));
         }
 
@@ -536,38 +584,107 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                     ID_RETRY,
                     IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
                     R.drawable.msg_retry,
-                    forbidden ? "Permission Required" : "Retry Loading Broadcasts",
+                    forbidden ? "Permission Required" : "Retry Loading Announcements",
                     errorText,
                     "Retry"));
         }
 
-        if (!allowBroadcasts) {
-            return;
+        if (tabBarView != null) {
+            refreshTabStripColors(getResourceProvider());
+            items.add(UItem.asCustom(ID_TAB_BAR, tabBarView));
         }
 
-        if (loading && broadcasts.isEmpty()) {
+        if (loading && broadcasts.isEmpty() && polls.isEmpty()) {
             for (int i = 0; i < 6; i++) {
                 items.add(UItem.asFlicker(FlickerLoadingView.DIALOG_CELL_TYPE));
             }
             return;
         }
 
-        items.add(UItem.asHeader("Broadcast History (" + filteredBroadcasts.size() + ")"));
-        if (filteredBroadcasts.isEmpty()) {
-            items.add(UItem.asShadow(forbidden
-                    ? "Permission required to view broadcast history."
-                    : (searchQuery.trim().isEmpty()
-                        ? "No broadcasts sent yet. Tap + to deliver an announcement."
-                        : "No broadcasts match \"" + searchQuery.trim() + "\".")));
+        if (activeTab == TAB_QUIZZES && allowQuizzes) {
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_NEW_QUIZ,
+                    IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
+                    R.drawable.msg_add,
+                    "New Quiz",
+                    "Create Telegram-style quiz in Announcements (500-char explanation)",
+                    null));
+            items.add(UItem.asHeader("Quizzes (" + filteredPolls.size() + ")"));
+            if (filteredPolls.isEmpty()) {
+                items.add(UItem.asShadow(searchQuery.trim().isEmpty()
+                        ? "No quizzes yet. Tap New Quiz above to publish one."
+                        : "No quizzes match \"" + searchQuery.trim() + "\"."));
+                return;
+            }
+            for (int i = 0; i < filteredPolls.size(); i++) {
+                EveAdminModels.PollItem p = filteredPolls.get(i);
+                EvePollModel model = EvePollModel.fromAdminItem(p);
+                CharSequence qTitle = EveAnimatedEmojiHelper.decode(model.question, null);
+                String statusLabel = model.active ? "Active" : "Closed";
+                StringBuilder sub = new StringBuilder();
+                sub.append(model.isQuiz ? "Quiz" : "Poll")
+                        .append(" • ")
+                        .append(model.totalVotes)
+                        .append(" vote(s)");
+                if (model.isQuiz && model.accuracyPercent >= 0) {
+                    sub.append(" • ").append(model.accuracyPercent).append("% accuracy");
+                }
+                if (!"All Users".equalsIgnoreCase(model.targetCategory)) {
+                    sub.append(" • ").append(model.targetCategory);
+                }
+                if (model.isSilent) {
+                    sub.append(" • Silent");
+                }
+                if (model.isQuiz && !TextUtils.isEmpty(model.explanation)) {
+                    String plainExp = EveAnimatedEmojiHelper.stripMarkupToPlainText(model.explanation);
+                    boolean expanded = expandedQuizIds.contains(model.id);
+                    if (plainExp.length() > 180 && !expanded) {
+                        sub.append("\n").append(plainExp.substring(0, 180).trim()).append("... [More]");
+                    } else {
+                        sub.append("\n").append(plainExp);
+                    }
+                }
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        BASE_QUIZ_ID + i,
+                        model.active ? IconBackgroundColors.PURPLE.top : IconBackgroundColors.GRAY.top,
+                        model.active ? IconBackgroundColors.PURPLE.bottom : IconBackgroundColors.GRAY.bottom,
+                        model.isQuiz ? R.drawable.msg_list : R.drawable.msg_pollstop,
+                        qTitle,
+                        sub.toString(),
+                        statusLabel));
+            }
+            items.add(UItem.asShadow("Tap any quiz to view results, expand explanation, toggle status, or delete."));
             return;
         }
 
+        if (!allowBroadcasts) {
+            return;
+        }
+
+        String tabHeader = activeTab == TAB_SCHEDULED ? "Scheduled (" + filteredBroadcasts.size() + ")" : "Posts (" + filteredBroadcasts.size() + ")";
+        items.add(UItem.asHeader(tabHeader));
+        if (filteredBroadcasts.isEmpty()) {
+            items.add(UItem.asShadow(forbidden
+                    ? "Permission required to view announcements."
+                    : (searchQuery.trim().isEmpty()
+                        ? (activeTab == TAB_SCHEDULED
+                            ? "No scheduled announcements."
+                            : "No posts sent yet. Tap + to publish to Announcements.")
+                        : "No announcements match \"" + searchQuery.trim() + "\".")));
+            return;
+        }
+
+        long nowMs = System.currentTimeMillis();
         for (int i = 0; i < filteredBroadcasts.size(); i++) {
             EveAdminModels.BroadcastItem b = filteredBroadcasts.get(i);
             boolean selected = selectedIds.contains(b.id);
+            boolean activePinned = b.isPinned && (b.pinnedUntil <= 0L || b.pinnedUntil > nowMs);
             String rawTitle = !TextUtils.isEmpty(b.title)
                     ? b.title
                     : (!TextUtils.isEmpty(b.stickerDocId) ? "\u2728 Animated Sticker" : "Announcement");
+            if (activePinned) {
+                rawTitle = "\uD83D\uDCCC " + rawTitle;
+            }
             if (b.isScheduled()) {
                 rawTitle = "[Scheduled] " + rawTitle;
             } else if (b.isCancelled()) {
@@ -580,8 +697,16 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
             String previewRaw = !TextUtils.isEmpty(b.message)
                     ? b.message
                     : (!TextUtils.isEmpty(b.stickerEmoji) ? b.stickerEmoji + " Sticker" : "");
-            if (!TextUtils.isEmpty(b.sentBy)) {
-                previewRaw = previewRaw.isEmpty() ? b.sentBy : (previewRaw + " • " + b.sentBy);
+            if (!"All Users".equalsIgnoreCase(b.targetCategory) && !b.targetCategory.isEmpty()) {
+                String audLabel = "Specific Exam".equalsIgnoreCase(b.targetCategory) ? "Specific Exam" : b.targetCategory;
+                previewRaw = previewRaw.isEmpty() ? audLabel : (audLabel + " • " + previewRaw);
+            }
+            if (b.isSilent) {
+                previewRaw = previewRaw.isEmpty() ? "Silent" : ("Silent • " + previewRaw);
+            }
+            if (activePinned && b.pinnedUntil > nowMs) {
+                String pinUntilStr = "Pinned until " + EveAdminUiChrome.formatDateTime(b.pinnedUntil);
+                previewRaw = previewRaw.isEmpty() ? pinUntilStr : (pinUntilStr + " • " + previewRaw);
             }
             if (b.isScheduled() && b.scheduledAt > 0) {
                 String schedTag = "Send at " + EveAdminUiChrome.formatDateTime(b.scheduledAt);
@@ -592,12 +717,14 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                     ? IconBackgroundColors.GREEN
                     : (b.isScheduled()
                         ? IconBackgroundColors.ORANGE
-                        : (b.isCancelled() ? IconBackgroundColors.RED : IconBackgroundColors.BLUE));
+                        : (b.isCancelled() ? IconBackgroundColors.RED : (activePinned ? IconBackgroundColors.PURPLE : IconBackgroundColors.BLUE)));
             String rightValue = selected
                     ? "Selected"
-                    : (b.isScheduled()
-                        ? "Scheduled"
-                        : (b.isCancelled() ? "Cancelled" : EveAdminUiChrome.formatDate(b.sentAt)));
+                    : (activePinned
+                        ? "Pinned"
+                        : (b.isScheduled()
+                            ? "Scheduled"
+                            : (b.isCancelled() ? "Cancelled" : EveAdminUiChrome.formatDate(b.sentAt))));
             items.add(SettingsActivity.SettingCell.Factory.of(
                     BASE_ITEM_ID + i,
                     rowBg.top, rowBg.bottom,
@@ -610,9 +737,12 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
 
     private void applyFilter() {
         filteredBroadcasts.clear();
+        filteredPolls.clear();
         String q = searchQuery != null ? searchQuery.trim().toLowerCase(Locale.US) : "";
         for (EveAdminModels.BroadcastItem b : broadcasts) {
             if (b == null) continue;
+            if (activeTab == TAB_SCHEDULED && !b.isScheduled()) continue;
+            if (activeTab == TAB_POSTS && b.isScheduled()) continue;
             String plainTitle = EveAnimatedEmojiHelper.stripMarkupToPlainText(b.title).toLowerCase(Locale.US);
             String plainMsg = EveAnimatedEmojiHelper.stripMarkupToPlainText(b.message).toLowerCase(Locale.US);
             String sender = b.sentBy != null ? b.sentBy.toLowerCase(Locale.US) : "";
@@ -620,16 +750,62 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                 filteredBroadcasts.add(b);
             }
         }
-        if (simpleActionBar != null && !canSendBroadcasts()) {
-            simpleActionBar.setSubtitle(canModerateQuizzes() ? "Student Quizzes" : "Permission required");
-        } else if (simpleActionBar != null) {
-            simpleActionBar.setSubtitle(q.isEmpty()
-                    ? filteredBroadcasts.size() + " sent"
-                    : filteredBroadcasts.size() + " matching");
+        for (EveAdminModels.PollItem p : polls) {
+            if (p == null) continue;
+            String plainQ = EveAnimatedEmojiHelper.stripMarkupToPlainText(p.question).toLowerCase(Locale.US);
+            if (q.isEmpty() || plainQ.contains(q)) {
+                filteredPolls.add(p);
+            }
+        }
+        if (simpleActionBar != null) {
+            if (activeTab == TAB_QUIZZES) {
+                simpleActionBar.setSubtitle(filteredPolls.size() + " quizzes");
+            } else if (activeTab == TAB_SCHEDULED) {
+                simpleActionBar.setSubtitle(filteredBroadcasts.size() + " scheduled");
+            } else {
+                simpleActionBar.setSubtitle(q.isEmpty()
+                        ? filteredBroadcasts.size() + " posts"
+                        : filteredBroadcasts.size() + " matching");
+            }
         }
         if (listView != null && listView.adapter != null) {
             listView.adapter.update(EveAdminUiChrome.shouldAnimateListUpdates(this));
         }
+    }
+
+    private void openCreateQuiz() {
+        EveAdminUiChrome.safePresentFragment(this, new EveAdminPollCreateFragment(this::reload));
+    }
+
+    private void showChannelHeaderActions(View view, float x) {
+        if (!canSendBroadcasts() || view == null) return;
+        String chAvatarEmoji = appConfig != null ? appConfig.announcementChannelAvatarEmoji : "";
+        boolean hasAvatar = appConfig != null && (!TextUtils.isEmpty(appConfig.announcementChannelAvatarUrl)
+                || !TextUtils.isEmpty(chAvatarEmoji));
+        EveAnimatedEmojiHelper.AnimatedAvatarSpec animSpec =
+                EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(chAvatarEmoji);
+        ItemOptions opts = ItemOptions.makeOptions(this, view);
+        opts.add(R.drawable.msg_edit, "Edit Channel Name", this::showEditChannelNameDialog);
+        opts.add(R.drawable.msg_photos, "Change Channel DP / Sticker", () -> {
+            if (channelAvatarPicker != null) {
+                channelAvatarPicker.open(hasAvatar);
+            }
+        });
+        if (animSpec != null) {
+            opts.add(R.drawable.msg_emoji_activities,
+                    animSpec.isAnimationEnabled() ? "Turn OFF Animated DP" : "Turn ON Animated DP",
+                    () -> {
+                        boolean nextEnabled = !animSpec.isAnimationEnabled();
+                        String nextPlayback = nextEnabled ? animSpec.playbackMode : "off";
+                        saveChannelAvatarPlayback(EveAnimatedEmojiHelper.withPlaybackMode(chAvatarEmoji, nextPlayback));
+                    });
+            if (animSpec.isAnimationEnabled()) {
+                opts.add(R.drawable.msg_recent,
+                        "Playback Mode: " + EveAnimatedEmojiHelper.getPlaybackModeLabel(animSpec.playbackMode),
+                        () -> EveAdminDialogUi.showAvatarPlaybackPickerDialog(this, chAvatarEmoji, this::saveChannelAvatarPlayback));
+            }
+        }
+        opts.show();
     }
 
     private void onClick(UItem item, View view, int position, float x, float y) {
@@ -640,58 +816,36 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
             reload();
             return;
         }
-        if (item.id == ID_OPEN_ANNOUNCEMENTS_CHAT) {
-            if (!canSendBroadcasts()) return;
-            org.telegram.ui.eve.auth.EveTelegramSessionManager.getInstance().openAnnouncementsDestination(this);
+        if (item.id == ID_CHANNEL_HEADER) {
+            showChannelHeaderActions(view, x);
             return;
         }
-        if (item.id == ID_OFFICIAL_TG_CHANNEL) {
-            if (!canSendBroadcasts()) return;
-            showEditOfficialTelegramChannelDialog();
-            return;
-        }
-        if (item.id == ID_CHANNEL_AVATAR) {
-            if (!canSendBroadcasts()) return;
-            try {
-                boolean hasAvatar = appConfig != null && (!TextUtils.isEmpty(appConfig.announcementChannelAvatarUrl)
-                        || !TextUtils.isEmpty(appConfig.announcementChannelAvatarEmoji));
-                if (channelAvatarPicker != null) {
-                    channelAvatarPicker.open(hasAvatar);
-                }
-            } catch (Throwable t) {
-                FileLog.e("EveAdminBroadcastsFragment: avatar picker failed", t);
-                BulletinFactory.of(this).createErrorBulletin("Unable to open photo editor.").show();
+        if (item.id == ID_NEW_QUIZ) {
+            if (canModerateQuizzes()) {
+                openCreateQuiz();
             }
             return;
         }
-        if (item.id == ID_CHANNEL_ANIMATE_DP) {
-            if (!canSendBroadcasts()) return;
-            String curEmoji = appConfig != null ? appConfig.announcementChannelAvatarEmoji : "";
-            EveAdminDialogUi.handleAnimateDpSplitRowClick(
-                    this, curEmoji, view, x, this::saveChannelAvatarPlayback);
-            return;
-        }
-        if (item.id == ID_CHANNEL_PLAYBACK_MODE) {
-            if (!canSendBroadcasts()) return;
-            String curEmoji = appConfig != null ? appConfig.announcementChannelAvatarEmoji : "";
-            EveAdminDialogUi.showAvatarPlaybackPickerDialog(this, curEmoji, this::saveChannelAvatarPlayback);
-            return;
-        }
-        if (item.id == ID_CHANNEL_NAME) {
-            if (!canSendBroadcasts()) return;
-            showEditChannelNameDialog();
-            return;
-        }
-        if (item.id == ID_STUDENT_QUIZZES) {
-            if (!canModerateQuizzes()) return;
-            try {
-                if (getParentActivity() != null && getParentLayout() != null) {
-                    EveAdminUiChrome.safePresentFragment(this, new EveAdminPollsFragment());
-                }
-            } catch (Throwable t) {
-                FileLog.e("EveAdminBroadcastsFragment: open quizzes failed", t);
-                BulletinFactory.of(this).createErrorBulletin("Unable to open Student Quizzes.").show();
+        if (item.id >= BASE_QUIZ_ID && item.id < BASE_QUIZ_ID + filteredPolls.size()) {
+            if (!canModerateQuizzes() || view == null) return;
+            EveAdminModels.PollItem p = filteredPolls.get(item.id - BASE_QUIZ_ID);
+            EvePollModel poll = EvePollModel.fromAdminItem(p);
+            String plainExp = EveAnimatedEmojiHelper.stripMarkupToPlainText(poll.explanation);
+            ItemOptions opts = ItemOptions.makeOptions(this, view);
+            opts.add(R.drawable.msg_stats, "View Results", () -> showQuizResultsDialog(poll));
+            if (poll.isQuiz && plainExp.length() > 180) {
+                boolean expanded = expandedQuizIds.contains(poll.id);
+                opts.add(R.drawable.msg_info, expanded ? "Collapse Explanation" : "Expand Explanation", () -> {
+                    if (expanded) expandedQuizIds.remove(poll.id);
+                    else expandedQuizIds.add(poll.id);
+                    updateList();
+                });
             }
+            opts.add(poll.active ? R.drawable.msg_block : R.drawable.msg_text_check,
+                    poll.active ? "Close Quiz" : "Reopen Quiz",
+                    () -> toggleQuizStatus(poll));
+            opts.add(R.drawable.msg_delete, "Delete Quiz", true, () -> confirmDeleteQuiz(poll));
+            opts.show();
             return;
         }
         if (!canSendBroadcasts()) return;
@@ -703,6 +857,13 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                 updateList();
             } else if (b.isScheduled()) {
                 showEditScheduledBroadcastDialog(b);
+            } else if (view != null) {
+                boolean activePinned = b.isPinned && (b.pinnedUntil <= 0L || b.pinnedUntil > System.currentTimeMillis());
+                ItemOptions opts = ItemOptions.makeOptions(this, view);
+                opts.add(R.drawable.msg_openin, "View Details", () -> showBroadcastDetail(b));
+                opts.add(R.drawable.msg_pin, activePinned ? "Unpin / Change Expiry" : "Pin to Top...", () -> showPinExpirySheet(b, activePinned));
+                opts.add(R.drawable.msg_delete, "Delete Announcement", true, () -> confirmDeleteBroadcast(b));
+                opts.show();
             } else {
                 showBroadcastDetail(b);
             }
@@ -725,12 +886,12 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
             updateList();
         });
         if (b.isScheduled()) {
-            options.add(R.drawable.msg_edit, "Edit Scheduled Broadcast", () -> showEditScheduledBroadcastDialog(b));
+            options.add(R.drawable.msg_edit, "Edit Scheduled Announcement", () -> showEditScheduledBroadcastDialog(b));
             options.add(R.drawable.msg_block, "Cancel Before Send", true, () -> confirmCancelScheduledBroadcast(b));
         } else {
             options.add(R.drawable.msg_openin, "View Details", () -> showBroadcastDetail(b));
         }
-        options.add(R.drawable.msg_delete, "Delete Broadcast", true, () -> confirmDeleteBroadcast(b));
+        options.add(R.drawable.msg_delete, "Delete Announcement", true, () -> confirmDeleteBroadcast(b));
         options.show();
         return true;
     }
@@ -746,8 +907,8 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
         if (act == null || selectedIds.isEmpty()) return;
         final List<String> ids = new ArrayList<>(selectedIds);
         showDialog(new AlertDialog.Builder(act, getResourceProvider())
-                .setTitle("Delete " + ids.size() + " Broadcasts?")
-                .setMessage("Remove selected broadcast records? Audit log is recorded.")
+                .setTitle("Delete " + ids.size() + " Announcements?")
+                .setMessage("Remove selected announcement records? Audit log is recorded.")
                 .setPositiveButton("Delete All", (d, w) -> {
                     clearMultiSelect();
                     EveAdminRepository.ResultCallback<Integer> cb = new EveAdminRepository.ResultCallback<Integer>() {
@@ -755,7 +916,7 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                         public void onSuccess(Integer count) {
                             if (destroyed) return;
                             BulletinFactory.of(EveAdminBroadcastsFragment.this)
-                                    .createSimpleBulletin(R.raw.ic_delete, "Deleted " + count + " broadcast(s)").show();
+                                    .createSimpleBulletin(R.raw.ic_delete, "Deleted " + count + " announcement(s)").show();
                             reload();
                         }
 
@@ -777,15 +938,15 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
         Activity act = getParentActivity();
         if (act == null) return;
         showDialog(new AlertDialog.Builder(act, getResourceProvider())
-                .setTitle("Cancel Scheduled Broadcast?")
+                .setTitle("Cancel Scheduled Announcement?")
                 .setMessage("Cancel \"" + b.title + "\" before it delivers at " + EveAdminUiChrome.formatDateTime(b.scheduledAt) + "?")
-                .setPositiveButton("Cancel Broadcast", (d, w) -> {
+                .setPositiveButton("Cancel Announcement", (d, w) -> {
                     EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
                         @Override
                         public void onSuccess(Void unused) {
                             if (destroyed) return;
                             BulletinFactory.of(EveAdminBroadcastsFragment.this)
-                                    .createSimpleBulletin(R.raw.info, "Scheduled broadcast cancelled").show();
+                                    .createSimpleBulletin(R.raw.info, "Scheduled announcement cancelled").show();
                             reload();
                         }
 
@@ -839,7 +1000,7 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
         layout.addView(delayEt, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
         AlertDialog.Builder builder = new AlertDialog.Builder(act, rp)
-                .setTitle("Edit Scheduled Broadcast")
+                .setTitle("Edit Scheduled Announcement")
                 .setView(layout)
                 .setPositiveButton("Save Schedule", (d, w) -> {
                     String nextTitle = titleEt.getText() != null ? titleEt.getText().toString().trim() : b.title;
@@ -856,7 +1017,7 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                         public void onSuccess(Void unused) {
                             if (destroyed) return;
                             BulletinFactory.of(EveAdminBroadcastsFragment.this)
-                                    .createSimpleBulletin(R.raw.contact_check, "Scheduled broadcast updated").show();
+                                    .createSimpleBulletin(R.raw.contact_check, "Scheduled announcement updated").show();
                             reload();
                         }
 
@@ -874,7 +1035,7 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                 })
                 .setNegativeButton(LocaleController.getString(R.string.Cancel), null);
         TextSettingsCell cancelBroadcastRow = new TextSettingsCell(act, rp);
-        cancelBroadcastRow.setText("Cancel Scheduled Broadcast", false);
+        cancelBroadcastRow.setText("Cancel Scheduled Announcement", false);
         cancelBroadcastRow.setTextColor(Theme.getColor(Theme.key_text_RedRegular, rp));
         cancelBroadcastRow.setBackground(Theme.getSelectorDrawable(false));
         AlertDialog[] editHolder = new AlertDialog[1];
@@ -887,84 +1048,6 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
         editHolder[0] = editDialog;
         editDialog.setOnDismissListener(d -> AndroidUtilities.hideKeyboard(titleEt));
         showDialog(editDialog);
-    }
-
-    private void showEditOfficialTelegramChannelDialog() {
-        Activity activity = getParentActivity();
-        if (destroyed || activity == null) return;
-        try {
-            Theme.ResourcesProvider rp = getResourceProvider();
-
-            LinearLayout box = new LinearLayout(activity);
-            box.setOrientation(LinearLayout.VERTICAL);
-            box.setPadding(dp(22), dp(8), dp(22), dp(4));
-
-            EditTextBoldCursor input = new EditTextBoldCursor(activity);
-            input.setHint("@channel_username or https://t.me/...");
-            input.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
-            input.setSingleLine(true);
-            input.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
-            input.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
-            input.setHintTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteHintText, rp));
-            input.setCursorColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp));
-            String current = appConfig != null && appConfig.officialTelegramChannelUsername != null
-                    ? appConfig.officialTelegramChannelUsername : "";
-            input.setText(current);
-            input.setSelection(input.getText() != null ? input.getText().length() : 0);
-            box.addView(input, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-
-            AlertDialog.Builder builder = new AlertDialog.Builder(activity, rp);
-            builder.setTitle("Official Telegram Channel");
-            builder.setMessage("Enter @username or t.me link for your Telegram Announcements & Native Quizzes channel. Leave blank to use built-in EVE Announcements.");
-            builder.setView(box);
-            builder.setPositiveButton("Save", (d, w) -> {
-                String nextChannel = input.getText() != null ? input.getText().toString().trim() : "";
-                EveAdminModels.AppConfigModel baseCfg = appConfig != null ? appConfig : repo.getCachedAppConfig();
-                EveAdminRepository.ResultCallback<EveAdminModels.AppConfigModel> cb =
-                        new EveAdminRepository.ResultCallback<EveAdminModels.AppConfigModel>() {
-                            @Override
-                            public void onSuccess(EveAdminModels.AppConfigModel data) {
-                                if (destroyed) return;
-                                if (data != null) appConfig = data;
-                                updateList();
-                                BulletinFactory.of(EveAdminBroadcastsFragment.this)
-                                        .createSimpleBulletin(
-                                                R.raw.contact_check,
-                                                data != null && !TextUtils.isEmpty(data.officialTelegramChannelUsername)
-                                                        ? ("Linked " + data.officialTelegramChannelUsername)
-                                                        : "Telegram Channel unlinked")
-                                        .show();
-                            }
-
-                            @Override
-                            public void onError(String message, int httpStatus) {
-                                if (destroyed) return;
-                                BulletinFactory.of(EveAdminBroadcastsFragment.this)
-                                        .createErrorBulletin(message != null ? message : "Update failed.").show();
-                            }
-                        };
-                repo.runWithAdminToken(cb, token -> {
-                    EveAdminModels.AppConfigModel latest = baseCfg != null ? baseCfg : repo.fetchAppConfig(token);
-                    int minVer = latest != null ? Math.max(1, latest.minSupportedVersionCode) : 1;
-                    boolean maint = latest != null && latest.maintenanceMode;
-                    String maintMsg = latest != null ? latest.maintenanceMessage : "";
-                    String pubMode = latest != null && !TextUtils.isEmpty(latest.defaultPublishMode) ? latest.defaultPublishMode : "paused";
-                    String supportUser = latest != null ? latest.officialTelegramSupportUsername : "";
-                    String aiProv = "gemini";
-                    String aiMod = latest != null ? latest.aiModel : "";
-                    EveAdminModels.AppConfigModel updated = repo.updateAppConfig(
-                            token, minVer, maint, maintMsg, pubMode, nextChannel, supportUser, aiProv, aiMod);
-                    repo.postSuccess(cb, updated);
-                });
-            });
-            builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
-            AlertDialog channelDialog = builder.create();
-            channelDialog.setOnDismissListener(d -> AndroidUtilities.hideKeyboard(input));
-            showDialog(channelDialog);
-        } catch (Throwable t) {
-            FileLog.e("EveAdminBroadcastsFragment: showEditOfficialTelegramChannelDialog failed", t);
-            BulletinFactory.of(this).createErrorBulletin("Unable to open channel link dialog.").show();
-        }
     }
 
     private void saveChannelAvatarPlayback(@NonNull String nextDescriptor) {
@@ -1120,7 +1203,7 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
         try {
             Theme.ResourcesProvider rp = getResourceProvider();
 
-            EveAnimatedEmojiHelper.SheetHost host = new EveAnimatedEmojiHelper.SheetHost(activity, "Send Broadcast Notification", rp);
+            EveAnimatedEmojiHelper.SheetHost host = new EveAnimatedEmojiHelper.SheetHost(activity, "New Announcement", rp);
 
             EditTextEmoji titleInput = EveAnimatedEmojiHelper.createEditTextEmoji(
                     activity, host.root, this, "Optional heading", "", false, EditTextEmoji.STYLE_DIALOG, rp);
@@ -1217,7 +1300,7 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                     dp(10), Theme.multAlpha(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp), 0.10f)));
             scheduleChipBtn.setOnClickListener(v -> EveAdminDialogUi.showIconActionSheet(
                     this,
-                    "Schedule Broadcast Delivery",
+                    "Schedule Announcement Delivery",
                     schedLabels,
                     new int[] { R.drawable.msg_send, R.drawable.msg_recent, R.drawable.msg_recent, R.drawable.msg_calendar2, R.drawable.msg_calendar2 },
                     which -> {
@@ -1226,12 +1309,96 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                             scheduleChipBtn.setText("Delivery: " + schedLabels[which] + " (tap to change)");
                         }
                     }));
-            host.formColumn.addView(scheduleChipBtn, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 14));
+            host.formColumn.addView(scheduleChipBtn, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
+
+            // Server-Enforced Audience Targeting Strip (All Students / Free Only / Premium Only / Specific Exam)
+            final String[] pickedTargetCat = new String[] { "All Users" };
+            final String[] pickedTargetExamId = new String[] { "" };
+            TextView audienceChipBtn = new TextView(activity);
+            audienceChipBtn.setText("Audience: All Students (tap to filter)");
+            audienceChipBtn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
+            audienceChipBtn.setTypeface(AndroidUtilities.bold());
+            audienceChipBtn.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
+            audienceChipBtn.setPadding(dp(12), dp(9), dp(12), dp(9));
+            audienceChipBtn.setBackground(Theme.createRoundRectDrawable(
+                    dp(10), Theme.multAlpha(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp), 0.10f)));
+            audienceChipBtn.setOnClickListener(v -> EveAdminDialogUi.showIconActionSheet(
+                    this,
+                    "Target Audience",
+                    new String[] { "All Students", "Free Only", "Premium Only", "Specific Exam..." },
+                    new int[] { R.drawable.msg_groups, R.drawable.msg_contact, R.drawable.msg_fave, R.drawable.msg_folders },
+                    which -> {
+                        if (which == 0) {
+                            pickedTargetCat[0] = "All Users";
+                            pickedTargetExamId[0] = "";
+                            audienceChipBtn.setText("Audience: All Students");
+                        } else if (which == 1) {
+                            pickedTargetCat[0] = "Free Only";
+                            pickedTargetExamId[0] = "";
+                            audienceChipBtn.setText("Audience: Free Only");
+                        } else if (which == 2) {
+                            pickedTargetCat[0] = "Premium Only";
+                            pickedTargetExamId[0] = "";
+                            audienceChipBtn.setText("Audience: Premium Only");
+                        } else if (which == 3) {
+                            pickTargetExamForComposer((exId, exName) -> {
+                                pickedTargetCat[0] = "Specific Exam";
+                                pickedTargetExamId[0] = exId;
+                                audienceChipBtn.setText("Audience: " + exName);
+                            });
+                        }
+                    }));
+            host.formColumn.addView(audienceChipBtn, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
+
+            // Telegram Push / Silent + Pin-to-Top Expiry Row
+            final boolean[] pickedSilent = new boolean[] { false };
+            final long[] pickedPinHours = new long[] { -1L }; // -1 = not pinned, 0 = no expiry
+            LinearLayout optsRow = new LinearLayout(activity);
+            optsRow.setOrientation(LinearLayout.HORIZONTAL);
+            TextView silentToggleBtn = new TextView(activity);
+            silentToggleBtn.setText("Push Alert: ON");
+            silentToggleBtn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13f);
+            silentToggleBtn.setTypeface(AndroidUtilities.bold());
+            silentToggleBtn.setGravity(Gravity.CENTER);
+            silentToggleBtn.setPadding(dp(10), dp(9), dp(10), dp(9));
+            silentToggleBtn.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp));
+            silentToggleBtn.setBackground(Theme.createRoundRectDrawable(
+                    dp(10), Theme.multAlpha(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp), 0.10f)));
+            silentToggleBtn.setOnClickListener(v -> {
+                pickedSilent[0] = !pickedSilent[0];
+                silentToggleBtn.setText(pickedSilent[0] ? "Silent Mode (No Push)" : "Push Alert: ON");
+            });
+
+            TextView pinChipBtn = new TextView(activity);
+            pinChipBtn.setText("Pin: Off");
+            pinChipBtn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13f);
+            pinChipBtn.setTypeface(AndroidUtilities.bold());
+            pinChipBtn.setGravity(Gravity.CENTER);
+            pinChipBtn.setPadding(dp(10), dp(9), dp(10), dp(9));
+            pinChipBtn.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
+            pinChipBtn.setBackground(Theme.createRoundRectDrawable(
+                    dp(10), Theme.multAlpha(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp), 0.10f)));
+            final String[] pinLabels = new String[] { "Don't Pin", "Pin (No Expiry)", "Pin 1 Hour", "Pin 6 Hours", "Pin 24 Hours", "Pin 7 Days" };
+            final long[] pinVals = new long[] { -1L, 0L, 1L, 6L, 24L, 168L };
+            pinChipBtn.setOnClickListener(v -> EveAdminDialogUi.showIconActionSheet(
+                    this,
+                    "Pin to Top of Announcements",
+                    pinLabels,
+                    new int[] { R.drawable.msg_block, R.drawable.msg_pin, R.drawable.msg_pin, R.drawable.msg_pin, R.drawable.msg_pin, R.drawable.msg_calendar2 },
+                    which -> {
+                        if (which >= 0 && which < pinVals.length) {
+                            pickedPinHours[0] = pinVals[which];
+                            pinChipBtn.setText(which == 0 ? "Pin: Off" : pinLabels[which]);
+                        }
+                    }));
+            optsRow.addView(silentToggleBtn, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, 0, 0, 6, 0));
+            optsRow.addView(pinChipBtn, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, 6, 0, 0, 0));
+            host.formColumn.addView(optsRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 14));
 
             LinearLayout actions = new LinearLayout(activity);
             actions.setOrientation(LinearLayout.HORIZONTAL);
             TextView cancelBtn = EveAdminDialogUi.makeSheetButton(activity, "Cancel", false, rp);
-            TextView sendBtn = EveAdminDialogUi.makeSheetButton(activity, "Send Broadcast", true, rp);
+            TextView sendBtn = EveAdminDialogUi.makeSheetButton(activity, "Send Announcement", true, rp);
             actions.addView(cancelBtn, LayoutHelper.createLinear(0, 48, 1f, 0, 0, 8, 0));
             actions.addView(sendBtn, LayoutHelper.createLinear(0, 48, 1f, 8, 0, 0, 0));
             host.formColumn.addView(actions, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
@@ -1262,6 +1429,13 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                     long scheduledAtMs = scheduleDelayMin[0] > 0L
                             ? System.currentTimeMillis() + scheduleDelayMin[0] * 60_000L
                             : 0L;
+                    final String finalTargetCat = pickedTargetCat[0];
+                    final String finalTargetExam = pickedTargetExamId[0];
+                    final boolean finalSilent = pickedSilent[0];
+                    final boolean finalPin = pickedPinHours[0] >= 0L && scheduledAtMs <= 0L;
+                    final long finalPinnedUntil = (finalPin && pickedPinHours[0] > 0L)
+                            ? (System.currentTimeMillis() + pickedPinHours[0] * 3_600_000L)
+                            : 0L;
 
                     titleInput.hidePopup(false);
                     msgInput.hidePopup(false);
@@ -1274,7 +1448,7 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                         public void onSuccess(Void data) {
                             if (destroyed) return;
                             BulletinFactory.of(EveAdminBroadcastsFragment.this)
-                                    .createSimpleBulletin(R.raw.contact_check, scheduledAtMs > 0L ? "Broadcast scheduled" : "Broadcast delivered").show();
+                                    .createSimpleBulletin(R.raw.contact_check, scheduledAtMs > 0L ? "Announcement scheduled" : "Announcement delivered").show();
                             reload();
                         }
 
@@ -1286,13 +1460,15 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                         }
                     };
                     repo.runWithAdminToken(cb, token -> {
-                        repo.sendBroadcast(token, title, msg, docId, accessHash, dcId, stEmoji, scheduledAtMs, false);
+                        repo.sendBroadcast(token, title, msg, docId, accessHash, dcId, stEmoji,
+                                "", "", "", scheduledAtMs, false, null, null,
+                                finalTargetCat, finalTargetExam, finalSilent, finalPin, finalPinnedUntil);
                         repo.postSuccess(cb, null);
                     });
                 } catch (Throwable t) {
                     FileLog.e("EveAdminBroadcastsFragment: sendBroadcast click failed", t);
                     BulletinFactory.of(EveAdminBroadcastsFragment.this)
-                            .createErrorBulletin("Unable to send broadcast.").show();
+                            .createErrorBulletin("Unable to send announcement.").show();
                 }
             });
 
@@ -1308,7 +1484,7 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
             });
         } catch (Throwable t) {
             FileLog.e("EveAdminBroadcastsFragment: showBroadcastComposer failed", t);
-            BulletinFactory.of(this).createErrorBulletin("Unable to open broadcast composer.").show();
+            BulletinFactory.of(this).createErrorBulletin("Unable to open announcement composer.").show();
         }
     }
 
@@ -1380,6 +1556,201 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
         }
     }
 
+    private interface ExamPickCallback {
+        void onPicked(String examId, String examName);
+    }
+
+    private void pickTargetExamForComposer(ExamPickCallback callback) {
+        List<EveAdminModels.AdminExamItem> cached = repo.getCachedExams();
+        if (!cached.isEmpty()) {
+            showComposerExamDialog(cached, callback);
+            return;
+        }
+        EveAdminRepository.ResultCallback<List<EveAdminModels.AdminExamItem>> cb =
+                new EveAdminRepository.ResultCallback<List<EveAdminModels.AdminExamItem>>() {
+                    @Override
+                    public void onSuccess(List<EveAdminModels.AdminExamItem> data) {
+                        if (destroyed) return;
+                        showComposerExamDialog(data != null ? data : Collections.emptyList(), callback);
+                    }
+
+                    @Override
+                    public void onError(String message, int httpStatus) {
+                        if (destroyed) return;
+                        BulletinFactory.of(EveAdminBroadcastsFragment.this)
+                                .createErrorBulletin(message != null ? message : "Unable to load exams.").show();
+                    }
+                };
+        repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.fetchExams(token)));
+    }
+
+    private void showComposerExamDialog(List<EveAdminModels.AdminExamItem> exams, ExamPickCallback callback) {
+        if (exams.isEmpty()) {
+            BulletinFactory.of(this).createErrorBulletin("No exams found.").show();
+            return;
+        }
+        String[] labels = new String[exams.size()];
+        for (int i = 0; i < exams.size(); i++) {
+            EveAdminModels.AdminExamItem ex = exams.get(i);
+            labels[i] = ex.examName + (ex.category.isEmpty() ? "" : (" (" + ex.category + ")"));
+        }
+        EveAdminDialogUi.showIconActionSheet(
+                this,
+                "Target Specific Exam",
+                labels,
+                EveAdminDialogUi.uniformIcons(labels.length, R.drawable.msg_folders),
+                idx -> {
+                    if (idx >= 0 && idx < exams.size()) {
+                        EveAdminModels.AdminExamItem chosen = exams.get(idx);
+                        callback.onPicked(chosen.id, chosen.examName);
+                    }
+                });
+    }
+
+    private void showPinExpirySheet(EveAdminModels.BroadcastItem b, boolean currentlyPinned) {
+        List<String> labels = new ArrayList<>();
+        List<Integer> icons = new ArrayList<>();
+        List<Long> hours = new ArrayList<>();
+        if (currentlyPinned) {
+            labels.add("Unpin Announcement");
+            icons.add(R.drawable.msg_block);
+            hours.add(-1L);
+        }
+        labels.add("Pin (No Expiry)");
+        icons.add(R.drawable.msg_pin);
+        hours.add(0L);
+        labels.add("Pin for 1 Hour");
+        icons.add(R.drawable.msg_recent);
+        hours.add(1L);
+        labels.add("Pin for 6 Hours");
+        icons.add(R.drawable.msg_recent);
+        hours.add(6L);
+        labels.add("Pin for 24 Hours");
+        icons.add(R.drawable.msg_calendar2);
+        hours.add(24L);
+        labels.add("Pin for 7 Days");
+        icons.add(R.drawable.msg_calendar2);
+        hours.add(168L);
+        int[] iconArr = new int[icons.size()];
+        for (int i = 0; i < icons.size(); i++) iconArr[i] = icons.get(i);
+        EveAdminDialogUi.showIconActionSheet(
+                this,
+                "Pin to Top",
+                labels.toArray(new String[0]),
+                iconArr,
+                which -> {
+                    if (which < 0 || which >= hours.size()) return;
+                    long h = hours.get(which);
+                    boolean nextPin = h >= 0L;
+                    long nextUntil = (nextPin && h > 0L) ? (System.currentTimeMillis() + h * 3_600_000L) : 0L;
+                    EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
+                        @Override
+                        public void onSuccess(Void unused) {
+                            if (destroyed) return;
+                            BulletinFactory.of(EveAdminBroadcastsFragment.this)
+                                    .createSimpleBulletin(R.raw.contact_check, nextPin ? "Announcement pinned" : "Announcement unpinned").show();
+                            reload();
+                        }
+
+                        @Override
+                        public void onError(String message, int httpStatus) {
+                            if (destroyed) return;
+                            BulletinFactory.of(EveAdminBroadcastsFragment.this)
+                                    .createErrorBulletin(message != null ? message : "Pin update failed.").show();
+                        }
+                    };
+                    repo.runWithAdminToken(cb, token -> {
+                        repo.pinBroadcast(token, b.id, nextPin, nextUntil);
+                        repo.postSuccess(cb, null);
+                    });
+                });
+    }
+
+    private void showQuizResultsDialog(EvePollModel poll) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(EveAnimatedEmojiHelper.stripMarkupToPlainText(poll.question)).append("\n\n");
+        for (int i = 0; i < poll.options.size(); i++) {
+            int votes = poll.getOptionVotes(i);
+            int pct = poll.totalVotes > 0 ? Math.round((votes * 100f) / poll.totalVotes) : 0;
+            String opt = EveAnimatedEmojiHelper.stripMarkupToPlainText(poll.options.get(i));
+            boolean isCorrect = poll.isQuiz && poll.correctOptionIndex == i;
+            sb.append(isCorrect ? "[Correct] " : "")
+                    .append(opt)
+                    .append(" — ")
+                    .append(votes)
+                    .append(" (")
+                    .append(pct)
+                    .append("%)\n");
+        }
+        if (poll.isQuiz && poll.accuracyPercent >= 0) {
+            sb.append("\nOverall Accuracy: ").append(poll.accuracyPercent).append("%\n");
+        }
+        if (poll.isQuiz && !TextUtils.isEmpty(poll.explanation)) {
+            sb.append("\nExplanation:\n").append(EveAnimatedEmojiHelper.stripMarkupToPlainText(poll.explanation));
+        }
+        EveAdminDialogUi.showTextDialog(
+                this,
+                poll.isQuiz ? "Quiz Results (" + poll.totalVotes + " votes)" : "Poll Results (" + poll.totalVotes + " votes)",
+                sb.toString().trim());
+    }
+
+    private void toggleQuizStatus(EvePollModel poll) {
+        boolean targetActive = !poll.active;
+        EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
+            @Override
+            public void onSuccess(Void unused) {
+                if (destroyed) return;
+                BulletinFactory.of(EveAdminBroadcastsFragment.this)
+                        .createSimpleBulletin(R.raw.contact_check, targetActive ? "Quiz reopened" : "Quiz closed").show();
+                reload();
+            }
+
+            @Override
+            public void onError(String message, int httpStatus) {
+                if (destroyed) return;
+                BulletinFactory.of(EveAdminBroadcastsFragment.this)
+                        .createErrorBulletin(message != null ? message : "Status update failed.").show();
+            }
+        };
+        repo.runWithAdminToken(cb, token -> {
+            repo.setPollActive(token, poll.id, targetActive);
+            repo.postSuccess(cb, null);
+        });
+    }
+
+    private void confirmDeleteQuiz(EvePollModel poll) {
+        Activity activity = getParentActivity();
+        if (activity == null) return;
+        showDialog(new AlertDialog.Builder(activity, getResourceProvider())
+                .setTitle("Delete Quiz")
+                .setMessage("Remove \"" + EveAnimatedEmojiHelper.stripMarkupToPlainText(poll.question) + "\" from Announcements?")
+                .setPositiveButton("Delete", (d, w) -> {
+                    EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
+                        @Override
+                        public void onSuccess(Void unused) {
+                            if (destroyed) return;
+                            BulletinFactory.of(EveAdminBroadcastsFragment.this)
+                                    .createSimpleBulletin(R.raw.ic_delete, "Quiz deleted").show();
+                            reload();
+                        }
+
+                        @Override
+                        public void onError(String message, int httpStatus) {
+                            if (destroyed) return;
+                            BulletinFactory.of(EveAdminBroadcastsFragment.this)
+                                    .createErrorBulletin(message != null ? message : "Delete failed.").show();
+                        }
+                    };
+                    repo.runWithAdminToken(cb, token -> {
+                        repo.deletePoll(token, poll.id);
+                        repo.postSuccess(cb, null);
+                    });
+                })
+                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
+                .makeRed(AlertDialog.BUTTON_POSITIVE)
+                .create());
+    }
+
     private void showBroadcastDetail(EveAdminModels.BroadcastItem b) {
         Activity activity = getParentActivity();
         if (activity == null) return;
@@ -1407,8 +1778,8 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
         String safeTitle = EveAnimatedEmojiHelper.stripMarkupToPlainText(b.title);
         String targetLabel = !TextUtils.isEmpty(safeTitle) ? ("\"" + safeTitle + "\"") : "this announcement";
         AlertDialog.Builder builder = new AlertDialog.Builder(activity, getResourceProvider());
-        builder.setTitle("Delete Broadcast");
-        builder.setMessage("Remove " + targetLabel + " from broadcast history?");
+        builder.setTitle("Delete Announcement");
+        builder.setMessage("Remove " + targetLabel + " from announcements history?");
         builder.setPositiveButton("Delete", (d, w) -> {
             final List<EveAdminModels.BroadcastItem> prev = new ArrayList<>(broadcasts);
             List<EveAdminModels.BroadcastItem> remaining = new ArrayList<>(broadcasts.size());
@@ -1417,7 +1788,7 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
             }
             EveAdminUiChrome.runWithUndo(
                     this,
-                    "Broadcast deleted",
+                    "Announcement deleted",
                     () -> {
                         broadcasts = remaining;
                         applyFilter();

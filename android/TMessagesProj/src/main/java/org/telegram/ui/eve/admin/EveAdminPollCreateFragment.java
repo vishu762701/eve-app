@@ -47,7 +47,7 @@ public class EveAdminPollCreateFragment extends BaseFragment {
 
     private static final int MAX_QUESTION_LEN = 255;
     private static final int MAX_OPTION_LEN = 120;
-    private static final int MAX_EXPLANATION_LEN = 400;
+    private static final int MAX_EXPLANATION_LEN = 500;
     private static final int MIN_OPTIONS = 2;
     private static final int MAX_OPTIONS = 10;
 
@@ -56,6 +56,8 @@ public class EveAdminPollCreateFragment extends BaseFragment {
     private static final int ID_EXPLANATION_CELL = 150;
     private static final int ID_ADD_OPTION = 200;
     private static final int ID_ACTIVE_TOGGLE = 300;
+    private static final int ID_AUDIENCE_PICKER = 310;
+    private static final int ID_SILENT_TOGGLE = 320;
     private static final int ID_CREATE_BUTTON = 400;
     private static final int BASE_OPTION_ID = 1000;
 
@@ -74,6 +76,10 @@ public class EveAdminPollCreateFragment extends BaseFragment {
     private int nextOptionSlotId = 1;
     private int selectedCorrectSlotId = -1;
     private boolean activeImmediately = true;
+    private String targetCategory = "All Users";
+    private String targetExamId = "";
+    private String targetExamName = "";
+    private boolean silentNotification = false;
     private boolean saving = false;
     private boolean destroyed = false;
 
@@ -449,7 +455,29 @@ public class EveAdminPollCreateFragment extends BaseFragment {
 
         items.add(UItem.asHeader("Settings"));
         items.add(UItem.asCustom(ID_ACTIVE_TOGGLE, activeCheckCell));
-        items.add(UItem.asShadow(null));
+        String audienceVal;
+        if ("Specific Exam".equals(targetCategory) && !targetExamName.isEmpty()) {
+            audienceVal = targetExamName;
+        } else if ("Free Only".equals(targetCategory) || "Premium Only".equals(targetCategory) || "Specific Exam".equals(targetCategory)) {
+            audienceVal = targetCategory;
+        } else {
+            audienceVal = "All Students";
+        }
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_AUDIENCE_PICKER,
+                IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
+                R.drawable.msg_groups,
+                "Audience",
+                "Specific Exam".equals(targetCategory) && !targetExamName.isEmpty()
+                        ? "Only students who opened or pinned " + targetExamName
+                        : "Who can view and answer this quiz",
+                audienceVal));
+        items.add(UItem.asButtonCheck(
+                ID_SILENT_TOGGLE,
+                "Send Silently",
+                "Deliver quiz without push notification alert")
+                .setChecked(silentNotification));
+        items.add(UItem.asShadow("Up to 500 chars explanation • Audience rules are enforced on the server."));
 
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_CREATE_BUTTON,
@@ -472,9 +500,88 @@ public class EveAdminPollCreateFragment extends BaseFragment {
             if (activeCheckCell != null) {
                 activeCheckCell.setChecked(activeImmediately);
             }
+        } else if (item.id == ID_SILENT_TOGGLE) {
+            silentNotification = !silentNotification;
+            updateList();
+        } else if (item.id == ID_AUDIENCE_PICKER && view != null) {
+            showAudiencePickerMenu(view);
         } else if (item.id == ID_CREATE_BUTTON) {
             submitQuiz();
         }
+    }
+
+    private void showAudiencePickerMenu(View anchor) {
+        ItemOptions opts = ItemOptions.makeOptions(this, anchor);
+        opts.add(R.drawable.msg_groups, "All Students", () -> {
+            targetCategory = "All Users";
+            targetExamId = "";
+            targetExamName = "";
+            updateList();
+        });
+        opts.add(R.drawable.msg_contact, "Free Only", () -> {
+            targetCategory = "Free Only";
+            targetExamId = "";
+            targetExamName = "";
+            updateList();
+        });
+        opts.add(R.drawable.msg_fave, "Premium Only", () -> {
+            targetCategory = "Premium Only";
+            targetExamId = "";
+            targetExamName = "";
+            updateList();
+        });
+        opts.add(R.drawable.msg_folders, "Specific Exam...", () -> pickTargetExam());
+        opts.show();
+    }
+
+    private void pickTargetExam() {
+        List<EveAdminModels.AdminExamItem> cached = repo.getCachedExams();
+        if (!cached.isEmpty()) {
+            showExamSelectionDialog(cached);
+            return;
+        }
+        EveAdminRepository.ResultCallback<List<EveAdminModels.AdminExamItem>> cb =
+                new EveAdminRepository.ResultCallback<List<EveAdminModels.AdminExamItem>>() {
+                    @Override
+                    public void onSuccess(List<EveAdminModels.AdminExamItem> data) {
+                        if (destroyed) return;
+                        showExamSelectionDialog(data != null ? data : java.util.Collections.emptyList());
+                    }
+
+                    @Override
+                    public void onError(String message, int httpStatus) {
+                        if (destroyed) return;
+                        BulletinFactory.of(EveAdminPollCreateFragment.this)
+                                .createErrorBulletin(message != null ? message : "Unable to load exams.").show();
+                    }
+                };
+        repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.fetchExams(token)));
+    }
+
+    private void showExamSelectionDialog(List<EveAdminModels.AdminExamItem> exams) {
+        if (exams.isEmpty()) {
+            BulletinFactory.of(this).createErrorBulletin("No exams found.").show();
+            return;
+        }
+        String[] labels = new String[exams.size()];
+        for (int i = 0; i < exams.size(); i++) {
+            EveAdminModels.AdminExamItem ex = exams.get(i);
+            labels[i] = ex.examName + (ex.category.isEmpty() ? "" : (" (" + ex.category + ")"));
+        }
+        EveAdminDialogUi.showIconActionSheet(
+                this,
+                "Target Specific Exam",
+                labels,
+                EveAdminDialogUi.uniformIcons(labels.length, R.drawable.msg_folders),
+                idx -> {
+                    if (idx >= 0 && idx < exams.size()) {
+                        EveAdminModels.AdminExamItem chosen = exams.get(idx);
+                        targetCategory = "Specific Exam";
+                        targetExamId = chosen.id;
+                        targetExamName = chosen.examName;
+                        updateList();
+                    }
+                });
     }
 
     private void submitQuiz() {
@@ -540,8 +647,12 @@ public class EveAdminPollCreateFragment extends BaseFragment {
                         .createErrorBulletin(message != null ? message : "Failed to create quiz.").show();
             }
         };
+        final String finalCategory = targetCategory;
+        final String finalExamId = targetExamId;
+        final boolean finalSilent = silentNotification;
         repo.runWithAdminToken(cb, token -> {
-            repo.createPoll(token, question, opts, activeFlag, true, correctIndexFinal, explanation);
+            repo.createPoll(token, question, opts, activeFlag, true, correctIndexFinal, explanation,
+                    finalCategory, finalExamId, finalSilent);
             repo.postSuccess(cb, null);
         });
     }

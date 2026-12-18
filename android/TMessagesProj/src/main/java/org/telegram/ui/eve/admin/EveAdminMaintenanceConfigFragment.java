@@ -323,14 +323,25 @@ public class EveAdminMaintenanceConfigFragment extends BaseFragment {
                 "Default publish mode for Inherit exams",
                 "live".equalsIgnoreCase(config.defaultPublishMode) ? "Live" : "Draft"));
         String cleanSup = EveAdminConfigSubScreens.normalizeTelegramUsername(config.officialTelegramSupportUsername);
-        String supSummary = !TextUtils.isEmpty(cleanSup) ? ("Support @" + cleanSup) : "Official support username";
+        String cleanChan = EveAdminConfigSubScreens.normalizeTelegramUsername(config.officialTelegramChannelUsername);
+        String supSummary;
+        if (!TextUtils.isEmpty(cleanSup) && !TextUtils.isEmpty(cleanChan)) {
+            supSummary = "Support @" + cleanSup + " • Channel @" + cleanChan;
+        } else if (!TextUtils.isEmpty(cleanSup)) {
+            supSummary = "Support @" + cleanSup;
+        } else if (!TextUtils.isEmpty(cleanChan)) {
+            supSummary = "Channel @" + cleanChan;
+        } else {
+            supSummary = "Official support & community channel links";
+        }
+        String linkBadge = !TextUtils.isEmpty(cleanSup) ? ("@" + cleanSup) : (!TextUtils.isEmpty(cleanChan) ? ("@" + cleanChan) : "Set");
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_HUB_TELEGRAM_LINKS,
                 IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
                 R.drawable.msg_channel,
                 "Telegram Links",
                 supSummary,
-                !TextUtils.isEmpty(cleanSup) ? ("@" + cleanSup) : "Set"));
+                linkBadge));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_HUB_LEGAL_COPY,
                 IconBackgroundColors.BLUE_DEEP.top, IconBackgroundColors.BLUE_DEEP.bottom,

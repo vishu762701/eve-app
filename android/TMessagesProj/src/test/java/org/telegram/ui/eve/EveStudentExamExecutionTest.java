@@ -937,14 +937,11 @@ public class EveStudentExamExecutionTest {
         assertFalse("ActionBar ID_SUBMIT_MENU must be removed", hasSubmitMenuField);
 
         Class<?> rowViewsCls = Class.forName("org.telegram.ui.eve.exams.EveLeaderboardFragment$RowViews");
-        for (java.lang.reflect.Field f : rowViewsCls.getDeclaredFields()) {
-            assertFalse("RankRowCell must not hold avatarView", "avatarView".equals(f.getName()));
-        }
-        Class<?> podiumViewsCls = Class.forName("org.telegram.ui.eve.exams.EveLeaderboardFragment$PodiumViews");
-        for (java.lang.reflect.Field f : podiumViewsCls.getDeclaredFields()) {
-            assertFalse("PodiumViews must not hold userAvatars", "userAvatars".equals(f.getName()));
-            assertFalse("PodiumViews must not hold avatarRings", "avatarRings".equals(f.getName()));
-        }
+        assertNotNull(rowViewsCls.getDeclaredField("dpImageView"));
+        assertNotNull(rowViewsCls.getDeclaredField("medalBadgeBox"));
+        assertNotNull(rowViewsCls.getDeclaredField("deltaBadge"));
+        Class<?> heroHeaderViewsCls = Class.forName("org.telegram.ui.eve.exams.EveLeaderboardFragment$HeroHeaderViews");
+        assertNotNull(heroHeaderViewsCls.getDeclaredField("heroAnimView"));
         assertNotNull(org.telegram.ui.Components.VectorAvatarThumbDrawable.class.getMethod(
                 "setTransparentBackground", boolean.class, int.class));
     }

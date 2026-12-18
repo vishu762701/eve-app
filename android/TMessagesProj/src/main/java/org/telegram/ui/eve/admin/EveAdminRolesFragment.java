@@ -323,28 +323,43 @@ public class EveAdminRolesFragment extends BaseFragment {
                 ? "All permissions"
                 : (a.rights.size() + " of " + totalRights + " permissions");
 
-        String titleName = !TextUtils.isEmpty(a.name) ? a.name : a.customTitle;
-        StringBuilder sub = new StringBuilder();
-        sub.append(a.email);
-        if (!TextUtils.isEmpty(a.name) && !TextUtils.isEmpty(a.customTitle)) {
-            sub.append(" • ").append(a.customTitle);
-        }
-        sub.append("\n").append(permsText);
+        String titleName = !TextUtils.isEmpty(a.name) ? a.name : a.email;
         String lastActivePart = a.lastActive > 0L
-                ? ("Last active " + EveAdminUiChrome.formatDate(a.lastActive))
+                ? ("Active " + EveAdminUiChrome.formatDate(a.lastActive))
                 : "Last active N/A";
-        String addedByPart = !TextUtils.isEmpty(a.addedBy)
-                ? ("Added by " + a.addedBy)
-                : (a.isOwner ? "Built-in owner" : "Added by Owner");
-        sub.append(" • ").append(lastActivePart).append("\n").append(addedByPart);
+        StringBuilder sub = new StringBuilder();
+        sub.append(permsText).append(" • ").append(lastActivePart);
+        if (a.isSuspended) {
+            sub.append(" • Suspended");
+        } else if (a.isExpired) {
+            sub.append(" • Expired");
+        } else if (!a.isOwner && a.expiresAt > 0L) {
+            sub.append(" • Exp ").append(EveAdminUiChrome.formatDate(a.expiresAt));
+        }
+
+        String badgeText;
+        int badgeStyle;
+        if (a.isSuspended) {
+            badgeText = "Suspended";
+            badgeStyle = EveAdminUiChrome.AvatarRowCell.BADGE_RED;
+        } else if (a.isExpired) {
+            badgeText = "Expired";
+            badgeStyle = EveAdminUiChrome.AvatarRowCell.BADGE_NEUTRAL;
+        } else if (a.isOwner) {
+            badgeText = "Owner";
+            badgeStyle = EveAdminUiChrome.AvatarRowCell.BADGE_PURPLE;
+        } else {
+            badgeText = !TextUtils.isEmpty(a.customTitle) ? a.customTitle : "Admin";
+            badgeStyle = EveAdminUiChrome.AvatarRowCell.BADGE_BLUE;
+        }
 
         EveAdminUiChrome.AvatarRowCell.Payload payload = new EveAdminUiChrome.AvatarRowCell.Payload(
                 a.email,
                 titleName,
                 sub.toString(),
                 "",
-                a.isOwner ? "Owner" : "Admin",
-                a.isOwner ? EveAdminUiChrome.AvatarRowCell.BADGE_PURPLE : EveAdminUiChrome.AvatarRowCell.BADGE_BLUE
+                badgeText,
+                badgeStyle
         );
         return EveAdminUiChrome.AvatarRowCell.Factory.of(BASE_ADMIN_ID + index, a, payload);
     }
@@ -405,10 +420,49 @@ public class EveAdminRolesFragment extends BaseFragment {
         options.add(R.drawable.msg_edit, member.isOwner ? "Inspect Owner Permissions" : "Edit Role & Permissions", () ->
                 EveAdminUiChrome.safePresentFragment(this, new EveAdminRoleEditFragment(member, this::reload)));
         if (!member.isOwner) {
+            options.add(
+                    member.isSuspended ? R.drawable.msg_text_check : R.drawable.msg_block,
+                    member.isSuspended ? "Resume Admin Access" : "Suspend Admin Access",
+                    () -> toggleSuspendAdmin(member));
             options.add(R.drawable.msg_delete, "Remove Admin", true, () -> confirmRemoveAdmin(member));
         }
         options.show();
         return true;
+    }
+
+    private void toggleSuspendAdmin(EveAdminModels.AdminMemberItem member) {
+        if (getParentActivity() == null || member == null || member.isOwner) return;
+        final boolean targetSuspend = !member.isSuspended;
+        AlertDialog.Builder suspBuilder = new AlertDialog.Builder(getParentActivity(), getResourceProvider())
+                .setTitle(targetSuspend ? "Suspend Admin?" : "Resume Admin?")
+                .setMessage(targetSuspend
+                        ? ("Temporarily block " + member.email + " from accessing the Admin Control Center?")
+                        : ("Restore admin access for " + member.email + "?"))
+                .setPositiveButton(targetSuspend ? "Suspend" : "Resume", (d, w) -> {
+                    EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
+                        @Override public void onSuccess(Void data) {
+                            if (destroyed) return;
+                            BulletinFactory.of(EveAdminRolesFragment.this).createSimpleBulletin(
+                                    R.raw.contact_check, targetSuspend ? "Admin suspended" : "Admin resumed").show();
+                            reload();
+                        }
+
+                        @Override public void onError(String message, int httpStatus) {
+                            if (destroyed) return;
+                            BulletinFactory.of(EveAdminRolesFragment.this).createErrorBulletin(
+                                    message != null ? message : "Action failed.").show();
+                        }
+                    };
+                    repo.runWithAdminToken(cb, token -> {
+                        repo.setAdminSuspended(token, member.email, targetSuspend, "");
+                        repo.postSuccess(cb, null);
+                    });
+                })
+                .setNegativeButton(LocaleController.getString(R.string.Cancel), null);
+        if (targetSuspend) {
+            suspBuilder.makeRed(AlertDialog.BUTTON_POSITIVE);
+        }
+        showDialog(suspBuilder.create());
     }
 
     private void confirmRemoveAdmin(EveAdminModels.AdminMemberItem member) {

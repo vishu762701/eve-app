@@ -682,6 +682,7 @@ public final class EveExamModels {
 
     public static final class LeaderboardEntry {
         public final String userId;
+        public final String publicId;
         public final String examId;
         public final String examName;
         public final String displayName;
@@ -690,6 +691,8 @@ public final class EveExamModels {
         public final int accuracy;
         public final long timestampMs;
         public final int timeTakenSeconds;
+        @Nullable
+        public final Integer rankDelta;
 
         public LeaderboardEntry(
                 String userId,
@@ -701,7 +704,25 @@ public final class EveExamModels {
                 int accuracy,
                 long timestampMs,
                 int timeTakenSeconds) {
-            this.userId = userId != null ? userId : "";
+            this(userId, userId, examId, examName, displayName, score, total, accuracy, timestampMs, timeTakenSeconds, null);
+        }
+
+        public LeaderboardEntry(
+                String userId,
+                String publicId,
+                String examId,
+                String examName,
+                String displayName,
+                double score,
+                int total,
+                int accuracy,
+                long timestampMs,
+                int timeTakenSeconds,
+                @Nullable Integer rankDelta) {
+            String rawUid = userId != null ? userId : "";
+            String rawPub = publicId != null && !publicId.trim().isEmpty() ? publicId.trim() : rawUid;
+            this.userId = rawUid;
+            this.publicId = rawPub;
             this.examId = examId != null ? examId : "";
             this.examName = examName != null ? examName : "";
             this.displayName = displayName != null && !displayName.trim().isEmpty() ? displayName : "Student";
@@ -710,6 +731,7 @@ public final class EveExamModels {
             this.accuracy = Math.max(0, accuracy);
             this.timestampMs = timestampMs;
             this.timeTakenSeconds = Math.max(0, timeTakenSeconds);
+            this.rankDelta = rankDelta;
         }
     }
 
@@ -721,6 +743,15 @@ public final class EveExamModels {
         public final Double myScore;
         public final Integer myTimeSeconds;
         public final Double myPercentile;
+        @Nullable
+        public final Integer myRankDelta;
+        @Nullable
+        public final Double nextRankScoreGap;
+        @Nullable
+        public final Integer nextRankTargetRank;
+        @Nullable
+        public final Double nextRankScore;
+        public final String selfPublicId;
         public final Map<String, Double> dynamicCutoffs;
         public final String cutoffSource;
         public final boolean calibrating;
@@ -734,7 +765,7 @@ public final class EveExamModels {
                 Integer myTimeSeconds,
                 Double myPercentile) {
             this(participants, topperScore, averageScore, myRank, myScore, myTimeSeconds, myPercentile,
-                    Collections.emptyMap(), "auto", false);
+                    Collections.emptyMap(), "auto", false, null, null, null, null, "");
         }
 
         public LeaderboardStats(
@@ -748,7 +779,7 @@ public final class EveExamModels {
                 Map<String, Double> dynamicCutoffs,
                 String cutoffSource) {
             this(participants, topperScore, averageScore, myRank, myScore, myTimeSeconds, myPercentile,
-                    dynamicCutoffs, cutoffSource, false);
+                    dynamicCutoffs, cutoffSource, false, null, null, null, null, "");
         }
 
         public LeaderboardStats(
@@ -762,6 +793,26 @@ public final class EveExamModels {
                 Map<String, Double> dynamicCutoffs,
                 String cutoffSource,
                 boolean calibrating) {
+            this(participants, topperScore, averageScore, myRank, myScore, myTimeSeconds, myPercentile,
+                    dynamicCutoffs, cutoffSource, calibrating, null, null, null, null, "");
+        }
+
+        public LeaderboardStats(
+                int participants,
+                double topperScore,
+                double averageScore,
+                Integer myRank,
+                Double myScore,
+                Integer myTimeSeconds,
+                Double myPercentile,
+                Map<String, Double> dynamicCutoffs,
+                String cutoffSource,
+                boolean calibrating,
+                @Nullable Integer myRankDelta,
+                @Nullable Double nextRankScoreGap,
+                @Nullable Integer nextRankTargetRank,
+                @Nullable Double nextRankScore,
+                String selfPublicId) {
             this.participants = Math.max(0, participants);
             this.topperScore = topperScore;
             this.averageScore = averageScore;
@@ -769,6 +820,11 @@ public final class EveExamModels {
             this.myScore = myScore;
             this.myTimeSeconds = myTimeSeconds;
             this.myPercentile = myPercentile;
+            this.myRankDelta = myRankDelta;
+            this.nextRankScoreGap = nextRankScoreGap;
+            this.nextRankTargetRank = nextRankTargetRank;
+            this.nextRankScore = nextRankScore;
+            this.selfPublicId = selfPublicId != null ? selfPublicId.trim() : "";
             this.dynamicCutoffs = dynamicCutoffs != null && !dynamicCutoffs.isEmpty()
                     ? Collections.unmodifiableMap(new LinkedHashMap<>(dynamicCutoffs))
                     : Collections.emptyMap();
@@ -877,15 +933,32 @@ public final class EveExamModels {
         public final List<LeaderboardEntry> entries;
         public final LeaderboardStats stats;
         public final LeaderboardTheme theme;
+        public final String period;
+        public final boolean showRankDelta;
+        public final String selfPublicId;
 
         public LeaderboardBundle(List<LeaderboardEntry> entries, LeaderboardStats stats) {
-            this(entries, stats, LeaderboardTheme.EMPTY);
+            this(entries, stats, LeaderboardTheme.EMPTY, "all_time", true, "");
         }
 
         public LeaderboardBundle(List<LeaderboardEntry> entries, LeaderboardStats stats, LeaderboardTheme theme) {
+            this(entries, stats, theme, "all_time", true, "");
+        }
+
+        public LeaderboardBundle(
+                List<LeaderboardEntry> entries,
+                LeaderboardStats stats,
+                LeaderboardTheme theme,
+                String period,
+                boolean showRankDelta,
+                String selfPublicId) {
             this.entries = entries != null ? Collections.unmodifiableList(entries) : Collections.emptyList();
             this.stats = stats;
             this.theme = theme != null ? theme : LeaderboardTheme.EMPTY;
+            this.period = (period != null && !period.trim().isEmpty()) ? period.trim() : "all_time";
+            this.showRankDelta = showRankDelta;
+            String selfFromStats = stats != null ? stats.selfPublicId : "";
+            this.selfPublicId = (selfPublicId != null && !selfPublicId.trim().isEmpty()) ? selfPublicId.trim() : selfFromStats;
         }
     }
 

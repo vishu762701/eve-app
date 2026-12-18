@@ -400,6 +400,40 @@ export const ALL_ADMIN_RIGHTS = [
 
 export type AdminRight = (typeof ALL_ADMIN_RIGHTS)[number];
 
+export interface AdminRolePresetDefinition {
+  id: string;
+  title: string;
+  ownerOnly: boolean;
+  rights: AdminRight[];
+}
+
+export const ADMIN_ROLE_PRESETS: readonly AdminRolePresetDefinition[] = [
+  {
+    id: "content_exam_manager",
+    title: "Content & Exam Manager",
+    ownerOnly: false,
+    rights: ["manage_exams", "manage_questions", "manage_generated_tests", "manage_syllabus", "manage_content"],
+  },
+  {
+    id: "community_manager",
+    title: "Community Manager",
+    ownerOnly: false,
+    rights: ["send_broadcasts", "moderate_feedback", "manage_content"],
+  },
+  {
+    id: "support_moderator",
+    title: "Support / Moderator",
+    ownerOnly: false,
+    rights: ["manage_users", "moderate_feedback", "view_analytics_logs"],
+  },
+  {
+    id: "full_admin",
+    title: "Full Admin",
+    ownerOnly: true,
+    rights: [...ALL_ADMIN_RIGHTS],
+  },
+] as const;
+
 export function isOwnerEmail(
   email?: string | null,
   env?: Pick<Env, "OWNER_EMAILS"> | null
@@ -410,13 +444,90 @@ export function isOwnerEmail(
   return ownerEmails.has(email.toLowerCase().trim());
 }
 
-export async function isUserAdmin(db: D1Database, email: string): Promise<boolean> {
+interface AdminMembershipRow {
+  email: string;
+  is_owner: number;
+  expires_at: number;
+  is_suspended: number;
+}
+
+async function readAdminMembershipRow(
+  db: D1Database,
+  cleanEmail: string
+): Promise<AdminMembershipRow | null> {
+  try {
+    const row = await db
+      .prepare(
+        `SELECT email,
+                COALESCE(is_owner, 0) AS is_owner,
+                COALESCE(expires_at, 0) AS expires_at,
+                COALESCE(is_suspended, 0) AS is_suspended
+         FROM admins
+         WHERE LOWER(TRIM(email)) = ?`
+      )
+      .bind(cleanEmail)
+      .first<AdminMembershipRow>();
+    return row || null;
+  } catch (err: any) {
+    if (!/no such column/i.test(String(err?.message || err))) {
+      throw err;
+    }
+    const row = await db
+      .prepare("SELECT email FROM admins WHERE LOWER(TRIM(email)) = ?")
+      .bind(cleanEmail)
+      .first<{ email: string }>();
+    if (!row) return null;
+    return { email: row.email, is_owner: 0, expires_at: 0, is_suspended: 0 };
+  }
+}
+
+async function hasAnyActiveDbOwner(db: D1Database, now: number = Date.now()): Promise<boolean> {
+  try {
+    const row = await db
+      .prepare(
+        `SELECT 1 FROM admins
+         WHERE COALESCE(is_owner, 0) = 1
+           AND COALESCE(is_suspended, 0) = 0
+           AND (COALESCE(expires_at, 0) = 0 OR expires_at > ?)
+         LIMIT 1`
+      )
+      .bind(now)
+      .first();
+    return Boolean(row);
+  } catch (err: any) {
+    if (!/no such column/i.test(String(err?.message || err))) {
+      throw err;
+    }
+    const fallbackRow = await db.prepare("SELECT 1 FROM admins LIMIT 1").first();
+    return Boolean(fallbackRow);
+  }
+}
+
+function isAdminMembershipActive(row: AdminMembershipRow | null | undefined, now: number = Date.now()): boolean {
+  if (!row) return false;
+  if (Number(row.is_suspended || 0) === 1) return false;
+  const exp = Number(row.expires_at || 0);
+  if (exp > 0 && exp <= now) return false;
+  return true;
+}
+
+export async function isUserAdmin(
+  db: D1Database,
+  email: string,
+  env?: Pick<Env, "OWNER_EMAILS"> | null
+): Promise<boolean> {
   const cleanEmail = email.toLowerCase().trim();
   if (!cleanEmail) return false;
 
-  const res = await db.prepare("SELECT 1 FROM admins WHERE LOWER(TRIM(email)) = ?")
-    .bind(cleanEmail).first();
-  return res !== null && res !== undefined;
+  const now = Date.now();
+  const row = await readAdminMembershipRow(db, cleanEmail);
+  if (row) {
+    return isAdminMembershipActive(row, now);
+  }
+  if (env && isOwnerEmail(cleanEmail, env) && !(await hasAnyActiveDbOwner(db, now))) {
+    return true;
+  }
+  return false;
 }
 
 export async function getAdminPermissions(
@@ -426,15 +537,26 @@ export async function getAdminPermissions(
 ): Promise<{ isOwner: boolean; rights: AdminRight[]; customTitle: string | null } | null> {
   if (!email) return null;
   const normalized = email.toLowerCase().trim();
+  if (!normalized) return null;
 
+  const now = Date.now();
   try {
-    // A rights record must never outlive the membership that authorizes it.
-    const adminRow = await db
-      .prepare("SELECT email FROM admins WHERE LOWER(TRIM(email)) = ?")
-      .bind(normalized)
-      .first<{ email: string }>();
-    if (!adminRow) return null;
-    if (isOwnerEmail(normalized, env)) {
+    // A rights record must never outlive the active, unsuspended, unexpired membership that authorizes it.
+    const adminRow = await readAdminMembershipRow(db, normalized);
+    if (!adminRow) {
+      if (env && isOwnerEmail(normalized, env) && !(await hasAnyActiveDbOwner(db, now))) {
+        return {
+          isOwner: true,
+          rights: [...ALL_ADMIN_RIGHTS],
+          customTitle: "Owner",
+        };
+      }
+      return null;
+    }
+    if (!isAdminMembershipActive(adminRow, now)) {
+      return null;
+    }
+    if (Number(adminRow.is_owner || 0) === 1 || isOwnerEmail(normalized, env)) {
       return {
         isOwner: true,
         rights: [...ALL_ADMIN_RIGHTS],

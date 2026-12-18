@@ -214,6 +214,20 @@ public final class EveAdminContentRepository {
             boolean isQuiz,
             int correctOptionIndex,
             String explanation) throws EveBackendClient.BackendException {
+        createPoll(token, question, options, active, isQuiz, correctOptionIndex, explanation, "All Users", "", false);
+    }
+
+    public void createPoll(
+            String token,
+            String question,
+            List<String> options,
+            boolean active,
+            boolean isQuiz,
+            int correctOptionIndex,
+            String explanation,
+            @Nullable String targetCategory,
+            @Nullable String targetExamId,
+            boolean isSilent) throws EveBackendClient.BackendException {
         JSONObject payload = new JSONObject();
         try {
             payload.put("question", question);
@@ -231,6 +245,14 @@ public final class EveAdminContentRepository {
             payload.put("correctOptionIndex", correctOptionIndex);
             if (explanation != null && !explanation.trim().isEmpty()) {
                 payload.put("explanation", explanation.trim());
+            }
+            String cleanCat = targetCategory != null && !targetCategory.trim().isEmpty() ? targetCategory.trim() : "All Users";
+            payload.put("targetCategory", cleanCat);
+            if (targetExamId != null && !targetExamId.trim().isEmpty()) {
+                payload.put("targetExamId", targetExamId.trim());
+            }
+            if (isSilent) {
+                payload.put("isSilent", true);
             }
         } catch (JSONException ignored) {
             // Literal JSON keys with primitive/String/JSONArray values cannot throw JSONException.
@@ -359,12 +381,50 @@ public final class EveAdminContentRepository {
             boolean dispatchedToTelegram,
             @Nullable byte[] imageBytes,
             @Nullable String imageMime) throws EveBackendClient.BackendException {
+        sendBroadcast(token, title, message, stickerDocId, stickerAccessHash, stickerDcId, stickerEmoji,
+                stickerSetId, stickerSetAccessHash, stickerMimeType, scheduledAtMs, dispatchedToTelegram,
+                imageBytes, imageMime, "All Users", "", false, false, 0L);
+    }
+
+    public void sendBroadcast(
+            String token,
+            String title,
+            String message,
+            String stickerDocId,
+            String stickerAccessHash,
+            int stickerDcId,
+            String stickerEmoji,
+            @Nullable String stickerSetId,
+            @Nullable String stickerSetAccessHash,
+            @Nullable String stickerMimeType,
+            long scheduledAtMs,
+            boolean dispatchedToTelegram,
+            @Nullable byte[] imageBytes,
+            @Nullable String imageMime,
+            @Nullable String targetCategory,
+            @Nullable String targetExamId,
+            boolean isSilent,
+            boolean pinned,
+            long pinnedUntilMs) throws EveBackendClient.BackendException {
         JSONObject payload = new JSONObject();
         try {
             payload.put("title", title != null ? title.trim() : "");
             payload.put("message", message != null ? message.trim() : "");
             payload.put("type", "general");
-            payload.put("targetCategory", "All Users");
+            String cleanCat = targetCategory != null && !targetCategory.trim().isEmpty() ? targetCategory.trim() : "All Users";
+            payload.put("targetCategory", cleanCat);
+            if (targetExamId != null && !targetExamId.trim().isEmpty()) {
+                payload.put("targetExamId", targetExamId.trim());
+            }
+            if (isSilent) {
+                payload.put("isSilent", true);
+            }
+            if (pinned) {
+                payload.put("pinned", true);
+                if (pinnedUntilMs > 0L) {
+                    payload.put("pinnedUntil", pinnedUntilMs);
+                }
+            }
             if (scheduledAtMs > 0L) {
                 payload.put("scheduledAt", scheduledAtMs);
             }
@@ -434,9 +494,16 @@ public final class EveAdminContentRepository {
     }
 
     public void pinBroadcast(String token, String id, boolean pinned) throws EveBackendClient.BackendException {
+        pinBroadcast(token, id, pinned, 0L);
+    }
+
+    public void pinBroadcast(String token, String id, boolean pinned, long pinnedUntilMs) throws EveBackendClient.BackendException {
         JSONObject payload = new JSONObject();
         try {
             payload.put("pinned", pinned);
+            if (pinned && pinnedUntilMs > 0L) {
+                payload.put("pinnedUntil", pinnedUntilMs);
+            }
         } catch (JSONException ignored) {
         }
         core.client.postJsonRoot("/api/broadcasts/" + EveAdminRepoCore.encode(id) + "/pin", token, payload);

@@ -307,16 +307,44 @@ public class EveAdminRbacHardeningTest {
         Context context = ApplicationProvider.getApplicationContext();
         withSignedInAdminSession(modUser, modSnapshot, () -> {
             EveAdminBroadcastsFragment bcFrag = new EveAdminBroadcastsFragment();
-            bcFrag.createSimpleActionBar(context);
+            setField(bcFrag, "simpleActionBar", bcFrag.createSimpleActionBar(context));
             bcFrag.createView(context);
             Method fillBc = EveAdminBroadcastsFragment.class.getDeclaredMethod("fillItems", ArrayList.class, UniversalAdapter.class);
             fillBc.setAccessible(true);
             ArrayList<UItem> bcItems = new ArrayList<>();
             fillBc.invoke(bcFrag, bcItems, null);
-            assertTrue("Moderator must see Manage Student Quizzes (104)", bcItems.stream().anyMatch(u -> u.id == 104));
-            assertFalse("Moderator must NOT see Announcements Channel link (108)", bcItems.stream().anyMatch(u -> u.id == 108));
-            assertFalse("Moderator must NOT see External TG Channel link (105)", bcItems.stream().anyMatch(u -> u.id == 105));
+            assertEquals("Announcements", bcFrag.getSimpleActionBar().getTitle());
+            assertTrue("Moderator must see New Quiz action (104)", bcItems.stream().anyMatch(u -> u.id == 104));
+            assertFalse("Open Announcements Channel (108) must remain removed", bcItems.stream().anyMatch(u -> u.id == 108));
+            assertFalse("External TG Channel link (105) must remain removed", bcItems.stream().anyMatch(u -> u.id == 105));
             bcFrag.onFragmentDestroy();
+        });
+
+        EveAdminModels.AdminProfile broadcastsOwner = new EveAdminModels.AdminProfile(
+                "owner@example.com", true, "Owner", Collections.emptySet());
+        EveUserProfile ownerUser = new EveUserProfile(
+                "o1", "EV-O1", "Owner", "owner@example.com", "", "google.com",
+                true, EveUserProfile.STATUS_ACTIVE, true, true, "owner", "General", "", "", "", 1L, 1L, 1L, true);
+        EveAdminModels.DashboardSnapshot ownerSnapshot = new EveAdminModels.DashboardSnapshot(
+                broadcastsOwner, 10, 1, 1, 1, 0, 1, 1, 0, 1, 1, 0, 0, 0L,
+                Collections.emptyList(), Collections.emptyList(), Collections.emptyList());
+        withSignedInAdminSession(ownerUser, ownerSnapshot, () -> {
+            EveAdminBroadcastsFragment ownerBcFrag = new EveAdminBroadcastsFragment();
+            setField(ownerBcFrag, "simpleActionBar", ownerBcFrag.createSimpleActionBar(context));
+            ownerBcFrag.createView(context);
+            Method fillBc = EveAdminBroadcastsFragment.class.getDeclaredMethod("fillItems", ArrayList.class, UniversalAdapter.class);
+            fillBc.setAccessible(true);
+            ArrayList<UItem> ownerItems = new ArrayList<>();
+            fillBc.invoke(ownerBcFrag, ownerItems, null);
+            assertEquals("Announcements", ownerBcFrag.getSimpleActionBar().getTitle());
+            assertFalse("Open Announcements Channel (108) removed for Owner", ownerItems.stream().anyMatch(u -> u.id == 108));
+            assertFalse("External Telegram Community Link (105) removed for Owner", ownerItems.stream().anyMatch(u -> u.id == 105));
+            for (UItem u : ownerItems) {
+                String txt = u.text != null ? u.text.toString() : "";
+                assertFalse(txt.contains("Open Announcements Channel"));
+                assertFalse(txt.contains("External Telegram Community Link"));
+            }
+            ownerBcFrag.onFragmentDestroy();
         });
 
         EveUserProfile sylUser = new EveUserProfile(

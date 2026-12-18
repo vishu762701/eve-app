@@ -3,6 +3,7 @@ package org.telegram.ui.eve.admin;
 import static org.telegram.messenger.AndroidUtilities.dp;
 
 import android.app.Activity;
+import android.app.DatePickerDialog;
 import android.content.Context;
 import android.text.InputFilter;
 import android.text.InputType;
@@ -35,9 +36,11 @@ import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalRecyclerView;
 import org.telegram.ui.SettingsActivity;
+import org.telegram.ui.eve.auth.EveAuthManager;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Calendar;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -47,8 +50,8 @@ import java.util.Set;
 
 /**
  * Full-screen Admin Role & Permissions Editor modeled on Telegram's ChatRightsEditActivity.
- * Features grouped permissions (Content, People, Money, Communication, System), multi-line descriptions,
- * risky-right extra warnings, before-saving change diff dialog, and immutable Owner protection.
+ * Features Snapshot Role Presets, Owner toggle, Access Expiry, 1-tap Suspend/Resume,
+ * grouped permissions, risky-right extra warnings, and before-saving change diff dialog.
  */
 public class EveAdminRoleEditFragment extends BaseFragment {
 
@@ -59,7 +62,14 @@ public class EveAdminRoleEditFragment extends BaseFragment {
     private static final int ID_EMAIL_INPUT = 201;
     private static final int ID_TITLE_INPUT = 202;
     private static final int ID_ACCESS_PREVIEW = 205;
+    private static final int ID_PRESET_CONTENT = 210;
+    private static final int ID_PRESET_COMMUNITY = 211;
+    private static final int ID_PRESET_SUPPORT = 212;
+    private static final int ID_PRESET_FULL = 213;
+    private static final int ID_OWNER_TOGGLE = 220;
+    private static final int ID_EXPIRY_PICKER = 221;
     private static final int BASE_RIGHT_ID = 1000;
+    private static final int ID_SUSPEND_ADMIN = 9000;
     private static final int ID_REMOVE_ADMIN = 9001;
 
     private static final Set<String> RISKY_RIGHTS = new HashSet<>(Arrays.asList(
@@ -80,6 +90,11 @@ public class EveAdminRoleEditFragment extends BaseFragment {
     private final Set<String> initialRights = new HashSet<>();
     private final Set<String> selectedRights = new HashSet<>();
     private final List<String> orderedRightKeys = new ArrayList<>();
+    private boolean draftIsOwner;
+    private final boolean initialIsOwner;
+    private long draftExpiresAt;
+    private final long initialExpiresAt;
+    private String appliedPresetId = "";
     private UniversalRecyclerView listView;
     private LinearLayout emailRow;
     private EditTextBoldCursor emailInput;
@@ -108,6 +123,10 @@ public class EveAdminRoleEditFragment extends BaseFragment {
         this.existing = existing;
         this.prefilledEmail = prefilledEmail != null ? prefilledEmail.trim().toLowerCase(Locale.US) : null;
         this.onSaved = onSaved;
+        this.initialIsOwner = existing != null && existing.isOwner;
+        this.draftIsOwner = this.initialIsOwner;
+        this.initialExpiresAt = existing != null ? existing.expiresAt : 0L;
+        this.draftExpiresAt = this.initialExpiresAt;
         if (existing != null) {
             if (existing.isOwner) {
                 for (String r : EveAdminModels.ALL_RIGHTS) {
@@ -120,6 +139,14 @@ public class EveAdminRoleEditFragment extends BaseFragment {
             }
         }
         buildOrderedRightsGroups();
+    }
+
+    private boolean isCallerOwner() {
+        try {
+            return EveAdminConfig.isOwner(EveAuthManager.getInstance().getCachedProfile());
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     private void buildOrderedRightsGroups() {
@@ -189,7 +216,7 @@ public class EveAdminRoleEditFragment extends BaseFragment {
     }
 
     private boolean isReadOnlyOwner() {
-        return existing != null && existing.isOwner;
+        return existing != null && existing.isOwner && !isCallerOwner();
     }
 
     @Override
@@ -305,6 +332,9 @@ public class EveAdminRoleEditFragment extends BaseFragment {
         if (isReadOnlyOwner() || saving) {
             return false;
         }
+        if (draftIsOwner != initialIsOwner || draftExpiresAt != initialExpiresAt) {
+            return true;
+        }
         if (!selectedRights.equals(initialRights)) {
             return true;
         }
@@ -349,6 +379,21 @@ public class EveAdminRoleEditFragment extends BaseFragment {
 
         if (existing != null) {
             String displayName = !TextUtils.isEmpty(existing.name) ? existing.name : existing.customTitle;
+            String hdrBadge;
+            int hdrBadgeStyle;
+            if (existing.isSuspended) {
+                hdrBadge = "Suspended";
+                hdrBadgeStyle = EveAdminUiChrome.AvatarRowCell.BADGE_RED;
+            } else if (existing.isExpired) {
+                hdrBadge = "Expired";
+                hdrBadgeStyle = EveAdminUiChrome.AvatarRowCell.BADGE_NEUTRAL;
+            } else if (draftIsOwner) {
+                hdrBadge = "Owner";
+                hdrBadgeStyle = EveAdminUiChrome.AvatarRowCell.BADGE_PURPLE;
+            } else {
+                hdrBadge = !TextUtils.isEmpty(existing.customTitle) ? existing.customTitle : "Admin";
+                hdrBadgeStyle = EveAdminUiChrome.AvatarRowCell.BADGE_BLUE;
+            }
             items.add(EveAdminUiChrome.AvatarRowCell.Factory.of(
                     ID_HEADER,
                     existing,
@@ -359,21 +404,82 @@ public class EveAdminRoleEditFragment extends BaseFragment {
                             "",
                             "",
                             -1,
-                            existing.isOwner ? "Owner" : "Admin",
-                            existing.isOwner ? EveAdminUiChrome.AvatarRowCell.BADGE_PURPLE : EveAdminUiChrome.AvatarRowCell.BADGE_BLUE)));
-            items.add(UItem.asShadow(null));
+                            hdrBadge,
+                            hdrBadgeStyle)));
+            items.add(UItem.asShadow(existing.isSuspended
+                    ? "This administrator is currently suspended and blocked on every server request."
+                    : (existing.isExpired ? "This administrator's access window has expired." : null)));
         }
 
         if (isReadOnlyOwner()) {
-            items.add(UItem.asShadow("Built-in owner, cannot be changed or removed."));
+            items.add(UItem.asShadow("Owner privileges can only be modified by an active Owner."));
         } else if (existing == null) {
             items.add(UItem.asHeader("Administrator Details"));
             items.add(UItem.asCustom(ID_EMAIL_INPUT, emailRow));
             items.add(UItem.asCustom(ID_TITLE_INPUT, titleRow));
-            items.add(UItem.asShadow("Permissions start unchecked by default. Enable only what this admin needs."));
+            items.add(UItem.asShadow("Permissions start unchecked by default. Pick a preset or toggle individual rights."));
         } else {
             items.add(UItem.asHeader("Role Title"));
             items.add(UItem.asCustom(ID_TITLE_INPUT, titleRow));
+            items.add(UItem.asShadow(null));
+        }
+
+        if (!isReadOnlyOwner()) {
+            items.add(UItem.asHeader("Snapshot Role Presets"));
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_PRESET_CONTENT,
+                    IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
+                    R.drawable.msg_folders,
+                    "Content & Exam Manager",
+                    "Exams, questions, generated tests, syllabus & content",
+                    "content_exam_manager".equals(appliedPresetId) ? "Applied" : "Apply"));
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_PRESET_COMMUNITY,
+                    IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
+                    R.drawable.msg_send,
+                    "Community Manager",
+                    "Announcements, quizzes, moderation & content",
+                    "community_manager".equals(appliedPresetId) ? "Applied" : "Apply"));
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_PRESET_SUPPORT,
+                    IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
+                    R.drawable.msg_groups,
+                    "Support / Moderator",
+                    "Students directory, report moderation & analytics",
+                    "support_moderator".equals(appliedPresetId) ? "Applied" : "Apply"));
+            if (isCallerOwner()) {
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        ID_PRESET_FULL,
+                        IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
+                        R.drawable.msg_permissions,
+                        "Full Admin (Owner Only)",
+                        "All 13 administrative permissions",
+                        "full_admin".equals(appliedPresetId) ? "Applied" : "Apply"));
+            }
+            items.add(UItem.asShadow("Presets snapshot permissions into the toggles below — customize freely afterwards."));
+
+            items.add(UItem.asHeader("Access & Security"));
+            if (isCallerOwner()) {
+                items.add(UItem.asButtonCheck(
+                        ID_OWNER_TOGGLE,
+                        "Owner Role",
+                        "Full immutable rights and admin management")
+                        .setChecked(draftIsOwner));
+            }
+            if (!draftIsOwner) {
+                String expiryLabel = draftExpiresAt > 0L
+                        ? EveAdminUiChrome.formatDate(draftExpiresAt)
+                        : "Never";
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        ID_EXPIRY_PICKER,
+                        IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
+                        R.drawable.msg_calendar2,
+                        "Access Expiry",
+                        draftExpiresAt > 0L
+                                ? ("Auto-revokes on " + EveAdminUiChrome.formatDateTime(draftExpiresAt))
+                                : "Permanent until revoked or suspended",
+                        expiryLabel));
+            }
             items.add(UItem.asShadow(null));
         }
 
@@ -393,8 +499,8 @@ public class EveAdminRoleEditFragment extends BaseFragment {
         for (Map.Entry<String, String[]> group : groupedRightKeys().entrySet()) {
             items.add(UItem.asHeader(group.getKey()));
             for (String right : group.getValue()) {
-                boolean checked = isReadOnlyOwner() || selectedRights.contains(right);
-                boolean enabled = !isReadOnlyOwner() && !saving;
+                boolean checked = isReadOnlyOwner() || draftIsOwner || selectedRights.contains(right);
+                boolean enabled = !isReadOnlyOwner() && !draftIsOwner && !saving;
                 String title = labelForRight(right);
                 String desc = RISKY_RIGHTS.contains(right)
                         ? ("Sensitive permission \u2022 " + descriptionForRight(right))
@@ -408,17 +514,29 @@ public class EveAdminRoleEditFragment extends BaseFragment {
         }
 
         if (isReadOnlyOwner()) {
-            items.add(UItem.asShadow("Built-in owner, cannot be changed or removed."));
+            items.add(UItem.asShadow("Owner privileges cannot be changed by non-owner admins."));
             return;
         }
 
         items.add(UItem.asShadow("Admins can only grant permissions they personally hold."));
 
         if (existing != null) {
-            UItem removeBtn = UItem.asButton(ID_REMOVE_ADMIN, R.drawable.msg_delete, "Remove Admin");
-            removeBtn.red = true;
-            removeBtn.enabled = !saving;
-            items.add(removeBtn);
+            UItem suspBtn = UItem.asButton(
+                    ID_SUSPEND_ADMIN,
+                    existing.isSuspended ? R.drawable.msg_text_check : R.drawable.msg_block,
+                    existing.isSuspended ? "Resume Admin Access" : "Suspend Admin Access");
+            if (!existing.isSuspended) {
+                suspBtn.red = true;
+            }
+            suspBtn.enabled = !saving;
+            items.add(suspBtn);
+
+            if (!existing.isOwner) {
+                UItem removeBtn = UItem.asButton(ID_REMOVE_ADMIN, R.drawable.msg_delete, "Remove Admin");
+                removeBtn.red = true;
+                removeBtn.enabled = !saving;
+                items.add(removeBtn);
+            }
             items.add(UItem.asShadow(null));
         }
     }
@@ -504,15 +622,15 @@ public class EveAdminRoleEditFragment extends BaseFragment {
         if (rBroadcasts || rModerate) {
             modules++;
             if (rBroadcasts && rModerate) {
-                allowed.add("Broadcasts, Announcements Channel & Student Quizzes");
+                allowed.add("Announcements & Student Quizzes");
             } else if (rBroadcasts) {
-                allowed.add("Broadcasts & Announcements Channel");
+                allowed.add("Announcements");
             } else {
-                allowed.add("Student Quizzes (via Announcements & Quizzes)");
-                restricted.add("Broadcast Composer, History & Channel Settings");
+                allowed.add("Student Quizzes (via Announcements)");
+                restricted.add("Announcement Composer, History & Channel Settings");
             }
         } else {
-            restricted.add("Broadcasts, Channel & Quizzes");
+            restricted.add("Announcements & Quizzes");
         }
 
         if (rUsers) {
@@ -663,13 +781,61 @@ public class EveAdminRoleEditFragment extends BaseFragment {
         if (isReadOnlyOwner()) {
             return;
         }
+        if (item.id == ID_PRESET_CONTENT) {
+            applyPresetSnapshot("content_exam_manager", "Content & Exam Manager",
+                    EveAdminModels.RIGHT_MANAGE_EXAMS, EveAdminModels.RIGHT_MANAGE_QUESTIONS,
+                    EveAdminModels.RIGHT_MANAGE_GENERATED_TESTS, EveAdminModels.RIGHT_MANAGE_SYLLABUS,
+                    EveAdminModels.RIGHT_MANAGE_CONTENT);
+            return;
+        }
+        if (item.id == ID_PRESET_COMMUNITY) {
+            applyPresetSnapshot("community_manager", "Community Manager",
+                    EveAdminModels.RIGHT_SEND_BROADCASTS, EveAdminModels.RIGHT_MODERATE_FEEDBACK,
+                    EveAdminModels.RIGHT_MANAGE_CONTENT);
+            return;
+        }
+        if (item.id == ID_PRESET_SUPPORT) {
+            applyPresetSnapshot("support_moderator", "Support / Moderator",
+                    EveAdminModels.RIGHT_MANAGE_USERS, EveAdminModels.RIGHT_MODERATE_FEEDBACK,
+                    EveAdminModels.RIGHT_VIEW_ANALYTICS_LOGS);
+            return;
+        }
+        if (item.id == ID_PRESET_FULL) {
+            if (!isCallerOwner()) {
+                BulletinFactory.of(this).createErrorBulletin("Only an Owner can assign Full Admin.").show();
+                return;
+            }
+            applyPresetSnapshot("full_admin", "Full Admin", EveAdminModels.ALL_RIGHTS);
+            return;
+        }
+        if (item.id == ID_OWNER_TOGGLE && isCallerOwner()) {
+            if (!draftIsOwner) {
+                confirmGrantOwnerRole();
+            } else {
+                draftIsOwner = false;
+                updateList();
+            }
+            return;
+        }
+        if (item.id == ID_EXPIRY_PICKER && view != null) {
+            showExpiryPickerMenu(view);
+            return;
+        }
+        if (item.id == ID_SUSPEND_ADMIN && existing != null) {
+            confirmToggleSuspendAdmin();
+            return;
+        }
         if (item.id == ID_REMOVE_ADMIN && existing != null) {
             confirmRemoveAdmin();
+            return;
+        }
+        if (draftIsOwner) {
             return;
         }
         int idx = item.id - BASE_RIGHT_ID;
         if (idx >= 0 && idx < orderedRightKeys.size()) {
             final String right = orderedRightKeys.get(idx);
+            appliedPresetId = "";
             if (selectedRights.contains(right)) {
                 selectedRights.remove(right);
                 updateList();
@@ -680,6 +846,136 @@ public class EveAdminRoleEditFragment extends BaseFragment {
                 updateList();
             }
         }
+    }
+
+    private void applyPresetSnapshot(String presetId, String presetTitle, String... rights) {
+        selectedRights.clear();
+        if (rights != null) {
+            for (String r : rights) {
+                if (!TextUtils.isEmpty(r)) selectedRights.add(r);
+            }
+        }
+        draftIsOwner = false;
+        appliedPresetId = presetId != null ? presetId : "";
+        if (titleInput != null) {
+            titleInput.setText(presetTitle);
+        }
+        BulletinFactory.of(this).createSimpleBulletin(R.raw.contact_check, "Preset applied: " + presetTitle).show();
+        updateList();
+    }
+
+    private void confirmGrantOwnerRole() {
+        Activity act = getParentActivity();
+        if (act == null) {
+            draftIsOwner = true;
+            selectedRights.addAll(Arrays.asList(EveAdminModels.ALL_RIGHTS));
+            draftExpiresAt = 0L;
+            updateList();
+            return;
+        }
+        showDialog(new AlertDialog.Builder(act, getResourceProvider())
+                .setTitle("Grant Owner Role?")
+                .setMessage("Owners receive full immutable rights, never expire, and can manage all administrators.")
+                .setPositiveButton("Make Owner", (d, w) -> {
+                    draftIsOwner = true;
+                    draftExpiresAt = 0L;
+                    selectedRights.addAll(Arrays.asList(EveAdminModels.ALL_RIGHTS));
+                    if (titleInput != null) titleInput.setText("Owner");
+                    updateList();
+                })
+                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
+                .makeRed(AlertDialog.BUTTON_POSITIVE)
+                .create());
+    }
+
+    private void showExpiryPickerMenu(View anchor) {
+        org.telegram.ui.Components.ItemOptions opts = org.telegram.ui.Components.ItemOptions.makeOptions(this, anchor);
+        opts.add(R.drawable.msg_block, "Never Expires", () -> {
+            draftExpiresAt = 0L;
+            updateList();
+        });
+        opts.add(R.drawable.msg_recent, "7 Days from Now", () -> {
+            draftExpiresAt = System.currentTimeMillis() + 7L * 86_400_000L;
+            updateList();
+        });
+        opts.add(R.drawable.msg_calendar2, "30 Days from Now", () -> {
+            draftExpiresAt = System.currentTimeMillis() + 30L * 86_400_000L;
+            updateList();
+        });
+        opts.add(R.drawable.msg_calendar2, "Custom Date...", this::openCustomExpiryDatePicker);
+        opts.show();
+    }
+
+    private void openCustomExpiryDatePicker() {
+        Activity act = getParentActivity();
+        if (act == null) return;
+        Calendar cal = Calendar.getInstance();
+        if (draftExpiresAt > System.currentTimeMillis()) {
+            cal.setTimeInMillis(draftExpiresAt);
+        } else {
+            cal.add(Calendar.DAY_OF_MONTH, 7);
+        }
+        DatePickerDialog dlg = new DatePickerDialog(
+                act,
+                (picker, year, month, dayOfMonth) -> {
+                    Calendar target = Calendar.getInstance();
+                    target.set(year, month, dayOfMonth, 23, 59, 59);
+                    long ts = target.getTimeInMillis();
+                    if (ts <= System.currentTimeMillis()) {
+                        BulletinFactory.of(EveAdminRoleEditFragment.this).createErrorBulletin("Select a future date.").show();
+                        return;
+                    }
+                    draftExpiresAt = ts;
+                    updateList();
+                },
+                cal.get(Calendar.YEAR),
+                cal.get(Calendar.MONTH),
+                cal.get(Calendar.DAY_OF_MONTH));
+        dlg.getDatePicker().setMinDate(System.currentTimeMillis() + 3_600_000L);
+        showDialog(dlg);
+    }
+
+    private void confirmToggleSuspendAdmin() {
+        Activity act = getParentActivity();
+        if (act == null || existing == null) return;
+        final boolean targetSuspend = !existing.isSuspended;
+        AlertDialog.Builder suspBuilder = new AlertDialog.Builder(act, getResourceProvider())
+                .setTitle(targetSuspend ? "Suspend Admin?" : "Resume Admin?")
+                .setMessage(targetSuspend
+                        ? ("Immediately suspend " + existing.email + "? Every server request will fail until resumed.")
+                        : ("Restore admin privileges for " + existing.email + "?"))
+                .setPositiveButton(targetSuspend ? "Suspend" : "Resume", (d, w) -> {
+                    saving = true;
+                    updateList();
+                    EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
+                        @Override public void onSuccess(Void unused) {
+                            if (destroyed) return;
+                            saving = false;
+                            repo.invalidateCache();
+                            BulletinFactory.of(EveAdminRoleEditFragment.this).createSimpleBulletin(
+                                    R.raw.contact_check, targetSuspend ? "Admin suspended" : "Admin resumed").show();
+                            if (onSaved != null) onSaved.run();
+                            finishFragment();
+                        }
+
+                        @Override public void onError(String message, int httpStatus) {
+                            if (destroyed) return;
+                            saving = false;
+                            updateList();
+                            BulletinFactory.of(EveAdminRoleEditFragment.this).createErrorBulletin(
+                                    message != null ? message : "Suspend/resume failed.").show();
+                        }
+                    };
+                    repo.runWithAdminToken(cb, token -> {
+                        repo.setAdminSuspended(token, existing.email, targetSuspend, "");
+                        repo.postSuccess(cb, null);
+                    });
+                })
+                .setNegativeButton(LocaleController.getString(R.string.Cancel), null);
+        if (targetSuspend) {
+            suspBuilder.makeRed(AlertDialog.BUTTON_POSITIVE);
+        }
+        showDialog(suspBuilder.create());
     }
 
     private void confirmEnableRiskyRight(String right) {
@@ -814,11 +1110,16 @@ public class EveAdminRoleEditFragment extends BaseFragment {
                 }
             }
         };
+        final Boolean finalIsOwner = isCallerOwner() ? Boolean.valueOf(draftIsOwner) : null;
+        final long finalExpires = draftIsOwner ? 0L : draftExpiresAt;
+        final String finalPresetId = appliedPresetId;
         repo.runWithAdminToken(cb, token -> {
             if (existing == null) {
-                repo.addAdmin(token, email, rightsToSave, finalTitle);
+                repo.addAdmin(token, email, rightsToSave, finalTitle,
+                        finalIsOwner != null && finalIsOwner.booleanValue(), finalExpires, finalPresetId);
             } else {
-                repo.updateAdminRights(token, email, rightsToSave, finalTitle);
+                repo.updateAdminRights(token, email, rightsToSave, finalTitle,
+                        finalIsOwner, Long.valueOf(finalExpires), finalPresetId);
             }
             repo.postSuccess(cb, null);
         });

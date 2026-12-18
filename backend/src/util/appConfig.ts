@@ -278,6 +278,7 @@ export interface NormalizedAppConfig {
   ai_thinking_level: AiThinkingLevel;
   ai_timeout_ms: number;
   leaderboard_theme: LeaderboardTheme;
+  show_leaderboard_rank_delta: boolean;
   minSupportedVersionCode: number;
   latestVersionCode: number;
   updateUrl: string;
@@ -305,6 +306,7 @@ export interface NormalizedAppConfig {
   aiThinkingLevel: AiThinkingLevel;
   aiTimeoutMs: number;
   leaderboardTheme: LeaderboardTheme;
+  showLeaderboardRankDelta: boolean;
   updated_by?: string;
   updated_at?: number;
   updatedBy?: string;
@@ -458,6 +460,11 @@ export function normalizeAppConfigObject(
       ? Math.floor(rawTimeout)
       : DEFAULT_AI_TIMEOUT_MS;
   const leaderboardTheme = normalizeLeaderboardTheme(src.leaderboard_theme ?? src.leaderboardTheme);
+  const rankDeltaRaw =
+    src.show_leaderboard_rank_delta !== undefined
+      ? src.show_leaderboard_rank_delta
+      : src.showLeaderboardRankDelta;
+  const showLeaderboardRankDelta = rankDeltaRaw === undefined ? true : Boolean(rankDeltaRaw !== false);
 
   const updatedAtRaw = Number(rowMeta?.updated_at ?? src.updated_at ?? src.updatedAt ?? 0);
   const updatedAt = Number.isFinite(updatedAtRaw) && updatedAtRaw > 0 ? Math.floor(updatedAtRaw) : 0;
@@ -500,6 +507,7 @@ export function normalizeAppConfigObject(
     ai_thinking_level: aiThinkingLevel,
     ai_timeout_ms: aiTimeoutMs,
     leaderboard_theme: leaderboardTheme,
+    show_leaderboard_rank_delta: showLeaderboardRankDelta,
     minSupportedVersionCode: minVer,
     latestVersionCode: latestVer,
     updateUrl,
@@ -527,6 +535,7 @@ export function normalizeAppConfigObject(
     aiThinkingLevel,
     aiTimeoutMs,
     leaderboardTheme,
+    showLeaderboardRankDelta,
     updated_at: updatedAt,
     updated_by: updatedBy,
     updatedAt,
@@ -588,6 +597,8 @@ export function toPublicAppConfig(cfg: NormalizedAppConfig) {
     officialTelegramSupportUsername: cfg.officialTelegramSupportUsername,
     leaderboard_theme: cfg.leaderboardTheme,
     leaderboardTheme: cfg.leaderboardTheme,
+    show_leaderboard_rank_delta: cfg.showLeaderboardRankDelta,
+    showLeaderboardRankDelta: cfg.showLeaderboardRankDelta,
   };
 }
 

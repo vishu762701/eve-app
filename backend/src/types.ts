@@ -219,6 +219,10 @@ export interface NotificationRow {
   image_url?: string | null;
   media_key?: string | null;
   is_pinned?: number | null;
+  is_silent?: number | null;
+  pinned_until?: number | null;
+  room_msg_id?: number | null;
+  target_exam_id?: string | null;
 }
 
 export interface FeedbackMessageRow {
@@ -277,6 +281,10 @@ export interface PollRow {
   is_quiz?: number | null;
   correct_option_index?: number | null;
   explanation?: string | null;
+  room_msg_id?: number | null;
+  target_category?: string | null;
+  target_exam_id?: string | null;
+  is_silent?: number | null;
 }
 
 export interface GeneratedTestRow {
@@ -523,6 +531,7 @@ export interface EveRoomRow {
   avatar_url: string;
   avatar_emoji: string;
   pinned_msg_id: number;
+  pinned_until?: number;
   settings_json: string;
   slow_mode_seconds: number;
   default_permissions_json: string;
@@ -552,6 +561,10 @@ export interface EveRoomMessageRow {
   grouped_id: number;
   thread_top_msg_id: number;
   created_at: number;
+  target_category?: string;
+  target_exam_id?: string;
+  legacy_broadcast_id?: string;
+  legacy_poll_id?: string;
 }
 
 export interface EveRoomMemberRow {

@@ -15,6 +15,42 @@ import {
 
 export const leaderboardRoutes = new Hono<{ Bindings: Env; Variables: { user: AuthUser } }>();
 
+export type LeaderboardPeriod = "all_time" | "weekly" | "monthly";
+
+const DAY_MS = 86_400_000;
+const WEEK_MS = 7 * DAY_MS;
+const MONTH_MS = 30 * DAY_MS;
+
+export function normalizeLeaderboardPeriod(raw?: string | null): LeaderboardPeriod {
+  const clean = String(raw || "").trim().toLowerCase();
+  if (clean === "weekly" || clean === "week" || clean === "7d") return "weekly";
+  if (clean === "monthly" || clean === "month" || clean === "30d") return "monthly";
+  return "all_time";
+}
+
+export async function makeOpaqueLeaderboardId(
+  userId: string,
+  env?: Partial<Pick<Env, "STUDENT_JWT_SECRET" | "FIREBASE_PROJECT_ID">> | null
+): Promise<string> {
+  const cleanUid = String(userId || "").trim();
+  if (!cleanUid) return "";
+  const salt = String(env?.STUDENT_JWT_SECRET || env?.FIREBASE_PROJECT_ID || "eve-lb-public-id");
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(`${cleanUid}|${salt}`)
+  );
+  const bytes = new Uint8Array(digest);
+  let hex = "";
+  for (let i = 0; i < 8; i++) {
+    hex += bytes[i].toString(16).padStart(2, "0");
+  }
+  return `pub_${hex}`;
+}
+
+function getUtcDayKey(nowMs: number): string {
+  return new Date(nowMs).toISOString().slice(0, 10);
+}
+
 export const CUTOFF_CATEGORIES = ["General", "OBC", "EWS", "SC", "ST"] as const;
 export type CutoffCategory = (typeof CUTOFF_CATEGORIES)[number];
 
@@ -173,6 +209,11 @@ interface OverallRankSummary {
   totalParticipants: number;
   score: number;
   total: number;
+  rankDelta?: number | null;
+  nextRankScoreGap?: number | null;
+  nextRankTargetRank?: number | null;
+  nextRankScore?: number | null;
+  publicId?: string;
 }
 
 interface ExamPublicStatsBase {
@@ -185,18 +226,253 @@ interface ExamPublicStatsBase {
   dynamicCutoffs: Record<string, number>;
   manualCutoffs: Record<string, number>;
   cutoffSource: "none" | "auto" | "manual" | "mixed";
+  showRankDelta: boolean;
 }
 
 interface CachedOverallLeaderboardPublic {
   data: Array<Record<string, any>>;
   theme: LeaderboardTheme;
   totalParticipants: number;
+  showRankDelta: boolean;
+  rawScoresByRank?: number[];
+  prevRankByUid?: Record<string, number>;
 }
 
 interface CachedExamLeaderboardPublic {
   data: Array<Record<string, any>>;
   theme: LeaderboardTheme;
   publicStats: ExamPublicStatsBase;
+  rawScoresByRank?: number[];
+  prevRankByUid?: Record<string, number>;
+}
+
+interface WindowedRankedRow {
+  userId: string;
+  displayName: string;
+  examId: string;
+  examName: string;
+  score: number;
+  total: number;
+  accuracy: number;
+  timestamp: number;
+  timeTakenSeconds: number;
+  testsTaken?: number;
+}
+
+async function queryWindowedRankedRows(
+  db: D1Database,
+  examId: string,
+  minTimestampInclusive: number,
+  maxTimestampExclusive: number | null = null
+): Promise<WindowedRankedRow[]> {
+  const isOverall = examId === "overall";
+  const hasMax = maxTimestampExclusive !== null;
+  const maxClause = hasMax ? " AND timestamp < ?" : "";
+  try {
+    if (isOverall) {
+      const binds: any[] = [minTimestampInclusive, ...(hasMax ? [maxTimestampExclusive] : [])];
+      const { results } = await db
+        .prepare(
+          `SELECT a.user_id,
+                  COALESCE(NULLIF(NULLIF(MAX(a.display_name), ''), 'Student'), NULLIF(MAX(u.display_name), ''), 'Student') AS display_name,
+                  ROUND(SUM(a.score), 2) AS score,
+                  SUM(a.total) AS total,
+                  SUM(a.correct) AS total_correct,
+                  COUNT(*) AS tests_taken,
+                  MAX(a.timestamp) AS timestamp
+           FROM attempts a
+           LEFT JOIN users u ON u.id = a.user_id
+           WHERE COALESCE(a.counted, 1) = 1
+             AND a.timestamp >= ?${maxClause.replace(/timestamp/g, "a.timestamp")}
+           GROUP BY a.user_id`
+        )
+        .bind(...binds)
+        .all<{
+          user_id: string;
+          display_name: string;
+          score: number;
+          total: number;
+          total_correct: number;
+          tests_taken: number;
+          timestamp: number;
+        }>();
+
+      const rows: WindowedRankedRow[] = (results || []).map((r) => {
+        const tot = Number(r.total || 0);
+        const corr = Number(r.total_correct || 0);
+        return {
+          userId: String(r.user_id || ""),
+          displayName: String(r.display_name || "Student"),
+          examId: "overall",
+          examName: "Overall",
+          score: Number(r.score || 0),
+          total: tot,
+          accuracy: tot > 0 ? Math.round((corr * 100) / tot) : 0,
+          timestamp: Number(r.timestamp || 0),
+          timeTakenSeconds: 0,
+          testsTaken: Number(r.tests_taken || 0),
+        };
+      });
+      rows.sort((a, b) => {
+        if (b.score !== a.score) return b.score - a.score;
+        if (b.accuracy !== a.accuracy) return b.accuracy - a.accuracy;
+        return a.timestamp - b.timestamp;
+      });
+      return rows;
+    }
+
+    const binds: any[] = [examId, minTimestampInclusive, ...(hasMax ? [maxTimestampExclusive] : [])];
+    const { results } = await db
+      .prepare(
+        `SELECT a.user_id, a.exam_id, a.exam_name,
+                COALESCE(NULLIF(NULLIF(a.display_name, ''), 'Student'), NULLIF(u.display_name, ''), 'Student') AS display_name,
+                a.score, a.total, a.correct,
+                COALESCE(a.time_taken_seconds, 0) AS time_taken_seconds, a.timestamp
+         FROM attempts a
+         LEFT JOIN users u ON u.id = a.user_id
+         WHERE a.exam_id = ?
+           AND COALESCE(a.counted, 1) = 1
+           AND a.timestamp >= ?${maxClause.replace(/timestamp/g, "a.timestamp")}`
+      )
+      .bind(...binds)
+      .all<{
+        user_id: string;
+        exam_id: string;
+        exam_name: string;
+        display_name: string;
+        score: number;
+        total: number;
+        correct: number;
+        time_taken_seconds: number;
+        timestamp: number;
+      }>();
+
+    const bestByUser = new Map<string, WindowedRankedRow>();
+    for (const r of results || []) {
+      const uid = String(r.user_id || "");
+      if (!uid) continue;
+      const tot = Number(r.total || 0);
+      const acc = tot > 0 ? Math.round((Number(r.correct || 0) * 100) / tot) : 0;
+      const candidate: WindowedRankedRow = {
+        userId: uid,
+        displayName: String(r.display_name || "Student"),
+        examId: String(r.exam_id || examId),
+        examName: String(r.exam_name || "Mock Test"),
+        score: Number(r.score || 0),
+        total: tot,
+        accuracy: acc,
+        timestamp: Number(r.timestamp || 0),
+        timeTakenSeconds: Number(r.time_taken_seconds || 0),
+      };
+      const prev = bestByUser.get(uid);
+      if (
+        !prev ||
+        candidate.score > prev.score ||
+        (candidate.score === prev.score &&
+          ((prev.timeTakenSeconds === 0 && candidate.timeTakenSeconds > 0 ? false : candidate.timeTakenSeconds < prev.timeTakenSeconds) ||
+            (candidate.timeTakenSeconds === prev.timeTakenSeconds && candidate.timestamp < prev.timestamp)))
+      ) {
+        bestByUser.set(uid, candidate);
+      }
+    }
+    const rows = Array.from(bestByUser.values());
+    rows.sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      if (a.timeTakenSeconds !== b.timeTakenSeconds) return a.timeTakenSeconds - b.timeTakenSeconds;
+      return a.timestamp - b.timestamp;
+    });
+    return rows;
+  } catch {
+    return [];
+  }
+}
+
+async function resolvePreviousRankMap(
+  db: D1Database,
+  scopeKey: string,
+  period: LeaderboardPeriod,
+  nowMs: number
+): Promise<Map<string, number>> {
+  const prevMap = new Map<string, number>();
+  const todayDay = getUtcDayKey(nowMs);
+  try {
+    const snapDayRow = await db
+      .prepare(
+        `SELECT snapshot_day
+         FROM leaderboard_rank_snapshots
+         WHERE scope_key = ? AND period = ? AND snapshot_day != ?
+         ORDER BY updated_at DESC, snapshot_day DESC
+         LIMIT 1`
+      )
+      .bind(scopeKey, period, todayDay)
+      .first<{ snapshot_day?: string }>();
+    if (snapDayRow?.snapshot_day) {
+      const { results } = await db
+        .prepare(
+          "SELECT user_id, rank FROM leaderboard_rank_snapshots WHERE scope_key = ? AND period = ? AND snapshot_day = ?"
+        )
+        .bind(scopeKey, period, snapDayRow.snapshot_day)
+        .all<{ user_id: string; rank: number }>();
+      for (const r of results || []) {
+        if (r.user_id && Number(r.rank) > 0) {
+          prevMap.set(String(r.user_id), Number(r.rank));
+        }
+      }
+      if (prevMap.size > 0) return prevMap;
+    }
+  } catch {
+    // Snapshot table optional in minimal pre-0055 fixtures
+  }
+
+  let prevStart = 0;
+  let prevEnd = nowMs - DAY_MS;
+  if (period === "weekly") {
+    prevStart = nowMs - 2 * WEEK_MS;
+    prevEnd = nowMs - WEEK_MS;
+  } else if (period === "monthly") {
+    prevStart = nowMs - 2 * MONTH_MS;
+    prevEnd = nowMs - MONTH_MS;
+  }
+  const prevRows = await queryWindowedRankedRows(db, scopeKey, prevStart, prevEnd);
+  for (let i = 0; i < prevRows.length; i++) {
+    prevMap.set(prevRows[i].userId, i + 1);
+  }
+  return prevMap;
+}
+
+async function persistSnapshotAndPublicIdsBestEffort(
+  db: D1Database,
+  scopeKey: string,
+  period: LeaderboardPeriod,
+  entries: Array<{ rawUserId: string; publicId: string; rank: number; score: number }>,
+  nowMs: number
+): Promise<void> {
+  if (entries.length === 0) return;
+  const todayDay = getUtcDayKey(nowMs);
+  try {
+    const slice = entries.slice(0, 100);
+    const stmts: D1PreparedStatement[] = [];
+    for (const item of slice) {
+      if (!item.rawUserId || !item.publicId) continue;
+      stmts.push(
+        db
+          .prepare(
+            "INSERT INTO leaderboard_public_ids (public_id, user_id, created_at) VALUES (?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET public_id = excluded.public_id"
+          )
+          .bind(item.publicId, item.rawUserId, nowMs),
+        db
+          .prepare(
+            "INSERT OR IGNORE INTO leaderboard_rank_snapshots (scope_key, period, snapshot_day, user_id, rank, score, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
+          )
+          .bind(scopeKey, period, todayDay, item.rawUserId, item.rank, item.score, nowMs)
+      );
+    }
+    if (stmts.length > 0) {
+      await db.batch(stmts);
+    }
+  } catch {
+    // Best-effort snapshot/id mapping; never fail leaderboard reads on read-replica or pre-0055 fixtures
+  }
 }
 
 function parseManualCutoffsJson(rawCutoffsStr: string | null | undefined): Record<string, number> {
@@ -237,7 +513,8 @@ async function fetchCutoffScoreRows(
 function buildExamPublicStatsBase(
   agg: { participants?: number; topperScore?: number | null; avgScore?: number | null } | undefined,
   cutoffScoreRows: Array<{ score: number; total?: number | null; studentCategory?: string | null }>,
-  rawCutoffsStr: string | null | undefined
+  rawCutoffsStr: string | null | undefined,
+  showRankDelta: boolean = true
 ): ExamPublicStatsBase {
   const participants = Number(agg?.participants || 0);
   const topperScore = agg?.topperScore !== null && agg?.topperScore !== undefined ? Number(agg.topperScore) : 0;
@@ -255,6 +532,7 @@ function buildExamPublicStatsBase(
     dynamicCutoffs: cutoffInfo.dynamicCutoffs,
     manualCutoffs: cutoffInfo.manualCutoffs,
     cutoffSource: cutoffInfo.cutoffSource,
+    showRankDelta,
   };
 }
 
@@ -262,7 +540,13 @@ async function resolveOverallUserRank(
   db: D1Database,
   userId: string,
   knownTotalParticipants?: number
-): Promise<{ myRank: OverallRankSummary | null; totalParticipants: number }> {
+): Promise<{
+  myRank: OverallRankSummary | null;
+  totalParticipants: number;
+  nextRankScoreGap: number | null;
+  nextRankTargetRank: number | null;
+  nextRankScore: number | null;
+}> {
   const myStmt = db
     .prepare("SELECT score, total, accuracy, timestamp FROM overall_leaderboard WHERE user_id = ?")
     .bind(userId);
@@ -279,7 +563,13 @@ async function resolveOverallUserRank(
   }
 
   if (!myDoc) {
-    return { myRank: null, totalParticipants };
+    return {
+      myRank: null,
+      totalParticipants,
+      nextRankScoreGap: null,
+      nextRankTargetRank: null,
+      nextRankScore: null,
+    };
   }
 
   const myAccuracy = myDoc.accuracy || 0;
@@ -294,13 +584,38 @@ async function resolveOverallUserRank(
     .first<{ count: number }>();
 
   const rank = (higher?.count || 0) + 1;
+  let nextRankScoreGap: number | null = 0;
+  let nextRankTargetRank: number | null = 1;
+  let nextRankScore: number | null = Number(myDoc.score || 0);
+  if (rank > 1) {
+    nextRankTargetRank = rank - 1;
+    const above = await db
+      .prepare(
+        "SELECT score FROM overall_leaderboard ORDER BY score DESC, accuracy DESC, timestamp ASC LIMIT 1 OFFSET ?"
+      )
+      .bind(rank - 2)
+      .first<{ score: number }>();
+    if (above && typeof above.score === "number") {
+      nextRankScore = Number(above.score);
+      nextRankScoreGap = Math.max(0, Math.round((nextRankScore - Number(myDoc.score || 0)) * 100) / 100);
+    } else {
+      nextRankScore = null;
+      nextRankScoreGap = null;
+    }
+  }
   return {
     totalParticipants: Math.max(1, totalParticipants),
+    nextRankScoreGap,
+    nextRankTargetRank,
+    nextRankScore,
     myRank: {
       rank,
       totalParticipants: Math.max(1, totalParticipants),
       score: myDoc.score,
       total: myDoc.total,
+      nextRankScoreGap,
+      nextRankTargetRank,
+      nextRankScore,
     },
   };
 }
@@ -316,6 +631,9 @@ async function resolveExamUserRank(
   myScore: number | null;
   myTimeSeconds: number | null;
   myPercentile: number | null;
+  nextRankScoreGap: number | null;
+  nextRankTargetRank: number | null;
+  nextRankScore: number | null;
 }> {
   const myDoc =
     prefetchedMyDoc !== undefined
@@ -326,7 +644,15 @@ async function resolveExamUserRank(
           .first<{ score: number; time_taken_seconds: number; timestamp: number }>();
 
   if (!myDoc) {
-    return { myRank: null, myScore: null, myTimeSeconds: null, myPercentile: null };
+    return {
+      myRank: null,
+      myScore: null,
+      myTimeSeconds: null,
+      myPercentile: null,
+      nextRankScoreGap: null,
+      nextRankTargetRank: null,
+      nextRankScore: null,
+    };
   }
 
   const myTime = myDoc.time_taken_seconds || 0;
@@ -348,32 +674,219 @@ async function resolveExamUserRank(
       ? 100
       : Math.round((((effectiveParticipants - myRank) / (effectiveParticipants - 1)) * 100) * 10) / 10;
 
+  let nextRankScoreGap: number | null = 0;
+  let nextRankTargetRank: number | null = 1;
+  let nextRankScore: number | null = Number(myDoc.score || 0);
+  if (myRank > 1) {
+    nextRankTargetRank = myRank - 1;
+    const above = await db
+      .prepare(
+        "SELECT score FROM leaderboard WHERE exam_id = ? ORDER BY score DESC, time_taken_seconds ASC, timestamp ASC LIMIT 1 OFFSET ?"
+      )
+      .bind(examId, myRank - 2)
+      .first<{ score: number }>();
+    if (above && typeof above.score === "number") {
+      nextRankScore = Number(above.score);
+      nextRankScoreGap = Math.max(0, Math.round((nextRankScore - Number(myDoc.score || 0)) * 100) / 100);
+    } else {
+      nextRankScore = null;
+      nextRankScoreGap = null;
+    }
+  }
+
   return {
     myRank,
     myScore: myDoc.score,
     myTimeSeconds: myTime,
     myPercentile,
+    nextRankScoreGap,
+    nextRankTargetRank,
+    nextRankScore,
   };
 }
 
-// GET /api/leaderboard - Top scorers for an exam or overall (optionally with stats & myRank in 1 call)
+// GET /api/leaderboard - Top scorers for an exam or overall (All-Time / Weekly / Monthly, rankDelta, opaque IDs)
 leaderboardRoutes.get("/", async (c) => {
   const examId = c.req.query("examId") || "overall";
+  const period = normalizeLeaderboardPeriod(c.req.query("period"));
   const limit = Math.min(100, Math.max(1, parseInt(c.req.query("limit") || "50", 10)));
   const includeStatsRaw = String(c.req.query("includeStats") || "").trim().toLowerCase();
   const includeStats = includeStatsRaw === "1" || includeStatsRaw === "true";
 
-  if (!includeStats) {
+  if (!includeStats && period === "all_time") {
     const cached = await matchStudentEdgeCache(c, undefined, { allowPublicAdminRead: true });
     if (cached) return cached;
   }
 
   const db = getReadDb(c.env.DB);
+  const writeDb = c.env.DB;
   const user = c.get("user");
+  const now = Date.now();
+  const selfPublicId = user?.uid ? await makeOpaqueLeaderboardId(user.uid, c.env) : "";
+
+  if (period !== "all_time") {
+    const windowStart = period === "weekly" ? now - WEEK_MS : now - MONTH_MS;
+    const baseExamId = examId.includes("__") ? examId.split("__")[0] : examId;
+    const [appConfig, examMeta, rankedAll, prevRankMap] = await Promise.all([
+      readAppConfig(db).catch(() => null),
+      examId !== "overall" && baseExamId
+        ? db
+            .prepare("SELECT leaderboard_theme, cutoffs_json FROM exams WHERE id = ?")
+            .bind(baseExamId)
+            .first<{ leaderboard_theme?: string | null; cutoffs_json?: string | null }>()
+            .catch(() => null)
+        : Promise.resolve(null),
+      queryWindowedRankedRows(db, examId, windowStart, null),
+      resolvePreviousRankMap(db, examId, period, now),
+    ]);
+    const showRankDelta = appConfig ? appConfig.showLeaderboardRankDelta : true;
+    const globalTheme = appConfig ? appConfig.leaderboardTheme : EMPTY_LEADERBOARD_THEME;
+    const theme =
+      examId === "overall"
+        ? globalTheme
+        : resolveLeaderboardTheme(examMeta?.leaderboard_theme, globalTheme);
+
+    const snapshotInputs: Array<{ rawUserId: string; publicId: string; rank: number; score: number }> = [];
+    const list: Array<Record<string, any>> = [];
+    for (let i = 0; i < rankedAll.length && i < limit; i++) {
+      const r = rankedAll[i];
+      const rank = i + 1;
+      const publicId = await makeOpaqueLeaderboardId(r.userId, c.env);
+      const prevRank = prevRankMap.get(r.userId);
+      const rankDelta = showRankDelta && prevRank !== undefined ? prevRank - rank : null;
+      snapshotInputs.push({ rawUserId: r.userId, publicId, rank, score: r.score });
+      list.push({
+        userId: publicId,
+        publicId,
+        rank,
+        examId: r.examId,
+        examName: r.examName,
+        displayName: r.displayName,
+        score: r.score,
+        total: r.total,
+        accuracy: r.accuracy,
+        timestamp: r.timestamp,
+        timeTakenSeconds: r.timeTakenSeconds,
+        rankDelta,
+      });
+    }
+
+    await persistSnapshotAndPublicIdsBestEffort(writeDb, examId, period, snapshotInputs, now);
+
+    const participants = rankedAll.length;
+    const myIdx = user?.uid ? rankedAll.findIndex((r) => r.userId === user.uid) : -1;
+    const myRow = myIdx >= 0 ? rankedAll[myIdx] : null;
+    const myRankNum = myIdx >= 0 ? myIdx + 1 : null;
+    const myPrevRank = user?.uid ? prevRankMap.get(user.uid) : undefined;
+    const myRankDelta =
+      showRankDelta && myRankNum !== null && myPrevRank !== undefined ? myPrevRank - myRankNum : null;
+    let nextRankScoreGap: number | null = null;
+    let nextRankTargetRank: number | null = null;
+    let nextRankScore: number | null = null;
+    if (myRankNum !== null && myRow !== null) {
+      if (myRankNum === 1) {
+        nextRankScoreGap = 0;
+        nextRankTargetRank = 1;
+        nextRankScore = myRow.score;
+      } else {
+        const above = rankedAll[myRankNum - 2];
+        nextRankTargetRank = myRankNum - 1;
+        nextRankScore = above ? above.score : null;
+        nextRankScoreGap = above ? Math.max(0, Math.round((above.score - myRow.score) * 100) / 100) : null;
+      }
+    }
+
+    const topperScore = rankedAll.length > 0 ? rankedAll[0].score : 0;
+    const avgScore =
+      rankedAll.length > 0
+        ? Math.round((rankedAll.reduce((acc, r) => acc + r.score, 0) / rankedAll.length) * 10) / 10
+        : 0;
+    const myPercentile =
+      myRankNum === null
+        ? null
+        : participants <= 1
+          ? 100
+          : Math.round((((participants - myRankNum) / (participants - 1)) * 100) * 10) / 10;
+
+    c.header("Cache-Control", "no-store");
+    if (examId === "overall") {
+      const myRankObj: OverallRankSummary | null =
+        myRankNum !== null && myRow
+          ? {
+              rank: myRankNum,
+              totalParticipants: Math.max(1, participants),
+              score: myRow.score,
+              total: myRow.total,
+              rankDelta: myRankDelta,
+              nextRankScoreGap,
+              nextRankTargetRank,
+              nextRankScore,
+              publicId: selfPublicId,
+            }
+          : null;
+      return c.json({
+        success: true,
+        period,
+        showRankDelta,
+        selfPublicId,
+        data: list,
+        theme,
+        myRank: myRankObj,
+        stats: {
+          participants,
+          topperScore,
+          averageScore: avgScore,
+          myRank: myRankNum,
+          myScore: myRow ? myRow.score : null,
+          myTimeSeconds: myRow ? myRow.timeTakenSeconds : null,
+          myPercentile,
+          myRankDelta,
+          rankDelta: myRankDelta,
+          nextRankScoreGap,
+          nextRankTargetRank,
+          nextRankScore,
+          selfPublicId,
+          showRankDelta,
+          rank: myRankNum,
+          totalParticipants: participants,
+          score: myRow ? myRow.score : null,
+          total: myRow ? myRow.total : null,
+        },
+      });
+    }
+
+    const cutoffRows = rankedAll.map((r) => ({ score: r.score, total: r.total }));
+    const publicStats = buildExamPublicStatsBase(
+      { participants, topperScore, avgScore },
+      cutoffRows,
+      examMeta?.cutoffs_json,
+      showRankDelta
+    );
+    return c.json({
+      success: true,
+      period,
+      showRankDelta,
+      selfPublicId,
+      data: list,
+      theme,
+      stats: {
+        ...publicStats,
+        myRank: myRankNum,
+        myScore: myRow ? myRow.score : null,
+        myTimeSeconds: myRow ? myRow.timeTakenSeconds : null,
+        myPercentile,
+        myRankDelta,
+        nextRankScoreGap,
+        nextRankTargetRank,
+        nextRankScore,
+        selfPublicId,
+      },
+    });
+  }
 
   if (examId === "overall") {
     if (!includeStats) {
-      const [appConfig, { results }] = await Promise.all([
+      const [appConfig, { results }, prevRankMap] = await Promise.all([
         readAppConfig(db).catch(() => null),
         db
           .prepare(
@@ -381,33 +894,49 @@ leaderboardRoutes.get("/", async (c) => {
           )
           .bind(limit)
           .all<OverallLeaderboardRow>(),
+        resolvePreviousRankMap(db, "overall", "all_time", now),
       ]);
+      const showRankDelta = appConfig ? appConfig.showLeaderboardRankDelta : true;
       const globalTheme = appConfig ? appConfig.leaderboardTheme : EMPTY_LEADERBOARD_THEME;
-      const list = (results || []).map((r) => ({
-        userId: r.user_id,
-        examId: "overall",
-        examName: "Overall",
-        displayName: r.display_name || "Student",
-        score: r.score,
-        total: r.total,
-        timestamp: r.timestamp,
-        accuracy: r.accuracy || 0,
-        timeTakenSeconds: 0,
-      }));
+      const snapshotInputs: Array<{ rawUserId: string; publicId: string; rank: number; score: number }> = [];
+      const list = await Promise.all(
+        (results || []).map(async (r, i) => {
+          const rank = i + 1;
+          const publicId = await makeOpaqueLeaderboardId(r.user_id, c.env);
+          const prevRank = prevRankMap.get(r.user_id);
+          const rankDelta = showRankDelta && prevRank !== undefined ? prevRank - rank : null;
+          snapshotInputs.push({ rawUserId: r.user_id, publicId, rank, score: r.score });
+          return {
+            userId: publicId,
+            publicId,
+            rank,
+            examId: "overall",
+            examName: "Overall",
+            displayName: r.display_name || "Student",
+            score: r.score,
+            total: r.total,
+            timestamp: r.timestamp,
+            accuracy: r.accuracy || 0,
+            timeTakenSeconds: 0,
+            rankDelta,
+          };
+        })
+      );
+      await persistSnapshotAndPublicIdsBestEffort(writeDb, "overall", "all_time", snapshotInputs, now);
       return storeStudentEdgeCache(
         c,
-        c.json({ success: true, data: list, theme: globalTheme }),
+        c.json({ success: true, period: "all_time", showRankDelta, data: list, theme: globalTheme }),
         undefined,
         { allowPublicAdminRead: true }
       );
     }
 
-    const publicCacheKey = `https://eve-edge-cache.internal/api/leaderboard?examId=overall&limit=${limit}&publicStats=1`;
+    const publicCacheKey = `https://eve-edge-cache.internal/api/leaderboard?examId=overall&period=all_time&limit=${limit}&publicStats=1`;
     let publicPayload = await matchPublicJsonCache<CachedOverallLeaderboardPublic>(c, publicCacheKey);
     const cacheStatus = publicPayload ? "HIT" : "MISS";
 
     if (!publicPayload) {
-      const [appConfig, topRows, totalRows] = await Promise.all([
+      const [appConfig, topRows, totalRows, prevRankMap] = await Promise.all([
         readAppConfig(db).catch(() => null),
         db
           .prepare(
@@ -416,28 +945,48 @@ leaderboardRoutes.get("/", async (c) => {
           .bind(limit)
           .all<OverallLeaderboardRow>(),
         db.prepare("SELECT COUNT(*) as count FROM overall_leaderboard").first<{ count: number }>(),
+        resolvePreviousRankMap(db, "overall", "all_time", now),
       ]);
+      const showRankDelta = appConfig ? appConfig.showLeaderboardRankDelta : true;
       const globalTheme = appConfig ? appConfig.leaderboardTheme : EMPTY_LEADERBOARD_THEME;
-      const list = (topRows.results || []).map((r) => ({
-        userId: r.user_id,
-        examId: "overall",
-        examName: "Overall",
-        displayName: r.display_name || "Student",
-        score: r.score,
-        total: r.total,
-        timestamp: r.timestamp,
-        accuracy: r.accuracy || 0,
-        timeTakenSeconds: 0,
-      }));
+      const snapshotInputs: Array<{ rawUserId: string; publicId: string; rank: number; score: number }> = [];
+      const list = await Promise.all(
+        (topRows.results || []).map(async (r, i) => {
+          const rank = i + 1;
+          const publicId = await makeOpaqueLeaderboardId(r.user_id, c.env);
+          const prevRank = prevRankMap.get(r.user_id);
+          const rankDelta = showRankDelta && prevRank !== undefined ? prevRank - rank : null;
+          snapshotInputs.push({ rawUserId: r.user_id, publicId, rank, score: r.score });
+          return {
+            userId: publicId,
+            publicId,
+            rank,
+            examId: "overall",
+            examName: "Overall",
+            displayName: r.display_name || "Student",
+            score: r.score,
+            total: r.total,
+            timestamp: r.timestamp,
+            accuracy: r.accuracy || 0,
+            timeTakenSeconds: 0,
+            rankDelta,
+          };
+        })
+      );
+      await persistSnapshotAndPublicIdsBestEffort(writeDb, "overall", "all_time", snapshotInputs, now);
+      const prevRankObj: Record<string, number> = {};
+      for (const [k, v] of prevRankMap.entries()) prevRankObj[k] = v;
       publicPayload = {
         data: list,
         theme: globalTheme,
         totalParticipants: Number(totalRows?.count || list.length),
+        showRankDelta,
+        prevRankByUid: prevRankObj,
       };
       await storePublicJsonCache(c, publicCacheKey, publicPayload);
     }
 
-    const { myRank, totalParticipants } = await resolveOverallUserRank(
+    const { myRank, totalParticipants, nextRankScoreGap, nextRankTargetRank, nextRankScore } = await resolveOverallUserRank(
       db,
       user.uid,
       publicPayload.totalParticipants
@@ -450,11 +999,23 @@ leaderboardRoutes.get("/", async (c) => {
         : effectiveParticipants <= 1
         ? 100
         : Math.round((((effectiveParticipants - myRank.rank) / (effectiveParticipants - 1)) * 100) * 10) / 10;
+    const prevRankSelf = publicPayload.prevRankByUid?.[user.uid];
+    const myRankDelta =
+      publicPayload.showRankDelta && myRank != null && prevRankSelf !== undefined
+        ? prevRankSelf - myRank.rank
+        : null;
+    if (myRank) {
+      myRank.rankDelta = myRankDelta;
+      myRank.publicId = selfPublicId;
+    }
 
     c.header("Cache-Control", "no-store");
     c.header("X-Eve-Edge-Cache", cacheStatus);
     return c.json({
       success: true,
+      period: "all_time",
+      showRankDelta: publicPayload.showRankDelta,
+      selfPublicId,
       data: publicPayload.data,
       theme: publicPayload.theme,
       myRank,
@@ -466,6 +1027,12 @@ leaderboardRoutes.get("/", async (c) => {
         myScore: myRank ? myRank.score : null,
         myTimeSeconds: null,
         myPercentile,
+        myRankDelta,
+        nextRankScoreGap,
+        nextRankTargetRank,
+        nextRankScore,
+        selfPublicId,
+        showRankDelta: publicPayload.showRankDelta,
         rank: myRank ? myRank.rank : null,
         totalParticipants: effectiveParticipants,
         score: myRank ? myRank.score : null,
@@ -476,7 +1043,7 @@ leaderboardRoutes.get("/", async (c) => {
 
   const baseExamId = examId.includes("__") ? examId.split("__")[0] : examId;
   if (!includeStats) {
-    const [appConfig, { results }, examThemeRow] = await Promise.all([
+    const [appConfig, { results }, examThemeRow, prevRankMap] = await Promise.all([
       readAppConfig(db).catch(() => null),
       db
         .prepare(
@@ -491,34 +1058,50 @@ leaderboardRoutes.get("/", async (c) => {
             .first<{ leaderboard_theme?: string | null }>()
             .catch(() => null)
         : Promise.resolve(null),
+      resolvePreviousRankMap(db, examId, "all_time", now),
     ]);
+    const showRankDelta = appConfig ? appConfig.showLeaderboardRankDelta : true;
     const globalTheme = appConfig ? appConfig.leaderboardTheme : EMPTY_LEADERBOARD_THEME;
-    const list = (results || []).map((r) => ({
-      userId: r.user_id,
-      examId: r.exam_id,
-      examName: r.exam_name,
-      displayName: r.display_name || "Student",
-      score: r.score,
-      total: r.total,
-      timestamp: r.timestamp,
-      timeTakenSeconds: r.time_taken_seconds || 0,
-    }));
+    const snapshotInputs: Array<{ rawUserId: string; publicId: string; rank: number; score: number }> = [];
+    const list = await Promise.all(
+      (results || []).map(async (r, i) => {
+        const rank = i + 1;
+        const publicId = await makeOpaqueLeaderboardId(r.user_id, c.env);
+        const prevRank = prevRankMap.get(r.user_id);
+        const rankDelta = showRankDelta && prevRank !== undefined ? prevRank - rank : null;
+        snapshotInputs.push({ rawUserId: r.user_id, publicId, rank, score: r.score });
+        return {
+          userId: publicId,
+          publicId,
+          rank,
+          examId: r.exam_id,
+          examName: r.exam_name,
+          displayName: r.display_name || "Student",
+          score: r.score,
+          total: r.total,
+          timestamp: r.timestamp,
+          timeTakenSeconds: r.time_taken_seconds || 0,
+          rankDelta,
+        };
+      })
+    );
+    await persistSnapshotAndPublicIdsBestEffort(writeDb, examId, "all_time", snapshotInputs, now);
     const theme = resolveLeaderboardTheme(examThemeRow?.leaderboard_theme, globalTheme);
     return storeStudentEdgeCache(
       c,
-      c.json({ success: true, data: list, theme }),
+      c.json({ success: true, period: "all_time", showRankDelta, data: list, theme }),
       undefined,
       { allowPublicAdminRead: true }
     );
   }
 
-  const publicCacheKey = `https://eve-edge-cache.internal/api/leaderboard?examId=${encodeURIComponent(examId)}&limit=${limit}&publicStats=1`;
+  const publicCacheKey = `https://eve-edge-cache.internal/api/leaderboard?examId=${encodeURIComponent(examId)}&period=all_time&limit=${limit}&publicStats=1`;
   let publicPayload = await matchPublicJsonCache<CachedExamLeaderboardPublic>(c, publicCacheKey);
   const cacheStatus = publicPayload ? "HIT" : "MISS";
   let prefetchedMyDoc: { score: number; time_taken_seconds: number; timestamp: number } | null | undefined;
 
   if (!publicPayload) {
-    const [appConfig, lbBatch] = await Promise.all([
+    const [appConfig, lbBatch, prevRankMap] = await Promise.all([
       readAppConfig(db).catch(() => null),
       batchReadRows<any>(db, [
         db
@@ -538,30 +1121,48 @@ leaderboardRoutes.get("/", async (c) => {
           .prepare("SELECT score, time_taken_seconds, timestamp FROM leaderboard WHERE exam_id = ? AND user_id = ?")
           .bind(examId, user.uid),
       ]),
+      resolvePreviousRankMap(db, examId, "all_time", now),
     ]);
     const [topRows, examRows, aggRows, myRows] = lbBatch;
     const examRow = examRows[0] as { leaderboard_theme?: string | null; cutoffs_json?: string | null } | undefined;
     const agg = aggRows[0] as { participants: number; topperScore: number | null; avgScore: number | null } | undefined;
     prefetchedMyDoc = (myRows[0] || null) as { score: number; time_taken_seconds: number; timestamp: number } | null;
 
+    const showRankDelta = appConfig ? appConfig.showLeaderboardRankDelta : true;
     const globalTheme = appConfig ? appConfig.leaderboardTheme : EMPTY_LEADERBOARD_THEME;
     const theme = resolveLeaderboardTheme(examRow?.leaderboard_theme, globalTheme);
-    const list = ((topRows || []) as LeaderboardRow[]).map((r) => ({
-      userId: r.user_id,
-      examId: r.exam_id,
-      examName: r.exam_name,
-      displayName: r.display_name || "Student",
-      score: r.score,
-      total: r.total,
-      timestamp: r.timestamp,
-      timeTakenSeconds: r.time_taken_seconds || 0,
-    }));
+    const snapshotInputs: Array<{ rawUserId: string; publicId: string; rank: number; score: number }> = [];
+    const list = await Promise.all(
+      ((topRows || []) as LeaderboardRow[]).map(async (r, i) => {
+        const rank = i + 1;
+        const publicId = await makeOpaqueLeaderboardId(r.user_id, c.env);
+        const prevRank = prevRankMap.get(r.user_id);
+        const rankDelta = showRankDelta && prevRank !== undefined ? prevRank - rank : null;
+        snapshotInputs.push({ rawUserId: r.user_id, publicId, rank, score: r.score });
+        return {
+          userId: publicId,
+          publicId,
+          rank,
+          examId: r.exam_id,
+          examName: r.exam_name,
+          displayName: r.display_name || "Student",
+          score: r.score,
+          total: r.total,
+          timestamp: r.timestamp,
+          timeTakenSeconds: r.time_taken_seconds || 0,
+          rankDelta,
+        };
+      })
+    );
+    await persistSnapshotAndPublicIdsBestEffort(writeDb, examId, "all_time", snapshotInputs, now);
 
     const participants = Number(agg?.participants || 0);
     const cutoffScoreRows = await fetchCutoffScoreRows(db, examId, participants);
-    const publicStats = buildExamPublicStatsBase(agg, cutoffScoreRows, examRow?.cutoffs_json);
+    const publicStats = buildExamPublicStatsBase(agg, cutoffScoreRows, examRow?.cutoffs_json, showRankDelta);
+    const prevRankObj: Record<string, number> = {};
+    for (const [k, v] of prevRankMap.entries()) prevRankObj[k] = v;
 
-    publicPayload = { data: list, theme, publicStats };
+    publicPayload = { data: list, theme, publicStats, prevRankByUid: prevRankObj };
     await storePublicJsonCache(c, publicCacheKey, publicPayload);
   }
 
@@ -572,16 +1173,26 @@ leaderboardRoutes.get("/", async (c) => {
     publicPayload.publicStats.participants,
     prefetchedMyDoc
   );
+  const prevRankSelf = publicPayload.prevRankByUid?.[user.uid];
+  const myRankDelta =
+    publicPayload.publicStats.showRankDelta && userRank.myRank != null && prevRankSelf !== undefined
+      ? prevRankSelf - userRank.myRank
+      : null;
 
   c.header("Cache-Control", "no-store");
   c.header("X-Eve-Edge-Cache", cacheStatus);
   return c.json({
     success: true,
+    period: "all_time",
+    showRankDelta: publicPayload.publicStats.showRankDelta,
+    selfPublicId,
     data: publicPayload.data,
     theme: publicPayload.theme,
     stats: {
       ...publicPayload.publicStats,
       ...userRank,
+      myRankDelta,
+      selfPublicId,
     },
   });
 });

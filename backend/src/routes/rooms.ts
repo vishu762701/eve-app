@@ -20,6 +20,13 @@ import {
   EveRoomRow,
 } from "../types";
 import { readAppConfig } from "../util/appConfig";
+import {
+  isPublicAllAudience,
+  isRoomPinActive,
+  isUserEligibleForAudience,
+  normalizeAudienceInput,
+  resolveStudentAudienceContext,
+} from "../util/audience";
 import { prepareAdminAuditLog } from "../util/auditLog";
 import { buildAvatarProxyUrl, detectAvatarImage, extractStorageAvatarKey } from "../util/avatarMedia";
 import { getReadDb } from "../util/d1Session";
@@ -476,6 +483,9 @@ function buildSyncedRoomDescriptor(
   const avatarEmoji = isAnnouncements && appConfig?.announcementChannelAvatarEmoji
     ? appConfig.announcementChannelAvatarEmoji
     : room.avatar_emoji;
+  const rawPinnedId = Number(room.pinned_msg_id || 0);
+  const pinnedUntil = Number(room.pinned_until || 0);
+  const activePinnedId = isRoomPinActive(rawPinnedId, pinnedUntil) ? rawPinnedId : 0;
   return {
     id: room.id,
     slug: room.slug,
@@ -484,7 +494,8 @@ function buildSyncedRoomDescriptor(
     description: room.description || "",
     avatarUrl: avatarUrl || "",
     avatarEmoji: avatarEmoji || "",
-    pinnedMsgId: Number(room.pinned_msg_id || 0),
+    pinnedMsgId: activePinnedId,
+    pinnedUntil: activePinnedId > 0 ? pinnedUntil : 0,
     slowModeSeconds: Math.max(0, Number(room.slow_mode_seconds || 0)),
     defaultPermissions: parseRoomPermissions(room.default_permissions_json, DEFAULT_GROUP_PERMISSIONS),
     commentsEnabled: Boolean(room.comments_enabled),
@@ -529,6 +540,10 @@ function buildPollSummary(
   const hasValidCorrect = isQuiz && rawCorrect >= 0 && rawCorrect < parsed.options.length;
   const hasVoted = myVote !== null;
   const canRevealAnswer = hasVoted || canManage;
+  const correctVotes = hasValidCorrect ? Number(optionCounts[rawCorrect] || 0) : 0;
+  const accuracyPercent = hasValidCorrect && totalVotes > 0 && canRevealAnswer
+    ? Math.round((correctVotes * 100) / totalVotes)
+    : null;
 
   return {
     question: parsed.question,
@@ -542,7 +557,9 @@ function buildPollSummary(
     myVote,
     correctOptionIndex: hasValidCorrect && canRevealAnswer ? rawCorrect : null,
     isCorrect: hasValidCorrect && hasVoted ? myVote === rawCorrect : null,
+    ...(canManage && isQuiz ? { accuracyPercent } : {}),
     explanation: canRevealAnswer ? (parsed.explanation || "") : "",
+    ...(typeof (parsed as any).pollId === "string" && (parsed as any).pollId ? { pollId: (parsed as any).pollId } : {}),
   };
 }
 
@@ -736,6 +753,10 @@ async function hydrateRoomMessages(
       status: row.status,
       editedAt: Number(row.edited_at || 0),
       createdAt: Number(row.created_at || 0),
+      targetCategory: row.target_category || "All Users",
+      targetExamId: row.target_exam_id || "",
+      ...(row.legacy_broadcast_id ? { legacyBroadcastId: row.legacy_broadcast_id } : {}),
+      ...(row.legacy_poll_id ? { legacyPollId: row.legacy_poll_id } : {}),
     };
   });
 }
@@ -747,7 +768,9 @@ function schedulePushHook(
   msgId: number,
   previewText: string,
   mediaType: string,
-  isSilent: boolean
+  isSilent: boolean,
+  targetCategory: string = "All Users",
+  targetExamId: string = ""
 ) {
   if (isSilent) return;
   const run = async () => {
@@ -760,6 +783,8 @@ function schedulePushHook(
       previewText,
       mediaType,
       isSilent,
+      targetCategory,
+      targetExamId,
     });
   };
   try {
@@ -814,36 +839,60 @@ roomRoutes.get("/", async (c) => {
     }))
     .filter(({ access }) => access.canRead);
 
+  const audienceCtx = await resolveStudentAudienceContext(c.env.DB, user, isGlobalAdmin, now);
+
   const out = await Promise.all(
     accessible.map(async ({ room, access }) => {
       const lastReadMsgId = readByRoom.get(room.id) || 0;
-      const [unreadRow, lastMsgRow, pinnedRow, memberCountRow] = await Promise.all([
+      const roomCanManage = access.isElevated;
+      const hasValidPinWindow = isRoomPinActive(Number(room.pinned_msg_id || 0), room.pinned_until, now);
+      const [eligibleUnreadRowsRes, recentSentRes, pinnedRow, memberCountRow] = await Promise.all([
         db
           .prepare(
-            "SELECT COUNT(*) as cnt FROM eve_room_messages WHERE room_id = ? AND status = 'sent' AND thread_top_msg_id = 0 AND id > ?"
+            `SELECT id, COALESCE(target_category, 'All Users') AS target_category, COALESCE(target_exam_id, '') AS target_exam_id
+             FROM eve_room_messages
+             WHERE room_id = ? AND status = 'sent' AND thread_top_msg_id = 0 AND id > ?`
           )
           .bind(room.id, lastReadMsgId)
-          .first<{ cnt: number }>(),
+          .all<{ id: number; target_category?: string; target_exam_id?: string }>(),
         db
           .prepare(
-            "SELECT id, sender_name, text, media_type, is_silent, created_at FROM eve_room_messages WHERE room_id = ? AND status = 'sent' AND thread_top_msg_id = 0 ORDER BY created_at DESC, id DESC LIMIT 1"
+            `SELECT id, sender_name, text, media_type, is_silent, created_at,
+                    COALESCE(target_category, 'All Users') AS target_category,
+                    COALESCE(target_exam_id, '') AS target_exam_id
+             FROM eve_room_messages
+             WHERE room_id = ? AND status = 'sent' AND thread_top_msg_id = 0
+             ORDER BY created_at DESC, id DESC LIMIT 20`
           )
           .bind(room.id)
-          .first<{
+          .all<{
             id: number;
             sender_name: string;
             text: string;
             media_type: string;
             is_silent: number;
             created_at: number;
+            target_category?: string;
+            target_exam_id?: string;
           }>(),
-        Number(room.pinned_msg_id || 0) > 0
+        hasValidPinWindow
           ? db
               .prepare(
-                "SELECT id, text, media_type, status FROM eve_room_messages WHERE room_id = ? AND id = ? AND status = 'sent'"
+                `SELECT id, text, media_type, status,
+                        COALESCE(target_category, 'All Users') AS target_category,
+                        COALESCE(target_exam_id, '') AS target_exam_id
+                 FROM eve_room_messages
+                 WHERE room_id = ? AND id = ? AND status = 'sent'`
               )
               .bind(room.id, Number(room.pinned_msg_id))
-              .first<{ id: number; text: string; media_type: string; status: string }>()
+              .first<{
+                id: number;
+                text: string;
+                media_type: string;
+                status: string;
+                target_category?: string;
+                target_exam_id?: string;
+              }>()
           : Promise.resolve(null),
         db
           .prepare("SELECT COUNT(*) as cnt FROM eve_room_members WHERE room_id = ? AND role != 'banned'")
@@ -851,19 +900,25 @@ roomRoutes.get("/", async (c) => {
           .first<{ cnt: number }>(),
       ]);
 
+      const msgCtx = roomCanManage ? { ...audienceCtx, isElevated: true } : audienceCtx;
+      const unreadCount = (eligibleUnreadRowsRes.results || []).filter((r) => isUserEligibleForAudience(r, msgCtx)).length;
+      const lastMsgRow = (recentSentRes.results || []).find((r) => isUserEligibleForAudience(r, msgCtx)) || null;
+      const visiblePinnedRow = pinnedRow && isUserEligibleForAudience(pinnedRow, msgCtx) ? pinnedRow : null;
+
       const synced = buildSyncedRoomDescriptor(room, appConfig, access, Number(memberCountRow?.cnt || 0));
       return {
         ...synced,
-        pinnedMsgId: pinnedRow ? Number(pinnedRow.id) : 0,
-        pinnedPreview: pinnedRow
+        pinnedMsgId: visiblePinnedRow ? Number(visiblePinnedRow.id) : 0,
+        pinnedUntil: visiblePinnedRow ? Number(room.pinned_until || 0) : 0,
+        pinnedPreview: visiblePinnedRow
           ? {
-              id: Number(pinnedRow.id),
-              text: String(pinnedRow.text || "").slice(0, 140),
-              mediaType: String(pinnedRow.media_type || ""),
+              id: Number(visiblePinnedRow.id),
+              text: String(visiblePinnedRow.text || "").slice(0, 140),
+              mediaType: String(visiblePinnedRow.media_type || ""),
             }
           : null,
         lastReadMsgId,
-        unreadCount: Number(unreadRow?.cnt || 0),
+        unreadCount,
         lastMessage: lastMsgRow
           ? {
               id: Number(lastMsgRow.id),
@@ -1383,10 +1438,18 @@ roomRoutes.get("/:roomId/messages", async (c) => {
     whereParts.push("(LOWER(text) LIKE ? OR LOWER(poll_json) LIKE ? OR LOWER(sender_name) LIKE ?)");
     bindings.push(likePattern, likePattern, likePattern);
   }
+  const tabParam = String(c.req.query("tab") || "").trim().toLowerCase();
+  if (tabParam === "quizzes" || tabParam === "polls") {
+    whereParts.push("media_type = 'poll'");
+  } else if (tabParam === "posts") {
+    whereParts.push("media_type != 'poll'");
+  }
 
+  const now = Date.now();
+  const fetchLimit = canManage ? limit + 1 : Math.min(250, (limit + 1) * 3);
   const query = `SELECT * FROM eve_room_messages WHERE ${whereParts.join(" AND ")} ORDER BY created_at DESC, id DESC LIMIT ?`;
-  const [rowsRes, appConfig, readStateRow, latestEventRow, memberCountRow] = await Promise.all([
-    db.prepare(query).bind(...bindings, limit + 1).all<EveRoomMessageRow>(),
+  const [rowsRes, appConfig, readStateRow, latestEventRow, memberCountRow, audienceCtx] = await Promise.all([
+    db.prepare(query).bind(...bindings, fetchLimit).all<EveRoomMessageRow>(),
     readAppConfig(db).catch(() => null),
     user?.uid
       ? db
@@ -1402,9 +1465,10 @@ roomRoutes.get("/:roomId/messages", async (c) => {
       .prepare("SELECT COUNT(*) as cnt FROM eve_room_members WHERE room_id = ? AND role != 'banned'")
       .bind(room.id)
       .first<{ cnt: number }>(),
+    resolveStudentAudienceContext(c.env.DB, user, canManage, now),
   ]);
 
-  const rawRows = rowsRes.results || [];
+  const rawRows = (rowsRes.results || []).filter((r) => isUserEligibleForAudience(r, audienceCtx));
   const hasMore = rawRows.length > limit;
   const pageRows = hasMore ? rawRows.slice(0, limit) : rawRows;
   const messages = await hydrateRoomMessages(db, room.id, pageRows, user?.uid || "", canManage, room.room_type);
@@ -1421,11 +1485,12 @@ roomRoutes.get("/:roomId/messages", async (c) => {
         .prepare("SELECT * FROM eve_room_messages WHERE room_id = ? AND id = ? AND status = 'sent'")
         .bind(room.id, syncedRoom.pinnedMsgId)
         .first<EveRoomMessageRow>();
-      if (pinnedRow) {
+      if (pinnedRow && isUserEligibleForAudience(pinnedRow, audienceCtx)) {
         const hydratedPinned = await hydrateRoomMessages(db, room.id, [pinnedRow], user?.uid || "", canManage, room.room_type);
         pinnedMessage = hydratedPinned[0] || null;
       } else {
         syncedRoom.pinnedMsgId = 0;
+        syncedRoom.pinnedUntil = 0;
       }
     }
   }
@@ -1489,7 +1554,9 @@ roomRoutes.get("/:roomId/events", async (c) => {
       .bind(room.id)
       .first<{ latest_seq: number | null }>(),
   ]);
+  const now = Date.now();
   const canManage = access.isElevated;
+  const audienceCtx = await resolveStudentAudienceContext(c.env.DB, user, canManage, now);
 
   const rawEvents = eventsRes.results || [];
   const affectedMsgIds = Array.from(
@@ -1497,28 +1564,47 @@ roomRoutes.get("/:roomId/events", async (c) => {
   );
 
   let hydratedMessages: any[] = [];
+  const hiddenMsgIds = new Set<number>();
   if (affectedMsgIds.length > 0) {
     const placeholders = affectedMsgIds.map(() => "?").join(", ");
     const { results: msgRows } = await db
       .prepare(`SELECT * FROM eve_room_messages WHERE room_id = ? AND id IN (${placeholders})`)
       .bind(room.id, ...affectedMsgIds)
       .all<EveRoomMessageRow>();
-    const visibleRows = (msgRows || []).filter((r) => r.status !== "scheduled" || canManage);
+    const visibleRows: EveRoomMessageRow[] = [];
+    for (const r of msgRows || []) {
+      const statusOk = r.status !== "scheduled" || canManage;
+      const audienceOk = isUserEligibleForAudience(r, audienceCtx);
+      if (statusOk && audienceOk) {
+        visibleRows.push(r);
+      } else {
+        hiddenMsgIds.add(Number(r.id));
+      }
+    }
     hydratedMessages = await hydrateRoomMessages(db, room.id, visibleRows, user?.uid || "", canManage, room.room_type);
   }
+
+  const visibleEvents = rawEvents.filter((e) => {
+    const mid = Number(e.msg_id || 0);
+    return mid <= 0 || !hiddenMsgIds.has(mid);
+  });
 
   const messagesById: Record<string, any> = {};
   for (const m of hydratedMessages) {
     messagesById[String(m.id)] = m;
   }
 
-  let pinnedMsgId = Number(room.pinned_msg_id || 0);
+  let pinnedMsgId = isRoomPinActive(Number(room.pinned_msg_id || 0), room.pinned_until, now)
+    ? Number(room.pinned_msg_id || 0)
+    : 0;
   if (pinnedMsgId > 0) {
     const pinnedRow = await db
-      .prepare("SELECT status FROM eve_room_messages WHERE room_id = ? AND id = ?")
+      .prepare(
+        "SELECT status, COALESCE(target_category, 'All Users') AS target_category, COALESCE(target_exam_id, '') AS target_exam_id FROM eve_room_messages WHERE room_id = ? AND id = ?"
+      )
       .bind(room.id, pinnedMsgId)
-      .first<{ status: string }>();
-    if (!pinnedRow || pinnedRow.status !== "sent") {
+      .first<{ status: string; target_category?: string; target_exam_id?: string }>();
+    if (!pinnedRow || pinnedRow.status !== "sent" || !isUserEligibleForAudience(pinnedRow, audienceCtx)) {
       pinnedMsgId = 0;
     }
   }
@@ -1530,7 +1616,7 @@ roomRoutes.get("/:roomId/events", async (c) => {
     success: true,
     data: {
       roomId: room.id,
-      events: rawEvents.map((e) => ({
+      events: visibleEvents.map((e) => ({
         seq: Number(e.id),
         eventType: e.event_type,
         msgId: Number(e.msg_id || 0),
@@ -1667,6 +1753,34 @@ roomRoutes.get("/:roomId/media", async (c) => {
   if (!isValidKey) {
     return c.json({ success: false, error: "Invalid or missing media key" }, 400);
   }
+  // Fail-closed: if this asset is attached to a targeted or scheduled message, never serve without eligible viewer
+  const linkedMsg = await db
+    .prepare(
+      `SELECT status, COALESCE(target_category, 'All Users') AS target_category, COALESCE(target_exam_id, '') AS target_exam_id
+       FROM eve_room_messages
+       WHERE room_id = ? AND status != 'deleted'
+         AND (media_meta_json LIKE ? OR media_url LIKE ?)
+       ORDER BY id DESC LIMIT 1`
+    )
+    .bind(room.id, `%${rawKey}%`, `%${rawKey}%`)
+    .first<{ status?: string; target_category?: string; target_exam_id?: string }>()
+    .catch(() => null);
+  if (linkedMsg) {
+    const user = c.get("user");
+    const canManage = user ? await canManageRoom(c.env.DB, user, c.env) : false;
+    if (linkedMsg.status === "scheduled" && !canManage) {
+      return c.json({ success: false, error: "Room media not found" }, 404);
+    }
+    if (!isPublicAllAudience(linkedMsg) && !canManage) {
+      if (!user?.uid) {
+        return c.json({ success: false, error: "Access denied for targeted media" }, 403);
+      }
+      const audienceCtx = await resolveStudentAudienceContext(c.env.DB, user, false);
+      if (!isUserEligibleForAudience(linkedMsg, audienceCtx)) {
+        return c.json({ success: false, error: "Access denied for targeted media" }, 403);
+      }
+    }
+  }
   return serveCachedStorageMedia(c, rawKey, {
     notFoundMessage: "Room media not found",
     fallbackContentType: "application/octet-stream",
@@ -1698,8 +1812,13 @@ roomRoutes.get("/:roomId/messages/:msgId/media", async (c) => {
   if (!msg || msg.status === "deleted") {
     return c.json({ success: false, error: "Message media not found" }, 404);
   }
-  if (msg.status === "scheduled" && !(await canManageRoom(c.env.DB, user, c.env))) {
+  const canManage = access.isElevated || await canManageRoom(c.env.DB, user, c.env);
+  if (msg.status === "scheduled" && !canManage) {
     return c.json({ success: false, error: "Message media not found" }, 404);
+  }
+  const audienceCtx = await resolveStudentAudienceContext(c.env.DB, user, canManage);
+  if (!isUserEligibleForAudience(msg, audienceCtx)) {
+    return c.json({ success: false, error: "You do not have access to this targeted media" }, 403);
   }
   const meta = safeJsonParse<Record<string, any>>(msg.media_meta_json, {});
   const storedKey =
@@ -1792,6 +1911,8 @@ async function handleCreateRoomMessage(
       mediaMeta: getStr("mediaMeta") ? safeJsonParse(getStr("mediaMeta"), {}) : {},
       poll: getStr("poll") ? safeJsonParse(getStr("poll"), null) : null,
       senderName: getStr("senderName"),
+      targetCategory: getStr("targetCategory") ?? getStr("target_category"),
+      targetExamId: getStr("targetExamId") ?? getStr("target_exam_id"),
     };
     const fileVal: unknown = formData.get("file");
     if (fileVal && typeof fileVal === "object" && "arrayBuffer" in fileVal && typeof fileVal.arrayBuffer === "function") {
@@ -1934,6 +2055,17 @@ async function handleCreateRoomMessage(
     }
   }
   const isSilent = body.isSilent === true ? 1 : 0;
+  const audienceCheck = access.isElevated && threadTopMsgId === 0
+    ? normalizeAudienceInput(
+        body.targetCategory ?? body.target_category ?? "All Users",
+        body.targetExamId ?? body.target_exam_id ?? ""
+      )
+    : { valid: true, targetCategory: "All Users" as const, targetExamId: "" };
+  if (!audienceCheck.valid) {
+    return c.json({ success: false, error: audienceCheck.error || "Invalid audience target" }, 400);
+  }
+  const targetCategory = audienceCheck.targetCategory;
+  const targetExamId = audienceCheck.targetExamId;
 
   // Enforce slow mode for non-admin senders when active on the room
   const slowModeSeconds = Math.max(0, Number(room.slow_mode_seconds || 0));
@@ -1997,8 +2129,9 @@ async function handleCreateRoomMessage(
         `INSERT INTO eve_room_messages (
            room_id, sender_uid, sender_name, text, entities_json, reply_to_msg_id,
            media_type, media_url, media_meta_json, poll_json,
-           views_count, is_silent, scheduled_at, status, edited_at, grouped_id, thread_top_msg_id, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 0, ?, ?, ?)`
+           views_count, is_silent, scheduled_at, status, edited_at, grouped_id, thread_top_msg_id,
+           target_category, target_exam_id, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 0, ?, ?, ?, ?, ?)`
       )
       .bind(
         room.id,
@@ -2016,6 +2149,8 @@ async function handleCreateRoomMessage(
         status,
         groupedId,
         threadTopMsgId,
+        targetCategory,
+        targetExamId,
         effectiveCreatedAt
       );
 
@@ -2121,7 +2256,17 @@ async function handleCreateRoomMessage(
       room.room_type
     );
     if (!isScheduledFuture && !isSilent) {
-      schedulePushHook(c, c.env, room, Number(insertedRow.id), text || normalizedPoll?.question || "", mediaType, false);
+      schedulePushHook(
+        c,
+        c.env,
+        room,
+        Number(insertedRow.id),
+        text || normalizedPoll?.question || "",
+        mediaType,
+        false,
+        targetCategory,
+        targetExamId
+      );
     }
 
     if (threadTopMsgId > 0) {
@@ -2430,10 +2575,28 @@ roomRoutes.delete("/:roomId/messages/:msgId", async (c) => {
     )
     .bind(now, room.id, msgId);
   const clearPinStmt = db
-    .prepare("UPDATE eve_rooms SET pinned_msg_id = CASE WHEN pinned_msg_id = ? THEN 0 ELSE pinned_msg_id END, updated_at = ? WHERE id = ?")
-    .bind(msgId, now, room.id);
+    .prepare(
+      `UPDATE eve_rooms
+       SET pinned_msg_id = CASE WHEN pinned_msg_id = ? THEN 0 ELSE pinned_msg_id END,
+           pinned_until = CASE WHEN pinned_msg_id = ? THEN 0 ELSE pinned_until END,
+           updated_at = ?
+       WHERE id = ?`
+    )
+    .bind(msgId, msgId, now, room.id);
 
   const batchStmts: D1PreparedStatement[] = [softDeleteStmt, clearPinStmt];
+  if (existing.legacy_poll_id) {
+    batchStmts.push(
+      db.prepare("DELETE FROM poll_votes WHERE poll_id = ?").bind(existing.legacy_poll_id),
+      db.prepare("DELETE FROM polls WHERE id = ?").bind(existing.legacy_poll_id)
+    );
+  }
+  if (existing.legacy_broadcast_id) {
+    batchStmts.push(
+      db.prepare("DELETE FROM broadcast_reactions WHERE broadcast_id = ?").bind(existing.legacy_broadcast_id),
+      db.prepare("DELETE FROM notifications WHERE id = ?").bind(existing.legacy_broadcast_id)
+    );
+  }
   if (user.isAdmin) {
     const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
       actionType: "ROOM_MESSAGE_DELETED",
@@ -2567,9 +2730,9 @@ roomRoutes.post("/:roomId/messages/:msgId/pin", async (c) => {
   }
 
   const msg = await db
-    .prepare("SELECT id, status, text FROM eve_room_messages WHERE room_id = ? AND id = ?")
+    .prepare("SELECT id, status, text, legacy_broadcast_id FROM eve_room_messages WHERE room_id = ? AND id = ?")
     .bind(room.id, msgId)
-    .first<{ id: number; status: string; text: string }>();
+    .first<{ id: number; status: string; text: string; legacy_broadcast_id?: string | null }>();
   if (!msg || msg.status === "deleted") {
     return c.json({ success: false, error: "Message not found" }, 404);
   }
@@ -2584,21 +2747,35 @@ roomRoutes.post("/:roomId/messages/:msgId/pin", async (c) => {
       : Number(room.pinned_msg_id || 0) !== msgId;
   const nextPinnedMsgId = shouldPin ? msgId : 0;
   const now = Date.now();
+  let pinnedUntil = 0;
+  if (shouldPin) {
+    if ((body as any)?.pinnedUntil !== undefined && (body as any)?.pinnedUntil !== null && (body as any)?.pinnedUntil !== 0) {
+      const parsedUntil = Number((body as any).pinnedUntil);
+      if (!Number.isSafeInteger(parsedUntil) || parsedUntil <= now) {
+        return c.json({ success: false, error: "pinnedUntil must be a future timestamp" }, 400);
+      }
+      pinnedUntil = parsedUntil;
+    } else if ((body as any)?.durationHours !== undefined && Number((body as any).durationHours) > 0) {
+      pinnedUntil = now + Math.round(Number((body as any).durationHours) * 3_600_000);
+    } else if ((body as any)?.durationSeconds !== undefined && Number((body as any).durationSeconds) > 0) {
+      pinnedUntil = now + Math.round(Number((body as any).durationSeconds) * 1_000);
+    }
+  }
 
   const updateRoomStmt = db
-    .prepare("UPDATE eve_rooms SET pinned_msg_id = ?, updated_at = ? WHERE id = ?")
-    .bind(nextPinnedMsgId, now, room.id);
+    .prepare("UPDATE eve_rooms SET pinned_msg_id = ?, pinned_until = ?, updated_at = ? WHERE id = ?")
+    .bind(nextPinnedMsgId, pinnedUntil, now, room.id);
   const eventStmt = db
     .prepare(
       "INSERT INTO eve_room_events (room_id, event_type, msg_id, payload_json, created_at) VALUES (?, 'message_pinned', ?, ?, ?)"
     )
-    .bind(room.id, msgId, JSON.stringify({ pinned: shouldPin, pinnedMsgId: nextPinnedMsgId }), now);
+    .bind(room.id, msgId, JSON.stringify({ pinned: shouldPin, pinnedMsgId: nextPinnedMsgId, pinnedUntil }), now);
   const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
     actionType: shouldPin ? "ROOM_MESSAGE_PINNED" : "ROOM_MESSAGE_UNPINNED",
     description: `${shouldPin ? "Pinned" : "Unpinned"} message #${msgId} in ${room.id}`,
     targetType: "eve_room_message",
     targetId: `${room.id}:${msgId}`,
-    metadata: { roomId: room.id, msgId, pinned: shouldPin },
+    metadata: { roomId: room.id, msgId, pinned: shouldPin, pinnedUntil },
     condition: { sql: "changes() = 1", bindings: [] },
   });
 
@@ -2608,10 +2785,22 @@ roomRoutes.post("/:roomId/messages/:msgId/pin", async (c) => {
     prepareRoomAdminLogStmt(db, room.id, user, {
       action: shouldPin ? "MESSAGE_PINNED" : "MESSAGE_UNPINNED",
       targetMsgId: msgId,
-      details: { pinned: shouldPin },
+      details: { pinned: shouldPin, pinnedUntil },
       now,
     }),
   ];
+  if (msg.legacy_broadcast_id) {
+    if (shouldPin) {
+      batchPinStmts.push(
+        db.prepare("UPDATE notifications SET is_pinned = 0, pinned_until = 0 WHERE is_pinned = 1 AND id != ?").bind(msg.legacy_broadcast_id),
+        db.prepare("UPDATE notifications SET is_pinned = 1, pinned_until = ? WHERE id = ?").bind(pinnedUntil, msg.legacy_broadcast_id)
+      );
+    } else {
+      batchPinStmts.push(
+        db.prepare("UPDATE notifications SET is_pinned = 0, pinned_until = 0 WHERE id = ?").bind(msg.legacy_broadcast_id)
+      );
+    }
+  }
   if (user.isAdmin) {
     batchPinStmts.push(auditStmt);
   }
@@ -2624,6 +2813,7 @@ roomRoutes.post("/:roomId/messages/:msgId/pin", async (c) => {
       msgId,
       isPinned: shouldPin,
       pinnedMsgId: nextPinnedMsgId,
+      pinnedUntil,
     },
   });
 });
@@ -2756,6 +2946,12 @@ roomRoutes.post("/:roomId/messages/:msgId/vote", async (c) => {
     return c.json({ success: false, error: "Poll message not found" }, 404);
   }
 
+  const now = Date.now();
+  const audienceCtx = await resolveStudentAudienceContext(db, user, access.isElevated, now);
+  if (!isUserEligibleForAudience(msg, audienceCtx)) {
+    return c.json({ success: false, error: "You do not have access to vote on this poll" }, 403);
+  }
+
   const poll = safeJsonParse<NormalizedRoomPoll | null>(msg.poll_json, null);
   if (!poll || !Array.isArray(poll.options) || poll.options.length < 2) {
     return c.json({ success: false, error: "Poll data is invalid" }, 409);
@@ -2766,13 +2962,12 @@ roomRoutes.post("/:roomId/messages/:msgId/vote", async (c) => {
 
   const body = await c.req.json().catch(() => ({}));
   const optionIndex = (body as any)?.optionIndex;
-  const now = Date.now();
 
   if (optionIndex === null) {
     if (poll.isQuiz) {
       return c.json({ success: false, error: "Quiz votes cannot be retracted" }, 409);
     }
-    await db.batch([
+    const retractStmts: D1PreparedStatement[] = [
       db
         .prepare("DELETE FROM eve_room_poll_votes WHERE room_id = ? AND msg_id = ? AND user_id = ?")
         .bind(room.id, msgId, user.uid),
@@ -2781,30 +2976,46 @@ roomRoutes.post("/:roomId/messages/:msgId/vote", async (c) => {
           "INSERT INTO eve_room_events (room_id, event_type, msg_id, payload_json, created_at) VALUES (?, 'poll_voted', ?, ?, ?)"
         )
         .bind(room.id, msgId, JSON.stringify({ retracted: true }), now),
-    ]);
+    ];
+    if (msg.legacy_poll_id) {
+      retractStmts.push(
+        db.prepare("DELETE FROM poll_votes WHERE poll_id = ? AND user_id = ?").bind(msg.legacy_poll_id, user.uid)
+      );
+    }
+    await db.batch(retractStmts);
   } else {
     if (!Number.isSafeInteger(optionIndex) || optionIndex < 0 || optionIndex >= poll.options.length) {
       return c.json({ success: false, error: "Valid optionIndex required" }, 400);
     }
 
     if (poll.isQuiz) {
-      const insertRes = await db
-        .prepare(
-          "INSERT OR IGNORE INTO eve_room_poll_votes (room_id, msg_id, user_id, option_index, created_at) VALUES (?, ?, ?, ?, ?)"
-        )
-        .bind(room.id, msgId, user.uid, optionIndex, now)
-        .run();
-      if ((insertRes.meta?.changes ?? 0) !== 1) {
+      const quizBatch: D1PreparedStatement[] = [
+        db
+          .prepare(
+            "INSERT OR IGNORE INTO eve_room_poll_votes (room_id, msg_id, user_id, option_index, created_at) VALUES (?, ?, ?, ?, ?)"
+          )
+          .bind(room.id, msgId, user.uid, optionIndex, now),
+        db
+          .prepare(
+            "INSERT INTO eve_room_events (room_id, event_type, msg_id, payload_json, created_at) SELECT ?, 'poll_voted', ?, ?, ? WHERE changes() = 1"
+          )
+          .bind(room.id, msgId, JSON.stringify({ isQuiz: true }), now),
+      ];
+      if (msg.legacy_poll_id) {
+        quizBatch.push(
+          db
+            .prepare(
+              "INSERT OR IGNORE INTO poll_votes (poll_id, user_id, option_index, voted_at) VALUES (?, ?, ?, ?)"
+            )
+            .bind(msg.legacy_poll_id, user.uid, optionIndex, now)
+        );
+      }
+      const batchRes = await db.batch(quizBatch);
+      if ((batchRes[0]?.meta?.changes ?? 0) !== 1) {
         return c.json({ success: false, error: "You have already answered this quiz" }, 409);
       }
-      await db
-        .prepare(
-          "INSERT INTO eve_room_events (room_id, event_type, msg_id, payload_json, created_at) VALUES (?, 'poll_voted', ?, ?, ?)"
-        )
-        .bind(room.id, msgId, JSON.stringify({ isQuiz: true }), now)
-        .run();
     } else {
-      await db.batch([
+      const pollBatch: D1PreparedStatement[] = [
         db
           .prepare(
             `INSERT INTO eve_room_poll_votes (room_id, msg_id, user_id, option_index, created_at)
@@ -2819,7 +3030,21 @@ roomRoutes.post("/:roomId/messages/:msgId/vote", async (c) => {
             "INSERT INTO eve_room_events (room_id, event_type, msg_id, payload_json, created_at) VALUES (?, 'poll_voted', ?, ?, ?)"
           )
           .bind(room.id, msgId, JSON.stringify({ isQuiz: false }), now),
-      ]);
+      ];
+      if (msg.legacy_poll_id) {
+        pollBatch.push(
+          db
+            .prepare(
+              `INSERT INTO poll_votes (poll_id, user_id, option_index, voted_at)
+               VALUES (?, ?, ?, ?)
+               ON CONFLICT(poll_id, user_id) DO UPDATE SET
+                 option_index = excluded.option_index,
+                 voted_at = excluded.voted_at`
+            )
+            .bind(msg.legacy_poll_id, user.uid, optionIndex, now)
+        );
+      }
+      await db.batch(pollBatch);
     }
   }
 

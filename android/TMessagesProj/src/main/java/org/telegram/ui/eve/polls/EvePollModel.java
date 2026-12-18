@@ -32,6 +32,11 @@ public final class EvePollModel {
     @Nullable
     public final Boolean isCorrect;
     public final String explanation;
+    public final int accuracyPercent;
+    public final String targetCategory;
+    public final String targetExamId;
+    public final boolean isSilent;
+    public final long roomMsgId;
 
     public EvePollModel(
             String id,
@@ -45,7 +50,7 @@ public final class EvePollModel {
             String createdBy,
             @Nullable Integer myVoteIndex) {
         this(id, question, options, voteCounts, totalVotes, active, createdAt, endsAt, createdBy,
-                myVoteIndex, true, -1, null, "");
+                myVoteIndex, true, -1, null, "", -1, "All Users", "", false, 0L);
     }
 
     public EvePollModel(
@@ -63,6 +68,30 @@ public final class EvePollModel {
             int correctOptionIndex,
             @Nullable Boolean isCorrect,
             String explanation) {
+        this(id, question, options, voteCounts, totalVotes, active, createdAt, endsAt, createdBy,
+                myVoteIndex, isQuiz, correctOptionIndex, isCorrect, explanation, -1, "All Users", "", false, 0L);
+    }
+
+    public EvePollModel(
+            String id,
+            String question,
+            List<String> options,
+            Map<Integer, Integer> voteCounts,
+            int totalVotes,
+            boolean active,
+            long createdAt,
+            long endsAt,
+            String createdBy,
+            @Nullable Integer myVoteIndex,
+            boolean isQuiz,
+            int correctOptionIndex,
+            @Nullable Boolean isCorrect,
+            String explanation,
+            int accuracyPercent,
+            String targetCategory,
+            String targetExamId,
+            boolean isSilent,
+            long roomMsgId) {
         this.id = id != null ? id : "";
         this.question = question != null ? question : "";
         this.options = options != null ? Collections.unmodifiableList(new ArrayList<>(options)) : Collections.emptyList();
@@ -77,6 +106,11 @@ public final class EvePollModel {
         this.correctOptionIndex = correctOptionIndex;
         this.isCorrect = isCorrect;
         this.explanation = explanation != null ? explanation : "";
+        this.accuracyPercent = accuracyPercent;
+        this.targetCategory = targetCategory != null && !targetCategory.trim().isEmpty() ? targetCategory.trim() : "All Users";
+        this.targetExamId = targetExamId != null ? targetExamId.trim() : "";
+        this.isSilent = isSilent;
+        this.roomMsgId = Math.max(0L, roomMsgId);
     }
 
     public static EvePollModel fromAdminItem(EveAdminModels.PollItem item) {
@@ -94,7 +128,12 @@ public final class EvePollModel {
                 item.isQuiz,
                 item.correctOptionIndex,
                 null,
-                item.explanation
+                item.explanation,
+                item.accuracyPercent,
+                item.targetCategory,
+                item.targetExamId,
+                item.isSilent,
+                item.roomMsgId
         );
     }
 
@@ -151,7 +190,8 @@ public final class EvePollModel {
         return new EvePollModel(
                 id, question, options, updated, nextTotal,
                 active, createdAt, endsAt, createdBy, optionIndex,
-                isQuiz, finalCorrect, finalIsCorrect, finalExp
+                isQuiz, finalCorrect, finalIsCorrect, finalExp,
+                accuracyPercent, targetCategory, targetExamId, isSilent, roomMsgId
         );
     }
 }

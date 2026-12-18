@@ -70,6 +70,9 @@ public final class EveAdminContentModels {
             int correctIdx = (o.has("correctOptionIndex") && !o.isNull("correctOptionIndex"))
                     ? o.optInt("correctOptionIndex", -1)
                     : (o.has("correct_option_index") && !o.isNull("correct_option_index") ? o.optInt("correct_option_index", -1) : -1);
+            int accuracyPercent = (o.has("accuracyPercent") && !o.isNull("accuracyPercent"))
+                    ? o.optInt("accuracyPercent", -1)
+                    : -1;
             out.add(new EveAdminModels.PollItem(
                     EveAdminSystemModels.clean(o, "id", ""),
                     EveAdminSystemModels.clean(o, "question", ""),
@@ -82,7 +85,12 @@ public final class EveAdminContentModels {
                     EveAdminSystemModels.clean(o, "createdBy", EveAdminSystemModels.clean(o, "created_by", "")),
                     isQuiz,
                     correctIdx,
-                    EveAdminSystemModels.clean(o, "explanation", "")
+                    EveAdminSystemModels.clean(o, "explanation", ""),
+                    accuracyPercent,
+                    EveAdminSystemModels.clean(o, "targetCategory", EveAdminSystemModels.clean(o, "target_category", "All Users")),
+                    EveAdminSystemModels.clean(o, "targetExamId", EveAdminSystemModels.clean(o, "target_exam_id", "")),
+                    o.optBoolean("isSilent", o.optInt("is_silent", 0) == 1),
+                    o.optLong("roomMsgId", o.optLong("room_msg_id", 0L))
             ));
         }
         return out;
@@ -106,7 +114,13 @@ public final class EveAdminContentModels {
                     EveAdminSystemModels.clean(o, "stickerEmoji", EveAdminSystemModels.clean(o, "sticker_emoji", "")),
                     EveAdminSystemModels.clean(o, "status", "sent"),
                     o.optLong("scheduledAt", o.optLong("scheduled_at", 0L)),
-                    o.optLong("updatedAt", o.optLong("updated_at", 0L))
+                    o.optLong("updatedAt", o.optLong("updated_at", 0L)),
+                    EveAdminSystemModels.clean(o, "targetCategory", EveAdminSystemModels.clean(o, "target_category", "All Users")),
+                    EveAdminSystemModels.clean(o, "targetExamId", EveAdminSystemModels.clean(o, "target_exam_id", "")),
+                    o.optBoolean("isSilent", o.optInt("is_silent", 0) == 1),
+                    o.optBoolean("isPinned", o.optInt("is_pinned", 0) == 1),
+                    o.optLong("pinnedUntil", o.optLong("pinned_until", 0L)),
+                    o.optLong("roomMsgId", o.optLong("room_msg_id", 0L))
             ));
         }
         return out;

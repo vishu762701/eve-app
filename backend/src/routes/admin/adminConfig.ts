@@ -468,6 +468,18 @@ async function handleUpdateAppConfig(c: Context<AdminAppEnv>) {
   const leaderboardTheme = normalizeLeaderboardTheme(
     rawLbThemeProvided !== undefined ? rawLbThemeProvided : (prevConfig.leaderboard_theme ?? prevConfig.leaderboardTheme)
   );
+  const rawShowRankDeltaProvided =
+    body.show_leaderboard_rank_delta !== undefined ? body.show_leaderboard_rank_delta : body.showLeaderboardRankDelta;
+  let showLeaderboardRankDelta =
+    prevConfig.show_leaderboard_rank_delta !== undefined
+      ? Boolean(prevConfig.show_leaderboard_rank_delta !== false)
+      : (prevConfig.showLeaderboardRankDelta !== undefined ? Boolean(prevConfig.showLeaderboardRankDelta !== false) : true);
+  if (rawShowRankDeltaProvided !== undefined && rawShowRankDeltaProvided !== null) {
+    if (typeof rawShowRankDeltaProvided !== "boolean") {
+      return adminError(c, 400, "INVALID_SHOW_RANK_DELTA", "showLeaderboardRankDelta must be a boolean");
+    }
+    showLeaderboardRankDelta = rawShowRankDeltaProvided;
+  }
 
   const {
     ai_enabled_providers: _legacyEn1,
@@ -572,6 +584,10 @@ async function handleUpdateAppConfig(c: Context<AdminAppEnv>) {
   if (rawLbThemeProvided !== undefined || prevConfig.leaderboard_theme !== undefined || prevConfig.leaderboardTheme !== undefined) {
     configObj.leaderboard_theme = leaderboardTheme;
     configObj.leaderboardTheme = leaderboardTheme;
+  }
+  if (rawShowRankDeltaProvided !== undefined || prevConfig.show_leaderboard_rank_delta !== undefined || prevConfig.showLeaderboardRankDelta !== undefined) {
+    configObj.show_leaderboard_rank_delta = showLeaderboardRankDelta;
+    configObj.showLeaderboardRankDelta = showLeaderboardRankDelta;
   }
 
   const patch: Record<string, any> = {};
@@ -712,6 +728,10 @@ async function handleUpdateAppConfig(c: Context<AdminAppEnv>) {
     patch.leaderboard_theme = leaderboardTheme;
     patch.leaderboardTheme = leaderboardTheme;
   }
+  if (rawShowRankDeltaProvided !== undefined && rawShowRankDeltaProvided !== null) {
+    patch.show_leaderboard_rank_delta = showLeaderboardRankDelta;
+    patch.showLeaderboardRankDelta = showLeaderboardRankDelta;
+  }
 
   const prevNorm = normalizeAppConfigObject(prevConfig);
   const diffEntries: string[] = [];
@@ -770,7 +790,9 @@ async function handleUpdateAppConfig(c: Context<AdminAppEnv>) {
     await runBatch(db, [saveStmt, auditStmt]);
     await purgeEdgeCache(
       c,
-      rawLbThemeProvided !== undefined ? ["/api/app-config", "/api/leaderboard"] : ["/api/app-config"]
+      rawLbThemeProvided !== undefined || rawShowRankDeltaProvided !== undefined
+        ? ["/api/app-config", "/api/leaderboard"]
+        : ["/api/app-config"]
     );
 
     const saved = await db.prepare("SELECT body FROM app_content WHERE id = 'app_config'").first<{ body: string }>();
@@ -796,6 +818,9 @@ adminConfigRoutes.post("/leaderboard-theme", requirePermission("manage_config_ma
 
   const rawTheme = body.leaderboardTheme ?? body.leaderboard_theme ?? body;
   const leaderboardTheme = normalizeLeaderboardTheme(rawTheme);
+  const rawShowRankDelta =
+    body.showLeaderboardRankDelta !== undefined ? body.showLeaderboardRankDelta : body.show_leaderboard_rank_delta;
+  const hasShowRankDelta = typeof rawShowRankDelta === "boolean";
   const applyToAllExams = body.applyToAllExams === true;
   const hasExamIds = body.examIds !== undefined;
   let selectedExamIds: string[] = [];
@@ -819,16 +844,22 @@ adminConfigRoutes.post("/leaderboard-theme", requirePermission("manage_config_ma
 
   try {
     const stmts: any[] = [];
-    if (updateGlobal) {
+    let nextShowRankDelta: boolean | undefined = hasShowRankDelta ? Boolean(rawShowRankDelta) : undefined;
+    if (updateGlobal || hasShowRankDelta) {
       const prev = await readAppConfig(db).catch(() => normalizeAppConfigObject({}));
+      const effectiveDelta = hasShowRankDelta ? Boolean(rawShowRankDelta) : prev.showLeaderboardRankDelta;
+      nextShowRankDelta = effectiveDelta;
+      const effectiveTheme = updateGlobal ? leaderboardTheme : prev.leaderboardTheme;
       const updated = normalizeAppConfigObject({
         ...prev,
-        leaderboard_theme: leaderboardTheme,
-        leaderboardTheme,
+        leaderboard_theme: effectiveTheme,
+        leaderboardTheme: effectiveTheme,
+        show_leaderboard_rank_delta: effectiveDelta,
+        showLeaderboardRankDelta: effectiveDelta,
       });
-      const patch = {
-        leaderboard_theme: leaderboardTheme,
-        leaderboardTheme,
+      const patch: Record<string, any> = {
+        ...(updateGlobal ? { leaderboard_theme: effectiveTheme, leaderboardTheme: effectiveTheme } : {}),
+        ...(hasShowRankDelta ? { show_leaderboard_rank_delta: effectiveDelta, showLeaderboardRankDelta: effectiveDelta } : {}),
       };
       const now = Date.now();
       const saveStmt = db
@@ -864,6 +895,7 @@ adminConfigRoutes.post("/leaderboard-theme", requirePermission("manage_config_ma
       metadata: {
         leaderboardTheme,
         hasCustom: hasCustomLeaderboardTheme(leaderboardTheme),
+        ...(nextShowRankDelta !== undefined ? { showLeaderboardRankDelta: nextShowRankDelta } : {}),
         applyToAllExams,
         updateGlobal,
         examIds: selectedExamIds,
@@ -877,6 +909,7 @@ adminConfigRoutes.post("/leaderboard-theme", requirePermission("manage_config_ma
       success: true,
       data: {
         leaderboardTheme,
+        ...(nextShowRankDelta !== undefined ? { showLeaderboardRankDelta: nextShowRankDelta } : {}),
         applyToAllExams,
         updateGlobal,
         examIds: selectedExamIds,

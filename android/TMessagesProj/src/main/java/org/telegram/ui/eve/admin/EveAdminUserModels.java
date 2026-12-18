@@ -115,7 +115,10 @@ public final class EveAdminUserModels {
                     o.optLong("createdAt", 0L),
                     o.optBoolean("isOwner", false),
                     EveAdminSystemModels.clean(o, "customTitle", "Admin"),
-                    rightsSet
+                    rightsSet,
+                    o.optLong("expiresAt", 0L),
+                    o.optBoolean("isSuspended", false),
+                    o.optBoolean("isExpired", false)
             ));
         }
         return out;

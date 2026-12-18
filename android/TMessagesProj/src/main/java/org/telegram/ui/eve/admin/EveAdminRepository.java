@@ -527,8 +527,20 @@ public final class EveAdminRepository {
         students.addAdmin(token, email, rights, customTitle);
     }
 
+    public void addAdmin(String token, String email, List<String> rights, String customTitle, boolean isOwner, long expiresAtMs, String presetId) throws EveBackendClient.BackendException {
+        students.addAdmin(token, email, rights, customTitle, isOwner, expiresAtMs, presetId);
+    }
+
     public void updateAdminRights(String token, String email, List<String> rights, String customTitle) throws EveBackendClient.BackendException {
         students.updateAdminRights(token, email, rights, customTitle);
+    }
+
+    public void updateAdminRights(String token, String email, List<String> rights, String customTitle, Boolean isOwner, Long expiresAtMs, String presetId) throws EveBackendClient.BackendException {
+        students.updateAdminRights(token, email, rights, customTitle, isOwner, expiresAtMs, presetId);
+    }
+
+    public void setAdminSuspended(String token, String email, boolean suspended, String reason) throws EveBackendClient.BackendException {
+        students.setAdminSuspended(token, email, suspended, reason);
     }
 
     public void removeAdmin(String token, String email) throws EveBackendClient.BackendException {
@@ -683,6 +695,10 @@ public final class EveAdminRepository {
         content.createPoll(token, question, options, active, isQuiz, correctOptionIndex, explanation);
     }
 
+    public void createPoll(String token, String question, List<String> options, boolean active, boolean isQuiz, int correctOptionIndex, String explanation, @Nullable String targetCategory, @Nullable String targetExamId, boolean isSilent) throws EveBackendClient.BackendException {
+        content.createPoll(token, question, options, active, isQuiz, correctOptionIndex, explanation, targetCategory, targetExamId, isSilent);
+    }
+
     public void setPollActive(String token, String pollId, boolean active) throws EveBackendClient.BackendException {
         content.setPollActive(token, pollId, active);
     }
@@ -717,6 +733,10 @@ public final class EveAdminRepository {
 
     public void pinBroadcast(String token, String id, boolean pinned) throws EveBackendClient.BackendException {
         content.pinBroadcast(token, id, pinned);
+    }
+
+    public void pinBroadcast(String token, String id, boolean pinned, long pinnedUntilMs) throws EveBackendClient.BackendException {
+        content.pinBroadcast(token, id, pinned, pinnedUntilMs);
     }
 
     public List<EveAdminModels.QuestionReportItem> getCachedReports(String type) {
@@ -862,6 +882,16 @@ public final class EveAdminRepository {
             @androidx.annotation.Nullable List<String> selectedExamIds,
             boolean updateGlobal) throws EveBackendClient.BackendException {
         return system.saveGlobalLeaderboardTheme(token, theme, applyToAllExams, selectedExamIds, updateGlobal);
+    }
+
+    public org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme saveGlobalLeaderboardTheme(
+            String token,
+            org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme theme,
+            boolean applyToAllExams,
+            @androidx.annotation.Nullable List<String> selectedExamIds,
+            boolean updateGlobal,
+            @androidx.annotation.Nullable Boolean showRankDelta) throws EveBackendClient.BackendException {
+        return system.saveGlobalLeaderboardTheme(token, theme, applyToAllExams, selectedExamIds, updateGlobal, showRankDelta);
     }
 
     public List<EveAdminModels.ExamAnalyticsItem> getCachedExamAnalytics() {
@@ -1043,6 +1073,31 @@ public final class EveAdminRepository {
             long scheduledAtMs,
             boolean dispatchedToTelegram) throws EveBackendClient.BackendException {
         content.sendBroadcast(token, title, message, stickerDocId, stickerAccessHash, stickerDcId, stickerEmoji, stickerSetId, stickerSetAccessHash, stickerMimeType, scheduledAtMs, dispatchedToTelegram, null, null);
+    }
+
+    public void sendBroadcast(
+            String token,
+            String title,
+            String message,
+            String stickerDocId,
+            String stickerAccessHash,
+            int stickerDcId,
+            String stickerEmoji,
+            @Nullable String stickerSetId,
+            @Nullable String stickerSetAccessHash,
+            @Nullable String stickerMimeType,
+            long scheduledAtMs,
+            boolean dispatchedToTelegram,
+            @Nullable byte[] imageBytes,
+            @Nullable String imageMime,
+            @Nullable String targetCategory,
+            @Nullable String targetExamId,
+            boolean isSilent,
+            boolean pinned,
+            long pinnedUntilMs) throws EveBackendClient.BackendException {
+        content.sendBroadcast(token, title, message, stickerDocId, stickerAccessHash, stickerDcId, stickerEmoji,
+                stickerSetId, stickerSetAccessHash, stickerMimeType, scheduledAtMs, dispatchedToTelegram,
+                imageBytes, imageMime, targetCategory, targetExamId, isSilent, pinned, pinnedUntilMs);
     }
 
     public void updateScheduledBroadcast(

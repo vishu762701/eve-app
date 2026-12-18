@@ -174,6 +174,7 @@ public final class EveBackendClient {
         public final String aiProvider;
         public final String aiModel;
         public final org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme leaderboardTheme;
+        public final boolean showLeaderboardRankDelta;
 
         public AppConfigResult(
                 boolean maintenanceMode,
@@ -415,6 +416,45 @@ public final class EveBackendClient {
                 boolean hasClockOffset,
                 long fetchedElapsedMs,
                 String maintenanceTimerStyle) {
+            this(maintenanceMode, maintenanceMessage, maintenanceEta, maintenanceStartAt, maintenanceEndAt,
+                    maintenanceBannerType, maintenanceAdminBypass, minSupportedVersionCode, latestVersionCode,
+                    updateUrl, updateMessage, defaultPublishMode, announcementChannelName, announcementChannelAvatarUrl,
+                    announcementChannelAvatarEmoji, officialTelegramChannelUsername, officialTelegramSupportUsername,
+                    aiProvider, aiModel, leaderboardTheme, maintenanceAvatarUrl, maintenanceAvatarEmoji,
+                    maintenanceAvatarPool, serverTime, clockOffsetMs, hasClockOffset, fetchedElapsedMs,
+                    maintenanceTimerStyle, true);
+        }
+
+        public AppConfigResult(
+                boolean maintenanceMode,
+                String maintenanceMessage,
+                String maintenanceEta,
+                long maintenanceStartAt,
+                long maintenanceEndAt,
+                String maintenanceBannerType,
+                boolean maintenanceAdminBypass,
+                int minSupportedVersionCode,
+                int latestVersionCode,
+                String updateUrl,
+                String updateMessage,
+                String defaultPublishMode,
+                String announcementChannelName,
+                String announcementChannelAvatarUrl,
+                String announcementChannelAvatarEmoji,
+                String officialTelegramChannelUsername,
+                String officialTelegramSupportUsername,
+                String aiProvider,
+                String aiModel,
+                org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme leaderboardTheme,
+                String maintenanceAvatarUrl,
+                String maintenanceAvatarEmoji,
+                java.util.List<String> maintenanceAvatarPool,
+                long serverTime,
+                long clockOffsetMs,
+                boolean hasClockOffset,
+                long fetchedElapsedMs,
+                String maintenanceTimerStyle,
+                boolean showLeaderboardRankDelta) {
             this.maintenanceMode = maintenanceMode;
             this.maintenanceMessage = maintenanceMessage != null ? maintenanceMessage : "";
             this.maintenanceEta = maintenanceEta != null ? etaTrimStatic(maintenanceEta) : "";
@@ -449,6 +489,7 @@ public final class EveBackendClient {
             this.leaderboardTheme = leaderboardTheme != null
                     ? leaderboardTheme
                     : org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme.EMPTY;
+            this.showLeaderboardRankDelta = showLeaderboardRankDelta;
         }
 
         public JSONObject toJson() {
@@ -486,6 +527,7 @@ public final class EveBackendClient {
                 obj.put("aiProvider", aiProvider);
                 obj.put("aiModel", aiModel);
                 obj.put("leaderboardTheme", leaderboardTheme.toJson());
+                obj.put("showLeaderboardRankDelta", showLeaderboardRankDelta);
             } catch (JSONException ignored) {
             }
             return obj;
@@ -541,7 +583,8 @@ public final class EveBackendClient {
                     offsetMs,
                     hasOffset,
                     effectiveElapsed,
-                    signal.maintenanceTimerStyle);
+                    signal.maintenanceTimerStyle,
+                    base.showLeaderboardRankDelta);
         }
 
         private static String etaTrimStatic(String s) {
@@ -681,10 +724,14 @@ public final class EveBackendClient {
                 clockOffsetMs = 0L;
                 effectiveServerTime = currentWallMs;
             }
+            boolean showRankDelta = data.has("showLeaderboardRankDelta")
+                    ? data.optBoolean("showLeaderboardRankDelta", true)
+                    : (data.has("show_leaderboard_rank_delta") ? data.optInt("show_leaderboard_rank_delta", 1) != 0 : true);
             return new AppConfigResult(maint, msg, eta, startAt, endAt, bannerType, adminBypass,
                     minVer, latestVer, updUrl, updMsg, pub, chName, chAvatar, chAvatarEmoji,
                     tgChannel, tgSupport, aiProvider, aiModel, lbTheme, maintAvatarUrl, maintAvatarEmoji,
-                    maintPool, effectiveServerTime, clockOffsetMs, hasClockOffset, currentElapsedMs, maintTimerStyle);
+                    maintPool, effectiveServerTime, clockOffsetMs, hasClockOffset, currentElapsedMs, maintTimerStyle,
+                    showRankDelta);
         }
     }
 

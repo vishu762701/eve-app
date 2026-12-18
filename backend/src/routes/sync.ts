@@ -18,6 +18,7 @@ import {
 } from "../types";
 import { getReadDb } from "../util/d1Session";
 import { isMaintenanceWindowActive, normalizeAppConfigObject, readAppConfig, toPublicAppConfig } from "../util/appConfig";
+import { isRoomPinActive, isUserEligibleForAudience, resolveStudentAudienceContext } from "../util/audience";
 import { normalizeTestKind } from "../util/questionValidation";
 import { fetchActiveBannersPayload } from "./banners";
 import { fetchBookmarksPayload } from "./bookmarks";
@@ -46,24 +47,27 @@ async function computeSyncVersion(
   canSendBroadcasts: boolean,
   appConfig: ReturnType<typeof normalizeAppConfigObject>
 ): Promise<string> {
+  const now = Date.now();
   const testsWhere = canManageTests ? "" : "WHERE status IN ('live', 'published')";
   const notificationsSql = canSendBroadcasts
-    ? `SELECT id, title, message, sent_at, type, COALESCE(target_category, 'All Users') AS tc,
-              COALESCE(is_pinned, 0) AS ip, COALESCE(status, 'sent') AS st,
+    ? `SELECT id, title, message, sent_at, type, COALESCE(target_category, 'All Users') AS target_category,
+              COALESCE(target_exam_id, '') AS target_exam_id, COALESCE(is_silent, 0) AS isl,
+              COALESCE(is_pinned, 0) AS ip, COALESCE(pinned_until, 0) AS pu, COALESCE(status, 'sent') AS st,
               COALESCE(scheduled_at, 0) AS sa, COALESCE(updated_at, 0) AS ua,
               COALESCE(image_url, '') AS iu, COALESCE(sticker_doc_id, '') AS sdi
        FROM notifications
        ORDER BY id ASC`
-    : `SELECT id, title, message, sent_at, type, COALESCE(target_category, 'All Users') AS tc,
-              COALESCE(is_pinned, 0) AS ip, COALESCE(status, 'sent') AS st,
+    : `SELECT id, title, message, sent_at, type, COALESCE(target_category, 'All Users') AS target_category,
+              COALESCE(target_exam_id, '') AS target_exam_id, COALESCE(is_silent, 0) AS isl,
+              COALESCE(is_pinned, 0) AS ip, COALESCE(pinned_until, 0) AS pu, COALESCE(status, 'sent') AS st,
               COALESCE(scheduled_at, 0) AS sa, COALESCE(updated_at, 0) AS ua,
               COALESCE(image_url, '') AS iu, COALESCE(sticker_doc_id, '') AS sdi
        FROM notifications
-       WHERE (target_category IS NULL OR target_category = '' OR target_category = 'All Users')
-         AND (status IS NULL OR status = '' OR status = 'sent')
+       WHERE (status IS NULL OR status = '' OR status = 'sent')
        ORDER BY id ASC`;
 
   const [
+    audienceCtx,
     examsRes,
     testsRes,
     pinsRes,
@@ -75,11 +79,20 @@ async function computeSyncVersion(
     broadcastReactionsRes,
     myBroadcastReactionsRes,
     pollsRes,
+    roomPollsRes,
     pollVotesRes,
+    roomPollVotesRes,
     myPollVotesRes,
+    myRoomPollVotesRes,
     bannersRes,
     bookmarksRes,
   ] = await Promise.all([
+    resolveStudentAudienceContext(
+      db,
+      { uid: userId, email: "", displayName: "", isAdmin: canSendBroadcasts },
+      canSendBroadcasts,
+      now
+    ),
     db
       .prepare(
         `SELECT id, exam_name, COALESCE(publish_mode, 'inherit') AS pm, test_number,
@@ -150,8 +163,19 @@ async function computeSyncVersion(
       .catch(() => ({ results: [] as Record<string, unknown>[] })),
     db
       .prepare(
-        `SELECT id, question, options_json, created_at, ends_at, active, COALESCE(is_quiz, 1) AS iq
+        `SELECT id, question, options_json, created_at, ends_at, active, COALESCE(is_quiz, 1) AS iq,
+                COALESCE(target_category, 'All Users') AS target_category, COALESCE(target_exam_id, '') AS target_exam_id
          FROM polls
+         ORDER BY id ASC`
+      )
+      .all<Record<string, unknown>>()
+      .catch(() => ({ results: [] as Record<string, unknown>[] })),
+    db
+      .prepare(
+        `SELECT id, poll_json, edited_at, created_at,
+                COALESCE(target_category, 'All Users') AS target_category, COALESCE(target_exam_id, '') AS target_exam_id
+         FROM eve_room_messages
+         WHERE room_id = 'announcements' AND media_type = 'poll' AND status = 'sent' AND thread_top_msg_id = 0
          ORDER BY id ASC`
       )
       .all<Record<string, unknown>>()
@@ -166,7 +190,22 @@ async function computeSyncVersion(
       .all<Record<string, unknown>>()
       .catch(() => ({ results: [] as Record<string, unknown>[] })),
     db
+      .prepare(
+        `SELECT msg_id, option_index, COUNT(*) AS cnt
+         FROM eve_room_poll_votes
+         WHERE room_id = 'announcements'
+         GROUP BY msg_id, option_index
+         ORDER BY msg_id ASC, option_index ASC`
+      )
+      .all<Record<string, unknown>>()
+      .catch(() => ({ results: [] as Record<string, unknown>[] })),
+    db
       .prepare("SELECT poll_id, option_index FROM poll_votes WHERE user_id = ? ORDER BY poll_id ASC")
+      .bind(userId)
+      .all<Record<string, unknown>>()
+      .catch(() => ({ results: [] as Record<string, unknown>[] })),
+    db
+      .prepare("SELECT msg_id, option_index FROM eve_room_poll_votes WHERE room_id = 'announcements' AND user_id = ? ORDER BY msg_id ASC")
       .bind(userId)
       .all<Record<string, unknown>>()
       .catch(() => ({ results: [] as Record<string, unknown>[] })),
@@ -195,6 +234,15 @@ async function computeSyncVersion(
   const publicCfg = toPublicAppConfig(appConfig);
   const { server_time: _st1, serverTime: _st2, ...stablePublicCfg } = publicCfg;
 
+  const eligibleBroadcasts = (broadcastsRes.results || [])
+    .filter((r) => isUserEligibleForAudience(r as any, audienceCtx))
+    .map((r) => ({
+      ...r,
+      ip: r.ip && isRoomPinActive(1, Number((r as any).pu || 0), now) ? 1 : 0,
+    }));
+  const eligiblePolls = (pollsRes.results || []).filter((r) => isUserEligibleForAudience(r as any, audienceCtx));
+  const eligibleRoomPolls = (roomPollsRes.results || []).filter((r) => isUserEligibleForAudience(r as any, audienceCtx));
+
   const fingerprint = JSON.stringify({
     role: canManageTests ? "mgr" : includeAdminPrompts ? "adm" : isStaff ? "stf" : "stu",
     e: examsRes.results || [],
@@ -204,12 +252,15 @@ async function computeSyncVersion(
     s: sessionsRes.results || [],
     em: emojiRes.results || [],
     tp: topicsRes.results || [],
-    bc: broadcastsRes.results || [],
+    bc: eligibleBroadcasts,
     br: broadcastReactionsRes.results || [],
     bmr: myBroadcastReactionsRes.results || [],
-    pl: pollsRes.results || [],
+    pl: eligiblePolls,
+    rpl: eligibleRoomPolls,
     pvc: pollVotesRes.results || [],
+    rpvc: roomPollVotesRes.results || [],
     pvm: myPollVotesRes.results || [],
+    rpvm: myRoomPollVotesRes.results || [],
     bn: bannersRes.results || [],
     bk: bookmarksRes.results || [],
     ac: {

@@ -10,6 +10,14 @@ import { prepareAdminAuditLog } from "../util/auditLog";
 import { getAdminPermissions } from "../auth";
 import { readAppConfig } from "../util/appConfig";
 import {
+  isPublicAllAudience,
+  isRoomPinActive,
+  isUserEligibleForAudience,
+  normalizeAudienceInput,
+  resolveStudentAudienceContext,
+} from "../util/audience";
+import { dispatchRoomMessagePush } from "../util/fcmPush";
+import {
   MAX_AVATAR_BYTES,
   buildAvatarProxyUrl,
   detectAvatarImage,
@@ -81,19 +89,63 @@ export async function fetchBroadcastsPayload(
   options?: { limit?: number; preloadedPlacements?: Map<string, EmojiPlacementPublic> }
 ) {
   const limit = Math.min(100, Math.max(1, options?.limit ?? 100));
+  const now = Date.now();
   const canSendBroadcasts = user?.isAdmin === true &&
     (await getAdminPermissions(db, user.email, env))?.rights.includes("send_broadcasts") === true;
-  const query = canSendBroadcasts
-    ? "SELECT * FROM notifications ORDER BY CASE WHEN status = 'scheduled' THEN 0 ELSE 1 END ASC, sent_at DESC LIMIT ?"
-    : "SELECT * FROM notifications WHERE (target_category IS NULL OR target_category = '' OR target_category = 'All Users') AND (status IS NULL OR status = '' OR status = 'sent') ORDER BY sent_at DESC LIMIT ?";
-  const { results } = await db.prepare(query).bind(limit).all<NotificationRow>();
+  const audienceCtx = await resolveStudentAudienceContext(db, user, canSendBroadcasts, now);
 
-  // Defense in depth: never display an unexpected restricted or un-sent row to students.
-  const eligible = canSendBroadcasts ? (results || []) : (results || []).filter(
-    (r: any) =>
-      (!r.target_category || r.target_category === "All Users") &&
-      (!r.status || r.status === "sent")
-  );
+  let results: NotificationRow[] | undefined;
+  if (canSendBroadcasts) {
+    const res = await db
+      .prepare("SELECT * FROM notifications ORDER BY CASE WHEN status = 'scheduled' THEN 0 ELSE 1 END ASC, sent_at DESC LIMIT ?")
+      .bind(limit)
+      .all<NotificationRow>();
+    results = res.results;
+  } else {
+    const tierMatches = audienceCtx.isPremium
+      ? ["premium only", "premium users", "premium"]
+      : ["free only", "free users", "free"];
+    const examIds = Array.from(audienceCtx.examIds).slice(0, 60);
+    const examPlaceholders = examIds.map(() => "?").join(", ");
+    const specificExamSql =
+      examIds.length > 0
+        ? `OR (LOWER(TRIM(target_category)) = 'specific exam' AND TRIM(COALESCE(target_exam_id, '')) IN (${examPlaceholders}))`
+        : "";
+    const studentQuery = `
+      SELECT * FROM notifications
+      WHERE (status IS NULL OR status = '' OR status = 'sent')
+        AND (
+          target_category IS NULL
+          OR TRIM(target_category) = ''
+          OR LOWER(TRIM(target_category)) IN ('all users', 'all students', 'all')
+          OR LOWER(TRIM(target_category)) IN (?, ?, ?)
+          ${specificExamSql}
+        )
+      ORDER BY sent_at DESC
+      LIMIT ?`;
+    try {
+      const res = await db
+        .prepare(studentQuery)
+        .bind(...tierMatches, ...examIds, Math.min(250, limit * 2))
+        .all<NotificationRow>();
+      results = res.results;
+    } catch {
+      // Minimal test fixtures missing target_exam_id still filter safely in JS below.
+      const res = await db
+        .prepare("SELECT * FROM notifications WHERE (status IS NULL OR status = '' OR status = 'sent') ORDER BY sent_at DESC LIMIT ?")
+        .bind(Math.min(250, limit * 3))
+        .all<NotificationRow>();
+      results = res.results;
+    }
+  }
+
+  // Server-enforced audience targeting: filter strictly before serialization
+  const eligible = (canSendBroadcasts
+    ? (results || [])
+    : (results || []).filter(
+        (r: any) => (!r.status || r.status === "sent") && isUserEligibleForAudience(r, audienceCtx)
+      )
+  ).slice(0, limit);
 
   let broadcastPlacements = options?.preloadedPlacements ?? new Map<string, EmojiPlacementPublic>();
   if (!options?.preloadedPlacements) {
@@ -107,34 +159,43 @@ export async function fetchBroadcastsPayload(
     ? await loadBroadcastReactionsMap(db, eligible.map((r: any) => String(r.id)), user?.uid)
     : { countsById: new Map<string, Record<string, number>>(), myById: new Map<string, string>() };
 
-  return eligible.map((r: any) => ({
-    id: r.id,
-    title: typeof r.title === "string" ? r.title : "",
-    message: typeof r.message === "string" ? r.message : "",
-    sentAt: r.sent_at,
-    ...(canSendBroadcasts ? { sentBy: r.sent_by } : {}),
-    type: r.type,
-    targetCategory: r.target_category || "All Users",
-    isPinned: Boolean(r.is_pinned),
-    reactions: countsById.get(String(r.id)) || {},
-    myReaction: myById.get(String(r.id)) || "",
-    status: r.status || "sent",
-    scheduledAt: Number(r.scheduled_at || 0),
-    updatedAt: Number(r.updated_at || 0),
-    ...(r.sticker_doc_id
-      ? {
-          stickerDocId: String(r.sticker_doc_id),
-          stickerAccessHash: String(r.sticker_access_hash || ""),
-          stickerDcId: Number(r.sticker_dc_id || 0),
-          stickerEmoji: String(r.sticker_emoji || ""),
-          ...(r.sticker_set_id ? { stickerSetId: String(r.sticker_set_id) } : {}),
-          ...(r.sticker_set_access_hash ? { stickerSetAccessHash: String(r.sticker_set_access_hash) } : {}),
-          ...(r.sticker_mime_type ? { stickerMimeType: String(r.sticker_mime_type) } : {}),
-        }
-      : {}),
-    ...(r.image_url ? { imageUrl: String(r.image_url) } : {}),
-    ...(broadcastPlacements.has(r.id) ? { emoji: broadcastPlacements.get(r.id) } : {}),
-  }));
+  return eligible.map((r: any) => {
+    const rawPinned = Boolean(r.is_pinned);
+    const pinnedUntil = Number(r.pinned_until || 0);
+    const activePinned = rawPinned && isRoomPinActive(1, pinnedUntil, now);
+    return {
+      id: r.id,
+      title: typeof r.title === "string" ? r.title : "",
+      message: typeof r.message === "string" ? r.message : "",
+      sentAt: r.sent_at,
+      ...(canSendBroadcasts ? { sentBy: r.sent_by } : {}),
+      type: r.type,
+      targetCategory: r.target_category || "All Users",
+      targetExamId: r.target_exam_id || "",
+      isSilent: Boolean(r.is_silent),
+      isPinned: activePinned,
+      pinnedUntil: activePinned ? pinnedUntil : 0,
+      ...(Number(r.room_msg_id || 0) > 0 ? { roomMsgId: Number(r.room_msg_id) } : {}),
+      reactions: countsById.get(String(r.id)) || {},
+      myReaction: myById.get(String(r.id)) || "",
+      status: r.status || "sent",
+      scheduledAt: Number(r.scheduled_at || 0),
+      updatedAt: Number(r.updated_at || 0),
+      ...(r.sticker_doc_id
+        ? {
+            stickerDocId: String(r.sticker_doc_id),
+            stickerAccessHash: String(r.sticker_access_hash || ""),
+            stickerDcId: Number(r.sticker_dc_id || 0),
+            stickerEmoji: String(r.sticker_emoji || ""),
+            ...(r.sticker_set_id ? { stickerSetId: String(r.sticker_set_id) } : {}),
+            ...(r.sticker_set_access_hash ? { stickerSetAccessHash: String(r.sticker_set_access_hash) } : {}),
+            ...(r.sticker_mime_type ? { stickerMimeType: String(r.sticker_mime_type) } : {}),
+          }
+        : {}),
+      ...(r.image_url ? { imageUrl: String(r.image_url) } : {}),
+      ...(broadcastPlacements.has(r.id) ? { emoji: broadcastPlacements.get(r.id) } : {}),
+    };
+  });
 }
 
 // GET /api/broadcasts - List broadcast notifications
@@ -149,13 +210,25 @@ broadcastRoutes.get("/", async (c) => {
   return c.json({ success: true, data: list });
 });
 
-// GET /api/broadcasts/:id/media - Public asset reader for Worker/Telegram-Vault broadcast photos
+// GET /api/broadcasts/:id/media - Asset reader enforcing audience targeting
 broadcastRoutes.get("/:id/media", async (c) => {
   const id = c.req.param("id") || "";
   const db = c.env.DB;
   const row = await db.prepare("SELECT * FROM notifications WHERE id = ?").bind(id).first<NotificationRow>();
   if (!row) {
     return c.json({ success: false, error: "Broadcast media not found" }, 404);
+  }
+  const user = c.get("user");
+  const canSendBroadcasts = user?.isAdmin === true &&
+    (await getAdminPermissions(db, user.email, c.env))?.rights.includes("send_broadcasts") === true;
+  if ((row as any).status === "scheduled" && !canSendBroadcasts) {
+    return c.json({ success: false, error: "Broadcast media not found" }, 404);
+  }
+  if (!isPublicAllAudience(row) && !canSendBroadcasts) {
+    const audienceCtx = await resolveStudentAudienceContext(db, user, false);
+    if (!isUserEligibleForAudience(row, audienceCtx)) {
+      return c.json({ success: false, error: "Access denied for targeted announcement media" }, 403);
+    }
   }
   const storedKey =
     String(row.media_key || "").trim() ||
@@ -170,93 +243,24 @@ broadcastRoutes.get("/:id/media", async (c) => {
   });
 });
 
-// (Linked Telegram channel Bot API forwarding removed:
-//  Announcements are 100% EVE-backend native via /api/rooms/announcements.)
-
-async function bridgeBroadcastToAnnouncementsRoom(
-  db: D1Database,
-  user: AuthUser,
-  params: {
-    title: string;
-    message: string;
-    stickerDocId: string;
-    stickerAccessHash: string;
-    stickerDcId: number;
-    stickerEmoji: string;
-    stickerSetId: string;
-    stickerSetAccessHash: string;
-    stickerMimeType: string;
-    uploadedImageUrl: string;
-    uploadedMediaKey: string;
-    isScheduledFuture: boolean;
-    scheduledAt: number;
-    effectiveSentAt: number;
-    now: number;
-  }
-) {
+async function getNotificationsTableCols(db: D1Database): Promise<Set<string>> {
   try {
-    const hasRoomsTable = await db
-      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'eve_room_messages' LIMIT 1")
-      .first();
-    if (!hasRoomsTable) return;
-
-    const combinedText = params.title && params.message
-      ? `${params.title}\n\n${params.message}`
-      : (params.title || params.message || "");
-    const mediaType = params.uploadedImageUrl
-      ? "photo"
-      : params.stickerDocId
-        ? "sticker"
-        : "";
-    const mediaMeta: Record<string, any> = {};
-    if (params.uploadedMediaKey) mediaMeta.mediaKey = params.uploadedMediaKey;
-    if (params.stickerDocId) {
-      mediaMeta.stickerDocId = params.stickerDocId;
-      mediaMeta.stickerAccessHash = params.stickerAccessHash;
-      mediaMeta.stickerDcId = params.stickerDcId;
-      mediaMeta.stickerEmoji = params.stickerEmoji;
-      if (params.stickerSetId) mediaMeta.stickerSetId = params.stickerSetId;
-      if (params.stickerSetAccessHash) mediaMeta.stickerSetAccessHash = params.stickerSetAccessHash;
-      if (params.stickerMimeType) mediaMeta.stickerMimeType = params.stickerMimeType;
-    }
-    const status = params.isScheduledFuture ? "scheduled" : "sent";
-    const cfg = await readAppConfig(db).catch(() => null);
-    const senderName = cfg?.announcementChannelName || "Announcements";
-
-    const stmts: D1PreparedStatement[] = [
-      db
-        .prepare(
-          `INSERT INTO eve_room_messages (
-             room_id, sender_uid, sender_name, text, entities_json, reply_to_msg_id,
-             media_type, media_url, media_meta_json, poll_json,
-             views_count, is_silent, scheduled_at, status, edited_at, created_at
-           ) VALUES ('announcements', ?, ?, ?, '[]', 0, ?, ?, ?, '', 0, 0, ?, ?, 0, ?)`
-        )
-        .bind(
-          user.uid,
-          senderName,
-          combinedText,
-          mediaType,
-          params.uploadedImageUrl,
-          JSON.stringify(mediaMeta),
-          params.scheduledAt,
-          status,
-          params.effectiveSentAt
-        ),
-    ];
-    if (!params.isScheduledFuture) {
-      stmts.push(
-        db
-          .prepare(
-            "INSERT INTO eve_room_events (room_id, event_type, msg_id, payload_json, created_at) VALUES ('announcements', 'message_created', last_insert_rowid(), ?, ?)"
-          )
-          .bind(JSON.stringify({ mediaType, isSilent: false, bridgedFromBroadcast: true }), params.now),
-        db.prepare("UPDATE eve_rooms SET updated_at = ? WHERE id = 'announcements'").bind(params.now)
-      );
-    }
-    await db.batch(stmts);
+    const { results } = await db.prepare("PRAGMA table_info(notifications)").all<{ name?: string }>();
+    return new Set((results || []).map((r) => String(r?.name || "").trim().toLowerCase()).filter(Boolean));
   } catch {
-    // Bridging into eve_rooms is best-effort so legacy /api/broadcasts callers stay resilient.
+    return new Set<string>();
+  }
+}
+
+async function hasCanonicalAnnouncementsRoom(db: D1Database): Promise<boolean> {
+  try {
+    const [tbl, room] = await Promise.all([
+      db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'eve_room_messages' LIMIT 1").first(),
+      db.prepare("SELECT 1 FROM eve_rooms WHERE id = 'announcements' LIMIT 1").first().catch(() => null),
+    ]);
+    return Boolean(tbl && room);
+  } catch {
+    return false;
   }
 }
 
@@ -279,6 +283,10 @@ broadcastRoutes.post("/", requirePermission("send_broadcasts"), async (c) => {
       message: getStr("message") ?? getStr("body"),
       type: getStr("type"),
       targetCategory: getStr("targetCategory") ?? getStr("target_category"),
+      targetExamId: getStr("targetExamId") ?? getStr("target_exam_id"),
+      isSilent: getStr("isSilent") === "true" || getStr("isSilent") === "1",
+      pinned: getStr("pinned") === "true" || getStr("pinned") === "1",
+      pinnedUntil: getStr("pinnedUntil") ? Number(getStr("pinnedUntil")) : 0,
       scheduledAt: getStr("scheduledAt"),
     };
     const fileVal: unknown = formData.get("file");
@@ -326,6 +334,10 @@ broadcastRoutes.post("/", requirePermission("send_broadcasts"), async (c) => {
   if (targetInput !== undefined && targetInput !== null && typeof targetInput !== "string") {
     return c.json({ success: false, error: "Invalid broadcast title, message, type or audience" }, 400);
   }
+  const targetExamInput = body.targetExamId ?? body.target_exam_id;
+  if (targetExamInput !== undefined && targetExamInput !== null && typeof targetExamInput !== "string") {
+    return c.json({ success: false, error: "Invalid targetExamId" }, 400);
+  }
   const rawTarget = typeof targetInput === "string" && targetInput.trim() ? targetInput.trim() : "All Users";
   const stickerDocId = typeof body.stickerDocId === "string" ? body.stickerDocId.trim() : "";
   const hasContent = Boolean(title || message || stickerDocId || imageBytes !== null);
@@ -351,10 +363,14 @@ broadcastRoutes.post("/", requirePermission("send_broadcasts"), async (c) => {
     return c.json({ success: false, error: "Invalid Telegram sticker reference" }, 400);
   }
   const type = rawType.trim();
-  const targetCategory = rawTarget.trim();
-  if (targetCategory !== "All Users") {
-    return c.json({ success: false, error: "Category-targeted delivery is unavailable. Only All Users is supported." }, 422);
+  const audienceCheck = normalizeAudienceInput(rawTarget, targetExamInput);
+  if (!audienceCheck.valid) {
+    return c.json({ success: false, error: audienceCheck.error || "Invalid audience target" }, 422);
   }
+  const targetCategory = audienceCheck.targetCategory;
+  const targetExamId = audienceCheck.targetExamId;
+  const isSilent = body.isSilent === true || body.isSilent === 1 || body.isSilent === "true" ? 1 : 0;
+
   const db = c.env.DB;
   const id = crypto.randomUUID();
   const now = Date.now();
@@ -370,6 +386,21 @@ broadcastRoutes.post("/", requirePermission("send_broadcasts"), async (c) => {
   const isScheduledFuture = scheduledAt > now + 5_000;
   const status = isScheduledFuture ? "scheduled" : "sent";
   const effectiveSentAt = isScheduledFuture ? scheduledAt : now;
+
+  let pinned = false;
+  let pinnedUntil = 0;
+  if (!isScheduledFuture && (body.pinned === true || body.pinned === 1 || body.pinned === "true")) {
+    pinned = true;
+    const rawPinnedUntil = Number(body.pinnedUntil || 0);
+    if (body.pinnedUntil !== undefined && body.pinnedUntil !== null && body.pinnedUntil !== 0 && (!Number.isSafeInteger(rawPinnedUntil) || rawPinnedUntil <= now)) {
+      return c.json({ success: false, error: "pinnedUntil must be a future timestamp" }, 400);
+    }
+    if (rawPinnedUntil > now) {
+      pinnedUntil = rawPinnedUntil;
+    } else if (Number(body.pinDurationHours || 0) > 0) {
+      pinnedUntil = now + Math.round(Number(body.pinDurationHours) * 3_600_000);
+    }
+  }
 
   let uploadedImageUrl = "";
   let uploadedMediaKey = "";
@@ -389,8 +420,38 @@ broadcastRoutes.post("/", requirePermission("send_broadcasts"), async (c) => {
     );
   }
 
-  // The canonical migrations already define target_category. Never run DDL
-  // or try a second INSERT after an arbitrary transactional failure.
+  const [notifCols, hasRooms] = await Promise.all([
+    getNotificationsTableCols(db),
+    hasCanonicalAnnouncementsRoom(db),
+  ]);
+  const hasPack2Cols =
+    notifCols.has("is_silent") &&
+    notifCols.has("pinned_until") &&
+    notifCols.has("room_msg_id") &&
+    notifCols.has("target_exam_id");
+  const cfg = hasRooms ? await readAppConfig(db).catch(() => null) : null;
+  const senderName = cfg?.announcementChannelName || "Announcements";
+
+  const combinedText = title && message
+    ? `${title}\n\n${message}`
+    : (title || message || "");
+  const mediaType = uploadedImageUrl
+    ? "photo"
+    : stickerDocId
+      ? "sticker"
+      : "";
+  const mediaMeta: Record<string, any> = {};
+  if (uploadedMediaKey) mediaMeta.mediaKey = uploadedMediaKey;
+  if (stickerDocId) {
+    mediaMeta.stickerDocId = stickerDocId;
+    mediaMeta.stickerAccessHash = stickerAccessHash;
+    mediaMeta.stickerDcId = stickerDcId;
+    mediaMeta.stickerEmoji = stickerEmoji;
+    if (stickerSetId) mediaMeta.stickerSetId = stickerSetId;
+    if (stickerSetAccessHash) mediaMeta.stickerSetAccessHash = stickerSetAccessHash;
+    if (stickerMimeType) mediaMeta.stickerMimeType = stickerMimeType;
+  }
+
   try {
     const cols = [
       "id",
@@ -412,6 +473,7 @@ broadcastRoutes.post("/", requirePermission("send_broadcasts"), async (c) => {
       "updated_at",
       "image_url",
       "media_key",
+      ...(hasPack2Cols ? ["is_silent", "is_pinned", "pinned_until", "target_exam_id"] : []),
     ];
     const vals: any[] = [
       id,
@@ -433,9 +495,16 @@ broadcastRoutes.post("/", requirePermission("send_broadcasts"), async (c) => {
       now,
       uploadedImageUrl,
       uploadedMediaKey,
+      ...(hasPack2Cols ? [isSilent, pinned ? 1 : 0, pinnedUntil, targetExamId] : []),
     ];
     const placeholders = cols.map(() => "?").join(", ");
-    const insertStmt = db.prepare(`INSERT INTO notifications (${cols.join(", ")}) VALUES (${placeholders})`).bind(...vals);
+    const stmts: D1PreparedStatement[] = [];
+    if (pinned) {
+      stmts.push(db.prepare("UPDATE notifications SET is_pinned = 0, pinned_until = 0 WHERE is_pinned = 1"));
+    }
+    stmts.push(db.prepare(`INSERT INTO notifications (${cols.join(", ")}) VALUES (${placeholders})`).bind(...vals));
+    const insertIdx = stmts.length - 1;
+
     const auditLabel = title || (uploadedImageUrl ? "Photo Announcement" : stickerDocId ? "Animated Sticker" : "Announcement");
     const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
       actionType: isScheduledFuture ? "BROADCAST_SCHEDULED" : "BROADCAST_SENT",
@@ -448,15 +517,88 @@ broadcastRoutes.post("/", requirePermission("send_broadcasts"), async (c) => {
         title,
         type,
         targetCategory,
+        targetExamId,
+        isSilent: Boolean(isSilent),
+        pinned,
+        pinnedUntil,
         hasSticker: Boolean(stickerDocId),
         hasImage: Boolean(uploadedImageUrl),
         status,
         scheduledAt,
       },
     });
+    stmts.push(auditStmt);
+    const auditIdx = stmts.length - 1;
 
-    const results = await db.batch([insertStmt, auditStmt]);
-    if (results[0]?.meta?.changes !== 1 || results[1]?.meta?.changes !== 1) {
+    if (hasRooms) {
+      stmts.push(
+        db
+          .prepare(
+            `INSERT INTO eve_room_messages (
+               room_id, sender_uid, sender_name, text, entities_json, reply_to_msg_id,
+               media_type, media_url, media_meta_json, poll_json,
+               views_count, is_silent, scheduled_at, status, edited_at, grouped_id, thread_top_msg_id,
+               target_category, target_exam_id, legacy_broadcast_id, created_at
+             ) VALUES ('announcements', ?, ?, ?, '[]', 0, ?, ?, ?, '', 0, ?, ?, ?, 0, 0, 0, ?, ?, ?, ?)`
+          )
+          .bind(
+            user.uid || user.email || "admin",
+            senderName,
+            combinedText,
+            mediaType,
+            uploadedImageUrl,
+            JSON.stringify(mediaMeta),
+            isSilent,
+            scheduledAt,
+            status,
+            targetCategory,
+            targetExamId,
+            id,
+            effectiveSentAt
+          )
+      );
+      if (hasPack2Cols) {
+        stmts.push(
+          db
+            .prepare(
+              "UPDATE notifications SET room_msg_id = COALESCE((SELECT id FROM eve_room_messages WHERE room_id = 'announcements' AND legacy_broadcast_id = ? LIMIT 1), 0) WHERE id = ?"
+            )
+            .bind(id, id)
+        );
+      }
+      if (!isScheduledFuture) {
+        stmts.push(
+          db
+            .prepare(
+              "INSERT INTO eve_room_events (room_id, event_type, msg_id, payload_json, created_at) SELECT 'announcements', 'message_created', id, ?, ? FROM eve_room_messages WHERE room_id = 'announcements' AND legacy_broadcast_id = ? LIMIT 1"
+            )
+            .bind(
+              JSON.stringify({
+                mediaType,
+                isSilent: Boolean(isSilent),
+                targetCategory,
+                targetExamId,
+                bridgedFromBroadcast: id,
+              }),
+              now,
+              id
+            ),
+          db.prepare("UPDATE eve_rooms SET updated_at = ? WHERE id = 'announcements'").bind(now)
+        );
+        if (pinned) {
+          stmts.push(
+            db
+              .prepare(
+                "UPDATE eve_rooms SET pinned_msg_id = COALESCE((SELECT id FROM eve_room_messages WHERE room_id = 'announcements' AND legacy_broadcast_id = ? LIMIT 1), 0), pinned_until = ?, updated_at = ? WHERE id = 'announcements'"
+              )
+              .bind(id, pinnedUntil, now)
+          );
+        }
+      }
+    }
+
+    const results = await db.batch(stmts);
+    if (results[insertIdx]?.meta?.changes !== 1 || results[auditIdx]?.meta?.changes !== 1) {
       if (uploadedMediaKey && storage) {
         try { await storage.deleteFiles([uploadedMediaKey]); } catch {}
       }
@@ -468,35 +610,47 @@ broadcastRoutes.post("/", requirePermission("send_broadcasts"), async (c) => {
     if (uploadedMediaKey && storage) {
       try { await storage.deleteFiles([uploadedMediaKey]); } catch {}
     }
-    // A timeout may be ambiguous. Do not fabricate success, mutate schema or
-    // retry an irreversible broadcast without a stable idempotency contract.
     return c.json({
       success: false, error: "Broadcast publication is unconfirmed; refresh before retrying"
     }, 503);
   }
 
-  await bridgeBroadcastToAnnouncementsRoom(db, user, {
-    title,
-    message,
-    stickerDocId,
-    stickerAccessHash,
-    stickerDcId,
-    stickerEmoji,
-    stickerSetId,
-    stickerSetAccessHash,
-    stickerMimeType,
-    uploadedImageUrl,
-    uploadedMediaKey,
-    isScheduledFuture,
-    scheduledAt,
-    effectiveSentAt,
-    now,
-  });
+  let roomMsgId = 0;
+  if (hasRooms) {
+    const bridged = await db
+      .prepare("SELECT id FROM eve_room_messages WHERE room_id = 'announcements' AND legacy_broadcast_id = ? LIMIT 1")
+      .bind(id)
+      .first<{ id: number }>()
+      .catch(() => null);
+    roomMsgId = Number(bridged?.id || 0);
+    if (!isScheduledFuture && !isSilent && roomMsgId > 0) {
+      const pushPromise = dispatchRoomMessagePush(c.env, {
+        roomId: "announcements",
+        roomTitle: senderName,
+        msgId: roomMsgId,
+        previewText: combinedText,
+        mediaType,
+        isSilent: false,
+        targetCategory,
+        targetExamId,
+      }).catch(() => {});
+      try {
+        if (c.executionCtx && typeof c.executionCtx.waitUntil === "function") {
+          c.executionCtx.waitUntil(pushPromise);
+        } else {
+          await pushPromise;
+        }
+      } catch {
+        await pushPromise;
+      }
+    }
+  }
 
   return c.json({
     success: true,
     data: {
       id,
+      ...(roomMsgId > 0 ? { roomMsgId } : {}),
       title,
       message,
       sentAt: effectiveSentAt,
@@ -504,6 +658,10 @@ broadcastRoutes.post("/", requirePermission("send_broadcasts"), async (c) => {
       scheduledAt,
       updatedAt: now,
       targetCategory,
+      targetExamId,
+      isSilent: Boolean(isSilent),
+      isPinned: pinned,
+      pinnedUntil,
       ...(stickerDocId ? { stickerDocId, stickerAccessHash, stickerDcId, stickerEmoji } : {}),
       ...(uploadedImageUrl ? { imageUrl: uploadedImageUrl } : {}),
     },
@@ -538,6 +696,11 @@ broadcastRoutes.put("/:id", requirePermission("send_broadcasts"), async (c) => {
   }
   const now = Date.now();
 
+  const hasRooms = await hasCanonicalAnnouncementsRoom(db);
+  const combinedText = nextTitle && nextMessage
+    ? `${nextTitle}\n\n${nextMessage}`
+    : (nextTitle || nextMessage || "");
+
   if (currentStatus === "scheduled") {
     let nextScheduledAt = Number(existing.scheduled_at || existing.sent_at || 0);
     if ((body as any).scheduledAt !== undefined && (body as any).scheduledAt !== null) {
@@ -561,7 +724,17 @@ broadcastRoutes.put("/:id", requirePermission("send_broadcasts"), async (c) => {
       metadata: { title: nextTitle, scheduledAt: nextScheduledAt },
       condition: { sql: "changes() = 1", bindings: [] },
     });
-    const results = await db.batch([updateStmt, auditStmt]);
+    const stmts: D1PreparedStatement[] = [updateStmt, auditStmt];
+    if (hasRooms) {
+      stmts.push(
+        db
+          .prepare(
+            "UPDATE eve_room_messages SET text = ?, scheduled_at = ?, created_at = ?, edited_at = ? WHERE room_id = 'announcements' AND legacy_broadcast_id = ? AND status = 'scheduled'"
+          )
+          .bind(combinedText, nextScheduledAt, nextScheduledAt, now, id)
+      );
+    }
+    const results = await db.batch(stmts);
     if ((results[0]?.meta?.changes ?? 0) !== 1) {
       return c.json({ success: false, error: "Broadcast could not be updated; it may already have been sent or cancelled" }, 409);
     }
@@ -586,7 +759,22 @@ broadcastRoutes.put("/:id", requirePermission("send_broadcasts"), async (c) => {
     metadata: { title: nextTitle, messageLength: nextMessage.length },
     condition: { sql: "changes() = 1", bindings: [] },
   });
-  const results = await db.batch([updateStmt, auditStmt]);
+  const stmts: D1PreparedStatement[] = [updateStmt, auditStmt];
+  if (hasRooms) {
+    stmts.push(
+      db
+        .prepare(
+          "UPDATE eve_room_messages SET text = ?, edited_at = ? WHERE room_id = 'announcements' AND legacy_broadcast_id = ? AND status = 'sent'"
+        )
+        .bind(combinedText, now, id),
+      db
+        .prepare(
+          "INSERT INTO eve_room_events (room_id, event_type, msg_id, payload_json, created_at) SELECT 'announcements', 'message_edited', id, ?, ? FROM eve_room_messages WHERE room_id = 'announcements' AND legacy_broadcast_id = ? AND status = 'sent' LIMIT 1"
+        )
+        .bind(JSON.stringify({ editedAt: now }), now, id)
+    );
+  }
+  const results = await db.batch(stmts);
   if ((results[0]?.meta?.changes ?? 0) !== 1) {
     return c.json({ success: false, error: "Broadcast could not be updated" }, 409);
   }
@@ -603,7 +791,7 @@ broadcastRoutes.put("/:id", requirePermission("send_broadcasts"), async (c) => {
   });
 });
 
-// POST /api/broadcasts/:id/pin - Pin or unpin an Announcement post (Admin)
+// POST /api/broadcasts/:id/pin - Pin or unpin an Announcement post (Admin) with optional expiry
 broadcastRoutes.post("/:id/pin", requirePermission("send_broadcasts"), async (c) => {
   const user = c.get("user");
   const id = c.req.param("id");
@@ -612,31 +800,96 @@ broadcastRoutes.post("/:id/pin", requirePermission("send_broadcasts"), async (c)
     return c.json({ success: false, error: "Invalid broadcast ID" }, 400);
   }
   const db = c.env.DB;
-  const existing = await db.prepare("SELECT id, title, message, is_pinned FROM notifications WHERE id = ?").bind(id).first<any>();
+  const existing = await db.prepare("SELECT id, title, message, is_pinned, status, room_msg_id FROM notifications WHERE id = ?").bind(id).first<any>();
   if (!existing) {
     return c.json({ success: false, error: "Broadcast not found" }, 404);
   }
+  if (existing.status && existing.status !== "sent") {
+    return c.json({ success: false, error: "Scheduled or cancelled announcements cannot be pinned" }, 409);
+  }
+  const now = Date.now();
   const nextPinned = typeof (body as any)?.pinned === "boolean"
     ? Boolean((body as any).pinned)
     : !Boolean(existing.is_pinned);
 
+  let pinnedUntil = 0;
+  if (nextPinned) {
+    if ((body as any)?.pinnedUntil !== undefined && (body as any)?.pinnedUntil !== null && Number((body as any).pinnedUntil) !== 0) {
+      const parsedUntil = Number((body as any).pinnedUntil);
+      if (!Number.isSafeInteger(parsedUntil) || parsedUntil <= now) {
+        return c.json({ success: false, error: "pinnedUntil must be a future timestamp" }, 400);
+      }
+      pinnedUntil = parsedUntil;
+    } else if ((body as any)?.durationHours !== undefined && Number((body as any).durationHours) > 0) {
+      pinnedUntil = now + Math.round(Number((body as any).durationHours) * 3_600_000);
+    } else if ((body as any)?.durationSeconds !== undefined && Number((body as any).durationSeconds) > 0) {
+      pinnedUntil = now + Math.round(Number((body as any).durationSeconds) * 1_000);
+    }
+  }
+
+  const [cols, hasRooms] = await Promise.all([
+    getNotificationsTableCols(db),
+    hasCanonicalAnnouncementsRoom(db),
+  ]);
+  const hasPinnedUntilCol = cols.has("pinned_until");
+
   const stmts: D1PreparedStatement[] = [];
   if (nextPinned) {
-    stmts.push(db.prepare("UPDATE notifications SET is_pinned = 0 WHERE is_pinned = 1 AND id != ?").bind(id));
+    stmts.push(
+      db.prepare(
+        hasPinnedUntilCol
+          ? "UPDATE notifications SET is_pinned = 0, pinned_until = 0 WHERE is_pinned = 1 AND id != ?"
+          : "UPDATE notifications SET is_pinned = 0 WHERE is_pinned = 1 AND id != ?"
+      ).bind(id)
+    );
   }
-  stmts.push(db.prepare("UPDATE notifications SET is_pinned = ? WHERE id = ?").bind(nextPinned ? 1 : 0, id));
+  stmts.push(
+    hasPinnedUntilCol
+      ? db.prepare("UPDATE notifications SET is_pinned = ?, pinned_until = ? WHERE id = ?").bind(nextPinned ? 1 : 0, pinnedUntil, id)
+      : db.prepare("UPDATE notifications SET is_pinned = ? WHERE id = ?").bind(nextPinned ? 1 : 0, id)
+  );
   const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
     actionType: nextPinned ? "BROADCAST_PINNED" : "BROADCAST_UNPINNED",
     description: `${nextPinned ? "Pinned" : "Unpinned"} broadcast '${String(existing.title || existing.message || id).slice(0, 48)}'`,
     targetType: "broadcast",
     targetId: id,
-    metadata: { isPinned: nextPinned },
+    metadata: { isPinned: nextPinned, pinnedUntil },
     condition: { sql: "changes() = 1", bindings: [] },
   });
   stmts.push(auditStmt);
-  await db.batch(stmts);
 
-  return c.json({ success: true, data: { id, isPinned: nextPinned } });
+  if (hasRooms) {
+    if (nextPinned) {
+      stmts.push(
+        db
+          .prepare(
+            "UPDATE eve_rooms SET pinned_msg_id = COALESCE((SELECT id FROM eve_room_messages WHERE room_id = 'announcements' AND legacy_broadcast_id = ? AND status = 'sent' LIMIT 1), 0), pinned_until = ?, updated_at = ? WHERE id = 'announcements'"
+          )
+          .bind(id, pinnedUntil, now),
+        db
+          .prepare(
+            "INSERT INTO eve_room_events (room_id, event_type, msg_id, payload_json, created_at) SELECT 'announcements', 'message_pinned', id, ?, ? FROM eve_room_messages WHERE room_id = 'announcements' AND legacy_broadcast_id = ? AND status = 'sent' LIMIT 1"
+          )
+          .bind(JSON.stringify({ pinned: true, pinnedUntil }), now, id)
+      );
+    } else {
+      stmts.push(
+        db
+          .prepare(
+            "UPDATE eve_rooms SET pinned_msg_id = CASE WHEN pinned_msg_id = COALESCE((SELECT id FROM eve_room_messages WHERE room_id = 'announcements' AND legacy_broadcast_id = ? LIMIT 1), -1) THEN 0 ELSE pinned_msg_id END, pinned_until = 0, updated_at = ? WHERE id = 'announcements'"
+          )
+          .bind(id, now),
+        db
+          .prepare(
+            "INSERT INTO eve_room_events (room_id, event_type, msg_id, payload_json, created_at) SELECT 'announcements', 'message_pinned', id, ?, ? FROM eve_room_messages WHERE room_id = 'announcements' AND legacy_broadcast_id = ? LIMIT 1"
+          )
+          .bind(JSON.stringify({ pinned: false, pinnedUntil: 0 }), now, id)
+      );
+    }
+  }
+
+  await db.batch(stmts);
+  return c.json({ success: true, data: { id, isPinned: nextPinned, pinnedUntil } });
 });
 
 // POST /api/broadcasts/:id/react - Toggle signed-in user's emoji reaction on a broadcast
@@ -653,9 +906,13 @@ broadcastRoutes.post("/:id/react", async (c) => {
     return c.json({ success: false, error: "Provide a valid reaction emoji" }, 400);
   }
   const db = c.env.DB;
-  const existing = await db.prepare("SELECT id, status FROM notifications WHERE id = ?").bind(id).first<any>();
+  const existing = await db.prepare("SELECT * FROM notifications WHERE id = ?").bind(id).first<any>();
   if (!existing || (existing.status && existing.status !== "sent")) {
     return c.json({ success: false, error: "Broadcast not found" }, 404);
+  }
+  const audienceCtx = await resolveStudentAudienceContext(db, user, user.isAdmin === true);
+  if (!isUserEligibleForAudience(existing, audienceCtx)) {
+    return c.json({ success: false, error: "You do not have access to this announcement" }, 403);
   }
 
   const current = await db
@@ -697,6 +954,7 @@ broadcastRoutes.post("/:id/cancel", requirePermission("send_broadcasts"), async 
     return c.json({ success: false, error: "Invalid broadcast ID" }, 400);
   }
   const now = Date.now();
+  const hasRooms = await hasCanonicalAnnouncementsRoom(db);
   const cancelStmt = db
     .prepare("UPDATE notifications SET status = 'cancelled', updated_at = ? WHERE id = ? AND status = 'scheduled'")
     .bind(now, id);
@@ -707,7 +965,15 @@ broadcastRoutes.post("/:id/cancel", requirePermission("send_broadcasts"), async 
     targetId: id,
     condition: { sql: "changes() = 1", bindings: [] },
   });
-  const results = await db.batch([cancelStmt, auditStmt]);
+  const stmts: D1PreparedStatement[] = [cancelStmt, auditStmt];
+  if (hasRooms) {
+    stmts.push(
+      db
+        .prepare("UPDATE eve_room_messages SET status = 'deleted', edited_at = ? WHERE room_id = 'announcements' AND legacy_broadcast_id = ? AND status = 'scheduled'")
+        .bind(now, id)
+    );
+  }
+  const results = await db.batch(stmts);
   if ((results[0]?.meta?.changes ?? 0) !== 1) {
     return c.json({ success: false, error: "Pending scheduled broadcast not found or already processed" }, 409);
   }
@@ -719,16 +985,18 @@ broadcastRoutes.delete("/:id", requirePermission("send_broadcasts"), async (c) =
   const user = c.get("user");
   const id = c.req.param("id");
   const db = c.env.DB;
+  const now = Date.now();
 
   if (!id || id.length > 128) {
     return c.json({ success: false, error: "Invalid broadcast ID" }, 400);
   }
-  const existingMedia = await db
-    .prepare("SELECT media_key FROM notifications WHERE id = ?")
-    .bind(id)
-    .first<{ media_key?: string | null }>();
-  // Insert an audit entry only if the row exists, then delete it in the same
-  // D1 transaction. Stale IDs produce neither a deletion nor a fake log.
+  const [existingMedia, hasRooms] = await Promise.all([
+    db
+      .prepare("SELECT media_key FROM notifications WHERE id = ?")
+      .bind(id)
+      .first<{ media_key?: string | null }>(),
+    hasCanonicalAnnouncementsRoom(db),
+  ]);
   const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
     actionType: "BROADCAST_DELETED",
     description: `Deleted broadcast '${id}'`,
@@ -737,7 +1005,25 @@ broadcastRoutes.delete("/:id", requirePermission("send_broadcasts"), async (c) =
     condition: { sql: "EXISTS(SELECT 1 FROM notifications WHERE id = ?)", bindings: [id] },
   });
   const deleteStmt = db.prepare("DELETE FROM notifications WHERE id = ?").bind(id);
-  const results = await db.batch([auditStmt, deleteStmt]);
+  const stmts: D1PreparedStatement[] = [auditStmt, deleteStmt];
+  if (hasRooms) {
+    stmts.push(
+      db
+        .prepare(
+          "UPDATE eve_rooms SET pinned_msg_id = 0, pinned_until = 0, updated_at = ? WHERE id = 'announcements' AND pinned_msg_id IN (SELECT id FROM eve_room_messages WHERE room_id = 'announcements' AND legacy_broadcast_id = ?)"
+        )
+        .bind(now, id),
+      db
+        .prepare(
+          "INSERT INTO eve_room_events (room_id, event_type, msg_id, payload_json, created_at) SELECT 'announcements', 'message_deleted', id, ?, ? FROM eve_room_messages WHERE room_id = 'announcements' AND legacy_broadcast_id = ? AND status = 'sent'"
+        )
+        .bind(JSON.stringify({ deletedAt: now }), now, id),
+      db
+        .prepare("UPDATE eve_room_messages SET status = 'deleted', edited_at = ? WHERE room_id = 'announcements' AND legacy_broadcast_id = ? AND status != 'deleted'")
+        .bind(now, id)
+    );
+  }
+  const results = await db.batch(stmts);
   if ((results[1]?.meta?.changes ?? 0) < 1) {
     return c.json({ success: false, error: "Broadcast not found or already deleted" }, 404);
   }
@@ -760,6 +1046,7 @@ broadcastRoutes.post("/bulk-delete", requirePermission("send_broadcasts"), async
   }
 
   const db = c.env.DB;
+  const now = Date.now();
   const placeholders = ids.map(() => "?").join(",");
   let mediaKeys: string[] = [];
   try {
@@ -771,11 +1058,9 @@ broadcastRoutes.post("/bulk-delete", requirePermission("send_broadcasts"), async
       .map((r) => String(r?.media_key || "").trim())
       .filter(Boolean);
   } catch {}
+  const hasRooms = await hasCanonicalAnnouncementsRoom(db);
   const statements = ids.map((id) => db.prepare("DELETE FROM notifications WHERE id = ?").bind(id));
 
-  // A single D1 batch makes the entire request atomic: no partially deleted
-  // chunks, and no successful destructive mutation without a Recent Actions log.
-  // The audit describes requested IDs; only the response reports actual changes.
   const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
     actionType: "BROADCAST_BULK_DELETED",
     description: `Bulk broadcast deletion requested for ${ids.length} IDs`,
@@ -787,8 +1072,34 @@ broadcastRoutes.post("/bulk-delete", requirePermission("send_broadcasts"), async
       bindings: ids as string[],
     },
   });
-  const results = await db.batch([auditStmt, ...statements]);
-  const deletedCount = results.slice(1).reduce(
+  const roomCleanupStmts: D1PreparedStatement[] = hasRooms
+    ? [
+        db
+          .prepare(
+            `UPDATE eve_rooms SET pinned_msg_id = 0, pinned_until = 0, updated_at = ?
+             WHERE id = 'announcements' AND pinned_msg_id IN (
+               SELECT id FROM eve_room_messages WHERE room_id = 'announcements' AND legacy_broadcast_id IN (${placeholders})
+             )`
+          )
+          .bind(now, ...(ids as string[])),
+        db
+          .prepare(
+            `INSERT INTO eve_room_events (room_id, event_type, msg_id, payload_json, created_at)
+             SELECT 'announcements', 'message_deleted', id, ?, ?
+             FROM eve_room_messages
+             WHERE room_id = 'announcements' AND legacy_broadcast_id IN (${placeholders}) AND status = 'sent'`
+          )
+          .bind(JSON.stringify({ deletedAt: now }), now, ...(ids as string[])),
+        db
+          .prepare(
+            `UPDATE eve_room_messages SET status = 'deleted', edited_at = ?
+             WHERE room_id = 'announcements' AND legacy_broadcast_id IN (${placeholders}) AND status != 'deleted'`
+          )
+          .bind(now, ...(ids as string[])),
+      ]
+    : [];
+  const results = await db.batch([auditStmt, ...statements, ...roomCleanupStmts]);
+  const deletedCount = results.slice(1, 1 + statements.length).reduce(
     (sum, result) => sum + (result.meta?.changes ?? 0), 0
   );
 

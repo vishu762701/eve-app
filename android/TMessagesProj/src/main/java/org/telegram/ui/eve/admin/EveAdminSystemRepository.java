@@ -465,6 +465,16 @@ public final class EveAdminSystemRepository {
             boolean applyToAllExams,
             @androidx.annotation.Nullable List<String> selectedExamIds,
             boolean updateGlobal) throws EveBackendClient.BackendException {
+        return saveGlobalLeaderboardTheme(token, theme, applyToAllExams, selectedExamIds, updateGlobal, null);
+    }
+
+    public org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme saveGlobalLeaderboardTheme(
+            String token,
+            org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme theme,
+            boolean applyToAllExams,
+            @androidx.annotation.Nullable List<String> selectedExamIds,
+            boolean updateGlobal,
+            @androidx.annotation.Nullable Boolean showRankDelta) throws EveBackendClient.BackendException {
         org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme safeTheme =
                 theme != null ? theme : org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme.EMPTY;
         JSONObject payload = new JSONObject();
@@ -472,6 +482,9 @@ public final class EveAdminSystemRepository {
             payload.put("leaderboardTheme", safeTheme.toJson());
             payload.put("applyToAllExams", applyToAllExams);
             payload.put("updateGlobal", updateGlobal);
+            if (showRankDelta != null) {
+                payload.put("showLeaderboardRankDelta", showRankDelta.booleanValue());
+            }
             if (selectedExamIds != null && !selectedExamIds.isEmpty()) {
                 org.json.JSONArray idsArr = new org.json.JSONArray();
                 for (String id : selectedExamIds) {
@@ -492,13 +505,19 @@ public final class EveAdminSystemRepository {
                         ? org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme.fromJson(data.optJSONObject("leaderboardTheme"))
                         : safeTheme;
         boolean hasSelected = selectedExamIds != null && !selectedExamIds.isEmpty();
-        if (updateGlobal) {
+        if (updateGlobal || showRankDelta != null) {
             core.invalidateConfigCaches();
             try {
                 String prevRaw = core.getSwrJson("app_config");
                 JSONObject cfgObj = !prevRaw.isEmpty() ? new JSONObject(prevRaw) : new JSONObject();
-                cfgObj.put("leaderboardTheme", saved.toJson());
-                cfgObj.put("leaderboard_theme", saved.toJson());
+                if (updateGlobal) {
+                    cfgObj.put("leaderboardTheme", saved.toJson());
+                    cfgObj.put("leaderboard_theme", saved.toJson());
+                }
+                if (showRankDelta != null) {
+                    cfgObj.put("showLeaderboardRankDelta", showRankDelta.booleanValue());
+                    cfgObj.put("show_leaderboard_rank_delta", showRankDelta.booleanValue() ? 1 : 0);
+                }
                 core.putSwrJson("app_config", cfgObj.toString());
             } catch (Throwable ignored) {
             }
@@ -507,13 +526,13 @@ public final class EveAdminSystemRepository {
             core.invalidateExamAndTestCaches(null);
         }
         org.telegram.ui.eve.exams.EveExamRepository examRepo = org.telegram.ui.eve.exams.EveExamRepository.getInstance();
-        if (updateGlobal) {
-            examRepo.onLeaderboardThemeUpdated(null, saved, applyToAllExams);
+        if (updateGlobal || showRankDelta != null) {
+            examRepo.onLeaderboardThemeUpdated(null, saved, applyToAllExams, showRankDelta);
         }
         if (hasSelected) {
             for (String targetId : selectedExamIds) {
                 if (targetId != null && !targetId.trim().isEmpty()) {
-                    examRepo.onLeaderboardThemeUpdated(targetId.trim(), saved, false);
+                    examRepo.onLeaderboardThemeUpdated(targetId.trim(), saved, false, showRankDelta);
                 }
             }
         }

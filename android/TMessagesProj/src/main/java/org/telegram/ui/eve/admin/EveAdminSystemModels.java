@@ -447,6 +447,9 @@ public final class EveAdminSystemModels {
             maintAvatarEmoji = maintPool.get(0);
         }
         String maintTimerStyle = clean(data, "maintenanceTimerStyle", clean(data, "maintenance_timer_style", "minimal_bold"));
+        boolean showRankDelta = data.has("showLeaderboardRankDelta")
+                ? data.optBoolean("showLeaderboardRankDelta", true)
+                : (data.has("show_leaderboard_rank_delta") ? data.optInt("show_leaderboard_rank_delta", 1) != 0 : true);
 
         return new EveAdminModels.AppConfigModel(
                 minVer, latestVer, updateUrl, updateMessage,
@@ -454,7 +457,8 @@ public final class EveAdminSystemModels {
                 pub, chName, chAvatar, chAvatarEmoji,
                 tgChannel, tgSupport,
                 aiProvider, aiModel, aiThinkingLevel, aiTimeoutMs,
-                secrets, updatedAt, updatedBy, lbTheme, maintAvatarUrl, maintAvatarEmoji, maintPool, maintTimerStyle);
+                secrets, updatedAt, updatedBy, lbTheme, maintAvatarUrl, maintAvatarEmoji, maintPool, maintTimerStyle,
+                showRankDelta);
     }
 
     public static List<EveAdminModels.GenerationJobItem> parseGenerationJobList(JSONArray arr) {

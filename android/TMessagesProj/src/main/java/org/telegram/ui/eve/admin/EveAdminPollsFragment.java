@@ -278,14 +278,29 @@ public class EveAdminPollsFragment extends BaseFragment {
             CharSequence title = EveAnimatedEmojiHelper.decode(model.question, null);
             String kindLabel = model.isQuiz ? "Quiz" : "Poll";
             String statusLabel = model.active ? "Active" : "Closed";
-            String subtitle = kindLabel + " • " + model.totalVotes + " vote(s) • " + statusLabel;
+            StringBuilder sub = new StringBuilder();
+            sub.append(kindLabel).append(" • ").append(model.totalVotes).append(" vote(s)");
+            if (model.isQuiz && model.accuracyPercent >= 0) {
+                sub.append(" • ").append(model.accuracyPercent).append("% accuracy");
+            }
+            if (!"All Users".equalsIgnoreCase(model.targetCategory)) {
+                sub.append(" • ").append(model.targetCategory);
+            }
+            if (model.isSilent) {
+                sub.append(" • Silent");
+            }
+            if (model.isQuiz && !android.text.TextUtils.isEmpty(model.explanation)) {
+                String cleanExp = EveAnimatedEmojiHelper.stripMarkupToPlainText(model.explanation);
+                String snippet = cleanExp.length() > 180 ? (cleanExp.substring(0, 180).trim() + "... (Tap for full)") : cleanExp;
+                sub.append("\n").append(snippet);
+            }
             items.add(SettingsActivity.SettingCell.Factory.of(
                     BASE_POLL_ID + i,
                     model.active ? IconBackgroundColors.BLUE.top : IconBackgroundColors.GRAY.top,
                     model.active ? IconBackgroundColors.BLUE.bottom : IconBackgroundColors.GRAY.bottom,
                     model.isQuiz ? R.drawable.msg_list : R.drawable.msg_pollstop,
                     title,
-                    subtitle,
+                    sub.toString(),
                     statusLabel));
         }
         items.add(UItem.asShadow("Tap any quiz or poll to inspect live option counts, close/reopen, or delete."));
@@ -344,8 +359,11 @@ public class EveAdminPollsFragment extends BaseFragment {
                     .append(pct)
                     .append("%)\n");
         }
+        if (poll.isQuiz && poll.accuracyPercent >= 0) {
+            sb.append("\nOverall Accuracy: ").append(poll.accuracyPercent).append("%\n");
+        }
         if (poll.isQuiz && !android.text.TextUtils.isEmpty(poll.explanation)) {
-            sb.append("\nExplanation: ").append(poll.explanation);
+            sb.append("\nExplanation:\n").append(EveAnimatedEmojiHelper.stripMarkupToPlainText(poll.explanation));
         }
         EveAdminDialogUi.showTextDialog(
                 this,

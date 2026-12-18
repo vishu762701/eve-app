@@ -160,13 +160,13 @@ test("student broadcast pagination excludes legacy restricted rows before LIMIT"
   }
 });
 
-test("targeted broadcasts fail closed before creating any D1 row", async () => {
+test("targeted broadcasts with unsupported category fail closed before creating any D1 row", async () => {
   const res = await requestAsAdmin("POST", "/api/broadcasts", {
     title: "Limited group", message: "Restricted", targetCategory: "Exam A"
   });
   assert.equal(res.status, 422);
   const body = await res.json();
-  assert.match(body.error, /targeted delivery is unavailable/i);
+  assert.match(body.error, /unsupported audience target/i);
 });
 
 function adminDeletionFixture(changesById = {}) {

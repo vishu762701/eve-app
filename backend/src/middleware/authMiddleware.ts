@@ -324,7 +324,7 @@ export async function authMiddleware(c: Context<{ Bindings: Env; Variables: { us
       user.tokenType !== "worker_student" &&
       user.emailVerified === true &&
       Boolean(user.email && user.email.trim()) &&
-      await isUserAdmin(c.env.DB, user.email);
+      await isUserAdmin(c.env.DB, user.email, c.env);
     user.isAdmin = isAdmin;
 
     const profile = await c.env.DB.prepare("SELECT disabled FROM users WHERE id = ?").bind(user.uid).first<{ disabled?: number }>();

@@ -12,6 +12,7 @@ import {
 import { adminRoutes } from "../src/routes/admin.ts";
 import { attemptRoutes } from "../src/routes/attempts.ts";
 import { premiumRoutes } from "../src/routes/premium.ts";
+import { MINIAPP_SCRIPT } from "../src/miniapp/script.ts";
 
 const worker = workerModule.default || workerModule;
 
@@ -404,4 +405,14 @@ test("GET /api/admin/dashboard returns separate test counts, openReportsCount, a
   assert.equal(data.metrics.pendingReviewTests, 1);
   assert.equal(data.metrics.openReportsCount, 1);
   assert.equal(data.metrics.pendingReports, 1);
+});
+
+test("Mini App Announcements tab uses Announcements labels and preserves external channel under Config", () => {
+  assert.ok(MINIAPP_SCRIPT.includes("'Announcements (' + broadcasts.length + ')'"));
+  assert.ok(MINIAPP_SCRIPT.includes("Send Announcement Now"));
+  assert.ok(MINIAPP_SCRIPT.includes("toast('Announcement sent!')"));
+  assert.ok(!MINIAPP_SCRIPT.includes("chTgUser"));
+  assert.ok(!MINIAPP_SCRIPT.includes("Broadcast History"));
+  assert.ok(MINIAPP_SCRIPT.includes("id=\"cfgTgCh\""));
+  assert.ok(MINIAPP_SCRIPT.includes("Official Telegram Channel (@username)"));
 });

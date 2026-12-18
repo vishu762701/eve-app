@@ -24,7 +24,10 @@ export async function promoteDueScheduledRoomMessages(
 
     const { results: dueRows } = await db
       .prepare(
-        `SELECT m.id, m.room_id, m.text, m.media_type, m.poll_json, m.is_silent, m.scheduled_at, r.title as room_title
+        `SELECT m.id, m.room_id, m.text, m.media_type, m.poll_json, m.is_silent, m.scheduled_at,
+                COALESCE(m.target_category, 'All Users') AS target_category,
+                COALESCE(m.target_exam_id, '') AS target_exam_id,
+                r.title as room_title
          FROM eve_room_messages m
          LEFT JOIN eve_rooms r ON r.id = m.room_id
          WHERE m.status = 'scheduled' AND m.scheduled_at > 0 AND m.scheduled_at <= ?
@@ -40,6 +43,8 @@ export async function promoteDueScheduledRoomMessages(
         poll_json: string;
         is_silent: number;
         scheduled_at: number;
+        target_category?: string;
+        target_exam_id?: string;
         room_title?: string;
       }>();
 
@@ -91,6 +96,8 @@ export async function promoteDueScheduledRoomMessages(
             previewText,
             mediaType: row.media_type || "",
             isSilent: false,
+            targetCategory: row.target_category || "All Users",
+            targetExamId: row.target_exam_id || "",
           }).catch(() => {});
           if (ctx && typeof ctx.waitUntil === "function") {
             ctx.waitUntil(pushPromise);

@@ -1301,9 +1301,12 @@ public final class EveAdminConfigSubScreens {
     // Sub-Screen 5 — Telegram Links
     // =========================================================================
     public static final class TelegramLinksSubFragment extends BaseFragment {
+        private static final int ID_CHANNEL = 501;
         private static final int ID_SUPPORT = 502;
         private static final int ID_VERIFY_LINK = 503;
         private static final int ID_COPY_LINK = 504;
+        private static final int ID_VERIFY_CHANNEL_LINK = 505;
+        private static final int ID_COPY_CHANNEL_LINK = 506;
 
         private final EveAdminModels.AppConfigModel baseline;
         private final OnConfigSaved onSaved;
@@ -1311,9 +1314,13 @@ public final class EveAdminConfigSubScreens {
         private UniversalRecyclerView listView;
         private EveAdminUiChrome.Chrome chrome;
         private EditTextBoldCursor supportInput;
+        private EditTextBoldCursor channelInput;
         private TextView linkPreviewView;
+        private TextView channelPreviewView;
         private LinearLayout supportCard;
+        private LinearLayout channelCard;
         private String lastVerifyLabel = "";
+        private String lastChannelVerifyLabel = "";
         private boolean saving = false;
         private boolean destroyed = false;
 
@@ -1347,18 +1354,34 @@ public final class EveAdminConfigSubScreens {
             linkPreviewView.setPadding(0, dp(6), 0, 0);
             supportCard.addView(linkPreviewView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
-            supportInput.addTextChangedListener(new TextWatcher() {
+            String initialChannel = normalizeTelegramUsername(baseline.officialTelegramChannelUsername);
+            channelInput = createInput(context, rp, "@channel_username (optional)",
+                    !initialChannel.isEmpty() ? ("@" + initialChannel) : "",
+                    InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+            channelInput.setSingleLine(true);
+
+            channelCard = createLabeledInputCard(context, rp, "External Telegram Channel / Community Link", channelInput);
+            channelPreviewView = new TextView(context);
+            channelPreviewView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+            channelPreviewView.setPadding(0, dp(6), 0, 0);
+            channelCard.addView(channelPreviewView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+            TextWatcher watcher = new TextWatcher() {
                 @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
                 @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
                 @Override public void afterTextChanged(Editable s) {
                     updateSubtitle();
                     updateLinkPreview();
                     String nextLabel = computeVerifyRowTitle();
-                    if (!nextLabel.equals(lastVerifyLabel) && listView != null && listView.adapter != null) {
+                    String nextChannelLabel = computeVerifyChannelRowTitle();
+                    if ((!nextLabel.equals(lastVerifyLabel) || !nextChannelLabel.equals(lastChannelVerifyLabel))
+                            && listView != null && listView.adapter != null) {
                         listView.adapter.update(true);
                     }
                 }
-            });
+            };
+            supportInput.addTextChangedListener(watcher);
+            channelInput.addTextChangedListener(watcher);
 
             chrome = EveAdminUiChrome.setup(
                     this, context, simpleActionBar, getBaseSimpleGlass(), glassEngine, rp,
@@ -1384,33 +1407,59 @@ public final class EveAdminConfigSubScreens {
             return normalizeTelegramUsername(supportInput != null && supportInput.getText() != null ? supportInput.getText().toString() : "");
         }
 
+        private String normChannel() {
+            return normalizeTelegramUsername(channelInput != null && channelInput.getText() != null ? channelInput.getText().toString() : "");
+        }
+
         private boolean isDirty() {
-            return !normSupport().equals(normalizeTelegramUsername(baseline.officialTelegramSupportUsername));
+            return !normSupport().equals(normalizeTelegramUsername(baseline.officialTelegramSupportUsername))
+                    || !normChannel().equals(normalizeTelegramUsername(baseline.officialTelegramChannelUsername));
         }
 
         private void updateSubtitle() {
             if (simpleActionBar == null) return;
             String sup = normSupport();
+            String chan = normChannel();
             if (isDirty()) {
                 simpleActionBar.setSubtitle("Unsaved changes");
+            } else if (!sup.isEmpty() && !chan.isEmpty()) {
+                simpleActionBar.setSubtitle("@" + sup + " • @" + chan);
+            } else if (!sup.isEmpty()) {
+                simpleActionBar.setSubtitle("@" + sup);
+            } else if (!chan.isEmpty()) {
+                simpleActionBar.setSubtitle("@" + chan);
             } else {
-                simpleActionBar.setSubtitle(!sup.isEmpty() ? ("@" + sup) : "Help & Support username");
+                simpleActionBar.setSubtitle("Help, Support & Community links");
             }
         }
 
         private void updateLinkPreview() {
-            if (linkPreviewView == null) return;
             Theme.ResourcesProvider rp = getResourceProvider();
-            String sup = normSupport();
-            if (sup.isEmpty()) {
-                linkPreviewView.setText("Not set — Help & Support link hidden from students");
-                linkPreviewView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp));
-            } else if (!isValidTelegramUsernameOrEmpty(sup)) {
-                linkPreviewView.setText("Username must be 5-32 chars (letters, digits, _) starting with a letter");
-                linkPreviewView.setTextColor(Theme.getColor(Theme.key_text_RedBold, rp));
-            } else {
-                linkPreviewView.setText("Resolved link: https://t.me/" + sup);
-                linkPreviewView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp));
+            if (linkPreviewView != null) {
+                String sup = normSupport();
+                if (sup.isEmpty()) {
+                    linkPreviewView.setText("Not set — Help & Support link hidden from students");
+                    linkPreviewView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp));
+                } else if (!isValidTelegramUsernameOrEmpty(sup)) {
+                    linkPreviewView.setText("Username must be 5-32 chars (letters, digits, _) starting with a letter");
+                    linkPreviewView.setTextColor(Theme.getColor(Theme.key_text_RedBold, rp));
+                } else {
+                    linkPreviewView.setText("Resolved link: https://t.me/" + sup);
+                    linkPreviewView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp));
+                }
+            }
+            if (channelPreviewView != null) {
+                String chan = normChannel();
+                if (chan.isEmpty()) {
+                    channelPreviewView.setText("Not linked — optional external @channel or community link");
+                    channelPreviewView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp));
+                } else if (!isValidTelegramUsernameOrEmpty(chan)) {
+                    channelPreviewView.setText("Username must be 5-32 chars (letters, digits, _) starting with a letter");
+                    channelPreviewView.setTextColor(Theme.getColor(Theme.key_text_RedBold, rp));
+                } else {
+                    channelPreviewView.setText("Resolved link: https://t.me/" + chan);
+                    channelPreviewView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp));
+                }
             }
         }
 
@@ -1432,7 +1481,15 @@ public final class EveAdminConfigSubScreens {
             if (!sup.isEmpty() && isValidTelegramUsernameOrEmpty(sup)) {
                 return "Open @" + sup + " in Telegram";
             }
-            return "Open in Telegram";
+            return "Open Support in Telegram";
+        }
+
+        private String computeVerifyChannelRowTitle() {
+            String chan = normChannel();
+            if (!chan.isEmpty() && isValidTelegramUsernameOrEmpty(chan)) {
+                return "Open @" + chan + " in Telegram";
+            }
+            return "Open External Channel in Telegram";
         }
 
         private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
@@ -1441,6 +1498,10 @@ public final class EveAdminConfigSubScreens {
             items.add(UItem.asCustom(ID_SUPPORT, supportCard));
             items.add(UItem.asShadow(null));
 
+            items.add(UItem.asHeader("External Telegram Channel"));
+            items.add(UItem.asCustom(ID_CHANNEL, channelCard));
+            items.add(UItem.asShadow("Preserved external Telegram community/channel link."));
+
             items.add(UItem.asHeader("Verify & Share"));
             lastVerifyLabel = computeVerifyRowTitle();
             items.add(SettingsActivity.SettingCell.Factory.of(
@@ -1448,7 +1509,7 @@ public final class EveAdminConfigSubScreens {
                     IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
                     R.drawable.msg_openin,
                     lastVerifyLabel,
-                    "Verify destination account or channel in Telegram",
+                    "Verify support account in Telegram",
                     "Open"));
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_COPY_LINK,
@@ -1457,15 +1518,31 @@ public final class EveAdminConfigSubScreens {
                     "Copy Support Link",
                     "Copy formatted https://t.me/ URL to clipboard",
                     "Copy"));
-            items.add(UItem.asShadow("Students see this handle in Help & Support and login assistance."));
+            lastChannelVerifyLabel = computeVerifyChannelRowTitle();
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_VERIFY_CHANNEL_LINK,
+                    IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
+                    R.drawable.msg_channel,
+                    lastChannelVerifyLabel,
+                    "Verify external community/channel in Telegram",
+                    "Open"));
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_COPY_CHANNEL_LINK,
+                    IconBackgroundColors.BLUE_DEEP.top, IconBackgroundColors.BLUE_DEEP.bottom,
+                    R.drawable.msg_link,
+                    "Copy Channel Link",
+                    "Copy formatted https://t.me/ channel URL to clipboard",
+                    "Copy"));
+            items.add(UItem.asShadow("Students see the Support handle in Help & Support and login assistance."));
         }
 
         private void onClick(UItem item, View view, int pos, float x, float y) {
             if (saving) return;
             String sup = normSupport();
+            String chan = normChannel();
             if (item.id == ID_VERIFY_LINK) {
                 if (sup.isEmpty() || !isValidTelegramUsernameOrEmpty(sup)) {
-                    BulletinFactory.of(this).createErrorBulletin("Enter a valid Telegram username first.").show();
+                    BulletinFactory.of(this).createErrorBulletin("Enter a valid support username first.").show();
                     return;
                 }
                 Activity act = getParentActivity();
@@ -1474,11 +1551,28 @@ public final class EveAdminConfigSubScreens {
                 }
             } else if (item.id == ID_COPY_LINK) {
                 if (sup.isEmpty() || !isValidTelegramUsernameOrEmpty(sup)) {
-                    BulletinFactory.of(this).createErrorBulletin("Enter a valid Telegram username first.").show();
+                    BulletinFactory.of(this).createErrorBulletin("Enter a valid support username first.").show();
                     return;
                 }
                 if (AndroidUtilities.addToClipboard("https://t.me/" + sup)) {
                     BulletinFactory.of(this).createCopyBulletin("Copied https://t.me/" + sup).show();
+                }
+            } else if (item.id == ID_VERIFY_CHANNEL_LINK) {
+                if (chan.isEmpty() || !isValidTelegramUsernameOrEmpty(chan)) {
+                    BulletinFactory.of(this).createErrorBulletin("Enter a valid external channel username first.").show();
+                    return;
+                }
+                Activity act = getParentActivity();
+                if (act != null) {
+                    Browser.openUrl(act, "https://t.me/" + chan);
+                }
+            } else if (item.id == ID_COPY_CHANNEL_LINK) {
+                if (chan.isEmpty() || !isValidTelegramUsernameOrEmpty(chan)) {
+                    BulletinFactory.of(this).createErrorBulletin("Enter a valid external channel username first.").show();
+                    return;
+                }
+                if (AndroidUtilities.addToClipboard("https://t.me/" + chan)) {
+                    BulletinFactory.of(this).createCopyBulletin("Copied https://t.me/" + chan).show();
                 }
             }
         }
@@ -1488,18 +1582,27 @@ public final class EveAdminConfigSubScreens {
             if (supportInput != null) {
                 supportInput.clearFocus();
             }
+            if (channelInput != null) {
+                channelInput.clearFocus();
+            }
             AndroidUtilities.hideKeyboard(fragmentView);
             String sup = normSupport();
+            String chan = normChannel();
             if (!isValidTelegramUsernameOrEmpty(sup)) {
                 BulletinFactory.of(this).createErrorBulletin("Support username must be 5-32 chars (letters, digits, underscore) starting with a letter.").show();
+                return;
+            }
+            if (!isValidTelegramUsernameOrEmpty(chan)) {
+                BulletinFactory.of(this).createErrorBulletin("Channel username must be 5-32 chars (letters, digits, underscore) starting with a letter.").show();
                 return;
             }
             JSONObject patch = new JSONObject();
             try {
                 patch.put("officialTelegramSupportUsername", sup.isEmpty() ? "" : ("@" + sup));
+                patch.put("officialTelegramChannelUsername", chan.isEmpty() ? "" : ("@" + chan));
             } catch (Exception ignored) {
             }
-            savePatch(this, patch, sup.isEmpty() ? "Support link cleared" : ("Support link saved: @" + sup), onSaved,
+            savePatch(this, patch, "Telegram links saved", onSaved,
                     () -> { saving = true; },
                     () -> { if (!destroyed) saving = false; },
                     () -> { if (!destroyed) saving = false; });

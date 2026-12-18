@@ -169,15 +169,35 @@ public final class EveAdminStudentsRepository {
     }
 
     public void addAdmin(String token, String email, List<String> rights, String customTitle) throws EveBackendClient.BackendException {
+        addAdmin(token, email, rights, customTitle, false, 0L, null);
+    }
+
+    public void addAdmin(
+            String token,
+            String email,
+            List<String> rights,
+            String customTitle,
+            boolean isOwner,
+            long expiresAtMs,
+            String presetId) throws EveBackendClient.BackendException {
         JSONObject payload = new JSONObject();
         try {
             payload.put("email", email.trim().toLowerCase(Locale.US));
-            payload.put("customTitle", customTitle != null && !customTitle.trim().isEmpty() ? customTitle.trim() : "Admin");
+            payload.put("customTitle", customTitle != null && !customTitle.trim().isEmpty() ? customTitle.trim() : (isOwner ? "Owner" : "Admin"));
             JSONArray arr = new JSONArray();
             if (rights != null) {
                 for (String r : rights) arr.put(r);
             }
             payload.put("rights", arr);
+            if (isOwner) {
+                payload.put("isOwner", true);
+            }
+            if (expiresAtMs > 0L) {
+                payload.put("expiresAt", expiresAtMs);
+            }
+            if (presetId != null && !presetId.trim().isEmpty()) {
+                payload.put("presetId", presetId.trim());
+            }
         } catch (JSONException ignored) {
             // Literal JSON keys with String/JSONArray values cannot throw JSONException.
         }
@@ -185,6 +205,17 @@ public final class EveAdminStudentsRepository {
     }
 
     public void updateAdminRights(String token, String email, List<String> rights, String customTitle) throws EveBackendClient.BackendException {
+        updateAdminRights(token, email, rights, customTitle, null, null, null);
+    }
+
+    public void updateAdminRights(
+            String token,
+            String email,
+            List<String> rights,
+            String customTitle,
+            Boolean isOwner,
+            Long expiresAtMs,
+            String presetId) throws EveBackendClient.BackendException {
         JSONObject payload = new JSONObject();
         try {
             if (customTitle != null && !customTitle.trim().isEmpty()) {
@@ -195,10 +226,34 @@ public final class EveAdminStudentsRepository {
                 for (String r : rights) arr.put(r);
             }
             payload.put("rights", arr);
+            if (isOwner != null) {
+                payload.put("isOwner", isOwner.booleanValue());
+            }
+            if (expiresAtMs != null) {
+                payload.put("expiresAt", Math.max(0L, expiresAtMs.longValue()));
+            }
+            if (presetId != null && !presetId.trim().isEmpty()) {
+                payload.put("presetId", presetId.trim());
+            }
         } catch (JSONException ignored) {
             // Literal JSON keys with String/JSONArray values cannot throw JSONException.
         }
         core.client.putJsonRoot("/api/admin/admins/" + EveAdminRepoCore.encode(email.trim().toLowerCase(Locale.US)) + "/rights", token, payload);
+    }
+
+    public void setAdminSuspended(String token, String email, boolean suspended, String reason) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("suspended", suspended);
+            if (reason != null && !reason.trim().isEmpty()) {
+                payload.put("reason", reason.trim());
+            }
+        } catch (JSONException ignored) {
+        }
+        core.client.putJsonRoot(
+                "/api/admin/admins/" + EveAdminRepoCore.encode(email.trim().toLowerCase(Locale.US)) + "/suspend",
+                token,
+                payload);
     }
 
     public void removeAdmin(String token, String email) throws EveBackendClient.BackendException {

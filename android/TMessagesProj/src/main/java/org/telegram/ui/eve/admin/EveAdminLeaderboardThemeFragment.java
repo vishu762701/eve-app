@@ -73,10 +73,8 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
     private static final int SCOPE_SELECTED_EXAMS = 2;
 
     private static final int ID_PREVIEW_HEADER = 210;
-    private static final int ID_SLOT_HERO = 211;
-    private static final int ID_SLOT_RANK1 = 212;
-    private static final int ID_SLOT_RANK2 = 213;
-    private static final int ID_SLOT_RANK3 = 214;
+    private static final int ID_LIVE_PREVIEW = 215;
+    private static final int ID_SHOW_RANK_DELTA = 216;
 
     private static final int ID_SCOPE_SINGLE = 200;
     private static final int ID_SCOPE_ALL = 201;
@@ -95,6 +93,8 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
     private EveExamModels.LeaderboardTheme baselineTheme;
     private EveExamModels.LeaderboardTheme draftTheme;
     private EveExamModels.LeaderboardTheme globalFallbackTheme = EveExamModels.LeaderboardTheme.EMPTY;
+    private boolean baselineShowRankDelta = true;
+    private boolean draftShowRankDelta = true;
     private int applyScope = SCOPE_SINGLE_OR_GLOBAL;
     private final LinkedHashSet<String> selectedExamIds = new LinkedHashSet<>();
     private List<EveAdminModels.AdminExamItem> catalogExams = Collections.emptyList();
@@ -126,8 +126,12 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
         }
         this.draftTheme = this.baselineTheme;
         EveAdminModels.AppConfigModel cachedGlobal = repo.getCachedAppConfig();
-        if (cachedGlobal != null && cachedGlobal.leaderboardTheme != null) {
-            this.globalFallbackTheme = cachedGlobal.leaderboardTheme;
+        if (cachedGlobal != null) {
+            if (cachedGlobal.leaderboardTheme != null) {
+                this.globalFallbackTheme = cachedGlobal.leaderboardTheme;
+            }
+            this.baselineShowRankDelta = cachedGlobal.showLeaderboardRankDelta;
+            this.draftShowRankDelta = cachedGlobal.showLeaderboardRankDelta;
         }
         if (exam != null && !TextUtils.isEmpty(exam.id)) {
             this.selectedExamIds.add(exam.id);
@@ -216,7 +220,7 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
         });
         avatarPicker.setHideBackgroundPicker(true);
 
-        previewHeader = new LivePodiumPreviewView(context, rp);
+        previewHeader = new LivePodiumPreviewView(context, rp, this::openSlotPicker);
 
         EveAdminUiChrome.Chrome chrome = EveAdminUiChrome.setup(
                 this,
@@ -347,7 +351,9 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
     }
 
     private boolean isDirty() {
-        return !safeTheme(draftTheme).equals(safeTheme(baselineTheme)) || applyScope != SCOPE_SINGLE_OR_GLOBAL;
+        return !safeTheme(draftTheme).equals(safeTheme(baselineTheme))
+                || draftShowRankDelta != baselineShowRankDelta
+                || applyScope != SCOPE_SINGLE_OR_GLOBAL;
     }
 
     private void showSafeErrorBulletin(@NonNull String message) {
@@ -382,9 +388,13 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
                         globalFallbackTheme = cfg.leaderboardTheme != null
                                 ? cfg.leaderboardTheme
                                 : EveExamModels.LeaderboardTheme.EMPTY;
-                        if (globalMode && !isDirty()) {
-                            baselineTheme = globalFallbackTheme;
-                            draftTheme = globalFallbackTheme;
+                        if (!isDirty()) {
+                            baselineShowRankDelta = cfg.showLeaderboardRankDelta;
+                            draftShowRankDelta = cfg.showLeaderboardRankDelta;
+                            if (globalMode) {
+                                baselineTheme = globalFallbackTheme;
+                                draftTheme = globalFallbackTheme;
+                            }
                         }
                         syncPreviewAndRows();
                         if (listView != null && listView.adapter != null) {
@@ -422,16 +432,22 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
         if (previewHeader != null) {
             items.add(UItem.asCustom(ID_PREVIEW_HEADER, previewHeader));
         }
-        items.add(UItem.asShadow(null));
+        items.add(UItem.asShadow("Tap Hero or Rank #1, #2, #3 directly above to pick, replace, or clear Sticker / Animated Emoji."));
 
-        EveExamModels.LeaderboardTheme cur = safeTheme(draftTheme);
-        EveExamModels.LeaderboardTheme fallback = safeTheme(globalFallbackTheme);
-        items.add(UItem.asHeader("Animated Podium Icons"));
-        items.add(buildSlotRowItem(ID_SLOT_HERO, "lb_prev_hero", "Top Hero Animated Icon", "Shown centered above podium", cur.heroIcon, fallback.heroIcon, "\uD83C\uDFC6"));
-        items.add(buildSlotRowItem(ID_SLOT_RANK1, "lb_prev_r1", "1st Rank Icon", "Center elevated winner badge", cur.rank1Icon, fallback.rank1Icon, "\uD83E\uDD47"));
-        items.add(buildSlotRowItem(ID_SLOT_RANK2, "lb_prev_r2", "2nd Rank Icon", "Left silver podium badge", cur.rank2Icon, fallback.rank2Icon, "\uD83E\uDD48"));
-        items.add(buildSlotRowItem(ID_SLOT_RANK3, "lb_prev_r3", "3rd Rank Icon", "Right bronze podium badge", cur.rank3Icon, fallback.rank3Icon, "\uD83E\uDD49"));
-        items.add(UItem.asShadow(null));
+        items.add(UItem.asHeader("Leaderboard Display"));
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_LIVE_PREVIEW,
+                IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
+                R.drawable.msg_openin,
+                "Live Preview",
+                "Open student list view with sample data",
+                "Preview"));
+        items.add(UItem.asButtonCheck(
+                ID_SHOW_RANK_DELTA,
+                "Show Rank Delta (▲ / ▼)",
+                "Display rank movement arrows on student leaderboard")
+                .setChecked(draftShowRankDelta));
+        items.add(UItem.asShadow("Show or hide rank movement arrows on the student leaderboard globally."));
 
         items.add(UItem.asHeader("Apply Scope"));
         items.add(UItem.asRadio(
@@ -440,7 +456,7 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
                 .setChecked(applyScope == SCOPE_SINGLE_OR_GLOBAL));
         items.add(UItem.asRadio(
                 ID_SCOPE_ALL,
-                "All Exams (Global)")
+                "Apply to All Exams")
                 .setChecked(applyScope == SCOPE_ALL_EXAMS));
         items.add(UItem.asRadio(
                 ID_SCOPE_SELECTED,
@@ -461,65 +477,27 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
 
         if (globalMode) {
             if (safeTheme(draftTheme).hasCustomIcons()) {
-                items.add(UItem.asButton(ID_RESET_ALL, R.drawable.msg_reset, "Reset All Icons to Default").red());
+                items.add(UItem.asButton(ID_RESET_ALL, R.drawable.msg_reset, "Reset to Default").red());
                 items.add(UItem.asShadow(null));
             }
         } else {
             items.add(UItem.asHeader("Override Controls"));
-            items.add(UItem.asButton(ID_RESET_GLOBAL, R.drawable.msg_reset, "Reset to Global Default").red());
+            items.add(UItem.asButton(ID_RESET_GLOBAL, R.drawable.msg_reset, "Reset to Default").red());
             items.add(UItem.asShadow(null));
         }
-    }
-
-    private UItem buildSlotRowItem(
-            int id,
-            String seed,
-            String title,
-            String baseSubtitle,
-            String slotValue,
-            String globalFallback,
-            String hardFallback) {
-        String effective = !TextUtils.isEmpty(slotValue) ? slotValue : (!globalMode ? globalFallback : "");
-        String cleanEffective = effective != null ? effective.trim() : "";
-        boolean isAnim = EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(cleanEffective) != null;
-        String avatarEmoji = isAnim ? cleanEffective : ((!cleanEffective.isEmpty() && !cleanEffective.contains("<ce")) ? cleanEffective : hardFallback);
-        int avatarColor = isAnim ? 0 : -1;
-
-        String status;
-        String badge;
-        int badgeStyle;
-        if (!TextUtils.isEmpty(slotValue)) {
-            status = isAnim ? "Custom: Telegram Animated Avatar/Sticker" : ("Custom: " + slotValue);
-            badge = "Custom";
-            badgeStyle = EveAdminUiChrome.AvatarRowCell.BADGE_BLUE;
-        } else if (!globalMode && !TextUtils.isEmpty(globalFallback)) {
-            status = "Using Global Default (tap to override)";
-            badge = "Global";
-            badgeStyle = EveAdminUiChrome.AvatarRowCell.BADGE_NEUTRAL;
-        } else {
-            status = baseSubtitle;
-            badge = "Default";
-            badgeStyle = EveAdminUiChrome.AvatarRowCell.BADGE_NEUTRAL;
-        }
-        return EveAdminUiChrome.AvatarRowCell.Factory.of(
-                id,
-                null,
-                new EveAdminUiChrome.AvatarRowCell.Payload(
-                        seed, title, status, null, avatarEmoji, avatarColor, badge, badgeStyle, true));
     }
 
     private void onClick(UItem item, View view, int position, float x, float y) {
         if (item == null) {
             return;
         }
-        if (item.id == ID_SLOT_HERO) {
-            openSlotPicker(SLOT_HERO);
-        } else if (item.id == ID_SLOT_RANK1) {
-            openSlotPicker(SLOT_RANK1);
-        } else if (item.id == ID_SLOT_RANK2) {
-            openSlotPicker(SLOT_RANK2);
-        } else if (item.id == ID_SLOT_RANK3) {
-            openSlotPicker(SLOT_RANK3);
+        if (item.id == ID_LIVE_PREVIEW) {
+            openLivePreview();
+        } else if (item.id == ID_SHOW_RANK_DELTA) {
+            draftShowRankDelta = !draftShowRankDelta;
+            if (listView != null && listView.adapter != null) {
+                listView.adapter.update(true);
+            }
         } else if (item.id == ID_SCOPE_SINGLE) {
             applyScope = SCOPE_SINGLE_OR_GLOBAL;
             if (listView != null && listView.adapter != null) {
@@ -943,6 +921,7 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
                         if (destroyed) return;
                         baselineTheme = saved != null ? saved : draftTheme;
                         draftTheme = baselineTheme;
+                        baselineShowRankDelta = draftShowRankDelta;
                         applyScope = SCOPE_SINGLE_OR_GLOBAL;
                         if (globalMode) {
                             globalFallbackTheme = baselineTheme;
@@ -966,20 +945,23 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
                     }
                 };
         final EveExamModels.LeaderboardTheme toSave = draftTheme;
+        final boolean deltaToggleVal = draftShowRankDelta;
+        final boolean deltaChanged = draftShowRankDelta != baselineShowRankDelta;
         final int scopeSnapshot = applyScope;
         final List<String> selectedSnapshot = scopeSnapshot == SCOPE_SELECTED_EXAMS
                 ? new ArrayList<>(selectedExamIds)
                 : null;
         if (scopeSnapshot == SCOPE_ALL_EXAMS) {
             repo.runWithAdminToken(cb, token -> {
-                EveExamModels.LeaderboardTheme saved = repo.saveGlobalLeaderboardTheme(token, toSave, true, null, true);
+                EveExamModels.LeaderboardTheme saved = repo.saveGlobalLeaderboardTheme(
+                        token, toSave, true, null, true, deltaToggleVal);
                 repo.postSuccess(cb, saved);
             });
         } else if (globalMode) {
             boolean updateGlobalOnly = scopeSnapshot == SCOPE_SINGLE_OR_GLOBAL;
             repo.runWithAdminToken(cb, token -> {
                 EveExamModels.LeaderboardTheme saved = repo.saveGlobalLeaderboardTheme(
-                        token, toSave, false, selectedSnapshot, updateGlobalOnly);
+                        token, toSave, false, selectedSnapshot, updateGlobalOnly, deltaToggleVal);
                 repo.postSuccess(cb, saved);
             });
         } else {
@@ -987,9 +969,25 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
             repo.runWithAdminToken(cb, token -> {
                 EveExamModels.LeaderboardTheme saved = repo.saveExamLeaderboardTheme(
                         token, targetExamId, toSave, false, selectedSnapshot);
+                if (deltaChanged) {
+                    repo.saveGlobalLeaderboardTheme(token, globalFallbackTheme, false, null, false, deltaToggleVal);
+                }
                 repo.postSuccess(cb, saved);
             });
         }
+    }
+
+    private void openLivePreview() {
+        EveExamModels.LeaderboardTheme cur = safeTheme(draftTheme);
+        EveExamModels.LeaderboardTheme fallback = safeTheme(globalFallbackTheme);
+        EveExamModels.LeaderboardTheme effective = globalMode ? cur : cur.resolveOver(fallback);
+        String previewTitle = (!globalMode && exam != null && !TextUtils.isEmpty(exam.examName))
+                ? (exam.examName + " (Preview)")
+                : "Leaderboard Preview";
+        EveAdminUiChrome.safePresentFragment(
+                this,
+                org.telegram.ui.eve.exams.EveLeaderboardFragment.createSyntheticPreview(
+                        effective, draftShowRankDelta, previewTitle));
     }
 
     private static String getSlotLabel(int slot) {
@@ -1023,8 +1021,13 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
         }
     }
 
+    private interface SlotTapListener {
+        void onSlotTapped(int slot);
+    }
+
     private static final class LivePodiumPreviewView extends LinearLayout {
         private final Theme.ResourcesProvider rp;
+        private final SlotTapListener slotTapListener;
         private final AnimatedEmojiSpan.TextViewEmojis scopeBadge;
         private final BackupImageView heroAnimView;
         private final AnimatedEmojiSpan.TextViewEmojis heroEmojiView;
@@ -1037,9 +1040,10 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
         private final View[] podiumCards = new View[3];
         private final TextView[] rankTitles = new TextView[3];
 
-        LivePodiumPreviewView(Context context, Theme.ResourcesProvider rp) {
+        LivePodiumPreviewView(Context context, Theme.ResourcesProvider rp, SlotTapListener slotTapListener) {
             super(context);
             this.rp = rp;
+            this.slotTapListener = slotTapListener;
             setOrientation(VERTICAL);
             setGravity(Gravity.CENTER_HORIZONTAL);
             setLayoutParams(new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -1053,6 +1057,12 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
             addView(scopeBadge, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 12));
 
             FrameLayout heroBox = new FrameLayout(context);
+            heroBox.setClickable(true);
+            heroBox.setOnClickListener(v -> {
+                if (this.slotTapListener != null) {
+                    this.slotTapListener.onSlotTapped(SLOT_HERO);
+                }
+            });
             heroAnimView = new BackupImageView(context);
             heroAnimView.setRoundRadius(0);
             heroAnimView.setClipToOutline(false);
@@ -1067,15 +1077,23 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
             podiumRow.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
 
             int[] order = new int[]{1, 0, 2}; // 2nd left, 1st center, 3rd right
+            int[] slotByRankIdx = new int[]{SLOT_RANK1, SLOT_RANK2, SLOT_RANK3};
             String[] labels = new String[]{"1st Place", "2nd Place", "3rd Place"};
             BackupImageView[] animSlots = new BackupImageView[3];
             AnimatedEmojiSpan.TextViewEmojis[] emojiSlots = new AnimatedEmojiSpan.TextViewEmojis[3];
 
             for (int pos = 0; pos < 3; pos++) {
                 int rankIdx = order[pos];
+                final int tapSlot = slotByRankIdx[rankIdx];
                 LinearLayout card = new LinearLayout(context);
                 card.setOrientation(VERTICAL);
                 card.setGravity(Gravity.CENTER_HORIZONTAL);
+                card.setClickable(true);
+                card.setOnClickListener(v -> {
+                    if (this.slotTapListener != null) {
+                        this.slotTapListener.onSlotTapped(tapSlot);
+                    }
+                });
                 int topPad = rankIdx == 0 ? dp(14) : dp(10);
                 card.setPadding(dp(8), topPad, dp(8), dp(10));
 

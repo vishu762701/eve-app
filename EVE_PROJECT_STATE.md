@@ -1,8 +1,8 @@
 # EVE Project State
 
 ## Current Work Position
-**PACK 1 REBUILD & HARDENING COMPLETE ON `main`: DIRECT ADMIN ENTRY, SMART DASHBOARD & POLICY MAINTENANCE.**
-Bypassed intermediate admin portal, hardened Telegram-native dashboard/config UI, and enforced policy-based D1 maintenance.
+**PACK 2 COMPLETE & PUSHED TO `main`: ANNOUNCEMENTS/QUIZZES UNIFIED, LEADERBOARD REDESIGNED, DB-BACKED ADMIN ROLES HARDENED.**
+Canonical room polls (`eve_room_messages`), server targeting, Telegram list leaderboard (`#1+`, tabs, delta, sticky bar, opaque IDs), and DB Owner/Presets/Expiry/Suspend shipped.
 
 ## A. Project Identity
 - Repo: https://github.com/vishu762701/eve-app (`main`). Pinned Telegram upstream: `21f7d109da6ab3506c9e9577f98c6a38771ab335`.
@@ -12,7 +12,14 @@ Bypassed intermediate admin portal, hardened Telegram-native dashboard/config UI
 - Live Worker: https://eve-backend.anyqueairdrop.workers.dev.
 
 ## B. Recent Phases
-- **Pack 1: Admin Entry, Dashboard & Global Maintenance Hardening** (current `main` batch):
+- **Pack 2: Announcements/Quizzes, Leaderboard & Admin Roles** (current `main` batch):
+  - Announcements: unified Channel header, 3 tabs (`Posts`/`Quizzes`/`Scheduled`), canonical room polls (`db.batch()`), targeting, pin expiry, Push/Silent, 500-char solutions.
+  - Leaderboard: direct-tap preview + `Show Rank Delta` + synthetic `Live Preview`; student list from `#1` w/ Top-3 overlays, period tabs, sticky bar & opaque `pub_...` IDs.
+  - Admin Roles: 2-line rows w/ custom badges, DB `is_owner` + last-owner lock, Snapshot Presets (`Full Admin` Owner-only), `expires_at` & 1-tap `is_suspended`.
+- **Pack 2.1: Announcements Rename & Link Consolidation**:
+  - Android: `EveAdminBroadcastsFragment`, `EveAdminControlCenterActivity`, & `EveAdminRoleEditFragment` labeled `"Announcements"`; external channel preserved in Telegram Links.
+  - Backend: Mini App & monitoring labels updated to `"Announcements"`; external Telegram channel (`#cfgTgCh`) preserved under Config.
+- **Pack 1: Admin Entry, Dashboard & Global Maintenance Hardening** (`352ccd55`..`586e543e`, CI `50122222384`):
   - Entry & Dashboard: `EveHiddenAdminPortalFragment` opens `EveAdminControlCenterActivity` directly with `/api/auth/me` re-verify; `ItemOptions` `"Admin"` popup, Smart Action Strip, search fix.
   - Config & Maintenance UI: 4-row Hub + quiet `Advanced` (`App Updates`), removed `Change History`/`Notice Tone`/`+2h`/`Static Photo`, added bilingual reason chips and `"Auto-ends at <time>"`.
   - Backend Maintenance: `/api/app-config` bypasses caches (`Cache-Control: no-store`); policy allowlist in `authMiddleware.ts` protects in-flight `attempt_sessions` & payment webhooks; strict 503.

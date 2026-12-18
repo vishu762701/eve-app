@@ -1499,10 +1499,19 @@ public final class EveExamRepository {
             @Nullable String examIdOrNull,
             @Nullable EveExamModels.LeaderboardTheme theme,
             boolean clearPerExamOverrides) {
+        onLeaderboardThemeUpdated(examIdOrNull, theme, clearPerExamOverrides, null);
+    }
+
+    public void onLeaderboardThemeUpdated(
+            @Nullable String examIdOrNull,
+            @Nullable EveExamModels.LeaderboardTheme theme,
+            boolean clearPerExamOverrides,
+            @Nullable Boolean showRankDeltaOverride) {
         EveExamModels.LeaderboardTheme safeTheme = theme != null ? theme : EveExamModels.LeaderboardTheme.EMPTY;
         if (examIdOrNull == null || examIdOrNull.trim().isEmpty()) {
             EveBackendClient.AppConfigResult prev = cachedAppConfig;
             if (prev != null) {
+                boolean nextDelta = showRankDeltaOverride != null ? showRankDeltaOverride.booleanValue() : prev.showLeaderboardRankDelta;
                 EveBackendClient.AppConfigResult updated = new EveBackendClient.AppConfigResult(
                         prev.maintenanceMode, prev.maintenanceMessage, prev.maintenanceEta,
                         prev.maintenanceStartAt, prev.maintenanceEndAt, prev.maintenanceBannerType,
@@ -1513,17 +1522,19 @@ public final class EveExamRepository {
                         prev.officialTelegramSupportUsername, prev.aiProvider, prev.aiModel,
                         safeTheme, prev.maintenanceAvatarUrl, prev.maintenanceAvatarEmoji,
                         prev.maintenanceAvatarPool, prev.serverTime, prev.clockOffsetMs,
-                        prev.hasClockOffset, prev.fetchedElapsedMs, prev.maintenanceTimerStyle);
+                        prev.hasClockOffset, prev.fetchedElapsedMs, prev.maintenanceTimerStyle, nextDelta);
                 cachedAppConfig = updated;
                 storage().saveKvCache(EveStorage.KV_APP_CONFIG, updated.toJson().toString(), false);
             }
             for (Map.Entry<String, Object> entry : parsedMemoryCache.entrySet()) {
                 String key = entry.getKey();
                 if (key.startsWith("leaderboard_")
-                        && (clearPerExamOverrides || "leaderboard_overall".equals(key))
+                        && (clearPerExamOverrides || key.equals("leaderboard_overall") || key.startsWith("leaderboard_overall__"))
                         && entry.getValue() instanceof EveExamModels.LeaderboardBundle) {
                     EveExamModels.LeaderboardBundle prevBundle = (EveExamModels.LeaderboardBundle) entry.getValue();
-                    parsedMemoryCache.put(key, new EveExamModels.LeaderboardBundle(prevBundle.entries, prevBundle.stats, safeTheme));
+                    boolean nextShowDelta = showRankDeltaOverride != null ? showRankDeltaOverride.booleanValue() : prevBundle.showRankDelta;
+                    parsedMemoryCache.put(key, new EveExamModels.LeaderboardBundle(
+                            prevBundle.entries, prevBundle.stats, safeTheme, prevBundle.period, nextShowDelta, prevBundle.selfPublicId));
                 }
             }
         } else {
@@ -1533,27 +1544,42 @@ public final class EveExamRepository {
                 if ((key.equals("leaderboard_" + cleanId) || key.startsWith("leaderboard_" + cleanId + "__"))
                         && entry.getValue() instanceof EveExamModels.LeaderboardBundle) {
                     EveExamModels.LeaderboardBundle prevBundle = (EveExamModels.LeaderboardBundle) entry.getValue();
-                    parsedMemoryCache.put(key, new EveExamModels.LeaderboardBundle(prevBundle.entries, prevBundle.stats, safeTheme));
+                    boolean nextShowDelta = showRankDeltaOverride != null ? showRankDeltaOverride.booleanValue() : prevBundle.showRankDelta;
+                    parsedMemoryCache.put(key, new EveExamModels.LeaderboardBundle(
+                            prevBundle.entries, prevBundle.stats, safeTheme, prevBundle.period, nextShowDelta, prevBundle.selfPublicId));
                 }
             }
         }
     }
 
     public EveExamModels.LeaderboardBundle getCachedLeaderboard(String examIdOrOverall) {
+        return getCachedLeaderboard(examIdOrOverall, "all_time");
+    }
+
+    public EveExamModels.LeaderboardBundle getCachedLeaderboard(String examIdOrOverall, String period) {
         final String target = (examIdOrOverall == null || examIdOrOverall.trim().isEmpty())
                 ? "overall"
                 : examIdOrOverall.trim();
-        final String cacheKey = "leaderboard_" + target;
+        final String cleanPeriod = normalizeLeaderboardPeriod(period);
+        final String storageTarget = "all_time".equals(cleanPeriod) ? target : (target + "__p_" + cleanPeriod);
+        final String cacheKey = "leaderboard_" + storageTarget;
         Object mem = parsedMemoryCache.get(cacheKey);
         if (mem instanceof EveExamModels.LeaderboardBundle) {
             return (EveExamModels.LeaderboardBundle) mem;
         }
-        return hydrateLeaderboardFromDisk(target, cacheKey);
+        return hydrateLeaderboardFromDisk(storageTarget, cacheKey, cleanPeriod);
+    }
+
+    private static String normalizeLeaderboardPeriod(@Nullable String period) {
+        String p = period != null ? period.trim().toLowerCase(Locale.US) : "";
+        if ("weekly".equals(p) || "7d".equals(p)) return "weekly";
+        if ("monthly".equals(p) || "30d".equals(p)) return "monthly";
+        return "all_time";
     }
 
     @Nullable
-    private EveExamModels.LeaderboardBundle hydrateLeaderboardFromDisk(String target, String cacheKey) {
-        String raw = storage().loadLeaderboardJson(target);
+    private EveExamModels.LeaderboardBundle hydrateLeaderboardFromDisk(String storageTarget, String cacheKey, String period) {
+        String raw = storage().loadLeaderboardJson(storageTarget);
         if (raw.isEmpty()) {
             return null;
         }
@@ -1563,7 +1589,7 @@ public final class EveExamRepository {
             EveExamModels.LeaderboardStats stats = null;
             JSONObject statsObj = bundleJson.optJSONObject("stats");
             if (statsObj != null) {
-                if ("overall".equals(target) && !statsObj.has("participants") && statsObj.has("totalParticipants")) {
+                if (storageTarget.startsWith("overall") && !statsObj.has("participants") && statsObj.has("totalParticipants")) {
                     int participants = statsObj.optInt("totalParticipants", entries.size());
                     int myRank = statsObj.optInt("rank", 0);
                     double myScore = statsObj.optDouble("score", 0.0);
@@ -1585,7 +1611,11 @@ public final class EveExamRepository {
             EveExamModels.LeaderboardTheme theme = themeObj != null
                     ? EveExamModels.LeaderboardTheme.fromJson(themeObj)
                     : getCachedGlobalLeaderboardTheme();
-            EveExamModels.LeaderboardBundle bundle = new EveExamModels.LeaderboardBundle(entries, stats, theme);
+            boolean showRankDelta = !bundleJson.has("showRankDelta") || bundleJson.optBoolean("showRankDelta", true);
+            String selfPublicId = bundleJson.optString("selfPublicId", stats != null ? stats.selfPublicId : "");
+            String resolvedPeriod = bundleJson.optString("period", period);
+            EveExamModels.LeaderboardBundle bundle = new EveExamModels.LeaderboardBundle(
+                    entries, stats, theme, resolvedPeriod, showRankDelta, selfPublicId);
             parsedMemoryCache.put(cacheKey, bundle);
             return bundle;
         } catch (Throwable t) {
@@ -1595,38 +1625,62 @@ public final class EveExamRepository {
     }
 
     public void loadLeaderboard(String examIdOrOverall, ApiCallback<EveExamModels.LeaderboardBundle> callback) {
-        loadLeaderboard(examIdOrOverall, false, callback);
+        loadLeaderboard(examIdOrOverall, "all_time", false, callback);
     }
 
     public void loadLeaderboard(String examIdOrOverall, boolean forceRefresh, ApiCallback<EveExamModels.LeaderboardBundle> callback) {
+        loadLeaderboard(examIdOrOverall, "all_time", forceRefresh, callback);
+    }
+
+    public void loadLeaderboard(
+            String examIdOrOverall,
+            String period,
+            boolean forceRefresh,
+            ApiCallback<EveExamModels.LeaderboardBundle> callback) {
         final String target = (examIdOrOverall == null || examIdOrOverall.trim().isEmpty())
                 ? "overall"
                 : examIdOrOverall.trim();
+        final String cleanPeriod = normalizeLeaderboardPeriod(period);
+        final String storageTarget = "all_time".equals(cleanPeriod) ? target : (target + "__p_" + cleanPeriod);
         if (forceRefresh) {
-            parsedMemoryCache.remove("leaderboard_" + target);
-            storage().invalidateLeaderboard(target);
+            parsedMemoryCache.remove("leaderboard_" + storageTarget);
+            storage().invalidateLeaderboard(storageTarget);
         }
         withFreshToken(callback, token -> {
-            EveExamModels.LeaderboardBundle bundle = fetchLeaderboardWithToken(target, token);
+            EveExamModels.LeaderboardBundle bundle = fetchLeaderboardWithToken(target, cleanPeriod, token);
             postComplete(callback, bundle, "");
         });
     }
 
     EveExamModels.LeaderboardBundle fetchLeaderboardWithToken(String target, String token) throws Exception {
+        return fetchLeaderboardWithToken(target, "all_time", token);
+    }
+
+    EveExamModels.LeaderboardBundle fetchLeaderboardWithToken(String target, String period, String token) throws Exception {
         String encoded = urlEncode(target);
-        JSONObject lbRoot = backendClient.getJsonRoot("/api/leaderboard?examId=" + encoded + "&limit=50&includeStats=1", token);
+        String cleanPeriod = normalizeLeaderboardPeriod(period);
+        String storageTarget = "all_time".equals(cleanPeriod) ? target : (target + "__p_" + cleanPeriod);
+        JSONObject lbRoot = backendClient.getJsonRoot(
+                "/api/leaderboard?examId=" + encoded + "&period=" + urlEncode(cleanPeriod) + "&limit=50&includeStats=1",
+                token);
         JSONArray entriesArr = lbRoot.optJSONArray("data");
         List<EveExamModels.LeaderboardEntry> entries = parseLeaderboardEntries(entriesArr);
         JSONObject themeObj = lbRoot.optJSONObject("theme");
         EveExamModels.LeaderboardTheme theme = themeObj != null
                 ? EveExamModels.LeaderboardTheme.fromJson(themeObj)
                 : getCachedGlobalLeaderboardTheme();
+        boolean showRankDelta = !lbRoot.has("showRankDelta") || lbRoot.optBoolean("showRankDelta", true);
+        String selfPublicId = lbRoot.optString("selfPublicId", "");
+        String resolvedPeriod = lbRoot.optString("period", cleanPeriod);
 
         EveExamModels.LeaderboardStats stats = null;
         JSONObject rawStatsObj = lbRoot.optJSONObject("stats");
         if (rawStatsObj != null) {
             stats = parseLeaderboardStats(rawStatsObj);
-        } else if ("overall".equals(target)) {
+            if (selfPublicId.isEmpty() && stats != null) {
+                selfPublicId = stats.selfPublicId;
+            }
+        } else if ("overall".equals(target) && "all_time".equals(cleanPeriod)) {
             JSONObject rankData = lbRoot.optJSONObject("myRank");
             if (rankData == null) {
                 try {
@@ -1642,17 +1696,21 @@ public final class EveExamRepository {
                 int myRank = rankData.optInt("rank", 0);
                 double myScore = rankData.optDouble("score", 0.0);
                 double topperScore = entries.isEmpty() ? myScore : entries.get(0).score;
+                Integer myDelta = (rankData.has("rankDelta") && !rankData.isNull("rankDelta")) ? rankData.optInt("rankDelta") : null;
+                Double nextGap = (rankData.has("nextRankScoreGap") && !rankData.isNull("nextRankScoreGap")) ? rankData.optDouble("nextRankScoreGap") : null;
+                Integer nextRank = (rankData.has("nextRankTargetRank") && !rankData.isNull("nextRankTargetRank")) ? rankData.optInt("nextRankTargetRank") : null;
+                Double nextScore = (rankData.has("nextRankScore") && !rankData.isNull("nextRankScore")) ? rankData.optDouble("nextRankScore") : null;
+                String rankPubId = rankData.optString("publicId", selfPublicId);
                 stats = new EveExamModels.LeaderboardStats(
-                        participants,
-                        topperScore,
-                        0.0,
+                        participants, topperScore, 0.0,
                         myRank > 0 ? myRank : null,
                         myRank > 0 ? myScore : null,
-                        null,
-                        null
+                        null, null,
+                        Collections.emptyMap(), "auto", false,
+                        myDelta, nextGap, nextRank, nextScore, rankPubId
                 );
             }
-        } else {
+        } else if ("all_time".equals(cleanPeriod)) {
             try {
                 JSONObject statsRoot = backendClient.getJsonRoot("/api/leaderboard/stats?examId=" + encoded, token);
                 rawStatsObj = statsRoot.optJSONObject("data");
@@ -1668,12 +1726,16 @@ public final class EveExamRepository {
                 cacheObj.put("stats", rawStatsObj);
             }
             cacheObj.put("theme", theme.toJson());
-            storage().saveLeaderboardJson(target, cacheObj.toString());
+            cacheObj.put("period", resolvedPeriod);
+            cacheObj.put("showRankDelta", showRankDelta);
+            cacheObj.put("selfPublicId", selfPublicId);
+            storage().saveLeaderboardJson(storageTarget, cacheObj.toString());
         } catch (Throwable t) {
             EveErrorReporter.report("EveExamRepository", "loadLeaderboard cache write failed", t);
         }
-        EveExamModels.LeaderboardBundle bundle = new EveExamModels.LeaderboardBundle(entries, stats, theme);
-        parsedMemoryCache.put("leaderboard_" + target, bundle);
+        EveExamModels.LeaderboardBundle bundle = new EveExamModels.LeaderboardBundle(
+                entries, stats, theme, resolvedPeriod, showRankDelta, selfPublicId);
+        parsedMemoryCache.put("leaderboard_" + storageTarget, bundle);
         return bundle;
     }
 
@@ -2625,8 +2687,12 @@ public final class EveExamRepository {
         for (int i = 0; i < arr.length(); i++) {
             JSONObject obj = arr.optJSONObject(i);
             if (obj == null) continue;
+            Integer delta = (obj.has("rankDelta") && !obj.isNull("rankDelta")) ? obj.optInt("rankDelta") : null;
+            String uid = obj.optString("userId", "");
+            String pubId = obj.optString("publicId", uid);
             list.add(new EveExamModels.LeaderboardEntry(
-                    obj.optString("userId", ""),
+                    uid,
+                    pubId,
                     obj.optString("examId", ""),
                     obj.optString("examName", ""),
                     obj.optString("displayName", "Student"),
@@ -2634,7 +2700,8 @@ public final class EveExamRepository {
                     obj.optInt("total", 0),
                     obj.optInt("accuracy", 0),
                     obj.optLong("timestamp", 0L),
-                    obj.optInt("timeTakenSeconds", 0)
+                    obj.optInt("timeTakenSeconds", 0),
+                    delta
             ));
         }
         return list;
@@ -2648,6 +2715,11 @@ public final class EveExamRepository {
         Double myScore = obj.isNull("myScore") ? null : obj.optDouble("myScore", 0.0);
         Integer myTime = obj.isNull("myTimeSeconds") ? null : obj.optInt("myTimeSeconds", 0);
         Double myPercentile = obj.isNull("myPercentile") ? null : obj.optDouble("myPercentile", 0.0);
+        Integer myRankDelta = (obj.has("myRankDelta") && !obj.isNull("myRankDelta")) ? obj.optInt("myRankDelta") : null;
+        Double nextRankScoreGap = (obj.has("nextRankScoreGap") && !obj.isNull("nextRankScoreGap")) ? obj.optDouble("nextRankScoreGap") : null;
+        Integer nextRankTargetRank = (obj.has("nextRankTargetRank") && !obj.isNull("nextRankTargetRank")) ? obj.optInt("nextRankTargetRank") : null;
+        Double nextRankScore = (obj.has("nextRankScore") && !obj.isNull("nextRankScore")) ? obj.optDouble("nextRankScore") : null;
+        String selfPublicId = obj.isNull("selfPublicId") ? "" : obj.optString("selfPublicId", "");
         JSONObject cutoffsObj = obj.optJSONObject("dynamicCutoffs");
         if (cutoffsObj == null || cutoffsObj.length() == 0) {
             cutoffsObj = obj.optJSONObject("cutoffs");
@@ -2666,7 +2738,12 @@ public final class EveExamRepository {
                 myPercentile,
                 dynamicCutoffs,
                 cutoffSource,
-                calibrating
+                calibrating,
+                myRankDelta,
+                nextRankScoreGap,
+                nextRankTargetRank,
+                nextRankScore,
+                selfPublicId
         );
     }
 

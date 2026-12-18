@@ -250,13 +250,27 @@ adminUsersRoutes.get("/users", requirePermission("manage_users"), async (c) => {
   }
 });
 
-// GET /api/admin/users/:id - Fetch single student profile by UID for admin inspection
+// GET /api/admin/users/:id - Fetch single student profile by UID or opaque publicId for admin inspection
 adminUsersRoutes.get("/users/:id", requirePermission("manage_users"), async (c) => {
-  const userId = (c.req.param("id") || "").trim();
-  if (!userId) {
+  const rawUserId = (c.req.param("id") || "").trim();
+  if (!rawUserId) {
     return adminError(c, 400, "USER_ID_REQUIRED", "User ID is required");
   }
   const db = c.env.DB;
+  let userId = rawUserId;
+  if (rawUserId.startsWith("pub_")) {
+    try {
+      const mapped = await db
+        .prepare("SELECT user_id FROM leaderboard_public_ids WHERE public_id = ? LIMIT 1")
+        .bind(rawUserId)
+        .first<{ user_id?: string }>();
+      if (mapped?.user_id) {
+        userId = String(mapped.user_id).trim();
+      }
+    } catch {
+      // Optional table fallback
+    }
+  }
   try {
     let availableColumns = new Set<string>();
     try {
