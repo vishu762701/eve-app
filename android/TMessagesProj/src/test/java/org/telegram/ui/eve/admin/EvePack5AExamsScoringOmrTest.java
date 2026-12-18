@@ -20,7 +20,7 @@ import java.util.List;
 import java.util.Map;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 33, manifest = Config.NONE)
+@Config(sdk = 35, manifest = Config.NONE, application = android.app.Application.class)
 public class EvePack5AExamsScoringOmrTest {
 
     @Test

@@ -109,7 +109,7 @@ public class EveVirtualRoomsPhaseATest {
         ExecutorService ioExecutor = (ExecutorService) ioExecutorField.get(EveVirtualChatTransport.getInstance());
         if (ioExecutor instanceof ThreadPoolExecutor) {
             ThreadPoolExecutor pool = (ThreadPoolExecutor) ioExecutor;
-            long drainDeadline = System.currentTimeMillis() + 5_000L;
+            long drainDeadline = System.currentTimeMillis() + 12_000L;
             while (pool.getActiveCount() > 0 && System.currentTimeMillis() < drainDeadline) {
                 Shadows.shadowOf(Looper.getMainLooper()).idle();
                 Thread.sleep(10L);

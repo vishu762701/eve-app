@@ -1468,7 +1468,7 @@ public class EveExamTestsFragment extends BaseFragment {
                 : (selected.isTopicWise()
                         ? Math.max(10, Math.round(qCount * 0.75f))
                         : (exam != null && exam.timeLimitMinutes > 0 ? exam.timeLimitMinutes : 30));
-        String rawNeg = exam != null && !TextUtils.isEmpty(exam.negativeMarkingText)
+        String rawNeg = exam != null && exam.negativeMarkingText != null && !exam.negativeMarkingText.trim().isEmpty()
                 ? exam.negativeMarkingText.trim()
                 : "0";
         String negMeta;

@@ -285,9 +285,11 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     @NonNull
     public static ReadinessStatus computeReadinessStatus(@NonNull EveAdminModels.AdminExamItem exam, int directTests) {
         boolean hasAvatar = exam.hasCustomAvatar();
-        boolean hasSyllabus = !TextUtils.isEmpty(exam.syllabusFileName) || !TextUtils.isEmpty(exam.syllabusUrl);
+        boolean hasSyllabus = (exam.syllabusFileName != null && !exam.syllabusFileName.trim().isEmpty())
+                || (exam.syllabusUrl != null && !exam.syllabusUrl.trim().isEmpty());
         boolean hasTests = directTests > 0;
-        boolean hasPrompt = !TextUtils.isEmpty(exam.aiPrompt) || !TextUtils.isEmpty(exam.generationPrompt);
+        boolean hasPrompt = (exam.aiPrompt != null && !exam.aiPrompt.trim().isEmpty())
+                || (exam.generationPrompt != null && !exam.generationPrompt.trim().isEmpty());
         return new ReadinessStatus(hasAvatar, hasSyllabus, hasTests, hasPrompt);
     }
 
@@ -296,7 +298,8 @@ public class EveAdminExamDetailFragment extends BaseFragment {
         StringBuilder sb = new StringBuilder();
         sb.append(String.format(Locale.US, "%d min \u2022 %d Qs \u2022 %s",
                 sub.timeLimitMinutes, sub.questionCount, formatNegativeMarkingRule(sub.negativeMarkingText)));
-        boolean hasSyllabus = !TextUtils.isEmpty(sub.syllabusFileName) || !TextUtils.isEmpty(sub.syllabusUrl);
+        boolean hasSyllabus = (sub.syllabusFileName != null && !sub.syllabusFileName.trim().isEmpty())
+                || (sub.syllabusUrl != null && !sub.syllabusUrl.trim().isEmpty());
         sb.append(hasSyllabus ? " \u2022 Syllabus \u2713" : " \u2022 No Syllabus");
         return sb.toString();
     }
@@ -444,7 +447,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     @NonNull
     public static String buildExamSettingsSummary(@NonNull EveAdminModels.AdminExamItem exam) {
         String mode = EveAdminDialogUi.formatPublishModeLabel(exam.publishMode);
-        String neg = TextUtils.isEmpty(exam.negativeMarkingText) || "0".equals(exam.negativeMarkingText)
+        String neg = (exam.negativeMarkingText == null || exam.negativeMarkingText.trim().isEmpty() || "0".equals(exam.negativeMarkingText))
                 ? "0 neg"
                 : ("-" + exam.negativeMarkingText + " neg");
         StringBuilder sb = new StringBuilder();
@@ -458,8 +461,8 @@ public class EveAdminExamDetailFragment extends BaseFragment {
         } else if ("first_n_free".equalsIgnoreCase(exam.accessRule)) {
             sb.append(" \u2022 ").append(Math.max(1, exam.freeMockLimit)).append(" Free");
         }
-        if (!TextUtils.isEmpty(exam.targetExamDate)) {
-            sb.append(" \u2022 Target ").append(exam.targetExamDate);
+        if (exam.targetExamDate != null && !exam.targetExamDate.trim().isEmpty()) {
+            sb.append(" \u2022 Target ").append(exam.targetExamDate.trim());
         }
         return sb.toString();
     }

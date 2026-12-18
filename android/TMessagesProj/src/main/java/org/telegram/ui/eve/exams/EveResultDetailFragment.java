@@ -203,7 +203,7 @@ public class EveResultDetailFragment extends BaseFragment {
             totalDed = positiveMarks - result.score;
             wrongDed = Math.max(0.0, totalDed - blankDed);
         }
-        String rawRule = !TextUtils.isEmpty(result.wrongPenaltyText) && !"0".equals(result.wrongPenaltyText)
+        String rawRule = (result.wrongPenaltyText != null && !result.wrongPenaltyText.trim().isEmpty() && !"0".equals(result.wrongPenaltyText))
                 ? result.wrongPenaltyText
                 : (exam != null && exam.negativeMarkingText != null ? exam.negativeMarkingText.trim() : "");
         String ruleLabel;
@@ -214,7 +214,7 @@ public class EveResultDetailFragment extends BaseFragment {
         } else {
             ruleLabel = "No negative marking";
         }
-        if (result.omrFifthOptionEnabled && !TextUtils.isEmpty(result.blankPenaltyText) && !"0".equals(result.blankPenaltyText)) {
+        if (result.omrFifthOptionEnabled && result.blankPenaltyText != null && !result.blankPenaltyText.trim().isEmpty() && !"0".equals(result.blankPenaltyText)) {
             ruleLabel += " \u2022 -" + result.blankPenaltyText + " / blank";
         }
         double maxSc = result.getScoreDenominator();
