@@ -2313,8 +2313,11 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                             };
                     repo.runWithAdminToken(cb, token -> {
                         JSONObject p = new JSONObject();
-                        p.put("officialSourceUrl", nextUrl);
-                        p.put("verifiedOn", nextDate);
+                        try {
+                            p.put("officialSourceUrl", nextUrl);
+                            p.put("verifiedOn", nextDate);
+                        } catch (org.json.JSONException ignored) {
+                        }
                         EveAdminModels.ExamPresetItem updated = repo.exams.saveExamPreset(token, preset.id, p);
                         repo.postSuccess(cb, updated);
                     });
