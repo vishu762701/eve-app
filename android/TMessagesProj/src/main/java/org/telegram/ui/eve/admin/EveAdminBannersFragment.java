@@ -25,6 +25,7 @@ import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.LayoutHelper;
+import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalRecyclerView;
@@ -71,6 +72,27 @@ public class EveAdminBannersFragment extends BaseFragment {
     @Override
     protected boolean useSimpleActionBar() {
         return true;
+    }
+
+    @Override
+    protected boolean useFadeDrawableForActionBar() {
+        return false;
+    }
+
+    @Nullable
+    @Override
+    protected RecyclerListView getListViewForSimpleGlass() {
+        return listView;
+    }
+
+    @Override
+    public boolean isSupportEdgeToEdge() {
+        return true;
+    }
+
+    @Override
+    public boolean drawEdgeNavigationBar() {
+        return false;
     }
 
     @Override
@@ -240,7 +262,6 @@ public class EveAdminBannersFragment extends BaseFragment {
     }
 
     private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
-        if (adapter == null) return;
         EveAdminUiChrome.addTopSpace(items, simpleActionBar);
 
         items.add(UItem.asButton(ID_NEW_BANNER, R.drawable.msg_add, "Create Banner, Promo or Wish"));
@@ -312,7 +333,7 @@ public class EveAdminBannersFragment extends BaseFragment {
             List<EveAdminModels.BannerItem> group) {
         if (group.isEmpty()) return;
         items.add(UItem.asHeader(headerTitle));
-        boolean canDrag = group.size() > 1;
+        boolean canDrag = group.size() > 1 && adapter != null;
         if (canDrag) {
             adapter.reorderSectionStart();
         }

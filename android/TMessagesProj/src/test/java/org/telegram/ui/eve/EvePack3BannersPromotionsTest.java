@@ -159,7 +159,7 @@ public class EvePack3BannersPromotionsTest {
     @Test
     public void frequencyCapAndInstallationId_persistOfflineAndResetOnlyOnCapVersionBump() throws Exception {
         File dbFile = tmpFolder.newFile("eve_banner_cap_test.db");
-        EveStorage storage = EveStorage.createIsolatedForTest(9, dbFile);
+        EveStorage storage = EveStorage.createIsolatedForTest(0, dbFile);
         try {
             String installId1 = storage.getOrCreateBannerInstallationId();
             String installId2 = storage.getOrCreateBannerInstallationId();
