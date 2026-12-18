@@ -51,6 +51,10 @@ public final class EveAdminContentRepository {
     }
 
     public List<EveAdminModels.BannerItem> fetchBanners(String token) throws EveBackendClient.BackendException {
+        return fetchBannersManageResult(token).banners;
+    }
+
+    public EveAdminModels.BannersManageResult fetchBannersManageResult(String token) throws EveBackendClient.BackendException {
         try {
             JSONObject root = core.client.getJsonRoot("/api/banners/manage", token);
             JSONArray arr = root.optJSONArray("data");
@@ -59,14 +63,76 @@ public final class EveAdminContentRepository {
                 core.putSwrJson("banners", arr.toString());
                 core.parsedMemoryCache.put("parsed:banners", Collections.unmodifiableList(parsed));
             }
-            return parsed;
+            EveAdminModels.BannerKillSwitches switches = EveAdminContentModels.parseBannerKillSwitches(root.optJSONObject("killSwitches"));
+            long serverNow = root.optLong("serverNow", System.currentTimeMillis());
+            return new EveAdminModels.BannersManageResult(parsed, switches, serverNow);
         } catch (EveBackendClient.BackendException e) {
             if (e.httpStatus != 404) {
                 throw e;
             }
         }
         JSONObject root = core.client.getJsonRoot("/api/banners", token);
+        List<EveAdminModels.BannerItem> fallback = EveAdminModels.BannerItem.parseList(root.optJSONArray("data"));
+        return new EveAdminModels.BannersManageResult(fallback, new EveAdminModels.BannerKillSwitches(false, false), System.currentTimeMillis());
+    }
+
+    public List<EveAdminModels.BannerItem> fetchPreviewBanners(
+            String token,
+            @Nullable String placement,
+            @Nullable String examId) throws EveBackendClient.BackendException {
+        StringBuilder path = new StringBuilder("/api/banners?preview=1");
+        if (placement != null && !placement.trim().isEmpty()) {
+            path.append("&placement=").append(EveAdminRepoCore.encode(placement.trim()));
+        }
+        if (examId != null && !examId.trim().isEmpty()) {
+            path.append("&examId=").append(EveAdminRepoCore.encode(examId.trim()));
+        }
+        JSONObject root = core.client.getJsonRoot(path.toString(), token);
         return EveAdminModels.BannerItem.parseList(root.optJSONArray("data"));
+    }
+
+    public EveAdminModels.BannerItem createBanner(
+            String token,
+            JSONObject metadata,
+            @Nullable byte[] mediaBytes,
+            @Nullable String fileName,
+            @Nullable String mediaMime,
+            @Nullable byte[] posterBytes,
+            @Nullable String posterMime) throws EveBackendClient.BackendException {
+        JSONObject root;
+        if ((mediaBytes != null && mediaBytes.length > 0) || (posterBytes != null && posterBytes.length > 0)) {
+            root = core.client.executeMultipartRoot(
+                    "POST", "/api/banners", token, metadata,
+                    mediaBytes, fileName, mediaMime, posterBytes, posterMime);
+        } else {
+            root = core.client.postJsonRoot("/api/banners", token, metadata != null ? metadata : new JSONObject());
+        }
+        core.invalidateContentCaches();
+        JSONObject data = root != null ? root.optJSONObject("data") : null;
+        return data != null ? EveAdminContentModels.parseBannerObject(data, 0) : null;
+    }
+
+    public EveAdminModels.BannerItem updateBanner(
+            String token,
+            String bannerId,
+            JSONObject metadata,
+            @Nullable byte[] mediaBytes,
+            @Nullable String fileName,
+            @Nullable String mediaMime,
+            @Nullable byte[] posterBytes,
+            @Nullable String posterMime) throws EveBackendClient.BackendException {
+        String path = "/api/banners/" + EveAdminRepoCore.encode(bannerId);
+        JSONObject root;
+        if ((mediaBytes != null && mediaBytes.length > 0) || (posterBytes != null && posterBytes.length > 0)) {
+            root = core.client.executeMultipartRoot(
+                    "PUT", path, token, metadata,
+                    mediaBytes, fileName, mediaMime, posterBytes, posterMime);
+        } else {
+            root = core.client.putJsonRoot(path, token, metadata != null ? metadata : new JSONObject());
+        }
+        core.invalidateContentCaches();
+        JSONObject data = root != null ? root.optJSONObject("data") : null;
+        return data != null ? EveAdminContentModels.parseBannerObject(data, 0) : null;
     }
 
     public EveAdminModels.BannerItem uploadBannerMedia(
@@ -89,32 +155,27 @@ public final class EveAdminContentRepository {
             throw new IllegalArgumentException("Banner file is empty");
         }
         String effectiveMime = mimeType != null && !mimeType.trim().isEmpty() ? mimeType.trim() : "image/jpeg";
-        Map<String, String> headers = Collections.singletonMap("X-Eve-Banner-Active", active ? "1" : "0");
-        JSONObject root = core.client.postBinaryRoot("/api/banners", token, effectiveMime, mediaBytes, headers);
-        JSONObject data = root != null ? root.optJSONObject("data") : null;
-        String id = data != null ? data.optString("id", "") : "";
-        String cleanLink = linkUrl != null ? linkUrl.trim() : "";
-        String cleanLabel = linkLabel != null ? linkLabel.trim() : "";
-        if (!id.isEmpty() && (!cleanLink.isEmpty() || !cleanLabel.isEmpty())) {
-            updateBannerLink(token, id, cleanLink, cleanLabel);
-        }
-        core.invalidateContentCaches();
-        if (data == null) {
-            return null;
-        }
-        return new EveAdminModels.BannerItem(
-                id,
-                data.optString("imageUrl", ""),
-                cleanLink,
-                cleanLabel,
-                data.optInt("order", 0),
-                data.optString("mediaType", effectiveMime.startsWith("video/") ? "video" : "image"),
-                data.optBoolean("active", active),
-                data.optString("storagePath", "")
-        );
+        JSONObject meta = new JSONObject();
+        try {
+            meta.put("contentKind", "media");
+            meta.put("placement", "home");
+            meta.put("status", active ? "active" : "paused");
+            meta.put("active", active);
+            meta.put("linkUrl", linkUrl != null ? linkUrl.trim() : "");
+            meta.put("linkLabel", linkLabel != null ? linkLabel.trim() : "");
+        } catch (JSONException ignored) {}
+        return createBanner(token, meta, mediaBytes, "banner", effectiveMime, null, null);
     }
 
     public void reorderBanners(String token, List<String> orderedIds) throws EveBackendClient.BackendException {
+        reorderBanners(token, orderedIds, null, null);
+    }
+
+    public void reorderBanners(
+            String token,
+            List<String> orderedIds,
+            @Nullable String placement,
+            @Nullable String targetExamId) throws EveBackendClient.BackendException {
         JSONObject payload = new JSONObject();
         try {
             JSONArray arr = new JSONArray();
@@ -122,6 +183,12 @@ public final class EveAdminContentRepository {
                 for (String id : orderedIds) arr.put(id);
             }
             payload.put("orderedIds", arr);
+            if (placement != null && !placement.trim().isEmpty()) {
+                payload.put("placement", placement.trim());
+            }
+            if (targetExamId != null && !targetExamId.trim().isEmpty()) {
+                payload.put("targetExamId", targetExamId.trim());
+            }
         } catch (JSONException ignored) {
             // Literal JSON key cannot throw.
         }
@@ -130,14 +197,48 @@ public final class EveAdminContentRepository {
     }
 
     public void setBannerActive(String token, String bannerId, boolean active) throws EveBackendClient.BackendException {
+        setBannerStatus(token, bannerId, active ? EveAdminModels.BannerItem.STATUS_ACTIVE : EveAdminModels.BannerItem.STATUS_PAUSED);
+    }
+
+    public void setBannerStatus(String token, String bannerId, String status) throws EveBackendClient.BackendException {
         JSONObject payload = new JSONObject();
         try {
-            payload.put("active", active);
+            payload.put("status", status);
+            payload.put("active", EveAdminModels.BannerItem.STATUS_ACTIVE.equalsIgnoreCase(status));
         } catch (JSONException ignored) {
-            // Literal JSON keys with boolean values cannot throw JSONException.
         }
         core.client.putJsonRoot("/api/banners/" + EveAdminRepoCore.encode(bannerId) + "/status", token, payload);
         core.invalidateContentCaches();
+    }
+
+    public int resetBannerCap(String token, String bannerId) throws EveBackendClient.BackendException {
+        JSONObject root = core.client.postJsonRoot(
+                "/api/banners/" + EveAdminRepoCore.encode(bannerId) + "/reset-cap", token, new JSONObject());
+        core.invalidateContentCaches();
+        JSONObject data = root != null ? root.optJSONObject("data") : null;
+        return data != null ? data.optInt("capVersion", 1) : 1;
+    }
+
+    public EveAdminModels.BannerItem restoreBanner(String token, String bannerId) throws EveBackendClient.BackendException {
+        JSONObject root = core.client.postJsonRoot(
+                "/api/banners/" + EveAdminRepoCore.encode(bannerId) + "/restore", token, new JSONObject());
+        core.invalidateContentCaches();
+        JSONObject data = root != null ? root.optJSONObject("data") : null;
+        return data != null ? EveAdminContentModels.parseBannerObject(data, 0) : null;
+    }
+
+    public EveAdminModels.BannerKillSwitches updateBannerKillSwitches(
+            String token,
+            @Nullable Boolean bannersDisabled,
+            @Nullable Boolean popupsDisabled) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            if (bannersDisabled != null) payload.put("bannersDisabled", bannersDisabled.booleanValue());
+            if (popupsDisabled != null) payload.put("popupsDisabled", popupsDisabled.booleanValue());
+        } catch (JSONException ignored) {}
+        JSONObject root = core.client.putJsonRoot("/api/banners/kill-switches", token, payload);
+        core.invalidateContentCaches();
+        return EveAdminContentModels.parseBannerKillSwitches(root != null ? root.optJSONObject("data") : null);
     }
 
     public void updateBannerLink(String token, String bannerId, String linkUrl, String linkLabel) throws EveBackendClient.BackendException {
@@ -149,17 +250,6 @@ public final class EveAdminContentRepository {
             // Literal JSON keys with String values cannot throw JSONException.
         }
         core.client.putJsonRoot("/api/banners/" + EveAdminRepoCore.encode(bannerId) + "/link", token, payload);
-        core.invalidateContentCaches();
-    }
-
-    public void reorderBanner(String token, String bannerId, boolean moveUp) throws EveBackendClient.BackendException {
-        JSONObject payload = new JSONObject();
-        try {
-            payload.put("moveUp", moveUp);
-        } catch (JSONException ignored) {
-            // Literal JSON keys with boolean values cannot throw JSONException.
-        }
-        core.client.putJsonRoot("/api/banners/" + EveAdminRepoCore.encode(bannerId) + "/reorder", token, payload);
         core.invalidateContentCaches();
     }
 

@@ -53,6 +53,8 @@ public class EveStorage extends BaseController {
     public static final String KV_ROOM_HIST_PREFIX = "eve_room_hist_v1_";
     public static final String KV_PREMIUM_SNAPSHOT = "premium_snapshot_v1";
     public static final String KV_ADMIN_PREFIX = "admin_";
+    public static final String KV_BANNER_INSTALLATION_ID = "banner_installation_id_v1";
+    public static final String KV_BANNER_CAP_STATE = "banner_cap_state_v1";
 
     private static final String META_SYNC_VERSION = "sync_version";
     private static final String META_LAST_SYNC_AT = "last_sync_at_ms";
@@ -1465,6 +1467,105 @@ public class EveStorage extends BaseController {
                 driver.executeSql("DELETE FROM eve_kv_cache WHERE cache_key LIKE ?", prefix.trim() + "%");
             } catch (Throwable t) {
                 EveErrorReporter.report("EveStorage", "deleteKvCacheByPrefix failed", t);
+            }
+        }
+    }
+
+    @NonNull
+    public String getOrCreateBannerInstallationId() {
+        synchronized (dbLock) {
+            String existing = loadKvCache(KV_BANNER_INSTALLATION_ID).trim();
+            if (!existing.isEmpty()) {
+                return existing;
+            }
+            String generated = java.util.UUID.randomUUID().toString();
+            saveKvCache(KV_BANNER_INSTALLATION_ID, generated, false);
+            return generated;
+        }
+    }
+
+    @NonNull
+    public static String getIstDateString(long epochMs) {
+        java.util.Calendar cal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("Asia/Kolkata"), java.util.Locale.US);
+        cal.setTimeInMillis(epochMs);
+        return String.format(
+                java.util.Locale.US,
+                "%04d-%02d-%02d",
+                cal.get(java.util.Calendar.YEAR),
+                cal.get(java.util.Calendar.MONTH) + 1,
+                cal.get(java.util.Calendar.DAY_OF_MONTH));
+    }
+
+    public boolean isBannerFrequencyCapped(
+            @Nullable String bannerId,
+            int capVersion,
+            int maxImpressionsPerDevice,
+            @Nullable String frequencyWindow,
+            long nowMs) {
+        if (bannerId == null || bannerId.trim().isEmpty() || maxImpressionsPerDevice <= 0) {
+            return false;
+        }
+        String cleanId = bannerId.trim();
+        int safeCapVersion = Math.max(1, capVersion);
+        boolean isDaily = "daily".equalsIgnoreCase(frequencyWindow);
+        String todayIst = getIstDateString(nowMs);
+        synchronized (dbLock) {
+            String raw = loadKvCache(KV_BANNER_CAP_STATE);
+            if (raw.isEmpty()) return false;
+            try {
+                JSONObject root = new JSONObject(raw);
+                JSONObject rec = root.optJSONObject(cleanId);
+                if (rec == null) return false;
+                int storedVer = rec.optInt("capVersion", 1);
+                if (storedVer != safeCapVersion) {
+                    return false;
+                }
+                int shown = rec.optInt("shownCount", 0);
+                String lastDate = rec.optString("lastShownDateIst", "");
+                if (isDaily) {
+                    if (!todayIst.equals(lastDate)) {
+                        return false;
+                    }
+                    return shown >= maxImpressionsPerDevice;
+                }
+                return shown >= maxImpressionsPerDevice;
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
+    }
+
+    public void recordBannerImpressionLocal(
+            @Nullable String bannerId,
+            int capVersion,
+            @Nullable String frequencyWindow,
+            long nowMs) {
+        if (bannerId == null || bannerId.trim().isEmpty()) return;
+        String cleanId = bannerId.trim();
+        int safeCapVersion = Math.max(1, capVersion);
+        boolean isDaily = "daily".equalsIgnoreCase(frequencyWindow);
+        String todayIst = getIstDateString(nowMs);
+        synchronized (dbLock) {
+            try {
+                String raw = loadKvCache(KV_BANNER_CAP_STATE);
+                JSONObject root = raw.isEmpty() ? new JSONObject() : new JSONObject(raw);
+                JSONObject rec = root.optJSONObject(cleanId);
+                int nextCount;
+                if (rec == null || rec.optInt("capVersion", 1) != safeCapVersion) {
+                    nextCount = 1;
+                } else if (isDaily && !todayIst.equals(rec.optString("lastShownDateIst", ""))) {
+                    nextCount = 1;
+                } else {
+                    nextCount = Math.max(0, rec.optInt("shownCount", 0)) + 1;
+                }
+                JSONObject updated = new JSONObject();
+                updated.put("capVersion", safeCapVersion);
+                updated.put("shownCount", nextCount);
+                updated.put("lastShownDateIst", todayIst);
+                root.put(cleanId, updated);
+                saveKvCache(KV_BANNER_CAP_STATE, root.toString(), false);
+            } catch (Throwable t) {
+                EveErrorReporter.report("EveStorage", "recordBannerImpressionLocal failed", t);
             }
         }
     }

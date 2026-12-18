@@ -2222,7 +2222,86 @@ public final class EveAdminModels {
         }
     }
 
+    public static final class BannerStats {
+        public final int todayViews;
+        public final int todayClicks;
+        public final int last7Views;
+        public final int last7Clicks;
+        public final int totalViews;
+        public final int totalClicks;
+        public final double ctrPercent;
+
+        public BannerStats(int todayViews, int todayClicks, int last7Views, int last7Clicks,
+                           int totalViews, int totalClicks, double ctrPercent) {
+            this.todayViews = Math.max(0, todayViews);
+            this.todayClicks = Math.max(0, todayClicks);
+            this.last7Views = Math.max(0, last7Views);
+            this.last7Clicks = Math.max(0, last7Clicks);
+            this.totalViews = Math.max(0, totalViews);
+            this.totalClicks = Math.max(0, totalClicks);
+            this.ctrPercent = Math.max(0.0, ctrPercent);
+        }
+
+        public static final BannerStats EMPTY = new BannerStats(0, 0, 0, 0, 0, 0, 0.0);
+    }
+
+    public static final class BannerKillSwitches {
+        public final boolean bannersDisabled;
+        public final boolean popupsDisabled;
+
+        public BannerKillSwitches(boolean bannersDisabled, boolean popupsDisabled) {
+            this.bannersDisabled = bannersDisabled;
+            this.popupsDisabled = popupsDisabled;
+        }
+    }
+
+    public static final class BannersManageResult {
+        public final List<BannerItem> banners;
+        public final BannerKillSwitches killSwitches;
+        public final long serverNowMs;
+
+        public BannersManageResult(List<BannerItem> banners, BannerKillSwitches killSwitches, long serverNowMs) {
+            this.banners = banners != null ? banners : Collections.emptyList();
+            this.killSwitches = killSwitches != null ? killSwitches : new BannerKillSwitches(false, false);
+            this.serverNowMs = serverNowMs;
+        }
+    }
+
     public static final class BannerItem {
+        public static final String PLACEMENT_HOME = "home";
+        public static final String PLACEMENT_POPUP = "popup";
+        public static final String PLACEMENT_EXAM = "exam";
+
+        public static final String KIND_MEDIA = "media";
+        public static final String KIND_STICKER_WISH = "sticker_wish";
+        public static final String KIND_COUNTDOWN = "countdown";
+
+        public static final String LINK_MODE_HIDDEN = "hidden";
+        public static final String LINK_MODE_CUSTOM_NAME = "custom_name";
+
+        public static final String ACTION_NONE = "none";
+        public static final String ACTION_URL = "url";
+        public static final String ACTION_EXAM = "exam";
+        public static final String ACTION_PREMIUM = "premium";
+        public static final String ACTION_ANNOUNCEMENTS = "announcements";
+
+        public static final String STATUS_DRAFT = "draft";
+        public static final String STATUS_ACTIVE = "active";
+        public static final String STATUS_PAUSED = "paused";
+
+        public static final String PRESET_SLIM_4_1 = "slim_4_1";
+        public static final String PRESET_COMPACT_32_1 = "compact_32_1";
+        public static final String PRESET_STANDARD_28_1 = "standard_28_1";
+        public static final String PRESET_WIDE_22_1 = "wide_22_1";
+        public static final String PRESET_MEDIUM_16_9 = "medium_16_9";
+        public static final String PRESET_TALL_3_2 = "tall_3_2";
+        public static final String PRESET_FEATURED_4_3 = "featured_4_3";
+        public static final String PRESET_POPUP_COMPACT_16_9 = "popup_compact_16_9";
+        public static final String PRESET_POPUP_STANDARD_4_3 = "popup_standard_4_3";
+        public static final String PRESET_POPUP_SQUARE_1_1 = "popup_square_1_1";
+        public static final String PRESET_POPUP_PORTRAIT_4_5 = "popup_portrait_4_5";
+        public static final String PRESET_CUSTOM = "custom";
+
         public final String id;
         public final String imageUrl;
         public final String linkUrl;
@@ -2231,6 +2310,38 @@ public final class EveAdminModels {
         public final String mediaType;
         public final boolean active;
         public final String storagePath;
+
+        public final String placement;
+        public final String targetExamId;
+        public final String contentKind;
+        public final String sizePreset;
+        public final int customHeightDp;
+        public final String linkDisplayMode;
+        public final String actionType;
+        public final String actionTarget;
+        public final String stickerDescriptor;
+        public final String wishTitle;
+        public final String wishSubtitle;
+        public final String wishBgColors;
+        public final boolean hideCloseButton;
+        public final int autoDismissSeconds;
+        public final long targetAt;
+        public final String timezone;
+        public final String countdownExpiredMode;
+        public final String countdownExpiredText;
+        public final int maxImpressionsPerDevice;
+        public final String frequencyWindow;
+        public final int capVersion;
+        public final long startsAt;
+        public final long endsAt;
+        public final String status;
+        public final String posterUrl;
+        public final String fallbackMediaUrl;
+        public final String contentDescription;
+        public final long deletedAt;
+        public final long updatedAt;
+        public final String targetTier;
+        public final BannerStats stats;
 
         public BannerItem(String id, String imageUrl, String linkUrl, String linkLabel, int sortOrder) {
             this(id, imageUrl, linkUrl, linkLabel, sortOrder, inferMediaType("", imageUrl), true, "");
@@ -2245,25 +2356,297 @@ public final class EveAdminModels {
                 String mediaType,
                 boolean active,
                 String storagePath) {
+            this(
+                    id, imageUrl, linkUrl, linkLabel, sortOrder, mediaType, active, storagePath,
+                    PLACEMENT_HOME, "", KIND_MEDIA, PRESET_STANDARD_28_1, 0,
+                    (linkLabel != null && !linkLabel.trim().isEmpty()) ? LINK_MODE_CUSTOM_NAME : LINK_MODE_HIDDEN,
+                    (linkUrl != null && !linkUrl.trim().isEmpty()) ? ACTION_URL : ACTION_NONE,
+                    linkUrl != null ? linkUrl.trim() : "",
+                    "", "", "", "",
+                    false, 0,
+                    0L, "Asia/Kolkata", "hide", "",
+                    0, "lifetime", 1,
+                    0L, 0L, active ? STATUS_ACTIVE : STATUS_PAUSED,
+                    "", "", "",
+                    0L, 0L, "all", BannerStats.EMPTY);
+        }
+
+        public BannerItem(
+                String id,
+                String imageUrl,
+                String linkUrl,
+                String linkLabel,
+                int sortOrder,
+                String mediaType,
+                boolean active,
+                String storagePath,
+                String placement,
+                String targetExamId,
+                String contentKind,
+                String sizePreset,
+                int customHeightDp,
+                String linkDisplayMode,
+                String actionType,
+                String actionTarget,
+                String stickerDescriptor,
+                String wishTitle,
+                String wishSubtitle,
+                String wishBgColors,
+                boolean hideCloseButton,
+                int autoDismissSeconds,
+                long targetAt,
+                String timezone,
+                String countdownExpiredMode,
+                String countdownExpiredText,
+                int maxImpressionsPerDevice,
+                String frequencyWindow,
+                int capVersion,
+                long startsAt,
+                long endsAt,
+                String status,
+                String posterUrl,
+                String fallbackMediaUrl,
+                String contentDescription,
+                long deletedAt,
+                long updatedAt,
+                String targetTier,
+                BannerStats stats) {
             this.id = id != null ? id : "";
             this.imageUrl = imageUrl != null ? imageUrl : "";
             this.linkUrl = linkUrl != null ? linkUrl : "";
             this.linkLabel = linkLabel != null ? linkLabel : "";
             this.sortOrder = sortOrder;
-            this.mediaType = inferMediaType(mediaType, this.imageUrl + " " + (storagePath != null ? storagePath : ""));
-            this.active = active;
+            this.contentKind = normalizeKind(contentKind);
+            this.mediaType = KIND_MEDIA.equals(this.contentKind)
+                    ? inferMediaType(mediaType, this.imageUrl + " " + (storagePath != null ? storagePath : ""))
+                    : "";
+            this.placement = normalizePlacement(placement);
+            this.targetExamId = PLACEMENT_EXAM.equals(this.placement) && targetExamId != null ? targetExamId.trim() : "";
+            String defaultPreset = PLACEMENT_POPUP.equals(this.placement) ? PRESET_POPUP_STANDARD_4_3 : PRESET_STANDARD_28_1;
+            this.sizePreset = (sizePreset != null && !sizePreset.trim().isEmpty()) ? sizePreset.trim() : defaultPreset;
+            this.customHeightDp = Math.max(0, customHeightDp);
+            this.linkDisplayMode = LINK_MODE_CUSTOM_NAME.equalsIgnoreCase(linkDisplayMode) ? LINK_MODE_CUSTOM_NAME : LINK_MODE_HIDDEN;
+            this.actionType = normalizeActionType(actionType, this.linkUrl);
+            this.actionTarget = actionTarget != null ? actionTarget.trim() : (ACTION_URL.equals(this.actionType) ? this.linkUrl : "");
+            this.stickerDescriptor = stickerDescriptor != null ? stickerDescriptor.trim() : "";
+            this.wishTitle = wishTitle != null ? wishTitle.trim() : "";
+            this.wishSubtitle = wishSubtitle != null ? wishSubtitle.trim() : "";
+            this.wishBgColors = wishBgColors != null ? wishBgColors.trim() : "";
+            this.hideCloseButton = KIND_STICKER_WISH.equals(this.contentKind) && hideCloseButton;
+            this.autoDismissSeconds = Math.max(0, autoDismissSeconds);
+            this.targetAt = Math.max(0L, targetAt);
+            this.timezone = (timezone != null && !timezone.trim().isEmpty()) ? timezone.trim() : "Asia/Kolkata";
+            this.countdownExpiredMode = (countdownExpiredMode != null && !countdownExpiredMode.trim().isEmpty()) ? countdownExpiredMode.trim() : "hide";
+            this.countdownExpiredText = countdownExpiredText != null ? countdownExpiredText.trim() : "";
+            this.maxImpressionsPerDevice = Math.max(0, maxImpressionsPerDevice);
+            this.frequencyWindow = "daily".equalsIgnoreCase(frequencyWindow) ? "daily" : "lifetime";
+            this.capVersion = Math.max(1, capVersion);
+            this.startsAt = Math.max(0L, startsAt);
+            this.endsAt = Math.max(0L, endsAt);
+            this.status = normalizeStatus(status, active);
+            this.active = STATUS_ACTIVE.equals(this.status) && active && deletedAt == 0L;
             this.storagePath = storagePath != null ? storagePath : "";
+            this.posterUrl = posterUrl != null ? posterUrl.trim() : "";
+            this.fallbackMediaUrl = fallbackMediaUrl != null ? fallbackMediaUrl.trim() : "";
+            this.contentDescription = contentDescription != null ? contentDescription.trim() : "";
+            this.deletedAt = Math.max(0L, deletedAt);
+            this.updatedAt = Math.max(0L, updatedAt);
+            this.targetTier = (targetTier != null && !targetTier.trim().isEmpty()) ? targetTier.trim() : "all";
+            this.stats = stats != null ? stats : BannerStats.EMPTY;
+        }
+
+        private static String normalizePlacement(String raw) {
+            if (PLACEMENT_POPUP.equalsIgnoreCase(raw)) return PLACEMENT_POPUP;
+            if (PLACEMENT_EXAM.equalsIgnoreCase(raw)) return PLACEMENT_EXAM;
+            return PLACEMENT_HOME;
+        }
+
+        private static String normalizeKind(String raw) {
+            if (KIND_STICKER_WISH.equalsIgnoreCase(raw)) return KIND_STICKER_WISH;
+            if (KIND_COUNTDOWN.equalsIgnoreCase(raw)) return KIND_COUNTDOWN;
+            return KIND_MEDIA;
+        }
+
+        private static String normalizeActionType(String raw, String fallbackUrl) {
+            if (ACTION_URL.equalsIgnoreCase(raw)) return ACTION_URL;
+            if (ACTION_EXAM.equalsIgnoreCase(raw)) return ACTION_EXAM;
+            if (ACTION_PREMIUM.equalsIgnoreCase(raw)) return ACTION_PREMIUM;
+            if (ACTION_ANNOUNCEMENTS.equalsIgnoreCase(raw)) return ACTION_ANNOUNCEMENTS;
+            if (ACTION_NONE.equalsIgnoreCase(raw)) return ACTION_NONE;
+            return (fallbackUrl != null && !fallbackUrl.trim().isEmpty()) ? ACTION_URL : ACTION_NONE;
+        }
+
+        private static String normalizeStatus(String raw, boolean activeFallback) {
+            if (STATUS_DRAFT.equalsIgnoreCase(raw)) return STATUS_DRAFT;
+            if (STATUS_PAUSED.equalsIgnoreCase(raw)) return STATUS_PAUSED;
+            if (STATUS_ACTIVE.equalsIgnoreCase(raw)) return STATUS_ACTIVE;
+            return activeFallback ? STATUS_ACTIVE : STATUS_PAUSED;
         }
 
         public boolean isVideo() {
-            return "video".equalsIgnoreCase(mediaType);
+            return KIND_MEDIA.equals(contentKind) && "video".equalsIgnoreCase(mediaType);
+        }
+
+        public boolean isGif() {
+            return KIND_MEDIA.equals(contentKind) && "gif".equalsIgnoreCase(mediaType);
+        }
+
+        public boolean isStickerWish() {
+            return KIND_STICKER_WISH.equals(contentKind);
+        }
+
+        public boolean isCountdown() {
+            return KIND_COUNTDOWN.equals(contentKind);
+        }
+
+        public boolean isDraft() {
+            return STATUS_DRAFT.equals(status);
+        }
+
+        public boolean isScheduledForFuture(long nowMs) {
+            return startsAt > 0L && nowMs < startsAt;
+        }
+
+        public boolean isExpired(long nowMs) {
+            return endsAt > 0L && nowMs >= endsAt;
+        }
+
+        public boolean isEligibleNow(long nowMs) {
+            if (!active || deletedAt > 0L || !STATUS_ACTIVE.equals(status)) return false;
+            if (isScheduledForFuture(nowMs) || isExpired(nowMs)) return false;
+            if (isCountdown() && targetAt > 0L && nowMs >= targetAt && "hide".equalsIgnoreCase(countdownExpiredMode)) {
+                return false;
+            }
+            return true;
+        }
+
+        public boolean hasAction() {
+            if (ACTION_NONE.equals(actionType)) return false;
+            if (ACTION_URL.equals(actionType) || ACTION_EXAM.equals(actionType)) {
+                return !actionTarget.isEmpty();
+            }
+            return true;
+        }
+
+        public String getEffectiveTitle() {
+            if (!wishTitle.isEmpty()) return wishTitle;
+            if (!linkLabel.isEmpty()) return linkLabel;
+            if (!contentDescription.isEmpty()) return contentDescription;
+            return "";
+        }
+
+        public String getMediaTypeBadge() {
+            if (isStickerWish()) return "Wish";
+            if (isCountdown()) return "Countdown";
+            if (isVideo()) return "Video";
+            if (isGif()) return "GIF";
+            return "Image";
+        }
+
+        public String getPlacementBadge() {
+            if (PLACEMENT_POPUP.equals(placement)) return "Popup";
+            if (PLACEMENT_EXAM.equals(placement)) return "Exam";
+            return "Home";
+        }
+
+        public String getEffectiveStatusLabel(long nowMs) {
+            if (deletedAt > 0L) return "Deleted";
+            if (STATUS_DRAFT.equals(status)) return "Draft";
+            if (STATUS_PAUSED.equals(status) || !active) return "Paused";
+            if (isExpired(nowMs)) return "Expired";
+            if (isScheduledForFuture(nowMs)) return "Scheduled";
+            return "Active";
+        }
+
+        public static float getPresetAspectRatio(String preset) {
+            if (preset == null) return 2.8f;
+            switch (preset.trim().toLowerCase(Locale.US)) {
+                case PRESET_SLIM_4_1: return 4.0f;
+                case PRESET_COMPACT_32_1: return 3.2f;
+                case PRESET_STANDARD_28_1: return 2.8f;
+                case PRESET_WIDE_22_1: return 2.2f;
+                case PRESET_MEDIUM_16_9:
+                case PRESET_POPUP_COMPACT_16_9:
+                    return 16f / 9f;
+                case PRESET_TALL_3_2: return 1.5f;
+                case PRESET_FEATURED_4_3:
+                case PRESET_POPUP_STANDARD_4_3:
+                    return 4f / 3f;
+                case PRESET_POPUP_SQUARE_1_1: return 1.0f;
+                case PRESET_POPUP_PORTRAIT_4_5: return 0.8f;
+                default: return 2.8f;
+            }
+        }
+
+        public static String getPresetLabel(String preset) {
+            if (preset == null) return "Standard (2.8:1)";
+            switch (preset.trim().toLowerCase(Locale.US)) {
+                case PRESET_SLIM_4_1: return "Slim (4:1)";
+                case PRESET_COMPACT_32_1: return "Compact (3.2:1)";
+                case PRESET_STANDARD_28_1: return "Standard (2.8:1)";
+                case PRESET_WIDE_22_1: return "Wide (2.2:1)";
+                case PRESET_MEDIUM_16_9: return "Medium (16:9)";
+                case PRESET_TALL_3_2: return "Tall (3:2)";
+                case PRESET_FEATURED_4_3: return "Featured (4:3)";
+                case PRESET_POPUP_COMPACT_16_9: return "Compact (16:9)";
+                case PRESET_POPUP_STANDARD_4_3: return "Standard (4:3)";
+                case PRESET_POPUP_SQUARE_1_1: return "Square (1:1)";
+                case PRESET_POPUP_PORTRAIT_4_5: return "Portrait Card (4:5)";
+                case PRESET_CUSTOM: return "Custom Height";
+                default: return "Standard (2.8:1)";
+            }
+        }
+
+        public static String[] getPresetsForPlacement(String placement) {
+            if (PLACEMENT_POPUP.equalsIgnoreCase(placement)) {
+                return new String[] {
+                        PRESET_POPUP_COMPACT_16_9,
+                        PRESET_POPUP_STANDARD_4_3,
+                        PRESET_POPUP_SQUARE_1_1,
+                        PRESET_POPUP_PORTRAIT_4_5
+                };
+            }
+            return new String[] {
+                    PRESET_SLIM_4_1,
+                    PRESET_COMPACT_32_1,
+                    PRESET_STANDARD_28_1,
+                    PRESET_WIDE_22_1,
+                    PRESET_MEDIUM_16_9,
+                    PRESET_TALL_3_2,
+                    PRESET_FEATURED_4_3
+            };
+        }
+
+        public int computeHeightPx(int cardWidthPx, float density) {
+            if ((isGif() || isStickerWish()) && customHeightDp > 0) {
+                int clampedDp = isGif()
+                        ? Math.min(260, Math.max(72, customHeightDp))
+                        : Math.min(200, Math.max(64, customHeightDp));
+                return Math.round(clampedDp * density);
+            }
+            if (isStickerWish()) {
+                return Math.round(132 * density);
+            }
+            if (isCountdown() && PRESET_CUSTOM.equals(sizePreset) && customHeightDp > 0) {
+                return Math.round(Math.min(260, Math.max(88, customHeightDp)) * density);
+            }
+            if (cardWidthPx > 0) {
+                float ratio = getPresetAspectRatio(sizePreset);
+                int h = Math.round(cardWidthPx / Math.max(0.5f, ratio));
+                int minPx = Math.round(72 * density);
+                int maxPx = Math.round((PLACEMENT_POPUP.equals(placement) ? 460 : 320) * density);
+                return Math.min(maxPx, Math.max(minPx, h));
+            }
+            return Math.round(128 * density);
         }
 
         private static String inferMediaType(String declared, String urlHint) {
             if ("video".equalsIgnoreCase(declared)) return "video";
-            if ("image".equalsIgnoreCase(declared)) return "image";
+            if ("gif".equalsIgnoreCase(declared)) return "gif";
             String lower = urlHint != null ? urlHint.toLowerCase(Locale.US) : "";
             if (lower.contains(".mp4") || lower.contains(".webm")) return "video";
+            if (lower.contains(".gif")) return "gif";
+            if ("image".equalsIgnoreCase(declared)) return "image";
             return "image";
         }
 

@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.TextUtils;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -16,6 +17,7 @@ import org.json.JSONObject;
 import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.FileLog;
 import org.telegram.messenger.UserConfig;
+import org.telegram.ui.eve.admin.EveAdminConfig;
 import org.telegram.ui.eve.admin.EveAdminModels;
 import org.telegram.ui.eve.admin.EveErrorReporter;
 import org.telegram.ui.eve.auth.EveAuthManager;
@@ -733,7 +735,9 @@ public final class EveExamRepository {
                         JSONArray sessionsJson = syncRoot.optJSONArray("sessions");
                         JSONArray broadcastsJson = syncRoot.optJSONArray("broadcasts");
                         JSONArray pollsJson = syncRoot.optJSONArray("polls");
-                        JSONArray bannersJson = syncRoot.optJSONArray("banners");
+                        JSONArray bannersJson = syncRoot.has("allBanners")
+                                ? syncRoot.optJSONArray("allBanners")
+                                : syncRoot.optJSONArray("banners");
                         JSONArray bookmarksJson = syncRoot.optJSONArray("bookmarks");
                         JSONObject appConfigJson = syncRoot.optJSONObject("appConfig");
 
@@ -1522,7 +1526,8 @@ public final class EveExamRepository {
                         prev.officialTelegramSupportUsername, prev.aiProvider, prev.aiModel,
                         safeTheme, prev.maintenanceAvatarUrl, prev.maintenanceAvatarEmoji,
                         prev.maintenanceAvatarPool, prev.serverTime, prev.clockOffsetMs,
-                        prev.hasClockOffset, prev.fetchedElapsedMs, prev.maintenanceTimerStyle, nextDelta);
+                        prev.hasClockOffset, prev.fetchedElapsedMs, prev.maintenanceTimerStyle, nextDelta,
+                        prev.bannersDisabled, prev.popupsDisabled);
                 cachedAppConfig = updated;
                 storage().saveKvCache(EveStorage.KV_APP_CONFIG, updated.toJson().toString(), false);
             }
@@ -1908,7 +1913,52 @@ public final class EveExamRepository {
     }
 
     public List<EveAdminModels.BannerItem> getCachedBanners() {
+        return getCachedBannersForPlacement(EveAdminModels.BannerItem.PLACEMENT_HOME, null);
+    }
+
+    public List<EveAdminModels.BannerItem> getCachedAllBanners() {
         return cachedBanners;
+    }
+
+    public List<EveAdminModels.BannerItem> getCachedBannersForPlacement(@NonNull String placement, @Nullable String examId) {
+        EveBackendClient.AppConfigResult cfg = cachedAppConfig;
+        if (cfg != null) {
+            if (cfg.bannersDisabled) {
+                return Collections.emptyList();
+            }
+            if (EveAdminModels.BannerItem.PLACEMENT_POPUP.equals(placement) && cfg.popupsDisabled) {
+                return Collections.emptyList();
+            }
+        }
+        long nowMs = getAuthoritativeNowMs();
+        List<EveAdminModels.BannerItem> out = new ArrayList<>();
+        String cleanExamId = examId != null ? examId.trim() : "";
+        for (EveAdminModels.BannerItem b : cachedBanners) {
+            if (b == null || !b.isEligibleNow(nowMs)) continue;
+            if (!placement.equalsIgnoreCase(b.placement)) continue;
+            if (EveAdminModels.BannerItem.PLACEMENT_EXAM.equals(placement)) {
+                if (!b.targetExamId.isEmpty() && !cleanExamId.isEmpty() && !b.targetExamId.equals(cleanExamId)) {
+                    continue;
+                }
+            }
+            out.add(b);
+        }
+        return out;
+    }
+
+    public long getAuthoritativeNowMs() {
+        EveBackendClient.AppConfigResult cfg = cachedAppConfig;
+        return cfg != null ? cfg.getAuthoritativeNowMs() : System.currentTimeMillis();
+    }
+
+    public boolean areBannersDisabled() {
+        EveBackendClient.AppConfigResult cfg = cachedAppConfig;
+        return cfg != null && cfg.bannersDisabled;
+    }
+
+    public boolean arePopupsDisabled() {
+        EveBackendClient.AppConfigResult cfg = cachedAppConfig;
+        return cfg != null && cfg.popupsDisabled;
     }
 
     public void loadActiveBanners(ApiCallback<List<EveAdminModels.BannerItem>> callback) {
@@ -1919,7 +1969,7 @@ public final class EveExamRepository {
         long now = System.currentTimeMillis();
         if (!forceRefresh && lastBannersSuccessMs > 0L
                 && (now - lastBannersSuccessMs) < STARTUP_FRESHNESS_TTL_MS) {
-            postComplete(callback, cachedBanners, "");
+            postComplete(callback, getCachedBanners(), "");
             return;
         }
         synchronized (bannersLock) {
@@ -1935,7 +1985,13 @@ public final class EveExamRepository {
             List<EveAdminModels.BannerItem> result;
             String errMsg = "";
             try {
-                JSONObject root = backendGateway.getPublicJsonRoot("/api/banners");
+                String token = "";
+                try {
+                    token = EveAuthManager.getInstance().getCachedStudentTokenSync(UserConfig.selectedAccount);
+                } catch (Throwable ignored) {}
+                JSONObject root = (!TextUtils.isEmpty(token) && backendClient != null)
+                        ? backendClient.getOptionalJsonRoot("/api/banners?placement=all", token)
+                        : backendGateway.getPublicJsonRoot("/api/banners?placement=all");
                 JSONArray rawArr = root.optJSONArray("data");
                 if (rawArr != null) {
                     storage().saveBanners(rawArr);
@@ -1949,9 +2005,9 @@ public final class EveExamRepository {
                 }
                 cachedBanners = Collections.unmodifiableList(activeOnly);
                 lastBannersSuccessMs = System.currentTimeMillis();
-                result = cachedBanners;
+                result = getCachedBanners();
             } catch (Throwable t) {
-                result = cachedBanners;
+                result = getCachedBanners();
                 errMsg = t.getMessage() != null ? t.getMessage() : "Unable to load banners.";
             }
             List<ApiCallback<List<EveAdminModels.BannerItem>>> callbacks;
@@ -1963,6 +2019,37 @@ public final class EveExamRepository {
             for (ApiCallback<List<EveAdminModels.BannerItem>> cb : callbacks) {
                 postComplete(cb, result, errMsg);
             }
+        });
+    }
+
+    public void trackBannerSessionBatch(
+            @NonNull String batchId,
+            @NonNull JSONArray events,
+            @Nullable ApiCallback<Boolean> callback) {
+        if (batchId.trim().isEmpty() || events.length() == 0) {
+            postComplete(callback, false, "");
+            return;
+        }
+        if (EveAdminConfig.isAdminAvailable() || backendClient == null) {
+            postComplete(callback, false, "");
+            return;
+        }
+        asyncTokenProvider.resolveToken((token, tokenErr) -> {
+            if (TextUtils.isEmpty(token)) {
+                postComplete(callback, false, tokenErr != null ? tokenErr : "");
+                return;
+            }
+            ioExecutor.execute(() -> {
+                try {
+                    JSONObject body = new JSONObject();
+                    body.put("batchId", batchId);
+                    body.put("events", events);
+                    backendClient.postJsonRoot("/api/banners/track", token, body);
+                    postComplete(callback, true, "");
+                } catch (Throwable t) {
+                    postComplete(callback, false, t.getMessage() != null ? t.getMessage() : "Track failed");
+                }
+            });
         });
     }
 
@@ -2181,6 +2268,7 @@ public final class EveExamRepository {
                     }
                     lastAppConfigSuccessMs = System.currentTimeMillis();
                     storage().saveKvCache(EveStorage.KV_APP_CONFIG, cfg.toJson().toString(), false);
+                    mainHandler.post(() -> EveBannerPopupController.getInstance().onKillSwitchesUpdated(cfg.bannersDisabled, cfg.popupsDisabled));
                 }
                 result = cfg;
             } catch (Throwable t) {

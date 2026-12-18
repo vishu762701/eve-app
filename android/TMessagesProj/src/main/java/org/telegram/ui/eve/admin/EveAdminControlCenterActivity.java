@@ -90,7 +90,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
         return Arrays.asList(
                 "Exams",
                 "Pending Review",
-                "Home Banners",
+                "Banners & Promotions",
                 "Announcements",
                 "Leaderboard Appearance",
                 "Students",
@@ -537,8 +537,8 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                         ID_MOD_BANNERS,
                         IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
                         R.drawable.msg_photos,
-                        "Home Banners",
-                        "Home carousel media & links",
+                        "Banners & Promotions",
+                        "Home, popups, exam slots & festival wishes",
                         null));
             }
             if (canAnnouncements) {
@@ -777,7 +777,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
         Object[][] quickModules = new Object[][] {
                 { ID_MOD_EXAMS, "Exams", "Content & Exams" },
                 { ID_MOD_TEST_REVIEW_QUEUE, "Pending Review", "Content & Exams" },
-                { ID_MOD_BANNERS, "Home Banners", "Content & Exams" },
+                { ID_MOD_BANNERS, "Banners & Promotions", "Content & Exams" },
                 { ID_MOD_ANNOUNCEMENTS_QUIZZES, "Announcements", "Content & Exams" },
                 { ID_MOD_LEADERBOARD_APPEARANCE, "Leaderboard Appearance", "Content & Exams" },
                 { ID_MOD_STUDENTS, "Students", "People & Revenue" },

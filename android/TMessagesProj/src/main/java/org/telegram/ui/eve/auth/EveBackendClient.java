@@ -175,6 +175,8 @@ public final class EveBackendClient {
         public final String aiModel;
         public final org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme leaderboardTheme;
         public final boolean showLeaderboardRankDelta;
+        public final boolean bannersDisabled;
+        public final boolean popupsDisabled;
 
         public AppConfigResult(
                 boolean maintenanceMode,
@@ -455,6 +457,47 @@ public final class EveBackendClient {
                 long fetchedElapsedMs,
                 String maintenanceTimerStyle,
                 boolean showLeaderboardRankDelta) {
+            this(maintenanceMode, maintenanceMessage, maintenanceEta, maintenanceStartAt, maintenanceEndAt,
+                    maintenanceBannerType, maintenanceAdminBypass, minSupportedVersionCode, latestVersionCode,
+                    updateUrl, updateMessage, defaultPublishMode, announcementChannelName, announcementChannelAvatarUrl,
+                    announcementChannelAvatarEmoji, officialTelegramChannelUsername, officialTelegramSupportUsername,
+                    aiProvider, aiModel, leaderboardTheme, maintenanceAvatarUrl, maintenanceAvatarEmoji,
+                    maintenanceAvatarPool, serverTime, clockOffsetMs, hasClockOffset, fetchedElapsedMs,
+                    maintenanceTimerStyle, showLeaderboardRankDelta, false, false);
+        }
+
+        public AppConfigResult(
+                boolean maintenanceMode,
+                String maintenanceMessage,
+                String maintenanceEta,
+                long maintenanceStartAt,
+                long maintenanceEndAt,
+                String maintenanceBannerType,
+                boolean maintenanceAdminBypass,
+                int minSupportedVersionCode,
+                int latestVersionCode,
+                String updateUrl,
+                String updateMessage,
+                String defaultPublishMode,
+                String announcementChannelName,
+                String announcementChannelAvatarUrl,
+                String announcementChannelAvatarEmoji,
+                String officialTelegramChannelUsername,
+                String officialTelegramSupportUsername,
+                String aiProvider,
+                String aiModel,
+                org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme leaderboardTheme,
+                String maintenanceAvatarUrl,
+                String maintenanceAvatarEmoji,
+                java.util.List<String> maintenanceAvatarPool,
+                long serverTime,
+                long clockOffsetMs,
+                boolean hasClockOffset,
+                long fetchedElapsedMs,
+                String maintenanceTimerStyle,
+                boolean showLeaderboardRankDelta,
+                boolean bannersDisabled,
+                boolean popupsDisabled) {
             this.maintenanceMode = maintenanceMode;
             this.maintenanceMessage = maintenanceMessage != null ? maintenanceMessage : "";
             this.maintenanceEta = maintenanceEta != null ? etaTrimStatic(maintenanceEta) : "";
@@ -490,6 +533,8 @@ public final class EveBackendClient {
                     ? leaderboardTheme
                     : org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme.EMPTY;
             this.showLeaderboardRankDelta = showLeaderboardRankDelta;
+            this.bannersDisabled = bannersDisabled;
+            this.popupsDisabled = popupsDisabled;
         }
 
         public JSONObject toJson() {
@@ -528,6 +573,8 @@ public final class EveBackendClient {
                 obj.put("aiModel", aiModel);
                 obj.put("leaderboardTheme", leaderboardTheme.toJson());
                 obj.put("showLeaderboardRankDelta", showLeaderboardRankDelta);
+                obj.put("bannersDisabled", bannersDisabled);
+                obj.put("popupsDisabled", popupsDisabled);
             } catch (JSONException ignored) {
             }
             return obj;
@@ -584,7 +631,9 @@ public final class EveBackendClient {
                     hasOffset,
                     effectiveElapsed,
                     signal.maintenanceTimerStyle,
-                    base.showLeaderboardRankDelta);
+                    base.showLeaderboardRankDelta,
+                    base.bannersDisabled,
+                    base.popupsDisabled);
         }
 
         private static String etaTrimStatic(String s) {
@@ -727,11 +776,17 @@ public final class EveBackendClient {
             boolean showRankDelta = data.has("showLeaderboardRankDelta")
                     ? data.optBoolean("showLeaderboardRankDelta", true)
                     : (data.has("show_leaderboard_rank_delta") ? data.optInt("show_leaderboard_rank_delta", 1) != 0 : true);
+            boolean bannersDisabled = data.has("bannersDisabled")
+                    ? data.optBoolean("bannersDisabled", false)
+                    : (data.has("banners_disabled") && (data.optBoolean("banners_disabled", false) || data.optInt("banners_disabled", 0) == 1));
+            boolean popupsDisabled = data.has("popupsDisabled")
+                    ? data.optBoolean("popupsDisabled", false)
+                    : (data.has("popups_disabled") && (data.optBoolean("popups_disabled", false) || data.optInt("popups_disabled", 0) == 1));
             return new AppConfigResult(maint, msg, eta, startAt, endAt, bannerType, adminBypass,
                     minVer, latestVer, updUrl, updMsg, pub, chName, chAvatar, chAvatarEmoji,
                     tgChannel, tgSupport, aiProvider, aiModel, lbTheme, maintAvatarUrl, maintAvatarEmoji,
                     maintPool, effectiveServerTime, clockOffsetMs, hasClockOffset, currentElapsedMs, maintTimerStyle,
-                    showRankDelta);
+                    showRankDelta, bannersDisabled, popupsDisabled);
         }
     }
 
@@ -1295,6 +1350,107 @@ public final class EveBackendClient {
     public JSONObject putJsonRoot(String path, String firebaseIdToken, JSONObject body) throws BackendException {
         requireToken(firebaseIdToken, path);
         return executeRootJsonRequest("PUT", path, firebaseIdToken, body != null ? body.toString() : "{}");
+    }
+
+    public JSONObject executeMultipartRoot(
+            String method,
+            String path,
+            String firebaseIdToken,
+            JSONObject metadata,
+            byte[] fileBytes,
+            String fileName,
+            String fileMime,
+            byte[] posterBytes,
+            String posterMime) throws BackendException {
+        requireToken(firebaseIdToken, path);
+        String boundary = "----EveBoundary" + System.currentTimeMillis() + Long.toHexString(Double.doubleToLongBits(Math.random()));
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(baseUrl + path);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod(method != null ? method : "POST");
+            conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+            conn.setReadTimeout(30_000);
+            conn.setUseCaches(false);
+            conn.setRequestProperty("Accept", "application/json");
+            conn.setRequestProperty("Accept-Encoding", "gzip");
+            conn.setRequestProperty("Connection", "keep-alive");
+            conn.setRequestProperty(HEADER_EVE_CLIENT, EVE_CLIENT_VERSION);
+            conn.setRequestProperty("Authorization", "Bearer " + firebaseIdToken);
+            conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
+            conn.setDoOutput(true);
+            conn.setChunkedStreamingMode(16384);
+
+            try (OutputStream os = conn.getOutputStream()) {
+                if (metadata != null) {
+                    writeMultipartTextField(os, boundary, "metadata", metadata.toString());
+                }
+                if (fileBytes != null && fileBytes.length > 0) {
+                    String safeName = (fileName != null && !fileName.trim().isEmpty()) ? fileName.trim() : "banner.bin";
+                    String safeMime = (fileMime != null && !fileMime.trim().isEmpty()) ? fileMime.trim() : "application/octet-stream";
+                    writeMultipartFileField(os, boundary, "file", safeName, safeMime, fileBytes);
+                }
+                if (posterBytes != null && posterBytes.length > 0) {
+                    String safePosterMime = (posterMime != null && !posterMime.trim().isEmpty()) ? posterMime.trim() : "image/jpeg";
+                    String posterExt = safePosterMime.contains("png") ? "png" : (safePosterMime.contains("webp") ? "webp" : "jpg");
+                    writeMultipartFileField(os, boundary, "poster", "poster." + posterExt, safePosterMime, posterBytes);
+                }
+                os.write(("--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
+                os.flush();
+            }
+
+            int code = conn.getResponseCode();
+            InputStream stream = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream();
+            String bodyText = UrlConnectionTransport.readStream(conn, stream);
+            if (code >= 200 && code < 300) {
+                return new JSONObject(bodyText.isEmpty() ? "{}" : bodyText);
+            }
+            JSONObject parsedErr = null;
+            try {
+                if (!bodyText.isEmpty()) parsedErr = new JSONObject(bodyText);
+            } catch (JSONException ignored) {}
+            String serverCode = parsedErr != null ? optCleanString(parsedErr, "code", "") : "";
+            String errMsg = parsedErr != null ? optCleanString(parsedErr, "error", "") : "";
+            if (code == 401) {
+                throw new BackendException(401, path, serverCode.isEmpty() ? "AUTH_REQUIRED" : serverCode,
+                        ErrorKind.UNAUTHORIZED, errMsg.isEmpty() ? "Authentication expired." : errMsg);
+            }
+            if (code == 503 && isMaintenance503Code(serverCode)) {
+                throw handleMaintenance503(path, serverCode, parsedErr);
+            }
+            if (errMsg.isEmpty()) errMsg = "Request failed (" + code + ").";
+            throw new BackendException(code, path, serverCode, ErrorKind.CLIENT_BAD_REQUEST, errMsg);
+        } catch (BackendException be) {
+            throw be;
+        } catch (IOException e) {
+            throw new BackendException(0, path, "UPLOAD_IO_ERROR", ErrorKind.NETWORK_OFFLINE,
+                    e.getMessage() != null ? e.getMessage() : "Upload failed due to network error.");
+        } catch (JSONException e) {
+            throw new BackendException(502, path, "INVALID_JSON", ErrorKind.INVALID_RESPONSE, "Invalid response from EVE Cloud.");
+        } finally {
+            if (conn != null) {
+                conn.disconnect();
+            }
+        }
+    }
+
+    private static void writeMultipartTextField(OutputStream os, String boundary, String name, String value) throws IOException {
+        String header = "--" + boundary + "\r\n"
+                + "Content-Disposition: form-data; name=\"" + name + "\"\r\n"
+                + "Content-Type: application/json; charset=UTF-8\r\n\r\n";
+        os.write(header.getBytes(StandardCharsets.UTF_8));
+        os.write(value.getBytes(StandardCharsets.UTF_8));
+        os.write("\r\n".getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static void writeMultipartFileField(OutputStream os, String boundary, String fieldName, String fileName, String mime, byte[] data) throws IOException {
+        String cleanName = fileName.replace("\"", "_").replace("\r", "").replace("\n", "");
+        String header = "--" + boundary + "\r\n"
+                + "Content-Disposition: form-data; name=\"" + fieldName + "\"; filename=\"" + cleanName + "\"\r\n"
+                + "Content-Type: " + mime + "\r\n\r\n";
+        os.write(header.getBytes(StandardCharsets.UTF_8));
+        os.write(data);
+        os.write("\r\n".getBytes(StandardCharsets.UTF_8));
     }
 
     public JSONObject deleteJsonRoot(String path, String firebaseIdToken) throws BackendException {

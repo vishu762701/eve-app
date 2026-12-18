@@ -52,6 +52,7 @@ public class EveSubExamsFragment extends BaseFragment {
     private static final int SUB_DOWNLOAD_SYLLABUS = 105;
     private static final int SUB_MANAGE_EXAM = 106;
 
+    private static final int ID_EXAM_BANNER_SLOT = 999;
     private static final int BASE_SUB_ID = 1000;
 
     private final EveExamModels.ExamSummary parentExam;
@@ -60,6 +61,9 @@ public class EveSubExamsFragment extends BaseFragment {
     private SizeNotifierFrameLayout chatRoot;
     @Nullable
     private EveAdminUiChrome.AvatarHeaderHandle avatarHeader;
+    @Nullable
+    private EveHomeBannerCarouselView examBannerCarousel;
+    private List<org.telegram.ui.eve.admin.EveAdminModels.BannerItem> examBanners = Collections.emptyList();
 
     private List<EveExamModels.ExamSummary> allSubExams = Collections.emptyList();
     private final List<EveExamModels.ExamSummary> filtered = new ArrayList<>();
@@ -153,6 +157,12 @@ public class EveSubExamsFragment extends BaseFragment {
         );
         listView = chrome.listView;
         chatRoot = chrome.rootView;
+        examBannerCarousel = new EveHomeBannerCarouselView(context, getResourceProvider());
+        examBannerCarousel.setHostFragment(this);
+        examBannerCarousel.setLayoutParams(new androidx.recyclerview.widget.RecyclerView.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT));
+        refreshExamBanners(false);
 
         if (simpleActionBar != null) {
             avatarHeader = EveAdminUiChrome.attachAvatarActionBarHeader(
@@ -321,10 +331,17 @@ public class EveSubExamsFragment extends BaseFragment {
         super.onResume();
         applyCleanTheme();
         autoSync.onResume();
+        if (examBannerCarousel != null) {
+            refreshExamBanners(false);
+            examBannerCarousel.onResumeCarousel();
+        }
     }
 
     @Override
     public void onPause() {
+        if (examBannerCarousel != null) {
+            examBannerCarousel.onPauseCarousel();
+        }
         autoSync.onPause();
         super.onPause();
     }
@@ -334,8 +351,30 @@ public class EveSubExamsFragment extends BaseFragment {
         destroyed = true;
         initialRefreshGate.cancel();
         autoSync.destroy();
+        if (examBannerCarousel != null) {
+            examBannerCarousel.releaseCarousel();
+        }
         EveAdminUiChrome.destroyEmojiFields(fragmentView);
         super.onFragmentDestroy();
+    }
+
+    private void refreshExamBanners(boolean forceRefresh) {
+        if (destroyed || parentExam == null) return;
+        EveExamRepository repo = EveExamRepository.getInstance();
+        examBanners = repo.getCachedBannersForPlacement(org.telegram.ui.eve.admin.EveAdminModels.BannerItem.PLACEMENT_EXAM, parentExam.id);
+        if (examBannerCarousel != null) {
+            examBannerCarousel.setBanners(examBanners);
+        }
+        repo.loadActiveBanners(forceRefresh, (ignored, err) -> {
+            if (destroyed || parentExam == null) return;
+            List<org.telegram.ui.eve.admin.EveAdminModels.BannerItem> latest =
+                    repo.getCachedBannersForPlacement(org.telegram.ui.eve.admin.EveAdminModels.BannerItem.PLACEMENT_EXAM, parentExam.id);
+            examBanners = latest;
+            if (examBannerCarousel != null) {
+                examBannerCarousel.setBanners(latest);
+            }
+            updateList();
+        });
     }
 
     private void refreshFromRepo() {
@@ -374,6 +413,9 @@ public class EveSubExamsFragment extends BaseFragment {
 
     private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
         EveAdminUiChrome.addTopSpace(items);
+        if (examBannerCarousel != null && !examBanners.isEmpty() && !EveExamRepository.getInstance().areBannersDisabled()) {
+            items.add(UItem.asCustom(ID_EXAM_BANNER_SLOT, examBannerCarousel));
+        }
 
         if (filtered.isEmpty()) {
             String plainParent = EveAnimatedEmojiHelper.stripMarkupToPlainText(parentExam.examName);

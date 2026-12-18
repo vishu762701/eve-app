@@ -423,6 +423,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
         super.onCreate(savedInstanceState);
         // EVE-SHIM: prewarm auth/exam cache asynchronously off pre-Frame-1 critical path
         org.telegram.ui.eve.auth.EveAuthManager.getInstance().onLaunchCreatePrewarm();
+        if (org.telegram.ui.eve.exams.EveBannerPopupController.isExternalLaunchIntent(getIntent())) org.telegram.ui.eve.exams.EveBannerPopupController.getInstance().markExternalLaunchSession();
         if (Build.VERSION.SDK_INT >= 24) {
             AndroidUtilities.isInMultiwindow = isInMultiWindowMode();
         }
@@ -1523,6 +1524,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
             if (PhotoViewer.hasInstance() && PhotoViewer.getInstance().isVisible()) {
                 PhotoViewer.getInstance().closePhoto(false, true);
             }
+            if (org.telegram.ui.eve.exams.EveBannerPopupController.isExternalLaunchIntent(intent)) org.telegram.ui.eve.exams.EveBannerPopupController.getInstance().markExternalLaunchSession();
 //            dismissAllWeb();
         }
         if (webviewShareAPIDoneListener != null) {

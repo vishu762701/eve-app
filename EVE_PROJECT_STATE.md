@@ -1,8 +1,8 @@
 # EVE Project State
 
 ## Current Work Position
-**PACK 2 COMPLETE & PUSHED TO `main`: ANNOUNCEMENTS/QUIZZES UNIFIED, LEADERBOARD REDESIGNED, DB-BACKED ADMIN ROLES HARDENED.**
-Canonical room polls (`eve_room_messages`), server targeting, Telegram list leaderboard (`#1+`, tabs, delta, sticky bar, opaque IDs), and DB Owner/Presets/Expiry/Suspend shipped.
+**PACK 3 COMPLETE: BANNERS, PROMOTIONS & FESTIVAL WISHES ENGINE (BACKEND + ANDROID + CLEANUP).**
+Multi-placement (`home`/`popup`/`exam`), GIF/Video/Sticker Wish/Countdown engine, per-device caps, IST daily analytics, no-store kill switches & legacy clutter removal shipped.
 
 ## A. Project Identity
 - Repo: https://github.com/vishu762701/eve-app (`main`). Pinned Telegram upstream: `21f7d109da6ab3506c9e9577f98c6a38771ab335`.
@@ -12,7 +12,12 @@ Canonical room polls (`eve_room_messages`), server targeting, Telegram list lead
 - Live Worker: https://eve-backend.anyqueairdrop.workers.dev.
 
 ## B. Recent Phases
-- **Pack 2: Announcements/Quizzes, Leaderboard & Admin Roles** (current `main` batch):
+- **Pack 3: Banners, Promotions & Festival Wishes Engine** (current `main` batch):
+  - Backend (`0056`, `banners.ts`, `sync.ts`): 3 placements, 3 kinds, magic bytes, soft-delete/restore, no-store kill switches, IST stats.
+  - Admin UI (`EveAdminBannersFragment`, `Editor`, `Crop`): `"Banners & Promotions"`, 5 tabs, kill switches, drag-reorder, locked crop/GIF bypass.
+  - Student UI (`EveBannerCardRenderer`, `Carousel`, `PopupController`, `ExamTests`/`SubExams`): dynamic sizes, GIF/video fallback, popup guardrails.
+  - Cleanup & Tests: removed `Edit Link & Caption`, `Move Up/Down`, `HomeMockBannerPreview`; added Pack 3 backend & Android tests.
+- **Pack 2: Announcements/Quizzes, Leaderboard & Admin Roles** (`main` prior batch):
   - Announcements: unified Channel header, 3 tabs (`Posts`/`Quizzes`/`Scheduled`), canonical room polls (`db.batch()`), targeting, pin expiry, Push/Silent, 500-char solutions.
   - Leaderboard: direct-tap preview + `Show Rank Delta` + synthetic `Live Preview`; student list from `#1` w/ Top-3 overlays, period tabs, sticky bar & opaque `pub_...` IDs.
   - Admin Roles: 2-line rows w/ custom badges, DB `is_owner` + last-owner lock, Snapshot Presets (`Full Admin` Owner-only), `expires_at` & 1-tap `is_suspended`.

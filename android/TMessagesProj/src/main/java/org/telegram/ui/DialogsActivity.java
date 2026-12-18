@@ -433,21 +433,26 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         if (!isEveExamsMode()) return;
         EveExamRepository.getInstance().loadActiveBanners(forceRefresh, (loaded, err) -> {
             if (!isEveExamsMode() || loaded == null) return;
-            if (areBannersEqual(eveHomeBanners, loaded)) {
-                return;
-            }
-            eveHomeBanners = loaded;
-            if (viewPages != null) {
-                boolean hasBoundCatalog = lastBoundExamCatalogResult != null && lastBoundExamCatalogResult.state == EveExamModels.LoadState.LOADED;
-                for (ViewPage vp : viewPages) {
-                    if (vp != null && vp.dialogsAdapter != null) {
-                        if (hasBoundCatalog) {
-                            vp.dialogsAdapter.updateList(null);
-                        } else {
-                            vp.dialogsAdapter.applyImmediateUpdate();
+            boolean changed = !areBannersEqual(eveHomeBanners, loaded);
+            if (changed) {
+                eveHomeBanners = loaded;
+                if (viewPages != null) {
+                    boolean hasBoundCatalog = lastBoundExamCatalogResult != null && lastBoundExamCatalogResult.state == EveExamModels.LoadState.LOADED;
+                    for (ViewPage vp : viewPages) {
+                        if (vp != null && vp.dialogsAdapter != null) {
+                            if (hasBoundCatalog) {
+                                vp.dialogsAdapter.updateList(null);
+                            } else {
+                                vp.dialogsAdapter.applyImmediateUpdate();
+                            }
                         }
                     }
                 }
+            }
+            // EVE-SHIM: trigger at most one startup popup once Home catalog has finished loading
+            if (lastBoundExamCatalogResult != null && (lastBoundExamCatalogResult.state == EveExamModels.LoadState.LOADED || lastBoundExamCatalogResult.state == EveExamModels.LoadState.EMPTY)) {
+                org.telegram.ui.eve.exams.EveBannerPopupController.getInstance().maybeShowStartupPopup(
+                        this, true, EveExamRepository.getInstance().getCachedBannersForPlacement(org.telegram.ui.eve.admin.EveAdminModels.BannerItem.PLACEMENT_POPUP, null));
             }
         });
     }
@@ -480,7 +485,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     }
 
     private void checkEveMaintenanceMode() {
-        checkEveMaintenanceMode(false);
+        checkEveMaintenanceMode(true);
     }
 
     private void checkEveMaintenanceMode(boolean forceRefresh) {
@@ -515,6 +520,15 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     }
 
     private void applyEveAppConfig(org.telegram.ui.eve.auth.EveBackendClient.AppConfigResult cfg) {
+        // EVE-SHIM: immediately apply no-store banner & popup kill switches
+        org.telegram.ui.eve.exams.EveBannerPopupController.getInstance().onKillSwitchesUpdated(cfg != null && cfg.bannersDisabled, cfg != null && cfg.popupsDisabled);
+        if (cfg != null && isEveExamsMode()) {
+            java.util.List<org.telegram.ui.eve.admin.EveAdminModels.BannerItem> nextHome = EveExamRepository.getInstance().getCachedBanners();
+            if (!areBannersEqual(eveHomeBanners, nextHome) && viewPages != null) {
+                eveHomeBanners = nextHome;
+                for (ViewPage vp : viewPages) { if (vp != null && vp.dialogsAdapter != null) vp.dialogsAdapter.updateList(null); }
+            }
+        }
         boolean maintOn = cfg != null && cfg.maintenanceMode;
         boolean isAdmin = org.telegram.ui.eve.admin.EveAdminConfig.isAdminAvailable();
         updateEveMaintenanceNoticeBar(maintOn && isAdmin);
@@ -636,6 +650,11 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         boolean isInitialColdHydration = !hadBoundLoadedCatalog
                 && result != null
                 && result.state == EveExamModels.LoadState.LOADED;
+        // EVE-SHIM: trigger at most one startup popup once Home catalog has finished loading
+        if (result != null && (result.state == EveExamModels.LoadState.LOADED || result.state == EveExamModels.LoadState.EMPTY)) {
+            org.telegram.ui.eve.exams.EveBannerPopupController.getInstance().maybeShowStartupPopup(
+                    this, true, repo.getCachedBannersForPlacement(org.telegram.ui.eve.admin.EveAdminModels.BannerItem.PLACEMENT_POPUP, null));
+        }
         for (ViewPage viewPage : viewPages) {
             if (viewPage == null) {
                 continue;
@@ -7301,6 +7320,8 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     @Override
     public void onPause() {
         super.onPause();
+        // EVE-SHIM: flush session-batched banner analytics on backgrounding
+        org.telegram.ui.eve.exams.EveBannerSessionTracker.getInstance().flushSessionIfNeeded();
         for (EveHomeBannerCarouselView carousel : eveBannerCarousels) {
             carousel.onPauseCarousel();
         }

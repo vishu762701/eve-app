@@ -16,27 +16,115 @@ public final class EveAdminContentModels {
     private EveAdminContentModels() {
     }
 
+    public static EveAdminModels.BannerStats parseBannerStats(JSONObject statsObj) {
+        if (statsObj == null) return EveAdminModels.BannerStats.EMPTY;
+        return new EveAdminModels.BannerStats(
+                statsObj.optInt("todayViews", 0),
+                statsObj.optInt("todayClicks", 0),
+                statsObj.optInt("last7Views", 0),
+                statsObj.optInt("last7Clicks", 0),
+                statsObj.optInt("totalViews", 0),
+                statsObj.optInt("totalClicks", 0),
+                statsObj.optDouble("ctrPercent", 0.0));
+    }
+
+    public static EveAdminModels.BannerKillSwitches parseBannerKillSwitches(JSONObject obj) {
+        if (obj == null) return new EveAdminModels.BannerKillSwitches(false, false);
+        return new EveAdminModels.BannerKillSwitches(
+                obj.optBoolean("bannersDisabled", obj.optBoolean("banners_disabled", false)),
+                obj.optBoolean("popupsDisabled", obj.optBoolean("popups_disabled", false)));
+    }
+
     public static List<EveAdminModels.BannerItem> parseBannerList(JSONArray arr) {
         List<EveAdminModels.BannerItem> out = new ArrayList<>();
         if (arr == null) return out;
         for (int i = 0; i < arr.length(); i++) {
             JSONObject o = arr.optJSONObject(i);
             if (o == null) continue;
-            String url = EveAdminSystemModels.clean(o, "imageUrl", EveAdminSystemModels.clean(o, "image_url", ""));
-            String sp = EveAdminSystemModels.clean(o, "storagePath", EveAdminSystemModels.clean(o, "storage_path", ""));
-            String mType = EveAdminSystemModels.clean(o, "mediaType", EveAdminSystemModels.clean(o, "media_type", ""));
-            out.add(new EveAdminModels.BannerItem(
-                    EveAdminSystemModels.clean(o, "id", ""),
-                    url,
-                    EveAdminSystemModels.clean(o, "linkUrl", EveAdminSystemModels.clean(o, "link_url", "")),
-                    EveAdminSystemModels.clean(o, "linkLabel", EveAdminSystemModels.clean(o, "link_label", "")),
-                    o.optInt("order", o.optInt("sortOrder", o.optInt("sort_order", i))),
-                    mType,
-                    o.optBoolean("active", true),
-                    sp
-            ));
+            out.add(parseBannerObject(o, i));
         }
         return out;
+    }
+
+    public static EveAdminModels.BannerItem parseBannerObject(JSONObject o, int fallbackOrder) {
+        String url = EveAdminSystemModels.clean(o, "imageUrl", EveAdminSystemModels.clean(o, "image_url", ""));
+        String sp = EveAdminSystemModels.clean(o, "storagePath", EveAdminSystemModels.clean(o, "storage_path", ""));
+        String mType = EveAdminSystemModels.clean(o, "mediaType", EveAdminSystemModels.clean(o, "media_type", ""));
+        String linkUrl = EveAdminSystemModels.clean(o, "linkUrl", EveAdminSystemModels.clean(o, "link_url", ""));
+        String linkLabel = EveAdminSystemModels.clean(o, "linkLabel", EveAdminSystemModels.clean(o, "link_label", ""));
+        boolean active = o.optBoolean("active", o.optInt("active", 1) != 0);
+        int sortOrder = o.optInt("order", o.optInt("sortOrder", o.optInt("sort_order", fallbackOrder)));
+        String placement = EveAdminSystemModels.clean(o, "placement", "home");
+        String targetExamId = EveAdminSystemModels.clean(o, "targetExamId", EveAdminSystemModels.clean(o, "target_exam_id", ""));
+        String contentKind = EveAdminSystemModels.clean(o, "contentKind", EveAdminSystemModels.clean(o, "content_kind", "media"));
+        String sizePreset = EveAdminSystemModels.clean(o, "sizePreset", EveAdminSystemModels.clean(o, "size_preset", ""));
+        int customHeightDp = o.optInt("customHeightDp", o.optInt("custom_height_dp", 0));
+        String linkDisplayMode = EveAdminSystemModels.clean(o, "linkDisplayMode", EveAdminSystemModels.clean(o, "link_display_mode", ""));
+        String actionType = EveAdminSystemModels.clean(o, "actionType", EveAdminSystemModels.clean(o, "action_type", ""));
+        String actionTarget = EveAdminSystemModels.clean(o, "actionTarget", EveAdminSystemModels.clean(o, "action_target", ""));
+        String stickerDescriptor = EveAdminSystemModels.clean(o, "stickerDescriptor", EveAdminSystemModels.clean(o, "sticker_descriptor", ""));
+        String wishTitle = EveAdminSystemModels.clean(o, "wishTitle", EveAdminSystemModels.clean(o, "wish_title", ""));
+        String wishSubtitle = EveAdminSystemModels.clean(o, "wishSubtitle", EveAdminSystemModels.clean(o, "wish_subtitle", ""));
+        String wishBgColors = EveAdminSystemModels.clean(o, "wishBgColors", EveAdminSystemModels.clean(o, "wish_bg_colors", ""));
+        boolean hideClose = o.optBoolean("hideCloseButton", o.optInt("hide_close_button", 0) != 0);
+        int autoDismissSeconds = o.optInt("autoDismissSeconds", o.optInt("auto_dismiss_seconds", 0));
+        long targetAt = o.optLong("targetAt", o.optLong("target_at", 0L));
+        String timezone = EveAdminSystemModels.clean(o, "timezone", "Asia/Kolkata");
+        String expiredMode = EveAdminSystemModels.clean(o, "countdownExpiredMode", EveAdminSystemModels.clean(o, "countdown_expired_mode", "hide"));
+        String expiredText = EveAdminSystemModels.clean(o, "countdownExpiredText", EveAdminSystemModels.clean(o, "countdown_expired_text", ""));
+        int maxImp = o.optInt("maxImpressionsPerDevice", o.optInt("max_impressions_per_device", 0));
+        String freqWin = EveAdminSystemModels.clean(o, "frequencyWindow", EveAdminSystemModels.clean(o, "frequency_window", "lifetime"));
+        int capVersion = o.optInt("capVersion", o.optInt("cap_version", 1));
+        long startsAt = o.optLong("startsAt", o.optLong("starts_at", 0L));
+        long endsAt = o.optLong("endsAt", o.optLong("ends_at", 0L));
+        String status = EveAdminSystemModels.clean(o, "status", active ? "active" : "paused");
+        String posterUrl = EveAdminSystemModels.clean(o, "posterUrl", EveAdminSystemModels.clean(o, "poster_url", ""));
+        String fallbackMediaUrl = EveAdminSystemModels.clean(o, "fallbackMediaUrl", EveAdminSystemModels.clean(o, "fallback_media_url", ""));
+        String contentDescription = EveAdminSystemModels.clean(o, "contentDescription", EveAdminSystemModels.clean(o, "content_description", ""));
+        long deletedAt = o.isNull("deletedAt") ? o.optLong("deleted_at", 0L) : o.optLong("deletedAt", 0L);
+        long updatedAt = o.optLong("updatedAt", o.optLong("updated_at", 0L));
+        String targetTier = EveAdminSystemModels.clean(o, "targetTier", EveAdminSystemModels.clean(o, "target_tier", "all"));
+        EveAdminModels.BannerStats stats = parseBannerStats(o.optJSONObject("stats"));
+        return new EveAdminModels.BannerItem(
+                EveAdminSystemModels.clean(o, "id", ""),
+                url,
+                linkUrl,
+                linkLabel,
+                sortOrder,
+                mType,
+                active,
+                sp,
+                placement,
+                targetExamId,
+                contentKind,
+                sizePreset,
+                customHeightDp,
+                linkDisplayMode,
+                actionType,
+                actionTarget,
+                stickerDescriptor,
+                wishTitle,
+                wishSubtitle,
+                wishBgColors,
+                hideClose,
+                autoDismissSeconds,
+                targetAt,
+                timezone,
+                expiredMode,
+                expiredText,
+                maxImp,
+                freqWin,
+                capVersion,
+                startsAt,
+                endsAt,
+                status,
+                posterUrl,
+                fallbackMediaUrl,
+                contentDescription,
+                deletedAt,
+                updatedAt,
+                targetTier,
+                stats);
     }
 
     public static List<EveAdminModels.PollItem> parsePollList(JSONArray arr) {

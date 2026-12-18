@@ -614,9 +614,9 @@ public class EveAdminRoleEditFragment extends BaseFragment {
 
         if (rBanners) {
             modules++;
-            allowed.add("Home Banners");
+            allowed.add("Banners & Promotions");
         } else {
-            restricted.add("Home Banners");
+            restricted.add("Banners & Promotions");
         }
 
         if (rBroadcasts || rModerate) {

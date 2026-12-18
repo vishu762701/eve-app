@@ -328,9 +328,14 @@ public class EveAdminControlCenterTest {
                 "org.telegram.ui.eve.admin.EveAdminCrashReportsFragment",
                 "org.telegram.ui.eve.admin.EveAdminMaintenanceConfigFragment",
                 "org.telegram.ui.eve.admin.EveAdminBannerEditorFragment",
+                "org.telegram.ui.eve.admin.EveBannerCropFragment",
                 "org.telegram.ui.eve.admin.EveAdminStudentDetailFragment$AttemptHistoryFragment",
                 "org.telegram.ui.eve.premium.EvePremiumQrSheet",
                 "org.telegram.ui.eve.exams.EveHomeBannerCarouselView",
+                "org.telegram.ui.eve.exams.EveBannerCardRenderer",
+                "org.telegram.ui.eve.exams.EveBannerActionRouter",
+                "org.telegram.ui.eve.exams.EveBannerSessionTracker",
+                "org.telegram.ui.eve.exams.EveBannerPopupController",
                 "org.telegram.ui.eve.exams.EveSubExamsFragment",
                 "org.telegram.ui.eve.admin.EveAdminUiChrome$AutoSyncController",
                 "org.telegram.ui.eve.admin.EveAdminPollsFragment",
@@ -744,7 +749,7 @@ public class EveAdminControlCenterTest {
         assertFalse(moduleTitles.contains("Mock Tests"));
         assertFalse(moduleTitles.contains("Question Bank"));
         assertFalse(moduleTitles.contains("AI Prompt Studio"));
-        assertTrue(moduleTitles.contains("Home Banners"));
+        assertTrue(moduleTitles.contains("Banners & Promotions"));
         assertTrue(moduleTitles.contains("Announcements"));
         assertFalse(moduleTitles.contains("Announcements & Quizzes"));
         assertTrue(moduleTitles.contains("Leaderboard Appearance"));

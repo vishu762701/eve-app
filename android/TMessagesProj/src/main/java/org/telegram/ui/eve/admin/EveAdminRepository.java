@@ -647,6 +647,38 @@ public final class EveAdminRepository {
         return content.fetchBanners(token);
     }
 
+    public EveAdminModels.BannersManageResult fetchBannersManageResult(String token) throws EveBackendClient.BackendException {
+        return content.fetchBannersManageResult(token);
+    }
+
+    public List<EveAdminModels.BannerItem> fetchPreviewBanners(
+            String token, @Nullable String placement, @Nullable String examId) throws EveBackendClient.BackendException {
+        return content.fetchPreviewBanners(token, placement, examId);
+    }
+
+    public EveAdminModels.BannerItem createBanner(
+            String token,
+            org.json.JSONObject metadata,
+            @Nullable byte[] mediaBytes,
+            @Nullable String fileName,
+            @Nullable String mediaMime,
+            @Nullable byte[] posterBytes,
+            @Nullable String posterMime) throws EveBackendClient.BackendException {
+        return content.createBanner(token, metadata, mediaBytes, fileName, mediaMime, posterBytes, posterMime);
+    }
+
+    public EveAdminModels.BannerItem updateBanner(
+            String token,
+            String bannerId,
+            org.json.JSONObject metadata,
+            @Nullable byte[] mediaBytes,
+            @Nullable String fileName,
+            @Nullable String mediaMime,
+            @Nullable byte[] posterBytes,
+            @Nullable String posterMime) throws EveBackendClient.BackendException {
+        return content.updateBanner(token, bannerId, metadata, mediaBytes, fileName, mediaMime, posterBytes, posterMime);
+    }
+
     public EveAdminModels.BannerItem uploadBannerMedia(String token, byte[] mediaBytes, String mimeType, String linkUrl, String linkLabel) throws EveBackendClient.BackendException {
         return content.uploadBannerMedia(token, mediaBytes, mimeType, linkUrl, linkLabel);
     }
@@ -659,16 +691,33 @@ public final class EveAdminRepository {
         content.reorderBanners(token, orderedIds);
     }
 
+    public void reorderBanners(String token, List<String> orderedIds, @Nullable String placement, @Nullable String targetExamId) throws EveBackendClient.BackendException {
+        content.reorderBanners(token, orderedIds, placement, targetExamId);
+    }
+
     public void setBannerActive(String token, String bannerId, boolean active) throws EveBackendClient.BackendException {
         content.setBannerActive(token, bannerId, active);
     }
 
-    public void updateBannerLink(String token, String bannerId, String linkUrl, String linkLabel) throws EveBackendClient.BackendException {
-        content.updateBannerLink(token, bannerId, linkUrl, linkLabel);
+    public void setBannerStatus(String token, String bannerId, String status) throws EveBackendClient.BackendException {
+        content.setBannerStatus(token, bannerId, status);
     }
 
-    public void reorderBanner(String token, String bannerId, boolean moveUp) throws EveBackendClient.BackendException {
-        content.reorderBanner(token, bannerId, moveUp);
+    public int resetBannerCap(String token, String bannerId) throws EveBackendClient.BackendException {
+        return content.resetBannerCap(token, bannerId);
+    }
+
+    public EveAdminModels.BannerItem restoreBanner(String token, String bannerId) throws EveBackendClient.BackendException {
+        return content.restoreBanner(token, bannerId);
+    }
+
+    public EveAdminModels.BannerKillSwitches updateBannerKillSwitches(
+            String token, @Nullable Boolean bannersDisabled, @Nullable Boolean popupsDisabled) throws EveBackendClient.BackendException {
+        return content.updateBannerKillSwitches(token, bannersDisabled, popupsDisabled);
+    }
+
+    public void updateBannerLink(String token, String bannerId, String linkUrl, String linkLabel) throws EveBackendClient.BackendException {
+        content.updateBannerLink(token, bannerId, linkUrl, linkLabel);
     }
 
     public void deleteBanner(String token, String bannerId) throws EveBackendClient.BackendException {

@@ -5193,7 +5193,7 @@
       "upstream_sha256": "aebd12f989a930ede199b9137509de27ec231bc32217d34aef1d69fc1ffc4ba4",
       "mode": "SHIM",
       "reason": "Upstream Telegram source extended with EVE integration hooks",
-      "eve_sha256": "aad34a15f70e7ead27a64d12d36e04028f78d6212b890be63b1ded2ab92daebb",
+      "eve_sha256": "3a9e23e682ddd44ccfd14fbf968c020301924642ef8a0ca1116ef9f71ea746d3",
       "provenance_status": "verified",
       "source_blocks": [
         {
@@ -5268,67 +5268,67 @@
         },
         {
           "upstream_lines": "687-812",
-          "target_lines": "798-923",
+          "target_lines": "801-926",
           "sha256": "9d4c96b2ea9db04fad36b0e9a9987152541d86009ce1e99112fe68b76f463182"
         },
         {
           "upstream_lines": "814-883",
-          "target_lines": "925-994",
+          "target_lines": "928-997",
           "sha256": "28f091f3461a826060ced162d7c3d0334f86b728e1e642b57b3df6f98c360a2f"
         },
         {
           "upstream_lines": "885-1029",
-          "target_lines": "996-1140",
+          "target_lines": "999-1143",
           "sha256": "d75e52dba4a4367fdcb1cc2317c7100055882b81445d5218453639447f5e049f"
         },
         {
           "upstream_lines": "1030-1070",
-          "target_lines": "1142-1182",
+          "target_lines": "1145-1185",
           "sha256": "bcb5bd8721f908fa86a854d52e6c2b705f19a3aeb0196d08df11254a0526cf57"
         },
         {
           "upstream_lines": "894-896",
-          "target_lines": "1203-1205",
+          "target_lines": "1206-1208",
           "sha256": "62fd89f2ddda0ed73532c6aa847f40f84939159c33c6bd2bce2e024c72911de9"
         },
         {
           "upstream_lines": "1068-1072",
-          "target_lines": "1212-1216",
+          "target_lines": "1215-1219",
           "sha256": "d80db2e5eeddf6046901216d00019d809c242bbf7cb857d005aeda4d52325534"
         },
         {
           "upstream_lines": "1073-1317",
-          "target_lines": "1229-1473",
+          "target_lines": "1232-1476",
           "sha256": "06f87b80be58ae50cd1b02af53c07c5b4aa9f236658b9ae70fa754e26fe3a8d1"
         },
         {
           "upstream_lines": "1323-1329",
-          "target_lines": "1474-1480",
+          "target_lines": "1477-1483",
           "sha256": "0bf8f654097b7f6545bd475e2cabc279ab29bc4b5be1f0eb5d48c4302c831d77"
         },
         {
           "upstream_lines": "1347-1509",
-          "target_lines": "1481-1643",
+          "target_lines": "1484-1646",
           "sha256": "958f0b7f22c315464aa6078a399cc6cc7567c0903cf696586dd912f2bf80673d"
         },
         {
           "upstream_lines": "1510-1530",
-          "target_lines": "1648-1668",
+          "target_lines": "1651-1671",
           "sha256": "d14db2018b1f08a72dadb9ddf5a07f3b3a48c874b38bbec3a8f44128cab8e133"
         },
         {
           "upstream_lines": "1532-1650",
-          "target_lines": "1670-1788",
+          "target_lines": "1673-1791",
           "sha256": "83de90be9e052f05f3e9e375c8b29984e9d5e8342159b91cae52cccafa1c5da6"
         },
         {
           "upstream_lines": "1651-1678",
-          "target_lines": "1823-1850",
+          "target_lines": "1826-1853",
           "sha256": "679959b2912afe00d42bd42a17f9cfcc2f147007505cf2b6c9b885b0695e0354"
         },
         {
           "upstream_lines": "1681-1875",
-          "target_lines": "1853-2047",
+          "target_lines": "1856-2050",
           "sha256": "10c8909d00b4e2ec0233dda0504c8d7af4c26f035488bd3c970eea10838c1e5f"
         }
       ]
@@ -18835,7 +18835,7 @@
       "upstream_sha256": "4bd6dd8bf595fb1b5c0a88fd3c83b00d728d546e9977f878771049fa865d224d",
       "mode": "SHIM",
       "reason": "Upstream Telegram source extended with EVE integration hooks",
-      "eve_sha256": "740ab59cc42d64fbeec0bdc8ee1b60a01d238519e8094820f6500280f8072ca1",
+      "eve_sha256": "00e9661feb34d84f638c302cd0f23508383ba159aed1571443c935827b129bcd",
       "provenance_status": "verified",
       "source_blocks": [
         {
@@ -18880,787 +18880,787 @@
         },
         {
           "upstream_lines": "2297-2300",
-          "target_lines": "475-478",
+          "target_lines": "480-483",
           "sha256": "a263d2439cb8baa593aff02b0839a8547ea4b9d1178f1029a495509339ab06d4"
         },
         {
           "upstream_lines": "11908-11911",
-          "target_lines": "580-583",
+          "target_lines": "594-597",
           "sha256": "5057590b949a1da20943623aff6ad69b1c66730d41ce302948f4a8ee3ce071ef"
         },
         {
           "upstream_lines": "7925-7927",
-          "target_lines": "593-595",
+          "target_lines": "607-609",
           "sha256": "efd9b808fbe49cc82885b2291adc4f44144abdb0d84ebccd07455150234c529f"
         },
         {
           "upstream_lines": "6895-6898",
-          "target_lines": "651-654",
+          "target_lines": "670-673",
           "sha256": "258a3daebbc19bfa9464afc47f770b530190fad479455faabb3015f6430bd97c"
         },
         {
           "upstream_lines": "289-514",
-          "target_lines": "655-880",
+          "target_lines": "674-899",
           "sha256": "40025809a048e35b7d30a699f1fba0a9ca4a3ea4f4e2be35dbb891f741a2b7ee"
         },
         {
           "upstream_lines": "519-531",
-          "target_lines": "882-894",
+          "target_lines": "901-913",
           "sha256": "1d375755bed1b1ee496f252d0977079b77c72c215b1d3a495924ee0b87e3362b"
         },
         {
           "upstream_lines": "533-620",
-          "target_lines": "895-982",
+          "target_lines": "914-1001",
           "sha256": "96cd755b1bb38d4e2c4b69f544902b8af282be98f61b9ce7a36511a1a0290b0e"
         },
         {
           "upstream_lines": "622-870",
-          "target_lines": "983-1231",
+          "target_lines": "1002-1250",
           "sha256": "cd9107a965d82b56a50e6999b31e03196ac14865eb51885c765a024b836af2f6"
         },
         {
           "upstream_lines": "872-973",
-          "target_lines": "1233-1334",
+          "target_lines": "1252-1353",
           "sha256": "c1a179fb1d447421962610f1f9c9c590f25b1cc32d1d981158733031af6288bf"
         },
         {
           "upstream_lines": "975-1049",
-          "target_lines": "1336-1410",
+          "target_lines": "1355-1429",
           "sha256": "35dadf12a8b34eb98d518946f6e287bb1d96b379c61d3f5d4e2c18e9b4976549"
         },
         {
           "upstream_lines": "1052-1065",
-          "target_lines": "1413-1426",
+          "target_lines": "1432-1445",
           "sha256": "d8a6282f06de285f5333ba1d171ba463636d2d4b7279345a5b74bf386ef1d988"
         },
         {
           "upstream_lines": "1067-1074",
-          "target_lines": "1428-1435",
+          "target_lines": "1447-1454",
           "sha256": "8b802527a5a5a83fd271bbee27a292685b1ea96216c74b1e8e2fbdb6087a6c3b"
         },
         {
           "upstream_lines": "1076-1084",
-          "target_lines": "1437-1445",
+          "target_lines": "1456-1464",
           "sha256": "6153cd57d261c26821b219f54c258bb109f72e74411612a960710f6a67daba05"
         },
         {
           "upstream_lines": "1086-1173",
-          "target_lines": "1447-1534",
+          "target_lines": "1466-1553",
           "sha256": "dd8ba984ceb63b63861dcfe0838bd02f7fbaab22b89e11f14672aaaa16eb29ee"
         },
         {
           "upstream_lines": "1175-1286",
-          "target_lines": "1536-1647",
+          "target_lines": "1555-1666",
           "sha256": "bde4680b1fd82072fb5c0f61369c07e5189293a7b494afb85e68581a37fcd8fc"
         },
         {
           "upstream_lines": "1290-1295",
-          "target_lines": "1651-1656",
+          "target_lines": "1670-1675",
           "sha256": "95fb6e29c01da2f9ff2a10967f92972d108861e458396d001a84be537cbf600f"
         },
         {
           "upstream_lines": "1300-1315",
-          "target_lines": "1658-1673",
+          "target_lines": "1677-1692",
           "sha256": "32d923d497845a5ebd81de644cd6042613e1f75a908058acecbf701e44e9448f"
         },
         {
           "upstream_lines": "1318-1631",
-          "target_lines": "1674-1987",
+          "target_lines": "1693-2006",
           "sha256": "f974e8670ce6e0c69f7c92724ca14027b35e35579b77d4e3872e3536181ab189"
         },
         {
           "upstream_lines": "1637-1640",
-          "target_lines": "1992-1995",
+          "target_lines": "2011-2014",
           "sha256": "5e04c6d3cb095c4d8e26b5062d1c9d97d6da775473c808a2b41e009896868aa0"
         },
         {
           "upstream_lines": "1649-1657",
-          "target_lines": "1999-2007",
+          "target_lines": "2018-2026",
           "sha256": "fdba529404cb9165ba1ee0268cec6724f3c800cd6590c656f4f4685d919d3bf9"
         },
         {
           "upstream_lines": "1661-1701",
-          "target_lines": "2008-2048",
+          "target_lines": "2027-2067",
           "sha256": "f4bc3149125fd293798bfce9b6614f1bbcda0abbeb1a1da749debf485decae76"
         },
         {
           "upstream_lines": "1703-1721",
-          "target_lines": "2050-2068",
+          "target_lines": "2069-2087",
           "sha256": "5f859ca547fd7ddc0aecd2c3e3c9039e6ee577b42363992d170a2ff6eb53519c"
         },
         {
           "upstream_lines": "1723-2007",
-          "target_lines": "2069-2353",
+          "target_lines": "2088-2372",
           "sha256": "479528d98cbc54bfcf68b24db969bc9b0ed8aeb92ac603a5ce32371ee521721e"
         },
         {
           "upstream_lines": "2012-2067",
-          "target_lines": "2355-2410",
+          "target_lines": "2374-2429",
           "sha256": "aead27a0914ef8847b81df92c8ccd9facaaab0681369f2e4ac5828d5d1ef351a"
         },
         {
           "upstream_lines": "2069-2094",
-          "target_lines": "2412-2437",
+          "target_lines": "2431-2456",
           "sha256": "22460b98144c9f269745c0a1be31079dcaac7ed506dea81ce80fba55f2369fa7"
         },
         {
           "upstream_lines": "2096-2148",
-          "target_lines": "2439-2491",
+          "target_lines": "2458-2510",
           "sha256": "56bc032c00bd3dc21e2c30c44e1b35af7bc8f3eb365790c73ffb2161eb037d49"
         },
         {
           "upstream_lines": "2152-2195",
-          "target_lines": "2495-2538",
+          "target_lines": "2514-2557",
           "sha256": "fe2dfec9d9f4e3e7bd12f88a14b1708d4566ac429f47141f034b5c6da7750adc"
         },
         {
           "upstream_lines": "2197-2338",
-          "target_lines": "2542-2683",
+          "target_lines": "2561-2702",
           "sha256": "1a95a21d5435b37c9311ba45b34d01df2ece0a3072c311d6af72727a648f2dfa"
         },
         {
           "upstream_lines": "2340-2387",
-          "target_lines": "2685-2732",
+          "target_lines": "2704-2751",
           "sha256": "b6f577687cbbcfc6e5b1bee19642bb6bf4845375a93a349c9758b0704970ed5f"
         },
         {
           "upstream_lines": "2389-2395",
-          "target_lines": "2733-2739",
+          "target_lines": "2752-2758",
           "sha256": "306b5c9d3ce0093e06f52cc39b67b7b317bfe91c056652060e5bf2bf0bc81469"
         },
         {
           "upstream_lines": "2399-2425",
-          "target_lines": "2740-2766",
+          "target_lines": "2759-2785",
           "sha256": "df1984b6df39a36bfe047329c83ac58eba1ac0fa408cfdf979c28310435dba75"
         },
         {
           "upstream_lines": "2460-2462",
-          "target_lines": "2780-2782",
+          "target_lines": "2799-2801",
           "sha256": "1c3821cc5d582aa9422767347f5d51595ab2960f4c1ded1e3e6d6532993f395b"
         },
         {
           "upstream_lines": "2426-2507",
-          "target_lines": "2783-2864",
+          "target_lines": "2802-2883",
           "sha256": "2c190a0953ce409fce335f7d5ae0a6d7903a5b9062afa31c1dcdf1acfe4231ca"
         },
         {
           "upstream_lines": "8022-8024",
-          "target_lines": "2877-2879",
+          "target_lines": "2896-2898",
           "sha256": "2159c4ea2b033a01a6338a558fdcabd5f6cd991f9c223b53e08f33d50ef698f1"
         },
         {
           "upstream_lines": "2508-2654",
-          "target_lines": "2880-3026",
+          "target_lines": "2899-3045",
           "sha256": "0705cce175a7cd264acf5e6168aaeb0bec0ab293df50d55fee028febd43ef855"
         },
         {
           "upstream_lines": "2655-2790",
-          "target_lines": "3028-3163",
+          "target_lines": "3047-3182",
           "sha256": "016cdae155d47fcb3b0847ebd16d30eb268ea0fde4aaca4146cc5ca2fd089d40"
         },
         {
           "upstream_lines": "2791-2807",
-          "target_lines": "3165-3181",
+          "target_lines": "3184-3200",
           "sha256": "d3676e0a05ac4b553503c220c6b7eb7492ddecca223dc93a98b47acbf783e690"
         },
         {
           "upstream_lines": "2807-2872",
-          "target_lines": "3194-3259",
+          "target_lines": "3213-3278",
           "sha256": "fe803b1141dee0847dff8492ac5d0f1fead92072c4b2d6046d522a977c3fe357"
         },
         {
           "upstream_lines": "2876-2882",
-          "target_lines": "3269-3275",
+          "target_lines": "3288-3294",
           "sha256": "3957aa10df01885276d1a889add991409d7f1dedf13f723703bcd51f2b8b157e"
         },
         {
           "upstream_lines": "2894-2897",
-          "target_lines": "3276-3279",
+          "target_lines": "3295-3298",
           "sha256": "d70d07b058bed539297e44a7cb846f128d6fd7f0aff03c9898cc5cd4fb50c665"
         },
         {
           "upstream_lines": "2900-2913",
-          "target_lines": "3280-3293",
+          "target_lines": "3299-3312",
           "sha256": "d4500b3ea96de0a771bf4b913202a795ee5ca64395bd3a0d9af7af2cc26063f3"
         },
         {
           "upstream_lines": "2915-2926",
-          "target_lines": "3294-3305",
+          "target_lines": "3313-3324",
           "sha256": "daf5334279183c9a53d1e0f5d222ebe1e0f808d5fe7e1b1cffb9ec8ab53ebc3f"
         },
         {
           "upstream_lines": "2930-2942",
-          "target_lines": "3306-3318",
+          "target_lines": "3325-3337",
           "sha256": "360235d8792890d6359d0310b196b37692f4f06ef49dff8e6220ac21935d925a"
         },
         {
           "upstream_lines": "2948-2967",
-          "target_lines": "3320-3339",
+          "target_lines": "3339-3358",
           "sha256": "890c3ac5d75872ccc104ed5c63dbfbabc04ecc33be854a78d8b20279ec30e13c"
         },
         {
           "upstream_lines": "2973-2991",
-          "target_lines": "3341-3359",
+          "target_lines": "3360-3378",
           "sha256": "981c7b70001c7cbc69d90b0bdd2b877db8d1bec239592ef7ebd767c021f68d34"
         },
         {
           "upstream_lines": "2992-3017",
-          "target_lines": "3365-3390",
+          "target_lines": "3384-3409",
           "sha256": "55721cf25381c8a7bef159a8a1c273787b7e1ce6e5e6da54ac7b4f3031f52c14"
         },
         {
           "upstream_lines": "3019-3114",
-          "target_lines": "3392-3487",
+          "target_lines": "3411-3506",
           "sha256": "67bac5badf805a7be7ef1982ab41d4bd1c47d328f4d0dd7a877f6e724c5d070c"
         },
         {
           "upstream_lines": "3118-3133",
-          "target_lines": "3488-3503",
+          "target_lines": "3507-3522",
           "sha256": "78163434fe96a82443a300ea1519a33d93f4fb10dfc80c51f80c8be510a3833c"
         },
         {
           "upstream_lines": "3136-3151",
-          "target_lines": "3506-3521",
+          "target_lines": "3525-3540",
           "sha256": "08bd10b4db6c2b1bd14927725391efab529f739481f125fd85d356da7f0f97ed"
         },
         {
           "upstream_lines": "3153-3247",
-          "target_lines": "3523-3617",
+          "target_lines": "3542-3636",
           "sha256": "bc9baffcb5d7b9c1a6103b424654ca008d4a09bd09b1e5be15043aeb2c6796fc"
         },
         {
           "upstream_lines": "3260-3263",
-          "target_lines": "3620-3623",
+          "target_lines": "3639-3642",
           "sha256": "a2e65a8a54b8ef675cdd3085637d6b638ba5b34d2d78d200c4af2421cc413d5c"
         },
         {
           "upstream_lines": "3247-3256",
-          "target_lines": "3633-3642",
+          "target_lines": "3652-3661",
           "sha256": "db86c9916bf8eac4c0d462efd96d7dbb5cfcd4945ede09ef7adec2c279f864ed"
         },
         {
           "upstream_lines": "3260-3264",
-          "target_lines": "3643-3647",
+          "target_lines": "3662-3666",
           "sha256": "6a06f2743dc30b801fe99d95e4e56597f1165f0d48d4e1b92914a944dadafc7c"
         },
         {
           "upstream_lines": "3268-3308",
-          "target_lines": "3648-3688",
+          "target_lines": "3667-3707",
           "sha256": "a37c6dbba0571530d851bb715284ea76667564b19b7589e6c900ddad67f9b5e6"
         },
         {
           "upstream_lines": "3311-3323",
-          "target_lines": "3697-3709",
+          "target_lines": "3716-3728",
           "sha256": "cb99e9a91529d37c52bb1169cc3aaf4805fc91f6a881fdfbfbd99329987cd81b"
         },
         {
           "upstream_lines": "8022-8024",
-          "target_lines": "3714-3716",
+          "target_lines": "3733-3735",
           "sha256": "2159c4ea2b033a01a6338a558fdcabd5f6cd991f9c223b53e08f33d50ef698f1"
         },
         {
           "upstream_lines": "3324-3377",
-          "target_lines": "3717-3770",
+          "target_lines": "3736-3789",
           "sha256": "184b671ab4565b95604b776340b9b4d45fcc03843821acc42370f39c7dfa8603"
         },
         {
           "upstream_lines": "3380-3438",
-          "target_lines": "3773-3831",
+          "target_lines": "3792-3850",
           "sha256": "68a18047bf472f455cf2d836d78c92b90c5a5cbc7e88d56b0f82082efcbddde0"
         },
         {
           "upstream_lines": "3447-3461",
-          "target_lines": "3835-3849",
+          "target_lines": "3854-3868",
           "sha256": "56c9efb38b0e2e02b4d4a2edd15b9e84b5c585770be987ce52a35a17e38af08f"
         },
         {
           "upstream_lines": "3464-4013",
-          "target_lines": "3851-4400",
+          "target_lines": "3870-4419",
           "sha256": "f4717d3a9d4aedb0a3cef112502409ede6a9587f9b3b729a24aa34d5a60eebb5"
         },
         {
           "upstream_lines": "4014-4110",
-          "target_lines": "4404-4500",
+          "target_lines": "4423-4519",
           "sha256": "70dd58990d038254fbdb2dbbc6949a6c9fed012e1f8c643172fed2e43104bd67"
         },
         {
           "upstream_lines": "4112-4133",
-          "target_lines": "4502-4523",
+          "target_lines": "4521-4542",
           "sha256": "2c6cadc1959a77d7a02af79aa39c91801c85d14d0878b921af22edc87e27163a"
         },
         {
           "upstream_lines": "4138-4203",
-          "target_lines": "4528-4593",
+          "target_lines": "4547-4612",
           "sha256": "03e10895aff4f6f4f6c19dd23193b8f1f0e0f47140413f33b6c151774935d845"
         },
         {
           "upstream_lines": "4205-4251",
-          "target_lines": "4595-4641",
+          "target_lines": "4614-4660",
           "sha256": "dfb58c82c2f70036bddca63c6e5f543b2a0d1fe4e5807022c45f544da6cf56cb"
         },
         {
           "upstream_lines": "4254-4257",
-          "target_lines": "4643-4646",
+          "target_lines": "4662-4665",
           "sha256": "91da3c2e2db786b631b4d068ecd17334bdaf4df9bf3038717a27238c209059f2"
         },
         {
           "upstream_lines": "2235-2238",
-          "target_lines": "4669-4672",
+          "target_lines": "4688-4691",
           "sha256": "0d88c1f81905b32b9e7782bc7221ce5ce4a2b8d24b918c8dc500dbbfbf7b65e4"
         },
         {
           "upstream_lines": "4256-4259",
-          "target_lines": "4673-4676",
+          "target_lines": "4692-4695",
           "sha256": "cf28b43fd7a145c0882be41085e8ed79501c8ac356af7fd4f8c197e7ae680d5a"
         },
         {
           "upstream_lines": "4262-4515",
-          "target_lines": "4678-4931",
+          "target_lines": "4697-4950",
           "sha256": "374a5beb7467ad043e31db4a2e5dd60a01c127844321fd1715244976982a4ae3"
         },
         {
           "upstream_lines": "4519-4610",
-          "target_lines": "4932-5023",
+          "target_lines": "4951-5042",
           "sha256": "a71771e15afca2cbe11cc7d26c59a41113c48637c462fe498f5714dd00152ffe"
         },
         {
           "upstream_lines": "4614-4681",
-          "target_lines": "5042-5109",
+          "target_lines": "5061-5128",
           "sha256": "631b8022564c04472781cb5a58abd40980c0a8a1740f06b3a945546889900332"
         },
         {
           "upstream_lines": "4697-4770",
-          "target_lines": "5111-5184",
+          "target_lines": "5130-5203",
           "sha256": "e5b4e181bf8bee8fe66dd63881df304033a87798761ce1467e67abbdd3c9b046"
         },
         {
           "upstream_lines": "4770-5079",
-          "target_lines": "5196-5505",
+          "target_lines": "5215-5524",
           "sha256": "7209ea72eebe9f9cfe3d8a7442d0067959f70ffb73616914e4d17f50f80c4ce2"
         },
         {
           "upstream_lines": "5238-5513",
-          "target_lines": "5507-5782",
+          "target_lines": "5526-5801",
           "sha256": "938d137b6366d00ca4c5e5c9889dee5ecce75646c7d1288afc063ae9c38f59e6"
         },
         {
           "upstream_lines": "5515-5578",
-          "target_lines": "5783-5846",
+          "target_lines": "5802-5865",
           "sha256": "42c3912f8f86d1aab511d8a2169b9ed0b5efae910363b3596256135d14d9a0ad"
         },
         {
           "upstream_lines": "5580-5583",
-          "target_lines": "5847-5850",
+          "target_lines": "5866-5869",
           "sha256": "83d8f7ead8f1da40a13b2028dbf7ea7240989880ce97d5d3ee07382708daab42"
         },
         {
           "upstream_lines": "5589-5595",
-          "target_lines": "5853-5859",
+          "target_lines": "5872-5878",
           "sha256": "cb98b0fe4089b60cc28ab818d2e46236c1a6141c3ae04add499e3e73878d8568"
         },
         {
           "upstream_lines": "5603-5654",
-          "target_lines": "5864-5915",
+          "target_lines": "5883-5934",
           "sha256": "ff3c4b66a4d01d6b327458b59d16307fc290580ed451e8212a35d8a0ed628e35"
         },
         {
           "upstream_lines": "5658-5671",
-          "target_lines": "5919-5932",
+          "target_lines": "5938-5951",
           "sha256": "6812731fe1305cff84e10578a3a67905ab6662ea5e2a889917c9c543a8d65107"
         },
         {
           "upstream_lines": "5673-5679",
-          "target_lines": "5934-5940",
+          "target_lines": "5953-5959",
           "sha256": "67a21ddc6ab59d8ced17ea4b231de2f3496c5b560fd91f16f6b11fc43668fae3"
         },
         {
           "upstream_lines": "5681-5686",
-          "target_lines": "5942-5947",
+          "target_lines": "5961-5966",
           "sha256": "37c3009bf2f50acf29ca4384cfeabd47f85f2858409171c681895511d43a2bac"
         },
         {
           "upstream_lines": "5714-5783",
-          "target_lines": "5948-6017",
+          "target_lines": "5967-6036",
           "sha256": "668be837f8a55e00577f421351faf45c46ab72ace2e9b31deab08c76e36e5bb5"
         },
         {
           "upstream_lines": "5785-5806",
-          "target_lines": "6019-6040",
+          "target_lines": "6038-6059",
           "sha256": "9bf0e635ff2da96a9e879676dae975c2b8bc1c7f2dfdec14313f5f7358061740"
         },
         {
           "upstream_lines": "5811-5819",
-          "target_lines": "6041-6049",
+          "target_lines": "6060-6068",
           "sha256": "57ca0bdc1e0353780a309da29bf68f868c1fdfffb28948478369b594547465d4"
         },
         {
           "upstream_lines": "5833-5970",
-          "target_lines": "6051-6188",
+          "target_lines": "6070-6207",
           "sha256": "c66427bff31bcf171d97fbf14883552a22f780fa5c2912d5a34a027031d4d51e"
         },
         {
           "upstream_lines": "6009-6014",
-          "target_lines": "6189-6194",
+          "target_lines": "6208-6213",
           "sha256": "9802e059e4f831579fd4fc12d1697a8309c6e5b15467694f978a92877238aebe"
         },
         {
           "upstream_lines": "6016-6039",
-          "target_lines": "6195-6218",
+          "target_lines": "6214-6237",
           "sha256": "d22b8b8ffd5b651d14b8720e781439f4a3ae72bc569744fe516479ec769da4c9"
         },
         {
           "upstream_lines": "6041-6262",
-          "target_lines": "6219-6440",
+          "target_lines": "6238-6459",
           "sha256": "c6fec91d7856abbb8da89ede12a349e454908651d8a677b5c4fc346075761b00"
         },
         {
           "upstream_lines": "6264-6288",
-          "target_lines": "6441-6465",
+          "target_lines": "6460-6484",
           "sha256": "3bb51ead94dcc0a47313ebe68c3e7f0aa56ba8c30e2182cde74d674236d62c17"
         },
         {
           "upstream_lines": "6308-6493",
-          "target_lines": "6466-6651",
+          "target_lines": "6485-6670",
           "sha256": "43a21a252eb2156752f2ae6a1ab23a94267a715fda32a863767e6c1871630442"
         },
         {
           "upstream_lines": "6495-6946",
-          "target_lines": "6653-7104",
+          "target_lines": "6672-7123",
           "sha256": "d2f664e7938452825372dfabf53f1d8da482c62bff6fe5cc90a981975a40403f"
         },
         {
           "upstream_lines": "6950-6956",
-          "target_lines": "7105-7111",
+          "target_lines": "7124-7130",
           "sha256": "18f905677c67a8f80ba75d12b97b9fda0307924a68be2c635b25729a9d1633c0"
         },
         {
           "upstream_lines": "6958-6964",
-          "target_lines": "7121-7127",
+          "target_lines": "7140-7146",
           "sha256": "d3ad5aa81fff27e6e4613cbb2613a79a9b9ed3f890a6c6b9054f4f6d215b8dea"
         },
         {
           "upstream_lines": "6966-6981",
-          "target_lines": "7132-7147",
+          "target_lines": "7151-7166",
           "sha256": "322f26a75114442df1f7d9da812c60328c3f1139e97464278e465194ad69687a"
         },
         {
           "upstream_lines": "6983-7004",
-          "target_lines": "7149-7170",
+          "target_lines": "7168-7189",
           "sha256": "2581055038e2d9094311c54fe6ca35ddff3971a8db265d2183eccf03bf9e147b"
         },
         {
           "upstream_lines": "7012-7054",
-          "target_lines": "7172-7214",
+          "target_lines": "7191-7233",
           "sha256": "b4ccc584149d57843f4d5b081da2dac8318150b1eaa619ee774109ab5e733833"
         },
         {
           "upstream_lines": "7074-7111",
-          "target_lines": "7215-7252",
+          "target_lines": "7234-7271",
           "sha256": "afa591df3369ea80d427eca716fd0e503edf417af10d869da94cfae76d1b86f3"
         },
         {
           "upstream_lines": "7113-7153",
-          "target_lines": "7253-7293",
+          "target_lines": "7272-7312",
           "sha256": "5f769727f61931067f841cc741e9e9ce20699e8ef498190967ac49a74aeb5d99"
         },
         {
           "upstream_lines": "7157-7166",
-          "target_lines": "7294-7303",
+          "target_lines": "7313-7322",
           "sha256": "4a0762a36d8e82cee49488f554c39b5cd21f4356a59482ba23391ccad65210aa"
         },
         {
           "upstream_lines": "7167-7237",
-          "target_lines": "7307-7377",
+          "target_lines": "7328-7398",
           "sha256": "6e93b6d3492a9f79d363c72051cbcdcf0b5bc7018ed160839cdf42407327db1a"
         },
         {
           "upstream_lines": "7239-7277",
-          "target_lines": "7379-7417",
+          "target_lines": "7400-7438",
           "sha256": "06a0761020455ed9a7ad83f94adab6f1ee415a90b713e7a1ca25dddfd1e224d5"
         },
         {
           "upstream_lines": "7279-7296",
-          "target_lines": "7418-7435",
+          "target_lines": "7439-7456",
           "sha256": "ecfa71671b71c2c3cba95224a7ba239b63538506924d486b4c5727f04f561d45"
         },
         {
           "upstream_lines": "7302-7344",
-          "target_lines": "7436-7478",
+          "target_lines": "7457-7499",
           "sha256": "93767035dd8708bf82a9fddcd8824b1214639e207418aec742aba0e84b3b976e"
         },
         {
           "upstream_lines": "7352-7395",
-          "target_lines": "7479-7522",
+          "target_lines": "7500-7543",
           "sha256": "df0298514d805ecfc0aca1671b2d3adbafca685efef24423f162827bc79a6bc8"
         },
         {
           "upstream_lines": "7396-7455",
-          "target_lines": "7526-7585",
+          "target_lines": "7547-7606",
           "sha256": "74818472dd77562f3b5701d207c22839ec52d299f6cd67b47a8bf7ad6842e3ee"
         },
         {
           "upstream_lines": "7458-7497",
-          "target_lines": "7587-7626",
+          "target_lines": "7608-7647",
           "sha256": "dd95d5340fbb3a002057cd726e5085413bd348b0d6aeaa6588ea810d98f98196"
         },
         {
           "upstream_lines": "7499-7534",
-          "target_lines": "7628-7663",
+          "target_lines": "7649-7684",
           "sha256": "b14f3d987793f813f81f654d0937d53e7c48f7ad35d62c1ce686e9fcb02b64c4"
         },
         {
           "upstream_lines": "7538-7620",
-          "target_lines": "7664-7746",
+          "target_lines": "7685-7767",
           "sha256": "c32e1cafad18b176db338426460757e1cd3892e0bc19986b73ac9b05dfe5161f"
         },
         {
           "upstream_lines": "7628-7660",
-          "target_lines": "7747-7779",
+          "target_lines": "7768-7800",
           "sha256": "e8e7984103070d8ce953b5907752bac32d4ac7faaf1386d6d8a2a92cbd82b071"
         },
         {
           "upstream_lines": "7662-7810",
-          "target_lines": "7781-7929",
+          "target_lines": "7802-7950",
           "sha256": "c13e665c2ec34afd08ebfe3974ee47517d1f3c17475e9a699d7da59059e6b1d7"
         },
         {
           "upstream_lines": "7925-7927",
-          "target_lines": "7947-7949",
+          "target_lines": "7968-7970",
           "sha256": "efd9b808fbe49cc82885b2291adc4f44144abdb0d84ebccd07455150234c529f"
         },
         {
           "upstream_lines": "7811-7908",
-          "target_lines": "7954-8051",
+          "target_lines": "7975-8072",
           "sha256": "f04882ef5e8224573612e8a10775f11cc03b02eed83bffc54b031310e4bc7e90"
         },
         {
           "upstream_lines": "7913-8784",
-          "target_lines": "8053-8924",
+          "target_lines": "8074-8945",
           "sha256": "fe2cb0aa0c2611e3d3e0bbba7cda461a620262601b4fd59584d57e7470a66706"
         },
         {
           "upstream_lines": "8786-8804",
-          "target_lines": "8926-8944",
+          "target_lines": "8947-8965",
           "sha256": "c3378c1a52f90daa3ba5f92a34929b03fd0bd764b693c0a5a4635c8e0b02e418"
         },
         {
           "upstream_lines": "8808-8815",
-          "target_lines": "8945-8952",
+          "target_lines": "8966-8973",
           "sha256": "d0768b9638475810edc14556af5e9795b542a4933c64f52d51d74cb33b2704ec"
         },
         {
           "upstream_lines": "8819-8835",
-          "target_lines": "8953-8969",
+          "target_lines": "8974-8990",
           "sha256": "2fc876e2bcb822a9f88c9c56a2d6714f97cfb6cfb9432499d875d6b3d4e76224"
         },
         {
           "upstream_lines": "8837-8977",
-          "target_lines": "8971-9111",
+          "target_lines": "8992-9132",
           "sha256": "196c45267d89ec5270c2d00c0778da1860b70c5d7ecf1b9c26746ffbf54ddd72"
         },
         {
           "upstream_lines": "8979-9003",
-          "target_lines": "9113-9137",
+          "target_lines": "9134-9158",
           "sha256": "3bed0e81bc623eda32bb703d7120b919dc2b05fb9a9ea8c0dca449b512920fb2"
         },
         {
           "upstream_lines": "9005-9664",
-          "target_lines": "9139-9798",
+          "target_lines": "9160-9819",
           "sha256": "894d328296596828694beeafcbe594f13ee3feafe2d5fc2849cc09b566e40713"
         },
         {
           "upstream_lines": "9667-9991",
-          "target_lines": "9801-10125",
+          "target_lines": "9822-10146",
           "sha256": "ac552b1afc6c51adcf2c5096050e997b6024c7e7be6974d9ec29cb1466e363b3"
         },
         {
           "upstream_lines": "9993-10018",
-          "target_lines": "10127-10152",
+          "target_lines": "10148-10173",
           "sha256": "19ab2357ede5139b0ea47b4985fd0aba5a4e65bc1f9d66ec8d49c26411cae832"
         },
         {
           "upstream_lines": "10020-10025",
-          "target_lines": "10154-10159",
+          "target_lines": "10175-10180",
           "sha256": "b121fc5985530c24a9b6923fdfd8630b36c5f8b9e19a7fe4632da540e7e73b51"
         },
         {
           "upstream_lines": "10027-10297",
-          "target_lines": "10160-10430",
+          "target_lines": "10181-10451",
           "sha256": "54c4d69afa56147c8cff20f10e1c744940552a4afa07d04219e7431a1de06fd7"
         },
         {
           "upstream_lines": "10312-10370",
-          "target_lines": "10432-10490",
+          "target_lines": "10453-10511",
           "sha256": "73e2f7a988e9dd5c62b3e8dece5c3ceab411c7e99776426755ece666df33188c"
         },
         {
           "upstream_lines": "10379-10434",
-          "target_lines": "10492-10547",
+          "target_lines": "10513-10568",
           "sha256": "e8370aaaece866137ed997931b7f954724eed052727f15c1b2e952b48285028b"
         },
         {
           "upstream_lines": "10436-11108",
-          "target_lines": "10549-11221",
+          "target_lines": "10570-11242",
           "sha256": "9c07eac593f3ea076924956da2c0a982ecbe57fe4f61ac965ca250d4ce1e5480"
         },
         {
           "upstream_lines": "11112-12196",
-          "target_lines": "11222-12306",
+          "target_lines": "11243-12327",
           "sha256": "efaf0cca64b56ebebc10f750eb4f781d12a1ef88680bd080a906289b00475223"
         },
         {
           "upstream_lines": "12201-12255",
-          "target_lines": "12315-12369",
+          "target_lines": "12336-12390",
           "sha256": "298b04f6dca6491bde1547f9ade51780487acaad5b18f3d5fb65cc810ed3ddfb"
         },
         {
           "upstream_lines": "12259-12277",
-          "target_lines": "12370-12388",
+          "target_lines": "12391-12409",
           "sha256": "f6d5663032895705fc9cfaac2a0e274dbbe90c20f08da69023d34ca3a7b69423"
         },
         {
           "upstream_lines": "12281-12310",
-          "target_lines": "12389-12418",
+          "target_lines": "12410-12439",
           "sha256": "22542b27fb0b86d6ce1c50c85f155f04adb40153670f791a0405cda5019862f6"
         },
         {
           "upstream_lines": "12314-12324",
-          "target_lines": "12419-12429",
+          "target_lines": "12440-12450",
           "sha256": "a92dd5eba9f4a9491999eac08d534d9abbe91f417ec171e5dca956d01006aac7"
         },
         {
           "upstream_lines": "12332-12421",
-          "target_lines": "12430-12519",
+          "target_lines": "12451-12540",
           "sha256": "b7052a2483ca0ee617ccd5b32f3bf6174d8f798e3ce46de2ee6fae2eaed6d936"
         },
         {
           "upstream_lines": "12438-12444",
-          "target_lines": "12525-12531",
+          "target_lines": "12546-12552",
           "sha256": "fa03523dafc98511f8f550acf782c6529781400da6acb76355d50dd22de612d2"
         },
         {
           "upstream_lines": "12446-12452",
-          "target_lines": "12532-12538",
+          "target_lines": "12553-12559",
           "sha256": "6e8f8473d160eae366130446427289037b6b17502821a42c6b930fe075c49ccf"
         },
         {
           "upstream_lines": "12454-12469",
-          "target_lines": "12539-12554",
+          "target_lines": "12560-12575",
           "sha256": "9de090638ba1a289071ccbf764128d95cc2fa59c6c0a522236213210090aa5ff"
         },
         {
           "upstream_lines": "12471-12480",
-          "target_lines": "12555-12564",
+          "target_lines": "12576-12585",
           "sha256": "886857b34bdafab7fbea10a1f09b6742ac9fe5037cedcd54e26bf219a1e6f0ed"
         },
         {
           "upstream_lines": "12482-12493",
-          "target_lines": "12565-12576",
+          "target_lines": "12586-12597",
           "sha256": "9b89b438cc711780d2c21f5a56b124281b50bd9fa32a40d8e3511c9284cd3f1d"
         },
         {
           "upstream_lines": "12498-12530",
-          "target_lines": "12579-12611",
+          "target_lines": "12600-12632",
           "sha256": "1bfdb8e54548d3d087c83c28052427bb55c2597243d2552c252474be6c0b5f0a"
         },
         {
           "upstream_lines": "12532-12534",
-          "target_lines": "12612-12614",
+          "target_lines": "12633-12635",
           "sha256": "ed711c51c9cdc233194ca360fc9d3158580e0674320e7e069dec8b40293e94f0"
         },
         {
           "upstream_lines": "12538-12555",
-          "target_lines": "12618-12635",
+          "target_lines": "12639-12656",
           "sha256": "f3cec78ef430b29f50cd0d264bd2116d2a89b5352fc69541f04bf8929571b305"
         },
         {
           "upstream_lines": "12557-12559",
-          "target_lines": "12636-12638",
+          "target_lines": "12657-12659",
           "sha256": "e728bdb395e654840ca7844ef9829cf8916d405df7e970c038c76852844926ca"
         },
         {
           "upstream_lines": "12561-12845",
-          "target_lines": "12640-12924",
+          "target_lines": "12661-12945",
           "sha256": "1eb31351cab71cbd1658e6d303525550a1085319c89952e1ae24fd282472b712"
         },
         {
           "upstream_lines": "12847-12874",
-          "target_lines": "12926-12953",
+          "target_lines": "12947-12974",
           "sha256": "6e8e1c30c25d98aadca71c06292c9e2233d6ed8297b5f4678fe61a538a197334"
         },
         {
           "upstream_lines": "12882-12884",
-          "target_lines": "12954-12956",
+          "target_lines": "12975-12977",
           "sha256": "7c3ec72825cf159ef530cf70a690936bf2d37ef08ab07be3bc98f97207047f88"
         },
         {
           "upstream_lines": "12886-13144",
-          "target_lines": "12958-13216",
+          "target_lines": "12979-13237",
           "sha256": "18e338c8aa5d69fa8e7e017a0a2f422a8ee71ed5131d21d0fb39b9c98f468779"
         },
         {
           "upstream_lines": "13146-13165",
-          "target_lines": "13220-13239",
+          "target_lines": "13241-13260",
           "sha256": "923fdec2a2bf9e3c0edcc12320c116a133897c69e63f9d0da4e7a64038c382cf"
         },
         {
           "upstream_lines": "13169-13199",
-          "target_lines": "13240-13270",
+          "target_lines": "13261-13291",
           "sha256": "7bc26ecd2d9b52d8424415d657744ecce748bedb1782bfce97a94099be4fbe7c"
         },
         {
           "upstream_lines": "13242-13386",
-          "target_lines": "13271-13415",
+          "target_lines": "13292-13436",
           "sha256": "b406b82217a5b858c0453ccc8a1e98b721f86a1f737efe841920eeb0f3f07963"
         },
         {
           "upstream_lines": "13333-13336",
-          "target_lines": "13419-13422",
+          "target_lines": "13440-13443",
           "sha256": "70ce69ebcb2655574a5430983b5e5927d124a8c2c0057988f0a03ee250aceba3"
         },
         {
           "upstream_lines": "13387-13399",
-          "target_lines": "13423-13435",
+          "target_lines": "13444-13456",
           "sha256": "ce808a9107c5ba2d30e675cf7efaf2f79d6e39777dc4e35a80466336e0eca28c"
         },
         {
           "upstream_lines": "13404-13410",
-          "target_lines": "13437-13443",
+          "target_lines": "13458-13464",
           "sha256": "5ed5d3be0bb456bc14e592fee1084363cb49e1542cfe81c7205d6d19b40f5527"
         },
         {
           "upstream_lines": "13422-13424",
-          "target_lines": "13445-13447",
+          "target_lines": "13466-13468",
           "sha256": "b9b0a6f158a64b5965f5a0d07acb00756acc37a1b6276a7f9ea177fd9b1fc1af"
         },
         {
           "upstream_lines": "13426-13729",
-          "target_lines": "13449-13752",
+          "target_lines": "13470-13773",
           "sha256": "3ac0a73aeaaf44542a046d82313e4dbe4e4db58ba9543dc377c7d0fbb6919510"
         },
         {
           "upstream_lines": "13731-13798",
-          "target_lines": "13754-13821",
+          "target_lines": "13775-13842",
           "sha256": "0c163556b48742a5ff3575f72ffaf480c2435c2a4194fcdcbe4a717e2b6673dc"
         },
         {
           "upstream_lines": "13802-13845",
-          "target_lines": "13822-13865",
+          "target_lines": "13843-13886",
           "sha256": "aba488612bb2fd8eac704d156b58d10fe72fc73060d987ffb695b607d2a8b3d4"
         },
         {
           "upstream_lines": "13847-14147",
-          "target_lines": "13867-14167",
+          "target_lines": "13888-14188",
           "sha256": "4d29f6500f4eed6d2ced9151222c79696483ebdd1626ce0bcd3f960d76a78d42"
         },
         {
           "upstream_lines": "14151-14279",
-          "target_lines": "14168-14296",
+          "target_lines": "14189-14317",
           "sha256": "124802194a4c40e53bfbf9cd739a49f15ecc072d620a3a7849b09965b01f5e31"
         },
         {
           "upstream_lines": "14283-14391",
-          "target_lines": "14297-14405",
+          "target_lines": "14318-14426",
           "sha256": "d6551b9aa3da6e9a279b7c816004cee5398d1e14bbdc6ccab6e07bbf5f52ac8c"
         }
       ]
@@ -20068,7 +20068,7 @@
       "upstream_sha256": "c72ac13f86f41c663b0f381ccbe7940153c73c63e33dc628c32137576d5bfe63",
       "mode": "CUT",
       "reason": "Upstream Telegram source trimmed/adapted for EVE",
-      "eve_sha256": "fdbe56cb4aad030950b47965a168a263c08c979aff5943aefc056ccd0eff68b1",
+      "eve_sha256": "d163246349e10c22ebfdd90487aecbb80e8d537010b94716819b82c3a40f96e0",
       "provenance_status": "verified",
       "source_blocks": [
         {
@@ -20133,427 +20133,427 @@
         },
         {
           "upstream_lines": "458-536",
-          "target_lines": "426-504",
+          "target_lines": "427-505",
           "sha256": "ec7ccea5b71037e0ed4d7241d12e9261836af514fa26dbcac9d92d9d78e0db25"
         },
         {
           "upstream_lines": "540-544",
-          "target_lines": "505-509",
+          "target_lines": "506-510",
           "sha256": "315a77aa35ef0a78c18a5c435cd3e84d8fffb07370848b1cf90167753ee21245"
         },
         {
           "upstream_lines": "545-573",
-          "target_lines": "511-539",
+          "target_lines": "512-540",
           "sha256": "5d0635ebf0a321d64b13842ea5bdf8149efb3aca6a772e17b2037725ca3e8aa8"
         },
         {
           "upstream_lines": "575-733",
-          "target_lines": "542-700",
+          "target_lines": "543-701",
           "sha256": "2510cf99ec7ab7870a0547a8d85e19a9727b167a35f9a31ea6129073563663af"
         },
         {
           "upstream_lines": "735-878",
-          "target_lines": "708-851",
+          "target_lines": "709-852",
           "sha256": "c9c149382c5c67fd01f113be46f1fa3a55579143c854f6e241c926ba2b4e667d"
         },
         {
           "upstream_lines": "897-1121",
-          "target_lines": "853-1077",
+          "target_lines": "854-1078",
           "sha256": "6712a9e234a1a09a2634ffcdcb3ea154e7df94b24f31ece6d288791dcf7261af"
         },
         {
           "upstream_lines": "1127-1205",
-          "target_lines": "1088-1166",
+          "target_lines": "1089-1167",
           "sha256": "7f9774ecde677376a89218a7ef80c80cf58cf827d967a44f71754ee5e8b68a5a"
         },
         {
           "upstream_lines": "1210-1238",
-          "target_lines": "1167-1195",
+          "target_lines": "1168-1196",
           "sha256": "1df713adb9b38c7d24673c708ca8f43fa351d06f76e03ece152fc8f80a191edc"
         },
         {
           "upstream_lines": "1239-1285",
-          "target_lines": "1197-1243",
+          "target_lines": "1198-1244",
           "sha256": "f861b07c834d5ea40479135e41592ee1f3163a2691072c66a7f7b473458476ed"
         },
         {
           "upstream_lines": "1288-1294",
-          "target_lines": "1248-1254",
+          "target_lines": "1249-1255",
           "sha256": "27fd53fe905962bc96ffea56e1e3522a4d7c13daf93f0c98b524d088b1c39e37"
         },
         {
           "upstream_lines": "1296-1478",
-          "target_lines": "1256-1438",
+          "target_lines": "1257-1439",
           "sha256": "bcfa86d4a5ad6027556865eb8477bf419f23087e87c497136b8ff39a243e0205"
         },
         {
           "upstream_lines": "1480-1566",
-          "target_lines": "1439-1525",
+          "target_lines": "1440-1526",
           "sha256": "48026ad37eeeb1657de0c77e90370f12ea425d200c9d85dbeff5f216b02504a4"
         },
         {
           "upstream_lines": "1568-1601",
-          "target_lines": "1526-1559",
+          "target_lines": "1528-1561",
           "sha256": "6bff5c5f1642a4595c422f3cc84b5cee20717c3c2df099c77326bc5955c8ba6b"
         },
         {
           "upstream_lines": "1604-1610",
-          "target_lines": "1560-1566",
+          "target_lines": "1562-1568",
           "sha256": "ac3f08d1ba088652b1606294c993e5f96ebc9a652bbb5e3893f7a620473fed9c"
         },
         {
           "upstream_lines": "1612-1676",
-          "target_lines": "1567-1631",
+          "target_lines": "1569-1633",
           "sha256": "1855bdc3fe74ee0b65c64a00d31f144c2bd64515585ae0751166b90b8301445f"
         },
         {
           "upstream_lines": "1698-2701",
-          "target_lines": "1633-2636",
+          "target_lines": "1635-2638",
           "sha256": "bc8c34411f60ea96fd6f0edf0a8b3ab3cde203bc6bd5f8ee92d95965d1dc1212"
         },
         {
           "upstream_lines": "2703-2723",
-          "target_lines": "2638-2658",
+          "target_lines": "2640-2660",
           "sha256": "507f971bf6b0aac45b122fd878e9769276ef84bb44ef36a36377bf7c98cc65e8"
         },
         {
           "upstream_lines": "2725-2732",
-          "target_lines": "2659-2666",
+          "target_lines": "2661-2668",
           "sha256": "52c5af2041ca248800fec6f762c7e800937854b5edb780a60f98c77938be18fb"
         },
         {
           "upstream_lines": "2734-2767",
-          "target_lines": "2668-2701",
+          "target_lines": "2670-2703",
           "sha256": "66f47d9b846c57144f9c2f30112c63f19b733a371dae5e4d87e670852f0c8bb2"
         },
         {
           "upstream_lines": "2769-2772",
-          "target_lines": "2702-2705",
+          "target_lines": "2704-2707",
           "sha256": "9c4c2fa900963cb1d651305d15878d48fe3864cd4786436a092999c459270a1a"
         },
         {
           "upstream_lines": "2774-2778",
-          "target_lines": "2706-2710",
+          "target_lines": "2708-2712",
           "sha256": "200ed33e825e59663495d6d74366d8dafad01c614bf4aabe865e4c6bfee173d1"
         },
         {
           "upstream_lines": "2780-2813",
-          "target_lines": "2711-2744",
+          "target_lines": "2713-2746",
           "sha256": "88e59ccccee56637029b0ba239cf9df4b97e04e6c66606470176a0810e0e9ef9"
         },
         {
           "upstream_lines": "2816-2837",
-          "target_lines": "2745-2766",
+          "target_lines": "2747-2768",
           "sha256": "d813fe652c72c2ef2ec6a0372d8134f7b5bddea056ba228bfa54df46199c50f9"
         },
         {
           "upstream_lines": "2840-2906",
-          "target_lines": "2767-2833",
+          "target_lines": "2769-2835",
           "sha256": "d10b4e83a8fd8a86603fe07cfcf65ee0373609213aa415c93cd0cc01cec0af96"
         },
         {
           "upstream_lines": "2934-2976",
-          "target_lines": "2834-2876",
+          "target_lines": "2836-2878",
           "sha256": "e986af256e2eda8f0d59a58d0a0b7d8379cced9eadbd2728af6a9724c7104045"
         },
         {
           "upstream_lines": "2981-3008",
-          "target_lines": "2878-2905",
+          "target_lines": "2880-2907",
           "sha256": "4668bafd22f93b196fc6caf05a71dc51ef0eac89a0f36958707c077c70774856"
         },
         {
           "upstream_lines": "3014-3052",
-          "target_lines": "2906-2944",
+          "target_lines": "2908-2946",
           "sha256": "cd71e806375e437f0c1eee26d1ed8b0f7a3d9fe5c1b5462b19d4ec1b3881a088"
         },
         {
           "upstream_lines": "3054-3059",
-          "target_lines": "2946-2951",
+          "target_lines": "2948-2953",
           "sha256": "dd4664c601c2137cb8998150fbf034340adc0ea45ff7826256d08c9f9e5527bb"
         },
         {
           "upstream_lines": "3061-3140",
-          "target_lines": "2952-3031",
+          "target_lines": "2954-3033",
           "sha256": "e0691830302f20492a54c976d9c4d8c6cd779aa08e9b542096fe25a40353a4b9"
         },
         {
           "upstream_lines": "3151-3207",
-          "target_lines": "3033-3089",
+          "target_lines": "3035-3091",
           "sha256": "65f88d843d3e0917fdbdcb81ad492cbb651bc3326f09ac65ab5205de2cccd89c"
         },
         {
           "upstream_lines": "3212-3220",
-          "target_lines": "3093-3101",
+          "target_lines": "3095-3103",
           "sha256": "b2c905f32573710a88a2ad7e5d48c23890c43e33b2a4f80d2efbffcd24b44096"
         },
         {
           "upstream_lines": "3230-3247",
-          "target_lines": "3103-3120",
+          "target_lines": "3105-3122",
           "sha256": "ee148000c8414c260d239c9502b6d31af2dffb451823f5ed2b2d68cc363b7d77"
         },
         {
           "upstream_lines": "3276-3301",
-          "target_lines": "3122-3147",
+          "target_lines": "3124-3149",
           "sha256": "25e65b893e8313120e86f8d84b39c8b90153ebbfabc9e547584c6dfbb6e584b1"
         },
         {
           "upstream_lines": "3349-3359",
-          "target_lines": "3152-3162",
+          "target_lines": "3154-3164",
           "sha256": "14351175de80cd327b648a25374ddc70ef61a700ac1688de39135993bfc19f8d"
         },
         {
           "upstream_lines": "3362-3376",
-          "target_lines": "3166-3180",
+          "target_lines": "3168-3182",
           "sha256": "1031aab49d85592afabedc671e3e044f701586c848518b4207e6ba4a3b925641"
         },
         {
           "upstream_lines": "3378-3399",
-          "target_lines": "3182-3203",
+          "target_lines": "3184-3205",
           "sha256": "44acb901b6538a1015bd6de126c412cd53dc0cb0c1a9f42153beac9ea001c3cb"
         },
         {
           "upstream_lines": "3403-3405",
-          "target_lines": "3205-3207",
+          "target_lines": "3207-3209",
           "sha256": "7a28c672a4119980ef8da9a489dbb6f7c5c25b7355fea12cb74ecfea84dd9b08"
         },
         {
           "upstream_lines": "3410-3557",
-          "target_lines": "3208-3355",
+          "target_lines": "3210-3357",
           "sha256": "860df9da4f032399c65019659cd1781382feed24bd9814e9fc89b09ca9e8e9ca"
         },
         {
           "upstream_lines": "3562-3844",
-          "target_lines": "3356-3638",
+          "target_lines": "3358-3640",
           "sha256": "93f6ff52560c6030fb02c614a365affeb872d36903eb04533c5180556c54d439"
         },
         {
           "upstream_lines": "3849-3893",
-          "target_lines": "3639-3683",
+          "target_lines": "3641-3685",
           "sha256": "54d53aaa75d67b8d3edfad5270c0ead48c63ae9ecb7870cb151d4cb0e330b8a7"
         },
         {
           "upstream_lines": "3895-4242",
-          "target_lines": "3684-4031",
+          "target_lines": "3686-4033",
           "sha256": "d0d3be33e8eca0af478a0d91288370c3658634e4c04476c6d2fe5f1522862d56"
         },
         {
           "upstream_lines": "4320-4333",
-          "target_lines": "4032-4045",
+          "target_lines": "4034-4047",
           "sha256": "c4c76a635dbdc14db07241627e45450f8b2f69c1bfac0a0a692656d45654689a"
         },
         {
           "upstream_lines": "4350-4396",
-          "target_lines": "4047-4093",
+          "target_lines": "4049-4095",
           "sha256": "b69d64e65c3b092481de85975180f61b559e861274463776adf43e628ad7a0fd"
         },
         {
           "upstream_lines": "4484-4498",
-          "target_lines": "4095-4109",
+          "target_lines": "4097-4111",
           "sha256": "32a96b4e83a9350eae12acccbe5bb4b81f994a20de25274212370a5fa97f51ba"
         },
         {
           "upstream_lines": "4515-4621",
-          "target_lines": "4111-4217",
+          "target_lines": "4113-4219",
           "sha256": "25153dd4c26fb621414a434a8092229297ac829a3f3ccb05010a33056a51debc"
         },
         {
           "upstream_lines": "4626-4974",
-          "target_lines": "4218-4566",
+          "target_lines": "4220-4568",
           "sha256": "850a3fc823af85f7ddd2d16892244e7407488b7ced556152e15624df6060f531"
         },
         {
           "upstream_lines": "4976-4985",
-          "target_lines": "4567-4576",
+          "target_lines": "4569-4578",
           "sha256": "4555aea3160b0d3936a4006f538e9b75494b25892e6380baa39dd794dd0ff063"
         },
         {
           "upstream_lines": "4987-5099",
-          "target_lines": "4577-4689",
+          "target_lines": "4579-4691",
           "sha256": "137d313390fcd5342e0668e1dd942af4ff4448f40a8e12ebcb64d1936fc7c2c2"
         },
         {
           "upstream_lines": "5120-5161",
-          "target_lines": "4690-4731",
+          "target_lines": "4692-4733",
           "sha256": "7265cd4fc81a58dfb11a5ac310fbb8ee6db575f83d66c94a5faa286598960633"
         },
         {
           "upstream_lines": "5164-5708",
-          "target_lines": "4732-5276",
+          "target_lines": "4734-5278",
           "sha256": "31a06f7e6efd348ffcb307fb5d20b87694515cef82ccf50a8debacef55e50bbc"
         },
         {
           "upstream_lines": "5728-5748",
-          "target_lines": "5277-5297",
+          "target_lines": "5279-5299",
           "sha256": "cbc2f9d4bd9c5e6c4e0014d5ad21796dca14496f931bd6b9d206749f72cd059f"
         },
         {
           "upstream_lines": "5752-5764",
-          "target_lines": "5299-5311",
+          "target_lines": "5301-5313",
           "sha256": "e2a46d170b0a8842624f6635946bacca61a802e891a5f26d1033b33be235a81d"
         },
         {
           "upstream_lines": "5771-5774",
-          "target_lines": "5312-5315",
+          "target_lines": "5314-5317",
           "sha256": "ded4ced177cc481618bb58d6ec78ae8065aed25ea408d2f6df6f7a60ce5d69f5"
         },
         {
           "upstream_lines": "5778-5782",
-          "target_lines": "5316-5320",
+          "target_lines": "5318-5322",
           "sha256": "783db53e5a55e036b04f4fbc880de06bc4b8b8d83b9e6a24367ff1098c83a23b"
         },
         {
           "upstream_lines": "5786-5832",
-          "target_lines": "5321-5367",
+          "target_lines": "5323-5369",
           "sha256": "c72d2e46996e6fcf9d51a901d949993f7547d1717235a53e406bc0fba1a85f13"
         },
         {
           "upstream_lines": "5836-5952",
-          "target_lines": "5368-5484",
+          "target_lines": "5370-5486",
           "sha256": "1124ab2c41736c7bfc4d634ce4babb3526872db44903b1aa41920be9af8cc749"
         },
         {
           "upstream_lines": "5986-6036",
-          "target_lines": "5487-5537",
+          "target_lines": "5489-5539",
           "sha256": "1ae20e46a096653b7ad80653b60696173db69612f92ec9510b93a8385b0f32ef"
         },
         {
           "upstream_lines": "6117-6307",
-          "target_lines": "5539-5729",
+          "target_lines": "5541-5731",
           "sha256": "cfb16e32c45b6c232c0e0f630c29007a0240aa583955e3d8c9cd6f45f89b4a9b"
         },
         {
           "upstream_lines": "8702-8705",
-          "target_lines": "5730-5733",
+          "target_lines": "5732-5735",
           "sha256": "ffe9b1b93f2715f929aaf84b4a59919036b4ff2b4e2a0060ad241ed17ea4dccf"
         },
         {
           "upstream_lines": "6370-6473",
-          "target_lines": "5734-5837",
+          "target_lines": "5736-5839",
           "sha256": "87d5b364ba990e0a56582ab3d53af49c196779274230514527bd67185de67e74"
         },
         {
           "upstream_lines": "6508-6797",
-          "target_lines": "5839-6128",
+          "target_lines": "5841-6130",
           "sha256": "7ed36ca835a4aad0b1dcd6e646bb6c79e450aeb224a85ad2e0aafea688443aee"
         },
         {
           "upstream_lines": "6804-6809",
-          "target_lines": "6130-6135",
+          "target_lines": "6132-6137",
           "sha256": "246f0d777214849f33e401bdf589fe6a410f430f5f05a4dffd0f05cdfa7566d2"
         },
         {
           "upstream_lines": "6819-6833",
-          "target_lines": "6139-6153",
+          "target_lines": "6141-6155",
           "sha256": "adb56ce65d738f1d4187e392743fc82767778ea44a08c52cc284354f847cd022"
         },
         {
           "upstream_lines": "6837-6877",
-          "target_lines": "6154-6194",
+          "target_lines": "6156-6196",
           "sha256": "ff703d76f15032222d802f499922bcec8e679f506eff1818b4a20d6ae2ced698"
         },
         {
           "upstream_lines": "6880-6908",
-          "target_lines": "6195-6223",
+          "target_lines": "6197-6225",
           "sha256": "5e433e38642f74f0ce2a989d860f5ddd956f733eb1dd8fad929e80ee81d2ab25"
         },
         {
           "upstream_lines": "6910-6936",
-          "target_lines": "6225-6251",
+          "target_lines": "6227-6253",
           "sha256": "d6ac075157d85b68a585164ffd230579e488618ecb470200a9e1d82b2b2db2a9"
         },
         {
           "upstream_lines": "6946-6960",
-          "target_lines": "6254-6268",
+          "target_lines": "6256-6270",
           "sha256": "5f5016e1e1a433604b3b2f26d666501ee693d9a495f0388e8cd2a315e7b0e86a"
         },
         {
           "upstream_lines": "6965-6969",
-          "target_lines": "6269-6273",
+          "target_lines": "6271-6275",
           "sha256": "349a5facef72056173f1b161a811922f1d73cf29cdb0e2ab1ed1909c4ca48d95"
         },
         {
           "upstream_lines": "6971-6977",
-          "target_lines": "6274-6280",
+          "target_lines": "6276-6282",
           "sha256": "84e117a8aaf2f2460a0975c6f4d313dbb2f731311f4a182312c77401a7dd0fe8"
         },
         {
           "upstream_lines": "6982-7095",
-          "target_lines": "6281-6394",
+          "target_lines": "6283-6396",
           "sha256": "195a48197031ff0114a49b9010bede4960f663a97b7587967898c6df7d3262fc"
         },
         {
           "upstream_lines": "7097-7171",
-          "target_lines": "6395-6469",
+          "target_lines": "6397-6471",
           "sha256": "d43ee14e17240e6da9e545d12b538be81407a99e6eb6d82f078b368b7feb6dbb"
         },
         {
           "upstream_lines": "7175-7267",
-          "target_lines": "6470-6562",
+          "target_lines": "6472-6564",
           "sha256": "1da0a0b2addf8fb96efeccb06e8b2a922d1c039126b5ba268f4eabb59ab1f35c"
         },
         {
           "upstream_lines": "7269-7285",
-          "target_lines": "6563-6579",
+          "target_lines": "6565-6581",
           "sha256": "e4625064c45454a86c9442288e4641d172c3ff21417f5de4df288286a92fdf96"
         },
         {
           "upstream_lines": "7292-7306",
-          "target_lines": "6580-6594",
+          "target_lines": "6582-6596",
           "sha256": "cb906e6f28d77f4cb12bba57b31906d3f989e6012b5c3716781d19cd18f3c549"
         },
         {
           "upstream_lines": "7307-7311",
-          "target_lines": "6596-6600",
+          "target_lines": "6598-6602",
           "sha256": "5593b2640ad3ccd603e052024a6b74737e934cb54e75e3b69ac3cf3a081d01f3"
         },
         {
           "upstream_lines": "6001-6003",
-          "target_lines": "6680-6682",
+          "target_lines": "6682-6684",
           "sha256": "4c2ea186b62b05c7edca9dec38d7e515027ca46c33633aabbebf46dbd1e76828"
         },
         {
           "upstream_lines": "7310-7589",
-          "target_lines": "6767-7046",
+          "target_lines": "6769-7048",
           "sha256": "c0ef1f75802b5eee3b869e0c43ff486301e26598e829face02f137ca236d2360"
         },
         {
           "upstream_lines": "7605-7843",
-          "target_lines": "7047-7285",
+          "target_lines": "7049-7287",
           "sha256": "17ddb78da503b3d8a69af23b2b0f50d38025dafafc4da416569567c2bd36a110"
         },
         {
           "upstream_lines": "7847-8012",
-          "target_lines": "7287-7452",
+          "target_lines": "7289-7454",
           "sha256": "8aebc2ec5131bd323412b9f8f0ecfd177887925e355bda995ba5a7d256fe83ba"
         },
         {
           "upstream_lines": "8041-8060",
-          "target_lines": "7453-7472",
+          "target_lines": "7455-7474",
           "sha256": "57b2b2dcf5d20f8f9e8dbf63c03dd8f43d9689c23aefa179cf2ac4bf27e367d3"
         },
         {
           "upstream_lines": "8123-8709",
-          "target_lines": "7477-8063",
+          "target_lines": "7479-8065",
           "sha256": "58980d8e0e84e9c2eb2400b85ac4b53c3c4bcc98d4529aabb5b96a52396e4451"
         },
         {
           "upstream_lines": "8726-9093",
-          "target_lines": "8068-8435",
+          "target_lines": "8070-8437",
           "sha256": "0b22e4bbfc9dfeaca701f1f9b6f4192b5a30916ff06972b96547d2cfe9fd9d51"
         },
         {
           "upstream_lines": "9102-9143",
-          "target_lines": "8436-8477",
+          "target_lines": "8438-8479",
           "sha256": "15eba7cfb214bc246101ab6cb7e5e3fb1107e99dc4231124af1a18766dab188b"
         },
         {
           "upstream_lines": "9386-9409",
-          "target_lines": "8481-8504",
+          "target_lines": "8483-8506",
           "sha256": "e8e2f62caf996b979fce429148986000923f071b8fadb41d8e105334f8daac42"
         },
         {
           "upstream_lines": "9415-9537",
-          "target_lines": "8505-8627",
+          "target_lines": "8507-8629",
           "sha256": "0ac24e5e639a3d4a07578134de3bbbea159923c7f274586e76973e1dea775b38"
         }
       ]
@@ -24693,7 +24693,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "e98a84a68c4bc44687d0fa2d268951b4eb2dec47ed55cfeef6ff886f7b0dbdc3"
+      "eve_sha256": "da1cf2901cea3970201677aa5b96070acaae9e5c9c46b60aa26821579ff5d160"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminBannersFragment.java",
@@ -24701,7 +24701,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "bb0b2ca96ce11086d6b93889faffcba7d595b4028c50c19bf7a208e1b18a9fd1"
+      "eve_sha256": "483a8d730e238f36981c9c7e3b4dc28b867193e4a2ed3d0d56ae7244e26dc103"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminBroadcastsFragment.java",
@@ -24749,7 +24749,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
-      "eve_sha256": "16c156d6b94ae791105c79bab4dd3f75f702fe386a5b7f0ecee32ccab523f253"
+      "eve_sha256": "f33c2b390fb65a04f0c885bebf319af08bf4132172d0aa09640d740430a08211"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminContentRepository.java",
@@ -24757,7 +24757,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
-      "eve_sha256": "1b88357ff8e4d4c48f285ff1fee7d99818d9810632b19fc90b6c04ab021c8e06"
+      "eve_sha256": "7e91e92b6fc468e41a7bd27822f31e3d4d49f301aecea16c32dc9af915181435"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminControlCenterActivity.java",
@@ -24765,7 +24765,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "cb38b01ca18659c161bb67b941b1ac043995a07c261a6f3b2d601ea2ae06cde5"
+      "eve_sha256": "ed5460fd62abd26b4cfdc9e7115ddc5e4840c3e88d7ff50c727cf1fdcb757998"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminCrashReportsFragment.java",
@@ -24957,7 +24957,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
-      "eve_sha256": "3a5d3c162f25c330aac00202c75eedf4638aea4e13ca8fec9d0cce1c27cdfd28"
+      "eve_sha256": "afa84e8e912a0ac87a11639bd3983a0aa907367036071df34ef3aa40514bdedb"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminModerationInboxFragment.java",
@@ -25061,7 +25061,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
-      "eve_sha256": "478413cf1573ca5ccc791a8ef296b3e397e20ae511c769751ec5c29ff51923a5"
+      "eve_sha256": "98bdf0cac48ea1165b9adc9adaa774edf812ed3bd5717aaae54fc56e35f768e6"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminRevenueModels.java",
@@ -25085,7 +25085,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "19d700cb0d6b1339894147c58c1c6e48d0b0cf2311e6fb1aa035a03c20bdbedc"
+      "eve_sha256": "0a1f970731f34a97afc3f4c1f6152f53b2814e8d7a8b39c9a2cd2ab47d0aff57"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminRolesFragment.java",
@@ -25168,6 +25168,14 @@
       "eve_sha256": "06ce71d45993b9422c219f4c0540488961e190df691b6fdbdf1216374d9c08eb"
     },
     {
+      "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveBannerCropFragment.java",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "mode": "COMPOSED",
+      "reason": "EVE-authored UI component extending Telegram native UI primitives",
+      "eve_sha256": "a08100a6ac64a5acfe38d20b94ea55d909115d7c8643f581c6253de51c32727f"
+    },
+    {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveErrorReporter.java",
       "upstream_path": null,
       "upstream_sha256": null,
@@ -25221,7 +25229,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
-      "eve_sha256": "fd0f3bbebc955cc303f5603593d2db74771d686c3785a430f734b161c644f55d"
+      "eve_sha256": "b0cc3700fec8d2cc799f8c06c22912e137b4728b6106b845376e2f7350eed9f5"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/auth/EveMaintenanceFragment.java",
@@ -25246,6 +25254,38 @@
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
       "eve_sha256": "950fce8b238985ced03e053823b6387c25e73fca61e921276d1c397486b0644d"
+    },
+    {
+      "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/exams/EveBannerActionRouter.java",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "mode": "COMPOSED",
+      "reason": "EVE-authored UI component extending Telegram native UI primitives",
+      "eve_sha256": "38ab5a449bd824c98095543da0fd806877c26a4291bdae0cc176e4e90197ac43"
+    },
+    {
+      "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/exams/EveBannerCardRenderer.java",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "mode": "COMPOSED",
+      "reason": "EVE-authored UI component extending Telegram native UI primitives",
+      "eve_sha256": "b2d8020707414cc760648347407fe1876a43d49e3b4974fd694f2e0343e29c8d"
+    },
+    {
+      "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/exams/EveBannerPopupController.java",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "mode": "COMPOSED",
+      "reason": "EVE-authored UI component extending Telegram native UI primitives",
+      "eve_sha256": "948b32510171538c9f57011a843775a4519d4f785669dcc0ae5a22d809838b46"
+    },
+    {
+      "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/exams/EveBannerSessionTracker.java",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "mode": "COMPOSED",
+      "reason": "EVE-authored UI component extending Telegram native UI primitives",
+      "eve_sha256": "d8ece3579edbfbf9f3b9e051fae11cba0c796bbf436853b3b8df3b1cc81c7f6f"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/exams/EveExamChatRowCell.java",
@@ -25277,7 +25317,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
-      "eve_sha256": "718632601f1294263f00e3a37a1d8bf8489ec881c37ce543ea54b7c48c4770a2"
+      "eve_sha256": "827c119cb2f33c1916da474b4447d8a411b8cb187b6b23076f911a8bbf6d37a1"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/exams/EveExamTestsFragment.java",
@@ -25285,7 +25325,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "cc3e18f0a274d652f600fe0756abbe320d37f35678f22e1c64d855ef35c55490"
+      "eve_sha256": "f37d037b9885c4297fc7dd519a505510a7ccf9e1e72e837ca02489695b526fe9"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/exams/EveHomeBannerCarouselView.java",
@@ -25293,7 +25333,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "857a75cf2ad7b02f93e15ba6c95a723261615d91b6567bd69952272c7fe5ecb3"
+      "eve_sha256": "26f7f1d7496229aff9149674617aa30962d2ec243e17f7788adc19a04328ea4f"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/exams/EveLeaderboardFragment.java",
@@ -25357,7 +25397,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "81bc0ba9d6eafe7b4d2d1dfc673034cc8aa3df53ec5b96ed80dfa870dcc9a3ad"
+      "eve_sha256": "99f76ab9c1c60254eb68ab2afe1b60d3eb5421da9c0482361263d9c2fac4a1ed"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/exams/EveTestPlayerFragment.java",
@@ -25493,7 +25533,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
-      "eve_sha256": "6042a4aff226684d304d796d8d271a58a1ad9137e6909176400ae009b0c064be"
+      "eve_sha256": "90d6219f48598ca8fdca66ecea1fe3aec95f247de5fa1e966b602f57a0d1812b"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/iv/BlockRow.java",

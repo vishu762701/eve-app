@@ -793,7 +793,10 @@ public class DialogsAdapter extends RecyclerListView.SelectionAdapter implements
                         ViewGroup.LayoutParams.WRAP_CONTENT
                 ));
                 if (parentFragment != null) {
-                    parentFragment.registerEveBannerCarouselView((org.telegram.ui.eve.exams.EveHomeBannerCarouselView) view);
+                    org.telegram.ui.eve.exams.EveHomeBannerCarouselView carouselView =
+                            (org.telegram.ui.eve.exams.EveHomeBannerCarouselView) view;
+                    carouselView.setHostFragment(parentFragment);
+                    parentFragment.registerEveBannerCarouselView(carouselView);
                 }
                 break;
             case VIEW_TYPE_FORWARD_TO_STORIES_CELL:

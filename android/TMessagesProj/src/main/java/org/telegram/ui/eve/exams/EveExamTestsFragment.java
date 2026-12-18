@@ -94,6 +94,7 @@ public class EveExamTestsFragment extends BaseFragment {
     public static final int TEST_FILTER_PYQ = 3;
 
     private static final int ID_LEADERBOARD_PREVIEW = 150;
+    private static final int ID_EXAM_BANNER_SLOT = 151;
     private static final int ID_RETRY = 200;
     private static final int BASE_TEST_ID = 100_000;
 
@@ -109,6 +110,9 @@ public class EveExamTestsFragment extends BaseFragment {
     private EveAdminUiChrome.PinnedTabs pinnedTabs;
     @Nullable
     private EveAdminUiChrome.AvatarHeaderHandle avatarHeader;
+    @Nullable
+    private EveHomeBannerCarouselView examBannerCarousel;
+    private List<org.telegram.ui.eve.admin.EveAdminModels.BannerItem> examBanners = Collections.emptyList();
     private List<EveExamModels.GeneratedTestSummary> tests = Collections.emptyList();
     private final List<EveExamModels.GeneratedTestSummary> liveTests = new ArrayList<>();
     private final List<EveExamModels.GeneratedTestSummary> filteredTests = new ArrayList<>();
@@ -479,6 +483,12 @@ public class EveExamTestsFragment extends BaseFragment {
         chrome.setClipListBelowHeader(true);
         listView = setupChrome.listView;
         chatRoot = setupChrome.rootView;
+        examBannerCarousel = new EveHomeBannerCarouselView(context, getResourceProvider());
+        examBannerCarousel.setHostFragment(this);
+        examBannerCarousel.setLayoutParams(new androidx.recyclerview.widget.RecyclerView.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT));
+        refreshExamBanners(false);
         pinnedTabs = EveAdminUiChrome.attachPinnedTabs(
                 context,
                 chrome,
@@ -636,10 +646,17 @@ public class EveExamTestsFragment extends BaseFragment {
         super.onResume();
         applyCleanTheme();
         autoSync.onResume();
+        if (examBannerCarousel != null) {
+            refreshExamBanners(false);
+            examBannerCarousel.onResumeCarousel();
+        }
     }
 
     @Override
     public void onPause() {
+        if (examBannerCarousel != null) {
+            examBannerCarousel.onPauseCarousel();
+        }
         autoSync.onPause();
         super.onPause();
     }
@@ -649,8 +666,30 @@ public class EveExamTestsFragment extends BaseFragment {
         destroyed = true;
         initialRefreshGate.cancel();
         autoSync.destroy();
+        if (examBannerCarousel != null) {
+            examBannerCarousel.releaseCarousel();
+        }
         EveAdminUiChrome.destroyEmojiFields(fragmentView);
         super.onFragmentDestroy();
+    }
+
+    private void refreshExamBanners(boolean forceRefresh) {
+        if (destroyed || exam == null) return;
+        EveExamRepository repo = EveExamRepository.getInstance();
+        examBanners = repo.getCachedBannersForPlacement(org.telegram.ui.eve.admin.EveAdminModels.BannerItem.PLACEMENT_EXAM, exam.id);
+        if (examBannerCarousel != null) {
+            examBannerCarousel.setBanners(examBanners);
+        }
+        repo.loadActiveBanners(forceRefresh, (ignored, err) -> {
+            if (destroyed || exam == null) return;
+            java.util.List<org.telegram.ui.eve.admin.EveAdminModels.BannerItem> latest =
+                    repo.getCachedBannersForPlacement(org.telegram.ui.eve.admin.EveAdminModels.BannerItem.PLACEMENT_EXAM, exam.id);
+            examBanners = latest;
+            if (examBannerCarousel != null) {
+                examBannerCarousel.setBanners(latest);
+            }
+            updateList();
+        });
     }
 
     private void loadAll() {
@@ -961,6 +1000,9 @@ public class EveExamTestsFragment extends BaseFragment {
             return;
         }
         items.add(UItem.asSpace(dp(2)));
+        if (examBannerCarousel != null && !examBanners.isEmpty() && !EveExamRepository.getInstance().areBannersDisabled()) {
+            items.add(UItem.asCustom(ID_EXAM_BANNER_SLOT, examBannerCarousel));
+        }
 
         if (loading && tests.isEmpty()) {
             for (int i = 0; i < 6; i++) {
