@@ -135,6 +135,8 @@ public final class EveAdminModels {
         public final long deletedAtMs;
         public final MarkingRules markingRules;
         public final List<ExamSectionItem> sections;
+        public final String customPromptNotes;
+        public final String difficultyMode;
 
         public AdminExamItem(
                 String id,
@@ -580,7 +582,7 @@ public final class EveAdminModels {
                     officialSyllabusUrl, syllabusHash, syllabusCheckedAtMs,
                     -1, -1, -1, "free", 0, "", true, true, true, true,
                     cutoffs != null && !cutoffs.isEmpty() ? "manual" : "off", 0, null, 30, 0L,
-                    null, null);
+                    null, null, "");
         }
 
         public AdminExamItem(
@@ -648,6 +650,89 @@ public final class EveAdminModels {
                 long deletedAtMs,
                 @Nullable MarkingRules markingRules,
                 @Nullable List<ExamSectionItem> sections) {
+            this(id, examName, category, timeLimitMinutes, questionCount, testNumber,
+                    negativeMarkingText, publishMode, generationPrompt, parentExamId,
+                    syllabusFileName, syllabusUrl, imageUrl, avatarUrl, avatarEmoji, avatarColor,
+                    aiPrompt, aiLanguage, aiDifficulty, cutoffs, autoGenerationEnabled, autoGenTime,
+                    lastGeneratedDate, lastGenerationStatus, lastGenerationError, lastGenerationTimeMs,
+                    syllabusSizeBytes, syllabusUploadedAtMs, displayOrder, autoGenCount, leaderboardTheme,
+                    bankQuestionCount, easyEveryNTests, syllabusOutline, topicCount, topicAutoGenEnabled,
+                    topicQuestionsPerTest, topicTargetSetsPerTopic, topicDailyCount,
+                    consecutiveGenFailures, topicConsecutiveGenFailures,
+                    lastFullGeneratedDate, lastTopicGeneratedDate, lastManualGeneratedAtMs,
+                    officialSyllabusUrl, syllabusHash, syllabusCheckedAtMs,
+                    liveTestCount, totalTestCount, subExamCount, accessRule, freeMockLimit, targetExamDate,
+                    enableFullTests, enableTopicTests, enablePyqTests, enableLeaderboard,
+                    cutoffMode, officialCutoffYear, officialCutoffs, autoCutoffMinSample, deletedAtMs,
+                    markingRules, sections, "");
+        }
+
+        public AdminExamItem(
+                String id,
+                String examName,
+                String category,
+                int timeLimitMinutes,
+                int questionCount,
+                String testNumber,
+                String negativeMarkingText,
+                String publishMode,
+                String generationPrompt,
+                String parentExamId,
+                String syllabusFileName,
+                String syllabusUrl,
+                String imageUrl,
+                String avatarUrl,
+                String avatarEmoji,
+                int avatarColor,
+                String aiPrompt,
+                String aiLanguage,
+                String aiDifficulty,
+                Map<String, Double> cutoffs,
+                boolean autoGenerationEnabled,
+                String autoGenTime,
+                String lastGeneratedDate,
+                String lastGenerationStatus,
+                String lastGenerationError,
+                long lastGenerationTimeMs,
+                long syllabusSizeBytes,
+                long syllabusUploadedAtMs,
+                int displayOrder,
+                int autoGenCount,
+                org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme leaderboardTheme,
+                int bankQuestionCount,
+                int easyEveryNTests,
+                String syllabusOutline,
+                int topicCount,
+                boolean topicAutoGenEnabled,
+                int topicQuestionsPerTest,
+                int topicTargetSetsPerTopic,
+                int topicDailyCount,
+                int consecutiveGenFailures,
+                int topicConsecutiveGenFailures,
+                String lastFullGeneratedDate,
+                String lastTopicGeneratedDate,
+                long lastManualGeneratedAtMs,
+                String officialSyllabusUrl,
+                String syllabusHash,
+                long syllabusCheckedAtMs,
+                int liveTestCount,
+                int totalTestCount,
+                int subExamCount,
+                String accessRule,
+                int freeMockLimit,
+                String targetExamDate,
+                boolean enableFullTests,
+                boolean enableTopicTests,
+                boolean enablePyqTests,
+                boolean enableLeaderboard,
+                String cutoffMode,
+                int officialCutoffYear,
+                Map<String, Double> officialCutoffs,
+                int autoCutoffMinSample,
+                long deletedAtMs,
+                @Nullable MarkingRules markingRules,
+                @Nullable List<ExamSectionItem> sections,
+                @Nullable String customPromptNotes) {
             this.id = id != null ? id : "";
             this.examName = examName != null ? examName : "Untitled Exam";
             this.category = category != null && !category.isEmpty() ? category : "General";
@@ -728,6 +813,8 @@ public final class EveAdminModels {
             this.sections = sections != null && !sections.isEmpty()
                     ? Collections.unmodifiableList(new ArrayList<>(sections))
                     : Collections.emptyList();
+            this.customPromptNotes = customPromptNotes != null ? customPromptNotes.trim() : "";
+            this.difficultyMode = this.aiDifficulty;
         }
 
         private static String normalizeLanguage(String raw) {
@@ -739,7 +826,8 @@ public final class EveAdminModels {
         private static String normalizeDifficulty(String raw) {
             String val = raw != null ? raw.trim().toLowerCase(Locale.US) : "";
             if ("easy".equals(val) || "medium".equals(val) || "hard".equals(val)
-                    || "extra_hard".equals(val) || "mixed".equals(val) || "adaptive".equals(val)) return val;
+                    || "extra_hard".equals(val) || "mixed".equals(val) || "random".equals(val)
+                    || "adaptive".equals(val)) return val;
             return "mixed";
         }
 
@@ -811,7 +899,7 @@ public final class EveAdminModels {
                     liveTestCount, totalTestCount, subExamCount, accessRule, freeMockLimit, targetExamDate,
                     enableFullTests, enableTopicTests, enablePyqTests, enableLeaderboard,
                     cutoffMode, officialCutoffYear, officialCutoffs, autoCutoffMinSample, deletedAtMs,
-                    markingRules, sections);
+                    markingRules, sections, customPromptNotes);
         }
 
         public AdminExamItem withAvatar(String nextAvatarUrl, String nextAvatarEmoji, int nextAvatarColor) {
@@ -832,16 +920,32 @@ public final class EveAdminModels {
         }
 
         public AdminExamItem withAiSettings(String nextPrompt, String nextLanguage, String nextDifficulty, int nextEasyEveryNTests) {
+            return withAiSettings(nextPrompt, nextLanguage, nextDifficulty, nextEasyEveryNTests, customPromptNotes);
+        }
+
+        public AdminExamItem withAiSettings(
+                String nextPrompt,
+                String nextLanguage,
+                String nextDifficulty,
+                int nextEasyEveryNTests,
+                @Nullable String nextCustomPromptNotes) {
             String p = nextPrompt != null ? nextPrompt.trim() : "";
-            return rebuild(
+            String notes = nextCustomPromptNotes != null ? nextCustomPromptNotes.trim() : "";
+            return new AdminExamItem(
                     id, examName, category, timeLimitMinutes, questionCount, testNumber,
                     negativeMarkingText, publishMode, p, parentExamId,
                     syllabusFileName, syllabusUrl, imageUrl, avatarUrl, avatarEmoji, avatarColor,
                     p, nextLanguage, nextDifficulty, cutoffs, autoGenerationEnabled, autoGenTime,
-                    syllabusSizeBytes, syllabusUploadedAtMs, autoGenCount, leaderboardTheme,
-                    nextEasyEveryNTests, syllabusOutline, topicAutoGenEnabled, topicQuestionsPerTest,
-                    topicTargetSetsPerTopic, topicDailyCount, topicConsecutiveGenFailures,
-                    officialSyllabusUrl, syllabusHash, syllabusCheckedAtMs);
+                    lastGeneratedDate, lastGenerationStatus, lastGenerationError, lastGenerationTimeMs,
+                    syllabusSizeBytes, syllabusUploadedAtMs, displayOrder, autoGenCount, leaderboardTheme, bankQuestionCount,
+                    nextEasyEveryNTests, syllabusOutline, topicCount, topicAutoGenEnabled, topicQuestionsPerTest,
+                    topicTargetSetsPerTopic, topicDailyCount, consecutiveGenFailures, topicConsecutiveGenFailures,
+                    lastFullGeneratedDate, lastTopicGeneratedDate, lastManualGeneratedAtMs,
+                    officialSyllabusUrl, syllabusHash, syllabusCheckedAtMs,
+                    liveTestCount, totalTestCount, subExamCount, accessRule, freeMockLimit, targetExamDate,
+                    enableFullTests, enableTopicTests, enablePyqTests, enableLeaderboard,
+                    cutoffMode, officialCutoffYear, officialCutoffs, autoCutoffMinSample, deletedAtMs,
+                    markingRules, sections, notes);
         }
 
         public AdminExamItem withSyllabus(String nextUrl, String nextFileName, long nextSizeBytes, long nextUploadedAtMs) {
@@ -1033,7 +1137,7 @@ public final class EveAdminModels {
                     liveTestCount, totalTestCount, subExamCount, nextAccessRule, nextFreeMockLimit, nextTargetExamDate,
                     nextEnableFullTests, nextEnableTopicTests, nextEnablePyqTests, nextEnableLeaderboard,
                     nextCutoffMode, nextOfficialCutoffYear, nextOfficialCutoffs, nextAutoCutoffMinSample, deletedAtMs,
-                    nextMarkingRules, nextSections);
+                    nextMarkingRules, nextSections, customPromptNotes);
         }
 
         public boolean isFullAutoPaused() {
@@ -1620,6 +1724,12 @@ public final class EveAdminModels {
         public final String reviewStatus;
         public final String reviewNote;
         public final int timeLimitMinutes;
+        public final String difficulty;
+        public final String difficultyMode;
+        public final boolean hasCustomAvatar;
+        public final String avatarSource;
+        public final String validationStatus;
+        public final String validationReportJson;
 
         public AdminGeneratedTestItem(
                 String id,
@@ -1723,6 +1833,42 @@ public final class EveAdminModels {
                 String reviewStatus,
                 String reviewNote,
                 int timeLimitMinutes) {
+            this(id, examId, examName, testNumber, title, status, questionCount, generatedAtMs,
+                    validationError, avatarUrl, avatarEmoji, avatarColor, promptUsed, syllabusUsed,
+                    aiProvider, aiModel, topicId, topicTitle, testKind, cycleTag,
+                    reviewStatus, reviewNote, timeLimitMinutes, "", "", false, "default", "", "");
+        }
+
+        public AdminGeneratedTestItem(
+                String id,
+                String examId,
+                String examName,
+                String testNumber,
+                String title,
+                String status,
+                int questionCount,
+                long generatedAtMs,
+                String validationError,
+                String avatarUrl,
+                String avatarEmoji,
+                int avatarColor,
+                String promptUsed,
+                String syllabusUsed,
+                String aiProvider,
+                String aiModel,
+                String topicId,
+                String topicTitle,
+                String testKind,
+                String cycleTag,
+                String reviewStatus,
+                String reviewNote,
+                int timeLimitMinutes,
+                String difficulty,
+                String difficultyMode,
+                boolean hasCustomAvatar,
+                String avatarSource,
+                String validationStatus,
+                String validationReportJson) {
             this.id = id != null ? id : "";
             this.examId = examId != null ? examId : "";
             this.examName = examName != null ? examName : "";
@@ -1753,20 +1899,62 @@ public final class EveAdminModels {
             this.reviewStatus = reviewStatus != null ? reviewStatus.trim().toLowerCase(Locale.US) : "";
             this.reviewNote = reviewNote != null ? reviewNote.trim() : "";
             this.timeLimitMinutes = Math.max(0, timeLimitMinutes);
+            this.difficulty = difficulty != null ? difficulty.trim().toLowerCase(Locale.US) : "";
+            this.difficultyMode = difficultyMode != null ? difficultyMode.trim().toLowerCase(Locale.US) : "";
+            this.hasCustomAvatar = hasCustomAvatar;
+            this.avatarSource = avatarSource != null && !avatarSource.trim().isEmpty()
+                    ? avatarSource.trim().toLowerCase(Locale.US)
+                    : (hasCustomAvatar ? "test" : "default");
+            this.validationStatus = validationStatus != null ? validationStatus.trim().toLowerCase(Locale.US) : "";
+            this.validationReportJson = validationReportJson != null ? validationReportJson.trim() : "";
         }
 
         public AdminGeneratedTestItem withAvatar(String nextUrl, String nextEmoji, int nextColor) {
+            return withResolvedAvatar(nextUrl, nextEmoji, nextColor, true, "test");
+        }
+
+        public AdminGeneratedTestItem withResolvedAvatar(
+                String nextUrl,
+                String nextEmoji,
+                int nextColor,
+                boolean nextHasCustomAvatar,
+                String nextAvatarSource) {
             return new AdminGeneratedTestItem(id, examId, examName, testNumber, title, status, questionCount,
                     generatedAtMs, validationError, nextUrl, nextEmoji, nextColor,
                     promptUsed, syllabusUsed, aiProvider, aiModel, topicId, topicTitle, testKind, cycleTag,
-                    reviewStatus, reviewNote, timeLimitMinutes);
+                    reviewStatus, reviewNote, timeLimitMinutes,
+                    difficulty, difficultyMode, nextHasCustomAvatar, nextAvatarSource,
+                    validationStatus, validationReportJson);
         }
 
         public AdminGeneratedTestItem withTestKind(String nextKind, String nextTopicId, String nextTopicTitle) {
             return new AdminGeneratedTestItem(id, examId, examName, testNumber, title, status, questionCount,
                     generatedAtMs, validationError, avatarUrl, avatarEmoji, avatarColor,
                     promptUsed, syllabusUsed, aiProvider, aiModel, nextTopicId, nextTopicTitle, nextKind, cycleTag,
-                    reviewStatus, reviewNote, timeLimitMinutes);
+                    reviewStatus, reviewNote, timeLimitMinutes,
+                    difficulty, difficultyMode, hasCustomAvatar, avatarSource,
+                    validationStatus, validationReportJson);
+        }
+
+        public String getDifficultyDisplayLabel() {
+            return formatDifficultyLabel(difficulty);
+        }
+
+        public boolean isCleanForApproval() {
+            return "clean".equalsIgnoreCase(validationStatus) && validationError.isEmpty();
+        }
+
+        public String getValidationBadgeLabel() {
+            if (!validationError.isEmpty()) {
+                return "Needs Review";
+            }
+            if ("clean".equalsIgnoreCase(validationStatus)) {
+                return "Clean";
+            }
+            if ("warnings".equalsIgnoreCase(validationStatus)) {
+                return "Duplicates";
+            }
+            return "Needs Review";
         }
 
         public boolean needsReview() {
@@ -1999,19 +2187,27 @@ public final class EveAdminModels {
             this.questionCount = Math.max(0, questionCount);
             String d = difficultyOverride != null ? difficultyOverride.trim().toLowerCase(Locale.US) : "";
             this.difficultyOverride = ("easy".equals(d) || "medium".equals(d) || "hard".equals(d)
-                    || "extra_hard".equals(d) || "mixed".equals(d) || "adaptive".equals(d)) ? d : "";
+                    || "extra_hard".equals(d) || "mixed".equals(d) || "random".equals(d) || "adaptive".equals(d)) ? d : "";
             this.lastGeneratedAtMs = Math.max(0L, lastGeneratedAtMs);
         }
 
         public String getDifficultyDisplayLabel() {
-            if ("easy".equals(difficultyOverride)) return "Easy";
-            if ("medium".equals(difficultyOverride)) return "Medium";
-            if ("hard".equals(difficultyOverride)) return "Hard";
-            if ("extra_hard".equals(difficultyOverride)) return "Extra Hard";
-            if ("mixed".equals(difficultyOverride)) return "Mixed";
-            if ("adaptive".equals(difficultyOverride)) return "Adaptive";
-            return "Inherit";
+            String formatted = formatDifficultyLabel(difficultyOverride);
+            return !formatted.isEmpty() ? formatted : "Inherit";
         }
+    }
+
+    public static String formatDifficultyLabel(@Nullable String raw) {
+        if (raw == null) return "";
+        String d = raw.trim().toLowerCase(Locale.US);
+        if ("easy".equals(d)) return "Easy";
+        if ("medium".equals(d)) return "Medium";
+        if ("hard".equals(d)) return "Hard";
+        if ("extra_hard".equals(d)) return "Extreme";
+        if ("mixed".equals(d)) return "Mixed";
+        if ("random".equals(d)) return "Random";
+        if ("adaptive".equals(d)) return "Performance-Guided";
+        return "";
     }
 
     public static final class ExamHealthSummary {
@@ -2030,6 +2226,8 @@ public final class EveAdminModels {
         public final int topicConsecutiveFailures;
         public final boolean autoPaused;
         public final boolean topicAutoPaused;
+        public final long lastTestUploadAtMs;
+        public final int pendingReviewCount;
 
         public ExamHealthSummary(
                 String examId,
@@ -2047,6 +2245,30 @@ public final class EveAdminModels {
                 int topicConsecutiveFailures,
                 boolean autoPaused,
                 boolean topicAutoPaused) {
+            this(examId, bankSize, totalTopics, coveredTopics, topicCoveragePct,
+                    weakestTopicId, weakestTopicTitle, weakestTopicAvgPct, weakestTopicAttempts,
+                    nextFullRunAtMs, nextTopicRunAtMs, consecutiveFailures, topicConsecutiveFailures,
+                    autoPaused, topicAutoPaused, 0L, 0);
+        }
+
+        public ExamHealthSummary(
+                String examId,
+                int bankSize,
+                int totalTopics,
+                int coveredTopics,
+                int topicCoveragePct,
+                String weakestTopicId,
+                String weakestTopicTitle,
+                double weakestTopicAvgPct,
+                int weakestTopicAttempts,
+                long nextFullRunAtMs,
+                long nextTopicRunAtMs,
+                int consecutiveFailures,
+                int topicConsecutiveFailures,
+                boolean autoPaused,
+                boolean topicAutoPaused,
+                long lastTestUploadAtMs,
+                int pendingReviewCount) {
             this.examId = examId != null ? examId : "";
             this.bankSize = Math.max(0, bankSize);
             this.totalTopics = Math.max(0, totalTopics);
@@ -2062,6 +2284,8 @@ public final class EveAdminModels {
             this.topicConsecutiveFailures = Math.max(0, topicConsecutiveFailures);
             this.autoPaused = autoPaused;
             this.topicAutoPaused = topicAutoPaused;
+            this.lastTestUploadAtMs = Math.max(0L, lastTestUploadAtMs);
+            this.pendingReviewCount = Math.max(0, pendingReviewCount);
         }
     }
 
@@ -3985,25 +4209,93 @@ public final class EveAdminModels {
         public final String examId;
         public final String examName;
         public final String category;
+        public final String parentExamId;
+        public final String parentExamName;
         public final int attemptCount;
+        public final int uniqueUsers;
         public final double averageScore;
         public final double highestScore;
+        public final double avgNormalizedPct;
+        public final String declaredDifficulty;
 
         public ExamAnalyticsItem(String examId, String examName, int attemptCount, double averageScore, double highestScore) {
             this(examId, examName, "General", attemptCount, averageScore, highestScore);
         }
 
         public ExamAnalyticsItem(String examId, String examName, String category, int attemptCount, double averageScore, double highestScore) {
+            this(examId, examName, category, "", "", attemptCount, 0, averageScore, highestScore, 0.0, "");
+        }
+
+        public ExamAnalyticsItem(
+                String examId,
+                String examName,
+                String category,
+                String parentExamId,
+                String parentExamName,
+                int attemptCount,
+                int uniqueUsers,
+                double averageScore,
+                double highestScore,
+                double avgNormalizedPct,
+                String declaredDifficulty) {
             this.examId = examId != null ? examId : "";
             this.examName = examName != null ? examName : "";
             this.category = category != null && !category.trim().isEmpty() ? category.trim() : "General";
+            this.parentExamId = parentExamId != null ? parentExamId.trim() : "";
+            this.parentExamName = parentExamName != null ? parentExamName.trim() : "";
             this.attemptCount = attemptCount;
+            this.uniqueUsers = Math.max(0, uniqueUsers);
             this.averageScore = averageScore;
             this.highestScore = highestScore;
+            this.avgNormalizedPct = avgNormalizedPct;
+            this.declaredDifficulty = declaredDifficulty != null ? declaredDifficulty.trim().toLowerCase(Locale.US) : "";
+        }
+
+        public String getScopedDisplayName() {
+            if (!parentExamName.isEmpty() && !examName.isEmpty() && !parentExamName.equalsIgnoreCase(examName)) {
+                return parentExamName + " \u2022 " + examName;
+            }
+            return examName;
         }
 
         public static List<ExamAnalyticsItem> parseList(JSONArray arr) {
             return EveAdminSystemModels.parseExamAnalyticsList(arr);
+        }
+    }
+
+    public static final class ScopedExamAnalyticsBundle {
+        public final List<ExamAnalyticsItem> items;
+        public final String parentExamName;
+        public final int windowDays;
+        public final int sampleCount;
+        public final int attemptCount;
+        public final int uniqueUsers;
+        public final double avgNormalizedPct;
+        public final String declaredDifficulty;
+        public final String declaredDifficultyLabel;
+        public final String difficultyBreakdownText;
+
+        public ScopedExamAnalyticsBundle(
+                List<ExamAnalyticsItem> items,
+                String parentExamName,
+                int windowDays,
+                int sampleCount,
+                int attemptCount,
+                int uniqueUsers,
+                double avgNormalizedPct,
+                String declaredDifficulty,
+                String declaredDifficultyLabel,
+                String difficultyBreakdownText) {
+            this.items = items != null ? items : Collections.emptyList();
+            this.parentExamName = parentExamName != null ? parentExamName : "";
+            this.windowDays = Math.max(0, windowDays);
+            this.sampleCount = Math.max(0, sampleCount);
+            this.attemptCount = Math.max(0, attemptCount);
+            this.uniqueUsers = Math.max(0, uniqueUsers);
+            this.avgNormalizedPct = avgNormalizedPct;
+            this.declaredDifficulty = declaredDifficulty != null ? declaredDifficulty : "";
+            this.declaredDifficultyLabel = declaredDifficultyLabel != null ? declaredDifficultyLabel : "";
+            this.difficultyBreakdownText = difficultyBreakdownText != null ? difficultyBreakdownText : "";
         }
     }
 

@@ -382,6 +382,17 @@ public final class EveAdminExamsRepository {
             String aiLanguage,
             String aiDifficulty,
             @Nullable Integer easyEveryNTests) throws EveBackendClient.BackendException {
+        saveExamAiSettings(token, examId, aiPrompt, aiLanguage, aiDifficulty, easyEveryNTests, null);
+    }
+
+    public void saveExamAiSettings(
+            String token,
+            String examId,
+            String aiPrompt,
+            String aiLanguage,
+            String aiDifficulty,
+            @Nullable Integer easyEveryNTests,
+            @Nullable String customPromptNotes) throws EveBackendClient.BackendException {
         JSONObject payload = new JSONObject();
         try {
             String cleanPrompt = aiPrompt != null ? aiPrompt.trim() : "";
@@ -396,6 +407,9 @@ public final class EveAdminExamsRepository {
             if (easyEveryNTests != null) {
                 int val = easyEveryNTests.intValue();
                 payload.put("easyEveryNTests", (val >= 2 && val <= 10) ? val : 0);
+            }
+            if (customPromptNotes != null) {
+                payload.put("customPromptNotes", customPromptNotes.trim());
             }
         } catch (JSONException ignored) {
             // Literal JSON keys with primitive/String values cannot throw JSONException.
@@ -1035,6 +1049,26 @@ public final class EveAdminExamsRepository {
         JSONObject root = core.client.postJsonRoot("/api/generated-tests/bulk-status", token, payload);
         core.invalidateExamAndTestCaches(null);
         return root != null ? root.optInt("count", ids != null ? ids.size() : 0) : 0;
+    }
+
+    public int approveAllCleanGeneratedTests(
+            String token,
+            @Nullable String scopedExamId,
+            @Nullable List<String> candidateIds) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            if (scopedExamId != null && !scopedExamId.trim().isEmpty()) {
+                payload.put("examId", scopedExamId.trim());
+            }
+            if (candidateIds != null && !candidateIds.isEmpty()) {
+                JSONArray arr = new JSONArray();
+                for (String id : candidateIds) arr.put(id);
+                payload.put("ids", arr);
+            }
+        } catch (JSONException ignored) {}
+        JSONObject root = core.client.postJsonRoot("/api/generated-tests/approve-all-clean", token, payload);
+        core.invalidateExamAndTestCaches(scopedExamId);
+        return root != null ? root.optInt("count", 0) : 0;
     }
 
     @Nullable

@@ -1,8 +1,8 @@
 # EVE Project State
 
 ## Current Work Position
-**PACK 5A COMPLETE: EXAMS DIRECTORY, FULL-PARITY EXAM EDITOR, CENTRAL RATIONAL SCORING & OMR 5TH-OPTION ENGINE.**
-Zero `0 tests` SWR flash via SQL grouped counts, server Presets & 1-tap Bundles, exact BigInt scoring + frozen snapshots, `omr_fifth_option_*`, extensible cutoffs & honest Smart Auto Cutoff.
+**PACK 5B COMPLETE: EXAM DETAIL DE-BLOAT, RESOLVED DIFFICULTY ENGINE, AUTO-INHERITED EXAM DP, SCOPED EXAM INSIGHTS & CLEAN 3-TAB REVIEW QUEUE.**
+`0059_pack5b_difficulty_dp_validation_runs.sql` adds test difficulty/run/validation metadata + `generation_run_tokens`; canonical `Extreme`/`Random`/`Performance-Guided` engine (`generationRunId` locking + `< 5` attempt sample guard); `Test -> Leaf -> Parent -> Default` DP inheritance; parent/leaf scoped analytics via `exams.parent_exam_id` with raw attempt averaging; 3 extracted `EveAdminExamDetail*TabHelper` classes + `Setup Checklist`; Prompt Studio `Custom Prompt Notes`; and 3-tab Review Queue (`Pending | Approved | Rejected`) with overflow `Generation History` + server-verified `Approve All Clean`.
 
 ## A. Project Identity
 - Repo: https://github.com/vishu762701/eve-app (`main`). Pinned Telegram upstream: `21f7d109da6ab3506c9e9577f98c6a38771ab335`.
@@ -12,7 +12,16 @@ Zero `0 tests` SWR flash via SQL grouped counts, server Presets & 1-tap Bundles,
 - Live Worker: https://eve-backend.anyqueairdrop.workers.dev.
 
 ## B. Recent Phases
-- **Pack 5A: Exams Directory, Full-Parity Exam Editor, Central Scoring & OMR 5th-Option** (current `main` batch):
+- **Pack 5B: Exam Detail De-Bloat, Resolved Difficulty Engine, Auto-Inherited Exam DP, Scoped Insights & Clean Review Queue** (current `main` batch):
+  - Backend (`0059`, `difficultyEngine.ts`, `avatarInheritance.ts`, `analyticsScope.ts`, `eveMcpService.ts`, `mcpHandler.ts`, `generatedTests.ts`, `exams.ts`, `sync.ts`, `adminDashboard.ts`, `adminAnalytics.ts`, `adminExamsOverhaul.ts`, `questionBank.ts`, `telegramMiniApp.ts`, `script.ts`):
+    - Additive `0059_pack5b_difficulty_dp_validation_runs.sql` adding `difficulty`, `difficulty_mode`, `generation_run_id`, `prompt_fingerprint`, `validation_status`, `validation_report_json` + `generation_run_tokens`; canonical labels (`extra_hard -> Extreme`, `random -> Random`, `adaptive -> Performance-Guided`).
+    - `eve_get_exam_generation_context` issues deterministic `generationRunId` (`random` locked per run, `adaptive` `< 5` sample `"medium"` fallback) + returns `sections`, `markingRules`, `uncoveredTopics`, `weakTopics`, `hardestQuestions`, `difficultyPerformance`; `eve_upload_generated_test` rejects `"random"`/`"adaptive"`, validates section counts, persists validation reports.
+    - Admin & student `GET /api/generated-tests`, `/:id`, `/api/exams/:id/tests`, `/api/sync`, `DELETE /:id/avatar` resolve `Test -> Leaf -> Parent -> Default` (`hasCustomAvatar`, `avatarSource`).
+    - Analytics routes support `examId`, `includeChildren=1` (`exams.parent_exam_id` with escaped `LIKE`), `days` (`7`/`30`/`0`), raw parent attempt averaging, and `POST /api/generated-tests/approve-all-clean`.
+  - Android Admin & Student (`EveAdminModels`, `EveAdminExamDetail*TabHelper`, `EveAdminExamDetailFragment`, `EveAdminExamPromptFragment`, `EveAdminGeneratedTestsFragment`, `EveAdminExamAnalyticsFragment`, `EveAdminGeneratedTestsReviewFragment`, `EvePack5BTest`):
+    - Extracted 3 structural tab helpers (`Tests`, `Syllabus`, `Settings`), removed `ID_CHANGE_AVATAR` and `"Apply DP to All Mock Tests"`, moved `ID_ANIMATE_DP`/`ID_PLAYBACK_MODE` inside DP picker, enriched Health Card, renamed `"Setup Checklist"`.
+    - Prompt Studio added `Random`/`Performance-Guided`/`Extreme` + `Custom Prompt Notes` + read-only syllabus jump; Mock Tests added 1-word difficulty inline chips + `Override Test DP`/`Reset to Exam DP`; Insights replaced `UItem.asSlideView` with ActionBar time filter + `Parent • Sub-Exam` labels; Review Queue moved to 3 tabs + overflow `Generation History` + `Clean`/`Duplicates`/`Needs Review` chips + `Approve All Clean`.
+- **Pack 5A: Exams Directory, Full-Parity Exam Editor, Central Scoring & OMR 5th-Option** (prior `main` batch):
   - Backend (`0058`, `examScoring.ts`, `examPresets.ts`, `adminExamPresets.ts`, `exams.ts`, `attempts.ts`, `generatedTests.ts`, `leaderboard.ts`, `deletion.ts`, `sync.ts`):
     - SQL grouped counts (`liveTestCount`, `totalTestCount`, `subExamCount`, bank/topic counts) w/ tree rollup, `Cache-Control: no-store` on admin, `30s`+SWR student cache.
     - 29 seeded Rajasthan+India presets/bundles (`exam_presets`), atomic `subExams[] <= 10` (`db.batch()`), soft-delete/archive/restore, `409` block deleting attempted exams.

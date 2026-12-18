@@ -109,8 +109,20 @@ public final class EveTelegramAvatarPicker {
         this.imageUpdater.setEveHideBackgroundPicker(hideBackgroundPicker);
     }
 
+    public static final class ExtraSheetAction {
+        public final String label;
+        public final int iconRes;
+        public final Runnable onClick;
+
+        public ExtraSheetAction(@NonNull String label, int iconRes, @NonNull Runnable onClick) {
+            this.label = label;
+            this.iconRes = iconRes;
+            this.onClick = onClick;
+        }
+    }
+
     public void open(boolean hasExistingAvatar) {
-        open(hasExistingAvatar, null, 0, null);
+        open(hasExistingAvatar, (String) null, 0, null);
     }
 
     public void open(
@@ -118,16 +130,25 @@ public final class EveTelegramAvatarPicker {
             @Nullable String extraActionLabel,
             int extraActionIconRes,
             @Nullable Runnable onExtraAction) {
+        java.util.ArrayList<ExtraSheetAction> extras = new java.util.ArrayList<>();
+        if (extraActionLabel != null && !extraActionLabel.trim().isEmpty() && onExtraAction != null) {
+            extras.add(new ExtraSheetAction(extraActionLabel, extraActionIconRes, onExtraAction));
+        }
+        open(hasExistingAvatar, extras, null);
+    }
+
+    public void open(
+            boolean hasExistingAvatar,
+            @Nullable java.util.List<ExtraSheetAction> extraActions,
+            @Nullable String removeLabelOverride) {
         if (destroyed || parentFragment.getParentActivity() == null || parentFragment.getParentLayout() == null) {
             return;
         }
-        boolean hasExtra = extraActionLabel != null && !extraActionLabel.trim().isEmpty() && onExtraAction != null;
-        if (!hasExistingAvatar && !hasExtra) {
+        boolean hasExtras = extraActions != null && !extraActions.isEmpty();
+        if (!hasExistingAvatar && !hasExtras) {
             openImageUpdaterMenu();
             return;
         }
-        // Give a compact Telegram bottom sheet with Change Photo, optional secondary action
-        // (e.g. "Apply DP to All Mock Tests"), and Remove Photo when an avatar already exists.
         BottomSheet.Builder builder = new BottomSheet.Builder(parentFragment.getParentActivity(), false, parentFragment.getResourceProvider());
         builder.setTitle(LocaleController.getString(R.string.ChoosePhoto), true);
         java.util.ArrayList<CharSequence> labelList = new java.util.ArrayList<>();
@@ -136,15 +157,20 @@ public final class EveTelegramAvatarPicker {
         labelList.add(LocaleController.getString(R.string.ChooseFromGallery) + " / Camera");
         iconList.add(R.drawable.msg_photos);
         actionList.add(this::openImageUpdaterMenu);
-        if (hasExtra) {
-            labelList.add(extraActionLabel);
-            iconList.add(extraActionIconRes != 0 ? extraActionIconRes : R.drawable.msg_photos);
-            actionList.add(onExtraAction);
+        if (hasExtras) {
+            for (ExtraSheetAction extra : extraActions) {
+                if (extra == null || extra.label.trim().isEmpty() || extra.onClick == null) continue;
+                labelList.add(extra.label);
+                iconList.add(extra.iconRes != 0 ? extra.iconRes : R.drawable.msg_photos);
+                actionList.add(extra.onClick);
+            }
         }
         int deleteIndex = -1;
         if (hasExistingAvatar) {
             deleteIndex = labelList.size();
-            labelList.add(LocaleController.getString(R.string.DeletePhoto));
+            labelList.add(removeLabelOverride != null && !removeLabelOverride.trim().isEmpty()
+                    ? removeLabelOverride
+                    : LocaleController.getString(R.string.DeletePhoto));
             iconList.add(R.drawable.msg_delete);
             actionList.add(delegate::onAvatarRemoved);
         }

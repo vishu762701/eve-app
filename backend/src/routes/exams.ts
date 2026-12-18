@@ -28,6 +28,8 @@ import { normalizeDiscoveredTopics, normalizeTestKind, parseAndValidateQuestions
 import { GeneratedTestRow } from "../types";
 import { extractTextFromPdfBytes } from "../util/pdfText";
 import { filterVisibleExamsForStudents, isExamRowVisibleToStudents } from "../util/publishMode";
+import { loadExamAvatarMap, resolveTestAvatar } from "../util/avatarInheritance";
+import { VALID_EXAM_DIFFICULTIES } from "../util/difficultyEngine";
 import { computeStoredSyllabusHash, validateOfficialSyllabusUrl } from "../util/syllabusSync";
 import {
   AccessRule,
@@ -44,7 +46,7 @@ import {
 export { parseNegativeMarking };
 
 const VALID_AI_LANGUAGES = new Set(["english", "hindi", "bilingual"]);
-const VALID_AI_DIFFICULTIES = new Set(["easy", "medium", "hard", "extra_hard", "mixed", "adaptive"]);
+const VALID_AI_DIFFICULTIES = VALID_EXAM_DIFFICULTIES;
 
 export function parseEasyEveryNTests(raw: unknown): { provided: boolean; value: number; valid: boolean } {
   if (raw === undefined || raw === null || raw === "") {
@@ -412,6 +414,7 @@ export function mapExamRow(
       : {}),
     aiLanguage: normalizeAiLanguage(row.ai_language),
     aiDifficulty: normalizeAiDifficulty(row.ai_difficulty),
+    difficultyMode: normalizeAiDifficulty(row.ai_difficulty),
     imageUrl: row.image_url || "",
     avatarUrl: String(row.avatar_url || row.image_url || "").trim(),
     avatarEmoji: String(row.avatar_emoji || "").trim(),
@@ -578,6 +581,7 @@ examRoutes.get("/:id/tests", async (c) => {
   const allowFull = examRow.enable_full_tests === undefined || Boolean(examRow.enable_full_tests);
   const allowTopic = examRow.enable_topic_tests === undefined || Boolean(examRow.enable_topic_tests);
   const allowPyq = examRow.enable_pyq_tests === undefined || Boolean(examRow.enable_pyq_tests);
+  const examAvatarMap = await loadExamAvatarMap(db, [id]);
 
   const list = (results || [])
     .filter((r) => {
@@ -601,6 +605,7 @@ examRoutes.get("/:id/tests", async (c) => {
     }
     const topicId = String(r.topic_id || "").trim();
     const testKind = normalizeTestKind(r.test_kind, topicId);
+    const resolvedAvatar = resolveTestAvatar(r, examAvatarMap);
     return {
       validationError,
       id: r.id,
@@ -612,9 +617,17 @@ examRoutes.get("/:id/tests", async (c) => {
       status: r.status,
       questionCount: questionCount || 0,
       availableFrom: r.available_from || 0,
-      avatarUrl: String(r.avatar_url || "").trim(),
-      avatarEmoji: String(r.avatar_emoji || "").trim(),
-      avatarColor: typeof r.avatar_color === "number" ? r.avatar_color : null,
+      avatarUrl: resolvedAvatar.avatarUrl,
+      avatarEmoji: resolvedAvatar.avatarEmoji,
+      avatarColor: resolvedAvatar.avatarColor,
+      hasCustomAvatar: resolvedAvatar.hasCustomAvatar,
+      avatarSource: resolvedAvatar.avatarSource,
+      difficulty: String(r.difficulty || "").trim(),
+      difficultyMode: String(r.difficulty_mode || "").trim(),
+      generationRunId: String(r.generation_run_id || "").trim(),
+      promptFingerprint: String(r.prompt_fingerprint || "").trim(),
+      validationStatus: String(r.validation_status || "").trim(),
+      validationReportJson: String(r.validation_report_json || "").trim(),
       testKind,
       topicId,
       topicTitle: topicId ? (topicTitleMap.get(topicId) || "") : "",
@@ -670,6 +683,7 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
   if (effectivePrompt.length > 4000) {
     return c.json({ success: false, error: "AI prompt cannot exceed 4000 characters" }, 400);
   }
+  const customPromptNotes = String(body.customPromptNotes ?? body.custom_prompt_notes ?? "").trim().slice(0, 4000);
   let aiLanguage = "bilingual";
   if (body.aiLanguage !== undefined && body.aiLanguage !== null && String(body.aiLanguage).trim() !== "") {
     const lang = String(body.aiLanguage).trim().toLowerCase();
@@ -679,10 +693,11 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
     aiLanguage = lang;
   }
   let aiDifficulty = "mixed";
-  if (body.aiDifficulty !== undefined && body.aiDifficulty !== null && String(body.aiDifficulty).trim() !== "") {
-    const diff = String(body.aiDifficulty).trim().toLowerCase();
+  const rawDiffInput = body.aiDifficulty !== undefined ? body.aiDifficulty : body.difficultyMode;
+  if (rawDiffInput !== undefined && rawDiffInput !== null && String(rawDiffInput).trim() !== "") {
+    const diff = String(rawDiffInput).trim().toLowerCase();
     if (!VALID_AI_DIFFICULTIES.has(diff)) {
-      return c.json({ success: false, error: "aiDifficulty must be 'easy', 'medium', 'hard', 'extra_hard', 'mixed', or 'adaptive'" }, 400);
+      return c.json({ success: false, error: "aiDifficulty must be 'easy', 'medium', 'hard', 'extra_hard', 'mixed', 'random', or 'adaptive'" }, 400);
     }
     aiDifficulty = diff;
   }
@@ -1060,6 +1075,7 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
     ...(examCols.has("marking_rules_json") ? ["marking_rules_json"] : []),
     ...(examCols.has("sections_json") ? ["sections_json"] : []),
     ...(examCols.has("official_cutoffs_json") ? ["official_cutoffs_json"] : []),
+    ...(examCols.has("custom_prompt_notes") ? ["custom_prompt_notes"] : []),
   ];
   const insertVals: Array<string | number> = [
     id,
@@ -1106,6 +1122,7 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
     ...(examCols.has("marking_rules_json") ? [markingRulesJson] : []),
     ...(examCols.has("sections_json") ? [sectionsJson] : []),
     ...(examCols.has("official_cutoffs_json") ? [officialCutoffsJson] : []),
+    ...(examCols.has("custom_prompt_notes") ? [customPromptNotes] : []),
   ];
 
   const insertSql = `INSERT INTO exams (${insertCols.join(", ")}) VALUES (${insertCols.map(() => "?").join(", ")})`;
@@ -1157,6 +1174,7 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
       ...(examCols.has("marking_rules_json") ? [sub.markingRulesJson] : []),
       ...(examCols.has("sections_json") ? [sub.sectionsJson] : []),
       ...(examCols.has("official_cutoffs_json") ? [sub.officialCutoffsJson] : []),
+      ...(examCols.has("custom_prompt_notes") ? [customPromptNotes] : []),
     ];
     return db.prepare(insertSql).bind(...subVals);
   });
@@ -1558,11 +1576,22 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
     aiLanguage = body.aiLanguage.trim().toLowerCase();
   }
   let aiDifficulty = normalizeAiDifficulty(existing.ai_difficulty);
-  if (body.aiDifficulty !== undefined && body.aiDifficulty !== null) {
-    if (typeof body.aiDifficulty !== "string" || !VALID_AI_DIFFICULTIES.has(body.aiDifficulty.trim().toLowerCase())) {
-      return c.json({ success: false, error: "aiDifficulty must be 'easy', 'medium', 'hard', 'extra_hard', 'mixed', or 'adaptive'" }, 400);
+  const hasDifficultyUpdate = body.aiDifficulty !== undefined || body.difficultyMode !== undefined;
+  const rawPutDiff = body.aiDifficulty !== undefined ? body.aiDifficulty : body.difficultyMode;
+  if (rawPutDiff !== undefined && rawPutDiff !== null) {
+    if (typeof rawPutDiff !== "string" || !VALID_AI_DIFFICULTIES.has(rawPutDiff.trim().toLowerCase())) {
+      return c.json({ success: false, error: "aiDifficulty must be 'easy', 'medium', 'hard', 'extra_hard', 'mixed', 'random', or 'adaptive'" }, 400);
     }
-    aiDifficulty = body.aiDifficulty.trim().toLowerCase();
+    aiDifficulty = rawPutDiff.trim().toLowerCase();
+  }
+  const hasCustomPromptNotesUpdate = body.customPromptNotes !== undefined || body.custom_prompt_notes !== undefined;
+  let customPromptNotes = String(existing.custom_prompt_notes || "");
+  if (hasCustomPromptNotesUpdate) {
+    const rawNotes = body.customPromptNotes !== undefined ? body.customPromptNotes : body.custom_prompt_notes;
+    customPromptNotes = String(rawNotes ?? "").trim();
+    if (customPromptNotes.length > 4000) {
+      return c.json({ success: false, error: "customPromptNotes cannot exceed 4000 characters" }, 400);
+    }
   }
   const hasTopicAutoGenUpdate = body.topicAutoGenEnabled !== undefined || body.topic_auto_gen_enabled !== undefined;
   const topicAutoGenEnabled = hasTopicAutoGenUpdate
@@ -1678,8 +1707,9 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
   add("syllabus_file_name", syllabusFileName, body.syllabusFileName !== undefined);
   add("generation_prompt", generationPrompt, hasPromptUpdate);
   add("ai_prompt", aiPrompt, hasPromptUpdate && examCols.has("ai_prompt"));
+  add("custom_prompt_notes", customPromptNotes, hasCustomPromptNotesUpdate && examCols.has("custom_prompt_notes"));
   add("ai_language", aiLanguage, body.aiLanguage != null && examCols.has("ai_language"));
-  add("ai_difficulty", aiDifficulty, body.aiDifficulty != null && examCols.has("ai_difficulty"));
+  add("ai_difficulty", aiDifficulty, hasDifficultyUpdate && rawPutDiff != null && examCols.has("ai_difficulty"));
   add("negative_marking_text", negText, body.negativeMarkingText != null || hasMarkingRulesUpdate);
   add("negative_marking_value", negValue, body.negativeMarkingText != null || hasMarkingRulesUpdate);
   add("marking_rules_json", markingRulesJson, (hasMarkingRulesUpdate || body.negativeMarkingText !== undefined || body.questionCount !== undefined) && examCols.has("marking_rules_json"));

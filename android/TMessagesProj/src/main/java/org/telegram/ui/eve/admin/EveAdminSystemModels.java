@@ -255,12 +255,51 @@ public final class EveAdminSystemModels {
                     clean(o, "examId", ""),
                     clean(o, "examName", ""),
                     clean(o, "category", "General"),
+                    clean(o, "parentExamId", ""),
+                    clean(o, "parentExamName", ""),
                     o.optInt("attemptCount", 0),
+                    o.optInt("uniqueUsers", 0),
                     o.optDouble("averageScore", 0.0),
-                    o.optDouble("highestScore", 0.0)
+                    o.optDouble("highestScore", 0.0),
+                    o.optDouble("avgNormalizedPct", 0.0),
+                    clean(o, "declaredDifficulty", "")
             ));
         }
         return out;
+    }
+
+    public static EveAdminModels.ScopedExamAnalyticsBundle parseScopedExamAnalyticsBundle(JSONObject root) {
+        if (root == null) {
+            return new EveAdminModels.ScopedExamAnalyticsBundle(
+                    Collections.emptyList(), "", 0, 0, 0, 0, 0.0, "", "", "");
+        }
+        List<EveAdminModels.ExamAnalyticsItem> items = parseExamAnalyticsList(root.optJSONArray("data"));
+        JSONObject summary = root.optJSONObject("scopeSummary");
+        String parentName = clean(root, "parentExamName", summary != null ? clean(summary, "parentExamName", "") : "");
+        int windowDays = root.optInt("windowDays", summary != null ? summary.optInt("windowDays", 0) : 0);
+        int sampleCount = root.optInt("sampleCount", summary != null ? summary.optInt("sampleCount", 0) : 0);
+        int attemptCount = summary != null ? summary.optInt("attemptCount", sampleCount) : sampleCount;
+        int uniqueUsers = summary != null ? summary.optInt("uniqueUsers", 0) : 0;
+        double avgNorm = summary != null ? summary.optDouble("avgNormalizedPct", 0.0) : 0.0;
+        String decDiff = summary != null ? clean(summary, "declaredDifficulty", "") : "";
+        String decDiffLabel = summary != null ? clean(summary, "declaredDifficultyLabel", "") : "";
+        StringBuilder breakdownSb = new StringBuilder();
+        JSONArray bdArr = summary != null ? summary.optJSONArray("difficultyBreakdown") : null;
+        if (bdArr != null) {
+            for (int i = 0; i < bdArr.length(); i++) {
+                JSONObject b = bdArr.optJSONObject(i);
+                if (b == null) continue;
+                String lbl = clean(b, "label", clean(b, "difficulty", ""));
+                int cnt = b.optInt("attemptCount", 0);
+                double pct = b.optDouble("avgNormalizedPct", 0.0);
+                if (lbl.isEmpty() || cnt <= 0) continue;
+                if (breakdownSb.length() > 0) breakdownSb.append(" \u2022 ");
+                breakdownSb.append(lbl).append(": ").append(Math.round(pct)).append("% (").append(cnt).append(")");
+            }
+        }
+        return new EveAdminModels.ScopedExamAnalyticsBundle(
+                items, parentName, windowDays, sampleCount, attemptCount, uniqueUsers,
+                avgNorm, decDiff, decDiffLabel, breakdownSb.toString());
     }
 
     public static List<EveAdminModels.QuestionAnalyticsItem> parseQuestionAnalyticsList(JSONArray arr) {

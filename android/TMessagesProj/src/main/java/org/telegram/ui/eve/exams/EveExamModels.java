@@ -408,6 +408,10 @@ public final class EveExamModels {
         public final String cycleTag;
         public final int timeLimitMinutes;
         public final String reviewStatus;
+        public final String difficulty;
+        public final String difficultyMode;
+        public final boolean hasCustomAvatar;
+        public final String avatarSource;
 
         public GeneratedTestSummary(
                 String id,
@@ -479,6 +483,34 @@ public final class EveExamModels {
                 String cycleTag,
                 int timeLimitMinutes,
                 String reviewStatus) {
+            this(id, examId, examName, testNumber, title, generatedAtMs, status, questionCount, availableFromMs,
+                    avatarUrl, avatarEmoji, avatarColor, testKind, topicId, topicTitle, cycleTag,
+                    timeLimitMinutes, reviewStatus, "", "", false, "default");
+        }
+
+        public GeneratedTestSummary(
+                String id,
+                String examId,
+                String examName,
+                String testNumber,
+                String title,
+                long generatedAtMs,
+                String status,
+                int questionCount,
+                long availableFromMs,
+                String avatarUrl,
+                String avatarEmoji,
+                int avatarColor,
+                String testKind,
+                String topicId,
+                String topicTitle,
+                String cycleTag,
+                int timeLimitMinutes,
+                String reviewStatus,
+                String difficulty,
+                String difficultyMode,
+                boolean hasCustomAvatar,
+                String avatarSource) {
             this.id = id != null ? id : "";
             this.examId = examId != null ? examId : "";
             this.examName = examName != null ? examName : "";
@@ -497,6 +529,12 @@ public final class EveExamModels {
             this.cycleTag = cycleTag != null ? cycleTag.trim() : "";
             this.timeLimitMinutes = Math.max(0, timeLimitMinutes);
             this.reviewStatus = reviewStatus != null ? reviewStatus.trim() : "";
+            this.difficulty = difficulty != null ? difficulty.trim().toLowerCase(Locale.US) : "";
+            this.difficultyMode = difficultyMode != null ? difficultyMode.trim().toLowerCase(Locale.US) : "";
+            this.hasCustomAvatar = hasCustomAvatar;
+            this.avatarSource = avatarSource != null && !avatarSource.trim().isEmpty()
+                    ? avatarSource.trim().toLowerCase(Locale.US)
+                    : (hasCustomAvatar ? "test" : "default");
         }
 
         public static String normalizeTestKind(@Nullable String rawKind, @Nullable String topicId) {

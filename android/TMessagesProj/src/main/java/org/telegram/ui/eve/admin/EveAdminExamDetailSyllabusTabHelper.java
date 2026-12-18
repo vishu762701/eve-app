@@ -1,0 +1,138 @@
+package org.telegram.ui.eve.admin;
+
+import android.text.TextUtils;
+
+import androidx.annotation.NonNull;
+
+import org.telegram.messenger.R;
+import org.telegram.ui.Components.IconBackgroundColors;
+import org.telegram.ui.Components.UItem;
+import org.telegram.ui.SettingsActivity;
+
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+
+/**
+ * Pure structural builder for the Leaf Exam {@code Syllabus} tab in {@link EveAdminExamDetailFragment}.
+ */
+final class EveAdminExamDetailSyllabusTabHelper {
+
+    private EveAdminExamDetailSyllabusTabHelper() {
+    }
+
+    static void fill(
+            @NonNull ArrayList<UItem> items,
+            @NonNull EveAdminModels.AdminExamItem exam,
+            @NonNull List<EveAdminModels.AdminGeneratedTestItem> allTests,
+            @NonNull List<EveAdminModels.ExamTopicItem> examTopics,
+            @NonNull String syllabusSummaryText,
+            boolean topicsLoading,
+            boolean ingestPdfBusy,
+            boolean canManageExams,
+            boolean canSyllabusPdf,
+            boolean canIngestSyllabus,
+            boolean canTopics) {
+        boolean hasOfficialUrl = !TextUtils.isEmpty(exam.officialSyllabusUrl);
+        boolean hasPdf = !TextUtils.isEmpty(exam.syllabusFileName) || !TextUtils.isEmpty(exam.syllabusUrl);
+        boolean hasOutline = !TextUtils.isEmpty(exam.syllabusOutline);
+
+        ArrayList<UItem> syllabusRows = new ArrayList<>();
+        if (canManageExams) {
+            syllabusRows.add(SettingsActivity.SettingCell.Factory.of(
+                    EveAdminExamDetailFragment.ID_OFFICIAL_SYLLABUS_URL,
+                    IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
+                    R.drawable.msg_link,
+                    "Official Syllabus URL",
+                    EveAdminExamDetailFragment.formatOfficialSyllabusSubtitle(exam),
+                    hasOfficialUrl ? (!TextUtils.isEmpty(exam.syllabusHash) ? "Synced" : "URL Set") : "Set URL"));
+        }
+        if (canSyllabusPdf) {
+            String syllabusSub;
+            String syllabusBadge;
+            if (hasPdf) {
+                syllabusSub = syllabusSummaryText;
+                syllabusBadge = "PDF \u2713";
+            } else if (hasOutline) {
+                String outline = exam.syllabusOutline.trim();
+                syllabusSub = "Outline: " + (outline.length() > 90 ? outline.substring(0, 87) + "..." : outline);
+                syllabusBadge = "Outline";
+            } else {
+                syllabusSub = "No syllabus PDF attached \u2014 tap to upload";
+                syllabusBadge = "Upload";
+            }
+            syllabusRows.add(SettingsActivity.SettingCell.Factory.of(
+                    EveAdminExamDetailFragment.ID_SYLLABUS,
+                    IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
+                    R.drawable.msg_folders,
+                    "Syllabus PDF",
+                    syllabusSub,
+                    syllabusBadge));
+        }
+        if (canManageExams) {
+            String outlineSnippet = hasOutline
+                    ? (exam.syllabusOutline.trim().length() > 90
+                            ? exam.syllabusOutline.trim().substring(0, 87) + "..."
+                            : exam.syllabusOutline.trim())
+                    : "Review or paste structured syllabus text";
+            syllabusRows.add(SettingsActivity.SettingCell.Factory.of(
+                    EveAdminExamDetailFragment.ID_EDIT_SYLLABUS_OUTLINE,
+                    IconBackgroundColors.BLUE_ALT.top, IconBackgroundColors.BLUE_ALT.bottom,
+                    R.drawable.msg_edit,
+                    "Syllabus Outline",
+                    outlineSnippet,
+                    hasOutline ? (exam.syllabusOutline.trim().length() + " ch") : "Edit"));
+        }
+        if (hasPdf && canIngestSyllabus) {
+            syllabusRows.add(SettingsActivity.SettingCell.Factory.of(
+                    EveAdminExamDetailFragment.ID_INGEST_SYLLABUS_PDF,
+                    IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
+                    R.drawable.msg_view_file,
+                    ingestPdfBusy ? "Ingesting PDF Text..." : "Ingest PDF Text",
+                    "Extract readable syllabus text into editable outline",
+                    ingestPdfBusy ? "Wait" : "Extract"));
+        }
+        if (!syllabusRows.isEmpty()) {
+            items.add(UItem.asHeader("Syllabus & Outline"));
+            items.addAll(syllabusRows);
+            items.add(UItem.asShadow(null));
+        }
+
+        if (canTopics) {
+            HashSet<String> coveredTopicIds = new HashSet<>();
+            for (EveAdminModels.AdminGeneratedTestItem t : allTests) {
+                if (t != null && exam.id.equals(t.examId) && !TextUtils.isEmpty(t.topicId)) {
+                    coveredTopicIds.add(t.topicId);
+                }
+            }
+            int activeTopicCount = 0;
+            int coveredCount = 0;
+            for (EveAdminModels.ExamTopicItem topic : examTopics) {
+                if (topic == null || !topic.isActive) continue;
+                activeTopicCount++;
+                if (topic.testCount > 0 || coveredTopicIds.contains(topic.id)) {
+                    coveredCount++;
+                }
+            }
+            int missingCount = Math.max(0, activeTopicCount - coveredCount);
+            String topicsSub;
+            if (topicsLoading && examTopics.isEmpty()) {
+                topicsSub = "Loading syllabus topics...";
+            } else if (examTopics.isEmpty()) {
+                topicsSub = "No topics yet \u2014 tap Manage Topics to add";
+            } else {
+                topicsSub = activeTopicCount + " active \u2022 " + coveredCount + " covered \u2022 " + missingCount + " missing";
+            }
+
+            items.add(UItem.asHeader("Topics"));
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    EveAdminExamDetailFragment.ID_TOPICS_HUB,
+                    IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
+                    R.drawable.msg_folders,
+                    "Manage Topics",
+                    topicsSub,
+                    examTopics.isEmpty() ? "Open" : String.valueOf(activeTopicCount)));
+            items.add(UItem.asShadow(null));
+        }
+    }
+}

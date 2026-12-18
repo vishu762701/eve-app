@@ -29,6 +29,20 @@ import {
 } from "../types";
 import { prepareAdminAuditLog, runBatch } from "../util/auditLog";
 import { getTableColumns } from "../util/avatarMedia";
+import {
+  formatDifficultyLabel,
+  loadExamPerformanceEvidence,
+  normalizeExamDifficultyMode,
+  normalizeResolvedDifficulty,
+  parseExamSectionsSafe,
+  resolveAndPersistGenerationRun,
+  ResolvedDifficultyValue,
+  StoredDifficultyPerformanceSummary,
+  VALID_EXAM_DIFFICULTIES,
+  validateSectionDistribution,
+  validateTestPayloadWithReport,
+} from "../util/difficultyEngine";
+import { CanonicalMarkingRules, ExamSectionRule, resolveCanonicalMarkingRules } from "../util/examScoring";
 import { dispatchUserNotificationPush } from "../util/fcmPush";
 import { PublishStatus, resolvePublishStatus } from "../util/publishMode";
 import {
@@ -39,14 +53,7 @@ import {
 } from "../util/syllabusSync";
 
 export const VALID_AI_LANGUAGES = new Set(["english", "hindi", "bilingual"]);
-export const VALID_AI_DIFFICULTIES = new Set([
-  "easy",
-  "medium",
-  "hard",
-  "extra_hard",
-  "mixed",
-  "adaptive",
-]);
+export const VALID_AI_DIFFICULTIES = VALID_EXAM_DIFFICULTIES;
 export const VALID_EXAM_PUBLISH_MODES = new Set(["live", "draft", "paused", "inherit"]);
 export const VALID_TOPIC_DIFFICULTY_OVERRIDES = new Set([
   "",
@@ -55,6 +62,7 @@ export const VALID_TOPIC_DIFFICULTY_OVERRIDES = new Set([
   "hard",
   "extra_hard",
   "mixed",
+  "random",
   "adaptive",
 ]);
 
@@ -414,6 +422,24 @@ export interface McpExamGenerationContext {
   negativeMarkingValue: number;
   language: string;
   difficulty: string;
+  difficultyMode: string;
+  difficultyModeLabel: string;
+  resolvedDifficulty: ResolvedDifficultyValue;
+  resolvedDifficultyLabel: string;
+  generationRunId: string;
+  cycleTag: string;
+  difficultyEvidence: {
+    sampleCount: number;
+    windowDays: number;
+    avgNormalizedPct: number | null;
+    rationale: string;
+  };
+  sections: ExamSectionRule[];
+  markingRules: CanonicalMarkingRules;
+  uncoveredTopics: Array<{ id: string; title: string; unitName: string }>;
+  weakTopics: Array<{ topic: string; accuracyPct: number; attempts: number; windowDays: number }>;
+  hardestQuestions: Array<{ questionId: string; questionText: string; topic: string; attempts: number; accuracyPct: number; windowDays: number }>;
+  difficultyPerformance: StoredDifficultyPerformanceSummary;
   publishMode: string;
   effectivePublishStatus: PublishStatus;
   testNumber: string;
@@ -423,7 +449,8 @@ export interface McpExamGenerationContext {
 
 export async function getExamGenerationContextForMcp(
   db: D1Database,
-  examIdRaw: string
+  examIdRaw: string,
+  requestedRunId?: string
 ): Promise<McpExamGenerationContext> {
   const examId = String(examIdRaw || "").trim();
   if (!examId) {
@@ -444,7 +471,81 @@ export async function getExamGenerationContextForMcp(
     resolvePublishStatus(db, exam),
   ]);
   const language = normalizeMcpLanguage(exam.ai_language);
-  const difficulty = normalizeMcpDifficulty(exam.ai_difficulty);
+  const storedTestNumber = normalizeStoredTestNumber(exam.test_number);
+  const run = await resolveAndPersistGenerationRun(db, exam, promptFingerprint, storedTestNumber, requestedRunId);
+  const sections = parseExamSectionsSafe(exam.sections_json, Number(exam.question_count || 0));
+  let parsedRulesInput: Record<string, unknown> = {};
+  try {
+    if (exam.marking_rules_json) parsedRulesInput = JSON.parse(String(exam.marking_rules_json));
+  } catch {}
+  const markingRules = resolveCanonicalMarkingRules(parsedRulesInput, {
+    questionCount: Number(exam.question_count || 100),
+    negativeMarkingText: exam.negative_marking_text,
+    negativeMarkingValue: exam.negative_marking_value,
+  });
+
+  const windowDays = 30;
+  const cutoffMs = Date.now() - windowDays * 24 * 60 * 60 * 1000;
+  const [perfData, topicRowsRes, coveredTopicRes, hardQRes] = await Promise.all([
+    loadExamPerformanceEvidence(db, [exam.id], windowDays),
+    db
+      .prepare("SELECT id, title, unit_name, COALESCE(is_active, 1) AS is_active FROM exam_topics WHERE exam_id = ? ORDER BY sort_order ASC, title ASC")
+      .bind(exam.id)
+      .all<{ id: string; title: string; unit_name?: string; is_active?: number }>()
+      .catch(() => ({ results: [] as Array<{ id: string; title: string; unit_name?: string; is_active?: number }> })),
+    db
+      .prepare("SELECT DISTINCT topic_id FROM generated_tests WHERE exam_id = ? AND topic_id IS NOT NULL AND topic_id != ''")
+      .bind(exam.id)
+      .all<{ topic_id: string }>()
+      .catch(() => ({ results: [] as Array<{ topic_id: string }> })),
+    db
+      .prepare(
+        `SELECT aa.question_id,
+                MAX(aa.question_text) AS question_text,
+                MAX(aa.topic) AS topic,
+                COUNT(*) AS attempts,
+                SUM(CASE WHEN TRIM(COALESCE(aa.selected, '')) <> '' AND UPPER(TRIM(aa.selected)) = UPPER(TRIM(aa.correct)) THEN 1 ELSE 0 END) AS correct_count
+         FROM attempt_answers aa
+         INNER JOIN attempts a ON aa.attempt_id = a.id
+         WHERE a.counted = 1
+           AND (a.exam_id = ? OR a.exam_id LIKE ?)
+           AND a.timestamp >= ?
+         GROUP BY aa.question_id
+         HAVING COUNT(*) >= 3
+         ORDER BY (CAST(correct_count AS REAL) / COUNT(*)) ASC, COUNT(*) DESC
+         LIMIT 5`
+      )
+      .bind(exam.id, `${exam.id}__%`, cutoffMs)
+      .all<{ question_id: string; question_text: string; topic: string; attempts: number; correct_count: number }>()
+      .catch(() => ({ results: [] as Array<{ question_id: string; question_text: string; topic: string; attempts: number; correct_count: number }> })),
+  ]);
+
+  const coveredSet = new Set((coveredTopicRes.results || []).map((r) => String(r.topic_id || "").trim()).filter(Boolean));
+  const uncoveredTopics = (topicRowsRes.results || [])
+    .filter((t) => Number(t.is_active ?? 1) !== 0 && !coveredSet.has(t.id))
+    .slice(0, 20)
+    .map((t) => ({ id: t.id, title: t.title, unitName: String(t.unit_name || "") }));
+
+  const weakTopics = run.evidence.weakTopics.map((w) => ({
+    topic: w.topic,
+    accuracyPct: w.accuracyPct,
+    attempts: w.attempts,
+    windowDays,
+  }));
+
+  const hardestQuestions = (hardQRes.results || []).map((q) => {
+    const attempts = Number(q.attempts || 0);
+    const correct = Number(q.correct_count || 0);
+    return {
+      questionId: String(q.question_id || ""),
+      questionText: String(q.question_text || "").slice(0, 180),
+      topic: String(q.topic || "General") || "General",
+      attempts,
+      accuracyPct: attempts > 0 ? Math.round((correct * 1000) / attempts) / 10 : 0,
+      windowDays,
+    };
+  });
+
   const publishMode = normalizeExamPublishMode(exam.publish_mode);
   const savedPrompt = resolveSavedExamPrompt(exam);
   const hasSavedPrompt = savedPrompt.length > 0;
@@ -454,6 +555,10 @@ export async function getExamGenerationContextForMcp(
   const syncInstruction = officialSyllabusUrl
     ? " Before generating questions, call eve_sync_official_syllabus to verify whether the official syllabus at officialSyllabusUrl has changed."
     : "";
+  const sectionNotice =
+    sections.length > 0
+      ? ` Include exact sectionId/sectionName on each question matching sections: ${sections.map((s) => `${s.id} (${s.name}: ${s.questionCount} Qs)`).join(", ")}.`
+      : "";
 
   return {
     examId: exam.id,
@@ -475,13 +580,31 @@ export async function getExamGenerationContextForMcp(
     negativeMarkingText: String(exam.negative_marking_text || "0"),
     negativeMarkingValue: Number(exam.negative_marking_value ?? 0),
     language,
-    difficulty,
+    difficulty: run.resolvedDifficulty,
+    difficultyMode: run.difficultyMode,
+    difficultyModeLabel: run.difficultyModeLabel,
+    resolvedDifficulty: run.resolvedDifficulty,
+    resolvedDifficultyLabel: run.resolvedDifficultyLabel,
+    generationRunId: run.generationRunId,
+    cycleTag: run.cycleTag,
+    difficultyEvidence: {
+      sampleCount: run.evidence.sampleCount,
+      windowDays: run.evidence.windowDays,
+      avgNormalizedPct: run.evidence.avgNormalizedPct,
+      rationale: run.evidence.rationale,
+    },
+    sections,
+    markingRules,
+    uncoveredTopics,
+    weakTopics,
+    hardestQuestions,
+    difficultyPerformance: perfData.summary,
     publishMode,
     effectivePublishStatus,
-    testNumber: normalizeStoredTestNumber(exam.test_number),
+    testNumber: storedTestNumber,
     promptFingerprint,
     workflowNotice: hasSavedPrompt
-      ? `Use this live D1 context directly for generation and pass promptFingerprint unchanged to eve_upload_generated_test.${syncInstruction} Effective publish status for this exam is '${effectivePublishStatus}' (publishMode='${publishMode}'). The server assigns and advances testNumber from D1 automatically. Do not cache or reuse prompts across generations.`
+      ? `Use this live D1 context directly for generation and pass promptFingerprint, generationRunId ('${run.generationRunId}'), and resolved difficulty '${run.resolvedDifficulty}' unchanged to eve_upload_generated_test.${sectionNotice}${syncInstruction} Effective publish status for this exam is '${effectivePublishStatus}' (publishMode='${publishMode}'). The server assigns and advances testNumber from D1 automatically. Do not cache or reuse prompts across generations.`
       : `This exam does not have a saved generation prompt in EVE (hasSavedPrompt=false).${syncInstruction} Do not generate or upload a test until an exam administrator saves a generation prompt.`,
   };
 }
@@ -490,6 +613,9 @@ export interface McpUploadGeneratedTestInput {
   examId: string;
   promptFingerprint: string;
   requestId: string;
+  generationRunId?: string;
+  difficulty?: string;
+  difficultyMode?: string;
   title?: string;
   testNumber?: string;
   testKind?: TestKind | string;
@@ -513,6 +639,10 @@ export interface McpUploadGeneratedTestResult {
   topicId: string;
   status: string;
   reviewStatus: string;
+  difficulty: string;
+  difficultyMode: string;
+  generationRunId: string;
+  validationStatus: string;
   publishMode: string;
   effectivePublishStatus: PublishStatus;
   questionCount: number;
@@ -780,6 +910,10 @@ async function resolveExistingIdempotentUpload(
       topicId,
       status: existingTest.status,
       reviewStatus: String(existingTest.review_status || "pending"),
+      difficulty: String(existingTest.difficulty || ""),
+      difficultyMode: String(existingTest.difficulty_mode || ""),
+      generationRunId: String(existingTest.generation_run_id || ""),
+      validationStatus: String(existingTest.validation_status || ""),
       publishMode: exam ? normalizeExamPublishMode(exam.publish_mode) : "inherit",
       effectivePublishStatus,
       questionCount: Number(existingTest.question_count || 0),
@@ -1001,10 +1135,62 @@ export async function uploadGeneratedTestForMcp(
       );
     }
 
-    // 6. Load Question Bank + most recent 10 generated tests for historical deduplication
+    // 6. Resolve & validate concrete difficulty + generationRunId
+    const generationRunId = String(input.generationRunId || "").trim().slice(0, 128);
+    const configuredDifficultyMode = normalizeExamDifficultyMode(exam.ai_difficulty);
+    const explicitDiffRaw = input.difficulty !== undefined ? String(input.difficulty).trim().toLowerCase() : "";
+    if (explicitDiffRaw === "random" || explicitDiffRaw === "adaptive") {
+      throw new McpDomainError(
+        "INVALID_INPUT",
+        `Uploaded test difficulty must be a resolved concrete value ('easy', 'medium', 'hard', 'extra_hard', or 'mixed'), not '${explicitDiffRaw}'`
+      );
+    }
+    let resolvedDifficulty = explicitDiffRaw ? normalizeResolvedDifficulty(explicitDiffRaw) : null;
+    if (explicitDiffRaw && !resolvedDifficulty) {
+      throw new McpDomainError(
+        "INVALID_INPUT",
+        `Invalid resolved difficulty '${explicitDiffRaw}'. Expected one of: easy, medium, hard, extra_hard, mixed`
+      );
+    }
+
+    let tokenDifficultyMode = configuredDifficultyMode;
+    let tokenCycleTag = "";
+    if (generationRunId) {
+      const tokenRow = await db
+        .prepare("SELECT * FROM generation_run_tokens WHERE run_id = ? AND exam_id = ?")
+        .bind(generationRunId, exam.id)
+        .first<{ resolved_difficulty: string; difficulty_mode: string; cycle_tag?: string }>()
+        .catch(() => null);
+      if (tokenRow) {
+        const tokenResolved = normalizeResolvedDifficulty(tokenRow.resolved_difficulty);
+        if (resolvedDifficulty && tokenResolved && resolvedDifficulty !== tokenResolved) {
+          throw new McpDomainError(
+            "INVALID_INPUT",
+            `Uploaded difficulty '${resolvedDifficulty}' does not match locked generationRunId difficulty '${tokenResolved}'`
+          );
+        }
+        if (!resolvedDifficulty && tokenResolved) {
+          resolvedDifficulty = tokenResolved;
+        }
+        tokenDifficultyMode = normalizeExamDifficultyMode(tokenRow.difficulty_mode);
+        tokenCycleTag = String(tokenRow.cycle_tag || "");
+      }
+    }
+    if (!resolvedDifficulty) {
+      resolvedDifficulty = normalizeResolvedDifficulty(configuredDifficultyMode);
+    }
+    if (!resolvedDifficulty) {
+      throw new McpDomainError(
+        "INVALID_INPUT",
+        `Exam '${exam.id}' uses '${configuredDifficultyMode}' difficulty mode; pass generationRunId from eve_get_exam_generation_context or an explicit resolved difficulty ('easy' | 'medium' | 'hard' | 'extra_hard' | 'mixed')`
+      );
+    }
+    const difficultyMode = String(input.difficultyMode || tokenDifficultyMode || configuredDifficultyMode).trim().toLowerCase();
+
+    // 7. Load Question Bank + most recent 10 generated tests for historical deduplication
     const existingQuestionContext = await loadExistingExamQuestionContext(db, exam.id, true);
 
-    // 7. Enforce exact count, schema, distinct options, answers, explanations, bilingual & historical/in-test dedupe
+    // 8. Enforce exact count, schema, distinct options, answers, explanations, bilingual & historical/in-test dedupe + sections
     const language = normalizeMcpLanguage(exam.ai_language);
     const validatedQuestions = await validateQuestionsForMcpUpload(
       input.questions,
@@ -1012,6 +1198,16 @@ export async function uploadGeneratedTestForMcp(
       language,
       existingQuestionContext
     );
+    const examSections = parseExamSectionsSafe(exam.sections_json, expectedCount);
+    if (examSections.length > 0) {
+      const secCheck = validateSectionDistribution(validatedQuestions, examSections);
+      if (!secCheck.valid) {
+        throw new McpDomainError("INVALID_QUESTIONS", secCheck.error);
+      }
+    }
+    const reportEval = validateTestPayloadWithReport(validatedQuestions, {
+      sections: examSections,
+    });
 
     // 8. Derive canonical test_number & nextTestNumber from D1 (never trust stale client testNumber)
     const now = Date.now();
@@ -1053,8 +1249,15 @@ export async function uploadGeneratedTestForMcp(
       ...(gtCols.has("review_status") ? ["review_status"] : []),
       ...(gtCols.has("review_note") ? ["review_note"] : []),
       ...(gtCols.has("time_limit_minutes") ? ["time_limit_minutes"] : []),
+      ...(gtCols.has("difficulty") ? ["difficulty"] : []),
+      ...(gtCols.has("difficulty_mode") ? ["difficulty_mode"] : []),
+      ...(gtCols.has("generation_run_id") ? ["generation_run_id"] : []),
+      ...(gtCols.has("prompt_fingerprint") ? ["prompt_fingerprint"] : []),
+      ...(gtCols.has("validation_status") ? ["validation_status"] : []),
+      ...(gtCols.has("validation_report_json") ? ["validation_report_json"] : []),
       ...(status === "live" && gtCols.has("published_at") ? ["published_at"] : []),
     ];
+    const cycleTagValue = tokenCycleTag === "easy_booster" ? "easy_booster" : "mcp_upload";
     const insertBinds: Array<string | number | null> = [
       testId,
       exam.id,
@@ -1071,10 +1274,16 @@ export async function uploadGeneratedTestForMcp(
       ...(gtCols.has("ai_model") ? [model] : []),
       ...(gtCols.has("test_kind") ? [testKind] : []),
       ...(gtCols.has("topic_id") && topicId ? [topicId] : []),
-      ...(gtCols.has("cycle_tag") ? ["mcp_upload"] : []),
+      ...(gtCols.has("cycle_tag") ? [cycleTagValue] : []),
       ...(gtCols.has("review_status") ? [reviewStatus] : []),
       ...(gtCols.has("review_note") ? [""] : []),
       ...(gtCols.has("time_limit_minutes") ? [timeLimitMinutes] : []),
+      ...(gtCols.has("difficulty") ? [resolvedDifficulty] : []),
+      ...(gtCols.has("difficulty_mode") ? [difficultyMode] : []),
+      ...(gtCols.has("generation_run_id") ? [generationRunId] : []),
+      ...(gtCols.has("prompt_fingerprint") ? [promptFingerprint] : []),
+      ...(gtCols.has("validation_status") ? [reportEval.validationStatus] : []),
+      ...(gtCols.has("validation_report_json") ? [reportEval.validationReportJson] : []),
       ...(status === "live" && gtCols.has("published_at") ? [now] : []),
     ];
 
@@ -1247,6 +1456,10 @@ export async function uploadGeneratedTestForMcp(
       topicId,
       status,
       reviewStatus,
+      difficulty: resolvedDifficulty,
+      difficultyMode,
+      generationRunId,
+      validationStatus: reportEval.validationStatus,
       publishMode: examPublishMode,
       effectivePublishStatus,
       questionCount: validatedQuestions.length,

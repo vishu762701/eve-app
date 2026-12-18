@@ -63,10 +63,7 @@ public class EveAdminExamPromptFragment extends BaseFragment {
 
     private static final int ID_SELECT_EXAM = 101;
     private static final int ID_CREATE_WITH_GEMINI = 102;
-    private static final int ID_SYLLABUS_UPLOAD = 201;
-    private static final int ID_SYLLABUS_REMOVE = 202;
-    private static final int ID_OFFICIAL_SYLLABUS_URL = 203;
-    private static final int ID_OPEN_REVIEW_QUEUE = 304;
+    static final int ID_JUMP_SYLLABUS = 201;
 
     public static final String KEY_LAST_PROMPT_EXAM_ID = "last_ai_prompt_exam_id";
     public static final String TEST_KIND_FULL = "full";
@@ -81,8 +78,8 @@ public class EveAdminExamPromptFragment extends BaseFragment {
 
     private static final String[] LANG_VALUES = new String[] { "bilingual", "hindi", "english" };
     private static final String[] LANG_LABELS = new String[] { "Bilingual", "Hindi", "English" };
-    static final String[] DIFF_VALUES = new String[] { "easy", "medium", "hard", "extra_hard", "mixed", "adaptive" };
-    static final String[] DIFF_LABELS = new String[] { "Easy", "Medium", "Hard", "Extra Hard", "Mixed", "Adaptive" };
+    static final String[] DIFF_VALUES = new String[] { "easy", "medium", "hard", "extra_hard", "mixed", "random", "adaptive" };
+    static final String[] DIFF_LABELS = new String[] { "Easy", "Medium", "Hard", "Extreme", "Mixed", "Random", "Performance-Guided" };
 
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
     private final List<EveAdminModels.AdminExamItem> availableExams;
@@ -237,7 +234,10 @@ public class EveAdminExamPromptFragment extends BaseFragment {
         }
         String savedPrompt = (!TextUtils.isEmpty(exam.aiPrompt) ? exam.aiPrompt : exam.generationPrompt).trim();
         String curPrompt = promptForm.getPromptText().trim();
+        String savedNotes = exam.customPromptNotes != null ? exam.customPromptNotes.trim() : "";
+        String curNotes = promptForm.getCustomPromptNotes().trim();
         return !TextUtils.equals(savedPrompt, curPrompt)
+                || !TextUtils.equals(savedNotes, curNotes)
                 || !TextUtils.equals(exam.aiLanguage, promptForm.getSelectedLanguage())
                 || !TextUtils.equals(exam.aiDifficulty, promptForm.getSelectedDifficulty())
                 || exam.easyEveryNTests != promptForm.getSelectedEasyCycle();
@@ -300,49 +300,30 @@ public class EveAdminExamPromptFragment extends BaseFragment {
                 "Open"));
         items.add(UItem.asShadow(null));
 
-        items.add(UItem.asHeader("Official Syllabus & PDF Context"));
+        items.add(UItem.asHeader("Exam Context (Read-Only)"));
+        boolean hasOfficialUrl = !TextUtils.isEmpty(exam.officialSyllabusUrl);
+        boolean hasPdf = !TextUtils.isEmpty(exam.syllabusFileName);
+        String officialUrlSub = formatOfficialSyllabusSubtitle(exam.officialSyllabusUrl, exam.syllabusHash, exam.syllabusCheckedAtMs);
         items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_OFFICIAL_SYLLABUS_URL,
+                ID_JUMP_SYLLABUS,
                 IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
                 R.drawable.msg_link,
                 "Official Syllabus URL",
-                formatOfficialSyllabusSubtitle(exam.officialSyllabusUrl, exam.syllabusHash, exam.syllabusCheckedAtMs),
-                TextUtils.isEmpty(exam.officialSyllabusUrl)
-                        ? "Set URL"
-                        : (!TextUtils.isEmpty(exam.syllabusHash) ? "Synced" : "URL Set")));
-        String syllabusSub = buildSyllabusSubtitle(exam);
+                officialUrlSub,
+                hasOfficialUrl ? "Syllabus \u203a" : "Set \u203a"));
         items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_SYLLABUS_UPLOAD,
+                ID_JUMP_SYLLABUS,
                 IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
                 R.drawable.msg_folders,
-                TextUtils.isEmpty(exam.syllabusFileName) ? "Upload Syllabus PDF" : "Replace Syllabus PDF",
-                syllabusSub,
-                null));
-        if (!TextUtils.isEmpty(exam.syllabusFileName)) {
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_SYLLABUS_REMOVE,
-                    IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
-                    R.drawable.msg_delete,
-                    "Remove Attached Syllabus",
-                    exam.syllabusFileName,
-                    null));
-        }
-        items.add(UItem.asShadow(null));
-
-        items.add(UItem.asHeader("Draft Review Queue"));
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_OPEN_REVIEW_QUEUE,
-                IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                R.drawable.msg_list,
-                "Open Test Review Queue",
-                "Review and approve draft tests uploaded via EVE Remote MCP",
-                null));
-        items.add(UItem.asShadow(null));
+                "Syllabus PDF & Outline",
+                buildSyllabusSubtitle(exam),
+                hasPdf ? "PDF \u203a" : "Open \u203a"));
+        items.add(UItem.asShadow("Tap either row above to manage Official Syllabus URL, PDF, or Topics in the exam's Syllabus tab."));
     }
 
     private static String buildSyllabusSubtitle(@NonNull EveAdminModels.AdminExamItem exam) {
         if (TextUtils.isEmpty(exam.syllabusFileName)) {
-            return "No PDF attached \u2014 attach syllabus for exam context";
+            return "No PDF attached \u2014 manage in Exam Detail \u203a Syllabus";
         }
         StringBuilder sb = new StringBuilder(exam.syllabusFileName);
         if (exam.syllabusSizeBytes > 0L) {
@@ -358,8 +339,11 @@ public class EveAdminExamPromptFragment extends BaseFragment {
         if (item == null) {
             return;
         }
-        if (item.id == ID_OPEN_REVIEW_QUEUE) {
-            EveAdminUiChrome.safePresentFragment(this, new EveAdminGeneratedTestsReviewFragment());
+        if (item.id == ID_JUMP_SYLLABUS) {
+            if (exam != null) {
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminExamDetailFragment(
+                        exam, availableExams, onChanged, null, EveAdminExamDetailFragment.TAB_SYLLABUS));
+            }
             return;
         }
         if (item.id == ID_CREATE_WITH_GEMINI) {
@@ -369,18 +353,6 @@ public class EveAdminExamPromptFragment extends BaseFragment {
         if (isBusy()) return;
         if (item.id == ID_SELECT_EXAM) {
             openSharedExamSwitcher();
-        } else if (item.id == ID_OFFICIAL_SYLLABUS_URL) {
-            if (exam != null) {
-                showEditOfficialSyllabusUrlDialog(this, exam, updated -> {
-                    this.exam = updated;
-                    updateList();
-                    if (onChanged != null) onChanged.run();
-                });
-            }
-        } else if (item.id == ID_SYLLABUS_UPLOAD) {
-            launchSyllabusPdfPicker();
-        } else if (item.id == ID_SYLLABUS_REMOVE) {
-            confirmRemoveSyllabus();
         }
     }
 
@@ -721,8 +693,13 @@ public class EveAdminExamPromptFragment extends BaseFragment {
     private void savePromptSettingsOnly() {
         if (savingPrompt || promptForm == null) return;
         final String prompt = promptForm.getPromptText();
+        final String customNotes = promptForm.getCustomPromptNotes();
         if (prompt.length() > MAX_PROMPT_CHARS) {
             BulletinFactory.of(this).createErrorBulletin("Master AI Prompt cannot exceed " + MAX_PROMPT_CHARS + " characters.").show();
+            return;
+        }
+        if (customNotes.length() > MAX_PROMPT_CHARS) {
+            BulletinFactory.of(this).createErrorBulletin("Custom Prompt Notes cannot exceed " + MAX_PROMPT_CHARS + " characters.").show();
             return;
         }
         final String lang = promptForm.getSelectedLanguage();
@@ -731,10 +708,13 @@ public class EveAdminExamPromptFragment extends BaseFragment {
         String prevPrompt = !TextUtils.isEmpty(exam.aiPrompt) ? exam.aiPrompt : exam.generationPrompt;
         StringBuilder diffSummary = new StringBuilder();
         EveAdminUiChrome.appendConfigDiffLine(diffSummary, "AI Language", exam.aiLanguage, lang);
-        EveAdminUiChrome.appendConfigDiffLine(diffSummary, "AI Difficulty", exam.aiDifficulty, diff);
+        EveAdminUiChrome.appendConfigDiffLine(diffSummary, "AI Difficulty",
+                EveAdminExamDetailFragment.formatDifficultyDisplayLabel(exam.aiDifficulty),
+                EveAdminExamDetailFragment.formatDifficultyDisplayLabel(diff));
         EveAdminUiChrome.appendConfigDiffLine(diffSummary, "Easy Booster Cycle",
                 EveAdminExamDetailFragment.formatEasyBoosterCycleLabel(exam.easyEveryNTests),
                 EveAdminExamDetailFragment.formatEasyBoosterCycleLabel(easyCycle));
+        EveAdminUiChrome.appendConfigDiffLine(diffSummary, "Custom Prompt Notes", exam.customPromptNotes, customNotes);
         EveAdminUiChrome.appendConfigDiffLine(diffSummary, "Master AI Prompt", prevPrompt, prompt);
 
         EveAdminUiChrome.showConfigSafetyConfirmDialog(
@@ -750,7 +730,7 @@ public class EveAdminExamPromptFragment extends BaseFragment {
                         public void onSuccess(Void data) {
                             if (destroyed) return;
                             savingPrompt = false;
-                            replaceCurrentExam(exam.withAiSettings(prompt, lang, diff, easyCycle));
+                            replaceCurrentExam(exam.withAiSettings(prompt, lang, diff, easyCycle, customNotes));
                             repo.invalidateCache();
                             BulletinFactory.of(EveAdminExamPromptFragment.this)
                                     .createSimpleBulletin(R.raw.contact_check, "AI prompt settings saved").show();
@@ -768,7 +748,7 @@ public class EveAdminExamPromptFragment extends BaseFragment {
                         }
                     };
                     repo.runWithAdminToken(cb, token -> {
-                        repo.saveExamAiSettings(token, exam.id, prompt, lang, diff, easyCycle);
+                        repo.saveExamAiSettings(token, exam.id, prompt, lang, diff, easyCycle, customNotes);
                         repo.postSuccess(cb, null);
                     });
                 });
@@ -860,6 +840,8 @@ public class EveAdminExamPromptFragment extends BaseFragment {
         private final Theme.ResourcesProvider rp;
         private final OutlineTextContainerView promptOutline;
         private final EditTextBoldCursor promptInput;
+        private final OutlineTextContainerView notesOutline;
+        private final EditTextBoldCursor notesInput;
         private final TextView charCounterView;
         private final TextView[] langChips = new TextView[LANG_VALUES.length];
         private final TextView[] diffChips = new TextView[DIFF_VALUES.length];
@@ -925,6 +907,35 @@ public class EveAdminExamPromptFragment extends BaseFragment {
                     LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP));
             promptOutline.animateSelection(false, true, false);
             view.addView(promptOutline, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+            addLabel(context, "Custom Prompt Notes");
+            notesOutline = new OutlineTextContainerView(context, rp);
+            notesOutline.setText("Paper-Setter & Custom Prompt Notes");
+            notesInput = new EditTextBoldCursor(context);
+            notesInput.setHint("Extra generation guidance passed directly to MCP context (optional)...");
+            notesInput.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f);
+            notesInput.setPadding(dp(16), dp(14), dp(16), dp(12));
+            notesInput.setCursorSize(dp(20));
+            notesInput.setCursorWidth(1.5f);
+            notesInput.setFilters(new InputFilter[] { new InputFilter.LengthFilter(MAX_PROMPT_CHARS) });
+            notesInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+            notesInput.setSingleLine(false);
+            notesInput.setMinLines(2);
+            notesInput.setGravity(Gravity.TOP | Gravity.START);
+            notesInput.setBackground(null);
+            notesInput.setOnFocusChangeListener((v, hasFocus) -> notesOutline.animateSelection(hasFocus ? 1f : 0f));
+            notesInput.addTextChangedListener(new TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+                @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+                @Override public void afterTextChanged(Editable s) {
+                    if (!binding && onDirtyChanged != null) onDirtyChanged.run();
+                }
+            });
+            notesOutline.attachEditText(notesInput);
+            notesOutline.addView(notesInput, LayoutHelper.createFrame(
+                    LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP));
+            notesOutline.animateSelection(false, true, false);
+            view.addView(notesOutline, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
             addLabel(context, "Question Language Mode");
             LinearLayout langRow = new LinearLayout(context);
@@ -1022,6 +1033,7 @@ public class EveAdminExamPromptFragment extends BaseFragment {
             binding = true;
             String bestPrompt = !TextUtils.isEmpty(exam.aiPrompt) ? exam.aiPrompt : exam.generationPrompt;
             promptInput.setText(bestPrompt != null ? bestPrompt : "");
+            notesInput.setText(exam.customPromptNotes != null ? exam.customPromptNotes : "");
             selectedLang = normalize(exam.aiLanguage, LANG_VALUES, "bilingual");
             selectedDiff = normalize(exam.aiDifficulty, DIFF_VALUES, "mixed");
             selectedEasyCycle = (exam.easyEveryNTests >= 2 && exam.easyEveryNTests <= 10) ? exam.easyEveryNTests : 0;
@@ -1061,6 +1073,10 @@ public class EveAdminExamPromptFragment extends BaseFragment {
             promptInput.setHintTextColor(hint);
             promptInput.setCursorColor(cursor);
             promptOutline.updateColor();
+            notesInput.setTextColor(text);
+            notesInput.setHintTextColor(hint);
+            notesInput.setCursorColor(cursor);
+            notesOutline.updateColor();
             updateCounter();
             updateChipStyles();
         }
@@ -1107,6 +1123,10 @@ public class EveAdminExamPromptFragment extends BaseFragment {
 
         String getPromptText() {
             return promptInput.getText() != null ? promptInput.getText().toString().trim() : "";
+        }
+
+        String getCustomPromptNotes() {
+            return notesInput.getText() != null ? notesInput.getText().toString().trim() : "";
         }
 
         String getSelectedLanguage() {

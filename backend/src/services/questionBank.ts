@@ -259,8 +259,8 @@ export async function assembleTestFromBank(
     db
       .prepare(
         `INSERT INTO generated_tests
-        (id, exam_id, exam_name, test_number, title, generated_at, status, question_count, syllabus_used, prompt_used, questions_json)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        (id, exam_id, exam_name, test_number, title, generated_at, status, question_count, syllabus_used, prompt_used, questions_json, difficulty, difficulty_mode, validation_status, validation_report_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .bind(
         testId,
@@ -273,7 +273,11 @@ export async function assembleTestFromBank(
         selected.length,
         "",
         "assembled_from_question_bank",
-        JSON.stringify(selected)
+        JSON.stringify(selected),
+        "mixed",
+        "mixed",
+        "clean",
+        JSON.stringify({ summary: "Assembled from verified Question Bank", nearDuplicateCount: 0, missingTopicCount: 0, sectionMismatchCount: 0, nearDuplicates: [], warnings: [], checkedAt: finish })
       ),
     db
       .prepare(examUpdateSql)

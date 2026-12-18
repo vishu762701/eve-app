@@ -5,6 +5,13 @@
 import { Hono } from "hono";
 import { requirePermission } from "../../middleware/authMiddleware";
 import { getReadDb } from "../../util/d1Session";
+import { loadExamPerformanceEvidence } from "../../util/difficultyEngine";
+import {
+  buildDeclaredDifficultyMeta,
+  buildExamAttemptPredicate,
+  parseAnalyticsDays,
+  resolveAnalyticsScope,
+} from "../../util/analyticsScope";
 import { AdminAppEnv, adminError } from "./common";
 
 const DEFAULT_QUALITY_LIMIT = 50;
@@ -32,16 +39,21 @@ function pct(numerator: number, denominator: number): number {
   return round1((numerator * 100) / denominator);
 }
 
-// GET /api/admin/analytics/weak-topics?examId=<optional>
+// GET /api/admin/analytics/weak-topics?examId=<optional>&includeChildren=1&days=<7|30|0>
 adminAnalyticsRoutes.get("/analytics/weak-topics", requirePermission("view_analytics_logs"), async (c) => {
   const db = getReadDb(c.env.DB);
   const examId = (c.req.query("examId") || "").trim();
+  const includeChildren = c.req.query("includeChildren") === "1" || c.req.query("includeChildren") === "true";
+  const { days, cutoffMs: cutoff } = parseAnalyticsDays(c.req.query("days"));
 
   try {
-    const answerFilter = examId
-      ? "WHERE a.counted = 1 AND (a.exam_id = ? OR substr(a.exam_id, 1, length(?) + 2) = ? || '__')"
-      : "WHERE a.counted = 1";
-    const answerBindings = examId ? [examId, examId, examId] : [];
+    const scope = await resolveAnalyticsScope(db, examId, includeChildren);
+    const pred = examId
+      ? buildExamAttemptPredicate(scope.scopedExamIds, "a.exam_id")
+      : { clause: "1 = 1", bindings: [] as string[] };
+    const timeSql = cutoff > 0 ? " AND a.timestamp >= ?" : "";
+    const answerFilter = `WHERE a.counted = 1 AND ${pred.clause}${timeSql}`;
+    const answerBindings: (string | number)[] = cutoff > 0 ? [...pred.bindings, cutoff] : [...pred.bindings];
 
     const answerQuery = `
       SELECT
@@ -57,10 +69,14 @@ adminAnalyticsRoutes.get("/analytics/weak-topics", requirePermission("view_analy
       GROUP BY CASE WHEN TRIM(COALESCE(aa.topic, '')) = '' THEN 'General' ELSE TRIM(aa.topic) END
     `;
 
-    const answerStmt = db.prepare(answerQuery);
-    const { results: answerRows } = await (
-      answerBindings.length > 0 ? answerStmt.bind(...answerBindings) : answerStmt
-    ).all<any>();
+    const [{ results: answerRows }, sampleRow] = await Promise.all([
+      db.prepare(answerQuery).bind(...answerBindings).all<any>(),
+      db
+        .prepare(`SELECT COUNT(*) AS cnt FROM attempts a WHERE a.counted = 1 AND ${pred.clause}${timeSql}`)
+        .bind(...answerBindings)
+        .first<{ cnt: number }>()
+        .catch(() => ({ cnt: 0 })),
+    ]);
 
     let topics = (answerRows || []).map((r) => {
       const total = Number(r.total_answers || 0);
@@ -80,12 +96,11 @@ adminAnalyticsRoutes.get("/analytics/weak-topics", requirePermission("view_analy
       };
     });
 
-    // Fallback to pre-aggregated admin_analytics_questions when attempt_answers is empty
-    if (topics.length === 0) {
-      const aggFilter = examId
-        ? "WHERE (exam_id = ? OR substr(exam_id, 1, length(?) + 2) = ? || '__')"
-        : "";
-      const aggBindings = examId ? [examId, examId, examId] : [];
+    // Fallback to pre-aggregated admin_analytics_questions only for all-time (days=0) when attempt_answers is empty
+    if (topics.length === 0 && days === 0) {
+      const aggPred = examId
+        ? buildExamAttemptPredicate(scope.scopedExamIds, "exam_id")
+        : { clause: "1 = 1", bindings: [] as string[] };
       const aggStmt = db.prepare(
         `SELECT
            CASE WHEN TRIM(COALESCE(topic, '')) = '' THEN 'General' ELSE TRIM(topic) END AS topic,
@@ -95,10 +110,10 @@ adminAnalyticsRoutes.get("/analytics/weak-topics", requirePermission("view_analy
            SUM(COALESCE(unattempted, 0)) AS unattempted_count,
            SUM(COALESCE(total_time_seconds, 0)) AS total_time_seconds
          FROM admin_analytics_questions
-         ${aggFilter}
+         WHERE ${aggPred.clause}
          GROUP BY CASE WHEN TRIM(COALESCE(topic, '')) = '' THEN 'General' ELSE TRIM(topic) END`
       );
-      const { results: aggRows } = await (aggBindings.length > 0 ? aggStmt.bind(...aggBindings) : aggStmt).all<any>();
+      const { results: aggRows } = await (aggPred.bindings.length > 0 ? aggStmt.bind(...aggPred.bindings) : aggStmt).all<any>();
       topics = (aggRows || [])
         .map((r) => {
           const total = Number(r.total_answers || 0);
@@ -126,10 +141,21 @@ adminAnalyticsRoutes.get("/analytics/weak-topics", requirePermission("view_analy
       return b.totalAnswers - a.totalAnswers;
     });
 
+    const targetDiffMeta = buildDeclaredDifficultyMeta(scope.targetExam?.ai_difficulty || "mixed");
+    const perfEvidence = await loadExamPerformanceEvidence(db, examId ? scope.scopedExamIds : Array.from(scope.examById.keys()), days);
+
     return c.json({
       success: true,
       data: {
         examId: examId || null,
+        parentExamName: scope.parentExamName || null,
+        windowDays: days,
+        sampleCount: Number(sampleRow?.cnt || 0),
+        difficultySummary: {
+          ...targetDiffMeta,
+          avgNormalizedPct: perfEvidence.summary.avgNormalizedPct,
+          difficultyBreakdown: perfEvidence.summary.difficultyBreakdown,
+        },
         totalTopics: topics.length,
         topics: topics.slice(0, 50),
       },
@@ -304,13 +330,17 @@ adminAnalyticsRoutes.get("/analytics/funnel", requirePermission("view_analytics_
 adminAnalyticsRoutes.get("/analytics/question-quality", requirePermission("view_analytics_logs"), async (c) => {
   const db = getReadDb(c.env.DB);
   const examId = (c.req.query("examId") || "").trim();
+  const includeChildren = c.req.query("includeChildren") === "1" || c.req.query("includeChildren") === "true";
+  const { days, cutoffMs: cutoff } = parseAnalyticsDays(c.req.query("days"));
   const limit = clampInt(c.req.query("limit"), DEFAULT_QUALITY_LIMIT, 1, MAX_QUALITY_LIMIT);
 
   try {
-    const reportsFilter = examId
-      ? "WHERE TRIM(COALESCE(question_id, '')) <> '' AND (exam_id = ? OR substr(exam_id, 1, length(?) + 2) = ? || '__')"
-      : "WHERE TRIM(COALESCE(question_id, '')) <> ''";
-    const reportBindings = examId ? [examId, examId, examId] : [];
+    const scope = await resolveAnalyticsScope(db, examId, includeChildren);
+    const repPred = examId
+      ? buildExamAttemptPredicate(scope.scopedExamIds, "exam_id")
+      : { clause: "1 = 1", bindings: [] as string[] };
+    const repTimeSql = cutoff > 0 ? " AND timestamp >= ?" : "";
+    const reportBindings: (string | number)[] = cutoff > 0 ? [...repPred.bindings, cutoff] : [...repPred.bindings];
     const reportsStmt = db.prepare(
       `SELECT
          question_id,
@@ -320,7 +350,7 @@ adminAnalyticsRoutes.get("/analytics/question-quality", requirePermission("view_
          COUNT(*) AS report_count,
          SUM(CASE WHEN LOWER(COALESCE(status, 'pending')) IN ('pending', 'new', 'in_progress') THEN 1 ELSE 0 END) AS open_report_count
        FROM question_reports
-       ${reportsFilter}
+       WHERE TRIM(COALESCE(question_id, '')) <> '' AND ${repPred.clause}${repTimeSql}
        GROUP BY question_id`
     );
     const { results: reportRows } = await (reportBindings.length > 0 ? reportsStmt.bind(...reportBindings) : reportsStmt).all<any>();
@@ -338,10 +368,11 @@ adminAnalyticsRoutes.get("/analytics/question-quality", requirePermission("view_
       });
     }
 
-    const ansFilter = examId
-      ? "WHERE a.counted = 1 AND (a.exam_id = ? OR substr(a.exam_id, 1, length(?) + 2) = ? || '__')"
-      : "WHERE a.counted = 1";
-    const ansBindings = examId ? [examId, examId, examId] : [];
+    const ansPred = examId
+      ? buildExamAttemptPredicate(scope.scopedExamIds, "a.exam_id")
+      : { clause: "1 = 1", bindings: [] as string[] };
+    const ansTimeSql = cutoff > 0 ? " AND a.timestamp >= ?" : "";
+    const ansBindings: (string | number)[] = cutoff > 0 ? [...ansPred.bindings, cutoff] : [...ansPred.bindings];
     const ansStmt = db.prepare(
       `SELECT
          aa.question_id,
@@ -357,17 +388,23 @@ adminAnalyticsRoutes.get("/analytics/question-quality", requirePermission("view_
          SUM(COALESCE(aa.time_taken_seconds, 0)) AS total_time_seconds
        FROM attempt_answers aa
        INNER JOIN attempts a ON aa.attempt_id = a.id
-       ${ansFilter}
+       WHERE a.counted = 1 AND ${ansPred.clause}${ansTimeSql}
        GROUP BY aa.question_id`
     );
-    const { results: ansRows } = await (ansBindings.length > 0 ? ansStmt.bind(...ansBindings) : ansStmt).all<any>();
+    const [{ results: ansRows }, sampleRow] = await Promise.all([
+      (ansBindings.length > 0 ? ansStmt.bind(...ansBindings) : ansStmt).all<any>(),
+      db
+        .prepare(`SELECT COUNT(*) AS cnt FROM attempts a WHERE a.counted = 1 AND ${ansPred.clause}${ansTimeSql}`)
+        .bind(...ansBindings)
+        .first<{ cnt: number }>()
+        .catch(() => ({ cnt: 0 })),
+    ]);
 
     let statRows = ansRows || [];
-    if (statRows.length === 0) {
-      const aggFilter = examId
-        ? "WHERE (exam_id = ? OR substr(exam_id, 1, length(?) + 2) = ? || '__')"
-        : "";
-      const aggBindings = examId ? [examId, examId, examId] : [];
+    if (statRows.length === 0 && days === 0) {
+      const aggPred = examId
+        ? buildExamAttemptPredicate(scope.scopedExamIds, "exam_id")
+        : { clause: "1 = 1", bindings: [] as string[] };
       const aggStmt = db.prepare(
         `SELECT
            question_id,
@@ -382,10 +419,10 @@ adminAnalyticsRoutes.get("/analytics/question-quality", requirePermission("view_
            SUM(COALESCE(unattempted, 0)) AS unattempted_count,
            SUM(COALESCE(total_time_seconds, 0)) AS total_time_seconds
          FROM admin_analytics_questions
-         ${aggFilter}
+         WHERE ${aggPred.clause}
          GROUP BY question_id`
       );
-      const { results: aggRows } = await (aggBindings.length > 0 ? aggStmt.bind(...aggBindings) : aggStmt).all<any>();
+      const { results: aggRows } = await (aggPred.bindings.length > 0 ? aggStmt.bind(...aggPred.bindings) : aggStmt).all<any>();
       statRows = aggRows || [];
     }
 
@@ -415,10 +452,19 @@ adminAnalyticsRoutes.get("/analytics/question-quality", requirePermission("view_
         errorRatePct +
         skipRatePct * 0.5;
 
+      const rawEid = String(r.exam_id || rep?.examId || "");
+      const sep = rawEid.indexOf("__");
+      const ownerId = sep > 0 ? rawEid.slice(0, sep) : rawEid;
+      const ownerExam = scope.examById.get(ownerId);
+      const parentName = ownerExam?.parent_exam_id
+        ? (scope.examById.get(ownerExam.parent_exam_id)?.exam_name || "")
+        : scope.parentExamName;
+
       combined.set(qid, {
         questionId: qid,
-        examId: String(r.exam_id || rep?.examId || ""),
-        examName: String(r.exam_name || rep?.examName || ""),
+        examId: ownerId,
+        examName: ownerExam?.exam_name || String(r.exam_name || rep?.examName || ""),
+        parentExamName: parentName || "",
         questionNumber: Number(r.question_number || 0),
         questionText: String(r.question_text || rep?.questionText || ""),
         topic: String(r.topic || "General") || "General",
@@ -439,10 +485,15 @@ adminAnalyticsRoutes.get("/analytics/question-quality", requirePermission("view_
 
     for (const [qid, rep] of reportByQid.entries()) {
       if (combined.has(qid)) continue;
+      const ownerExam = scope.examById.get(rep.examId);
+      const parentName = ownerExam?.parent_exam_id
+        ? (scope.examById.get(ownerExam.parent_exam_id)?.exam_name || "")
+        : scope.parentExamName;
       combined.set(qid, {
         questionId: qid,
         examId: rep.examId,
-        examName: rep.examName,
+        examName: ownerExam?.exam_name || rep.examName,
+        parentExamName: parentName || "",
         questionNumber: 0,
         questionText: rep.questionText,
         topic: "General",
@@ -472,6 +523,9 @@ adminAnalyticsRoutes.get("/analytics/question-quality", requirePermission("view_
       success: true,
       data: {
         examId: examId || null,
+        parentExamName: scope.parentExamName || null,
+        windowDays: days,
+        sampleCount: Number(sampleRow?.cnt || 0),
         totalTracked: items.length,
         flaggedCount: items.filter((x) => x.flags.length > 0).length,
         questions: items.slice(0, limit),

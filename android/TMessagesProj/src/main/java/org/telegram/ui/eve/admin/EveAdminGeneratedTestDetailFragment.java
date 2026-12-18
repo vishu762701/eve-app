@@ -203,6 +203,20 @@ public class EveAdminGeneratedTestDetailFragment extends BaseFragment {
         }
         meta.append("\nStatus: ").append(test.status.toUpperCase(Locale.US));
         meta.append("\nCategory: ").append(test.getTestKindDisplayLabel());
+        String diffLabel = test.getDifficultyDisplayLabel();
+        if (!diffLabel.isEmpty()) {
+            meta.append("\nDifficulty: ").append(diffLabel);
+        }
+        meta.append("\nValidation: ").append(test.getValidationBadgeLabel());
+        if (!TextUtils.isEmpty(test.validationReportJson)) {
+            try {
+                org.json.JSONObject rep = new org.json.JSONObject(test.validationReportJson);
+                String summary = rep.optString("summary", "");
+                if (!summary.isEmpty()) {
+                    meta.append(" (").append(summary).append(")");
+                }
+            } catch (Throwable ignored) {}
+        }
         meta.append("\nQuestions: ").append(test.questionCount);
         meta.append("\nGenerated: ").append(generatedTime);
         meta.append("\nAI Provider: ").append(test.providerDisplayLabel());

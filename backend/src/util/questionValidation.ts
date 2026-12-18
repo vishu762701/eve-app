@@ -25,6 +25,8 @@ export interface GeneratedQuestionItem {
   optionCHi?: string;
   optionDHi?: string;
   explanationHi?: string;
+  sectionId?: string;
+  sectionName?: string;
 }
 
 export type TestKind = "full" | "topic" | "pyq";
@@ -356,6 +358,8 @@ export function parseAndValidateQuestions(rawText: string): GeneratedQuestionIte
     const optionDHi = field(q.optionDHi || q.option_d_hi || "");
     const explanationHi = field(q.explanationHi || q.explanation_hi || "");
     const topic = typeof q.topic === "string" ? q.topic.trim() : "";
+    const sectionId = typeof q.sectionId === "string" ? q.sectionId.trim() : typeof q.section_id === "string" ? q.section_id.trim() : "";
+    const sectionName = typeof q.sectionName === "string" ? q.sectionName.trim() : typeof q.section_name === "string" ? q.section_name.trim() : typeof q.section === "string" ? q.section.trim() : "";
 
     const normalized = questionText.toLowerCase().replace(/\s+/g, " ");
     if (seen.has(normalized)) throw new Error("Duplicate question in payload");
@@ -369,6 +373,8 @@ export function parseAndValidateQuestions(rawText: string): GeneratedQuestionIte
       correctAnswer,
       explanation: explanation || `Option ${correctAnswer} is the correct answer.`,
       ...(topic ? { topic } : {}),
+      ...(sectionId ? { sectionId } : {}),
+      ...(sectionName ? { sectionName } : {}),
       ...(questionTextHi ? { questionTextHi } : {}),
       ...(optionAHi ? { optionAHi } : {}),
       ...(optionBHi ? { optionBHi } : {}),

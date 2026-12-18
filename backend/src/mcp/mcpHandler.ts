@@ -268,6 +268,8 @@ const McpQuestionInputSchema = z.object({
   optionCHi: z.string().optional(),
   optionDHi: z.string().optional(),
   explanationHi: z.string().optional(),
+  sectionId: z.string().optional(),
+  sectionName: z.string().optional(),
 });
 
 const McpQuestionPatchFields = {
@@ -366,9 +368,14 @@ export function createEveMcpServer(
     {
       title: "Get Exam Generation Context",
       description:
-        "MUST be called directly before every mock test generation. Reads the selected exam live from D1 and returns hasSavedPrompt, saved generation prompt, syllabus, syllabus outline, question count, time limit, negative marking, language, difficulty (including extra_hard), publishMode, effectivePublishStatus, test number, and promptFingerprint. If hasSavedPrompt is false, do not generate or upload a test.",
+        "MUST be called directly before every mock test generation. Reads the selected exam live from D1 and returns hasSavedPrompt, saved generation prompt, syllabus, sections & markingRules, uncoveredTopics, weakTopics, hardestQuestions, difficultyPerformance, generationRunId, difficultyMode, resolvedDifficulty (including Extreme/Random/Performance-Guided resolution), publishMode, effectivePublishStatus, test number, and promptFingerprint.",
       inputSchema: {
         examId: z.string().min(1).describe("The exact EVE exam ID from eve_list_exams."),
+        generationRunId: z
+          .string()
+          .max(128)
+          .optional()
+          .describe("Optional generationRunId to refetch the exact locked resolvedDifficulty for an existing run."),
       },
     },
     async (args) => {
@@ -376,7 +383,7 @@ export function createEveMcpServer(
         if (!grantedScopes.has("mcp:exams.read")) {
           return formatInsufficientScopeError("mcp:exams.read");
         }
-        const context = await getExamGenerationContextForMcp(c.env.DB, args.examId);
+        const context = await getExamGenerationContextForMcp(c.env.DB, args.examId, args.generationRunId);
         return formatToolSuccess(context);
       } catch (err) {
         return formatToolError(err);
@@ -538,7 +545,7 @@ export function createEveMcpServer(
         syllabusWeight: z.number().min(0).max(100).optional(),
         isActive: z.boolean().optional(),
         difficultyOverride: z
-          .enum(["", "inherit", "easy", "medium", "hard", "extra_hard", "mixed", "adaptive"])
+          .enum(["", "inherit", "easy", "medium", "hard", "extra_hard", "mixed", "random", "adaptive"])
           .optional(),
         sortOrder: z.number().int().min(0).max(1000).optional(),
       },
@@ -647,10 +654,25 @@ export function createEveMcpServer(
           .enum(["live", "draft"])
           .optional()
           .describe("Optional explicit publish override: 'live' or 'draft'. Defaults to the exam's configured publish_mode."),
+        generationRunId: z
+          .string()
+          .max(128)
+          .optional()
+          .describe("generationRunId issued by eve_get_exam_generation_context."),
+        difficulty: z
+          .string()
+          .max(32)
+          .optional()
+          .describe("Resolved concrete difficulty ('easy' | 'medium' | 'hard' | 'extra_hard' | 'mixed'). Never 'random' or 'adaptive'."),
+        difficultyMode: z
+          .string()
+          .max(32)
+          .optional()
+          .describe("Optional exam difficulty mode snapshot from eve_get_exam_generation_context."),
         questions: z
           .array(McpQuestionInputSchema)
           .min(1)
-          .describe("Complete array of generated questions matching exam question_count."),
+          .describe("Complete array of generated questions matching exam question_count and sections."),
       },
     },
     async (args) => {
@@ -665,6 +687,9 @@ export function createEveMcpServer(
           examId: args.examId,
           promptFingerprint: args.promptFingerprint,
           requestId: args.requestId,
+          generationRunId: args.generationRunId,
+          difficulty: args.difficulty,
+          difficultyMode: args.difficultyMode,
           title: args.title,
           testNumber: args.testNumber,
           testKind: args.testKind,
@@ -793,7 +818,7 @@ export function createEveMcpServer(
         customPromptNotes: z.string().max(4000).optional().describe("Additional prompt guidance notes."),
         aiLanguage: z.enum(["english", "hindi", "bilingual"]).optional(),
         aiDifficulty: z
-          .enum(["easy", "medium", "hard", "extra_hard", "mixed", "adaptive"])
+          .enum(["easy", "medium", "hard", "extra_hard", "mixed", "random", "adaptive"])
           .optional(),
         questionCount: z.number().int().min(1).max(200).optional(),
         timeLimitMinutes: z.number().int().min(1).max(600).optional(),
@@ -908,7 +933,7 @@ export function createEveMcpServer(
         publishMode: z.enum(["live", "draft", "paused", "inherit"]).optional(),
         aiLanguage: z.enum(["english", "hindi", "bilingual"]).optional(),
         aiDifficulty: z
-          .enum(["easy", "medium", "hard", "extra_hard", "mixed", "adaptive"])
+          .enum(["easy", "medium", "hard", "extra_hard", "mixed", "random", "adaptive"])
           .optional(),
         aiPrompt: z.string().max(4000).optional(),
         generationPrompt: z.string().max(4000).optional(),

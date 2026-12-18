@@ -549,8 +549,9 @@ export const MINIAPP_SCRIPT = `
         '<option value="easy"' + (ex.aiDifficulty === 'easy' ? ' selected' : '') + '>Easy</option>' +
         '<option value="medium"' + (ex.aiDifficulty === 'medium' ? ' selected' : '') + '>Medium</option>' +
         '<option value="hard"' + (ex.aiDifficulty === 'hard' ? ' selected' : '') + '>Hard</option>' +
-        '<option value="extra_hard"' + (ex.aiDifficulty === 'extra_hard' ? ' selected' : '') + '>Extra Hard</option>' +
-        '<option value="adaptive"' + (ex.aiDifficulty === 'adaptive' ? ' selected' : '') + '>Adaptive</option>' +
+        '<option value="extra_hard"' + (ex.aiDifficulty === 'extra_hard' ? ' selected' : '') + '>Extreme</option>' +
+        '<option value="random"' + (ex.aiDifficulty === 'random' ? ' selected' : '') + '>Random</option>' +
+        '<option value="adaptive"' + (ex.aiDifficulty === 'adaptive' ? ' selected' : '') + '>Performance-Guided</option>' +
       '</select></div></div></div>' +
       '<div class="tg-field"><label>Exam Custom Prompt &amp; Paper-Setter Notes</label>' +
       '<textarea id="exPrompt" rows="3" class="tg-textarea" placeholder="Topic distribution, PYQ focus...">' + esc(ex.aiPrompt || '') + '</textarea></div>' +

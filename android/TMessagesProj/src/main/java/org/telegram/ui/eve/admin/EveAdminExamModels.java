@@ -142,7 +142,8 @@ public final class EveAdminExamModels {
                     o.optInt("autoCutoffMinSample", o.optInt("auto_cutoff_min_sample", 30)),
                     o.optLong("deletedAt", o.optLong("deleted_at", 0L)),
                     markingRules,
-                    sections
+                    sections,
+                    EveAdminSystemModels.clean(o, "customPromptNotes", EveAdminSystemModels.clean(o, "custom_prompt_notes", ""))
             ));
         }
         return out;
@@ -177,7 +178,13 @@ public final class EveAdminExamModels {
                     EveAdminSystemModels.clean(o, "cycleTag", EveAdminSystemModels.clean(o, "cycle_tag", "")),
                     EveAdminSystemModels.clean(o, "reviewStatus", EveAdminSystemModels.clean(o, "review_status", "")),
                     EveAdminSystemModels.clean(o, "reviewNote", EveAdminSystemModels.clean(o, "review_note", "")),
-                    o.optInt("timeLimitMinutes", o.optInt("time_limit_minutes", 0))
+                    o.optInt("timeLimitMinutes", o.optInt("time_limit_minutes", 0)),
+                    EveAdminSystemModels.clean(o, "difficulty", ""),
+                    EveAdminSystemModels.clean(o, "difficultyMode", EveAdminSystemModels.clean(o, "difficulty_mode", "")),
+                    o.optBoolean("hasCustomAvatar", o.optBoolean("has_custom_avatar", false)),
+                    EveAdminSystemModels.clean(o, "avatarSource", EveAdminSystemModels.clean(o, "avatar_source", "default")),
+                    EveAdminSystemModels.clean(o, "validationStatus", EveAdminSystemModels.clean(o, "validation_status", "")),
+                    EveAdminSystemModels.clean(o, "validationReportJson", EveAdminSystemModels.clean(o, "validation_report_json", ""))
             ));
         }
         return out;
@@ -388,7 +395,9 @@ public final class EveAdminExamModels {
                 o.optInt("consecutiveFailures", 0),
                 o.optInt("topicConsecutiveFailures", 0),
                 o.optBoolean("autoPaused", false),
-                o.optBoolean("topicAutoPaused", false)
+                o.optBoolean("topicAutoPaused", false),
+                o.optLong("lastTestUploadAt", o.optLong("last_test_upload_at", 0L)),
+                o.optInt("pendingReviewCount", o.optInt("pending_review_count", 0))
         );
     }
 }

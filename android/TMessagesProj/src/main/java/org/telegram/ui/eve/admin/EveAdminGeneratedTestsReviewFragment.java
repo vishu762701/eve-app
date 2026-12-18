@@ -20,9 +20,11 @@ import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.ActionBarMenuItem;
+import org.telegram.ui.ActionBar.ActionBarMenuSubItem;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
+import org.telegram.ui.ActionBar.SimpleActionBarMenuItem;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.FlickerLoadingView;
@@ -55,14 +57,16 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
     public static final int TAB_PENDING = 0;
     public static final int TAB_APPROVED = 1;
     public static final int TAB_REJECTED = 2;
-    public static final int TAB_FAILED = 3;
 
     private static final int MENU_SEARCH = 1;
+    private static final int MENU_MORE = 4;
+    private static final int SUB_APPROVE_ALL_CLEAN = 11;
+    private static final int SUB_GEN_HISTORY = 12;
     private static final int ACTION_BULK_APPROVE = 10;
     private static final int ACTION_BULK_REJECT = 11;
     private static final int ID_RETRY = 101;
+    static final int ID_APPROVE_ALL_CLEAN = 102;
     private static final int BASE_TEST_ID = 1000;
-    private static final int BASE_FAILED_ID = 5000;
 
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
     @Nullable private final String scopedExamId;
@@ -71,6 +75,8 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
     private EveAdminUiChrome.Chrome chrome;
     @Nullable private EveAdminUiChrome.PinnedTabs pinnedTabs;
     @Nullable private ActionBarMenuItem searchItem;
+    @Nullable private ActionBarMenuSubItem approveAllCleanSubItem;
+    @Nullable private ActionBarMenuSubItem genHistorySubItem;
 
     private List<EveAdminModels.AdminExamItem> exams = Collections.emptyList();
     private List<EveAdminModels.AdminGeneratedTestItem> allTests = Collections.emptyList();
@@ -105,7 +111,7 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
     }
 
     public EveAdminGeneratedTestsReviewFragment(int initialTab, @Nullable String scopedExamId, @Nullable String scopedExamName) {
-        this.activeTab = Math.max(TAB_PENDING, Math.min(TAB_FAILED, initialTab));
+        this.activeTab = Math.max(TAB_PENDING, Math.min(TAB_REJECTED, initialTab));
         String cleanId = scopedExamId != null ? scopedExamId.trim() : "";
         String cleanName = scopedExamName != null ? scopedExamName.trim() : "";
         this.scopedExamId = cleanId.isEmpty() ? null : cleanId;
@@ -241,6 +247,10 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
                             confirmBulkStatus("live");
                         } else if (id == ACTION_BULK_REJECT) {
                             confirmBulkStatus("rejected");
+                        } else if (id == SUB_APPROVE_ALL_CLEAN) {
+                            confirmApproveAllClean();
+                        } else if (id == SUB_GEN_HISTORY) {
+                            showGenerationHistoryDialog();
                         }
                     }
                 },
@@ -259,7 +269,7 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
                 buildTabLabels(),
                 activeTab,
                 tab -> {
-                    if (tab != null && tab >= 0 && tab <= 3 && activeTab != tab) {
+                    if (tab != null && tab >= 0 && tab <= 2 && activeTab != tab) {
                         clearMultiSelect();
                         activeTab = tab;
                         applyFilter();
@@ -277,16 +287,10 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
                 searchQuery = q;
                 applyFilter();
             });
-            View subView = simpleActionBar.getSubtitleTextView();
-            if (subView != null) {
-                subView.setOnClickListener(v -> {
-                    if (!failedEntries.isEmpty() && activeTab != TAB_FAILED) {
-                        clearMultiSelect();
-                        activeTab = TAB_FAILED;
-                        applyFilter();
-                    }
-                });
-            }
+            SimpleActionBarMenuItem moreItem = menu.addItem(MENU_MORE, R.drawable.ic_ab_other, getResourceProvider());
+            moreItem.setContentDescription("More options");
+            approveAllCleanSubItem = moreItem.addSubItem(SUB_APPROVE_ALL_CLEAN, R.drawable.ic_ab_done, "Approve All Clean");
+            genHistorySubItem = moreItem.addSubItem(SUB_GEN_HISTORY, R.drawable.msg_info, "Generation History");
         }
 
         applyFilter();
@@ -426,7 +430,7 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
     }
 
     private String buildHeaderSubtitle() {
-        String counts = pendingTests.size() + " pending \u2022 " + failedEntries.size() + " gen errors";
+        String counts = pendingTests.size() + " pending \u2022 " + approvedTests.size() + " approved";
         if (!TextUtils.isEmpty(scopedExamId)) {
             String scopeLabel = EveAnimatedEmojiHelper.stripMarkupToPlainText(
                     !TextUtils.isEmpty(scopedExamName) ? scopedExamName : scopedExamId);
@@ -440,24 +444,21 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
         visibleFailures.clear();
         String q = searchQuery != null ? searchQuery.trim().toLowerCase(Locale.US) : "";
 
-        if (activeTab == TAB_FAILED) {
-            for (EveAdminModels.FailedGenerationItem f : failedEntries) {
-                String plainExam = EveAnimatedEmojiHelper.stripMarkupToPlainText(f.examName).toLowerCase(Locale.US);
-                if (q.isEmpty() || plainExam.contains(q) || f.errorMessage.toLowerCase(Locale.US).contains(q)) {
-                    visibleFailures.add(f);
-                }
+        List<EveAdminModels.AdminGeneratedTestItem> src =
+                activeTab == TAB_APPROVED ? approvedTests : (activeTab == TAB_REJECTED ? rejectedTests : pendingTests);
+        for (EveAdminModels.AdminGeneratedTestItem t : src) {
+            String plainTitle = EveAnimatedEmojiHelper.stripMarkupToPlainText(t.title).toLowerCase(Locale.US);
+            String plainExam = EveAnimatedEmojiHelper.stripMarkupToPlainText(t.examName).toLowerCase(Locale.US);
+            String prov = t.providerDisplayLabel().toLowerCase(Locale.US);
+            if (q.isEmpty() || plainTitle.contains(q) || plainExam.contains(q)
+                    || t.testNumber.toLowerCase(Locale.US).contains(q) || prov.contains(q)) {
+                visibleTests.add(t);
             }
-        } else {
-            List<EveAdminModels.AdminGeneratedTestItem> src =
-                    activeTab == TAB_APPROVED ? approvedTests : (activeTab == TAB_REJECTED ? rejectedTests : pendingTests);
-            for (EveAdminModels.AdminGeneratedTestItem t : src) {
-                String plainTitle = EveAnimatedEmojiHelper.stripMarkupToPlainText(t.title).toLowerCase(Locale.US);
-                String plainExam = EveAnimatedEmojiHelper.stripMarkupToPlainText(t.examName).toLowerCase(Locale.US);
-                String prov = t.providerDisplayLabel().toLowerCase(Locale.US);
-                if (q.isEmpty() || plainTitle.contains(q) || plainExam.contains(q)
-                        || t.testNumber.toLowerCase(Locale.US).contains(q) || prov.contains(q)) {
-                    visibleTests.add(t);
-                }
+        }
+        for (EveAdminModels.FailedGenerationItem f : failedEntries) {
+            String plainExam = EveAnimatedEmojiHelper.stripMarkupToPlainText(f.examName).toLowerCase(Locale.US);
+            if (q.isEmpty() || plainExam.contains(q) || f.errorMessage.toLowerCase(Locale.US).contains(q)) {
+                visibleFailures.add(f);
             }
         }
         if (searchItem != null) {
@@ -488,12 +489,31 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
         return new String[]{
                 "Pending (" + pendingTests.size() + ")",
                 "Approved (" + approvedTests.size() + ")",
-                "Rejected (" + rejectedTests.size() + ")",
-                "Failed (" + failedEntries.size() + ")"
+                "Rejected (" + rejectedTests.size() + ")"
         };
     }
 
+    private void syncOverflowLabels() {
+        int cleanCount = countCleanPendingTests();
+        if (approveAllCleanSubItem != null) {
+            approveAllCleanSubItem.setVisibility(cleanCount > 0 ? View.VISIBLE : View.GONE);
+            approveAllCleanSubItem.setText("Approve All Clean (" + cleanCount + ")");
+        }
+        if (genHistorySubItem != null) {
+            genHistorySubItem.setText("Generation History (" + failedEntries.size() + ")");
+        }
+    }
+
+    private int countCleanPendingTests() {
+        int count = 0;
+        for (EveAdminModels.AdminGeneratedTestItem t : pendingTests) {
+            if (t != null && t.isCleanForApproval()) count++;
+        }
+        return count;
+    }
+
     private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
+        syncOverflowLabels();
         EveAdminUiChrome.addTopSpace(items);
 
         items.add(UItem.asSpace(dp(EveAdminUiChrome.TABS_BAR_HEIGHT_DP)));
@@ -516,27 +536,18 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
             return;
         }
 
-        if (activeTab == TAB_FAILED) {
-            if (visibleFailures.isEmpty()) {
-                items.add(UItem.asShadow(searchQuery.trim().isEmpty()
-                        ? "No failed generations recorded."
-                        : "No failures matched \"" + searchQuery.trim() + "\"."));
-                return;
-            }
-            items.add(UItem.asHeader("Failed Generation Attempts (" + visibleFailures.size() + ")"));
-            for (int i = 0; i < visibleFailures.size(); i++) {
-                EveAdminModels.FailedGenerationItem f = visibleFailures.get(i);
-                String timeText = f.timestampMs > 0L ? EveAdminUiChrome.formatDateTime(f.timestampMs) : "Recent";
+        if (activeTab == TAB_PENDING) {
+            int cleanPending = countCleanPendingTests();
+            if (cleanPending > 0) {
                 items.add(SettingsActivity.SettingCell.Factory.of(
-                        BASE_FAILED_ID + i,
-                        IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
-                        R.drawable.msg_warning,
-                        EveAnimatedEmojiHelper.decode(f.examName, null),
-                        f.errorMessage + " \u2022 " + timeText,
-                        "Retry"));
+                        ID_APPROVE_ALL_CLEAN,
+                        IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
+                        R.drawable.ic_ab_done,
+                        "Approve All Clean (" + cleanPending + ")",
+                        "Server re-verifies zero structural errors or near-duplicates before publishing",
+                        "Approve"));
+                items.add(UItem.asShadow(null));
             }
-            items.add(UItem.asShadow("Tap any failed exam above to retry generation or inspect its AI Prompt."));
-            return;
         }
 
         if (visibleTests.isEmpty()) {
@@ -561,21 +572,20 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
             boolean selected = selectedIds.contains(t.id);
             String badge;
             int badgeStyle;
+            String diffChip = selected ? "" : t.getDifficultyDisplayLabel();
+            int diffStyle = EveAdminGeneratedTestsFragment.resolveDifficultyBadgeStyle(t.difficulty);
             if (selected) {
                 badge = "\u2713 Selected";
                 badgeStyle = EveAdminUiChrome.AvatarRowCell.BADGE_BLUE;
-            } else if (!TextUtils.isEmpty(t.validationError)) {
-                badge = "Flagged";
-                badgeStyle = EveAdminUiChrome.AvatarRowCell.BADGE_RED;
-            } else if (t.isLive()) {
-                badge = "Live";
-                badgeStyle = EveAdminUiChrome.AvatarRowCell.BADGE_GREEN;
-            } else if (t.isRejected()) {
-                badge = "Rejected";
-                badgeStyle = EveAdminUiChrome.AvatarRowCell.BADGE_RED;
             } else {
-                badge = "Pending";
-                badgeStyle = EveAdminUiChrome.AvatarRowCell.BADGE_BLUE;
+                badge = t.getValidationBadgeLabel();
+                if ("Clean".equals(badge)) {
+                    badgeStyle = EveAdminUiChrome.AvatarRowCell.BADGE_GREEN;
+                } else if ("Duplicates".equals(badge)) {
+                    badgeStyle = EveAdminUiChrome.AvatarRowCell.BADGE_ORANGE;
+                } else {
+                    badgeStyle = EveAdminUiChrome.AvatarRowCell.BADGE_RED;
+                }
             }
 
             String timeStr = t.generatedAtMs > 0L ? EveAdminUiChrome.formatDateTime(t.generatedAtMs) : "Recent";
@@ -596,7 +606,12 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
                             t.avatarEmoji,
                             t.avatarColor,
                             badge,
-                            badgeStyle)));
+                            badgeStyle,
+                            diffChip,
+                            diffStyle,
+                            false,
+                            false,
+                            selected)));
         }
         items.add(UItem.asShadow("Tap a test for Detail Preview (questions, prompt, approve/reject). Long-press to multi-select."));
     }
@@ -609,11 +624,8 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
             reload();
             return;
         }
-        if (item.id >= BASE_FAILED_ID) {
-            int idx = item.id - BASE_FAILED_ID;
-            if (idx >= 0 && idx < visibleFailures.size()) {
-                showFailedActions(visibleFailures.get(idx));
-            }
+        if (item.id == ID_APPROVE_ALL_CLEAN) {
+            confirmApproveAllClean();
             return;
         }
         int idx = item.id - BASE_TEST_ID;
@@ -629,7 +641,7 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
     }
 
     private boolean onLongClick(UItem item, View view, int position, float x, float y) {
-        if (item == null || activeTab == TAB_FAILED) return false;
+        if (item == null) return false;
         int idx = item.id - BASE_TEST_ID;
         if (idx < 0 || idx >= visibleTests.size()) return false;
         EveAdminUiChrome.toggleMultiSelection(simpleActionBar, selectedIds, visibleTests.get(idx).id);
@@ -681,30 +693,76 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
         showDialog(confirmBuilder.create());
     }
 
-    private void showFailedActions(@NonNull EveAdminModels.FailedGenerationItem f) {
+    private void confirmApproveAllClean() {
         Activity act = getParentActivity();
         if (act == null) return;
-        EveAdminModels.AdminExamItem ex = examMap.get(f.examId);
-        String safeExam = EveAnimatedEmojiHelper.stripMarkupToPlainText(f.examName);
-        String detailText = f.errorMessage + (f.timestampMs > 0L ? ("\n\nOccurred: " + EveAdminUiChrome.formatDateTime(f.timestampMs)) : "");
-        if (ex == null) {
-            showDialog(new AlertDialog.Builder(act, getResourceProvider())
-                    .setTitle("Generation Error: " + safeExam)
-                    .setMessage(detailText)
-                    .setPositiveButton(LocaleController.getString(R.string.Close), null)
-                    .create());
+        final List<String> cleanIds = new ArrayList<>();
+        for (EveAdminModels.AdminGeneratedTestItem t : pendingTests) {
+            if (t != null && t.isCleanForApproval()) {
+                cleanIds.add(t.id);
+            }
+        }
+        if (cleanIds.isEmpty()) {
+            BulletinFactory.of(this).createSimpleBulletin(R.raw.info, "No clean pending tests to approve.").show();
             return;
         }
-        EveAdminDialogUi.showIconActionSheet(
-                this,
-                "Generation Error: " + safeExam + "\n" + detailText,
-                new CharSequence[] { "Open Prompt Settings", LocaleController.getString(R.string.Close) },
-                new int[] { R.drawable.msg_edit, R.drawable.msg_close },
-                which -> {
-                    if (which == 0) {
-                        EveAdminUiChrome.safePresentFragment(this, new EveAdminExamPromptFragment(ex, exams, this::reload));
-                    }
-                });
+        showDialog(new AlertDialog.Builder(act, getResourceProvider())
+                .setTitle("Approve All Clean (" + cleanIds.size() + ")?")
+                .setMessage("Publish " + cleanIds.size()
+                        + " clean pending test(s) LIVE? The server re-verifies every test before publishing.")
+                .setPositiveButton("Approve Clean", (d, w) -> {
+                    clearMultiSelect();
+                    EveAdminRepository.ResultCallback<Integer> cb = new EveAdminRepository.ResultCallback<Integer>() {
+                        @Override
+                        public void onSuccess(Integer count) {
+                            if (destroyed) return;
+                            BulletinFactory.of(EveAdminGeneratedTestsReviewFragment.this)
+                                    .createSimpleBulletin(R.raw.contact_check, "Approved " + count + " clean test(s)")
+                                    .show();
+                            reload();
+                        }
+
+                        @Override
+                        public void onError(String message, int httpStatus) {
+                            if (destroyed) return;
+                            BulletinFactory.of(EveAdminGeneratedTestsReviewFragment.this)
+                                    .createErrorBulletin(message != null ? message : "Approve All Clean failed.")
+                                    .show();
+                        }
+                    };
+                    repo.runWithAdminToken(cb, token ->
+                            repo.postSuccess(cb, repo.approveAllCleanGeneratedTests(token, scopedExamId, cleanIds)));
+                })
+                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
+                .create());
+    }
+
+    private void showGenerationHistoryDialog() {
+        Activity act = getParentActivity();
+        if (act == null) return;
+        StringBuilder msg = new StringBuilder();
+        if (failedEntries.isEmpty()) {
+            msg.append("No failed generation events recorded.");
+        } else {
+            int maxShow = Math.min(20, failedEntries.size());
+            for (int i = 0; i < maxShow; i++) {
+                EveAdminModels.FailedGenerationItem f = failedEntries.get(i);
+                if (i > 0) msg.append("\n\n");
+                String timeText = f.timestampMs > 0L ? EveAdminUiChrome.formatDateTime(f.timestampMs) : "Recent";
+                msg.append(i + 1).append(". ")
+                        .append(EveAnimatedEmojiHelper.stripMarkupToPlainText(f.examName))
+                        .append(" (").append(timeText).append(")\n")
+                        .append(f.errorMessage);
+            }
+            if (failedEntries.size() > maxShow) {
+                msg.append("\n\n...and ").append(failedEntries.size() - maxShow).append(" older entries.");
+            }
+        }
+        showDialog(new AlertDialog.Builder(act, getResourceProvider())
+                .setTitle("Generation History (Read-Only)")
+                .setMessage(msg.toString())
+                .setPositiveButton(LocaleController.getString(R.string.Close), null)
+                .create());
     }
 
     private static final class ReviewLoadBundle {

@@ -623,25 +623,83 @@ public final class EveAdminSystemRepository {
     }
 
     public List<EveAdminModels.ExamAnalyticsItem> fetchExamAnalytics(String token, int days) throws EveBackendClient.BackendException {
-        String path = "/api/admin/analytics/exams" + (days > 0 ? ("?days=" + days) : "");
-        JSONObject root = core.client.getJsonRoot(path, token);
-        JSONArray arr = root.optJSONArray("data");
-        if (days <= 0 && arr != null) {
+        return fetchExamAnalyticsScoped(token, null, false, days).items;
+    }
+
+    public EveAdminModels.ScopedExamAnalyticsBundle fetchExamAnalyticsScoped(
+            String token,
+            @Nullable String examId,
+            boolean includeChildren,
+            int days) throws EveBackendClient.BackendException {
+        StringBuilder path = new StringBuilder("/api/admin/analytics/exams");
+        String sep = "?";
+        if (days > 0) {
+            path.append(sep).append("days=").append(days);
+            sep = "&";
+        }
+        if (examId != null && !examId.trim().isEmpty()) {
+            path.append(sep).append("examId=").append(EveAdminRepoCore.encode(examId.trim()));
+            sep = "&";
+            if (includeChildren) {
+                path.append(sep).append("includeChildren=1");
+            }
+        }
+        JSONObject root = core.client.getJsonRoot(path.toString(), token);
+        JSONArray arr = root != null ? root.optJSONArray("data") : null;
+        if (days <= 0 && (examId == null || examId.trim().isEmpty()) && arr != null) {
             core.putSwrJson("exam_analytics", arr.toString());
         }
-        return EveAdminModels.ExamAnalyticsItem.parseList(arr);
+        return EveAdminSystemModels.parseScopedExamAnalyticsBundle(root);
     }
 
     public List<EveAdminModels.QuestionAnalyticsItem> fetchQuestionAnalytics(String token, String examId) throws EveBackendClient.BackendException {
-        String path = "/api/admin/analytics/questions" + (examId != null && !examId.trim().isEmpty() ? ("?examId=" + EveAdminRepoCore.encode(examId.trim())) : "");
-        JSONObject root = core.client.getJsonRoot(path, token);
+        return fetchQuestionAnalytics(token, examId, false, 0);
+    }
+
+    public List<EveAdminModels.QuestionAnalyticsItem> fetchQuestionAnalytics(
+            String token,
+            @Nullable String examId,
+            boolean includeChildren,
+            int days) throws EveBackendClient.BackendException {
+        StringBuilder path = new StringBuilder("/api/admin/analytics/questions");
+        String sep = "?";
+        if (examId != null && !examId.trim().isEmpty()) {
+            path.append(sep).append("examId=").append(EveAdminRepoCore.encode(examId.trim()));
+            sep = "&";
+            if (includeChildren) {
+                path.append(sep).append("includeChildren=1");
+            }
+        }
+        if (days > 0) {
+            path.append(sep).append("days=").append(days);
+        }
+        JSONObject root = core.client.getJsonRoot(path.toString(), token);
         JSONArray arr = root != null ? root.optJSONArray("data") : null;
         return EveAdminModels.QuestionAnalyticsItem.parseList(arr);
     }
 
     public List<EveAdminModels.WeakTopicItem> fetchWeakTopics(String token, String examId) throws EveBackendClient.BackendException {
-        String path = "/api/admin/analytics/weak-topics" + (examId != null && !examId.trim().isEmpty() ? ("?examId=" + EveAdminRepoCore.encode(examId.trim())) : "");
-        JSONObject root = core.client.getJsonRoot(path, token);
+        return fetchWeakTopics(token, examId, false, 0);
+    }
+
+    public List<EveAdminModels.WeakTopicItem> fetchWeakTopics(
+            String token,
+            @Nullable String examId,
+            boolean includeChildren,
+            int days) throws EveBackendClient.BackendException {
+        StringBuilder path = new StringBuilder("/api/admin/analytics/weak-topics");
+        String sep = "?";
+        if (examId != null && !examId.trim().isEmpty()) {
+            path.append(sep).append("examId=").append(EveAdminRepoCore.encode(examId.trim()));
+            sep = "&";
+            if (includeChildren) {
+                path.append(sep).append("includeChildren=1");
+            }
+        }
+        if (days > 0) {
+            path.append(sep).append("days=").append(days);
+        }
+        JSONObject root = core.client.getJsonRoot(path.toString(), token);
         JSONObject data = root != null ? root.optJSONObject("data") : null;
         return EveAdminModels.WeakTopicItem.parseList(data != null ? data.optJSONArray("topics") : null);
     }
@@ -652,10 +710,25 @@ public final class EveAdminSystemRepository {
     }
 
     public List<EveAdminModels.QuestionQualityItem> fetchQuestionQuality(String token, String examId, int limit) throws EveBackendClient.BackendException {
+        return fetchQuestionQuality(token, examId, false, 0, limit);
+    }
+
+    public List<EveAdminModels.QuestionQualityItem> fetchQuestionQuality(
+            String token,
+            @Nullable String examId,
+            boolean includeChildren,
+            int days,
+            int limit) throws EveBackendClient.BackendException {
         int clamped = Math.max(1, Math.min(100, limit));
         StringBuilder path = new StringBuilder("/api/admin/analytics/question-quality?limit=").append(clamped);
         if (examId != null && !examId.trim().isEmpty()) {
             path.append("&examId=").append(EveAdminRepoCore.encode(examId.trim()));
+            if (includeChildren) {
+                path.append("&includeChildren=1");
+            }
+        }
+        if (days > 0) {
+            path.append("&days=").append(days);
         }
         JSONObject root = core.client.getJsonRoot(path.toString(), token);
         JSONObject data = root != null ? root.optJSONObject("data") : null;

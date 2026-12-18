@@ -3257,7 +3257,11 @@ public final class EveExamRepository {
                     firstNonEmpty(obj, "topicTitle", ""),
                     firstNonEmpty(obj, "cycleTag", ""),
                     obj.optInt("timeLimitMinutes", obj.optInt("time_limit_minutes", 0)),
-                    firstNonEmpty(obj, "reviewStatus", "")
+                    firstNonEmpty(obj, "reviewStatus", ""),
+                    firstNonEmpty(obj, "difficulty", ""),
+                    firstNonEmpty(obj, "difficultyMode", firstNonEmpty(obj, "difficulty_mode", "")),
+                    obj.optBoolean("hasCustomAvatar", obj.optBoolean("has_custom_avatar", false)),
+                    firstNonEmpty(obj, "avatarSource", firstNonEmpty(obj, "avatar_source", "default"))
             ));
         }
         return list;

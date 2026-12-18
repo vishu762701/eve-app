@@ -78,33 +78,30 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     private static final int SUB_ARCHIVE = 13;
     private static final int SUB_DELETE = 14;
 
-    private static final int ID_CHANGE_AVATAR = 95;
     private static final int ID_EXAM_HEADER = 96;
-    private static final int ID_ANIMATE_DP = 97;
-    private static final int ID_PLAYBACK_MODE = 98;
     private static final int ID_RETRY_CATALOG = 99;
-    private static final int ID_HEALTH_CARD = 111;
+    static final int ID_HEALTH_CARD = 111;
 
-    private static final int ID_QUESTION_BANK = 102;
-    private static final int ID_SYLLABUS = 103;
-    private static final int ID_EDIT_SYLLABUS_OUTLINE = 113;
-    private static final int ID_INGEST_SYLLABUS_PDF = 114;
-    private static final int ID_OFFICIAL_SYLLABUS_URL = 116;
+    static final int ID_QUESTION_BANK = 102;
+    static final int ID_SYLLABUS = 103;
+    static final int ID_EDIT_SYLLABUS_OUTLINE = 113;
+    static final int ID_INGEST_SYLLABUS_PDF = 114;
+    static final int ID_OFFICIAL_SYLLABUS_URL = 116;
     private static final int ID_EXAM_STATUS = 117;
     private static final int ID_LEGACY_DIRECT_TESTS = 104;
-    private static final int ID_TOPICS_HUB = 105;
-    private static final int ID_QUESTION_FRESHNESS = 106;
-    private static final int ID_FULL_MOCKS_ROW = 107;
-    private static final int ID_TOPIC_TESTS_ROW = 108;
-    private static final int ID_PYQ_TESTS_ROW = 115;
-    private static final int ID_PENDING_REVIEW_ROW = 109;
-    private static final int ID_SETUP_READINESS = 120;
+    static final int ID_TOPICS_HUB = 105;
+    static final int ID_QUESTION_FRESHNESS = 106;
+    static final int ID_FULL_MOCKS_ROW = 107;
+    static final int ID_TOPIC_TESTS_ROW = 108;
+    static final int ID_PYQ_TESTS_ROW = 115;
+    static final int ID_PENDING_REVIEW_ROW = 109;
+    static final int ID_SETUP_READINESS = 120;
 
-    private static final int ID_EDIT_SETTINGS = 201;
-    private static final int ID_LEADERBOARD_APPEARANCE = 213;
-    private static final int ID_EXAM_INSIGHTS = 214;
-    private static final int ID_GENERATE_TEST = 202;
-    private static final int ID_CREATE_WITH_GEMINI = 218;
+    static final int ID_EDIT_SETTINGS = 201;
+    static final int ID_LEADERBOARD_APPEARANCE = 213;
+    static final int ID_EXAM_INSIGHTS = 214;
+    static final int ID_GENERATE_TEST = 202;
+    static final int ID_CREATE_WITH_GEMINI = 218;
 
     private static final int ID_ADD_SUB_EXAM = 350;
     private static final int ID_REORDER_SUB_EXAMS = 351;
@@ -132,7 +129,6 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     @Nullable private EveAdminUiChrome.PinnedTabs pinnedTabs;
     private EveTelegramAvatarPicker avatarPicker;
     private int activeTab = TAB_TESTS;
-    private boolean avatarPickTargetsAllTests = false;
     private boolean subExamReorderMode = false;
     private boolean loadingCatalog = false;
     private boolean topicsLoadedOnce = false;
@@ -316,10 +312,20 @@ public class EveAdminExamDetailFragment extends BaseFragment {
             @Nullable List<EveAdminModels.AdminGeneratedTestItem> initialTests,
             @Nullable Runnable onExamMutated,
             @Nullable EveAdminModels.AdminProfile overrideAdminProfile) {
+        this(exam, initialTests, onExamMutated, overrideAdminProfile, TAB_TESTS);
+    }
+
+    public EveAdminExamDetailFragment(
+            EveAdminModels.AdminExamItem exam,
+            @Nullable List<EveAdminModels.AdminGeneratedTestItem> initialTests,
+            @Nullable Runnable onExamMutated,
+            @Nullable EveAdminModels.AdminProfile overrideAdminProfile,
+            int initialTab) {
         this.exam = exam;
         this.allTests = initialTests != null ? initialTests : Collections.emptyList();
         this.onExamMutated = onExamMutated;
         this.overrideAdminProfile = overrideAdminProfile;
+        this.activeTab = (initialTab >= TAB_TESTS && initialTab <= TAB_SETTINGS) ? initialTab : TAB_TESTS;
     }
 
     @NonNull
@@ -547,12 +553,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
         avatarPicker = new EveTelegramAvatarPicker(this, true, new EveTelegramAvatarPicker.Delegate() {
             @Override
             public void onAvatarCaptured(@NonNull byte[] imageBytes, @NonNull String mimeType, @Nullable Bitmap previewBitmap) {
-                if (avatarPickTargetsAllTests) {
-                    avatarPickTargetsAllTests = false;
-                    applyCustomDpToAllTests(imageBytes, mimeType, null);
-                } else {
-                    uploadAvatarBytes(imageBytes, mimeType, null);
-                }
+                uploadAvatarBytes(imageBytes, mimeType, null);
             }
 
             @Override
@@ -563,12 +564,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                     @NonNull String mimeType,
                     @Nullable Bitmap previewBitmap) {
                 String descriptor = EveAnimatedEmojiHelper.encodeAnimatedAvatarDescriptor(documentId, backgroundColors);
-                if (avatarPickTargetsAllTests) {
-                    avatarPickTargetsAllTests = false;
-                    applyCustomDpToAllTests(fallbackPngBytes, mimeType, descriptor);
-                } else {
-                    uploadAvatarBytes(fallbackPngBytes, mimeType, descriptor);
-                }
+                uploadAvatarBytes(fallbackPngBytes, mimeType, descriptor);
             }
 
             @Override
@@ -583,17 +579,11 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                     @Nullable Bitmap previewBitmap) {
                 String descriptor = EveAnimatedEmojiHelper.encodeAnimatedStickerAvatarDescriptor(
                         stickersetId, stickersetAccessHash, stickersetShortName, stickerId, backgroundColors, null);
-                if (avatarPickTargetsAllTests) {
-                    avatarPickTargetsAllTests = false;
-                    applyCustomDpToAllTests(fallbackPngBytes, mimeType, descriptor);
-                } else {
-                    uploadAvatarBytes(fallbackPngBytes, mimeType, descriptor);
-                }
+                uploadAvatarBytes(fallbackPngBytes, mimeType, descriptor);
             }
 
             @Override
             public void onAvatarRemoved() {
-                avatarPickTargetsAllTests = false;
                 resetExamAvatar();
             }
         });
@@ -917,15 +907,41 @@ public class EveAdminExamDetailFragment extends BaseFragment {
             @NonNull EveAdminModels.AdminExamItem exam,
             @Nullable EveAdminModels.ExamHealthSummary health,
             long nowUtcMs) {
+        return formatHealthCardLine(exam, health, Collections.emptyList(), nowUtcMs);
+    }
+
+    @NonNull
+    public static String formatHealthCardLine(
+            @NonNull EveAdminModels.AdminExamItem exam,
+            @Nullable EveAdminModels.ExamHealthSummary health,
+            @Nullable List<EveAdminModels.AdminGeneratedTestItem> allTests,
+            long nowUtcMs) {
         int bank = health != null ? health.bankSize : Math.max(0, exam.bankQuestionCount);
         int covered = health != null ? health.coveredTopics : 0;
         int totalTopics = health != null ? health.totalTopics : Math.max(0, exam.topicCount);
         String weak = health != null && !TextUtils.isEmpty(health.weakestTopicTitle)
                 ? (health.weakestTopicTitle + " (" + Math.round(health.weakestTopicAvgPct) + "%)")
                 : "\u2014";
+        long lastUploadMs = health != null ? health.lastTestUploadAtMs : 0L;
+        int pendingCount = health != null ? health.pendingReviewCount : 0;
+        if (allTests != null && !allTests.isEmpty() && (lastUploadMs <= 0L || health == null)) {
+            int computedPending = 0;
+            for (EveAdminModels.AdminGeneratedTestItem t : allTests) {
+                if (t == null || !exam.id.equals(t.examId)) continue;
+                if (t.generatedAtMs > lastUploadMs) lastUploadMs = t.generatedAtMs;
+                if (EveAdminGeneratedTestsReviewFragment.classifyReviewTab(t)
+                        == EveAdminGeneratedTestsReviewFragment.TAB_PENDING) {
+                    computedPending++;
+                }
+            }
+            if (health == null) {
+                pendingCount = computedPending;
+            }
+        }
+        String uploadStr = lastUploadMs > 0L ? EveAdminUiChrome.formatDateTime(lastUploadMs) : "Never";
         return String.format(Locale.US,
-                "Bank: %d Qs \u2022 Topics: %d/%d \u2022 Weakest: %s",
-                bank, covered, totalTopics, weak);
+                "Bank: %d Qs \u2022 Topics: %d/%d \u2022 Weakest: %s \u2022 Last upload: %s \u2022 Pending: %d",
+                bank, covered, totalTopics, weak, uploadStr, pendingCount);
     }
 
     private void updateList() {
@@ -1119,22 +1135,6 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                         null));
             }
             if (hasManageExamsRight()) {
-                if (examAnimSpec != null) {
-                    commonRows.add(UItem.asButtonCheck(
-                            ID_ANIMATE_DP,
-                            "Animate DP",
-                            EveAdminDialogUi.formatAnimateDpRowSubtitle(examAnimSpec))
-                            .setChecked(examAnimSpec.isAnimationEnabled()));
-                    if (examAnimSpec.isAnimationEnabled()) {
-                        commonRows.add(SettingsActivity.SettingCell.Factory.of(
-                                ID_PLAYBACK_MODE,
-                                IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                                R.drawable.msg_emoji_activities,
-                                "Animation Playback",
-                                "When students open this exam",
-                                EveAnimatedEmojiHelper.getPlaybackModeLabel(examAnimSpec.playbackMode)));
-                    }
-                }
                 boolean hasLbOverride = exam.leaderboardTheme != null && exam.leaderboardTheme.hasCustomIcons();
                 commonRows.add(SettingsActivity.SettingCell.Factory.of(
                         ID_LEADERBOARD_APPEARANCE,
@@ -1186,11 +1186,18 @@ public class EveAdminExamDetailFragment extends BaseFragment {
         addTopHeaderAndStatus(items);
 
         if (activeTab == TAB_TESTS) {
-            fillLeafTestsTab(items, testSummary);
+            EveAdminExamDetailTestsTabHelper.fill(
+                    items, exam, allTests, testSummary, loadingCatalog,
+                    hasManageExamsRight(), hasSyllabusPdfRight(), hasGeneratedTestsRight(), hasQuestionBankRight());
         } else if (activeTab == TAB_SYLLABUS) {
-            fillLeafSyllabusTab(items);
+            EveAdminExamDetailSyllabusTabHelper.fill(
+                    items, exam, allTests, examTopics, buildSyllabusSummary(),
+                    topicsLoading, ingestPdfBusy,
+                    hasManageExamsRight(), hasSyllabusPdfRight(), hasIngestSyllabusRight(), hasTopicsRight());
         } else {
-            fillLeafSettingsTab(items, examAnimSpec);
+            EveAdminExamDetailSettingsTabHelper.fill(
+                    items, exam, allTests, healthSummary, freshnessSummary,
+                    hasManageExamsRight(), hasExamInsightsRight(), hasExamHealthRight(), hasFreshnessRight());
         }
     }
 
@@ -1232,314 +1239,6 @@ public class EveAdminExamDetailFragment extends BaseFragment {
         return "Missing: " + TextUtils.join(", ", missing);
     }
 
-    private void fillLeafTestsTab(
-            ArrayList<UItem> items,
-            ExamTestCountSummary testSummary) {
-        ReadinessStatus readiness = computeReadinessStatus(exam, testSummary.directTests);
-        if (!readiness.isAllReady()) {
-            String setupSub = buildCompactSetupSubtitle(
-                    readiness, hasManageExamsRight(), hasSyllabusPdfRight(), hasGeneratedTestsRight());
-            if (!setupSub.isEmpty()) {
-                items.add(SettingsActivity.SettingCell.Factory.of(
-                        ID_SETUP_READINESS,
-                        IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
-                        R.drawable.msg_info,
-                        "Finish Exam Setup",
-                        setupSub,
-                        readiness.completedCount() + "/4"));
-                items.add(UItem.asShadow(null));
-            }
-        }
-
-        int fullMockCount = 0;
-        int topicWiseCount = 0;
-        int pyqCount = 0;
-        int pendingCount = 0;
-        for (EveAdminModels.AdminGeneratedTestItem t : allTests) {
-            if (t == null || !exam.id.equals(t.examId)) continue;
-            if (t.isPyq()) pyqCount++;
-            else if (t.isTopicWise()) topicWiseCount++;
-            else fullMockCount++;
-            if (EveAdminGeneratedTestsReviewFragment.classifyReviewTab(t)
-                    == EveAdminGeneratedTestsReviewFragment.TAB_PENDING) {
-                pendingCount++;
-            }
-        }
-        int totalDirectTests = fullMockCount + topicWiseCount + pyqCount;
-
-        ArrayList<UItem> testRows = new ArrayList<>();
-        if (hasGeneratedTestsRight()) {
-            if (pendingCount > 0) {
-                testRows.add(SettingsActivity.SettingCell.Factory.of(
-                        ID_PENDING_REVIEW_ROW,
-                        IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
-                        R.drawable.msg_recent,
-                        "Pending Review",
-                        pendingCount + (pendingCount == 1 ? " test awaiting approval" : " tests awaiting approval"),
-                        String.valueOf(pendingCount)));
-            }
-            testRows.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_FULL_MOCKS_ROW,
-                    IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                    R.drawable.msg_list,
-                    "Full Mocks",
-                    fullMockCount > 0 ? "View & manage full-length mock tests" : "No full mocks yet",
-                    String.valueOf(fullMockCount)));
-            testRows.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_TOPIC_TESTS_ROW,
-                    IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
-                    R.drawable.msg_folders,
-                    "Topic-Wise Tests",
-                    topicWiseCount > 0 ? "View & manage syllabus topic tests" : "No topic-wise tests yet",
-                    String.valueOf(topicWiseCount)));
-            testRows.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_PYQ_TESTS_ROW,
-                    IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
-                    R.drawable.msg_calendar2,
-                    "PYQ Papers",
-                    pyqCount > 0 ? "View & manage previous year question papers" : "No PYQ papers yet",
-                    String.valueOf(pyqCount)));
-        }
-        if (hasQuestionBankRight()) {
-            String qBankTitle = exam.bankQuestionCount >= 0
-                    ? ("Question Bank (" + exam.bankQuestionCount + ")")
-                    : "Question Bank";
-            testRows.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_QUESTION_BANK,
-                    IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
-                    R.drawable.msg_view_file,
-                    qBankTitle,
-                    "Add, edit & bulk import questions",
-                    exam.bankQuestionCount >= 0 ? String.valueOf(exam.bankQuestionCount) : null));
-        }
-        if (hasGeneratedTestsRight()) {
-            testRows.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_CREATE_WITH_GEMINI,
-                    IconBackgroundColors.BLUE_ALT.top, IconBackgroundColors.BLUE_ALT.bottom,
-                    R.drawable.msg_openin,
-                    "Create Test with Gemini",
-                    "Pick Full Mock, Topic-Wise, or PYQ, copy command & launch Gemini",
-                    "Gemini"));
-        }
-
-        if (!testRows.isEmpty()) {
-            items.add(UItem.asHeader("Tests & Question Bank"));
-            items.addAll(testRows);
-            if (loadingCatalog && totalDirectTests == 0) {
-                items.add(UItem.asFlicker(FlickerLoadingView.DIALOG_CELL_TYPE));
-            } else if (hasGeneratedTestsRight() && totalDirectTests == 0) {
-                items.add(UItem.asShadow("No tests created yet."));
-            } else {
-                items.add(UItem.asShadow(null));
-            }
-        }
-    }
-
-    private void fillLeafSyllabusTab(ArrayList<UItem> items) {
-        boolean hasOfficialUrl = !TextUtils.isEmpty(exam.officialSyllabusUrl);
-        boolean hasPdf = !TextUtils.isEmpty(exam.syllabusFileName) || !TextUtils.isEmpty(exam.syllabusUrl);
-        boolean hasOutline = !TextUtils.isEmpty(exam.syllabusOutline);
-
-        ArrayList<UItem> syllabusRows = new ArrayList<>();
-        if (hasManageExamsRight()) {
-            syllabusRows.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_OFFICIAL_SYLLABUS_URL,
-                    IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
-                    R.drawable.msg_link,
-                    "Official Syllabus URL",
-                    formatOfficialSyllabusSubtitle(exam),
-                    hasOfficialUrl ? (!TextUtils.isEmpty(exam.syllabusHash) ? "Synced" : "URL Set") : "Set URL"));
-        }
-        if (hasSyllabusPdfRight()) {
-            String syllabusSub;
-            String syllabusBadge;
-            if (hasPdf) {
-                syllabusSub = buildSyllabusSummary();
-                syllabusBadge = "PDF \u2713";
-            } else if (hasOutline) {
-                String outline = exam.syllabusOutline.trim();
-                syllabusSub = "Outline: " + (outline.length() > 90 ? outline.substring(0, 87) + "..." : outline);
-                syllabusBadge = "Outline";
-            } else {
-                syllabusSub = "No syllabus PDF attached \u2014 tap to upload";
-                syllabusBadge = "Upload";
-            }
-            syllabusRows.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_SYLLABUS,
-                    IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
-                    R.drawable.msg_folders,
-                    "Syllabus PDF",
-                    syllabusSub,
-                    syllabusBadge));
-        }
-        if (hasManageExamsRight()) {
-            String outlineSnippet = hasOutline
-                    ? (exam.syllabusOutline.trim().length() > 90
-                            ? exam.syllabusOutline.trim().substring(0, 87) + "..."
-                            : exam.syllabusOutline.trim())
-                    : "Review or paste structured syllabus text";
-            syllabusRows.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_EDIT_SYLLABUS_OUTLINE,
-                    IconBackgroundColors.BLUE_ALT.top, IconBackgroundColors.BLUE_ALT.bottom,
-                    R.drawable.msg_edit,
-                    "Syllabus Outline",
-                    outlineSnippet,
-                    hasOutline ? (exam.syllabusOutline.trim().length() + " ch") : "Edit"));
-        }
-        if (hasPdf && hasIngestSyllabusRight()) {
-            syllabusRows.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_INGEST_SYLLABUS_PDF,
-                    IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                    R.drawable.msg_view_file,
-                    ingestPdfBusy ? "Ingesting PDF Text..." : "Ingest PDF Text",
-                    "Extract readable syllabus text into editable outline",
-                    ingestPdfBusy ? "Wait" : "Extract"));
-        }
-        if (!syllabusRows.isEmpty()) {
-            items.add(UItem.asHeader("Syllabus & Outline"));
-            items.addAll(syllabusRows);
-            items.add(UItem.asShadow(null));
-        }
-
-        if (hasTopicsRight()) {
-            HashSet<String> coveredTopicIds = new HashSet<>();
-            for (EveAdminModels.AdminGeneratedTestItem t : allTests) {
-                if (t != null && exam.id.equals(t.examId) && !TextUtils.isEmpty(t.topicId)) {
-                    coveredTopicIds.add(t.topicId);
-                }
-            }
-            int activeTopicCount = 0;
-            int coveredCount = 0;
-            for (EveAdminModels.ExamTopicItem topic : examTopics) {
-                if (topic == null || !topic.isActive) continue;
-                activeTopicCount++;
-                if (topic.testCount > 0 || coveredTopicIds.contains(topic.id)) {
-                    coveredCount++;
-                }
-            }
-            int missingCount = Math.max(0, activeTopicCount - coveredCount);
-            String topicsSub;
-            if (topicsLoading && examTopics.isEmpty()) {
-                topicsSub = "Loading syllabus topics...";
-            } else if (examTopics.isEmpty()) {
-                topicsSub = "No topics yet \u2014 tap Manage Topics to add";
-            } else {
-                topicsSub = activeTopicCount + " active \u2022 " + coveredCount + " covered \u2022 " + missingCount + " missing";
-            }
-
-            items.add(UItem.asHeader("Topics"));
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_TOPICS_HUB,
-                    IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
-                    R.drawable.msg_folders,
-                    "Manage Topics",
-                    topicsSub,
-                    examTopics.isEmpty() ? "Open" : String.valueOf(activeTopicCount)));
-            items.add(UItem.asShadow(null));
-        }
-    }
-
-    private void fillLeafSettingsTab(
-            ArrayList<UItem> items,
-            @Nullable EveAnimatedEmojiHelper.AnimatedAvatarSpec examAnimSpec) {
-        if (hasManageExamsRight()) {
-            items.add(UItem.asHeader("Rules & AI Generation"));
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_EDIT_SETTINGS,
-                    IconBackgroundColors.BLUE_DEEP.top, IconBackgroundColors.BLUE_DEEP.bottom,
-                    R.drawable.msg_settings,
-                    "Exam Settings",
-                    buildExamSettingsSummary(exam),
-                    "Edit"));
-            boolean hasPrompt = !TextUtils.isEmpty(exam.aiPrompt) || !TextUtils.isEmpty(exam.generationPrompt);
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_GENERATE_TEST,
-                    IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                    R.drawable.msg_bot,
-                    "AI Generation",
-                    buildAiGenerationSummary(exam),
-                    hasPrompt ? "Edit" : "Setup"));
-            items.add(UItem.asShadow(null));
-        }
-
-        ArrayList<UItem> insightsRows = new ArrayList<>();
-        if (hasExamInsightsRight()) {
-            insightsRows.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_EXAM_INSIGHTS,
-                    IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
-                    R.drawable.msg_stats,
-                    "Exam Insights",
-                    "Attempts, weak topics & question quality",
-                    null));
-        }
-        if (hasExamHealthRight()) {
-            int covPct = healthSummary != null ? healthSummary.topicCoveragePct : 0;
-            String healthBadge = healthSummary != null ? (covPct + "% covered") : "Details";
-            insightsRows.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_HEALTH_CARD,
-                    covPct >= 75 ? IconBackgroundColors.GREEN.top : IconBackgroundColors.ORANGE.top,
-                    covPct >= 75 ? IconBackgroundColors.GREEN.bottom : IconBackgroundColors.ORANGE.bottom,
-                    R.drawable.msg_info,
-                    "Exam Health",
-                    formatHealthCardLine(exam, healthSummary, System.currentTimeMillis()),
-                    healthBadge));
-        }
-        if (hasFreshnessRight()) {
-            insightsRows.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_QUESTION_FRESHNESS,
-                    IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
-                    R.drawable.msg_stats,
-                    "Question Freshness",
-                    freshnessSummary != null
-                            ? EveAdminQuestionFreshnessFragment.formatFreshnessHeadline(freshnessSummary)
-                            : "Uniqueness % & near-duplicate scanner",
-                    freshnessSummary != null && freshnessSummary.totalQuestions > 0
-                            ? (Math.round(freshnessSummary.uniquenessPct) + "%")
-                            : "Scan"));
-        }
-        if (!insightsRows.isEmpty()) {
-            items.add(UItem.asHeader("Insights & Quality"));
-            items.addAll(insightsRows);
-            items.add(UItem.asShadow(null));
-        }
-
-        if (hasManageExamsRight()) {
-            items.add(UItem.asHeader("Appearance"));
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_CHANGE_AVATAR,
-                    IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
-                    R.drawable.msg_photos,
-                    "Exam Photo / Emoji",
-                    exam.hasCustomAvatar() ? "Custom exam icon active \u2014 tap to edit" : "No custom photo or animated emoji set",
-                    exam.hasCustomAvatar() ? "Edit" : "Set"));
-            if (examAnimSpec != null) {
-                items.add(UItem.asButtonCheck(
-                        ID_ANIMATE_DP,
-                        "Animate DP",
-                        EveAdminDialogUi.formatAnimateDpRowSubtitle(examAnimSpec))
-                        .setChecked(examAnimSpec.isAnimationEnabled()));
-                if (examAnimSpec.isAnimationEnabled()) {
-                    items.add(SettingsActivity.SettingCell.Factory.of(
-                            ID_PLAYBACK_MODE,
-                            IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                            R.drawable.msg_emoji_activities,
-                            "Animation Playback",
-                            "When students open this exam",
-                            EveAnimatedEmojiHelper.getPlaybackModeLabel(examAnimSpec.playbackMode)));
-                }
-            }
-            boolean hasLbOverride = exam.leaderboardTheme != null && exam.leaderboardTheme.hasCustomIcons();
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_LEADERBOARD_APPEARANCE,
-                    IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                    R.drawable.msg_palette,
-                    "Leaderboard Appearance",
-                    hasLbOverride ? "Custom podium icons active for this exam" : "Inheriting global leaderboard appearance",
-                    hasLbOverride ? "Custom" : "Global"));
-            items.add(UItem.asShadow(null));
-        }
-    }
-
     private void onClick(UItem item, View view, int position, float x, float y) {
         if (item == null || exam == null) {
             return;
@@ -1549,7 +1248,6 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 reloadCatalog();
                 break;
             case ID_EXAM_HEADER:
-            case ID_CHANGE_AVATAR:
                 if (hasManageExamsRight()) {
                     showAvatarPickerDialog();
                 }
@@ -1572,18 +1270,6 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 if (hasManageExamsRight()) {
                     EveAdminUiChrome.safePresentFragment(
                             this, new EveAdminExamPromptFragment(exam, allExams, this::notifyParentAndReload));
-                }
-                break;
-            case ID_ANIMATE_DP: {
-                if (hasManageExamsRight()) {
-                    EveAdminDialogUi.handleAnimateDpSplitRowClick(
-                            this, exam.avatarEmoji, view, x, this::saveExamAvatarPlayback);
-                }
-                break;
-            }
-            case ID_PLAYBACK_MODE:
-                if (hasManageExamsRight()) {
-                    EveAdminDialogUi.showAvatarPlaybackPickerDialog(this, exam.avatarEmoji, this::saveExamAvatarPlayback);
                 }
                 break;
             case ID_LEGACY_DIRECT_TESTS:
@@ -1675,7 +1361,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 if (hasExamInsightsRight()) {
                     EveAdminUiChrome.safePresentFragment(
                             this,
-                            new EveAdminExamAnalyticsFragment(isParentContainer(childSubExams) ? null : exam));
+                            new EveAdminExamAnalyticsFragment(exam));
                 }
                 break;
             case ID_LEADERBOARD_APPEARANCE:
@@ -1990,11 +1676,27 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 ? (healthSummary.weakestTopicTitle + " (" + Math.round(healthSummary.weakestTopicAvgPct)
                         + "% across " + healthSummary.weakestTopicAttempts + " attempts)")
                 : "No attempt data yet";
+        long lastUploadMs = healthSummary != null ? healthSummary.lastTestUploadAtMs : 0L;
+        int pendingCount = healthSummary != null ? healthSummary.pendingReviewCount : 0;
+        if (lastUploadMs <= 0L || healthSummary == null) {
+            int computedPending = 0;
+            for (EveAdminModels.AdminGeneratedTestItem t : allTests) {
+                if (t == null || !exam.id.equals(t.examId)) continue;
+                if (t.generatedAtMs > lastUploadMs) lastUploadMs = t.generatedAtMs;
+                if (EveAdminGeneratedTestsReviewFragment.classifyReviewTab(t)
+                        == EveAdminGeneratedTestsReviewFragment.TAB_PENDING) {
+                    computedPending++;
+                }
+            }
+            if (healthSummary == null) pendingCount = computedPending;
+        }
         StringBuilder msg = new StringBuilder();
         msg.append("Question Bank: ").append(bank).append(" Qs\n")
                 .append("Topic Coverage: ").append(covered).append("/").append(totalTopics)
                 .append(" (").append(covPct).append("%)\n")
-                .append("Weakest Topic: ").append(weakest);
+                .append("Weakest Topic: ").append(weakest).append("\n")
+                .append("Last Test Upload: ").append(lastUploadMs > 0L ? EveAdminUiChrome.formatDateTime(lastUploadMs) : "Never").append("\n")
+                .append("Pending Review: ").append(pendingCount);
         showDialog(new AlertDialog.Builder(act, getResourceProvider())
                 .setTitle("Exam Health")
                 .setMessage(msg.toString())
@@ -2031,13 +1733,8 @@ public class EveAdminExamDetailFragment extends BaseFragment {
 
     @NonNull
     public static String formatDifficultyDisplayLabel(@Nullable String rawDifficulty) {
-        String d = rawDifficulty != null ? rawDifficulty.trim().toLowerCase(Locale.US) : "";
-        if ("easy".equals(d)) return "Easy";
-        if ("medium".equals(d)) return "Medium";
-        if ("hard".equals(d)) return "Hard";
-        if ("extra_hard".equals(d)) return "Extra Hard";
-        if ("adaptive".equals(d)) return "Adaptive";
-        return "Mixed";
+        String label = EveAdminModels.formatDifficultyLabel(rawDifficulty);
+        return !label.isEmpty() ? label : "Mixed";
     }
 
     @NonNull
@@ -2698,45 +2395,28 @@ public class EveAdminExamDetailFragment extends BaseFragment {
 
     private void showAvatarPickerDialog() {
         if (avatarPicker == null || exam == null) return;
-        avatarPickTargetsAllTests = false;
-        avatarPicker.open(
-                exam.hasCustomAvatar(),
-                "Apply DP to All Mock Tests",
-                R.drawable.msg_photos,
-                this::showApplyDpToAllTestsDialog);
-    }
-
-    private void showApplyDpToAllTestsDialog() {
-        if (destroyed || exam == null) return;
-        int directCount = computeExamTestSummary(exam.id, Collections.emptyList(), allTests).directTests;
-        EveAdminDialogUi.showBulkApplyDpChooserDialog(
-                this,
-                repo,
-                exam,
-                directCount,
-                () -> {
-                    if (avatarPicker != null) {
-                        avatarPickTargetsAllTests = true;
-                        avatarPicker.open(false);
-                    }
-                },
-                this::notifyParentAndReload);
-    }
-
-    private void applyCustomDpToAllTests(byte[] bytes, String mimeType, @Nullable String avatarEmojiDescriptor) {
-        boolean hasBytes = bytes != null && bytes.length > 0;
-        boolean hasDescriptor = !TextUtils.isEmpty(avatarEmojiDescriptor);
-        if (destroyed || exam == null || (!hasBytes && !hasDescriptor)) return;
-        int directCount = computeExamTestSummary(exam.id, Collections.emptyList(), allTests).directTests;
-        EveAdminDialogUi.confirmAndUploadBulkMockTestDp(
-                this,
-                repo,
-                exam.id,
-                directCount,
-                bytes,
-                mimeType,
-                avatarEmojiDescriptor,
-                this::notifyParentAndReload);
+        java.util.ArrayList<EveTelegramAvatarPicker.ExtraSheetAction> extras = new java.util.ArrayList<>();
+        EveAnimatedEmojiHelper.AnimatedAvatarSpec animSpec =
+                EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(exam.avatarEmoji);
+        if (animSpec != null) {
+            boolean animOn = animSpec.isAnimationEnabled();
+            extras.add(new EveTelegramAvatarPicker.ExtraSheetAction(
+                    "Animate DP: " + (animOn ? "ON" : "OFF"),
+                    R.drawable.msg_gif,
+                    () -> {
+                        String nextDesc = EveAnimatedEmojiHelper.withAnimationEnabled(exam.avatarEmoji, !animOn);
+                        if (!TextUtils.isEmpty(nextDesc)) {
+                            saveExamAvatarPlayback(nextDesc);
+                        }
+                    }));
+            if (animOn) {
+                extras.add(new EveTelegramAvatarPicker.ExtraSheetAction(
+                        "Animation Playback: " + EveAnimatedEmojiHelper.getPlaybackModeLabel(animSpec.playbackMode),
+                        R.drawable.msg_emoji_activities,
+                        () -> EveAdminDialogUi.showAvatarPlaybackPickerDialog(this, exam.avatarEmoji, this::saveExamAvatarPlayback)));
+            }
+        }
+        avatarPicker.open(exam.hasCustomAvatar(), extras, null);
     }
 
     private void saveExamAvatarPlayback(@NonNull String nextDescriptor) {

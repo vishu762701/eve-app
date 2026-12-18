@@ -20,7 +20,7 @@ import {
 import { retiredAiEndpointResponse } from "../../util/retiredAi";
 import { AdminAppEnv, adminError } from "./common";
 
-const VALID_TOPIC_DIFFICULTY_OVERRIDES = new Set(["", "easy", "medium", "hard", "extra_hard", "mixed", "adaptive"]);
+const VALID_TOPIC_DIFFICULTY_OVERRIDES = new Set(["", "easy", "medium", "hard", "extra_hard", "mixed", "random", "adaptive"]);
 
 function computeNextRunTimestampMs(autoGenTime: string, alreadyRanToday: boolean, nextRetryAfter: number): number {
   const now = Date.now();
@@ -564,7 +564,7 @@ adminExamsOverhaulRoutes.get(
   const exam = await db.prepare("SELECT * FROM exams WHERE id = ?").bind(examId).first<ExamRow>();
   if (!exam) return adminError(c, 404, "EXAM_NOT_FOUND", "Exam not found");
 
-  const [{ results: topicRows }, bankCntRow, { results: topicTestRows }, { results: attemptTopicStats }] =
+  const [{ results: topicRows }, bankCntRow, { results: topicTestRows }, { results: attemptTopicStats }, testStatsRow] =
     await Promise.all([
       db
         .prepare("SELECT id, title, is_active FROM exam_topics WHERE exam_id = ?")
@@ -594,6 +594,17 @@ adminExamsOverhaulRoutes.get(
         .bind(examId, `${examId}__%`)
         .all<{ topic_name: string; total_answers: number; correct_answers: number; attempt_count: number }>()
         .catch(() => ({ results: [] as Array<{ topic_name: string; total_answers: number; correct_answers: number; attempt_count: number }> })),
+      db
+        .prepare(
+          `SELECT COALESCE(MAX(generated_at), 0) AS last_test_upload_at,
+                  SUM(CASE WHEN LOWER(COALESCE(status, 'draft')) NOT IN ('live', 'published', 'rejected')
+                            AND LOWER(COALESCE(review_status, 'pending')) <> 'rejected' THEN 1 ELSE 0 END) AS pending_review_count
+           FROM generated_tests
+           WHERE exam_id = ?`
+        )
+        .bind(examId)
+        .first<{ last_test_upload_at?: number; pending_review_count?: number }>()
+        .catch(() => ({ last_test_upload_at: 0, pending_review_count: 0 })),
     ]);
 
   const activeTopics = (topicRows || []).filter(
@@ -661,6 +672,8 @@ adminExamsOverhaulRoutes.get(
       topicConsecutiveFailures,
       autoPaused,
       topicAutoPaused,
+      lastTestUploadAt: Number(testStatsRow?.last_test_upload_at || 0),
+      pendingReviewCount: Number(testStatsRow?.pending_review_count || 0),
     },
   });
 });

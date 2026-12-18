@@ -10,8 +10,10 @@ import androidx.annotation.Nullable;
 
 import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.ActionBar;
+import org.telegram.ui.ActionBar.ActionBarMenuSubItem;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
+import org.telegram.ui.ActionBar.SimpleActionBarMenuItem;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.IconBackgroundColors;
@@ -35,12 +37,17 @@ import java.util.Locale;
 public class EveAdminExamAnalyticsFragment extends BaseFragment {
 
     private static final int MENU_SEARCH = 1;
+    private static final int MENU_TIME_RANGE = 2;
+    private static final int SUB_RANGE_7D = 11;
+    private static final int SUB_RANGE_30D = 12;
+    private static final int SUB_RANGE_ALL = 13;
     private static final int ID_RETRY = 101;
     private static final int ID_BAR_CHART = 160;
     private static final int ID_FILTER_TOPIC_EXAM = 170;
     private static final int ID_SUM_ATTEMPTS = 201;
     private static final int ID_SUM_EXAMS = 202;
     private static final int ID_SUM_AVG = 203;
+    private static final int ID_SUM_DIFF_SUMMARY = 204;
     private static final int BASE_EXAM_ID = 1000;
     private static final int BASE_QUESTION_ID = 5000;
     private static final int BASE_WEAK_TOPIC_ID = 8000;
@@ -49,6 +56,11 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
     private UniversalRecyclerView listView;
     private EveAdminUiChrome.Chrome chrome;
+    @Nullable private SimpleActionBarMenuItem rangeMenuItem;
+    @Nullable private ActionBarMenuSubItem range7dItem;
+    @Nullable private ActionBarMenuSubItem range30dItem;
+    @Nullable private ActionBarMenuSubItem rangeAllItem;
+    @Nullable private EveAdminModels.ScopedExamAnalyticsBundle scopedBundle;
     private List<EveAdminModels.ExamAnalyticsItem> analytics = Collections.emptyList();
     private List<EveAdminModels.QuestionAnalyticsItem> questionAnalytics = Collections.emptyList();
     private List<EveAdminModels.WeakTopicItem> weakTopics = Collections.emptyList();
@@ -118,7 +130,8 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
         destroyed = false;
         setHasOwnBackground(true);
 
-        List<EveAdminModels.ExamAnalyticsItem> cachedAnalytics = repo.getCachedExamAnalytics();
+        List<EveAdminModels.ExamAnalyticsItem> cachedAnalytics =
+                selectedTopicExam == null ? repo.getCachedExamAnalytics() : Collections.emptyList();
         if (cachedAnalytics != null && !cachedAnalytics.isEmpty()) {
             List<EveAdminModels.ExamAnalyticsItem> sortedCached = new ArrayList<>(cachedAnalytics);
             Collections.sort(sortedCached, new Comparator<EveAdminModels.ExamAnalyticsItem>() {
@@ -133,6 +146,9 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
             loading = false;
         }
 
+        String headerTitle = selectedTopicExam != null
+                ? ("Insights: " + EveAnimatedEmojiHelper.stripMarkupToPlainText(selectedTopicExam.examName))
+                : "Exam & Score Analytics";
         chrome = EveAdminUiChrome.setup(
                 this,
                 context,
@@ -140,8 +156,8 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
                 getBaseSimpleGlass(),
                 glassEngine,
                 getResourceProvider(),
-                "Exam & Score Analytics",
-                analytics.isEmpty() ? "Loading analytics..." : analytics.size() + " exams tracked",
+                headerTitle,
+                analytics.isEmpty() ? "Loading analytics..." : (rangeLabelForDays(selectedDays) + " \u2022 " + analytics.size() + " exams"),
                 true,
                 true,
                 this::fillItems,
@@ -151,6 +167,12 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
                     public void onItemClick(int id) {
                         if (id == -1) {
                             finishFragment();
+                        } else if (id == SUB_RANGE_7D) {
+                            selectDays(7);
+                        } else if (id == SUB_RANGE_30D) {
+                            selectDays(30);
+                        } else if (id == SUB_RANGE_ALL) {
+                            selectDays(0);
                         }
                     }
                 },
@@ -163,6 +185,12 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
                 searchQuery = q;
                 updateList();
             });
+            rangeMenuItem = menu.addItem(MENU_TIME_RANGE, R.drawable.msg_calendar2, getResourceProvider());
+            rangeMenuItem.setContentDescription("Time Range Filter");
+            range7dItem = rangeMenuItem.addSubItem(SUB_RANGE_7D, R.drawable.msg_calendar2, "7 Days");
+            range30dItem = rangeMenuItem.addSubItem(SUB_RANGE_30D, R.drawable.msg_calendar2, "30 Days");
+            rangeAllItem = rangeMenuItem.addSubItem(SUB_RANGE_ALL, R.drawable.msg_calendar2, "All Time");
+            syncTimeRangeMenuLabels();
         }
         fragmentView = chrome.rootView;
         initialRefreshGate.scheduleAfterCreate(this);
@@ -197,20 +225,35 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
     }
 
     private static final class AnalyticsBundle {
+        @Nullable final EveAdminModels.ScopedExamAnalyticsBundle scopedBundle;
         final List<EveAdminModels.ExamAnalyticsItem> exams;
         final List<EveAdminModels.QuestionAnalyticsItem> questions;
         final List<EveAdminModels.WeakTopicItem> weakTopics;
         final List<EveAdminModels.QuestionQualityItem> questionQuality;
 
         AnalyticsBundle(
+                @Nullable EveAdminModels.ScopedExamAnalyticsBundle scopedBundle,
                 List<EveAdminModels.ExamAnalyticsItem> exams,
                 List<EveAdminModels.QuestionAnalyticsItem> questions,
                 List<EveAdminModels.WeakTopicItem> weakTopics,
                 List<EveAdminModels.QuestionQualityItem> questionQuality) {
+            this.scopedBundle = scopedBundle;
             this.exams = exams;
             this.questions = questions;
             this.weakTopics = weakTopics != null ? weakTopics : Collections.emptyList();
             this.questionQuality = questionQuality != null ? questionQuality : Collections.emptyList();
+        }
+    }
+
+    private void syncTimeRangeMenuLabels() {
+        if (range7dItem != null) {
+            range7dItem.setText(selectedDays == 7 ? "\u2713 7 Days" : "7 Days");
+        }
+        if (range30dItem != null) {
+            range30dItem.setText(selectedDays == 30 ? "\u2713 30 Days" : "30 Days");
+        }
+        if (rangeAllItem != null) {
+            rangeAllItem.setText(selectedDays == 0 ? "\u2713 All Time" : "All Time");
         }
     }
 
@@ -223,6 +266,7 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
     private void selectDays(int nextDays) {
         if (selectedDays == nextDays) return;
         selectedDays = nextDays;
+        syncTimeRangeMenuLabels();
         analytics = Collections.emptyList();
         loading = true;
         updateList();
@@ -232,6 +276,8 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
     private void reload() {
         if (destroyed) return;
         final int requestDays = selectedDays;
+        final String scopedExamId = selectedTopicExam != null ? selectedTopicExam.id : null;
+        final boolean includeChildren = selectedTopicExam != null && TextUtils.isEmpty(selectedTopicExam.parentExamId);
         loading = analytics.isEmpty();
         errorText = "";
         if (loading) {
@@ -245,6 +291,7 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
                         loading = false;
                         errorText = "";
                         autoSync.markSynced();
+                        scopedBundle = data != null ? data.scopedBundle : null;
                         List<EveAdminModels.ExamAnalyticsItem> sorted = (data != null && data.exams != null)
                                 ? new ArrayList<>(data.exams)
                                 : new ArrayList<>();
@@ -267,7 +314,16 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
                                 ? data.questionQuality
                                 : Collections.emptyList();
                         if (simpleActionBar != null) {
-                            simpleActionBar.setSubtitle(rangeLabelForDays(selectedDays) + " • " + analytics.size() + " exams");
+                            String title = selectedTopicExam != null
+                                    ? ("Insights: " + EveAnimatedEmojiHelper.stripMarkupToPlainText(selectedTopicExam.examName))
+                                    : "Exam & Score Analytics";
+                            String countPart = selectedTopicExam != null && scopedBundle != null
+                                    ? (scopedBundle.sampleCount + " attempts")
+                                    : (analytics.size() + " exams");
+                            EveAdminUiChrome.setHeaderTitleAndSubtitle(
+                                    simpleActionBar,
+                                    title,
+                                    rangeLabelForDays(selectedDays) + " \u2022 " + countPart);
                         }
                         updateList();
                     }
@@ -290,30 +346,30 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
                     }
                 };
         repo.runWithAdminToken(cb, token -> {
-            List<EveAdminModels.ExamAnalyticsItem> examList = repo.fetchExamAnalytics(token, requestDays);
+            EveAdminModels.ScopedExamAnalyticsBundle examBundle =
+                    repo.fetchExamAnalyticsScoped(token, scopedExamId, includeChildren, requestDays);
             List<EveAdminModels.QuestionAnalyticsItem> qList;
             try {
-                qList = repo.fetchQuestionAnalytics(token, null);
+                qList = repo.fetchQuestionAnalytics(token, scopedExamId, includeChildren, requestDays);
             } catch (Throwable t) {
                 EveErrorReporter.report("EveAdminExamAnalyticsFragment", "fetchQuestionAnalytics partial failure", t);
                 qList = Collections.emptyList();
             }
-            String scopedExamId = selectedTopicExam != null ? selectedTopicExam.id : null;
             List<EveAdminModels.WeakTopicItem> topicsList;
             try {
-                topicsList = repo.fetchWeakTopics(token, scopedExamId);
+                topicsList = repo.fetchWeakTopics(token, scopedExamId, includeChildren, requestDays);
             } catch (Throwable t) {
                 EveErrorReporter.report("EveAdminExamAnalyticsFragment", "fetchWeakTopics partial failure", t);
                 topicsList = Collections.emptyList();
             }
             List<EveAdminModels.QuestionQualityItem> qualList;
             try {
-                qualList = repo.fetchQuestionQuality(token, scopedExamId, 25);
+                qualList = repo.fetchQuestionQuality(token, scopedExamId, includeChildren, requestDays, 25);
             } catch (Throwable t) {
                 EveErrorReporter.report("EveAdminExamAnalyticsFragment", "fetchQuestionQuality partial failure", t);
                 qualList = Collections.emptyList();
             }
-            repo.postSuccess(cb, new AnalyticsBundle(examList, qList, topicsList, qualList));
+            repo.postSuccess(cb, new AnalyticsBundle(examBundle, examBundle.items, qList, topicsList, qualList));
         });
     }
 
@@ -336,15 +392,6 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
     private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
         EveAdminUiChrome.addTopSpace(items);
 
-        final int[] dayValues = new int[]{7, 30, 0};
-        int rangeIdx = selectedDays == 7 ? 0 : (selectedDays == 30 ? 1 : 2);
-        items.add(UItem.asSlideView(new String[]{"7 Days", "30 Days", "All Time"}, rangeIdx, idx -> {
-            if (idx != null && idx >= 0 && idx < dayValues.length) {
-                selectDays(dayValues[idx]);
-            }
-        }));
-        items.add(UItem.asShadow(null));
-
         if (!errorText.isEmpty()) {
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_RETRY,
@@ -366,69 +413,99 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
             return;
         }
 
-        int totalAttempts = 0;
+        int totalAttempts = scopedBundle != null && selectedTopicExam != null ? scopedBundle.attemptCount : 0;
         int activeExams = 0;
         double weightedScoreSum = 0.0;
+        double weightedNormSum = 0.0;
         for (EveAdminModels.ExamAnalyticsItem item : analytics) {
-            totalAttempts += item.attemptCount;
+            if (scopedBundle == null || selectedTopicExam == null) {
+                totalAttempts += item.attemptCount;
+            }
             if (item.attemptCount > 0) {
                 activeExams++;
                 weightedScoreSum += item.averageScore * item.attemptCount;
+                weightedNormSum += item.avgNormalizedPct * item.attemptCount;
             }
         }
         double overallAvg = totalAttempts > 0 ? (weightedScoreSum / totalAttempts) : 0.0;
+        double overallNormPct = scopedBundle != null && selectedTopicExam != null
+                ? scopedBundle.avgNormalizedPct
+                : (totalAttempts > 0 ? (weightedNormSum / totalAttempts) : 0.0);
+        boolean isSingleLeafScope = selectedTopicExam != null && analytics.size() <= 1;
 
-        items.add(UItem.asHeader("Overall Performance"));
+        items.add(UItem.asHeader(selectedTopicExam != null
+                ? ("Scoped Performance (" + rangeLabelForDays(selectedDays) + ")")
+                : "Overall Performance"));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_SUM_ATTEMPTS,
                 IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
                 R.drawable.msg_stats,
                 "Total Graded Attempts",
-                "Counted student test submissions",
+                "Counted student test submissions (" + rangeLabelForDays(selectedDays) + ")",
                 String.valueOf(totalAttempts)));
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_SUM_EXAMS,
-                IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
-                R.drawable.msg_folders,
-                "Active Exams",
-                "Exams with recorded student attempts",
-                activeExams + " / " + analytics.size()));
+        if (!isSingleLeafScope) {
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_SUM_EXAMS,
+                    IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
+                    R.drawable.msg_folders,
+                    selectedTopicExam != null ? "Active Sub-Exams" : "Active Exams",
+                    "Exams with recorded student attempts",
+                    activeExams + " / " + analytics.size()));
+        }
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_SUM_AVG,
                 IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
                 R.drawable.msg_select,
                 "Overall Average Score",
-                "Weighted across all counted attempts",
+                overallNormPct > 0.0
+                        ? String.format(Locale.US, "Raw avg across %d attempts (%.1f%% normalized)", totalAttempts, overallNormPct)
+                        : "Weighted across all counted attempts",
                 String.format(Locale.US, "%.1f", overallAvg)));
+        if (scopedBundle != null && !TextUtils.isEmpty(scopedBundle.declaredDifficultyLabel)) {
+            String actualStr = !TextUtils.isEmpty(scopedBundle.difficultyBreakdownText)
+                    ? scopedBundle.difficultyBreakdownText
+                    : (scopedBundle.sampleCount > 0
+                            ? String.format(Locale.US, "%.1f%% avg across %d attempts", scopedBundle.avgNormalizedPct, scopedBundle.sampleCount)
+                            : "No graded attempts in window");
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_SUM_DIFF_SUMMARY,
+                    IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
+                    R.drawable.msg_bot,
+                    "Difficulty: " + scopedBundle.declaredDifficultyLabel,
+                    actualStr,
+                    scopedBundle.sampleCount + " n"));
+        }
         items.add(UItem.asShadow(null));
 
-        if (!analytics.isEmpty()) {
+        if (!analytics.isEmpty() && !isSingleLeafScope) {
             items.add(UItem.asHeader("Attempts Chart (" + rangeLabelForDays(selectedDays) + ")"));
             items.add(EveAdminAttemptsBarChartView.Factory.of(ID_BAR_CHART, analytics, rangeLabelForDays(selectedDays)));
             items.add(UItem.asShadow(null));
         }
 
         List<EveAdminModels.ExamAnalyticsItem> visibleExams = getFilteredAnalytics();
-        items.add(UItem.asHeader("Exam Breakdown (" + visibleExams.size() + ")"));
-        if (visibleExams.isEmpty()) {
-            items.add(UItem.asShadow(searchQuery.trim().isEmpty()
-                    ? "No exam attempts recorded yet."
-                    : "No exams matching \"" + searchQuery.trim() + "\"."));
-        } else {
-            for (int i = 0; i < visibleExams.size(); i++) {
-                EveAdminModels.ExamAnalyticsItem item = visibleExams.get(i);
-                String sub = String.format(Locale.US, "%s • %d attempts • Avg %.1f • High %.1f",
-                        item.category, item.attemptCount, item.averageScore, item.highestScore);
-                items.add(SettingsActivity.SettingCell.Factory.of(
-                        BASE_EXAM_ID + i,
-                        item.attemptCount > 0 ? IconBackgroundColors.CYAN.top : IconBackgroundColors.GRAY.top,
-                        item.attemptCount > 0 ? IconBackgroundColors.CYAN.bottom : IconBackgroundColors.GRAY.bottom,
-                        R.drawable.msg_stats,
-                        EveAnimatedEmojiHelper.decode(item.examName, null),
-                        sub,
-                        item.attemptCount > 0 ? String.format(Locale.US, "%.1f", item.highestScore) : "0"));
+        if (!isSingleLeafScope) {
+            items.add(UItem.asHeader("Exam Breakdown (" + visibleExams.size() + ")"));
+            if (visibleExams.isEmpty()) {
+                items.add(UItem.asShadow(searchQuery.trim().isEmpty()
+                        ? "No exam attempts recorded yet."
+                        : "No exams matching \"" + searchQuery.trim() + "\"."));
+            } else {
+                for (int i = 0; i < visibleExams.size(); i++) {
+                    EveAdminModels.ExamAnalyticsItem item = visibleExams.get(i);
+                    String sub = String.format(Locale.US, "%s \u2022 %d attempts \u2022 Avg %.1f \u2022 High %.1f",
+                            item.category, item.attemptCount, item.averageScore, item.highestScore);
+                    items.add(SettingsActivity.SettingCell.Factory.of(
+                            BASE_EXAM_ID + i,
+                            item.attemptCount > 0 ? IconBackgroundColors.CYAN.top : IconBackgroundColors.GRAY.top,
+                            item.attemptCount > 0 ? IconBackgroundColors.CYAN.bottom : IconBackgroundColors.GRAY.bottom,
+                            R.drawable.msg_stats,
+                            EveAnimatedEmojiHelper.decode(item.getScopedDisplayName(), null),
+                            sub,
+                            item.attemptCount > 0 ? String.format(Locale.US, "%.1f", item.highestScore) : "0"));
+                }
+                items.add(UItem.asShadow("Tap any exam to open its Exam Detail & Mock Tests hub."));
             }
-            items.add(UItem.asShadow("Tap any exam to open its Exam Detail & Mock Tests hub."));
         }
 
         List<EveAdminModels.QuestionAnalyticsItem> visibleQuestions = getFilteredQuestions();

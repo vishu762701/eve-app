@@ -476,12 +476,13 @@ public class EveAdminExamTopicsFragment extends BaseFragment {
             "Easy",
             "Medium",
             "Hard",
-            "Extra Hard",
+            "Extreme",
             "Mixed",
-            "Adaptive (from Student Scores)"
+            "Random",
+            "Performance-Guided (from Student Scores)"
     };
     static final String[] TOPIC_DIFFICULTY_VALUES = new String[] {
-            "", "easy", "medium", "hard", "extra_hard", "mixed", "adaptive"
+            "", "easy", "medium", "hard", "extra_hard", "mixed", "random", "adaptive"
     };
 
     private void showTopicDifficultyPicker(@NonNull EveAdminModels.ExamTopicItem topic) {
@@ -489,7 +490,7 @@ public class EveAdminExamTopicsFragment extends BaseFragment {
         if (act == null) return;
         int[] icons = new int[] {
                 R.drawable.msg_retry, R.drawable.msg_select, R.drawable.msg_list,
-                R.drawable.msg_warning, R.drawable.msg_stats, R.drawable.msg_settings, R.drawable.msg_bot
+                R.drawable.msg_warning, R.drawable.msg_stats, R.drawable.msg_settings, R.drawable.msg_recent, R.drawable.msg_bot
         };
         EveAdminDialogUi.showIconActionSheet(this, "Difficulty: " + topic.title, TOPIC_DIFFICULTY_LABELS, icons, which -> {
             if (which < 0 || which >= TOPIC_DIFFICULTY_VALUES.length) return;

@@ -359,6 +359,10 @@ public final class EveAdminRepository {
         exams.saveExamAiSettings(token, examId, aiPrompt, aiLanguage, aiDifficulty, easyEveryNTests);
     }
 
+    public void saveExamAiSettings(String token, String examId, String aiPrompt, String aiLanguage, String aiDifficulty, Integer easyEveryNTests, @Nullable String customPromptNotes) throws EveBackendClient.BackendException {
+        exams.saveExamAiSettings(token, examId, aiPrompt, aiLanguage, aiDifficulty, easyEveryNTests, customPromptNotes);
+    }
+
     public void updateExamEasyEveryNTests(String token, String examId, int easyEveryNTests) throws EveBackendClient.BackendException {
         exams.updateExamEasyEveryNTests(token, examId, easyEveryNTests);
     }
@@ -1072,12 +1076,24 @@ public final class EveAdminRepository {
         return system.fetchExamAnalytics(token, days);
     }
 
+    public EveAdminModels.ScopedExamAnalyticsBundle fetchExamAnalyticsScoped(String token, @Nullable String examId, boolean includeChildren, int days) throws EveBackendClient.BackendException {
+        return system.fetchExamAnalyticsScoped(token, examId, includeChildren, days);
+    }
+
     public List<EveAdminModels.QuestionAnalyticsItem> fetchQuestionAnalytics(String token, String examId) throws EveBackendClient.BackendException {
         return system.fetchQuestionAnalytics(token, examId);
     }
 
+    public List<EveAdminModels.QuestionAnalyticsItem> fetchQuestionAnalytics(String token, @Nullable String examId, boolean includeChildren, int days) throws EveBackendClient.BackendException {
+        return system.fetchQuestionAnalytics(token, examId, includeChildren, days);
+    }
+
     public List<EveAdminModels.WeakTopicItem> fetchWeakTopics(String token, String examId) throws EveBackendClient.BackendException {
         return system.fetchWeakTopics(token, examId);
+    }
+
+    public List<EveAdminModels.WeakTopicItem> fetchWeakTopics(String token, @Nullable String examId, boolean includeChildren, int days) throws EveBackendClient.BackendException {
+        return system.fetchWeakTopics(token, examId, includeChildren, days);
     }
 
     public EveAdminModels.FunnelAnalyticsData fetchFunnelAnalytics(String token) throws EveBackendClient.BackendException {
@@ -1086,6 +1102,10 @@ public final class EveAdminRepository {
 
     public List<EveAdminModels.QuestionQualityItem> fetchQuestionQuality(String token, String examId, int limit) throws EveBackendClient.BackendException {
         return system.fetchQuestionQuality(token, examId, limit);
+    }
+
+    public List<EveAdminModels.QuestionQualityItem> fetchQuestionQuality(String token, @Nullable String examId, boolean includeChildren, int days, int limit) throws EveBackendClient.BackendException {
+        return system.fetchQuestionQuality(token, examId, includeChildren, days, limit);
     }
 
     public EveAdminModels.ContentGapsData fetchContentGaps(String token) throws EveBackendClient.BackendException {
@@ -1190,6 +1210,10 @@ public final class EveAdminRepository {
 
     public int bulkUpdateGeneratedTestsStatus(String token, List<String> ids, String status) throws EveBackendClient.BackendException {
         return exams.bulkUpdateGeneratedTestsStatus(token, ids, status);
+    }
+
+    public int approveAllCleanGeneratedTests(String token, @Nullable String scopedExamId, @Nullable List<String> candidateIds) throws EveBackendClient.BackendException {
+        return exams.approveAllCleanGeneratedTests(token, scopedExamId, candidateIds);
     }
 
     public int bulkSetStudentsDisabled(String token, List<String> userIds, boolean disabled) throws EveBackendClient.BackendException {

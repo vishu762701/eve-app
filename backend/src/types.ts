@@ -361,6 +361,12 @@ export interface GeneratedTestRow {
   review_note?: string;
   time_limit_minutes?: number;
   marking_rules_json?: string;
+  difficulty?: string;
+  difficulty_mode?: string;
+  generation_run_id?: string;
+  prompt_fingerprint?: string;
+  validation_status?: string;
+  validation_report_json?: string;
 }
 
 export interface AttemptSessionRow {

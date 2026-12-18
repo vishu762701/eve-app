@@ -12,6 +12,13 @@ import { getReadDb } from "../../util/d1Session";
 import { AdminAppEnv, adminError } from "./common";
 import { loadExamGroupedCounts } from "../exams";
 import { resolveCanonicalMarkingRules, safeStoredCutoffs } from "../../util/examScoring";
+import { loadExamPerformanceEvidence } from "../../util/difficultyEngine";
+import {
+  buildDeclaredDifficultyMeta,
+  buildExamAttemptPredicate,
+  parseAnalyticsDays,
+  resolveAnalyticsScope,
+} from "../../util/analyticsScope";
 
 const DEFAULT_DASHBOARD_EXAMS_LIMIT = 100;
 const MAX_DASHBOARD_EXAMS_LIMIT = 200;
@@ -426,56 +433,166 @@ adminDashboardRoutes.get("/dashboard", async (c) => {
 // GET /api/admin/analytics/exams - Pre-aggregated exam analytics
 adminDashboardRoutes.get("/analytics/exams", requirePermission("view_analytics_logs"), async (c) => {
   const db = getReadDb(c.env.DB);
-  const days = parseInt(c.req.query("days") || "0", 10);
-  const cutoff = days > 0 ? Date.now() - days * 24 * 60 * 60 * 1000 : 0;
+  const { days, cutoffMs: cutoff } = parseAnalyticsDays(c.req.query("days"));
+  const requestedExamId = (c.req.query("examId") || "").trim();
+  const includeChildren = c.req.query("includeChildren") === "1" || c.req.query("includeChildren") === "true";
+
   try {
-    const query = cutoff > 0
-      ? `
-        SELECT
-          e.id as exam_id,
-          e.exam_name,
-          e.category,
-          COUNT(a.id) as attempt_count,
-          COUNT(DISTINCT a.user_id) as unique_users,
-          COALESCE(MAX(a.timestamp), 0) as last_attempt_at,
-          COALESCE(AVG(a.score), 0.0) as average_score,
-          COALESCE(MAX(a.score), 0.0) as highest_score
-        FROM exams e
-        LEFT JOIN attempts a ON (e.id = a.exam_id OR substr(a.exam_id, 1, length(e.id) + 2) = e.id || '__') AND a.counted = 1 AND a.timestamp >= ?
-        GROUP BY e.id, e.exam_name, e.category
-        ORDER BY attempt_count DESC, e.exam_name ASC
-      `
-      : `
-        SELECT
-          e.id as exam_id,
-          e.exam_name,
-          e.category,
-          COUNT(a.id) as attempt_count,
-          COUNT(DISTINCT a.user_id) as unique_users,
-          COALESCE(MAX(a.timestamp), 0) as last_attempt_at,
-          COALESCE(AVG(a.score), 0.0) as average_score,
-          COALESCE(MAX(a.score), 0.0) as highest_score
-        FROM exams e
-        LEFT JOIN attempts a ON (e.id = a.exam_id OR substr(a.exam_id, 1, length(e.id) + 2) = e.id || '__') AND a.counted = 1
-        GROUP BY e.id, e.exam_name, e.category
-        ORDER BY attempt_count DESC, e.exam_name ASC
-      `;
+    const scope = await resolveAnalyticsScope(db, requestedExamId, includeChildren);
+    const visibleExams = requestedExamId
+      ? scope.scopedExamIds
+          .map((eid) => scope.examById.get(eid))
+          .filter((x): x is NonNullable<typeof x> => Boolean(x))
+      : Array.from(scope.examById.values());
 
-    const stmt = cutoff > 0 ? db.prepare(query).bind(cutoff) : db.prepare(query);
-    const { results } = await stmt.all<any>();
+    // Fetch raw counted attempts once for exact matching & parent-level raw aggregation (never avg-of-avgs)
+    const predicate = requestedExamId
+      ? buildExamAttemptPredicate(scope.scopedExamIds, "exam_id")
+      : { clause: "1 = 1", bindings: [] as string[] };
+    const timeSql = cutoff > 0 ? " AND timestamp >= ?" : "";
+    const attemptBinds = cutoff > 0 ? [...predicate.bindings, cutoff] : [...predicate.bindings];
+    const { results: rawAttempts } = await db
+      .prepare(
+        `SELECT exam_id, user_id, score, total, timestamp,
+                COALESCE(marking_rules_snapshot_json, '') AS marking_rules_snapshot_json
+         FROM attempts
+         WHERE counted = 1 AND ${predicate.clause}${timeSql}`
+      )
+      .bind(...attemptBinds)
+      .all<{
+        exam_id: string;
+        user_id: string;
+        score: number;
+        total: number;
+        timestamp: number;
+        marking_rules_snapshot_json?: string;
+      }>();
 
-    const list = (results || []).map((r) => ({
-      examId: r.exam_id,
-      examName: r.exam_name,
-      category: r.category,
-      attemptCount: r.attempt_count || 0,
-      uniqueUsers: r.unique_users || 0,
-      lastAttemptAt: r.last_attempt_at || 0,
-      averageScore: Math.round((r.average_score || 0.0) * 10.0) / 10.0,
-      highestScore: Math.round((r.highest_score || 0.0) * 10.0) / 10.0,
-    }));
+    // Map each attempt to its exact owning leaf exam_id (exact id or <leafId>__<testId>)
+    interface ExamStatsAcc {
+      attemptCount: number;
+      users: Set<string>;
+      lastAttemptAt: number;
+      sumScore: number;
+      highestScore: number;
+      sumNormalizedPct: number;
+    }
+    const perExamAcc = new Map<string, ExamStatsAcc>();
+    const totalAcc: ExamStatsAcc = {
+      attemptCount: 0,
+      users: new Set<string>(),
+      lastAttemptAt: 0,
+      sumScore: 0,
+      highestScore: 0,
+      sumNormalizedPct: 0,
+    };
 
-    return c.json({ success: true, data: list });
+    for (const a of rawAttempts || []) {
+      const rawAttemptExamId = String(a.exam_id || "").trim();
+      const sepIdx = rawAttemptExamId.indexOf("__");
+      const ownerExamId = sepIdx > 0 ? rawAttemptExamId.slice(0, sepIdx) : rawAttemptExamId;
+      const totalQ = Number(a.total || 0);
+      let maxScore = totalQ > 0 ? totalQ : 100;
+      if (a.marking_rules_snapshot_json) {
+        try {
+          const parsed = resolveCanonicalMarkingRules(JSON.parse(String(a.marking_rules_snapshot_json)), {
+            questionCount: totalQ || 100,
+          });
+          if (parsed && parsed.totalMarks > 0) {
+            maxScore = parsed.totalMarks;
+          } else if (parsed && parsed.marksPerQuestionDen > 0 && totalQ > 0) {
+            maxScore = (totalQ * parsed.marksPerQuestionNum) / parsed.marksPerQuestionDen;
+          }
+        } catch {}
+      }
+      const score = Number(a.score || 0);
+      const normPct = maxScore > 0 ? Math.max(-100, Math.min(100, (score * 100) / maxScore)) : 0;
+
+      // Update scoped total accumulator directly from raw attempt
+      totalAcc.attemptCount++;
+      if (a.user_id) totalAcc.users.add(a.user_id);
+      if (Number(a.timestamp || 0) > totalAcc.lastAttemptAt) totalAcc.lastAttemptAt = Number(a.timestamp || 0);
+      totalAcc.sumScore += score;
+      if (totalAcc.attemptCount === 1 || score > totalAcc.highestScore) totalAcc.highestScore = score;
+      totalAcc.sumNormalizedPct += normPct;
+
+      let acc = perExamAcc.get(ownerExamId);
+      if (!acc) {
+        acc = { attemptCount: 0, users: new Set<string>(), lastAttemptAt: 0, sumScore: 0, highestScore: score, sumNormalizedPct: 0 };
+        perExamAcc.set(ownerExamId, acc);
+      }
+      acc.attemptCount++;
+      if (a.user_id) acc.users.add(a.user_id);
+      if (Number(a.timestamp || 0) > acc.lastAttemptAt) acc.lastAttemptAt = Number(a.timestamp || 0);
+      acc.sumScore += score;
+      if (acc.attemptCount === 1 || score > acc.highestScore) acc.highestScore = score;
+      acc.sumNormalizedPct += normPct;
+    }
+
+    const list = visibleExams
+      .filter((e) => {
+        // When viewing parent with includeChildren=1, hide the empty container itself if only children hold tests/attempts, OR keep if it has direct attempts
+        if (requestedExamId && scope.isParentContainer && e.id === requestedExamId) {
+          return (perExamAcc.get(e.id)?.attemptCount || 0) > 0;
+        }
+        return true;
+      })
+      .map((e) => {
+        const acc = perExamAcc.get(e.id);
+        const attemptCount = acc ? acc.attemptCount : 0;
+        const avgScore = attemptCount > 0 && acc ? Math.round((acc.sumScore / attemptCount) * 10.0) / 10.0 : 0.0;
+        const highestScore = attemptCount > 0 && acc ? Math.round(acc.highestScore * 10.0) / 10.0 : 0.0;
+        const avgNormalizedPct = attemptCount > 0 && acc ? Math.round((acc.sumNormalizedPct / attemptCount) * 10.0) / 10.0 : 0.0;
+        const parentName = e.parent_exam_id ? (scope.examById.get(e.parent_exam_id)?.exam_name || "") : "";
+        const diffMeta = buildDeclaredDifficultyMeta(e.ai_difficulty);
+        return {
+          examId: e.id,
+          examName: e.exam_name,
+          category: e.category,
+          parentExamId: e.parent_exam_id || "",
+          parentExamName: parentName,
+          attemptCount,
+          uniqueUsers: acc ? acc.users.size : 0,
+          lastAttemptAt: acc ? acc.lastAttemptAt : 0,
+          averageScore: avgScore,
+          highestScore,
+          avgNormalizedPct,
+          ...diffMeta,
+        };
+      })
+      .sort((a, b) => b.attemptCount - a.attemptCount || a.examName.localeCompare(b.examName));
+
+    let scopeSummary: Record<string, unknown> | null = null;
+    if (requestedExamId) {
+      const targetDiffMeta = buildDeclaredDifficultyMeta(scope.targetExam?.ai_difficulty || "mixed");
+      const perfEvidence = await loadExamPerformanceEvidence(db, scope.scopedExamIds, days);
+      scopeSummary = {
+        examId: requestedExamId,
+        examName: scope.targetExam?.exam_name || "",
+        parentExamName: scope.parentExamName,
+        isParentContainer: scope.isParentContainer,
+        childCount: scope.childExams.length,
+        windowDays: days,
+        sampleCount: totalAcc.attemptCount,
+        attemptCount: totalAcc.attemptCount,
+        uniqueUsers: totalAcc.users.size,
+        lastAttemptAt: totalAcc.lastAttemptAt,
+        averageScore: totalAcc.attemptCount > 0 ? Math.round((totalAcc.sumScore / totalAcc.attemptCount) * 10) / 10 : 0,
+        highestScore: totalAcc.attemptCount > 0 ? Math.round(totalAcc.highestScore * 10) / 10 : 0,
+        avgNormalizedPct: totalAcc.attemptCount > 0 ? Math.round((totalAcc.sumNormalizedPct / totalAcc.attemptCount) * 10) / 10 : 0,
+        ...targetDiffMeta,
+        difficultyBreakdown: perfEvidence.summary.difficultyBreakdown,
+      };
+    }
+
+    return c.json({
+      success: true,
+      parentExamName: scope.parentExamName || null,
+      windowDays: days,
+      sampleCount: totalAcc.attemptCount,
+      scopeSummary,
+      data: list,
+    });
   } catch (err: any) {
     console.error("[admin/analytics/exams] primary query failed, falling back:", err);
     try {
@@ -487,11 +604,16 @@ adminDashboardRoutes.get("/analytics/exams", requirePermission("view_analytics_l
         examId: r.exam_id,
         examName: r.exam_name,
         category: r.category,
+        parentExamId: "",
+        parentExamName: "",
         attemptCount: r.attempt_count,
         uniqueUsers: r.unique_users,
         lastAttemptAt: r.last_attempt_at,
         averageScore: 0.0,
         highestScore: 0.0,
+        avgNormalizedPct: 0.0,
+        declaredDifficulty: "mixed",
+        declaredDifficultyLabel: "Mixed",
       }));
 
       return c.json({ success: true, data: list });
@@ -502,47 +624,96 @@ adminDashboardRoutes.get("/analytics/exams", requirePermission("view_analytics_l
   }
 });
 
-// GET /api/admin/analytics/questions - Pre-aggregated question analytics
+// GET /api/admin/analytics/questions - Scoped raw-answer question analytics (with legacy pre-agg fallback for all-time)
 adminDashboardRoutes.get("/analytics/questions", requirePermission("view_analytics_logs"), async (c) => {
-  const examId = c.req.query("examId");
+  const examId = (c.req.query("examId") || "").trim();
+  const includeChildren = c.req.query("includeChildren") === "1" || c.req.query("includeChildren") === "true";
+  const { days, cutoffMs: cutoff } = parseAnalyticsDays(c.req.query("days"));
   const db = getReadDb(c.env.DB);
 
   try {
-    let query = "SELECT * FROM admin_analytics_questions";
-    const params: any[] = [];
-    if (examId) {
-      query += " WHERE exam_id = ?";
-      params.push(examId.trim());
+    const scope = await resolveAnalyticsScope(db, examId, includeChildren);
+    const pred = examId
+      ? buildExamAttemptPredicate(scope.scopedExamIds, "a.exam_id")
+      : { clause: "1 = 1", bindings: [] as string[] };
+    const timeSql = cutoff > 0 ? " AND a.timestamp >= ?" : "";
+    const rawBinds = cutoff > 0 ? [...pred.bindings, cutoff] : [...pred.bindings];
+
+    const { results: rawRows } = await db
+      .prepare(
+        `SELECT
+           aa.question_id,
+           MAX(a.exam_id) AS exam_id,
+           MAX(a.exam_name) AS exam_name,
+           MAX(aa.question_number) AS question_number,
+           MAX(aa.question_text) AS question_text,
+           MAX(aa.topic) AS topic,
+           COUNT(*) AS attempts,
+           SUM(CASE WHEN TRIM(COALESCE(aa.selected, '')) <> '' AND UPPER(TRIM(aa.selected)) = UPPER(TRIM(aa.correct)) THEN 1 ELSE 0 END) AS correct,
+           SUM(CASE WHEN TRIM(COALESCE(aa.selected, '')) <> '' AND UPPER(TRIM(aa.selected)) <> UPPER(TRIM(aa.correct)) THEN 1 ELSE 0 END) AS wrong,
+           SUM(CASE WHEN TRIM(COALESCE(aa.selected, '')) = '' THEN 1 ELSE 0 END) AS unattempted
+         FROM attempt_answers aa
+         INNER JOIN attempts a ON aa.attempt_id = a.id
+         WHERE a.counted = 1 AND ${pred.clause}${timeSql}
+         GROUP BY aa.question_id`
+      )
+      .bind(...rawBinds)
+      .all<any>();
+
+    let rows = rawRows || [];
+    // Legacy all-time fallback when attempt_answers is empty and days == 0
+    if (rows.length === 0 && days === 0) {
+      let query = "SELECT * FROM admin_analytics_questions";
+      const params: string[] = [];
+      if (examId) {
+        const aggPred = buildExamAttemptPredicate(scope.scopedExamIds, "exam_id");
+        query += ` WHERE ${aggPred.clause}`;
+        params.push(...aggPred.bindings);
+      }
+      const { results: aggRows } = await db.prepare(query).bind(...params).all<any>();
+      rows = aggRows || [];
     }
 
-    const { results } = await db.prepare(query).bind(...params).all<any>();
-
-    const list = (results || []).map((r) => {
-      const attempts = r.attempts || 0;
-      const wrong = r.wrong || 0;
-      const correct = r.correct || 0;
+    const list = rows.map((r) => {
+      const attempts = Number(r.attempts || 0);
+      const wrong = Number(r.wrong || 0);
+      const correct = Number(r.correct || 0);
       const wrongRate = attempts > 0 ? (wrong * 100.0) / attempts : 0.0;
       const accuracy = attempts > 0 ? (correct * 100.0) / attempts : 0.0;
+      const rawEid = String(r.exam_id || "");
+      const sep = rawEid.indexOf("__");
+      const ownerId = sep > 0 ? rawEid.slice(0, sep) : rawEid;
+      const ownerExam = scope.examById.get(ownerId);
+      const parentName = ownerExam?.parent_exam_id
+        ? (scope.examById.get(ownerExam.parent_exam_id)?.exam_name || "")
+        : scope.parentExamName;
 
       return {
-        id: r.id,
-        examId: r.exam_id,
-        examName: r.exam_name,
+        id: r.id || `${ownerId}:${r.question_id}`,
+        examId: ownerId,
+        examName: ownerExam?.exam_name || r.exam_name || "",
+        parentExamName: parentName || "",
         questionId: r.question_id,
-        questionNumber: r.question_number,
-        questionText: r.question_text,
-        topic: r.topic,
+        questionNumber: Number(r.question_number || 0),
+        questionText: String(r.question_text || ""),
+        topic: String(r.topic || ""),
         attempts,
         correct,
         wrong,
-        unattempted: r.unattempted,
+        unattempted: Number(r.unattempted || 0),
         wrongRate,
         accuracy,
       };
     });
 
     list.sort((a, b) => b.wrongRate - a.wrongRate || b.wrong - a.wrong || a.questionNumber - b.questionNumber);
-    return c.json({ success: true, data: list });
+    return c.json({
+      success: true,
+      parentExamName: scope.parentExamName || null,
+      windowDays: days,
+      sampleCount: list.reduce((sum, x) => sum + x.attempts, 0),
+      data: list,
+    });
   } catch (err: any) {
     console.error("[admin/analytics/questions] query failed:", err);
     return adminError(c, 500, "ANALYTICS_QUESTIONS_FAILED", "Unable to load question analytics");

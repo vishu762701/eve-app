@@ -657,11 +657,14 @@ telegramMiniAppApi.put("/exams/:id/prompt", async (c) => {
   const aiLanguage = String(body.aiLanguage || exam.ai_language || "english").trim().toLowerCase();
   const aiDifficulty = String(body.aiDifficulty || exam.ai_difficulty || "mixed").trim().toLowerCase();
   if (!["english", "hindi", "bilingual"].includes(aiLanguage)) return c.json({ success: false, error: "Invalid aiLanguage" }, 400);
-  if (!["easy", "medium", "hard", "extra_hard", "mixed", "adaptive"].includes(aiDifficulty)) return c.json({ success: false, error: "Invalid aiDifficulty" }, 400);
+  if (!["easy", "medium", "hard", "extra_hard", "mixed", "random", "adaptive"].includes(aiDifficulty)) return c.json({ success: false, error: "Invalid aiDifficulty" }, 400);
+  const customPromptNotes = body.customPromptNotes !== undefined
+    ? String(body.customPromptNotes || "").trim().slice(0, 4000)
+    : String(exam.custom_prompt_notes || "");
 
   const updateStmt = db
-    .prepare("UPDATE exams SET ai_prompt = ?, generation_prompt = ?, ai_language = ?, ai_difficulty = ? WHERE id = ?")
-    .bind(aiPrompt, aiPrompt, aiLanguage, aiDifficulty, examId);
+    .prepare("UPDATE exams SET ai_prompt = ?, generation_prompt = ?, custom_prompt_notes = ?, ai_language = ?, ai_difficulty = ? WHERE id = ?")
+    .bind(aiPrompt, aiPrompt, customPromptNotes, aiLanguage, aiDifficulty, examId);
   const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
     actionType: "EXAM_PROMPT_UPDATED",
     description: `Updated AI prompt/language/difficulty for '${exam.exam_name}' via Mini App`,

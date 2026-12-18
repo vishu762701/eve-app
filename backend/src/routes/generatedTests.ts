@@ -8,6 +8,8 @@ import {
   InsufficientBankQuestionsError,
 } from "../services/questionBank";
 import { normalizeTestKind, parseAndValidateQuestions } from "../util/questionValidation";
+import { loadExamAvatarMap, resolveTestAvatar } from "../util/avatarInheritance";
+import { parseExamSectionsSafe, validateTestPayloadWithReport } from "../util/difficultyEngine";
 import { hideAnswers } from "../util/clientProtocol";
 import { getAdminPermissions } from "../auth";
 import { Hono } from "hono";
@@ -102,6 +104,8 @@ generatedTestRoutes.get("/", async (c) => {
     : (results || []);
   const serverNow = Date.now();
   const topicTitleMap = new Map<string, string>();
+  const examIds = Array.from(new Set(visibleResults.map((r) => String(r.exam_id || "").trim()).filter(Boolean)));
+  const examAvatarMap = await loadExamAvatarMap(db, examIds);
   try {
     const { results: topicRows } = await db.prepare("SELECT id, title FROM exam_topics").all<{ id: string; title: string }>();
     for (const tr of topicRows || []) {
@@ -124,6 +128,7 @@ generatedTestRoutes.get("/", async (c) => {
     }
     const topicId = String(r.topic_id || "").trim();
     const testKind = normalizeTestKind(r.test_kind, topicId);
+    const resolvedAvatar = resolveTestAvatar(r, examAvatarMap);
     return {
       validationError,
       id: r.id,
@@ -135,9 +140,17 @@ generatedTestRoutes.get("/", async (c) => {
       status: r.status,
       questionCount: questionCount || 0,
       availableFrom: r.available_from || 0,
-      avatarUrl: String(r.avatar_url || "").trim(),
-      avatarEmoji: String(r.avatar_emoji || "").trim(),
-      avatarColor: typeof r.avatar_color === "number" ? r.avatar_color : null,
+      avatarUrl: resolvedAvatar.avatarUrl,
+      avatarEmoji: resolvedAvatar.avatarEmoji,
+      avatarColor: resolvedAvatar.avatarColor,
+      hasCustomAvatar: resolvedAvatar.hasCustomAvatar,
+      avatarSource: resolvedAvatar.avatarSource,
+      difficulty: String(r.difficulty || "").trim(),
+      difficultyMode: String(r.difficulty_mode || "").trim(),
+      generationRunId: String(r.generation_run_id || "").trim(),
+      promptFingerprint: String(r.prompt_fingerprint || "").trim(),
+      validationStatus: String(r.validation_status || "").trim(),
+      validationReportJson: String(r.validation_report_json || "").trim(),
       testKind,
       topicId,
       topicTitle: topicId ? (topicTitleMap.get(topicId) || "") : "",
@@ -280,8 +293,8 @@ generatedTestRoutes.post("/bulk-status", requirePermission("manage_generated_tes
   }
 
   const updateStmt = db
-    .prepare("UPDATE generated_tests SET status = ? WHERE id IN (SELECT value FROM json_each(?))")
-    .bind(status, JSON.stringify(ids));
+    .prepare("UPDATE generated_tests SET status = ?, review_status = ? WHERE id IN (SELECT value FROM json_each(?))")
+    .bind(status, status === "live" ? "approved" : status === "rejected" ? "rejected" : "pending", JSON.stringify(ids));
   const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
     actionType: "GENERATED_TESTS_BULK_STATUS_UPDATED",
     description: `Bulk updated ${ids.length} generated test(s) to '${status}'`,
@@ -297,6 +310,113 @@ generatedTestRoutes.post("/bulk-status", requirePermission("manage_generated_tes
   }
   await purgeEdgeCache(c, ["/api/generated-tests", "/api/exams"]);
   return c.json({ success: true, count: updatedCount, data: { count: updatedCount, status } });
+});
+
+// POST /api/generated-tests/approve-all-clean - Server-verified batch approve of clean pending tests (Admin)
+generatedTestRoutes.post("/approve-all-clean", requirePermission("manage_generated_tests"), async (c) => {
+  const user = c.get("user");
+  const body = await c.req.json().catch(() => ({})) as Record<string, unknown>;
+  const scopedExamId = typeof body?.examId === "string" ? body.examId.trim() : "";
+  const requestedIds = Array.isArray(body?.ids)
+    ? Array.from(new Set(body.ids.map((id) => String(id || "").trim()).filter(Boolean)))
+    : null;
+  if (requestedIds && requestedIds.length === 0) {
+    return c.json({ success: false, error: "No valid test IDs supplied" }, 400);
+  }
+
+  const db = c.env.DB;
+  let query =
+    `SELECT * FROM generated_tests
+     WHERE LOWER(COALESCE(status, 'draft')) NOT IN ('live', 'published', 'rejected')
+       AND LOWER(COALESCE(review_status, 'pending')) <> 'rejected'
+       AND LOWER(COALESCE(validation_status, '')) = 'clean'`;
+  const binds: string[] = [];
+  if (scopedExamId) {
+    query += " AND exam_id = ?";
+    binds.push(scopedExamId);
+  }
+  if (requestedIds && requestedIds.length > 0) {
+    const placeholders = requestedIds.map(() => "?").join(", ");
+    query += ` AND id IN (${placeholders})`;
+    binds.push(...requestedIds.slice(0, 100));
+  }
+
+  const stmt = binds.length > 0 ? db.prepare(query).bind(...binds) : db.prepare(query);
+  const { results: candidates } = await stmt.all<GeneratedTestRow>();
+  const rows = candidates || [];
+  if (rows.length === 0) {
+    return c.json({ success: true, count: 0, data: { count: 0, approvedIds: [], skippedCount: 0 } });
+  }
+
+  // Load exam sections + existing bank stems by exam_id to re-verify clean status on the server
+  const examIds = Array.from(new Set(rows.map((r) => String(r.exam_id || "").trim()).filter(Boolean)));
+  const examMap = new Map<string, ExamRow>();
+  if (examIds.length > 0) {
+    const eHolders = examIds.map(() => "?").join(", ");
+    const { results: examRows } = await db
+      .prepare(`SELECT * FROM exams WHERE id IN (${eHolders})`)
+      .bind(...examIds)
+      .all<ExamRow>();
+    for (const ex of examRows || []) {
+      if (ex?.id) examMap.set(ex.id, ex);
+    }
+  }
+
+  const approvedIds: string[] = [];
+  const reportById = new Map<string, string>();
+  let skippedCount = 0;
+
+  for (const r of rows) {
+    try {
+      const exam = examMap.get(r.exam_id);
+      const sections = exam ? parseExamSectionsSafe(exam.sections_json, exam.question_count || r.question_count) : [];
+      const revalidated = validateTestPayloadWithReport(r.questions_json, { sections });
+      if (revalidated.questions.length !== r.question_count || revalidated.validationStatus !== "clean") {
+        skippedCount++;
+        continue;
+      }
+      approvedIds.push(r.id);
+      reportById.set(r.id, revalidated.validationReportJson);
+    } catch {
+      skippedCount++;
+    }
+  }
+
+  if (approvedIds.length === 0) {
+    return c.json({
+      success: true,
+      count: 0,
+      data: { count: 0, approvedIds: [], skippedCount },
+    });
+  }
+
+  const now = Date.now();
+  const updateStmts = approvedIds.map((id) =>
+    db
+      .prepare(
+        `UPDATE generated_tests
+         SET status = 'live', review_status = 'approved', validation_status = 'clean',
+             validation_report_json = ?, available_from = CASE WHEN COALESCE(available_from, 0) > 0 THEN available_from ELSE ? END
+         WHERE id = ?
+           AND LOWER(COALESCE(status, 'draft')) NOT IN ('live', 'published', 'rejected')`
+      )
+      .bind(reportById.get(id) || "{}", now, id)
+  );
+  const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
+    actionType: "GENERATED_TESTS_APPROVE_ALL_CLEAN",
+    description: `Server-verified and approved ${approvedIds.length} clean pending test(s)${scopedExamId ? ` for exam '${scopedExamId}'` : ""}`,
+    targetType: "generated_test",
+    targetId: scopedExamId || "batch",
+    metadata: { approvedCount: approvedIds.length, skippedCount, approvedIds },
+  });
+
+  await db.batch([...updateStmts, auditStmt]);
+  await purgeEdgeCache(c, ["/api/generated-tests", "/api/exams"]);
+  return c.json({
+    success: true,
+    count: approvedIds.length,
+    data: { count: approvedIds.length, approvedIds, skippedCount },
+  });
 });
 
 // GET /api/generated-tests/:id - Single generated test details
@@ -367,6 +487,8 @@ generatedTestRoutes.get("/:id", async (c) => {
     } catch {}
   }
   const testKind = normalizeTestKind(row.test_kind, topicId);
+  const examAvatarMap = await loadExamAvatarMap(db, [row.exam_id]);
+  const resolvedAvatar = resolveTestAvatar(row, examAvatarMap);
 
   return c.json({
     success: true,
@@ -382,9 +504,17 @@ generatedTestRoutes.get("/:id", async (c) => {
       status: row.status,
       questionCount: questionCount || 0,
       availableFrom: row.available_from || 0,
-      avatarUrl: String(row.avatar_url || "").trim(),
-      avatarEmoji: String(row.avatar_emoji || "").trim(),
-      avatarColor: typeof row.avatar_color === "number" ? row.avatar_color : null,
+      avatarUrl: resolvedAvatar.avatarUrl,
+      avatarEmoji: resolvedAvatar.avatarEmoji,
+      avatarColor: resolvedAvatar.avatarColor,
+      hasCustomAvatar: resolvedAvatar.hasCustomAvatar,
+      avatarSource: resolvedAvatar.avatarSource,
+      difficulty: String(row.difficulty || "").trim(),
+      difficultyMode: String(row.difficulty_mode || "").trim(),
+      generationRunId: String(row.generation_run_id || "").trim(),
+      promptFingerprint: String(row.prompt_fingerprint || "").trim(),
+      validationStatus: String(row.validation_status || "").trim(),
+      validationReportJson: String(row.validation_report_json || "").trim(),
       testKind,
       topicId,
       topicTitle,
@@ -548,7 +678,21 @@ generatedTestRoutes.delete("/:id/avatar", requirePermission("manage_generated_te
   if (oldKey) {
     try { await new AssetStorage(c.env).deleteFiles([oldKey]); } catch {}
   }
-  return c.json({ success: true, data: { avatarUrl: "", avatarEmoji: "", avatarColor: null } });
+  const examAvatarMap = await loadExamAvatarMap(db, [existing.exam_id]);
+  const fallbackAvatar = resolveTestAvatar(
+    { exam_id: existing.exam_id, avatar_url: "", avatar_emoji: "", avatar_color: null },
+    examAvatarMap
+  );
+  return c.json({
+    success: true,
+    data: {
+      avatarUrl: fallbackAvatar.avatarUrl,
+      avatarEmoji: fallbackAvatar.avatarEmoji,
+      avatarColor: fallbackAvatar.avatarColor,
+      hasCustomAvatar: false,
+      avatarSource: fallbackAvatar.avatarSource,
+    },
+  });
 });
 
 // PUT /api/generated-tests/:id/schedule - Schedule test (Admin)
@@ -608,7 +752,14 @@ generatedTestRoutes.put("/:id/status", requirePermission("manage_generated_tests
     } catch { return c.json({ success: false, error: "Test has invalid questions or answer keys; repair it before publishing" }, 400); }
   }
 
-  const updateStmt = db.prepare("UPDATE generated_tests SET status = ? WHERE id = ?").bind(status, id);
+  const nextReviewStatus = ["live", "published"].includes(status)
+    ? "approved"
+    : status === "rejected"
+    ? "rejected"
+    : "pending";
+  const updateStmt = db
+    .prepare("UPDATE generated_tests SET status = ?, review_status = ? WHERE id = ?")
+    .bind(status, nextReviewStatus, id);
   const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
     actionType: "GENERATED_TEST_STATUS_UPDATED",
     description: `Updated test status for '${id}' to '${status}'`,

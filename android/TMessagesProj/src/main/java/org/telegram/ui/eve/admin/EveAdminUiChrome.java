@@ -1737,8 +1737,10 @@ public final class EveAdminUiChrome {
         private final AnimatedEmojiSpan.TextViewEmojis avatarEmojiView;
         private final AnimatedEmojiSpan.TextViewEmojis titleView;
         private final AnimatedEmojiSpan.TextViewEmojis subtitleView;
+        private final TextView secondaryBadgeView;
         private final TextView badgeView;
         private int badgeStyle = BADGE_NEUTRAL;
+        private int secondaryBadgeStyle = BADGE_NEUTRAL;
         private boolean selectedHighlight = false;
 
         public AvatarRowCell(Context context, Theme.ResourcesProvider resourcesProvider) {
@@ -1785,6 +1787,13 @@ public final class EveAdminUiChrome {
             subtitleView.setLineSpacing(dp(1.5f), 1f);
             textColumn.addView(subtitleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 0));
 
+            secondaryBadgeView = new TextView(context);
+            secondaryBadgeView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
+            secondaryBadgeView.setTypeface(AndroidUtilities.bold());
+            secondaryBadgeView.setSingleLine(true);
+            secondaryBadgeView.setPadding(dp(7), dp(3), dp(7), dp(3));
+            secondaryBadgeView.setVisibility(View.GONE);
+
             badgeView = new TextView(context);
             badgeView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
             badgeView.setTypeface(AndroidUtilities.bold());
@@ -1795,12 +1804,14 @@ public final class EveAdminUiChrome {
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
             if (LocaleController.isRTL) {
-                row.addView(badgeView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL, 14, 0, 8, 0));
+                row.addView(badgeView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL, 14, 0, 6, 0));
+                row.addView(secondaryBadgeView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL, 0, 0, 8, 0));
                 row.addView(textColumn, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, Gravity.CENTER_VERTICAL, 12, 0, 12, 0));
                 row.addView(avatarFrame, LayoutHelper.createLinear(44, 44, Gravity.CENTER_VERTICAL, 0, 0, 16, 0));
             } else {
                 row.addView(avatarFrame, LayoutHelper.createLinear(44, 44, Gravity.CENTER_VERTICAL, 16, 0, 12, 0));
                 row.addView(textColumn, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, Gravity.CENTER_VERTICAL, 0, 0, 8, 0));
+                row.addView(secondaryBadgeView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL, 0, 0, 6, 0));
                 row.addView(badgeView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL, 0, 0, 16, 0));
             }
 
@@ -1821,7 +1832,12 @@ public final class EveAdminUiChrome {
         }
 
         public void bind(String seed, CharSequence title, CharSequence subtitle, String photoUrl, String emoji, int avatarColor, CharSequence badge, int style, boolean transparentVisual, boolean isOnline, boolean selected) {
+            bind(seed, title, subtitle, photoUrl, emoji, avatarColor, badge, style, null, BADGE_NEUTRAL, transparentVisual, isOnline, selected);
+        }
+
+        public void bind(String seed, CharSequence title, CharSequence subtitle, String photoUrl, String emoji, int avatarColor, CharSequence badge, int style, CharSequence secondaryBadge, int secondaryStyle, boolean transparentVisual, boolean isOnline, boolean selected) {
             this.badgeStyle = style;
+            this.secondaryBadgeStyle = secondaryStyle;
             this.selectedHighlight = selected;
             int vis = isOnline ? View.VISIBLE : View.GONE;
             onlineDotOuter.setVisibility(vis);
@@ -1868,9 +1884,26 @@ public final class EveAdminUiChrome {
             EveAnimatedEmojiHelper.bindText(titleView, title != null ? title.toString() : "");
             subtitleView.setVisibility(TextUtils.isEmpty(subtitle) ? View.GONE : View.VISIBLE);
             EveAnimatedEmojiHelper.bindText(subtitleView, subtitle != null ? subtitle.toString() : "");
+            secondaryBadgeView.setVisibility(TextUtils.isEmpty(secondaryBadge) ? View.GONE : View.VISIBLE);
+            secondaryBadgeView.setText(secondaryBadge);
             badgeView.setVisibility(TextUtils.isEmpty(badge) ? View.GONE : View.VISIBLE);
             badgeView.setText(badge);
             updateColors();
+        }
+
+        private int resolveBadgeColor(int style) {
+            if (style == BADGE_RED) {
+                return Theme.getColor(Theme.key_text_RedRegular, resourcesProvider);
+            } else if (style == BADGE_GREEN) {
+                return Theme.getColor(Theme.key_windowBackgroundWhiteGreenText, resourcesProvider);
+            } else if (style == BADGE_PURPLE) {
+                return Theme.getColor(Theme.key_color_purple, resourcesProvider);
+            } else if (style == BADGE_BLUE) {
+                return Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, resourcesProvider);
+            } else if (style == BADGE_ORANGE) {
+                return Theme.getColor(Theme.key_color_orange, resourcesProvider);
+            }
+            return Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, resourcesProvider);
         }
 
         @Override
@@ -1886,22 +1919,12 @@ public final class EveAdminUiChrome {
             } else {
                 setBackgroundColor(ringBg);
             }
-            int badgeColor;
-            if (badgeStyle == BADGE_RED) {
-                badgeColor = Theme.getColor(Theme.key_text_RedRegular, resourcesProvider);
-            } else if (badgeStyle == BADGE_GREEN) {
-                badgeColor = Theme.getColor(Theme.key_windowBackgroundWhiteGreenText, resourcesProvider);
-            } else if (badgeStyle == BADGE_PURPLE) {
-                badgeColor = Theme.getColor(Theme.key_color_purple, resourcesProvider);
-            } else if (badgeStyle == BADGE_BLUE) {
-                badgeColor = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, resourcesProvider);
-            } else if (badgeStyle == BADGE_ORANGE) {
-                badgeColor = Theme.getColor(Theme.key_color_orange, resourcesProvider);
-            } else {
-                badgeColor = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, resourcesProvider);
-            }
+            int badgeColor = resolveBadgeColor(badgeStyle);
             badgeView.setTextColor(badgeColor);
             badgeView.setBackground(Theme.createRoundRectDrawable(dp(10), Theme.multAlpha(badgeColor, 0.12f)));
+            int secColor = resolveBadgeColor(secondaryBadgeStyle);
+            secondaryBadgeView.setTextColor(secColor);
+            secondaryBadgeView.setBackground(Theme.createRoundRectDrawable(dp(10), Theme.multAlpha(secColor, 0.12f)));
         }
 
         @Override
@@ -1934,27 +1957,37 @@ public final class EveAdminUiChrome {
             public final int avatarColor;
             public final String badge;
             public final int badgeStyle;
+            public final String secondaryBadge;
+            public final int secondaryBadgeStyle;
             public final boolean transparentVisual;
             public final boolean isOnline;
             public final boolean selected;
 
             public Payload(String seed, String title, String subtitle, String photoUrl, String badge, int badgeStyle) {
-                this(seed, title, subtitle, photoUrl, "", -1, badge, badgeStyle, false, false, false);
+                this(seed, title, subtitle, photoUrl, "", -1, badge, badgeStyle, "", BADGE_NEUTRAL, false, false, false);
             }
 
             public Payload(String seed, String title, String subtitle, String photoUrl, String badge, int badgeStyle, boolean isOnline, boolean selected) {
-                this(seed, title, subtitle, photoUrl, "", -1, badge, badgeStyle, false, isOnline, selected);
+                this(seed, title, subtitle, photoUrl, "", -1, badge, badgeStyle, "", BADGE_NEUTRAL, false, isOnline, selected);
             }
 
             public Payload(String seed, String title, String subtitle, String photoUrl, String emoji, int avatarColor, String badge, int badgeStyle) {
-                this(seed, title, subtitle, photoUrl, emoji, avatarColor, badge, badgeStyle, false, false, false);
+                this(seed, title, subtitle, photoUrl, emoji, avatarColor, badge, badgeStyle, "", BADGE_NEUTRAL, false, false, false);
+            }
+
+            public Payload(String seed, String title, String subtitle, String photoUrl, String emoji, int avatarColor, String badge, int badgeStyle, String secondaryBadge, int secondaryBadgeStyle) {
+                this(seed, title, subtitle, photoUrl, emoji, avatarColor, badge, badgeStyle, secondaryBadge, secondaryBadgeStyle, false, false, false);
             }
 
             public Payload(String seed, String title, String subtitle, String photoUrl, String emoji, int avatarColor, String badge, int badgeStyle, boolean transparentVisual) {
-                this(seed, title, subtitle, photoUrl, emoji, avatarColor, badge, badgeStyle, transparentVisual, false, false);
+                this(seed, title, subtitle, photoUrl, emoji, avatarColor, badge, badgeStyle, "", BADGE_NEUTRAL, transparentVisual, false, false);
             }
 
             public Payload(String seed, String title, String subtitle, String photoUrl, String emoji, int avatarColor, String badge, int badgeStyle, boolean transparentVisual, boolean isOnline, boolean selected) {
+                this(seed, title, subtitle, photoUrl, emoji, avatarColor, badge, badgeStyle, "", BADGE_NEUTRAL, transparentVisual, isOnline, selected);
+            }
+
+            public Payload(String seed, String title, String subtitle, String photoUrl, String emoji, int avatarColor, String badge, int badgeStyle, String secondaryBadge, int secondaryBadgeStyle, boolean transparentVisual, boolean isOnline, boolean selected) {
                 this.seed = seed != null ? seed : "";
                 this.title = title != null ? title : "";
                 this.subtitle = subtitle != null ? subtitle : "";
@@ -1963,6 +1996,8 @@ public final class EveAdminUiChrome {
                 this.avatarColor = avatarColor;
                 this.badge = badge != null ? badge : "";
                 this.badgeStyle = badgeStyle;
+                this.secondaryBadge = secondaryBadge != null ? secondaryBadge : "";
+                this.secondaryBadgeStyle = secondaryBadgeStyle;
                 this.transparentVisual = transparentVisual;
                 this.isOnline = isOnline;
                 this.selected = selected;
@@ -1983,7 +2018,7 @@ public final class EveAdminUiChrome {
             public void bindView(View view, UItem item, boolean divider, UniversalAdapter adapter, UniversalRecyclerView listView) {
                 if (item.object2 instanceof Payload) {
                     Payload p = (Payload) item.object2;
-                    ((AvatarRowCell) view).bind(p.seed, p.title, p.subtitle, p.photoUrl, p.emoji, p.avatarColor, p.badge, p.badgeStyle, p.transparentVisual, p.isOnline, p.selected);
+                    ((AvatarRowCell) view).bind(p.seed, p.title, p.subtitle, p.photoUrl, p.emoji, p.avatarColor, p.badge, p.badgeStyle, p.secondaryBadge, p.secondaryBadgeStyle, p.transparentVisual, p.isOnline, p.selected);
                 }
             }
 

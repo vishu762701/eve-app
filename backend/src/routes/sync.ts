@@ -26,6 +26,7 @@ import { fetchBroadcastsPayload } from "./broadcasts";
 import { getActiveEmojiPlacements } from "./emoji";
 import { canViewExamPrompts, loadExamGroupedCounts, mapExamRow } from "./exams";
 import { filterVisibleExamsForStudents } from "../util/publishMode";
+import { loadExamAvatarMap, resolveTestAvatar } from "../util/avatarInheritance";
 import { fetchPollsPayload } from "./polls";
 
 export const syncRoutes = new Hono<{ Bindings: Env; Variables: { user: AuthUser } }>();
@@ -101,6 +102,8 @@ async function computeSyncVersion(
                 COALESCE(parent_exam_id, '') AS pid, COALESCE(display_order, 0) AS dord,
                 COALESCE(last_generation_time, 0) AS lgt,
                 COALESCE(avatar_url, image_url, '') AS av, COALESCE(avatar_emoji, '') AS aem,
+                COALESCE(avatar_color, -1) AS ac, COALESCE(ai_difficulty, 'mixed') AS aid,
+                COALESCE(custom_prompt_notes, '') AS cpn,
                 COALESCE(ai_language, '') AS ail, COALESCE(official_syllabus_url, '') AS osu,
                 COALESCE(syllabus_hash, '') AS sh,
                 COALESCE(deleted_at, 0) AS da,
@@ -125,7 +128,10 @@ async function computeSyncVersion(
         `SELECT id, exam_id, status, COALESCE(test_kind, 'full') AS tk,
                 COALESCE(topic_id, '') AS tid, COALESCE(review_status, '') AS rs,
                 generated_at, question_count, COALESCE(title, '') AS title,
-                COALESCE(available_from, 0) AS af, COALESCE(time_limit_minutes, 0) AS tlm
+                COALESCE(available_from, 0) AS af, COALESCE(time_limit_minutes, 0) AS tlm,
+                COALESCE(avatar_url, '') AS av, COALESCE(avatar_emoji, '') AS aem,
+                COALESCE(avatar_color, -1) AS ac, COALESCE(difficulty, '') AS diff,
+                COALESCE(difficulty_mode, '') AS dm, COALESCE(validation_status, '') AS vs
          FROM generated_tests ${testsWhere}
          ORDER BY id ASC`
       )
@@ -383,7 +389,9 @@ syncRoutes.get("/", async (c) => {
       .prepare(
         `SELECT id, exam_id, exam_name, test_number, title, generated_at, status,
                 question_count, available_from, avatar_url, avatar_emoji, avatar_color,
-                test_kind, topic_id, cycle_tag, review_status, review_note, time_limit_minutes
+                test_kind, topic_id, cycle_tag, review_status, review_note, time_limit_minutes,
+                difficulty, difficulty_mode, generation_run_id, prompt_fingerprint,
+                validation_status, validation_report_json
          FROM generated_tests ${testsWhere}
          ORDER BY generated_at ASC`
       )
@@ -502,9 +510,23 @@ syncRoutes.get("/", async (c) => {
         if (tk === "topic") return parentExam.enable_topic_tests === undefined || Boolean(parentExam.enable_topic_tests);
         return parentExam.enable_full_tests === undefined || Boolean(parentExam.enable_full_tests);
       });
+  const examAvatarLookup = new Map(
+    rawExamRows.map((e) => [
+      e.id,
+      {
+        id: e.id,
+        parent_exam_id: e.parent_exam_id,
+        image_url: e.image_url,
+        avatar_url: e.avatar_url,
+        avatar_emoji: e.avatar_emoji,
+        avatar_color: e.avatar_color,
+      },
+    ])
+  );
   const tests = visibleTestRows.map((r) => {
     const topicId = String(r.topic_id || "").trim();
     const testKind = normalizeTestKind(r.test_kind, topicId);
+    const resolvedAvatar = resolveTestAvatar(r, examAvatarLookup);
     return {
       validationError: "",
       id: r.id,
@@ -516,9 +538,17 @@ syncRoutes.get("/", async (c) => {
       status: r.status,
       questionCount: Number(r.question_count || 0),
       availableFrom: r.available_from || 0,
-      avatarUrl: String(r.avatar_url || "").trim(),
-      avatarEmoji: String(r.avatar_emoji || "").trim(),
-      avatarColor: typeof r.avatar_color === "number" ? r.avatar_color : null,
+      avatarUrl: resolvedAvatar.avatarUrl,
+      avatarEmoji: resolvedAvatar.avatarEmoji,
+      avatarColor: resolvedAvatar.avatarColor,
+      hasCustomAvatar: resolvedAvatar.hasCustomAvatar,
+      avatarSource: resolvedAvatar.avatarSource,
+      difficulty: String(r.difficulty || "").trim(),
+      difficultyMode: String(r.difficulty_mode || "").trim(),
+      generationRunId: String(r.generation_run_id || "").trim(),
+      promptFingerprint: String(r.prompt_fingerprint || "").trim(),
+      validationStatus: String(r.validation_status || "").trim(),
+      validationReportJson: String(r.validation_report_json || "").trim(),
       testKind,
       topicId,
       topicTitle: topicId ? topicTitleMap.get(topicId) || "" : "",
