@@ -207,7 +207,8 @@ public class EveAdminLeaderboardThemeTest {
             }
         }
         assertEquals(1, customCount);
-        assertEquals(4, slotFactoryCount);
+        // Pack 2 removed duplicate ID_SLOT_* rows (211..214) in favor of direct-tap slots inside the preview card.
+        assertEquals(0, slotFactoryCount);
 
         fragment.onResume();
         fragment.onPause();

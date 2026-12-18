@@ -5,16 +5,23 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
+import android.app.Application;
 import android.content.Context;
+import android.os.Handler;
+import android.os.Looper;
 
 import androidx.test.core.app.ApplicationProvider;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.junit.After;
+import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
+import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
+import org.telegram.messenger.ApplicationLoader;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.eve.auth.EveAuthManager;
@@ -38,8 +45,33 @@ import java.util.Set;
  * 3. Admin Roles (2-Line Rows w/ Custom Titles, Snapshot Presets, Owner Toggle, Expiry & Suspend/Resume)
  */
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 34)
+@Config(
+        sdk = 35,
+        manifest = Config.NONE,
+        application = Application.class,
+        shadows = {
+                EveAdminLeaderboardThemeTest.ShadowConnectionsManager.class,
+                EveAdminLeaderboardThemeTest.ShadowMessagesStorage.class,
+                EveAdminLeaderboardThemeTest.ShadowLocalization.class,
+                EveAdminLeaderboardThemeTest.ShadowLocationController.class,
+                EveAdminMission5FragmentsSmokeTest.ShadowResLottieMeta.class,
+                EveAdminMission5FragmentsSmokeTest.ShadowRLottieDrawable.class
+        }
+)
 public class EvePack2HardeningTest {
+
+    @Before
+    public void setUp() {
+        Context appContext = ApplicationProvider.getApplicationContext();
+        ApplicationLoader.applicationContext = appContext;
+        ApplicationLoader.applicationHandler = new Handler(Looper.getMainLooper());
+    }
+
+    @After
+    public void tearDown() {
+        EveAdminRepository.getInstance().clearOnSignOut();
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+    }
 
     @Test
     public void pack2Models_parseTargetingPinExpiryLeaderboardDeltaAndAdminSecurityFields() throws Exception {
