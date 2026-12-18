@@ -203,7 +203,7 @@ public class EvePack3BannersPromotionsTest {
             assertFalse(EveBannerSessionTracker.isBannerEligibleForDevice(daily, day1Ms + 10_000L, storage));
             assertTrue(EveBannerSessionTracker.isBannerEligibleForDevice(daily, day1Ms + 86_400_000L, storage));
         } finally {
-            storage.closeForTest();
+            storage.close();
         }
     }
 
