@@ -937,8 +937,8 @@ public class EveTestPlayerFragment extends BaseFragment {
                 restoreDraftAnswers();
                 buildSections();
                 applySectionFilter("");
-                if (pagerAdapter != null) {
-                    pagerAdapter.notifyDataSetChanged();
+                if (questionPagerAdapter != null) {
+                    questionPagerAdapter.notifyDataSetChanged();
                 }
 
                 boolean anyHindi = false;

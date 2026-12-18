@@ -997,6 +997,27 @@ public final class EveAdminModels {
                 int nextAutoCutoffMinSample,
                 @Nullable MarkingRules nextMarkingRules,
                 @Nullable List<ExamSectionItem> nextSections) {
+            return withPack5AConfig(nextAccessRule, nextFreeMockLimit, nextTargetExamDate,
+                    nextEnableFullTests, nextEnableTopicTests, nextEnablePyqTests, nextEnableLeaderboard,
+                    nextCutoffMode, nextOfficialCutoffYear, nextOfficialCutoffs, nextAutoCutoffMinSample,
+                    nextMarkingRules, nextSections, syllabusOutline);
+        }
+
+        public AdminExamItem withPack5AConfig(
+                String nextAccessRule,
+                int nextFreeMockLimit,
+                String nextTargetExamDate,
+                boolean nextEnableFullTests,
+                boolean nextEnableTopicTests,
+                boolean nextEnablePyqTests,
+                boolean nextEnableLeaderboard,
+                String nextCutoffMode,
+                int nextOfficialCutoffYear,
+                Map<String, Double> nextOfficialCutoffs,
+                int nextAutoCutoffMinSample,
+                @Nullable MarkingRules nextMarkingRules,
+                @Nullable List<ExamSectionItem> nextSections,
+                @Nullable String nextSyllabusOutline) {
             return new AdminExamItem(
                     id, examName, category, timeLimitMinutes, questionCount, testNumber,
                     negativeMarkingText, publishMode, generationPrompt, parentExamId,
@@ -1004,7 +1025,8 @@ public final class EveAdminModels {
                     aiPrompt, aiLanguage, aiDifficulty, cutoffs, autoGenerationEnabled, autoGenTime,
                     lastGeneratedDate, lastGenerationStatus, lastGenerationError, lastGenerationTimeMs,
                     syllabusSizeBytes, syllabusUploadedAtMs, displayOrder, autoGenCount, leaderboardTheme, bankQuestionCount,
-                    easyEveryNTests, syllabusOutline, topicCount, topicAutoGenEnabled, topicQuestionsPerTest,
+                    easyEveryNTests, nextSyllabusOutline != null ? nextSyllabusOutline : syllabusOutline,
+                    topicCount, topicAutoGenEnabled, topicQuestionsPerTest,
                     topicTargetSetsPerTopic, topicDailyCount, consecutiveGenFailures, topicConsecutiveGenFailures,
                     lastFullGeneratedDate, lastTopicGeneratedDate, lastManualGeneratedAtMs,
                     officialSyllabusUrl, syllabusHash, syllabusCheckedAtMs,

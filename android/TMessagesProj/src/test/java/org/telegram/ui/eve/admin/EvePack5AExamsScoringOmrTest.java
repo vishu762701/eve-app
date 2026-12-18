@@ -203,9 +203,10 @@ public class EvePack5AExamsScoringOmrTest {
                         Collections.emptyMap(), false, "00:00", "bilingual");
         assertEquals(0, EveAdminExamsFragment.computeAttentionScore(healthyWithAutoGenOff, 5, 0));
 
-        // Preset stale detection (>12 months ago)
-        assertTrue(EveAdminModels.ExamPresetItem.isDateStale("2020-01-01"));
-        assertFalse(EveAdminModels.ExamPresetItem.isDateStale("2026-12-01"));
+        // Preset stale detection (>12 months ago, fixed deterministic ref timestamp Dec 2026)
+        long dec2026Ms = 1797580000000L;
+        assertTrue(EveAdminModels.ExamPresetItem.isDateStale("2020-01-01", dec2026Ms));
+        assertFalse(EveAdminModels.ExamPresetItem.isDateStale("2026-12-01", dec2026Ms));
 
         // Draft JSON serialize + parse round-trip
         Map<String, String> cutMap = new LinkedHashMap<>();

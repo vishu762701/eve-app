@@ -23,9 +23,9 @@ Zero `0 tests` SWR flash via SQL grouped counts, server Presets & 1-tap Bundles,
     - Full 4-mode Editor w/ presets (`Stale` badge), bundles, DP/Emoji picker, Simulator, Sections, Syllabus/Date, Access/Toggles, Cutoffs & Drafts.
 - **Pack 4: Students Directory, Live Presence, Bulk Engine & Student 360** (prior `main` batch):
   - Backend (`0057`, `adminUsers.ts`, `adminUsersBulk.ts`, `auth.ts`, `attempts.ts`): `180s` presence lease, Rajasthan+India categories w/ separate nullable `pwd`, masked phone + audit-logged reveal.
-  - Keyset pagination (`last_active`, `online_first`, `newest`, `name`), indexed prefix search, 5 Smart Segments, `<= 1MB` magic-byte DP proxy (no bot tokens), `student_notifications` & ledger history.
+  - Keyset pagination (`last_active`, `online_first`, `newest`, `name`), indexed prefix search, 5 Smart Segments, `<= 1MB` DP proxy (no bot tokens), `student_notifications` & ledger.
   - Bulk Engine (`<= 100`): Dry-Run preview (`previewId`), atomic `db.batch()` (`<= 100` params/stmt) + guaranteed notifications, `<= 40`/chunk FCM push w/ diagnostics, 10m safe Ledger Undo.
-  - Android (`EvePresenceManager`, `EveAdminStudentsFragment`, `EveAdminStudentDetailFragment`, `EveAdminAuditLogFragment`): 2m heartbeat, 15s presence poll, PinnedTabs, Filter sheet, Detail 360 & tests.
+  - Android (`EvePresenceManager`, `EveAdminStudentsFragment`, `Detail`, `AuditLog`): 2m heartbeat, 15s poll, PinnedTabs, Filter sheet, Detail 360 & tests.
 - **Pack 3: Banners, Promotions & Festival Wishes Engine** (prior `main` batch):
   - Backend (`0056`, `banners.ts`, `sync.ts`): 3 placements, 3 kinds, magic bytes, soft-delete/restore, no-store kill switches, IST stats.
   - Admin UI (`EveAdminBannersFragment`, `Editor`, `Crop`): `"Banners & Promotions"`, 5 tabs, kill switches, drag-reorder, locked crop/GIF bypass.

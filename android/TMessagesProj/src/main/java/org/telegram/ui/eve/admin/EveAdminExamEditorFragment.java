@@ -2762,7 +2762,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             }
             if (promptInput != null) promptInput.setText(draft.optString("promptNotes", ""));
             sections.clear();
-            sections.addAll(EveAdminModels.ExamSectionItem.parseArray(draft.optJSONArray("sections")));
+            sections.addAll(EveAdminModels.ExamSectionItem.parseList(draft.optJSONArray("sections")));
             if (!sections.isEmpty()) expandSections = true;
         } finally {
             suppressDraftSave = false;
