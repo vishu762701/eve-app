@@ -153,11 +153,55 @@ export async function activateUserPremium(
       now
     );
 
+  let eventStmt: D1PreparedStatement | null = null;
+  try {
+    const hasEventTable = await db
+      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'premium_entitlement_events'")
+      .bind()
+      .first();
+    if (hasEventTable) {
+      const actionKind = source === "PAYMENT" ? "purchase" : existing && existing.status === "ACTIVE" ? "extend" : "grant";
+      eventStmt = db
+        .prepare(
+          `INSERT INTO premium_entitlement_events (
+             id, user_id, action, plan_name, duration_days, is_lifetime,
+             previous_is_premium, previous_plan_name, previous_expires_at, previous_lifetime,
+             new_is_premium, new_plan_name, new_expires_at, new_lifetime,
+             batch_id, actor_uid, actor_email, reason, created_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, NULL, ?, ?, ?, ?)`
+        )
+        .bind(
+          crypto.randomUUID(),
+          userId,
+          actionKind,
+          planName,
+          durationDays,
+          newIsLifetime,
+          existing && existing.status === "ACTIVE" ? 1 : 0,
+          existing?.plan_name || "",
+          Number(existing?.expires_at || 0),
+          existing?.is_lifetime ? 1 : 0,
+          planName,
+          Number(newExpiresAt || 0),
+          newIsLifetime,
+          adminAudit?.user?.uid || "",
+          adminAudit?.user?.email || (source === "PAYMENT" ? "razorpay" : ""),
+          adminAudit?.options?.description || source,
+          now
+        );
+    }
+  } catch {
+    eventStmt = null;
+  }
+
   // Payment webhooks keep their existing activation path. Admin-granted
   // entitlements commit only if the server-owned action log also commits.
   if (adminAudit) {
     const { stmt: auditStmt } = prepareAdminAuditLog(db, adminAudit.user, adminAudit.options);
-    await db.batch([entitlementStmt, auditStmt]);
+    const stmts = eventStmt ? [entitlementStmt, eventStmt, auditStmt] : [entitlementStmt, auditStmt];
+    await db.batch(stmts);
+  } else if (eventStmt) {
+    await db.batch([entitlementStmt, eventStmt]);
   } else {
     await entitlementStmt.run();
   }

@@ -19,6 +19,10 @@ public final class EveAdminRevenueRepository {
     }
 
     public void grantPremium(String token, String userIdOrEmail, String planName, int durationDays, boolean isLifetime) throws EveBackendClient.BackendException {
+        grantPremium(token, userIdOrEmail, planName, durationDays, isLifetime, false, "", "");
+    }
+
+    public void grantPremium(String token, String userIdOrEmail, String planName, int durationDays, boolean isLifetime, boolean notify, String notifyTitle, String notifyMessage) throws EveBackendClient.BackendException {
         JSONObject payload = new JSONObject();
         try {
             payload.put("userIdOrEmail", userIdOrEmail);
@@ -28,6 +32,11 @@ public final class EveAdminRevenueRepository {
                 payload.put("confirmLifetime", true);
             } else {
                 payload.put("durationDays", durationDays);
+            }
+            if (notify) {
+                payload.put("notify", true);
+                if (notifyTitle != null && !notifyTitle.trim().isEmpty()) payload.put("notifyTitle", notifyTitle.trim());
+                if (notifyMessage != null && !notifyMessage.trim().isEmpty()) payload.put("notifyMessage", notifyMessage.trim());
             }
         } catch (JSONException ignored) {
             // Literal JSON keys with primitive/String values cannot throw JSONException.
@@ -41,6 +50,10 @@ public final class EveAdminRevenueRepository {
     }
 
     public void extendPremium(String token, String userId, int additionalDays, String requestId, String reason) throws EveBackendClient.BackendException {
+        extendPremium(token, userId, additionalDays, requestId, reason, false, "", "");
+    }
+
+    public void extendPremium(String token, String userId, int additionalDays, String requestId, String reason, boolean notify, String notifyTitle, String notifyMessage) throws EveBackendClient.BackendException {
         JSONObject payload = new JSONObject();
         try {
             payload.put("userId", userId);
@@ -50,6 +63,11 @@ public final class EveAdminRevenueRepository {
             }
             if (reason != null && !reason.trim().isEmpty()) {
                 payload.put("reason", reason.trim());
+            }
+            if (notify) {
+                payload.put("notify", true);
+                if (notifyTitle != null && !notifyTitle.trim().isEmpty()) payload.put("notifyTitle", notifyTitle.trim());
+                if (notifyMessage != null && !notifyMessage.trim().isEmpty()) payload.put("notifyMessage", notifyMessage.trim());
             }
         } catch (JSONException ignored) {
             // Literal JSON keys with primitive/String values cannot throw JSONException.
@@ -63,11 +81,20 @@ public final class EveAdminRevenueRepository {
     }
 
     public void revokePremium(String token, String userId, String reason) throws EveBackendClient.BackendException {
+        revokePremium(token, userId, reason, false, "", "");
+    }
+
+    public void revokePremium(String token, String userId, String reason, boolean notify, String notifyTitle, String notifyMessage) throws EveBackendClient.BackendException {
         JSONObject payload = new JSONObject();
         try {
             payload.put("userId", userId);
             if (reason != null && !reason.trim().isEmpty()) {
                 payload.put("reason", reason.trim());
+            }
+            if (notify) {
+                payload.put("notify", true);
+                if (notifyTitle != null && !notifyTitle.trim().isEmpty()) payload.put("notifyTitle", notifyTitle.trim());
+                if (notifyMessage != null && !notifyMessage.trim().isEmpty()) payload.put("notifyMessage", notifyMessage.trim());
             }
         } catch (JSONException ignored) {
             // Literal JSON keys with String values cannot throw JSONException.

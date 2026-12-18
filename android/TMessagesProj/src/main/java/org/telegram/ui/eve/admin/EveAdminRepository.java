@@ -74,6 +74,9 @@ public final class EveAdminRepository {
         public final int premiumCount;
         public final int onlineCount;
         public final int bannedCount;
+        public final String nextCursor;
+        public final boolean hasMore;
+        public final int matchingCount;
 
         public StudentsPageResult(
                 List<EveAdminModels.AdminStudentItem> users,
@@ -81,11 +84,26 @@ public final class EveAdminRepository {
                 int premiumCount,
                 int onlineCount,
                 int bannedCount) {
+            this(users, totalCount, premiumCount, onlineCount, bannedCount, "", false, totalCount);
+        }
+
+        public StudentsPageResult(
+                List<EveAdminModels.AdminStudentItem> users,
+                int totalCount,
+                int premiumCount,
+                int onlineCount,
+                int bannedCount,
+                String nextCursor,
+                boolean hasMore,
+                int matchingCount) {
             this.users = users != null ? users : Collections.emptyList();
             this.totalCount = totalCount;
             this.premiumCount = premiumCount;
             this.onlineCount = onlineCount;
             this.bannedCount = bannedCount;
+            this.nextCursor = nextCursor != null ? nextCursor : "";
+            this.hasMore = hasMore;
+            this.matchingCount = Math.max(0, matchingCount);
         }
     }
 
@@ -447,6 +465,15 @@ public final class EveAdminRepository {
         return students.searchStudentsWithSummary(token, query, filter, category, sort, page, pageSize);
     }
 
+    public StudentsPageResult searchStudentsCursor(
+            String token, String query, String filter, String segment, String category, String pwdFilter, String sort, String cursor, int limit) throws EveBackendClient.BackendException {
+        return students.searchStudentsCursor(token, query, filter, segment, category, pwdFilter, sort, cursor, limit);
+    }
+
+    public EveAdminModels.StudentsPresenceResult fetchVisiblePresence(String token, List<String> visibleIds) throws EveBackendClient.BackendException {
+        return students.fetchVisiblePresence(token, visibleIds);
+    }
+
     public List<EveAdminModels.AdminStudentItem> searchStudents(String token, String query, int page, int pageSize) throws EveBackendClient.BackendException {
         return students.searchStudentsWithSummary(token, query, "all", page, pageSize).users;
     }
@@ -457,6 +484,42 @@ public final class EveAdminRepository {
 
     public void setStudentDisabled(String token, String userId, boolean disabled, String reason) throws EveBackendClient.BackendException {
         students.setStudentDisabled(token, userId, disabled, reason);
+    }
+
+    public void setStudentDisabledWithNotify(String token, String userId, boolean disabled, String reason, boolean notify, String notifyTitle, String notifyMessage) throws EveBackendClient.BackendException {
+        students.setStudentDisabledWithNotify(token, userId, disabled, reason, notify, notifyTitle, notifyMessage);
+    }
+
+    public String revealStudentPhone(String token, String userId) throws EveBackendClient.BackendException {
+        return students.revealStudentPhone(token, userId);
+    }
+
+    public EveAdminModels.AdminStudentItem updateStudentAdminMeta(
+            String token, String userId, String category, Boolean pwd, boolean updatePwd, String adminNote, boolean updateAdminNote) throws EveBackendClient.BackendException {
+        return students.updateStudentAdminMeta(token, userId, category, pwd, updatePwd, adminNote, updateAdminNote);
+    }
+
+    public JSONObject resetOrGrantAttempts(
+            String token, String userId, String examId, int bonusAttempts, boolean notify, String notifyTitle, String notifyMessage) throws EveBackendClient.BackendException {
+        return students.resetOrGrantAttempts(token, userId, examId, bonusAttempts, notify, notifyTitle, notifyMessage);
+    }
+
+    public EveAdminModels.BulkPreviewResult previewBulkStudents(String token, List<String> ids, String action, JSONObject params) throws EveBackendClient.BackendException {
+        return students.previewBulkStudents(token, ids, action, params);
+    }
+
+    public EveAdminModels.BulkExecuteResult executeBulkStudents(
+            String token, String previewId, String idempotencyKey, boolean notify, String notifyTitle, String notifyMessage, boolean confirmLifetime) throws EveBackendClient.BackendException {
+        return students.executeBulkStudents(token, previewId, idempotencyKey, notify, notifyTitle, notifyMessage, confirmLifetime);
+    }
+
+    public EveAdminModels.BulkPushChunkResult dispatchBulkPushChunk(
+            String token, String batchId, List<String> userIds, String title, String message) throws EveBackendClient.BackendException {
+        return students.dispatchBulkPushChunk(token, batchId, userIds, title, message);
+    }
+
+    public EveAdminModels.BulkUndoResult undoBulkBatch(String token, String batchId) throws EveBackendClient.BackendException {
+        return students.undoBulkBatch(token, batchId);
     }
 
     public List<EveAdminModels.StudentAttemptItem> fetchStudentAttempts(String token, String userId) throws EveBackendClient.BackendException {
@@ -471,6 +534,10 @@ public final class EveAdminRepository {
         revenue.grantPremium(token, userIdOrEmail, planName, durationDays, isLifetime);
     }
 
+    public void grantPremium(String token, String userIdOrEmail, String planName, int durationDays, boolean isLifetime, boolean notify, String notifyTitle, String notifyMessage) throws EveBackendClient.BackendException {
+        revenue.grantPremium(token, userIdOrEmail, planName, durationDays, isLifetime, notify, notifyTitle, notifyMessage);
+    }
+
     public void extendPremium(String token, String userId, int additionalDays) throws EveBackendClient.BackendException {
         revenue.extendPremium(token, userId, additionalDays);
     }
@@ -479,12 +546,20 @@ public final class EveAdminRepository {
         revenue.extendPremium(token, userId, additionalDays, requestId, reason);
     }
 
+    public void extendPremium(String token, String userId, int additionalDays, String requestId, String reason, boolean notify, String notifyTitle, String notifyMessage) throws EveBackendClient.BackendException {
+        revenue.extendPremium(token, userId, additionalDays, requestId, reason, notify, notifyTitle, notifyMessage);
+    }
+
     public void revokePremium(String token, String userId) throws EveBackendClient.BackendException {
         revenue.revokePremium(token, userId);
     }
 
     public void revokePremium(String token, String userId, String reason) throws EveBackendClient.BackendException {
         revenue.revokePremium(token, userId, reason);
+    }
+
+    public void revokePremium(String token, String userId, String reason, boolean notify, String notifyTitle, String notifyMessage) throws EveBackendClient.BackendException {
+        revenue.revokePremium(token, userId, reason, notify, notifyTitle, notifyMessage);
     }
 
     public void resetDemoPlan(String token) throws EveBackendClient.BackendException {
@@ -553,6 +628,10 @@ public final class EveAdminRepository {
 
     public List<EveAdminModels.AuditLogEntry> fetchAuditLogs(String token, int limit) throws EveBackendClient.BackendException {
         return system.fetchAuditLogs(token, limit);
+    }
+
+    public List<EveAdminModels.AuditLogEntry> fetchAuditLogs(String token, int limit, String targetUserId) throws EveBackendClient.BackendException {
+        return system.fetchAuditLogs(token, limit, targetUserId);
     }
 
     public int deleteAuditLogs(String token, String category) throws EveBackendClient.BackendException {

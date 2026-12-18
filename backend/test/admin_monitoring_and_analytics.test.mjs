@@ -80,8 +80,15 @@ test("GET /api/admin/users/:id returns student profile fields and 404 when absen
   assert.equal(json.success, true);
   assert.equal(json.data.id, "u-student-1");
   assert.equal(json.data.username, "aarav_v");
-  assert.equal(json.data.phone, "+919999988888");
+  assert.equal(json.data.phone, undefined);
+  assert.equal(json.data.maskedPhone, "+91 ••••••8888");
+  assert.equal(json.data.hasPhone, true);
   assert.equal(json.data.bio, "SSC Aspirant");
+
+  const revealRes = await app.request("http://localhost/api/admin/users/u-student-1/reveal-phone", { method: "POST" });
+  assert.equal(revealRes.status, 200);
+  const revealJson = await revealRes.json();
+  assert.equal(revealJson.data.phone, "+919999988888");
 
   const missingRes = await app.request("http://localhost/api/admin/users/nonexistent");
   assert.equal(missingRes.status, 404);

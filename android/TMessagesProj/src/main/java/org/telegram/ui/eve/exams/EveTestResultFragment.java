@@ -99,7 +99,9 @@ public class EveTestResultFragment extends BaseFragment {
 
     private static final int BASE_ANSWER_ID = 1000;
 
-    private static final String[] CUTOFF_CATEGORIES = new String[] { "General", "OBC", "EWS", "SC", "ST" };
+    private static final String[] CUTOFF_CATEGORIES = new String[] {
+            "General", "EWS", "OBC (NCL)", "MBC (NCL)", "SC", "ST"
+    };
     private static final String[] OPTION_LETTERS = new String[] { "A", "B", "C", "D" };
 
     public static final class CutoffEvaluation {
@@ -584,13 +586,25 @@ public class EveTestResultFragment extends BaseFragment {
         if (result == null) {
             return new CutoffEvaluation(false, false, "General", "");
         }
-        String cat = category != null && !category.trim().isEmpty() ? category.trim() : "General";
+        String cat = category != null && !category.trim().isEmpty()
+                ? org.telegram.ui.eve.auth.EveUserProfile.normalizeCategory(category)
+                : "General";
         EveExamModels.ExamSummary resolvedExam = resolveExamSummary();
         Double manual = resolvedExam != null ? resolvedExam.getCutoffForCategory(cat) : null;
+        if (manual == null && "OBC (NCL)".equalsIgnoreCase(cat)) {
+            manual = resolvedExam != null ? resolvedExam.getCutoffForCategory("OBC") : null;
+        } else if (manual == null && "MBC (NCL)".equalsIgnoreCase(cat)) {
+            manual = resolvedExam != null ? resolvedExam.getCutoffForCategory("MBC") : null;
+        }
         if (manual != null) {
             return evaluateCutoffStatus(result.score, cat, manual, false, false);
         }
         Double dynamic = leaderboardStats != null ? leaderboardStats.getCutoffForCategory(cat) : null;
+        if (dynamic == null && "OBC (NCL)".equalsIgnoreCase(cat)) {
+            dynamic = leaderboardStats != null ? leaderboardStats.getCutoffForCategory("OBC") : null;
+        } else if (dynamic == null && "MBC (NCL)".equalsIgnoreCase(cat)) {
+            dynamic = leaderboardStats != null ? leaderboardStats.getCutoffForCategory("MBC") : null;
+        }
         boolean calibrating = leaderboardStats == null || leaderboardStats.calibrating || leaderboardStats.participants < 3;
         return evaluateCutoffStatus(result.score, cat, dynamic, true, calibrating);
     }

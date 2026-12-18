@@ -6,10 +6,49 @@ import { Hono } from "hono";
 import { requirePermission } from "../../middleware/authMiddleware";
 import { PremiumEntitlementRow, PremiumOrderRow } from "../../types";
 import { prepareAdminAuditLog, runBatch } from "../../util/auditLog";
+import { dispatchUserNotificationPush } from "../../util/fcmPush";
 import { activateUserPremium, getPremiumConfig } from "../premium";
 import { AdminAppEnv, adminError } from "./common";
 
 export const adminPremiumRoutes = new Hono<AdminAppEnv>();
+
+async function maybeSendStudentPremiumNotification(
+  env: any,
+  db: D1Database,
+  userId: string,
+  actionType: string,
+  defaultTitle: string,
+  defaultMessage: string,
+  body: Record<string, any> | null | undefined
+): Promise<void> {
+  if (!body || body.notify !== true) return;
+  const title =
+    typeof body.notifyTitle === "string" && body.notifyTitle.trim()
+      ? body.notifyTitle.trim().slice(0, 100)
+      : defaultTitle;
+  const message =
+    typeof body.notifyMessage === "string" && body.notifyMessage.trim()
+      ? body.notifyMessage.trim().slice(0, 300)
+      : defaultMessage;
+  const now = Date.now();
+  try {
+    await db
+      .prepare(
+        `INSERT INTO student_notifications (id, user_id, title, message, type, batch_id, metadata_json, is_read, created_at)
+         VALUES (?, ?, ?, ?, ?, NULL, ?, 0, ?)`
+      )
+      .bind(crypto.randomUUID(), userId, title, message, actionType, JSON.stringify({ actionType }), now)
+      .run();
+  } catch {}
+  try {
+    await dispatchUserNotificationPush(env, db, {
+      userIds: [userId],
+      title,
+      body: message,
+      data: { type: actionType, userId },
+    });
+  } catch {}
+}
 
 const UPI_VPA_REGEX = /^[a-zA-Z0-9._-]{2,64}@[a-zA-Z0-9]{2,32}$/;
 const BLOCKED_TEXT_PATTERNS = [
@@ -510,6 +549,18 @@ adminPremiumRoutes.post("/premium/users/grant", requirePermission("manage_premiu
     }
   );
 
+  await maybeSendStudentPremiumNotification(
+    c.env,
+    db,
+    targetUid,
+    "premium_granted",
+    "Premium Unlocked",
+    isLifetime
+      ? `Your ${planName} Lifetime access is now active.`
+      : `Your ${planName} access is active for ${durationDays} days.`,
+    body
+  );
+
   return c.json({ success: true, data: entitlement });
 });
 
@@ -582,6 +633,41 @@ adminPremiumRoutes.post("/premium/users/extend", requirePermission("manage_premi
   });
 
   const batch: D1PreparedStatement[] = [updateStmt, auditStmt];
+  try {
+    const hasEventTable = await db
+      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'premium_entitlement_events'")
+      .bind()
+      .first();
+    if (hasEventTable) {
+      batch.push(
+        db
+          .prepare(
+            `INSERT INTO premium_entitlement_events (
+               id, user_id, action, plan_name, duration_days, is_lifetime,
+               previous_is_premium, previous_plan_name, previous_expires_at, previous_lifetime,
+               new_is_premium, new_plan_name, new_expires_at, new_lifetime,
+               batch_id, actor_uid, actor_email, reason, created_at
+             ) VALUES (?, ?, 'extend', ?, ?, 0, ?, ?, ?, ?, 1, ?, ?, 0, NULL, ?, ?, ?, ?)`
+          )
+          .bind(
+            crypto.randomUUID(),
+            userId,
+            existing.plan_name || "Premium Pro",
+            additionalDays,
+            existing.status === "ACTIVE" ? 1 : 0,
+            existing.plan_name || "",
+            Number(existing.expires_at || 0),
+            existing.is_lifetime ? 1 : 0,
+            existing.plan_name || "Premium Pro",
+            newExpiresAt,
+            user.uid || "",
+            user.email || "admin",
+            reason || `Extended by ${additionalDays}d`,
+            now
+          )
+      );
+    }
+  } catch {}
   if (requestId) {
     batch.push(
       db
@@ -594,6 +680,16 @@ adminPremiumRoutes.post("/premium/users/extend", requirePermission("manage_premi
   }
 
   await runBatch(db, batch);
+
+  await maybeSendStudentPremiumNotification(
+    c.env,
+    db,
+    userId,
+    "premium_extended",
+    "Premium Extended",
+    `Your Premium subscription has been extended by ${additionalDays} days.`,
+    body
+  );
 
   return c.json({ success: true, data: { userId, expiresAt: newExpiresAt, deduplicated: false } });
 });
@@ -632,7 +728,54 @@ adminPremiumRoutes.post("/premium/users/revoke", requirePermission("manage_premi
     metadata: reason ? { reason } : {},
   });
 
-  await runBatch(db, [revokeStmt, auditStmt]);
+  const batch: D1PreparedStatement[] = [revokeStmt, auditStmt];
+  try {
+    const hasEventTable = await db
+      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'premium_entitlement_events'")
+      .bind()
+      .first();
+    if (hasEventTable) {
+      batch.push(
+        db
+          .prepare(
+            `INSERT INTO premium_entitlement_events (
+               id, user_id, action, plan_name, duration_days, is_lifetime,
+               previous_is_premium, previous_plan_name, previous_expires_at, previous_lifetime,
+               new_is_premium, new_plan_name, new_expires_at, new_lifetime,
+               batch_id, actor_uid, actor_email, reason, created_at
+             ) VALUES (?, ?, 'revoke', ?, 0, 0, ?, ?, ?, ?, 0, ?, ?, ?, NULL, ?, ?, ?, ?)`
+          )
+          .bind(
+            crypto.randomUUID(),
+            userId,
+            existing.plan_name || "Premium Pro",
+            existing.status === "ACTIVE" ? 1 : 0,
+            existing.plan_name || "",
+            Number(existing.expires_at || 0),
+            existing.is_lifetime ? 1 : 0,
+            existing.plan_name || "",
+            Number(existing.expires_at || 0),
+            existing.is_lifetime ? 1 : 0,
+            user.uid || "",
+            user.email || "admin",
+            reason || "Revoked by admin",
+            now
+          )
+      );
+    }
+  } catch {}
+
+  await runBatch(db, batch);
+
+  await maybeSendStudentPremiumNotification(
+    c.env,
+    db,
+    userId,
+    "premium_revoked",
+    "Premium Access Updated",
+    reason ? `Your Premium access was revoked: ${reason}` : "Your Premium subscription was revoked by an administrator.",
+    body
+  );
 
   return c.json({ success: true, data: { userId, status: "REVOKED" } });
 });

@@ -145,6 +145,7 @@ public final class EveAuthCoordinator {
             String usernameParam = (telegramUserId != null && !telegramUserId.trim().isEmpty())
                     ? (telegramUsername != null ? telegramUsername : "")
                     : null;
+            String safePhotoUrl = EveUserProfile.isSafePhotoUrl(baseProfile.photoUrl) ? baseProfile.photoUrl : null;
             EveBackendClient.SyncResponse syncResp = backendClient.syncUserProfile(
                     firebaseIdToken,
                     effectiveDisplayName,
@@ -152,14 +153,21 @@ public final class EveAuthCoordinator {
                     telegramUsername,
                     telegramPhone,
                     usernameParam,
-                    telegramBio);
+                    telegramBio,
+                    safePhotoUrl,
+                    baseProfile.category,
+                    baseProfile.pwd,
+                    baseProfile.appVersion);
             String resolvedEveId = syncResp.eveId;
             String resolvedName = !syncResp.displayName.isEmpty() ? syncResp.displayName : effectiveDisplayName;
             String resolvedUsername = !syncResp.username.isEmpty() ? syncResp.username : baseProfile.username;
             String resolvedCategory = baseProfile.category;
+            Boolean resolvedPwd = baseProfile.pwd;
             String resolvedBio = !syncResp.bio.isEmpty() ? syncResp.bio : baseProfile.bio;
             String resolvedDob = baseProfile.dob;
             String resolvedPhone = !syncResp.phone.isEmpty() ? syncResp.phone : baseProfile.phone;
+            String resolvedPhotoUrl = baseProfile.photoUrl;
+            String resolvedAppVersion = baseProfile.appVersion;
             boolean resolvedIsAdmin = baseProfile.isAdmin;
             boolean resolvedIsOwner = baseProfile.isOwner;
 
@@ -173,9 +181,16 @@ public final class EveAuthCoordinator {
                 }
                 resolvedUsername = profileResp.username;
                 resolvedCategory = profileResp.category;
+                resolvedPwd = profileResp.pwd;
                 resolvedBio = profileResp.bio;
                 resolvedDob = profileResp.dob;
                 resolvedPhone = profileResp.phone;
+                if (EveUserProfile.isSafePhotoUrl(profileResp.photoUrl)) {
+                    resolvedPhotoUrl = profileResp.photoUrl;
+                }
+                if (profileResp.appVersion != null && !profileResp.appVersion.isEmpty()) {
+                    resolvedAppVersion = profileResp.appVersion;
+                }
             } catch (EveBackendClient.BackendException enrichmentErr) {
                 if (enrichmentErr.accountDisabled) {
                     throw enrichmentErr;
@@ -213,9 +228,12 @@ public final class EveAuthCoordinator {
                     resolvedName,
                     resolvedUsername,
                     resolvedCategory,
+                    resolvedPwd,
                     resolvedBio,
                     resolvedDob,
                     resolvedPhone,
+                    resolvedPhotoUrl,
+                    resolvedAppVersion,
                     resolvedIsAdmin,
                     resolvedIsOwner,
                     System.currentTimeMillis()

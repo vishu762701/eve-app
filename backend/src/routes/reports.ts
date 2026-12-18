@@ -820,6 +820,7 @@ adminAuditLogRoutes.get("/", requireAnyPermission("view_analytics_logs", "manage
   const beforeRaw = c.req.query("before")?.trim();
   const adminFilter = c.req.query("admin")?.trim().toLowerCase();
   const typeFilter = c.req.query("type")?.trim().toUpperCase();
+  const targetUserIdFilter = (c.req.query("targetId") || c.req.query("targetUserId") || "").trim();
   const searchQuery = c.req.query("q")?.trim();
   const limitParam = parseInt(c.req.query("limit") || "50", 10);
   const limit = Math.max(1, Math.min(isNaN(limitParam) ? 50 : limitParam, 100));
@@ -859,6 +860,11 @@ adminAuditLogRoutes.get("/", requireAnyPermission("view_analytics_logs", "manage
   if (typeFilter && typeFilter !== "ALL") {
     conditions.push("action_type = ?");
     bindings.push(typeFilter);
+  }
+
+  if (targetUserIdFilter) {
+    conditions.push("target_id = ?");
+    bindings.push(targetUserIdFilter);
   }
 
   if (searchQuery) {

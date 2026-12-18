@@ -13370,8 +13370,10 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                         detailCell.setContentDescriptionValueFirst(false);
                     } else if (position == examCategoryRow) {
                         org.telegram.ui.eve.auth.EveUserProfile eveCached = org.telegram.ui.eve.auth.EveAuthManager.getInstance().getCachedProfile();
-                        String categoryVal = eveCached != null && !TextUtils.isEmpty(eveCached.category) ? eveCached.category : "General";
-                        detailCell.setTextAndValue(categoryVal, "Exam Category", true);
+                        String categoryVal = eveCached != null && !TextUtils.isEmpty(eveCached.category)
+                                ? org.telegram.ui.eve.auth.EveUserProfile.formatCategoryWithPwd(eveCached.category, eveCached.pwd)
+                                : "Not set";
+                        detailCell.setTextAndValue(categoryVal, "Category & PwD", true);
                         detailCell.setContentDescriptionValueFirst(false);
                     } else if (position == setUsernameRow) {
                         TLRPC.User user = UserConfig.getInstance(currentAccount).getCurrentUser();

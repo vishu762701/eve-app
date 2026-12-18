@@ -4,7 +4,22 @@
 
 import { Hono } from "hono";
 import { hasStudentJwtSecret, isOwnerEmail, signStudentSessionToken } from "../auth";
+import { AssetStorage } from "../storage";
 import { AuthUser, Env, UserRow } from "../types";
+import {
+  buildAvatarProxyUrl,
+  detectAvatarImage,
+  extractStorageAvatarKey,
+  parseAvatarUploadPayload,
+} from "../util/avatarMedia";
+import { serveCachedStorageMedia } from "../util/mediaCache";
+import {
+  dbPwdToApi,
+  normalizeCategory,
+  normalizePhoneDigits,
+  parseNullablePwdInput,
+  sanitizeStudentPhotoUrl,
+} from "../util/studentProfile";
 
 export const authRoutes = new Hono<{ Bindings: Env; Variables: { user: AuthUser } }>();
 
@@ -12,28 +27,46 @@ interface UsersProfileColumns {
   hasTelegramUserId: boolean;
   hasTelegramUsername: boolean;
   hasPhone: boolean;
+  hasPhoneDigits: boolean;
   hasUsername: boolean;
   hasBio: boolean;
+  hasPwd: boolean;
+  hasPhotoUrl: boolean;
+  hasAppVersion: boolean;
+  hasSuspensionReason: boolean;
+  hasFcmTokenMeta: boolean;
 }
 
 async function getUsersProfileColumns(db: D1Database): Promise<UsersProfileColumns> {
   try {
-    const { results } = await db.prepare("PRAGMA table_info(users)").all<{ name: string }>();
+    const { results } = await db.prepare("PRAGMA table_info(users)").bind().all<{ name: string }>();
     const names = new Set((results || []).map((col) => String(col?.name || "").toLowerCase()));
     return {
       hasTelegramUserId: names.has("telegram_user_id"),
       hasTelegramUsername: names.has("telegram_username"),
       hasPhone: names.has("phone"),
+      hasPhoneDigits: names.has("phone_digits"),
       hasUsername: names.has("username"),
       hasBio: names.has("bio"),
+      hasPwd: names.has("pwd"),
+      hasPhotoUrl: names.has("photo_url"),
+      hasAppVersion: names.has("app_version"),
+      hasSuspensionReason: names.has("suspension_reason"),
+      hasFcmTokenMeta: names.has("fcm_token_updated_at"),
     };
   } catch {
     return {
       hasTelegramUserId: false,
       hasTelegramUsername: false,
       hasPhone: false,
+      hasPhoneDigits: false,
       hasUsername: false,
       hasBio: false,
+      hasPwd: false,
+      hasPhotoUrl: false,
+      hasAppVersion: false,
+      hasSuspensionReason: false,
+      hasFcmTokenMeta: false,
     };
   }
 }
@@ -182,25 +215,139 @@ authRoutes.post("/telegram-student-session", async (c) => {
   if (!tgUsernameParsed.valid) {
     return c.json({ success: false, error: tgUsernameParsed.error }, 400);
   }
+  const phoneParsed = parseOptionalSyncPhone(body.phone);
+  if (!phoneParsed.valid) {
+    return c.json({ success: false, error: phoneParsed.error }, 400);
+  }
+  const photoParsed = sanitizeStudentPhotoUrl(body.photoUrl);
+  if (!photoParsed.valid) {
+    return c.json({ success: false, error: photoParsed.error }, 400);
+  }
+  let categoryToPersist: string | null = null;
+  if (body.category !== undefined && body.category !== null) {
+    if (typeof body.category !== "string" || body.category.length > 100) {
+      return c.json({ success: false, error: "category must be text of at most 100 characters" }, 400);
+    }
+    if (body.category.trim()) {
+      categoryToPersist = normalizeCategory(body.category);
+    }
+  }
+  let pwdToPersist: 0 | 1 | null | undefined = undefined;
+  if (body.pwd !== undefined) {
+    const pwdParsed = parseNullablePwdInput(body.pwd);
+    if (!pwdParsed.valid) {
+      return c.json({ success: false, error: pwdParsed.error }, 400);
+    }
+    pwdToPersist = pwdParsed.value;
+  }
+  let appVersionToPersist: string | null = null;
+  if (body.appVersion !== undefined && body.appVersion !== null) {
+    if (typeof body.appVersion !== "string" || body.appVersion.length > 48) {
+      return c.json({ success: false, error: "appVersion must be text of at most 48 characters" }, 400);
+    }
+    appVersionToPersist = body.appVersion.trim();
+  }
 
   const uid = `tg:${tgIdParsed.value}`;
+  const db = c.env.DB;
   try {
-    const row = await c.env.DB
-      .prepare("SELECT disabled FROM users WHERE id = ?")
-      .bind(uid)
-      .first<{ disabled?: number }>();
-    if (row?.disabled === 1) {
+    let disabledRow: { disabled?: number; suspension_reason?: string } | null = null;
+    try {
+      disabledRow = await db
+        .prepare("SELECT disabled, COALESCE(suspension_reason, '') AS suspension_reason FROM users WHERE id = ?")
+        .bind(uid)
+        .first<{ disabled?: number; suspension_reason?: string }>();
+    } catch {
+      disabledRow = await db
+        .prepare("SELECT disabled FROM users WHERE id = ?")
+        .bind(uid)
+        .first<{ disabled?: number }>();
+    }
+    if (disabledRow?.disabled === 1) {
+      const reason = String(disabledRow.suspension_reason || "").trim();
       return c.json(
         {
           success: false,
           code: "ACCOUNT_DISABLED",
-          error: "This account is disabled. Contact an administrator.",
+          error: reason
+            ? `This account is suspended: ${reason}`
+            : "This account is disabled. Contact an administrator.",
+          ...(reason ? { suspensionReason: reason } : {}),
         },
         403
       );
     }
   } catch {
     // Allow session issuance if minimal test schemas omit disabled column; authMiddleware still enforces it.
+  }
+
+  // Upsert student user row on login so presence sessions and directory lookups never miss phone-login students.
+  const now = Date.now();
+  try {
+    await db
+      .prepare(
+        `INSERT INTO users (id, email, display_name, category, created_at, last_active)
+         VALUES (?, '', ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           display_name = CASE WHEN excluded.display_name != '' AND excluded.display_name != 'Student' THEN excluded.display_name ELSE users.display_name END,
+           last_active = excluded.last_active`
+      )
+      .bind(uid, displayName, categoryToPersist || "Not set", now, now)
+      .run();
+
+    const cols = await getUsersProfileColumns(db);
+    const setClauses: string[] = [];
+    const bindValues: any[] = [];
+    if (cols.hasTelegramUserId) {
+      setClauses.push("telegram_user_id = ?");
+      bindValues.push(tgIdParsed.value);
+    }
+    if (cols.hasTelegramUsername && tgUsernameParsed.provided && tgUsernameParsed.value) {
+      setClauses.push("telegram_username = ?");
+      bindValues.push(tgUsernameParsed.value);
+    }
+    if (cols.hasUsername && tgUsernameParsed.provided && tgUsernameParsed.value) {
+      const collision = await db
+        .prepare("SELECT id FROM users WHERE lower(username) = lower(?) AND id != ? LIMIT 1")
+        .bind(tgUsernameParsed.value, uid)
+        .first<{ id: string }>()
+        .catch(() => null);
+      if (!collision) {
+        setClauses.push("username = COALESCE(NULLIF(username, ''), ?)");
+        bindValues.push(tgUsernameParsed.value.toLowerCase());
+      }
+    }
+    if (cols.hasPhone && phoneParsed.provided && phoneParsed.value) {
+      setClauses.push("phone = ?");
+      bindValues.push(phoneParsed.value);
+      if (cols.hasPhoneDigits) {
+        setClauses.push("phone_digits = ?");
+        bindValues.push(normalizePhoneDigits(phoneParsed.value));
+      }
+    }
+    if (cols.hasPhotoUrl && photoParsed.value) {
+      setClauses.push("photo_url = ?");
+      bindValues.push(photoParsed.value);
+    }
+    if (categoryToPersist) {
+      setClauses.push("category = ?");
+      bindValues.push(categoryToPersist);
+    }
+    if (cols.hasPwd && pwdToPersist !== undefined) {
+      setClauses.push("pwd = ?");
+      bindValues.push(pwdToPersist);
+    }
+    if (cols.hasAppVersion && appVersionToPersist) {
+      setClauses.push("app_version = ?");
+      bindValues.push(appVersionToPersist);
+    }
+    if (setClauses.length > 0) {
+      bindValues.push(uid);
+      await db.prepare(`UPDATE users SET ${setClauses.join(", ")} WHERE id = ?`).bind(...bindValues).run();
+    }
+    await getOrAssignEveId(db, uid, "", displayName).catch(() => {});
+  } catch {
+    // Non-fatal in stripped unit-test schemas lacking optional tables/columns
   }
 
   const signed = await signStudentSessionToken(
@@ -404,6 +551,34 @@ authRoutes.post("/sync", async (c) => {
   if (!bioParsed.valid) {
     return c.json({ success: false, error: bioParsed.error }, 400);
   }
+  const photoParsed = sanitizeStudentPhotoUrl(body.photoUrl);
+  if (!photoParsed.valid) {
+    return c.json({ success: false, error: photoParsed.error }, 400);
+  }
+  let categoryToPersist: string | null = null;
+  if (body.category !== undefined && body.category !== null) {
+    if (typeof body.category !== "string" || body.category.length > 100) {
+      return c.json({ success: false, error: "category must be text of at most 100 characters" }, 400);
+    }
+    if (body.category.trim()) {
+      categoryToPersist = normalizeCategory(body.category);
+    }
+  }
+  let pwdToPersist: 0 | 1 | null | undefined = undefined;
+  if (body.pwd !== undefined) {
+    const pwdParsed = parseNullablePwdInput(body.pwd);
+    if (!pwdParsed.valid) {
+      return c.json({ success: false, error: pwdParsed.error }, 400);
+    }
+    pwdToPersist = pwdParsed.value;
+  }
+  let appVersionToPersist: string | null = null;
+  if (body.appVersion !== undefined && body.appVersion !== null) {
+    if (typeof body.appVersion !== "string" || body.appVersion.length > 48) {
+      return c.json({ success: false, error: "appVersion must be text of at most 48 characters" }, 400);
+    }
+    appVersionToPersist = body.appVersion.trim();
+  }
   const db = c.env.DB;
   const now = Date.now();
 
@@ -427,7 +602,18 @@ authRoutes.post("/sync", async (c) => {
 
   const cols = await getUsersProfileColumns(db);
   const responseData: Record<string, any> = { eveId, displayName };
-  if (cols.hasTelegramUserId || cols.hasTelegramUsername || cols.hasPhone || cols.hasUsername || cols.hasBio) {
+  if (
+    cols.hasTelegramUserId ||
+    cols.hasTelegramUsername ||
+    cols.hasPhone ||
+    cols.hasPhoneDigits ||
+    cols.hasUsername ||
+    cols.hasBio ||
+    cols.hasPhotoUrl ||
+    cols.hasPwd ||
+    cols.hasAppVersion ||
+    categoryToPersist !== null
+  ) {
     const setClauses: string[] = [];
     const bindValues: any[] = [];
     if (cols.hasTelegramUserId && tgIdParsed.provided) {
@@ -458,10 +644,30 @@ authRoutes.post("/sync", async (c) => {
     if (cols.hasPhone && phoneParsed.provided) {
       setClauses.push("phone = ?");
       bindValues.push(phoneParsed.value || "");
+      if (cols.hasPhoneDigits) {
+        setClauses.push("phone_digits = ?");
+        bindValues.push(normalizePhoneDigits(phoneParsed.value || ""));
+      }
     }
     if (cols.hasBio && bioParsed.provided) {
       setClauses.push("bio = ?");
       bindValues.push(bioParsed.value);
+    }
+    if (cols.hasPhotoUrl && photoParsed.value) {
+      setClauses.push("photo_url = ?");
+      bindValues.push(photoParsed.value);
+    }
+    if (categoryToPersist) {
+      setClauses.push("category = ?");
+      bindValues.push(categoryToPersist);
+    }
+    if (cols.hasPwd && pwdToPersist !== undefined) {
+      setClauses.push("pwd = ?");
+      bindValues.push(pwdToPersist);
+    }
+    if (cols.hasAppVersion && appVersionToPersist) {
+      setClauses.push("app_version = ?");
+      bindValues.push(appVersionToPersist);
     }
     if (setClauses.length > 0) {
       bindValues.push(user.uid);
@@ -473,26 +679,37 @@ authRoutes.post("/sync", async (c) => {
     }
     const selectCols = [
       "display_name",
+      "category",
       cols.hasTelegramUserId ? "telegram_user_id" : "NULL AS telegram_user_id",
       cols.hasTelegramUsername ? "telegram_username" : "NULL AS telegram_username",
       cols.hasPhone ? "phone" : "NULL AS phone",
       cols.hasUsername ? "username" : "NULL AS username",
       cols.hasBio ? "bio" : "NULL AS bio",
+      cols.hasPwd ? "pwd" : "NULL AS pwd",
+      cols.hasPhotoUrl ? "photo_url" : "NULL AS photo_url",
+      cols.hasAppVersion ? "app_version" : "NULL AS app_version",
     ].join(", ");
     const linkRow = await db
       .prepare(`SELECT ${selectCols} FROM users WHERE id = ?`)
       .bind(user.uid)
       .first<{
         display_name?: string | null;
+        category?: string | null;
         telegram_user_id?: string | null;
         telegram_username?: string | null;
         phone?: string | null;
         username?: string | null;
         bio?: string | null;
+        pwd?: number | null;
+        photo_url?: string | null;
+        app_version?: string | null;
       }>()
       .catch(() => null);
     if (linkRow?.display_name) {
       responseData.displayName = String(linkRow.display_name);
+    }
+    if (linkRow?.category) {
+      responseData.category = normalizeCategory(linkRow.category);
     }
     if (linkRow?.telegram_user_id) {
       responseData.telegramUserId = String(linkRow.telegram_user_id);
@@ -511,6 +728,15 @@ authRoutes.post("/sync", async (c) => {
     }
     if (cols.hasBio && linkRow?.bio) {
       responseData.bio = String(linkRow.bio);
+    }
+    if (cols.hasPhotoUrl && linkRow?.photo_url) {
+      responseData.photoUrl = String(linkRow.photo_url);
+    }
+    if (cols.hasPwd) {
+      responseData.pwd = dbPwdToApi(linkRow?.pwd);
+    }
+    if (cols.hasAppVersion && linkRow?.app_version) {
+      responseData.appVersion = String(linkRow.app_version);
     }
   }
 
@@ -581,7 +807,7 @@ authRoutes.get("/username/check", async (c) => {
 
 // The app reports short-lived, authenticated foreground leases. No client
 // timestamp or claimed user identity is trusted. Multiple devices are distinct.
-const PRESENCE_TTL_MS = 90_000;
+const PRESENCE_TTL_MS = 180_000;
 const presenceSessionIdPattern =
   /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 
@@ -634,9 +860,27 @@ authRoutes.delete("/presence", async (c) => {
 authRoutes.get("/profile", async (c) => {
   const user = c.get("user");
   const db = c.env.DB;
+  const cols = await getUsersProfileColumns(db);
+
+  const selectCols = [
+    "id",
+    "eve_id",
+    "email",
+    "display_name",
+    "dob",
+    "category",
+    cols.hasUsername ? "username" : "NULL AS username",
+    cols.hasPhone ? "phone" : "NULL AS phone",
+    cols.hasBio ? "bio" : "NULL AS bio",
+    cols.hasPwd ? "pwd" : "NULL AS pwd",
+    cols.hasPhotoUrl ? "photo_url" : "NULL AS photo_url",
+    cols.hasAppVersion ? "app_version" : "NULL AS app_version",
+    "created_at",
+    "last_active",
+  ].join(", ");
 
   const row = await db
-    .prepare("SELECT id, eve_id, email, display_name, dob, category, username, phone, bio, created_at, last_active FROM users WHERE id = ?")
+    .prepare(`SELECT ${selectCols} FROM users WHERE id = ?`)
     .bind(user.uid)
     .first<UserRow>();
 
@@ -667,9 +911,12 @@ authRoutes.get("/profile", async (c) => {
         displayName: user.displayName,
         dob: "",
         category: "General",
+        pwd: null,
         username: username,
         phone: "",
         bio: "",
+        photoUrl: "",
+        appVersion: "",
         isOnline,
       },
     });
@@ -683,10 +930,13 @@ authRoutes.get("/profile", async (c) => {
       email: row.email,
       displayName: row.display_name,
       dob: row.dob,
-      category: row.category,
+      category: normalizeCategory(row.category),
+      pwd: dbPwdToApi(row.pwd),
       username: username,
       phone: row.phone || "",
       bio: row.bio || "",
+      photoUrl: row.photo_url || "",
+      appVersion: row.app_version || "",
       isOnline,
     },
   });
@@ -700,6 +950,7 @@ authRoutes.put("/profile", async (c) => {
     return c.json({ success: false, error: "A profile object is required" }, 400);
   }
 
+  const cols = await getUsersProfileColumns(dbOrThrow(c.env.DB));
   const fields = {
     displayName: { column: "display_name", max: 100 },
     dob: { column: "dob", max: 32 },
@@ -707,22 +958,54 @@ authRoutes.put("/profile", async (c) => {
     username: { column: "username", max: 33 },
     phone: { column: "phone", max: 32 },
     bio: { column: "bio", max: 160 },
+    photoUrl: { column: "photo_url", max: 512 },
+    appVersion: { column: "app_version", max: 48 },
   } as const;
   const supplied: Record<string, string> = {};
   const updatedColumns: string[] = [];
   for (const [field, rule] of Object.entries(fields)) {
     if (!Object.hasOwn(body, field)) continue;
+    if (field === "photoUrl" && !cols.hasPhotoUrl) continue;
+    if (field === "appVersion" && !cols.hasAppVersion) continue;
+    if (body[field] === null && field === "photoUrl") {
+      supplied[field] = "";
+      updatedColumns.push(rule.column);
+      continue;
+    }
     if (typeof body[field] !== "string" || body[field].length > rule.max) {
       return c.json({ success: false, error: `${field} must be text of at most ${rule.max} characters` }, 400);
     }
     supplied[field] = body[field].trim();
     updatedColumns.push(rule.column);
   }
+
+  let pwdParsed: { valid: true; value: 0 | 1 | null } | null = null;
+  if (Object.hasOwn(body, "pwd")) {
+    const parsedPwd = parseNullablePwdInput(body.pwd);
+    if (!parsedPwd.valid) {
+      return c.json({ success: false, error: parsedPwd.error }, 400);
+    }
+    pwdParsed = parsedPwd;
+    if (cols.hasPwd) {
+      updatedColumns.push("pwd");
+    }
+  }
+
   if (updatedColumns.length === 0) {
     return c.json({ success: false, error: "Provide at least one profile field to update" }, 400);
   }
   if (supplied.displayName === "") {
     return c.json({ success: false, error: "Display name cannot be empty" }, 400);
+  }
+  if (Object.hasOwn(supplied, "category")) {
+    supplied.category = normalizeCategory(supplied.category);
+  }
+  if (Object.hasOwn(supplied, "photoUrl")) {
+    const sanitized = sanitizeStudentPhotoUrl(supplied.photoUrl);
+    if (!sanitized.valid) {
+      return c.json({ success: false, error: sanitized.error }, 400);
+    }
+    supplied.photoUrl = sanitized.value;
   }
   if (supplied.username !== undefined) {
     const clean = supplied.username.replace(/^@/, "").trim();
@@ -736,32 +1019,268 @@ authRoutes.put("/profile", async (c) => {
       return c.json({ success: false, error: "Please enter a valid phone number (7-15 digits)" }, 400);
     }
   }
+  if (Object.hasOwn(supplied, "phone") && cols.hasPhoneDigits) {
+    updatedColumns.push("phone_digits");
+  }
 
   const now = Date.now();
   try {
-    // Columns come only from the fixed allowlist above; values remain bound.
-    // Update only supplied fields, atomically preserving other concurrent edits.
+    const insertCols = [
+      "id",
+      "email",
+      "display_name",
+      "dob",
+      "category",
+      "username",
+      "phone",
+      "bio",
+      ...(cols.hasPhoneDigits ? ["phone_digits"] : []),
+      ...(cols.hasPwd ? ["pwd"] : []),
+      ...(cols.hasPhotoUrl ? ["photo_url"] : []),
+      ...(cols.hasAppVersion ? ["app_version"] : []),
+      "created_at",
+      "last_active",
+      "last_updated",
+    ];
+    const insertBinds: any[] = [
+      user.uid,
+      user.email,
+      supplied.displayName ?? user.displayName ?? "Student",
+      supplied.dob ?? "",
+      supplied.category ?? "General",
+      supplied.username ?? null,
+      supplied.phone ?? "",
+      supplied.bio ?? "",
+      ...(cols.hasPhoneDigits ? [normalizePhoneDigits(supplied.phone ?? "")] : []),
+      ...(cols.hasPwd ? [pwdParsed ? pwdParsed.value : null] : []),
+      ...(cols.hasPhotoUrl ? [supplied.photoUrl ?? ""] : []),
+      ...(cols.hasAppVersion ? [supplied.appVersion ?? ""] : []),
+      now,
+      now,
+      now,
+    ];
+    const placeholders = insertCols.map(() => "?").join(", ");
     await c.env.DB.prepare(
-      `INSERT INTO users (id, email, display_name, dob, category, username, phone, bio, created_at, last_active, last_updated)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO users (${insertCols.join(", ")})
+       VALUES (${placeholders})
        ON CONFLICT(id) DO UPDATE SET
-         ${updatedColumns.map(column => `${column} = excluded.${column}`).join(", ")},
+         ${updatedColumns.map((column) => `${column} = excluded.${column}`).join(", ")},
          last_updated = excluded.last_updated`
-    ).bind(
-      user.uid, user.email, supplied.displayName ?? user.displayName ?? "Student",
-      supplied.dob ?? "", supplied.category ?? "General", supplied.username ?? null,
-      supplied.phone ?? "", supplied.bio ?? "", now, now, now
-    ).run();
+    ).bind(...insertBinds).run();
   } catch (e: any) {
     if (String(e).includes("UNIQUE constraint failed") || String(e).includes("idx_users_username_lower")) {
       return c.json({ success: false, error: "Sorry, this username is already taken." }, 409);
     }
     throw e;
   }
-  return c.json({ success: true });
+  return c.json({
+    success: true,
+    data: {
+      ...(Object.hasOwn(supplied, "category") ? { category: supplied.category } : {}),
+      ...(pwdParsed ? { pwd: dbPwdToApi(pwdParsed.value) } : {}),
+      ...(Object.hasOwn(supplied, "photoUrl") ? { photoUrl: supplied.photoUrl } : {}),
+    },
+  });
 });
 
-// POST /api/users/fcm-token - Save FCM token
+function dbOrThrow(db: D1Database): D1Database {
+  return db;
+}
+
+function detectStrictStudentAvatar(
+  bytes: Uint8Array,
+  declaredMime?: string
+): { mime: string; ext: "jpg" | "png" | "webp" } | null {
+  if (!bytes || bytes.length < 12 || bytes.length > 1024 * 1024) {
+    return null;
+  }
+  let detected: { mime: string; ext: "jpg" | "png" | "webp" } | null = null;
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    detected = { mime: "image/jpeg", ext: "jpg" };
+  } else if (
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    detected = { mime: "image/png", ext: "png" };
+  } else if (
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    detected = { mime: "image/webp", ext: "webp" };
+  }
+  if (!detected) return null;
+  const cleanDeclared = String(declaredMime || "").split(";")[0].trim().toLowerCase();
+  if (cleanDeclared) {
+    const allowedMatch =
+      (detected.ext === "jpg" && (cleanDeclared === "image/jpeg" || cleanDeclared === "image/jpg")) ||
+      cleanDeclared === detected.mime;
+    if (!allowedMatch) return null;
+  }
+  return detected;
+}
+
+// POST /api/users/avatar - Upload student profile picture (<= 1 MB, JPEG/PNG/WebP magic bytes + MIME)
+authRoutes.post("/avatar", async (c) => {
+  const user = c.get("user");
+  const parsedPayload = await parseAvatarUploadPayload(c);
+  if (parsedPayload.error || !parsedPayload.imageBytes) {
+    return c.json({ success: false, error: parsedPayload.error || "Image payload required" }, 400);
+  }
+  if (parsedPayload.imageBytes.byteLength > 1024 * 1024) {
+    return c.json({ success: false, error: "Profile image exceeds 1 MB limit" }, 400);
+  }
+  const detected = detectStrictStudentAvatar(parsedPayload.imageBytes, parsedPayload.declaredMime);
+  if (!detected) {
+    return c.json({ success: false, error: "Supported profile photo formats: JPEG, PNG, WebP (max 1 MB)" }, 400);
+  }
+
+  const db = c.env.DB;
+  const cols = await getUsersProfileColumns(db);
+  if (!cols.hasPhotoUrl) {
+    return c.json({ success: false, error: "User avatar storage migration missing" }, 503);
+  }
+
+  const prevRow = await db
+    .prepare("SELECT photo_url FROM users WHERE id = ?")
+    .bind(user.uid)
+    .first<{ photo_url?: string }>()
+    .catch(() => null);
+  const oldKey = extractStorageAvatarKey(String(prevRow?.photo_url || ""), "user-avatars/");
+
+  const safeUid = user.uid.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64) || "user";
+  const storage = new AssetStorage(c.env);
+  const storagePath = `user-avatars/${safeUid}/${crypto.randomUUID()}.${detected.ext}`;
+  const storedLoc = await storage.uploadFile(storagePath, parsedPayload.imageBytes, detected.mime);
+  const photoUrl = buildAvatarProxyUrl(
+    `/api/users/${encodeURIComponent(user.uid)}/avatar`,
+    storagePath,
+    storedLoc
+  );
+  const now = Date.now();
+  await db
+    .prepare(
+      `INSERT INTO users (id, email, display_name, photo_url, created_at, last_active, last_updated)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET photo_url = excluded.photo_url, last_updated = excluded.last_updated`
+    )
+    .bind(user.uid, user.email.trim().toLowerCase(), user.displayName || "Student", photoUrl, now, now, now)
+    .run();
+
+  if (oldKey && oldKey !== storagePath) {
+    try {
+      await storage.deleteFiles([oldKey]);
+    } catch {}
+  }
+
+  return c.json({ success: true, data: { photoUrl } });
+});
+
+// GET /api/users/:id/avatar - Public Worker media proxy for user DP (never exposes Bot tokens)
+authRoutes.get("/:id/avatar", async (c) => {
+  const targetId = decodeURIComponent(String(c.req.param("id") || "").trim());
+  if (!targetId) {
+    return c.json({ success: false, error: "User ID required" }, 400);
+  }
+  const db = c.env.DB;
+  const row = await db
+    .prepare("SELECT photo_url FROM users WHERE id = ?")
+    .bind(targetId)
+    .first<{ photo_url?: string }>()
+    .catch(() => null);
+  const storedUrl = String(row?.photo_url || "").trim();
+  const storageKey = extractStorageAvatarKey(storedUrl, "user-avatars/");
+  if (!storageKey) {
+    return c.json({ success: false, error: "Avatar not found" }, 404);
+  }
+  return serveCachedStorageMedia(c, storageKey, {
+    notFoundMessage: "Avatar unavailable",
+    fallbackContentType: "image/jpeg",
+  });
+});
+
+// GET /api/users/notifications - Per-student in-app notifications inbox
+authRoutes.get("/notifications", async (c) => {
+  const user = c.get("user");
+  const db = c.env.DB;
+  const limitRaw = parseInt(c.req.query("limit") || "50", 10);
+  const limit = Math.max(1, Math.min(Number.isFinite(limitRaw) ? limitRaw : 50, 100));
+  try {
+    const [{ results }, unreadRow] = await Promise.all([
+      db
+        .prepare(
+          `SELECT id, title, message, type, batch_id, metadata_json, is_read, read_at, created_at
+           FROM student_notifications
+           WHERE user_id = ?
+           ORDER BY created_at DESC
+           LIMIT ?`
+        )
+        .bind(user.uid, limit)
+        .all<any>(),
+      db
+        .prepare("SELECT COUNT(*) AS cnt FROM student_notifications WHERE user_id = ? AND is_read = 0")
+        .bind(user.uid)
+        .first<{ cnt: number }>(),
+    ]);
+    const data = (results || []).map((r) => ({
+      id: r.id,
+      title: r.title || "",
+      message: r.message || "",
+      type: r.type || "system",
+      batchId: r.batch_id || null,
+      isRead: Boolean(r.is_read),
+      readAt: r.read_at || null,
+      createdAt: Number(r.created_at || 0),
+    }));
+    return c.json({ success: true, data, unreadCount: Number(unreadRow?.cnt || 0) });
+  } catch {
+    return c.json({ success: true, data: [], unreadCount: 0 });
+  }
+});
+
+// POST /api/users/notifications/read - Mark per-student notifications read
+authRoutes.post("/notifications/read", async (c) => {
+  const user = c.get("user");
+  const body = await c.req.json().catch(() => ({}));
+  const db = c.env.DB;
+  const now = Date.now();
+  try {
+    if (body?.markAll) {
+      await db
+        .prepare("UPDATE student_notifications SET is_read = 1, read_at = ? WHERE user_id = ? AND is_read = 0")
+        .bind(now, user.uid)
+        .run();
+      return c.json({ success: true });
+    }
+    const ids = Array.isArray(body?.ids)
+      ? Array.from(new Set(body.ids.map((id: any) => String(id || "").trim()).filter(Boolean))).slice(0, 50)
+      : [];
+    if (ids.length === 0) {
+      return c.json({ success: false, error: "Provide notification ids or markAll=true" }, 400);
+    }
+    const placeholders = ids.map(() => "?").join(", ");
+    await db
+      .prepare(`UPDATE student_notifications SET is_read = 1, read_at = ? WHERE user_id = ? AND id IN (${placeholders})`)
+      .bind(now, user.uid, ...ids)
+      .run();
+    return c.json({ success: true });
+  } catch {
+    return c.json({ success: true });
+  }
+});
+
+// POST /api/users/fcm-token - Save FCM token & clear previous delivery error diagnostics
 authRoutes.post("/fcm-token", async (c) => {
   const user = c.get("user");
   const body = await c.req.json().catch(() => ({}));
@@ -773,14 +1292,30 @@ authRoutes.post("/fcm-token", async (c) => {
     return c.json({ success: false, error: "Token cannot be empty" }, 400);
   }
 
-  await db
-    .prepare(
-      `INSERT INTO users (id, email, display_name, created_at, last_active, fcm_token)
-       VALUES (?, ?, ?, ?, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET fcm_token = excluded.fcm_token`
-    )
-    .bind(user.uid, user.email, user.displayName, now, now, token)
-    .run();
+  const cols = await getUsersProfileColumns(db);
+  if (cols.hasFcmTokenMeta) {
+    await db
+      .prepare(
+        `INSERT INTO users (id, email, display_name, created_at, last_active, fcm_token, fcm_token_updated_at, fcm_token_invalid, fcm_last_error)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 0, '')
+         ON CONFLICT(id) DO UPDATE SET
+           fcm_token = excluded.fcm_token,
+           fcm_token_updated_at = excluded.fcm_token_updated_at,
+           fcm_token_invalid = 0,
+           fcm_last_error = ''`
+      )
+      .bind(user.uid, user.email, user.displayName, now, now, token, now)
+      .run();
+  } else {
+    await db
+      .prepare(
+        `INSERT INTO users (id, email, display_name, created_at, last_active, fcm_token)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET fcm_token = excluded.fcm_token`
+      )
+      .bind(user.uid, user.email, user.displayName, now, now, token)
+      .run();
+  }
 
   return c.json({ success: true });
 });
@@ -804,6 +1339,9 @@ authRoutes.delete("/account", async (c) => {
     db.prepare("DELETE FROM feedback_post_replies WHERE user_id = ?").bind(uid),
     db.prepare("DELETE FROM poll_votes WHERE user_id = ?").bind(uid),
     db.prepare("DELETE FROM attempt_sessions WHERE user_id = ?").bind(uid),
+    db.prepare("DELETE FROM user_presence_sessions WHERE user_id = ?").bind(uid),
+    db.prepare("DELETE FROM user_bonus_attempts WHERE user_id = ?").bind(uid),
+    db.prepare("DELETE FROM student_notifications WHERE user_id = ?").bind(uid),
     db.prepare("DELETE FROM admin_analytics_exam_users WHERE user_id = ?").bind(uid),
     db.prepare("DELETE FROM premium_entitlements WHERE user_id = ?").bind(uid),
     db.prepare("DELETE FROM rate_limits WHERE key = ?").bind(`uid:${uid}`),

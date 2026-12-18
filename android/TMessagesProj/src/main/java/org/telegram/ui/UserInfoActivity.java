@@ -302,7 +302,7 @@ public class UserInfoActivity extends UniversalFragment implements NotificationC
     private static final int BUTTON_LOGOUT = 11;
     private static final int INFO_CATEGORY = 12;
 
-    public static final String[] EXAM_CATEGORIES = new String[] { "General", "OBC", "SC", "ST", "EWS" };
+    public static final String[] EXAM_CATEGORIES = org.telegram.ui.eve.auth.EveUserProfile.CANONICAL_CATEGORIES;
 
     public static final int ACCOUNT_OPTION_PHONE = INFO_PHONE;
     public static final int ACCOUNT_OPTION_USERNAME = INFO_USERNAME;
@@ -406,8 +406,10 @@ public class UserInfoActivity extends UniversalFragment implements NotificationC
             items.add(SettingsActivity.SettingCell.Factory.of(INFO_BIRTHDAY, IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom, R.drawable.filled_birthday, getString(R.string.AddBirthday), null));
         }
         categoryRow = items.size();
-        String currentCat = eveCached != null && !TextUtils.isEmpty(eveCached.category) ? eveCached.category : "General";
-        items.add(SettingsActivity.SettingCell.Factory.of(INFO_CATEGORY, IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom, R.drawable.msg_folders, currentCat, "Exam Category"));
+        String currentCat = eveCached != null && !TextUtils.isEmpty(eveCached.category)
+                ? org.telegram.ui.eve.auth.EveUserProfile.formatCategoryWithPwd(eveCached.category, eveCached.pwd)
+                : "Not set";
+        items.add(SettingsActivity.SettingCell.Factory.of(INFO_CATEGORY, IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom, R.drawable.msg_folders, currentCat, "Category & PwD"));
         if (!getContactsController().getLoadingPrivacyInfo(ContactsController.PRIVACY_RULES_TYPE_BIRTHDAY)) {
             ArrayList<TLRPC.PrivacyRule> rules = getContactsController().getPrivacyRules(ContactsController.PRIVACY_RULES_TYPE_BIRTHDAY);
             if (rules != null && birthdayInfo == null) {
@@ -570,7 +572,9 @@ public class UserInfoActivity extends UniversalFragment implements NotificationC
         Context context = fragment.getParentActivity();
         Theme.ResourcesProvider rp = fragment.getResourceProvider();
         org.telegram.ui.eve.auth.EveUserProfile cached = org.telegram.ui.eve.auth.EveAuthManager.getInstance().getCachedProfile();
-        String currentCat = cached != null && !TextUtils.isEmpty(cached.category) ? cached.category : "General";
+        String currentCat = org.telegram.ui.eve.auth.EveUserProfile.normalizeCategory(
+                cached != null && !TextUtils.isEmpty(cached.category) ? cached.category : "Not set");
+        final Boolean[] pwdState = new Boolean[] { cached != null ? cached.pwd : null };
 
         LinearLayout container = new LinearLayout(context);
         container.setOrientation(LinearLayout.VERTICAL);
@@ -583,7 +587,7 @@ public class UserInfoActivity extends UniversalFragment implements NotificationC
             LinearLayout row = new LinearLayout(context);
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(dp(12), dp(12), dp(12), dp(12));
+            row.setPadding(dp(12), dp(11), dp(12), dp(11));
             row.setBackground(Theme.getSelectorDrawable(false));
 
             CheckBox2 radio = new CheckBox2(context, 21, rp);
@@ -615,7 +619,7 @@ public class UserInfoActivity extends UniversalFragment implements NotificationC
                         @Override
                         public void onSuccess(String message) {
                             if (fragment.getParentActivity() == null) return;
-                            BulletinFactory.of(fragment).createSuccessBulletin("Exam Category updated to " + category).show();
+                            BulletinFactory.of(fragment).createSuccessBulletin("Category updated to " + category).show();
                             if (onUpdated != null) {
                                 onUpdated.run();
                             }
@@ -633,8 +637,64 @@ public class UserInfoActivity extends UniversalFragment implements NotificationC
             container.addView(row, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
         }
 
+        TextView pwdHeader = new TextView(context);
+        pwdHeader.setText("Benchmark Disability (PwD) — Separate Flag");
+        pwdHeader.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
+        pwdHeader.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueHeader, rp));
+        pwdHeader.setPadding(dp(12), dp(14), dp(12), dp(4));
+        container.addView(pwdHeader);
+
+        final CheckBox2 pwdCheck = new CheckBox2(context, 21, rp);
+        pwdCheck.setDrawUnchecked(true);
+        pwdCheck.setDrawBackgroundAsArc(10);
+        pwdCheck.setColor(Theme.key_radioBackgroundChecked, Theme.key_radioBackground, Theme.key_checkboxCheck);
+        pwdCheck.setChecked(Boolean.TRUE.equals(pwdState[0]), false);
+
+        LinearLayout pwdRow = new LinearLayout(context);
+        pwdRow.setOrientation(LinearLayout.HORIZONTAL);
+        pwdRow.setGravity(Gravity.CENTER_VERTICAL);
+        pwdRow.setPadding(dp(12), dp(11), dp(12), dp(11));
+        pwdRow.setBackground(Theme.getSelectorDrawable(false));
+        pwdRow.addView(pwdCheck, LayoutHelper.createLinear(24, 24, 0, 0, 14, 0));
+
+        TextView pwdLabel = new TextView(context);
+        String pwdDesc = pwdState[0] == null ? "PwD Status: Not set (tap to cycle Yes / No / Not set)"
+                : (Boolean.TRUE.equals(pwdState[0]) ? "PwD Status: Yes (tap to toggle)" : "PwD Status: No (tap to toggle)");
+        pwdLabel.setText(pwdDesc);
+        pwdLabel.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
+        pwdLabel.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, rp));
+        pwdRow.addView(pwdLabel, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
+        pwdRow.setOnClickListener(v -> {
+            Boolean next = pwdState[0] == null ? Boolean.TRUE : (Boolean.TRUE.equals(pwdState[0]) ? Boolean.FALSE : null);
+            pwdState[0] = next;
+            pwdCheck.setChecked(Boolean.TRUE.equals(next), true);
+            pwdLabel.setText(next == null ? "PwD Status: Not set" : (Boolean.TRUE.equals(next) ? "PwD Status: Yes" : "PwD Status: No"));
+            try {
+                JSONObject updates = new JSONObject();
+                updates.put("pwd", next == null ? JSONObject.NULL : next.booleanValue());
+                org.telegram.ui.eve.auth.EveAuthManager.getInstance().updateEveProfileFields(updates, new org.telegram.ui.eve.auth.EveAuthManager.SimpleCallback() {
+                    @Override
+                    public void onSuccess(String message) {
+                        if (fragment.getParentActivity() == null) return;
+                        BulletinFactory.of(fragment).createSuccessBulletin("PwD preference saved.").show();
+                        if (onUpdated != null) {
+                            onUpdated.run();
+                        }
+                    }
+
+                    @Override
+                    public void onError(String message) {
+                        if (fragment.getParentActivity() == null) return;
+                        BulletinFactory.of(fragment).createErrorBulletin(!TextUtils.isEmpty(message) ? message : "Unable to update PwD preference.").show();
+                    }
+                });
+            } catch (Throwable ignored) {
+            }
+        });
+        container.addView(pwdRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
         AlertDialog dialog = new AlertDialog.Builder(context, rp)
-                .setTitle("Exam Category")
+                .setTitle("Reservation Category & PwD")
                 .setView(container)
                 .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
                 .create();

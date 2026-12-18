@@ -86,14 +86,16 @@ function setupModernUsersDb({ withPhotoUrl = false } = {}) {
   };
 }
 
-test('GET /api/admin/users returns username, phone, bio, photoUrl and searches @username', async () => {
+test('GET /api/admin/users returns username, maskedPhone, bio, photoUrl and searches @username', async () => {
   const f = setupModernUsersDb({ withPhotoUrl: true });
   try {
     const all = await f.request('?page=1&pageSize=50');
     assert.equal(all.status, 200);
     assert.equal(all.json.pagination.total, 2);
     assert.equal(all.json.data[0].username, 'rahul_upsc');
-    assert.equal(all.json.data[0].phone, '+919876543210');
+    assert.equal(all.json.data[0].phone, undefined);
+    assert.equal(all.json.data[0].maskedPhone, '+91 ••••••3210');
+    assert.equal(all.json.data[0].hasPhone, true);
     assert.equal(all.json.data[0].bio, 'Target CSE 2027');
     assert.equal(all.json.data[0].photoUrl, 'https://cdn.example.com/rahul.png');
 
@@ -119,7 +121,9 @@ test('GET /api/admin/users safely falls back to empty photoUrl when photo_url co
     assert.equal(res.status, 200);
     assert.equal(res.json.data.length, 1);
     assert.equal(res.json.data[0].username, 'rahul_upsc');
-    assert.equal(res.json.data[0].phone, '+919876543210');
+    assert.equal(res.json.data[0].phone, undefined);
+    assert.equal(res.json.data[0].maskedPhone, '+91 ••••••3210');
+    assert.equal(res.json.data[0].hasPhone, true);
     assert.equal(res.json.data[0].bio, 'Target CSE 2027');
     assert.equal(res.json.data[0].photoUrl, '');
   } finally {

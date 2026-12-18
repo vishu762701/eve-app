@@ -49,17 +49,24 @@ import com.google.firebase.auth.UserProfileChangeRequest;
 
 import org.json.JSONObject;
 import org.telegram.messenger.ApplicationLoader;
+import org.telegram.messenger.BuildVars;
+import org.telegram.messenger.FileLoader;
 import org.telegram.messenger.FileLog;
 import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.UserConfig;
+import org.telegram.tgnet.TLRPC;
 import org.telegram.ui.BasePermissionsActivity;
 
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -972,9 +979,17 @@ public final class EveAuthManager {
                 }
 
                 try {
+                    String existingCat = existingProfile != null && !TextUtils.isEmpty(existingProfile.category)
+                            ? existingProfile.category : null;
+                    Boolean existingPwd = existingProfile != null ? existingProfile.pwd : null;
+                    String existingPhoto = existingProfile != null && EveUserProfile.isSafePhotoUrl(existingProfile.photoUrl)
+                            ? existingProfile.photoUrl : null;
+                    String clientVer = getClientAppVersion();
                     if (tokenRec == null) {
                         EveBackendClient.StudentSessionResponse sessionResp =
-                                backendClient.fetchTelegramStudentSession(cleanTgId, tgDisplayName, tgUsername);
+                                backendClient.fetchTelegramStudentSession(
+                                        cleanTgId, tgDisplayName, tgUsername,
+                                        tgPhone, existingPhoto, existingCat, existingPwd, clientVer);
                         saveStudentTokenRecord(account, sessionResp);
                         tokenRec = getValidStudentTokenRecord(account, 0L);
                     }
@@ -1008,8 +1023,11 @@ public final class EveAuthManager {
 
                     if (outcome.state == EveAuthCoordinator.SyncState.AUTH_EXPIRED) {
                         EveBackendClient.StudentSessionResponse refreshed =
-                                backendClient.fetchTelegramStudentSession(cleanTgId, tgDisplayName, tgUsername);
+                                backendClient.fetchTelegramStudentSession(
+                                        cleanTgId, tgDisplayName, tgUsername,
+                                        tgPhone, existingPhoto, existingCat, existingPwd, clientVer);
                         saveStudentTokenRecord(account, refreshed);
+                        tokenRec = getValidStudentTokenRecord(account, 0L);
                         outcome = EveAuthCoordinator.executeCloudSync(
                                 backendClient, workingProfile, refreshed.token,
                                 cleanTgId, tgUsername, tgPhone, tgDisplayName, tgBio);
@@ -1033,6 +1051,16 @@ public final class EveAuthManager {
                         saveCachedProfileForAccount(account, outcome.profile);
                         if (outcome.state == EveAuthCoordinator.SyncState.CLOUD_SYNCHRONIZED) {
                             lastSyncedStudentSignature = signature;
+                            if (tokenRec != null && !TextUtils.isEmpty(tokenRec.token)) {
+                                EveUserProfile withAvatar = uploadTelegramProfileAvatarIfNeeded(account, tokenRec.token, outcome.profile);
+                                if (withAvatar != null) {
+                                    saveCachedProfileForAccount(account, withAvatar);
+                                    outcome = new EveAuthCoordinator.SyncOutcome(
+                                            outcome.state, withAvatar, outcome.httpStatus, outcome.endpoint,
+                                            outcome.errorCode, outcome.message, outcome.shouldQueueOfflineRetry, outcome.shouldSignOut);
+                                }
+                            }
+                            EvePresenceManager.getInstance().triggerPresenceIfForeground();
                         }
                     }
 
@@ -1615,6 +1643,9 @@ public final class EveAuthManager {
 
         if (syncAccount == UserConfig.selectedAccount) {
             notifyListeners(true, outcome.profile, outcome.state, outcome.message);
+            if (outcome.state == EveAuthCoordinator.SyncState.CLOUD_SYNCHRONIZED) {
+                EvePresenceManager.getInstance().triggerPresenceIfForeground();
+            }
         }
         if (outcome.profile != null) {
             postSuccess(callback, outcome.profile, outcome);
@@ -1820,9 +1851,14 @@ public final class EveAuthManager {
                 !user.isAnonymous() && user.isEmailVerified(),
                 (!user.isAnonymous() && user.isEmailVerified()) ? EveUserProfile.STATUS_ACTIVE : EveUserProfile.STATUS_UNVERIFIED,
                 false,
+                false,
                 "",
                 "General",
+                null,
                 "",
+                "",
+                "",
+                getClientAppVersion(),
                 created,
                 now,
                 lastSignIn,
@@ -1855,16 +1891,159 @@ public final class EveAuthManager {
                 false,
                 EveUserProfile.STATUS_UNVERIFIED,
                 false,
+                false,
                 username != null ? username : "",
-                "General",
+                "Not set",
+                null,
                 bio != null ? bio : "",
                 "",
                 phone != null ? phone : "",
+                getClientAppVersion(),
                 now,
                 now,
                 now,
                 false
         );
+    }
+
+    @NonNull
+    public static String getClientAppVersion() {
+        try {
+            if (ApplicationLoader.applicationContext != null) {
+                android.content.pm.PackageInfo pInfo = ApplicationLoader.applicationContext.getPackageManager()
+                        .getPackageInfo(ApplicationLoader.applicationContext.getPackageName(), 0);
+                if (pInfo != null && pInfo.versionName != null && !pInfo.versionName.trim().isEmpty()) {
+                    return pInfo.versionName.trim();
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return BuildVars.BUILD_VERSION_STRING != null ? BuildVars.BUILD_VERSION_STRING : "";
+    }
+
+    @Nullable
+    public String resolveUsableTokenSync(boolean forceRefresh) {
+        final int account = UserConfig.selectedAccount;
+        EveTelegramSessionManager tg = EveTelegramSessionManager.getInstance();
+        if (!tg.isRealMtprotoSession(account)) {
+            return null;
+        }
+        ensureInitialized();
+        if (isFirebaseGoogleMatchedForAccount(account)) {
+            FirebaseUser user = getCurrentUser();
+            if (user != null) {
+                try {
+                    com.google.firebase.auth.GetTokenResult res =
+                            com.google.android.gms.tasks.Tasks.await(user.getIdToken(forceRefresh), 8, TimeUnit.SECONDS);
+                    if (res != null && !TextUtils.isEmpty(res.getToken())) {
+                        return res.getToken();
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        if (!forceRefresh) {
+            StudentTokenRecord rec = getValidStudentTokenRecord(account, STUDENT_JWT_REFRESH_MARGIN_MS);
+            if (rec != null && !TextUtils.isEmpty(rec.token)) {
+                return rec.token;
+            }
+        }
+        String tgUserId = tg.getLinkedTelegramUserId(account);
+        if (tgUserId == null || tgUserId.trim().isEmpty()) {
+            return null;
+        }
+        try {
+            EveBackendClient.StudentSessionResponse resp = backendClient.fetchTelegramStudentSession(
+                    tgUserId.trim(),
+                    tg.getLinkedTelegramDisplayName(account),
+                    tg.getLinkedTelegramUsername(account),
+                    tg.getLinkedTelegramPhone(account),
+                    null,
+                    null,
+                    null,
+                    getClientAppVersion());
+            saveStudentTokenRecord(account, resp);
+            return resp.token;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    @Nullable
+    private EveUserProfile uploadTelegramProfileAvatarIfNeeded(int account, @NonNull String token, @NonNull EveUserProfile currentProfile) {
+        try {
+            if (EveUserProfile.isSafePhotoUrl(currentProfile.photoUrl)) {
+                return null;
+            }
+            TLRPC.User tgUser = UserConfig.getInstance(account).getCurrentUser();
+            if (tgUser == null || tgUser.photo == null) {
+                return null;
+            }
+            TLRPC.FileLocation loc = tgUser.photo.photo_big != null ? tgUser.photo.photo_big : tgUser.photo.photo_small;
+            if (loc == null) {
+                return null;
+            }
+            File avatarFile = FileLoader.getInstance(account).getPathToAttach(loc, true);
+            if (avatarFile == null || !avatarFile.exists() || avatarFile.length() < 12L || avatarFile.length() > 1024L * 1024L) {
+                return null;
+            }
+            byte[] bytes;
+            try (FileInputStream fis = new FileInputStream(avatarFile);
+                 ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+                byte[] buf = new byte[8192];
+                int read;
+                while ((read = fis.read(buf)) != -1) {
+                    bos.write(buf, 0, read);
+                }
+                bytes = bos.toByteArray();
+            }
+            String mime = detectRasterMimeForAvatar(bytes);
+            if (mime == null) {
+                return null;
+            }
+            String uploadedUrl = backendClient.uploadStudentAvatar(token, bytes, mime);
+            if (!EveUserProfile.isSafePhotoUrl(uploadedUrl)) {
+                return null;
+            }
+            return currentProfile.withBackendSync(
+                    currentProfile.eveId,
+                    currentProfile.displayName,
+                    currentProfile.username,
+                    currentProfile.category,
+                    currentProfile.pwd,
+                    currentProfile.bio,
+                    currentProfile.dob,
+                    currentProfile.phone,
+                    uploadedUrl,
+                    currentProfile.appVersion,
+                    currentProfile.isAdmin,
+                    currentProfile.isOwner,
+                    System.currentTimeMillis());
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    @Nullable
+    private static String detectRasterMimeForAvatar(byte[] b) {
+        if (b == null || b.length < 12 || b.length > 1024 * 1024) {
+            return null;
+        }
+        int b0 = b[0] & 0xFF;
+        int b1 = b[1] & 0xFF;
+        int b2 = b[2] & 0xFF;
+        int b3 = b[3] & 0xFF;
+        if (b0 == 0xFF && b1 == 0xD8 && b2 == 0xFF) {
+            return "image/jpeg";
+        }
+        if (b0 == 0x89 && b1 == 0x50 && b2 == 0x4E && b3 == 0x47) {
+            return "image/png";
+        }
+        if (b0 == 0x52 && b1 == 0x49 && b2 == 0x46 && b3 == 0x46
+                && (b[8] & 0xFF) == 0x57 && (b[9] & 0xFF) == 0x45 && (b[10] & 0xFF) == 0x42 && (b[11] & 0xFF) == 0x50) {
+            return "image/webp";
+        }
+        return null;
     }
 
     private void saveCachedProfile(@NonNull EveUserProfile profile) {
@@ -1951,15 +2130,22 @@ public final class EveAuthManager {
                     backendClient.updateUserProfile(token, updates);
                     EveUserProfile current = resolveCachedProfileForAccount(targetAccount);
                     if (current != null) {
+                        Boolean nextPwd = updates.has("pwd")
+                                ? (updates.isNull("pwd") ? null : Boolean.valueOf(updates.optBoolean("pwd", false)))
+                                : current.pwd;
                         EveUserProfile updated = current.withBackendSync(
                                 current.eveId,
                                 updates.has("displayName") ? updates.optString("displayName", current.displayName) : current.displayName,
                                 updates.has("username") ? updates.optString("username", current.username) : current.username,
                                 updates.has("category") ? updates.optString("category", current.category) : current.category,
+                                nextPwd,
                                 updates.has("bio") ? updates.optString("bio", current.bio) : current.bio,
                                 updates.has("dob") ? updates.optString("dob", current.dob) : current.dob,
                                 updates.has("phone") ? updates.optString("phone", current.phone) : current.phone,
+                                updates.has("photoUrl") ? updates.optString("photoUrl", current.photoUrl) : current.photoUrl,
+                                current.appVersion,
                                 current.isAdmin,
+                                current.isOwner,
                                 System.currentTimeMillis()
                         );
                         saveCachedProfileForAccount(targetAccount, updated);

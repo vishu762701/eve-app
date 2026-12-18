@@ -25,11 +25,13 @@ export interface RoomPushResult {
 }
 
 export interface UserNotificationPushPayload {
-  userEmails: string[];
+  userEmails?: string[];
+  userIds?: string[];
   title: string;
   body: string;
   data?: Record<string, string>;
   channelId?: string;
+  updateTokenDiagnostics?: boolean;
 }
 
 export interface UserNotificationPushResult {
@@ -39,6 +41,9 @@ export interface UserNotificationPushResult {
   skipped: boolean;
   skippedReason?: string;
   notifiedEmails: string[];
+  notifiedUserIds?: string[];
+  failedUserIds?: string[];
+  invalidTokenUserIds?: string[];
 }
 
 interface ParsedServiceAccount {
@@ -180,6 +185,97 @@ export function buildPushPreviewText(text: string, mediaType?: string): string {
   }
 }
 
+interface FcmTokenDeliveryOutcome {
+  ok: boolean;
+  error: string;
+  permanentInvalid: boolean;
+}
+
+async function sendFcmMessagesBatchDetailed(
+  sa: ParsedServiceAccount,
+  accessToken: string,
+  tokens: string[],
+  notification: { title: string; body: string },
+  data: Record<string, string>,
+  channelId: string,
+  fetchImpl: typeof fetch
+): Promise<FcmTokenDeliveryOutcome[]> {
+  const endpoint = `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(sa.project_id)}/messages:send`;
+  const outcomes: FcmTokenDeliveryOutcome[] = tokens.map(() => ({
+    ok: false,
+    error: "unknown",
+    permanentInvalid: false,
+  }));
+  const BATCH_SIZE = 20;
+  for (let i = 0; i < tokens.length; i += BATCH_SIZE) {
+    const chunk = tokens.slice(i, i + BATCH_SIZE);
+    const settled = await Promise.all(
+      chunk.map(async (token): Promise<FcmTokenDeliveryOutcome> => {
+        try {
+          const res = await fetchImpl(endpoint, {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              message: {
+                token,
+                notification,
+                data,
+                android: {
+                  priority: "high",
+                  notification: {
+                    channel_id: channelId,
+                  },
+                },
+              },
+            }),
+          });
+          if (res.ok) {
+            return { ok: true, error: "", permanentInvalid: false };
+          }
+          const rawErr = await res.text().catch(() => "");
+          let errCode = `FCM HTTP ${res.status}`;
+          let permanentInvalid = res.status === 404;
+          if (rawErr) {
+            if (
+              rawErr.includes("UNREGISTERED") ||
+              rawErr.includes("NotRegistered") ||
+              (rawErr.includes("INVALID_ARGUMENT") && rawErr.toLowerCase().includes("registration token"))
+            ) {
+              permanentInvalid = true;
+            }
+            try {
+              const parsed = JSON.parse(rawErr);
+              const detailCode = parsed?.error?.details?.[0]?.errorCode;
+              const msg = parsed?.error?.message || parsed?.error?.status || "";
+              errCode = [detailCode, msg].filter(Boolean).join(": ") || errCode;
+            } catch {
+              errCode = `${errCode}: ${rawErr.slice(0, 120)}`;
+            }
+          }
+          return {
+            ok: false,
+            error: errCode.slice(0, 200),
+            permanentInvalid,
+          };
+        } catch (err: any) {
+          return {
+            ok: false,
+            error: String(err?.message || "network_error").slice(0, 200),
+            permanentInvalid: false,
+          };
+        }
+      })
+    );
+    for (let j = 0; j < settled.length; j++) {
+      outcomes[i + j] = settled[j];
+    }
+  }
+  return outcomes;
+}
+
 async function sendFcmMessagesBatch(
   sa: ParsedServiceAccount,
   accessToken: string,
@@ -189,43 +285,16 @@ async function sendFcmMessagesBatch(
   channelId: string,
   fetchImpl: typeof fetch
 ): Promise<boolean[]> {
-  const endpoint = `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(sa.project_id)}/messages:send`;
-  const outcomes = new Array<boolean>(tokens.length).fill(false);
-  const BATCH_SIZE = 20;
-  for (let i = 0; i < tokens.length; i += BATCH_SIZE) {
-    const chunk = tokens.slice(i, i + BATCH_SIZE);
-    const settled = await Promise.allSettled(
-      chunk.map(async (token) => {
-        const res = await fetchImpl(endpoint, {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            message: {
-              token,
-              notification,
-              data,
-              android: {
-                priority: "high",
-                notification: {
-                  channel_id: channelId,
-                },
-              },
-            },
-          }),
-        });
-        if (!res.ok) {
-          throw new Error(`FCM HTTP ${res.status}`);
-        }
-      })
-    );
-    for (let j = 0; j < settled.length; j++) {
-      outcomes[i + j] = settled[j].status === "fulfilled";
-    }
-  }
-  return outcomes;
+  const outcomes = await sendFcmMessagesBatchDetailed(
+    sa,
+    accessToken,
+    tokens,
+    notification,
+    data,
+    channelId,
+    fetchImpl
+  );
+  return outcomes.map((o) => o.ok);
 }
 
 export async function dispatchRoomMessagePush(
@@ -299,54 +368,128 @@ export async function dispatchUserNotificationPush(
         .filter(Boolean)
     )
   );
-  if (normalizedEmails.length === 0) {
-    return { attempted: 0, sent: 0, failed: 0, skipped: true, skippedReason: "no_emails", notifiedEmails: [] };
+  const normalizedIds = Array.from(
+    new Set(
+      (payload.userIds || [])
+        .map((id) => String(id || "").trim())
+        .filter(Boolean)
+    )
+  );
+  if (normalizedEmails.length === 0 && normalizedIds.length === 0) {
+    return {
+      attempted: 0,
+      sent: 0,
+      failed: 0,
+      skipped: true,
+      skippedReason: "no_targets",
+      notifiedEmails: [],
+      notifiedUserIds: [],
+      failedUserIds: [],
+      invalidTokenUserIds: [],
+    };
   }
 
   const sa = parseServiceAccount(env?.FCM_SERVICE_ACCOUNT_JSON);
   if (!sa) {
-    return { attempted: 0, sent: 0, failed: 0, skipped: true, skippedReason: "fcm_not_configured", notifiedEmails: [] };
+    return {
+      attempted: 0,
+      sent: 0,
+      failed: 0,
+      skipped: true,
+      skippedReason: "fcm_not_configured",
+      notifiedEmails: [],
+      notifiedUserIds: [],
+      failedUserIds: [],
+      invalidTokenUserIds: [],
+    };
   }
 
-  const tokenToEmails = new Map<string, Set<string>>();
+  const tokenToTargets = new Map<string, { emails: Set<string>; userIds: Set<string> }>();
+  const recordTarget = (row: { id?: string; email?: string; fcm_token?: string }) => {
+    const token = String(row?.fcm_token || "").trim();
+    if (!token) return;
+    let entry = tokenToTargets.get(token);
+    if (!entry) {
+      entry = { emails: new Set<string>(), userIds: new Set<string>() };
+      tokenToTargets.set(token, entry);
+    }
+    const uid = String(row?.id || "").trim();
+    const email = String(row?.email || "").trim().toLowerCase();
+    if (uid) entry.userIds.add(uid);
+    if (email) entry.emails.add(email);
+  };
+
   try {
     const CHUNK_SIZE = 50;
+    for (let i = 0; i < normalizedIds.length; i += CHUNK_SIZE) {
+      const chunk = normalizedIds.slice(i, i + CHUNK_SIZE);
+      const placeholders = chunk.map(() => "?").join(", ");
+      const res = await db
+        .prepare(
+          `SELECT id, email, fcm_token
+           FROM users
+           WHERE id IN (${placeholders})
+             AND fcm_token IS NOT NULL AND fcm_token != ''
+             AND COALESCE(disabled, 0) = 0`
+        )
+        .bind(...chunk)
+        .all<{ id?: string; email?: string; fcm_token?: string }>();
+      for (const row of res.results || []) {
+        recordTarget(row);
+      }
+    }
     for (let i = 0; i < normalizedEmails.length; i += CHUNK_SIZE) {
       const chunk = normalizedEmails.slice(i, i + CHUNK_SIZE);
       const placeholders = chunk.map(() => "?").join(", ");
       const res = await db
         .prepare(
-          `SELECT email, fcm_token
+          `SELECT id, email, fcm_token
            FROM users
            WHERE LOWER(TRIM(email)) IN (${placeholders})
              AND fcm_token IS NOT NULL AND fcm_token != ''
              AND COALESCE(disabled, 0) = 0`
         )
         .bind(...chunk)
-        .all<{ email?: string; fcm_token?: string }>();
+        .all<{ id?: string; email?: string; fcm_token?: string }>();
       for (const row of res.results || []) {
-        const token = String(row?.fcm_token || "").trim();
-        const email = String(row?.email || "").trim().toLowerCase();
-        if (!token) continue;
-        let emailSet = tokenToEmails.get(token);
-        if (!emailSet) {
-          emailSet = new Set<string>();
-          tokenToEmails.set(token, emailSet);
-        }
-        if (email) emailSet.add(email);
+        recordTarget(row);
       }
     }
   } catch {
-    return { attempted: 0, sent: 0, failed: 0, skipped: true, skippedReason: "token_query_failed", notifiedEmails: [] };
+    return {
+      attempted: 0,
+      sent: 0,
+      failed: 0,
+      skipped: true,
+      skippedReason: "token_query_failed",
+      notifiedEmails: [],
+      notifiedUserIds: [],
+      failedUserIds: [],
+      invalidTokenUserIds: [],
+    };
   }
 
-  const tokens = Array.from(tokenToEmails.keys());
+  const tokens = Array.from(tokenToTargets.keys());
   if (tokens.length === 0) {
-    return { attempted: 0, sent: 0, failed: 0, skipped: true, skippedReason: "no_tokens", notifiedEmails: [] };
+    return {
+      attempted: 0,
+      sent: 0,
+      failed: 0,
+      skipped: true,
+      skippedReason: "no_tokens",
+      notifiedEmails: [],
+      notifiedUserIds: [],
+      failedUserIds: [],
+      invalidTokenUserIds: [],
+    };
   }
 
   const accessToken = await getFcmAccessToken(sa, fetchImpl).catch(() => null);
   if (!accessToken) {
+    const allUserIds = new Set<string>();
+    for (const target of tokenToTargets.values()) {
+      for (const uid of target.userIds) allUserIds.add(uid);
+    }
     return {
       attempted: tokens.length,
       sent: 0,
@@ -354,6 +497,9 @@ export async function dispatchUserNotificationPush(
       skipped: false,
       skippedReason: "oauth_failed",
       notifiedEmails: [],
+      notifiedUserIds: [],
+      failedUserIds: Array.from(allUserIds),
+      invalidTokenUserIds: [],
     };
   }
 
@@ -369,7 +515,7 @@ export async function dispatchUserNotificationPush(
   }
   const channelId = String(payload.channelId || "").trim() || "eve_exam_notifications";
 
-  const outcomes = await sendFcmMessagesBatch(
+  const outcomes = await sendFcmMessagesBatchDetailed(
     sa,
     accessToken,
     tokens,
@@ -380,14 +526,53 @@ export async function dispatchUserNotificationPush(
   );
 
   let sent = 0;
+  const now = Date.now();
   const notifiedEmailSet = new Set<string>();
+  const notifiedUserIdSet = new Set<string>();
+  const failedUserIdSet = new Set<string>();
+  const invalidUserIdSet = new Set<string>();
+  const diagStatements: D1PreparedStatement[] = [];
+  const shouldUpdateDiag = payload.updateTokenDiagnostics !== false;
+
   for (let i = 0; i < outcomes.length; i++) {
-    if (outcomes[i]) {
+    const outcome = outcomes[i];
+    const target = tokenToTargets.get(tokens[i]);
+    if (!target) continue;
+    if (outcome.ok) {
       sent++;
-      const emails = tokenToEmails.get(tokens[i]);
-      if (emails) {
-        for (const e of emails) notifiedEmailSet.add(e);
+      for (const e of target.emails) notifiedEmailSet.add(e);
+      for (const uid of target.userIds) {
+        notifiedUserIdSet.add(uid);
+        if (shouldUpdateDiag) {
+          diagStatements.push(
+            db
+              .prepare("UPDATE users SET fcm_last_accepted_at = ?, fcm_last_error = '', fcm_token_invalid = 0 WHERE id = ?")
+              .bind(now, uid)
+          );
+        }
       }
+    } else {
+      for (const uid of target.userIds) {
+        failedUserIdSet.add(uid);
+        if (outcome.permanentInvalid) invalidUserIdSet.add(uid);
+        if (shouldUpdateDiag) {
+          diagStatements.push(
+            db
+              .prepare("UPDATE users SET fcm_last_error = ?, fcm_token_invalid = ? WHERE id = ?")
+              .bind(outcome.error || "FCM delivery failed", outcome.permanentInvalid ? 1 : 0, uid)
+          );
+        }
+      }
+    }
+  }
+
+  if (shouldUpdateDiag && diagStatements.length > 0 && typeof db.batch === "function") {
+    try {
+      for (let i = 0; i < diagStatements.length; i += 25) {
+        await db.batch(diagStatements.slice(i, i + 25));
+      }
+    } catch {
+      // Minimal test schemas may omit FCM diagnostic columns; push result itself stays non-fatal.
     }
   }
 
@@ -397,6 +582,9 @@ export async function dispatchUserNotificationPush(
     failed: tokens.length - sent,
     skipped: false,
     notifiedEmails: Array.from(notifiedEmailSet),
+    notifiedUserIds: Array.from(notifiedUserIdSet),
+    failedUserIds: Array.from(failedUserIdSet),
+    invalidTokenUserIds: Array.from(invalidUserIdSet),
   };
 }
 

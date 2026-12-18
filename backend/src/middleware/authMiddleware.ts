@@ -43,10 +43,16 @@ export function getStudentMaintenanceRoutePolicy(
     path === "/api/auth/me" ||
     path === "/api/auth/telegram-student-session" ||
     path === "/api/auth/fcm-token" ||
+    path === "/api/users/fcm-token" ||
     path === "/api/auth/presence" ||
+    path === "/api/users/presence" ||
     path === "/api/auth/profile" ||
+    path === "/api/users/profile" ||
+    path === "/api/users/avatar" ||
     path === "/api/auth/username/check" ||
-    path === "/api/auth/account"
+    path === "/api/users/username/check" ||
+    path === "/api/auth/account" ||
+    path === "/api/users/account"
   ) {
     return "ALLOW";
   }
@@ -73,6 +79,7 @@ export function getStudentMaintenanceRoutePolicy(
       (path.startsWith("/api/broadcasts/") && path.endsWith("/media")) ||
       (path.startsWith("/api/exams/") && (path.endsWith("/avatar") || path.endsWith("/syllabus"))) ||
       (path.startsWith("/api/generated-tests/") && path.endsWith("/avatar")) ||
+      (path.startsWith("/api/users/") && path.endsWith("/avatar")) ||
       (path.startsWith("/api/rooms/") && path.endsWith("/media") && !path.includes("/messages/")))
   ) {
     return "ALLOW";
@@ -285,6 +292,7 @@ export async function authMiddleware(c: Context<{ Bindings: Env; Variables: { us
     (path === "/api/typography/published" && method === "GET") ||
     (path.startsWith("/api/exams/") && (path.endsWith("/avatar") || path.endsWith("/syllabus")) && method === "GET") ||
     (path.startsWith("/api/generated-tests/") && path.endsWith("/avatar") && method === "GET") ||
+    (path.startsWith("/api/users/") && path.endsWith("/avatar") && method === "GET") ||
     (path.startsWith("/api/rooms/") && path.endsWith("/media") && !path.includes("/messages/") && method === "GET") ||
     (path === "/api/announcement-channel/avatar" && method === "GET") ||
     (path === "/api/maintenance/avatar" && method === "GET") ||
@@ -327,8 +335,32 @@ export async function authMiddleware(c: Context<{ Bindings: Env; Variables: { us
       await isUserAdmin(c.env.DB, user.email, c.env);
     user.isAdmin = isAdmin;
 
-    const profile = await c.env.DB.prepare("SELECT disabled FROM users WHERE id = ?").bind(user.uid).first<{ disabled?: number }>();
-    if (profile?.disabled === 1) return c.json({ success: false, code: "ACCOUNT_DISABLED", error: "This account is disabled. Contact an administrator." }, 403);
+    let disabledRow: { disabled?: number; suspension_reason?: string } | null = null;
+    try {
+      disabledRow = await c.env.DB
+        .prepare("SELECT disabled, COALESCE(suspension_reason, '') AS suspension_reason FROM users WHERE id = ?")
+        .bind(user.uid)
+        .first<{ disabled?: number; suspension_reason?: string }>();
+    } catch {
+      disabledRow = await c.env.DB
+        .prepare("SELECT disabled FROM users WHERE id = ?")
+        .bind(user.uid)
+        .first<{ disabled?: number }>();
+    }
+    if (disabledRow?.disabled === 1) {
+      const reason = String(disabledRow.suspension_reason || "").trim();
+      return c.json(
+        {
+          success: false,
+          code: "ACCOUNT_DISABLED",
+          error: reason
+            ? `This account is suspended: ${reason}`
+            : "This account is disabled. Contact an administrator.",
+          ...(reason ? { suspensionReason: reason } : {}),
+        },
+        403
+      );
+    }
     c.set("user", user);
 
     if ((path === "/api/admin" || path.startsWith("/api/admin/")) && !user.isAdmin) {

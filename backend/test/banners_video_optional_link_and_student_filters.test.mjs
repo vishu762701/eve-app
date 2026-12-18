@@ -134,8 +134,12 @@ test("GET /api/admin/users supports summary stats and online/premium/banned quic
     "INSERT INTO users (id, email, display_name, created_at, last_active, disabled) VALUES (?, ?, ?, ?, ?, ?)"
   );
   insertUser.run("u-online-prem", "onprem@example.com", "Aarav", now - 100000, now - 30_000, 0);
-  insertUser.run("u-offline", "off@example.com", "Neha", now - 500000, now - 3600_000, 0);
+  insertUser.run("u-offline", "off@example.com", "Neha", now - 500000, now - 30_000, 0);
   insertUser.run("u-banned", "ban@example.com", "Vikram", now - 500000, now - 7200_000, 1);
+
+  sqlite
+    .prepare("INSERT INTO user_presence_sessions (user_id, session_id, expires_at) VALUES (?, ?, ?)")
+    .run("u-online-prem", "sess-live-1", now + 180_000);
 
   sqlite
     .prepare(

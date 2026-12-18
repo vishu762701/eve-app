@@ -1000,9 +1000,12 @@ public final class EveBackendClient {
         public final String displayName;
         public final String dob;
         public final String category;
+        public final Boolean pwd;
         public final String username;
         public final String bio;
         public final String phone;
+        public final String photoUrl;
+        public final String appVersion;
         public final boolean isOnline;
 
         public ProfileResponse(
@@ -1015,7 +1018,7 @@ public final class EveBackendClient {
                 String username,
                 String bio,
                 boolean isOnline) {
-            this(id, eveId, email, displayName, dob, category, username, bio, "", isOnline);
+            this(id, eveId, email, displayName, dob, category, null, username, bio, "", "", "", isOnline);
         }
 
         public ProfileResponse(
@@ -1029,15 +1032,35 @@ public final class EveBackendClient {
                 String bio,
                 String phone,
                 boolean isOnline) {
+            this(id, eveId, email, displayName, dob, category, null, username, bio, phone, "", "", isOnline);
+        }
+
+        public ProfileResponse(
+                String id,
+                String eveId,
+                String email,
+                String displayName,
+                String dob,
+                String category,
+                Boolean pwd,
+                String username,
+                String bio,
+                String phone,
+                String photoUrl,
+                String appVersion,
+                boolean isOnline) {
             this.id = id;
             this.eveId = eveId;
             this.email = email;
             this.displayName = displayName;
             this.dob = dob;
             this.category = category;
+            this.pwd = pwd;
             this.username = username;
             this.bio = bio;
             this.phone = phone != null ? phone : "";
+            this.photoUrl = photoUrl != null ? photoUrl : "";
+            this.appVersion = appVersion != null ? appVersion : "";
             this.isOnline = isOnline;
         }
     }
@@ -1066,6 +1089,18 @@ public final class EveBackendClient {
             String telegramUserId,
             String displayName,
             String username) throws BackendException {
+        return fetchTelegramStudentSession(telegramUserId, displayName, username, null, null, null, null, null);
+    }
+
+    public StudentSessionResponse fetchTelegramStudentSession(
+            String telegramUserId,
+            String displayName,
+            String username,
+            String phone,
+            String photoUrl,
+            String category,
+            Boolean pwd,
+            String appVersion) throws BackendException {
         if (telegramUserId == null || telegramUserId.trim().isEmpty()) {
             throw new BackendException(400, "/api/auth/telegram-student-session", "INVALID_TELEGRAM_ID",
                     ErrorKind.CLIENT_BAD_REQUEST, "Telegram user ID is required.");
@@ -1079,6 +1114,21 @@ public final class EveBackendClient {
             }
             if (username != null && !username.trim().isEmpty()) {
                 payload.put("username", username.trim().replaceFirst("^@+", ""));
+            }
+            if (phone != null && !phone.trim().isEmpty()) {
+                payload.put("phone", phone.trim());
+            }
+            if (photoUrl != null && EveUserProfile.isSafePhotoUrl(photoUrl)) {
+                payload.put("photoUrl", photoUrl.trim());
+            }
+            if (category != null && !category.trim().isEmpty()) {
+                payload.put("category", EveUserProfile.normalizeCategory(category));
+            }
+            if (pwd != null) {
+                payload.put("pwd", pwd.booleanValue());
+            }
+            if (appVersion != null && !appVersion.trim().isEmpty()) {
+                payload.put("appVersion", appVersion.trim());
             }
         } catch (JSONException e) {
             throw new BackendException(400, "/api/auth/telegram-student-session", "JSON_BUILD_ERROR",
@@ -1133,6 +1183,22 @@ public final class EveBackendClient {
             String phone,
             String username,
             String bio) throws BackendException {
+        return syncUserProfile(firebaseIdToken, displayName, telegramUserId, telegramUsername,
+                phone, username, bio, null, null, null, null);
+    }
+
+    public SyncResponse syncUserProfile(
+            String firebaseIdToken,
+            String displayName,
+            String telegramUserId,
+            String telegramUsername,
+            String phone,
+            String username,
+            String bio,
+            String photoUrl,
+            String category,
+            Boolean pwd,
+            String appVersion) throws BackendException {
         requireToken(firebaseIdToken, "/api/users/sync");
         String safeName = (displayName != null && !displayName.trim().isEmpty()) ? displayName.trim() : "Student";
         if (safeName.length() > 100) {
@@ -1159,6 +1225,18 @@ public final class EveBackendClient {
             if (bio != null) {
                 payload.put("bio", bio.trim());
             }
+            if (photoUrl != null && EveUserProfile.isSafePhotoUrl(photoUrl)) {
+                payload.put("photoUrl", photoUrl.trim());
+            }
+            if (category != null && !category.trim().isEmpty()) {
+                payload.put("category", EveUserProfile.normalizeCategory(category));
+            }
+            if (pwd != null) {
+                payload.put("pwd", pwd.booleanValue());
+            }
+            if (appVersion != null && !appVersion.trim().isEmpty()) {
+                payload.put("appVersion", appVersion.trim());
+            }
         } catch (JSONException e) {
             throw new BackendException(0, "/api/users/sync", "SERIALIZE_ERROR", ErrorKind.CLIENT_BAD_REQUEST,
                     "Failed to serialize profile sync payload.");
@@ -1183,16 +1261,23 @@ public final class EveBackendClient {
     public ProfileResponse fetchUserProfile(String firebaseIdToken) throws BackendException {
         requireToken(firebaseIdToken, "/api/users/profile");
         JSONObject data = executeJsonRequest("GET", "/api/users/profile", firebaseIdToken, null);
+        Boolean pwdVal = null;
+        if (data.has("pwd") && !data.isNull("pwd")) {
+            pwdVal = data.optBoolean("pwd", false);
+        }
         return new ProfileResponse(
                 optCleanString(data, "id", ""),
                 optCleanString(data, "eveId", ""),
                 optCleanString(data, "email", ""),
                 optCleanString(data, "displayName", "Student"),
                 optCleanString(data, "dob", ""),
-                optCleanString(data, "category", "General"),
+                EveUserProfile.normalizeCategory(optCleanString(data, "category", "Not set")),
+                pwdVal,
                 optCleanString(data, "username", ""),
                 optCleanString(data, "bio", ""),
                 optCleanString(data, "phone", ""),
+                optCleanString(data, "photoUrl", ""),
+                optCleanString(data, "appVersion", ""),
                 data.optBoolean("isOnline", false)
         );
     }
@@ -1200,6 +1285,57 @@ public final class EveBackendClient {
     public void updateUserProfile(String firebaseIdToken, JSONObject updates) throws BackendException {
         requireToken(firebaseIdToken, "/api/users/profile");
         executeRootJsonRequest("PUT", "/api/users/profile", firebaseIdToken, updates != null ? updates.toString() : "{}");
+    }
+
+    public void sendUserPresence(String bearerToken, String sessionId) throws BackendException {
+        requireToken(bearerToken, "/api/users/presence");
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("sessionId", sessionId != null ? sessionId : "");
+        } catch (JSONException ignored) {
+        }
+        executeRootJsonRequest("POST", "/api/users/presence", bearerToken, payload.toString());
+    }
+
+    public void deleteUserPresence(String bearerToken, String sessionId) throws BackendException {
+        requireToken(bearerToken, "/api/users/presence");
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("sessionId", sessionId != null ? sessionId : "");
+        } catch (JSONException ignored) {
+        }
+        executeRootJsonRequest("DELETE", "/api/users/presence", bearerToken, payload.toString());
+    }
+
+    public String uploadStudentAvatar(String bearerToken, byte[] imageBytes, String mimeType) throws BackendException {
+        requireToken(bearerToken, "/api/users/avatar");
+        if (imageBytes == null || imageBytes.length == 0) {
+            throw new BackendException(400, "/api/users/avatar", "EMPTY_AVATAR",
+                    ErrorKind.CLIENT_BAD_REQUEST, "Profile photo is empty.");
+        }
+        if (imageBytes.length > 1024 * 1024) {
+            throw new BackendException(400, "/api/users/avatar", "AVATAR_TOO_LARGE",
+                    ErrorKind.CLIENT_BAD_REQUEST, "Profile photo exceeds 1 MB.");
+        }
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("base64", android.util.Base64.encodeToString(imageBytes, android.util.Base64.NO_WRAP));
+            if (mimeType != null && !mimeType.trim().isEmpty()) {
+                payload.put("mimeType", mimeType.trim());
+            }
+        } catch (JSONException e) {
+            throw new BackendException(400, "/api/users/avatar", "SERIALIZE_ERROR",
+                    ErrorKind.CLIENT_BAD_REQUEST, "Unable to serialize avatar.");
+        }
+        JSONObject data = executeJsonRequest("POST", "/api/users/avatar", bearerToken, payload.toString());
+        return optCleanString(data, "photoUrl", "");
+    }
+
+    public JSONArray fetchStudentNotifications(String bearerToken) throws BackendException {
+        requireToken(bearerToken, "/api/users/notifications");
+        JSONObject root = executeRootJsonRequest("GET", "/api/users/notifications", bearerToken, null);
+        JSONArray arr = root.optJSONArray("data");
+        return arr != null ? arr : new JSONArray();
     }
 
     public void deleteAccount(String firebaseIdToken) throws BackendException {
@@ -1518,7 +1654,15 @@ public final class EveBackendClient {
             String err = parsed != null
                     ? optCleanString(parsed, "error", "This account is disabled.")
                     : "This account is disabled.";
-            boolean disabled = err.toLowerCase().contains("disabled");
+            String suspensionReason = parsed != null ? optCleanString(parsed, "suspensionReason", "") : "";
+            String lower = err.toLowerCase(java.util.Locale.US);
+            boolean disabled = "ACCOUNT_DISABLED".equalsIgnoreCase(serverCode)
+                    || lower.contains("disabled")
+                    || lower.contains("suspended")
+                    || !suspensionReason.isEmpty();
+            if (!suspensionReason.isEmpty() && !err.contains(suspensionReason)) {
+                err = "Account suspended: " + suspensionReason;
+            }
             throw new BackendException(403, path, serverCode.isEmpty() ? "FORBIDDEN" : serverCode,
                     disabled ? ErrorKind.ACCOUNT_DISABLED : ErrorKind.UNAUTHORIZED, err);
         }

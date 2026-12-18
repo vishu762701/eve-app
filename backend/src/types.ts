@@ -394,6 +394,16 @@ export interface UserRow {
   fcm_token: string;
   username?: string | null;
   phone?: string | null;
+  phone_digits?: string | null;
+  pwd?: number | null;
+  photo_url?: string | null;
+  app_version?: string | null;
+  admin_note?: string | null;
+  suspension_reason?: string | null;
+  fcm_token_updated_at?: number;
+  fcm_last_accepted_at?: number;
+  fcm_last_error?: string | null;
+  fcm_token_invalid?: number;
   bio?: string | null;
   telegram_user_id?: string | null;
   telegram_username?: string | null;

@@ -1535,6 +1535,12 @@ public final class EveAdminModels {
         public final String bio;
         public final String photoUrl;
         public final String dob;
+        public final String maskedPhone;
+        public final boolean hasPhone;
+        public final Boolean pwd;
+        public final String appVersion;
+        public final String adminNote;
+        public final String suspensionReason;
         public final long createdAt;
         public final boolean isPremium;
         public final boolean isOnline;
@@ -1542,6 +1548,11 @@ public final class EveAdminModels {
         public final long premiumExpiresAt;
         public final boolean premiumIsLifetime;
         public final String premiumPlanName;
+        public final FcmTokenStatus fcmTokenStatus;
+        public final List<ExamAttemptsUsedItem> attemptsUsedByExam;
+        public final List<EntitlementHistoryItem> entitlementHistory;
+        public final StudentDetailStats detailStats;
+        public final List<StudentAttemptItem> detailAttempts;
 
         public AdminStudentItem(
                 String id,
@@ -1569,8 +1580,7 @@ public final class EveAdminModels {
                 String dob,
                 long createdAt) {
             this(id, eveId, email, displayName, category, lastActive, disabled,
-                    username, phone, bio, photoUrl, dob, createdAt, false,
-                    lastActive > 0L && (System.currentTimeMillis() - lastActive) <= 5 * 60 * 1000L);
+                    username, phone, bio, photoUrl, dob, createdAt, false, false);
         }
 
         public AdminStudentItem(
@@ -1614,18 +1624,63 @@ public final class EveAdminModels {
                 long premiumExpiresAt,
                 boolean premiumIsLifetime,
                 String premiumPlanName) {
+            this(id, eveId, email, displayName, category, null, lastActive, disabled, "",
+                    username, phone, phone != null && !phone.trim().isEmpty(),
+                    bio, photoUrl, dob, "", "", createdAt, isPremium, isOnline,
+                    premiumStatus, premiumExpiresAt, premiumIsLifetime, premiumPlanName,
+                    null, null, null, null, null);
+        }
+
+        public AdminStudentItem(
+                String id,
+                String eveId,
+                String email,
+                String displayName,
+                String category,
+                Boolean pwd,
+                long lastActive,
+                boolean disabled,
+                String suspensionReason,
+                String username,
+                String maskedPhone,
+                boolean hasPhone,
+                String bio,
+                String photoUrl,
+                String dob,
+                String appVersion,
+                String adminNote,
+                long createdAt,
+                boolean isPremium,
+                boolean isOnline,
+                String premiumStatus,
+                long premiumExpiresAt,
+                boolean premiumIsLifetime,
+                String premiumPlanName,
+                FcmTokenStatus fcmTokenStatus,
+                List<ExamAttemptsUsedItem> attemptsUsedByExam,
+                List<EntitlementHistoryItem> entitlementHistory,
+                StudentDetailStats detailStats,
+                List<StudentAttemptItem> detailAttempts) {
             this.id = id != null ? id : "";
             this.eveId = eveId != null ? eveId : "";
             this.email = email != null ? email : "";
             this.displayName = displayName != null && !displayName.isEmpty() ? displayName : "Student";
-            this.category = category != null && !category.isEmpty() ? category : "General";
+            this.category = category != null && !category.trim().isEmpty()
+                    ? org.telegram.ui.eve.auth.EveUserProfile.normalizeCategory(category)
+                    : "Not set";
+            this.pwd = pwd;
             this.lastActive = lastActive;
             this.disabled = disabled;
+            this.suspensionReason = suspensionReason != null ? suspensionReason.trim() : "";
             this.username = username != null ? username.trim() : "";
-            this.phone = phone != null ? phone.trim() : "";
+            this.maskedPhone = maskedPhone != null ? maskedPhone.trim() : "";
+            this.hasPhone = hasPhone || !this.maskedPhone.isEmpty();
+            this.phone = this.maskedPhone;
             this.bio = bio != null ? bio.trim() : "";
             this.photoUrl = photoUrl != null ? photoUrl.trim() : "";
             this.dob = dob != null ? dob.trim() : "";
+            this.appVersion = appVersion != null ? appVersion.trim() : "";
+            this.adminNote = adminNote != null ? adminNote.trim() : "";
             this.createdAt = createdAt;
             this.isPremium = isPremium;
             this.isOnline = isOnline;
@@ -1633,24 +1688,270 @@ public final class EveAdminModels {
             this.premiumExpiresAt = Math.max(0L, premiumExpiresAt);
             this.premiumIsLifetime = premiumIsLifetime;
             this.premiumPlanName = premiumPlanName != null ? premiumPlanName : "";
+            this.fcmTokenStatus = fcmTokenStatus;
+            this.attemptsUsedByExam = attemptsUsedByExam != null ? attemptsUsedByExam : Collections.emptyList();
+            this.entitlementHistory = entitlementHistory != null ? entitlementHistory : Collections.emptyList();
+            this.detailStats = detailStats;
+            this.detailAttempts = detailAttempts != null ? detailAttempts : Collections.emptyList();
         }
 
         public AdminStudentItem withDisabled(boolean nextDisabled) {
+            return withDisabled(nextDisabled, nextDisabled ? suspensionReason : "");
+        }
+
+        public AdminStudentItem withDisabled(boolean nextDisabled, String nextReason) {
             return new AdminStudentItem(
-                    id, eveId, email, displayName, category, lastActive, nextDisabled,
-                    username, phone, bio, photoUrl, dob, createdAt, isPremium, isOnline,
-                    premiumStatus, premiumExpiresAt, premiumIsLifetime, premiumPlanName);
+                    id, eveId, email, displayName, category, pwd, lastActive, nextDisabled,
+                    nextDisabled ? nextReason : "",
+                    username, maskedPhone, hasPhone, bio, photoUrl, dob, appVersion, adminNote, createdAt,
+                    isPremium, nextDisabled ? false : isOnline,
+                    premiumStatus, premiumExpiresAt, premiumIsLifetime, premiumPlanName,
+                    fcmTokenStatus, attemptsUsedByExam, entitlementHistory, detailStats, detailAttempts);
+        }
+
+        public AdminStudentItem withOnline(boolean nextOnline) {
+            return new AdminStudentItem(
+                    id, eveId, email, displayName, category, pwd, lastActive, disabled, suspensionReason,
+                    username, maskedPhone, hasPhone, bio, photoUrl, dob, appVersion, adminNote, createdAt,
+                    isPremium, nextOnline,
+                    premiumStatus, premiumExpiresAt, premiumIsLifetime, premiumPlanName,
+                    fcmTokenStatus, attemptsUsedByExam, entitlementHistory, detailStats, detailAttempts);
+        }
+
+        public AdminStudentItem withAdminMeta(String nextCategory, Boolean nextPwd, String nextAdminNote) {
+            return new AdminStudentItem(
+                    id, eveId, email, displayName, nextCategory, nextPwd, lastActive, disabled, suspensionReason,
+                    username, maskedPhone, hasPhone, bio, photoUrl, dob, appVersion, nextAdminNote, createdAt,
+                    isPremium, isOnline,
+                    premiumStatus, premiumExpiresAt, premiumIsLifetime, premiumPlanName,
+                    fcmTokenStatus, attemptsUsedByExam, entitlementHistory, detailStats, detailAttempts);
         }
 
         public AdminStudentItem withPremium(boolean nextPremium, String nextStatus, long nextExpiresAt, boolean nextLifetime, String nextPlan) {
             return new AdminStudentItem(
-                    id, eveId, email, displayName, category, lastActive, disabled,
-                    username, phone, bio, photoUrl, dob, createdAt, nextPremium, isOnline,
-                    nextStatus, nextExpiresAt, nextLifetime, nextPlan);
+                    id, eveId, email, displayName, category, pwd, lastActive, disabled, suspensionReason,
+                    username, maskedPhone, hasPhone, bio, photoUrl, dob, appVersion, adminNote, createdAt,
+                    nextPremium, isOnline,
+                    nextStatus, nextExpiresAt, nextLifetime, nextPlan,
+                    fcmTokenStatus, attemptsUsedByExam, entitlementHistory, detailStats, detailAttempts);
         }
 
         public static List<AdminStudentItem> parseList(JSONArray arr) {
             return EveAdminUserModels.parseStudentList(arr);
+        }
+    }
+
+    public static final class FcmTokenStatus {
+        public final boolean tokenRegistered;
+        public final long tokenUpdatedAt;
+        public final long lastFcmAcceptedAt;
+        public final boolean tokenInvalid;
+        public final String lastPushError;
+
+        public FcmTokenStatus(boolean tokenRegistered, long tokenUpdatedAt, long lastFcmAcceptedAt, boolean tokenInvalid, String lastPushError) {
+            this.tokenRegistered = tokenRegistered;
+            this.tokenUpdatedAt = tokenUpdatedAt;
+            this.lastFcmAcceptedAt = lastFcmAcceptedAt;
+            this.tokenInvalid = tokenInvalid;
+            this.lastPushError = lastPushError != null ? lastPushError : "";
+        }
+
+        public String getDisplayLabel() {
+            if (!tokenRegistered) {
+                return "No Token Registered";
+            }
+            if (tokenInvalid) {
+                return !lastPushError.isEmpty() ? "Invalid (" + lastPushError + ")" : "Invalid / Unregistered";
+            }
+            if (lastFcmAcceptedAt > 0L) {
+                return "FCM Accepted (" + EveAdminUiChrome.formatDate(lastFcmAcceptedAt) + ")";
+            }
+            return "Token Registered (No Push Sent Yet)";
+        }
+    }
+
+    public static final class ExamAttemptsUsedItem {
+        public final String examId;
+        public final String examName;
+        public final int totalUsed;
+        public final int usedSinceReset;
+        public final boolean locked;
+        public final int bonusRemaining;
+
+        public ExamAttemptsUsedItem(String examId, String examName, int totalUsed, int usedSinceReset, boolean locked, int bonusRemaining) {
+            this.examId = examId != null ? examId : "";
+            this.examName = examName != null ? examName : "";
+            this.totalUsed = Math.max(0, totalUsed);
+            this.usedSinceReset = Math.max(0, usedSinceReset);
+            this.locked = locked;
+            this.bonusRemaining = Math.max(0, bonusRemaining);
+        }
+    }
+
+    public static final class EntitlementHistoryItem {
+        public final String id;
+        public final String action;
+        public final String planName;
+        public final int durationDays;
+        public final boolean isLifetime;
+        public final long previousExpiresAt;
+        public final long newExpiresAt;
+        public final String batchId;
+        public final String actorEmail;
+        public final String reason;
+        public final long createdAt;
+
+        public EntitlementHistoryItem(String id, String action, String planName, int durationDays, boolean isLifetime,
+                                      long previousExpiresAt, long newExpiresAt, String batchId, String actorEmail, String reason, long createdAt) {
+            this.id = id != null ? id : "";
+            this.action = action != null ? action : "";
+            this.planName = planName != null ? planName : "";
+            this.durationDays = durationDays;
+            this.isLifetime = isLifetime;
+            this.previousExpiresAt = previousExpiresAt;
+            this.newExpiresAt = newExpiresAt;
+            this.batchId = batchId != null ? batchId : "";
+            this.actorEmail = actorEmail != null ? actorEmail : "";
+            this.reason = reason != null ? reason : "";
+            this.createdAt = createdAt;
+        }
+    }
+
+    public static final class StudentDetailStats {
+        public final int totalAttempts;
+        public final int completedCount;
+        public final double avgScore;
+        public final int lockedCount;
+
+        public StudentDetailStats(int totalAttempts, int completedCount, double avgScore, int lockedCount) {
+            this.totalAttempts = Math.max(0, totalAttempts);
+            this.completedCount = Math.max(0, completedCount);
+            this.avgScore = avgScore;
+            this.lockedCount = Math.max(0, lockedCount);
+        }
+    }
+
+    public static final class StudentsPresenceResult {
+        public final Set<String> onlineIds;
+        public final int totalCount;
+        public final int onlineCount;
+        public final int premiumCount;
+        public final int bannedCount;
+
+        public StudentsPresenceResult(Set<String> onlineIds, int totalCount, int onlineCount, int premiumCount, int bannedCount) {
+            this.onlineIds = onlineIds != null ? onlineIds : Collections.emptySet();
+            this.totalCount = Math.max(0, totalCount);
+            this.onlineCount = Math.max(0, onlineCount);
+            this.premiumCount = Math.max(0, premiumCount);
+            this.bannedCount = Math.max(0, bannedCount);
+        }
+    }
+
+    public static final class BulkPreviewItem {
+        public final String userId;
+        public final String displayName;
+        public final boolean eligible;
+        public final String skipReason;
+        public final long previousExpiresAt;
+        public final long newExpiresAt;
+        public final boolean previousLifetime;
+        public final boolean newLifetime;
+        public final int lockCount;
+
+        public BulkPreviewItem(String userId, String displayName, boolean eligible, String skipReason,
+                               long previousExpiresAt, long newExpiresAt, boolean previousLifetime, boolean newLifetime, int lockCount) {
+            this.userId = userId != null ? userId : "";
+            this.displayName = displayName != null ? displayName : "";
+            this.eligible = eligible;
+            this.skipReason = skipReason != null ? skipReason : "";
+            this.previousExpiresAt = previousExpiresAt;
+            this.newExpiresAt = newExpiresAt;
+            this.previousLifetime = previousLifetime;
+            this.newLifetime = newLifetime;
+            this.lockCount = lockCount;
+        }
+    }
+
+    public static final class BulkPreviewResult {
+        public final String previewId;
+        public final long expiresAt;
+        public final String action;
+        public final int totalRequested;
+        public final int eligibleCount;
+        public final int skippedCount;
+        public final boolean notifyDefault;
+        public final String notifyTitle;
+        public final String notifyMessage;
+        public final List<BulkPreviewItem> items;
+
+        public BulkPreviewResult(String previewId, long expiresAt, String action, int totalRequested, int eligibleCount,
+                                 int skippedCount, boolean notifyDefault, String notifyTitle, String notifyMessage, List<BulkPreviewItem> items) {
+            this.previewId = previewId != null ? previewId : "";
+            this.expiresAt = expiresAt;
+            this.action = action != null ? action : "";
+            this.totalRequested = totalRequested;
+            this.eligibleCount = eligibleCount;
+            this.skippedCount = skippedCount;
+            this.notifyDefault = notifyDefault;
+            this.notifyTitle = notifyTitle != null ? notifyTitle : "";
+            this.notifyMessage = notifyMessage != null ? notifyMessage : "";
+            this.items = items != null ? items : Collections.emptyList();
+        }
+    }
+
+    public static final class BulkExecuteResult {
+        public final String batchId;
+        public final String action;
+        public final long undoExpiresAt;
+        public final boolean deduplicated;
+        public final int requestedCount;
+        public final int appliedCount;
+        public final int skippedCount;
+        public final int failedCount;
+        public final List<String> pushPendingIds;
+        public final String notifyTitle;
+        public final String notifyMessage;
+
+        public BulkExecuteResult(String batchId, String action, long undoExpiresAt, boolean deduplicated,
+                                 int requestedCount, int appliedCount, int skippedCount, int failedCount,
+                                 List<String> pushPendingIds, String notifyTitle, String notifyMessage) {
+            this.batchId = batchId != null ? batchId : "";
+            this.action = action != null ? action : "";
+            this.undoExpiresAt = undoExpiresAt;
+            this.deduplicated = deduplicated;
+            this.requestedCount = requestedCount;
+            this.appliedCount = appliedCount;
+            this.skippedCount = skippedCount;
+            this.failedCount = failedCount;
+            this.pushPendingIds = pushPendingIds != null ? pushPendingIds : Collections.emptyList();
+            this.notifyTitle = notifyTitle != null ? notifyTitle : "";
+            this.notifyMessage = notifyMessage != null ? notifyMessage : "";
+        }
+    }
+
+    public static final class BulkPushChunkResult {
+        public final String batchId;
+        public final int attempted;
+        public final int sent;
+        public final int failed;
+
+        public BulkPushChunkResult(String batchId, int attempted, int sent, int failed) {
+            this.batchId = batchId != null ? batchId : "";
+            this.attempted = attempted;
+            this.sent = sent;
+            this.failed = failed;
+        }
+    }
+
+    public static final class BulkUndoResult {
+        public final String batchId;
+        public final int undoneCount;
+        public final int skippedCount;
+
+        public BulkUndoResult(String batchId, int undoneCount, int skippedCount) {
+            this.batchId = batchId != null ? batchId : "";
+            this.undoneCount = undoneCount;
+            this.skippedCount = skippedCount;
         }
     }
 

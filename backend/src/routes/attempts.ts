@@ -42,6 +42,113 @@ export function parseGeneratedQuestionId(questionId: string): { testId: string; 
 }
 
 const VALID_OPTIONS = new Set(["A", "B", "C", "D"]);
+const BASE_FREE_ATTEMPT_LIMIT = 3;
+
+interface AttemptAllowanceState {
+  isPremium: boolean;
+  resetAfter: number;
+  completedSinceReset: number;
+  bonusRemaining: number;
+  nextBonusId: string | null;
+  allowed: boolean;
+  remainingBeforeSubmit: number;
+}
+
+async function evaluateStudentAttemptAllowance(
+  db: D1Database,
+  uid: string,
+  examId: string,
+  bypassLimits: boolean
+): Promise<AttemptAllowanceState> {
+  if (bypassLimits) {
+    return {
+      isPremium: true,
+      resetAfter: 0,
+      completedSinceReset: 0,
+      bonusRemaining: 0,
+      nextBonusId: null,
+      allowed: true,
+      remainingBeforeSubmit: Number.MAX_SAFE_INTEGER,
+    };
+  }
+  const isPremium = await isUserPremium(db, uid);
+  if (isPremium) {
+    return {
+      isPremium: true,
+      resetAfter: 0,
+      completedSinceReset: 0,
+      bonusRemaining: 0,
+      nextBonusId: null,
+      allowed: true,
+      remainingBeforeSubmit: Number.MAX_SAFE_INTEGER,
+    };
+  }
+
+  let resetAfter = 0;
+  try {
+    const resetRow = await db
+      .prepare(
+        "SELECT MAX(reset_at) AS last_reset FROM attempt_lock_resets WHERE user_id = ? AND (exam_id = ? OR exam_id = '')"
+      )
+      .bind(uid, examId)
+      .first<{ last_reset: number | null }>();
+    resetAfter = Number(resetRow?.last_reset || 0);
+  } catch {
+    resetAfter = 0;
+  }
+
+  const countRow =
+    resetAfter > 0
+      ? await db
+          .prepare("SELECT COUNT(*) AS count FROM attempts WHERE user_id = ? AND exam_id = ? AND timestamp > ?")
+          .bind(uid, examId, resetAfter)
+          .first<{ count: number }>()
+      : await db
+          .prepare("SELECT COUNT(*) AS count FROM attempts WHERE user_id = ? AND exam_id = ?")
+          .bind(uid, examId)
+          .first<{ count: number }>();
+  const completedSinceReset = Number(countRow?.count || 0);
+
+  let bonusRemaining = 0;
+  let nextBonusId: string | null = null;
+  try {
+    const bonusRes = await db
+      .prepare(
+        `SELECT id, delta, consumed_count, created_at
+         FROM user_bonus_attempts
+         WHERE user_id = ?
+           AND (exam_id = ? OR exam_id = '')
+           AND reversed_at IS NULL
+           AND delta > consumed_count
+           AND (? = 0 OR created_at >= ?)
+         ORDER BY CASE WHEN exam_id = ? THEN 0 ELSE 1 END ASC, created_at ASC`
+      )
+      .bind(uid, examId, resetAfter, resetAfter, examId)
+      .all<{ id: string; delta: number; consumed_count: number }>();
+    for (const row of bonusRes.results || []) {
+      const rem = Math.max(0, Number(row.delta || 0) - Number(row.consumed_count || 0));
+      if (rem > 0) {
+        if (!nextBonusId) nextBonusId = row.id;
+        bonusRemaining += rem;
+      }
+    }
+  } catch {
+    bonusRemaining = 0;
+    nextBonusId = null;
+  }
+
+  const baseRemaining = Math.max(0, BASE_FREE_ATTEMPT_LIMIT - completedSinceReset);
+  const remainingBeforeSubmit = baseRemaining + bonusRemaining;
+  return {
+    isPremium: false,
+    resetAfter,
+    completedSinceReset,
+    bonusRemaining,
+    nextBonusId,
+    allowed: remainingBeforeSubmit > 0,
+    remainingBeforeSubmit,
+  };
+}
 
 function questionOptionText(q: any, letter: string): string {
   switch (letter) {
@@ -108,37 +215,9 @@ attemptRoutes.post("/start", async (c) => {
   // Non-admin with maximum attempts (3) reached -> 409
   // Premium users have unlimited eligible reattempts
   const lockKey = `${uid}_${examId}`;
-  if (!user.isAdmin) {
-    const isPremium = await isUserPremium(db, uid);
-    if (!isPremium) {
-      let resetAfter = 0;
-      try {
-        const hasResetsTable = await db
-          .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'attempt_lock_resets'")
-          .bind()
-          .first();
-        if (hasResetsTable) {
-          const resetRow = await db
-            .prepare("SELECT MAX(reset_at) as last_reset FROM attempt_lock_resets WHERE user_id = ? AND (exam_id = ? OR exam_id = '')")
-            .bind(uid, examId)
-            .first<{ last_reset: number | null }>();
-          resetAfter = Number(resetRow?.last_reset || 0);
-        }
-      } catch {}
-      const countRow = resetAfter > 0
-        ? await db
-            .prepare("SELECT COUNT(*) as count FROM attempts WHERE user_id = ? AND exam_id = ? AND timestamp > ?")
-            .bind(uid, examId, resetAfter)
-            .first<{ count: number }>()
-        : await db
-            .prepare("SELECT COUNT(*) as count FROM attempts WHERE user_id = ? AND exam_id = ?")
-            .bind(uid, examId)
-            .first<{ count: number }>();
-      const completedCount = countRow ? countRow.count : 0;
-      if (completedCount >= 3) {
-        return c.json({ success: false, error: "You have reached the maximum limit of 3 attempts for this test." }, 409);
-      }
-    }
+  const allowance = await evaluateStudentAttemptAllowance(db, uid, examId, Boolean(user.isAdmin));
+  if (!allowance.allowed) {
+    return c.json({ success: false, error: "You have reached the maximum limit of 3 attempts for this test." }, 409);
   }
 
   const activeSession = await db.prepare("SELECT * FROM attempt_sessions WHERE id = ?").bind(`${uid}_${examId}`).first<AttemptSessionRow>();
@@ -471,20 +550,11 @@ attemptRoutes.post("/submit", async (c) => {
   const isPractice = Boolean(body.practice || body.topic || body.pyqYear);
   const lockKey = `${uid}_${examId}`;
 
-  // 2. Anti-cheat lock check: Max 3 attempts for non-admins on non-practice tests
+  // 2. Anti-cheat lock check: Max 3 base attempts + active bonus/unlocked attempts for non-admins on non-practice tests
   // Premium users have unlimited eligible reattempts
-  if (!isPractice && !user.isAdmin) {
-    const isPremium = await isUserPremium(db, uid);
-    if (!isPremium) {
-      const countRow = await db
-        .prepare("SELECT COUNT(*) as count FROM attempts WHERE user_id = ? AND exam_id = ?")
-        .bind(uid, examId)
-        .first<{ count: number }>();
-      const completedCount = countRow ? countRow.count : 0;
-      if (completedCount >= 3) {
-        return c.json({ success: false, error: "You have reached the maximum limit of 3 attempts for this test." }, 409);
-      }
-    }
+  const submitAllowance = await evaluateStudentAttemptAllowance(db, uid, examId, Boolean(isPractice || user.isAdmin));
+  if (!submitAllowance.allowed) {
+    return c.json({ success: false, error: "You have reached the maximum limit of 3 attempts for this test." }, 409);
   }
 
   const { sourceExamId, generatedTestId } = parseAttemptKey(examId);
@@ -910,18 +980,22 @@ attemptRoutes.post("/submit", async (c) => {
 
   const batchStatements: D1PreparedStatement[] = [];
 
-  // 1. Lock test for non-practice ONLY when reaching maximum attempts (>= 3)
-  if (!isPractice && !user.isAdmin) {
-    const countRow = await db
-      .prepare("SELECT COUNT(*) as count FROM attempts WHERE user_id = ? AND exam_id = ?")
-      .bind(uid, examId)
-      .first<{ count: number }>();
-    const completedCount = countRow ? countRow.count : 0;
-    if (completedCount + 1 >= 3) {
+  // 1. Consume bonus attempt if beyond base limit and lock test ONLY when 0 attempts remain after this submission
+  if (!isPractice && !user.isAdmin && !submitAllowance.isPremium) {
+    if (submitAllowance.completedSinceReset >= BASE_FREE_ATTEMPT_LIMIT && submitAllowance.nextBonusId) {
       batchStatements.push(
         db
           .prepare(
-            "INSERT INTO attempt_locks (id, user_id, exam_id, timestamp, source) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING"
+            "UPDATE user_bonus_attempts SET consumed_count = consumed_count + 1 WHERE id = ? AND reversed_at IS NULL AND consumed_count < delta"
+          )
+          .bind(submitAllowance.nextBonusId)
+      );
+    }
+    if (submitAllowance.remainingBeforeSubmit - 1 <= 0) {
+      batchStatements.push(
+        db
+          .prepare(
+            "INSERT INTO attempt_locks (id, user_id, exam_id, timestamp, source) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET timestamp = excluded.timestamp, source = excluded.source"
           )
           .bind(lockKey, uid, examId, now, "submit")
       );

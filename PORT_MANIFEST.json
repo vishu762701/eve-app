@@ -294,7 +294,7 @@
       "upstream_sha256": "236e5af51f0e290738d1209ca660d63ef706237d577e9eb8fd6aeddfd2e940fe",
       "mode": "CUT",
       "reason": "Upstream Telegram source trimmed/adapted for EVE",
-      "eve_sha256": "cffa563c504caf6427a13ddab736ede5e62ece08ff2a9ea5f68ced3e63714c67",
+      "eve_sha256": "aaf210a2d3516413474968cde5516ea3a03f5fd8cbcd06f469b016a68ed014ca",
       "provenance_status": "verified",
       "source_blocks": [
         {
@@ -313,13 +313,18 @@
           "sha256": "be29d6dcb341dc52d1e6452f42b6bc829d22f6d3e8032ba0281c499848b887d6"
         },
         {
-          "upstream_lines": "298-402",
-          "target_lines": "297-401",
-          "sha256": "feb37e233a86a99316583d666975424bb70edda0f615792592afc6cc086fbe6a"
+          "upstream_lines": "298-353",
+          "target_lines": "297-352",
+          "sha256": "0ae8c7c6d969fb5edb39254cfe56e2680f52efcb9b2e383059cf32648d7f754e"
+        },
+        {
+          "upstream_lines": "354-402",
+          "target_lines": "354-402",
+          "sha256": "3482ca3a2827c314e1d10164fdda28497ea78448a99f7aa7bad5abca190171a2"
         },
         {
           "upstream_lines": "405-735",
-          "target_lines": "403-733",
+          "target_lines": "404-734",
           "sha256": "ec195d369f798491cc423819acbd404679f714addbeae35a423034080466647e"
         }
       ]
@@ -22057,7 +22062,7 @@
       "upstream_sha256": "695625ca127ae8782420f1a26e2cb8d2b724a68fda77facae291e220b6a6593e",
       "mode": "CUT",
       "reason": "Upstream Telegram source trimmed/adapted for EVE",
-      "eve_sha256": "f6e4c124cded5e44bd2759654f57bf57f301edcb5b362c244685a1a2bf37e6e1",
+      "eve_sha256": "77fbe97967dd5a9abf3d546b4d63cf630daad9ce9e81e4bb8bf22294a66b334c",
       "provenance_status": "verified",
       "source_blocks": [
         {
@@ -22692,162 +22697,162 @@
         },
         {
           "upstream_lines": "13763-13928",
-          "target_lines": "13375-13540",
+          "target_lines": "13377-13542",
           "sha256": "47d4f6bd8d4f931b007073f9564063cbeda3fe13d3b409e3f2460bbb8d43edfd"
         },
         {
           "upstream_lines": "13975-14023",
-          "target_lines": "13541-13589",
+          "target_lines": "13543-13591",
           "sha256": "c3a48c93d378e2f7c5c81212e399e7ded4bdcb278ec6c9e0f3dbf454e990d46c"
         },
         {
           "upstream_lines": "14027-14049",
-          "target_lines": "13593-13615",
+          "target_lines": "13595-13617",
           "sha256": "95f9753a0aae5141c426d6c5e87d153cf7214f6c8bee49d17591c260692c4881"
         },
         {
           "upstream_lines": "14061-14068",
-          "target_lines": "13617-13624",
+          "target_lines": "13619-13626",
           "sha256": "1b94c439d01272474fc42f77e5c682abb49adea4e3d168f43d60871632887145"
         },
         {
           "upstream_lines": "14072-14221",
-          "target_lines": "13628-13777",
+          "target_lines": "13630-13779",
           "sha256": "04d909f75ef1e8dbd660c8fe95fde2dd68fe8f00cb723fc1a604e1ca279297cc"
         },
         {
           "upstream_lines": "14226-14229",
-          "target_lines": "13782-13785",
+          "target_lines": "13784-13787",
           "sha256": "0bd9938c6f97395ac4f988397cd46e81da1cbbb72b5c4346c09bbf47925a97ab"
         },
         {
           "upstream_lines": "14236-14318",
-          "target_lines": "13788-13870",
+          "target_lines": "13790-13872",
           "sha256": "bf52ee479a6348b5bbef60f3fa29577de232039d83d771550038086d2eefb756"
         },
         {
           "upstream_lines": "14336-14460",
-          "target_lines": "13873-13997",
+          "target_lines": "13875-13999",
           "sha256": "d123a49f4ae1d133588bdce4ebae2078ecb296cbe37af56ddf3fbcbc20759541"
         },
         {
           "upstream_lines": "14462-14489",
-          "target_lines": "13999-14026",
+          "target_lines": "14001-14028",
           "sha256": "c59e57d041f35948d306488b0e4bb62189495eb1b0b4f2d4081042d91d0af341"
         },
         {
           "upstream_lines": "14491-14717",
-          "target_lines": "14028-14254",
+          "target_lines": "14030-14256",
           "sha256": "9377ff9d6ed1790ac6570d48950966e65895d9ba5b3025d38ac8b58c152df6e9"
         },
         {
           "upstream_lines": "14731-14781",
-          "target_lines": "14256-14306",
+          "target_lines": "14258-14308",
           "sha256": "d0f32c07648116388b263f636d78760889840ab43aa8b80244a60874becf6464"
         },
         {
           "upstream_lines": "14784-14825",
-          "target_lines": "14307-14348",
+          "target_lines": "14309-14350",
           "sha256": "0e87027c5018f9d437c5840e2f6936ac81e348fae733007a025bf1edb31087c9"
         },
         {
           "upstream_lines": "14828-14858",
-          "target_lines": "14349-14379",
+          "target_lines": "14351-14381",
           "sha256": "dd58063b63317e0bf16a5bb39b02a96b21f5cbcb14eac2d53ee214a6c3866cb3"
         },
         {
           "upstream_lines": "14873-14974",
-          "target_lines": "14381-14482",
+          "target_lines": "14383-14484",
           "sha256": "6dfa3fef53f20a2e5925474a43b1e44cbe4d174a6136c862419b3f546a638f3e"
         },
         {
           "upstream_lines": "14978-15613",
-          "target_lines": "14510-15145",
+          "target_lines": "14512-15147",
           "sha256": "535d70d9974c0efc283c3eca18a19ed2431846f58d2f868b4b73b9879e91f778"
         },
         {
           "upstream_lines": "15615-15669",
-          "target_lines": "15146-15200",
+          "target_lines": "15148-15202",
           "sha256": "39d9007f9cde8540b294c2f92adfaf52a7fd5da8b9b0671100ab882ce55b82cc"
         },
         {
           "upstream_lines": "15708-15853",
-          "target_lines": "15201-15346",
+          "target_lines": "15203-15348",
           "sha256": "aca707e4d289c580cb0b4271c92ddea15a568a2d2c9c3c1fde781e4a5b9f8d38"
         },
         {
           "upstream_lines": "15854-15967",
-          "target_lines": "15348-15461",
+          "target_lines": "15350-15463",
           "sha256": "6e23119376ed9580cc752a90aaf5c9685e613bc5b92704f8060be2ba255ba6cc"
         },
         {
           "upstream_lines": "15969-15983",
-          "target_lines": "15463-15477",
+          "target_lines": "15465-15479",
           "sha256": "eae11f4a321da1e7fbf743fb300431e62c1fe997d45b994c88a6a8f644aa4c73"
         },
         {
           "upstream_lines": "15985-15988",
-          "target_lines": "15479-15482",
+          "target_lines": "15481-15484",
           "sha256": "746ae5bda7f06490ffdbc8789e686525aef9ccf7b0d9b6a6882c2feb5a354e26"
         },
         {
           "upstream_lines": "15995-16001",
-          "target_lines": "15489-15495",
+          "target_lines": "15491-15497",
           "sha256": "4a6f5b964e356aff1daf86cd493701e207ea745316a35381fc1dd5e75ba05b40"
         },
         {
           "upstream_lines": "16011-16014",
-          "target_lines": "15499-15502",
+          "target_lines": "15501-15504",
           "sha256": "60d80295f056a9348a673354238842a389e0e3fdd38fff791d36547b4e3c7c93"
         },
         {
           "upstream_lines": "16016-16349",
-          "target_lines": "15503-15836",
+          "target_lines": "15505-15838",
           "sha256": "2c3b5450167b10a79b06cf482021719e40febfe1f32c742abe54c6b71aca094c"
         },
         {
           "upstream_lines": "16354-16402",
-          "target_lines": "15838-15886",
+          "target_lines": "15840-15888",
           "sha256": "5a933a3f4d534ede895b6282711195750eb95137da658c6a82838017b1d45abc"
         },
         {
           "upstream_lines": "16404-16450",
-          "target_lines": "15888-15934",
+          "target_lines": "15890-15936",
           "sha256": "dd19ffe17a249158ea0bf1617be8fd57377623294ea14c28cdc6ed70ee1aa7fc"
         },
         {
           "upstream_lines": "16452-16478",
-          "target_lines": "15935-15961",
+          "target_lines": "15937-15963",
           "sha256": "8879eab0acaaf7a285d6e32325cdbd1273a914164ea9f0bda66d07ed4c8f02ca"
         },
         {
           "upstream_lines": "16480-16506",
-          "target_lines": "15962-15988",
+          "target_lines": "15964-15990",
           "sha256": "1c4de89793e4361284ebf0bc2d1492bf355840370417d3dd4fbb767b186754a4"
         },
         {
           "upstream_lines": "16508-16514",
-          "target_lines": "15994-16000",
+          "target_lines": "15996-16002",
           "sha256": "958300209015d7c4fda6fe8a3314ae6f82094ab986b9615adeac83a936ebc4e3"
         },
         {
           "upstream_lines": "16516-16518",
-          "target_lines": "16006-16008",
+          "target_lines": "16008-16010",
           "sha256": "bdb2d18e663ecf3c038149263cc71822125a3b51a924e72c96eaf8cb4d9ed8ad"
         },
         {
           "upstream_lines": "16520-16926",
-          "target_lines": "16038-16444",
+          "target_lines": "16040-16446",
           "sha256": "a0b3c6cd889c713939684913180ec8123923a58e697ad1bc8a41be276571175f"
         },
         {
           "upstream_lines": "16928-17002",
-          "target_lines": "16446-16520",
+          "target_lines": "16448-16522",
           "sha256": "963ae3abc21a633cb42636f40f79216e9b458afbb56941fb9d22e1785f174956"
         },
         {
           "upstream_lines": "17006-17214",
-          "target_lines": "16521-16729",
+          "target_lines": "16523-16731",
           "sha256": "5b478b373d11dc9bd70a3fd3d61a1d3b124953448471eedfdd26352f5c9d8312"
         }
       ]
@@ -24240,7 +24245,7 @@
       "upstream_sha256": "650903b4b9d251f6b4b110f07c81e52eb891f53a23c22a0baeba8cf2d53f6fc5",
       "mode": "SHIM",
       "reason": "Upstream Telegram source extended with EVE integration hooks",
-      "eve_sha256": "27b97b76624dee1219f8421d114f78ae6b08b67f61b4a856607c3822cfd2e2bf",
+      "eve_sha256": "ab463b08d4623e825eeacdbff506051736b9220cad015c686e051eb60255fbf3",
       "provenance_status": "verified",
       "source_blocks": [
         {
@@ -24315,127 +24320,127 @@
         },
         {
           "upstream_lines": "374-395",
-          "target_lines": "411-432",
+          "target_lines": "413-434",
           "sha256": "dfa26db988c3603cd7a7da9e68aa4ce9222332f4d88bf1ce4ffea946d0c67838"
         },
         {
           "upstream_lines": "402-407",
-          "target_lines": "433-438",
+          "target_lines": "435-440",
           "sha256": "80052cb010b398981ec47de2a065426e578089a65ed4653b2bc05c65bb2648d8"
         },
         {
           "upstream_lines": "430-433",
-          "target_lines": "453-456",
+          "target_lines": "455-458",
           "sha256": "b99d03cd7cad667e65daf34494d48ee1d796d063c5282c7adf018be90fac7c42"
         },
         {
           "upstream_lines": "447-472",
-          "target_lines": "458-483",
+          "target_lines": "460-485",
           "sha256": "51c09f59b70e00f75a840baf8d07689df070932d2b107f7b59a0bdf824da3fe3"
         },
         {
           "upstream_lines": "493-496",
-          "target_lines": "485-488",
+          "target_lines": "487-490",
           "sha256": "d71823d2619f68f821ecdfbe52f1e905e78a228ef5863a9d7a81c696a41074a6"
         },
         {
           "upstream_lines": "497-518",
-          "target_lines": "491-512",
+          "target_lines": "493-514",
           "sha256": "02cfcd763a6719f7b7f72f243453d70af6e22ae09881e614e4684b1bbc15669d"
         },
         {
           "upstream_lines": "552-556",
-          "target_lines": "561-565",
+          "target_lines": "563-567",
           "sha256": "5c817d482b525af457d0b7976789bcab315216989521a4b47b5ddd5764df12ce"
         },
         {
           "upstream_lines": "555-574",
-          "target_lines": "643-662",
+          "target_lines": "703-722",
           "sha256": "7748810608af19b572f4f6b17652a5edb50aacfb3498e5b5f057f5f965cab7b2"
         },
         {
           "upstream_lines": "581-586",
-          "target_lines": "663-668",
+          "target_lines": "723-728",
           "sha256": "23cf5aaa3f8c6522c79808e9dc868f10c0cdc10c0a3eee31e1cd7e2c0bef36c9"
         },
         {
           "upstream_lines": "594-613",
-          "target_lines": "678-697",
+          "target_lines": "738-757",
           "sha256": "794db4ff3734f89a8763d762a721fffe0fbb62be3e430ab43f7db21c274f336f"
         },
         {
           "upstream_lines": "625-627",
-          "target_lines": "706-708",
+          "target_lines": "766-768",
           "sha256": "69fd0674990f7781824683d833ddac30497d31a5ef6f327440d6d7a41f04a793"
         },
         {
           "upstream_lines": "629-632",
-          "target_lines": "709-712",
+          "target_lines": "769-772",
           "sha256": "92a3b9b2c612adbb21039b9110f5c0018e870a37fedbf8d4e979ca00845b4254"
         },
         {
           "upstream_lines": "646-650",
-          "target_lines": "738-742",
+          "target_lines": "798-802",
           "sha256": "84cb133ea77e767f4b65fd0143336aba6575f4fa6b67944a530f4ee897f8ab5d"
         },
         {
           "upstream_lines": "652-673",
-          "target_lines": "743-764",
+          "target_lines": "803-824",
           "sha256": "6e173a7d800ba9a8417e0c399c6387fc5b8c9bac9e4abeb0fd7018dd42efc18b"
         },
         {
           "upstream_lines": "672-687",
-          "target_lines": "791-806",
+          "target_lines": "851-866",
           "sha256": "0b13424e9488e08be348c8cb91ce325aafe727d0300493525ffe377fd68d6d33"
         },
         {
           "upstream_lines": "690-694",
-          "target_lines": "814-818",
+          "target_lines": "874-878",
           "sha256": "d423d86d20ab6a87914f14b23bc726c8b00192b452eab511d928c556f8d3120c"
         },
         {
           "upstream_lines": "698-708",
-          "target_lines": "822-832",
+          "target_lines": "882-892",
           "sha256": "88e49c92d2364d61c97a549be8f8e5b71284b417d819b4eaef88a426cea245c8"
         },
         {
           "upstream_lines": "716-718",
-          "target_lines": "843-845",
+          "target_lines": "903-905",
           "sha256": "a9f81c06f571581f5146dfcb98d074e63151383871d6a790b99dffb1444df0e2"
         },
         {
           "upstream_lines": "724-735",
-          "target_lines": "853-864",
+          "target_lines": "913-924",
           "sha256": "d40c42cffc9b223474c6bf07b7c42e4e61723142d2d0bdd4d7c0b940eb42d179"
         },
         {
           "upstream_lines": "746-750",
-          "target_lines": "877-881",
+          "target_lines": "937-941",
           "sha256": "289db854074b4a1e286117acdc7ba2b2031d8e13aa5e0f02360c89952ecbc05d"
         },
         {
           "upstream_lines": "751-773",
-          "target_lines": "883-905",
+          "target_lines": "943-965",
           "sha256": "7c18d7159fe37496abde37e703fb511ad53f94bbc34821a6e26f3ef98bf1f1d1"
         },
         {
           "upstream_lines": "779-789",
-          "target_lines": "911-921",
+          "target_lines": "971-981",
           "sha256": "d0598f7a06b680dd2ab4977886da4e5b1e70d4e1f3b73a1d4c3682e81a791616"
         },
         {
           "upstream_lines": "790-794",
-          "target_lines": "927-931",
+          "target_lines": "987-991",
           "sha256": "c153337bfa8e581e07a7d3e107fde3eba1506b0957ed6efaeb6c7d6b66200b96"
         },
         {
           "upstream_lines": "796-845",
-          "target_lines": "935-984",
+          "target_lines": "995-1044",
           "sha256": "6b9862b8bdca2b0657e9fe025ae788f9a686a978e8643756f654c117a53e0d75"
         },
         {
           "upstream_lines": "847-956",
-          "target_lines": "986-1095",
+          "target_lines": "1046-1155",
           "sha256": "b6108681bcd87150247d34cbce3b491783c73dea381f2982593997fe2360dc59"
         }
       ]
@@ -24677,7 +24682,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "4650ce923023578a5219e5373525e6ccd35ad95d369c22eeb8ba8a4a009d4082"
+      "eve_sha256": "cf6ab8b14f0a91afde4ce11f0fe68ae7dddb22485e3011987feeb43f91f12a28"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminAvatarChrome.java",
@@ -24957,7 +24962,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
-      "eve_sha256": "afa84e8e912a0ac87a11639bd3983a0aa907367036071df34ef3aa40514bdedb"
+      "eve_sha256": "93a31df604c641dd888d076e3ebf96125a21ac908b8a2eaebf1e005ce88ed2bc"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminModerationInboxFragment.java",
@@ -25061,7 +25066,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
-      "eve_sha256": "98bdf0cac48ea1165b9adc9adaa774edf812ed3bd5717aaae54fc56e35f768e6"
+      "eve_sha256": "ebbf2ea67437ac5fdaaacd91fc3b48d91ccf6cce7ea4c83b61f929a05ee10e68"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminRevenueModels.java",
@@ -25077,7 +25082,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
-      "eve_sha256": "2df3bd9f434f3225240bfef62cb02e636539562553b2ab1ceeaf5936d39d2c9f"
+      "eve_sha256": "ab315e2f6b9d38d4aeee6c5e92e591910a380f7ab34284e57f152ff02e5c785c"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminRoleEditFragment.java",
@@ -25101,7 +25106,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "69558c5a0161cea56e3b12d09dcdfb0261eebd36af77740f1549bc876dd61450"
+      "eve_sha256": "67f2195a1fa3e0451733bbb1ed7e794e92a137dc6ace6a699d57bd87e99a431e"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminStudentsFragment.java",
@@ -25109,7 +25114,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "085c374822386999a6b6bcea681068083605335dd845136741ac9a0f02708606"
+      "eve_sha256": "e47cd6aa9bfa4b90e3904031ab5527745aceaffff2e122acf3a10153838cd806"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminStudentsRepository.java",
@@ -25117,7 +25122,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
-      "eve_sha256": "0a4d873e0cffb1793ed7886d86ea5ae044ea9e4c6b869c91a3bfc8767e204f83"
+      "eve_sha256": "6602e82d296ec39abc9351af89cd926078f6e39e48f73b87c995b711abcbea2d"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminSystemHealthFragment.java",
@@ -25141,7 +25146,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
-      "eve_sha256": "f96167d7621dc4ed3440fb30af7a6949d2460d970d3843ebf2fa3eab09f6c7a2"
+      "eve_sha256": "ad6d97d59d15f49075f83a7cc8835ff94594c90bb40dc570da02fe48354cc5a4"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminUiChrome.java",
@@ -25149,7 +25154,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "c1af2203cbc2a2584b4cbd404a6f948ebf87785a220d2fc126332543d6ea8c2b"
+      "eve_sha256": "5bc769ab0368660121529dc1a5d38396daddb2d75ff6011c4ce66e153afa46a5"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminUserModels.java",
@@ -25157,7 +25162,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
-      "eve_sha256": "d79d574830ecc5c593e45fd4002c71014108ae8a06e62a2ea32a65b68f67e33d"
+      "eve_sha256": "a9c0fbda56e771ca4995385ab04878cd7ad30e566cfc405f75724fcd3bd2ecce"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAnimatedEmojiHelper.java",
@@ -25205,7 +25210,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
-      "eve_sha256": "8b1d062443f66538f6ce43ca0c916299fc23d107dc45bdf1ce5be33d7b8c9e9c"
+      "eve_sha256": "434f3a1949bb21a904a8f6b0503ef5d1d333ccee11d558d7636db0c81391e73e"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/auth/EveAuthManager.java",
@@ -25213,7 +25218,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
-      "eve_sha256": "b3afdaf44e749ef5cb0b8e3a846868fb3b9685eae02332cd53a20bdbe8621a49"
+      "eve_sha256": "e89c43619288232880f94961a5ef2d2511f7e23d58625d5ee3a5dabb50f7f243"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/auth/EveAuthValidator.java",
@@ -25229,7 +25234,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
-      "eve_sha256": "b0cc3700fec8d2cc799f8c06c22912e137b4728b6106b845376e2f7350eed9f5"
+      "eve_sha256": "a7842718b967061861da8bcd19f4e3b164b9567a968e70f237b38270bede3e9f"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/auth/EveMaintenanceFragment.java",
@@ -25238,6 +25243,14 @@
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
       "eve_sha256": "ded55e488e80bc03e49b9ca55c674ace22354eeb4b8097cdee5ff26c3995d7b9"
+    },
+    {
+      "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/auth/EvePresenceManager.java",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "mode": "NEW",
+      "reason": "EVE-authored feature model, repository, or controller",
+      "eve_sha256": "2b549acca30b1af432662a93416196b47fc24a1a276ffdf764bfb8936c4db2ed"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/auth/EveTelegramSessionManager.java",
@@ -25253,7 +25266,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
-      "eve_sha256": "950fce8b238985ced03e053823b6387c25e73fca61e921276d1c397486b0644d"
+      "eve_sha256": "d67065d01793dd2f48aa22e85efb39c1a1e504fb8617f0cf0ab75ee264b6bda0"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/exams/EveBannerActionRouter.java",
@@ -25413,7 +25426,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "a62b87e33a93b54ffdf848c031dc5c1828956c7ee4a97b046a138bf58377b43a"
+      "eve_sha256": "5554618f2990a261bcb7ea48a3471dcc5e49a459d7a0b865e08cdbe9a382f4d9"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/media/EvePackAssetView.java",

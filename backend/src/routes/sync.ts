@@ -86,6 +86,7 @@ async function computeSyncVersion(
     myRoomPollVotesRes,
     bannersRes,
     bookmarksRes,
+    studentNotifsRes,
   ] = await Promise.all([
     resolveStudentAudienceContext(
       db,
@@ -236,6 +237,17 @@ async function computeSyncVersion(
       .bind(userId)
       .all<Record<string, unknown>>()
       .catch(() => ({ results: [] as Record<string, unknown>[] })),
+    db
+      .prepare(
+        `SELECT id, is_read, created_at
+         FROM student_notifications
+         WHERE user_id = ?
+         ORDER BY created_at DESC
+         LIMIT 30`
+      )
+      .bind(userId)
+      .all<Record<string, unknown>>()
+      .catch(() => ({ results: [] as Record<string, unknown>[] })),
   ]);
 
   const publicCfg = toPublicAppConfig(appConfig);
@@ -270,6 +282,7 @@ async function computeSyncVersion(
     rpvm: myRoomPollVotesRes.results || [],
     bn: bannersRes.results || [],
     bk: bookmarksRes.results || [],
+    sn: studentNotifsRes.results || [],
     ac: {
       updatedAt: appConfig.updatedAt,
       maint: isMaintenanceWindowActive(appConfig) ? 1 : 0,
@@ -336,6 +349,7 @@ syncRoutes.get("/", async (c) => {
     banners,
     allBanners,
     bookmarks,
+    studentNotificationsRes,
   ] = await Promise.all([
     db.prepare("SELECT * FROM exams ORDER BY display_order ASC, exam_name ASC").all<ExamRow>(),
     getActiveEmojiPlacements(db, c.env).catch(() => ({
@@ -411,6 +425,17 @@ syncRoutes.get("/", async (c) => {
       return fetchActiveBannersPayload(db, { placement: "all", tier });
     })().catch(() => []),
     fetchBookmarksPayload(db, user.uid).catch(() => []),
+    db
+      .prepare(
+        `SELECT id, title, message, type, batch_id, is_read, read_at, created_at
+         FROM student_notifications
+         WHERE user_id = ?
+         ORDER BY created_at DESC
+         LIMIT 30`
+      )
+      .bind(user.uid)
+      .all<any>()
+      .catch(() => ({ results: [] as any[] })),
   ]);
 
   const broadcasts = await fetchBroadcastsPayload(db, c.env, user, {
@@ -545,6 +570,18 @@ syncRoutes.get("/", async (c) => {
     };
   });
 
+  const studentNotifications = (studentNotificationsRes?.results || []).map((r: any) => ({
+    id: r.id,
+    title: r.title || "",
+    message: r.message || "",
+    type: r.type || "system",
+    batchId: r.batch_id || null,
+    isRead: Boolean(r.is_read),
+    readAt: r.read_at || null,
+    createdAt: Number(r.created_at || 0),
+  }));
+  const unreadNotificationCount = studentNotifications.filter((n: any) => !n.isRead).length;
+
   return c.json({
     success: true,
     unchanged: false,
@@ -560,6 +597,8 @@ syncRoutes.get("/", async (c) => {
     banners,
     allBanners,
     bookmarks,
+    studentNotifications,
+    unreadNotificationCount,
     appConfig: toPublicAppConfig(appConfig),
   });
 });

@@ -585,9 +585,19 @@ public final class EveAdminSystemRepository {
     }
 
     public List<EveAdminModels.AuditLogEntry> fetchAuditLogs(String token, int limit) throws EveBackendClient.BackendException {
-        JSONObject root = core.client.getJsonRoot("/api/admin/audit-log?limit=" + Math.max(1, Math.min(limit, 100)), token);
+        return fetchAuditLogs(token, limit, null);
+    }
+
+    public List<EveAdminModels.AuditLogEntry> fetchAuditLogs(String token, int limit, String targetUserId) throws EveBackendClient.BackendException {
+        String path = "/api/admin/audit-log?limit=" + Math.max(1, Math.min(limit, 100));
+        if (targetUserId != null && !targetUserId.trim().isEmpty()) {
+            path += "&targetId=" + EveAdminRepoCore.encode(targetUserId.trim());
+        }
+        JSONObject root = core.client.getJsonRoot(path, token);
         JSONArray arr = root.optJSONArray("data");
-        if (arr != null) core.putSwrJson("audit_log", arr.toString());
+        if ((targetUserId == null || targetUserId.trim().isEmpty()) && arr != null) {
+            core.putSwrJson("audit_log", arr.toString());
+        }
         return EveAdminModels.AuditLogEntry.parseList(arr);
     }
 

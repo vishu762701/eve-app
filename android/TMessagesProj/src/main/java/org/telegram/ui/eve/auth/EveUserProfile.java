@@ -12,6 +12,10 @@ public final class EveUserProfile {
     public static final String STATUS_ACTIVE = "active";
     public static final String STATUS_UNVERIFIED = "unverified";
 
+    public static final String[] CANONICAL_CATEGORIES = new String[] {
+            "General", "EWS", "OBC (NCL)", "MBC (NCL)", "SC", "ST", "Not set"
+    };
+
     public final String uid;
     public final String eveId;
     public final String displayName;
@@ -24,13 +28,63 @@ public final class EveUserProfile {
     public final boolean isOwner;
     public final String username;
     public final String category;
+    public final Boolean pwd;
     public final String bio;
     public final String dob;
     public final String phone;
+    public final String appVersion;
     public final long createdAt;
     public final long updatedAt;
     public final long lastLoginAt;
     public final boolean syncedWithBackend;
+
+    public static String normalizeCategory(String raw) {
+        if (raw == null) return "Not set";
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty()) return "Not set";
+        String lower = trimmed.toLowerCase(java.util.Locale.US).replaceAll("\\s+", " ");
+        if ("general".equals(lower) || "gen".equals(lower) || "ur".equals(lower) || "unreserved".equals(lower)) {
+            return "General";
+        }
+        if ("ews".equals(lower) || "gen-ews".equals(lower) || "gen ews".equals(lower)) {
+            return "EWS";
+        }
+        if ("obc".equals(lower) || "obc ncl".equals(lower) || "obc-ncl".equals(lower)
+                || "obc_ncl".equals(lower) || "obc(ncl)".equals(lower) || "obc (ncl)".equals(lower)) {
+            return "OBC (NCL)";
+        }
+        if ("mbc".equals(lower) || "mbc ncl".equals(lower) || "mbc-ncl".equals(lower)
+                || "mbc_ncl".equals(lower) || "mbc(ncl)".equals(lower) || "mbc (ncl)".equals(lower)
+                || "sbc".equals(lower) || "sbc (ncl)".equals(lower)) {
+            return "MBC (NCL)";
+        }
+        if ("sc".equals(lower)) return "SC";
+        if ("st".equals(lower)) return "ST";
+        if ("not set".equals(lower) || "not_set".equals(lower) || "notset".equals(lower)
+                || "unset".equals(lower) || "none".equals(lower)) {
+            return "Not set";
+        }
+        return trimmed;
+    }
+
+    public static String formatCategoryWithPwd(String category, Boolean pwd) {
+        String cat = normalizeCategory(category);
+        if (Boolean.TRUE.equals(pwd)) {
+            return cat + " • PwD";
+        }
+        return cat;
+    }
+
+    public static boolean isSafePhotoUrl(String url) {
+        if (url == null) return false;
+        String trimmed = url.trim();
+        if (trimmed.isEmpty()) return false;
+        String lower = trimmed.toLowerCase(java.util.Locale.US);
+        if (lower.contains("api.telegram.org") || lower.contains("/file/bot")) {
+            return false;
+        }
+        return trimmed.startsWith("/api/users/") || lower.startsWith("https://");
+    }
 
     public EveUserProfile(
             String uid,
@@ -96,6 +150,33 @@ public final class EveUserProfile {
             long updatedAt,
             long lastLoginAt,
             boolean syncedWithBackend) {
+        this(uid, eveId, displayName, email, photoUrl, authProvider, emailVerified, accountStatus,
+                isAdmin, isOwner, username, category, null, bio, dob, phone, "",
+                createdAt, updatedAt, lastLoginAt, syncedWithBackend);
+    }
+
+    public EveUserProfile(
+            String uid,
+            String eveId,
+            String displayName,
+            String email,
+            String photoUrl,
+            String authProvider,
+            boolean emailVerified,
+            String accountStatus,
+            boolean isAdmin,
+            boolean isOwner,
+            String username,
+            String category,
+            Boolean pwd,
+            String bio,
+            String dob,
+            String phone,
+            String appVersion,
+            long createdAt,
+            long updatedAt,
+            long lastLoginAt,
+            boolean syncedWithBackend) {
         this.uid = uid != null ? uid : "";
         this.eveId = eveId != null ? eveId : "";
         this.displayName = displayName != null && !displayName.trim().isEmpty() ? displayName.trim() : "Student";
@@ -107,10 +188,12 @@ public final class EveUserProfile {
         this.isAdmin = isAdmin;
         this.isOwner = isOwner;
         this.username = username != null ? username : "";
-        this.category = category != null && !category.isEmpty() ? category : "General";
+        this.category = category != null && !category.trim().isEmpty() ? normalizeCategory(category) : "Not set";
+        this.pwd = pwd;
         this.bio = bio != null ? bio : "";
         this.dob = dob != null ? dob : "";
         this.phone = phone != null ? phone : "";
+        this.appVersion = appVersion != null ? appVersion : "";
         this.createdAt = createdAt;
         this.updatedAt = updatedAt;
         this.lastLoginAt = lastLoginAt;
@@ -152,22 +235,42 @@ public final class EveUserProfile {
             boolean newIsAdmin,
             boolean newIsOwner,
             long syncTime) {
+        return withBackendSync(newEveId, newDisplayName, newUsername, newCategory, this.pwd, newBio,
+                newDob, newPhone, this.photoUrl, this.appVersion, newIsAdmin, newIsOwner, syncTime);
+    }
+
+    public EveUserProfile withBackendSync(
+            String newEveId,
+            String newDisplayName,
+            String newUsername,
+            String newCategory,
+            Boolean newPwd,
+            String newBio,
+            String newDob,
+            String newPhone,
+            String newPhotoUrl,
+            String newAppVersion,
+            boolean newIsAdmin,
+            boolean newIsOwner,
+            long syncTime) {
         return new EveUserProfile(
                 this.uid,
                 newEveId != null && !newEveId.isEmpty() ? newEveId : this.eveId,
                 newDisplayName != null && !newDisplayName.trim().isEmpty() ? newDisplayName.trim() : this.displayName,
                 this.email,
-                this.photoUrl,
+                newPhotoUrl != null && !newPhotoUrl.isEmpty() ? newPhotoUrl : this.photoUrl,
                 this.authProvider,
                 this.emailVerified,
                 this.emailVerified ? STATUS_ACTIVE : STATUS_UNVERIFIED,
                 newIsAdmin,
                 newIsOwner,
                 newUsername != null ? newUsername : this.username,
-                newCategory != null && !newCategory.isEmpty() ? newCategory : this.category,
+                newCategory != null && !newCategory.isEmpty() ? normalizeCategory(newCategory) : this.category,
+                newPwd,
                 newBio != null ? newBio : this.bio,
                 newDob != null ? newDob : this.dob,
                 newPhone != null ? newPhone : this.phone,
+                newAppVersion != null && !newAppVersion.isEmpty() ? newAppVersion : this.appVersion,
                 this.createdAt,
                 syncTime,
                 syncTime,
@@ -190,9 +293,11 @@ public final class EveUserProfile {
             obj.put("isOwner", isOwner);
             obj.put("username", username);
             obj.put("category", category);
+            obj.put("pwd", pwd == null ? JSONObject.NULL : pwd);
             obj.put("bio", bio);
             obj.put("dob", dob);
             obj.put("phone", phone);
+            obj.put("appVersion", appVersion);
             obj.put("createdAt", createdAt);
             obj.put("updatedAt", updatedAt);
             obj.put("lastLoginAt", lastLoginAt);
@@ -212,6 +317,10 @@ public final class EveUserProfile {
             if (uid.isEmpty()) {
                 return null;
             }
+            Boolean pwdVal = null;
+            if (obj.has("pwd") && !obj.isNull("pwd")) {
+                pwdVal = obj.optBoolean("pwd", false);
+            }
             return new EveUserProfile(
                     uid,
                     obj.optString("eveId", ""),
@@ -224,10 +333,12 @@ public final class EveUserProfile {
                     obj.optBoolean("isAdmin", false),
                     obj.optBoolean("isOwner", false),
                     obj.optString("username", ""),
-                    obj.optString("category", "General"),
+                    obj.optString("category", "Not set"),
+                    pwdVal,
                     obj.optString("bio", ""),
                     obj.optString("dob", ""),
                     obj.optString("phone", ""),
+                    obj.optString("appVersion", ""),
                     obj.optLong("createdAt", 0L),
                     obj.optLong("updatedAt", 0L),
                     obj.optLong("lastLoginAt", 0L),

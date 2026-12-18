@@ -350,6 +350,7 @@ public class ApplicationLoader extends Application {
                 }
             }
         };
+        org.telegram.ui.eve.auth.EvePresenceManager.getInstance().attach(); // EVE-SHIM
         if (BuildConfig.DEBUG_VERSION) {
             new ANRDetector(FileLog::dumpANR);
         }

@@ -315,7 +315,7 @@ test("PUT /api/users/profile updates username and phone with validation and uniq
   assert.equal(profBody.data.username, "unique_nick_99");
   assert.equal(profBody.data.phone, "+91 98765 43210");
   assert.equal(profBody.data.dob, "15/03/2004");
-  assert.equal(profBody.data.category, "OBC");
+  assert.equal(profBody.data.category, "OBC (NCL)");
 });
 
 test("privacy guard: phone is never returned except on own profile", async () => {

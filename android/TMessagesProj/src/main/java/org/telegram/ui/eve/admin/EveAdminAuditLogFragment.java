@@ -86,6 +86,10 @@ public class EveAdminAuditLogFragment extends BaseFragment {
     private String errorText = "";
     private String searchQuery = "";
     @Nullable
+    private final String targetUserId;
+    @Nullable
+    private final String targetUserLabel;
+    @Nullable
     private String selectedCategory = null;
     @Nullable
     private String selectedAdminEmail = null;
@@ -100,7 +104,17 @@ public class EveAdminAuditLogFragment extends BaseFragment {
     }
 
     public EveAdminAuditLogFragment(boolean configChangesOnly) {
+        this(configChangesOnly, null, null);
+    }
+
+    public EveAdminAuditLogFragment(@Nullable String targetUserId, @Nullable String targetUserLabel) {
+        this(false, targetUserId, targetUserLabel);
+    }
+
+    private EveAdminAuditLogFragment(boolean configChangesOnly, @Nullable String targetUserId, @Nullable String targetUserLabel) {
         this.configChangesOnly = configChangesOnly;
+        this.targetUserId = targetUserId != null && !targetUserId.trim().isEmpty() ? targetUserId.trim() : null;
+        this.targetUserLabel = targetUserLabel != null && !targetUserLabel.trim().isEmpty() ? targetUserLabel.trim() : this.targetUserId;
         if (configChangesOnly) {
             this.selectedCategory = CAT_CONFIG;
         }
@@ -323,7 +337,7 @@ public class EveAdminAuditLogFragment extends BaseFragment {
                     EveErrorReporter.report("EveAdminAuditLogFragment", "fetchAdminMe partial failure", t);
                 }
             }
-            repo.postSuccess(cb, repo.fetchAuditLogs(token, 100));
+            repo.postSuccess(cb, repo.fetchAuditLogs(token, 100, targetUserId));
         });
     }
 
@@ -360,20 +374,23 @@ public class EveAdminAuditLogFragment extends BaseFragment {
 
     private void updateHeader() {
         if (simpleActionBar == null) return;
-        if (selectedCategory != null) {
+        if (targetUserId != null && selectedCategory == null) {
+            simpleActionBar.setTitle("Student Audit Log");
+        } else if (selectedCategory != null) {
             simpleActionBar.setTitle(categoryTitle(selectedCategory));
         } else {
             simpleActionBar.setTitle("Audit Log");
         }
         String adminPart = !TextUtils.isEmpty(selectedAdminEmail) ? (" • " + formatActorName(selectedAdminEmail)) : "";
+        String userPart = !TextUtils.isEmpty(targetUserLabel) ? (targetUserLabel + " • ") : "";
         if (!errorText.isEmpty() && entries.isEmpty()) {
             simpleActionBar.setSubtitle("Unable to load");
         } else if (!searchQuery.isEmpty()) {
-            simpleActionBar.setSubtitle(filteredEntries.size() + " matching" + adminPart);
+            simpleActionBar.setSubtitle(userPart + filteredEntries.size() + " matching" + adminPart);
         } else if (configChangesOnly || CAT_CONFIG.equals(selectedCategory)) {
-            simpleActionBar.setSubtitle(filteredEntries.size() + (filteredEntries.size() == 1 ? " edit" : " edits") + adminPart);
-        } else if (selectedCategory != null || !TextUtils.isEmpty(selectedAdminEmail)) {
-            simpleActionBar.setSubtitle(filteredEntries.size() + " entries" + adminPart);
+            simpleActionBar.setSubtitle(userPart + filteredEntries.size() + (filteredEntries.size() == 1 ? " edit" : " edits") + adminPart);
+        } else if (selectedCategory != null || !TextUtils.isEmpty(selectedAdminEmail) || targetUserId != null) {
+            simpleActionBar.setSubtitle(userPart + filteredEntries.size() + " entries" + adminPart);
         } else {
             simpleActionBar.setSubtitle(entries.size() + " recent entries");
         }
@@ -400,7 +417,7 @@ public class EveAdminAuditLogFragment extends BaseFragment {
     }
 
     private boolean isShowingCategoriesHome() {
-        return selectedCategory == null && searchQuery.isEmpty() && TextUtils.isEmpty(selectedAdminEmail);
+        return selectedCategory == null && searchQuery.isEmpty() && TextUtils.isEmpty(selectedAdminEmail) && TextUtils.isEmpty(targetUserId);
     }
 
     private void showAdminActorFilterPicker() {

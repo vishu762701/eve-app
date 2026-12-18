@@ -12,7 +12,12 @@ Multi-placement (`home`/`popup`/`exam`), GIF/Video/Sticker Wish/Countdown engine
 - Live Worker: https://eve-backend.anyqueairdrop.workers.dev.
 
 ## B. Recent Phases
-- **Pack 3: Banners, Promotions & Festival Wishes Engine** (current `main` batch):
+- **Pack 4: Students Directory, Live Presence, Bulk Engine & Student 360** (current `main` batch):
+  - Backend (`0057`, `adminUsers.ts`, `adminUsersBulk.ts`, `auth.ts`, `attempts.ts`): `180s` presence lease, Rajasthan+India categories w/ separate nullable `pwd`, masked phone + audit-logged reveal.
+  - Keyset pagination (`last_active`, `online_first`, `newest`, `name`), indexed prefix search, 5 Smart Segments, `<= 1MB` magic-byte DP proxy (no bot tokens), `student_notifications` & ledger history.
+  - Bulk Engine (`<= 100`): Dry-Run preview (`previewId`), atomic `db.batch()` (`<= 100` params/stmt) + guaranteed notifications, `<= 40`/chunk FCM push w/ diagnostics, 10m safe Ledger Undo.
+  - Android (`EvePresenceManager`, `EveAdminStudentsFragment`, `EveAdminStudentDetailFragment`, `EveAdminAuditLogFragment`): 2m heartbeat, 15s presence poll, PinnedTabs, Filter sheet, Detail 360 & tests.
+- **Pack 3: Banners, Promotions & Festival Wishes Engine** (prior `main` batch):
   - Backend (`0056`, `banners.ts`, `sync.ts`): 3 placements, 3 kinds, magic bytes, soft-delete/restore, no-store kill switches, IST stats.
   - Admin UI (`EveAdminBannersFragment`, `Editor`, `Crop`): `"Banners & Promotions"`, 5 tabs, kill switches, drag-reorder, locked crop/GIF bypass.
   - Student UI (`EveBannerCardRenderer`, `Carousel`, `PopupController`, `ExamTests`/`SubExams`): dynamic sizes, GIF/video fallback, popup guardrails.
