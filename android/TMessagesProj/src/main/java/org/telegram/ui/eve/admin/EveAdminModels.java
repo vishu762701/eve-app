@@ -3060,53 +3060,12 @@ public final class EveAdminModels {
                 List<String> maintenanceAvatarPool,
                 String maintenanceTimerStyle) {
             this(minSupportedVersionCode, latestVersionCode, updateUrl, updateMessage, maintenanceMode,
-                    maintenanceMessage, maintenanceEta, maintenanceStartedAt, maintenanceStartAt, maintenanceEndAt,
-                    maintenanceBannerType, maintenanceAdminBypass, defaultPublishMode, announcementChannelName,
-                    announcementChannelAvatarUrl, announcementChannelAvatarEmoji, officialTelegramChannelUsername,
-                    officialTelegramSupportUsername, aiProvider, aiModel, aiThinkingLevel,
-                    aiTimeoutMs, configuredSecrets, updatedAt, updatedBy, leaderboardTheme,
-                    maintenanceAvatarUrl, maintenanceAvatarEmoji, maintenanceAvatarPool, maintenanceTimerStyle, true);
-        }
-
-        public AppConfigModel(
-                int minSupportedVersionCode,
-                int latestVersionCode,
-                String updateUrl,
-                String updateMessage,
-                boolean maintenanceMode,
-                String maintenanceMessage,
-                String maintenanceEta,
-                long maintenanceStartedAt,
-                long maintenanceStartAt,
-                long maintenanceEndAt,
-                String maintenanceBannerType,
-                boolean maintenanceAdminBypass,
-                String defaultPublishMode,
-                String announcementChannelName,
-                String announcementChannelAvatarUrl,
-                String announcementChannelAvatarEmoji,
-                String officialTelegramChannelUsername,
-                String officialTelegramSupportUsername,
-                String aiProvider,
-                String aiModel,
-                String aiThinkingLevel,
-                int aiTimeoutMs,
-                Map<String, Boolean> configuredSecrets,
-                long updatedAt,
-                String updatedBy,
-                org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme leaderboardTheme,
-                String maintenanceAvatarUrl,
-                String maintenanceAvatarEmoji,
-                List<String> maintenanceAvatarPool,
-                String maintenanceTimerStyle,
-                boolean showLeaderboardRankDelta) {
-            this(minSupportedVersionCode, latestVersionCode, updateUrl, updateMessage, maintenanceMode,
                     maintenanceMessage, maintenanceEta, 0L, maintenanceStartAt, maintenanceEndAt,
                     maintenanceBannerType, maintenanceAdminBypass, defaultPublishMode, announcementChannelName,
                     announcementChannelAvatarUrl, announcementChannelAvatarEmoji, officialTelegramChannelUsername,
                     officialTelegramSupportUsername, aiProvider, aiModel, aiThinkingLevel,
                     aiTimeoutMs, configuredSecrets, updatedAt, updatedBy, leaderboardTheme,
-                    maintenanceAvatarUrl, maintenanceAvatarEmoji, maintenanceAvatarPool, maintenanceTimerStyle);
+                    maintenanceAvatarUrl, maintenanceAvatarEmoji, maintenanceAvatarPool, maintenanceTimerStyle, true);
         }
 
         public AppConfigModel(

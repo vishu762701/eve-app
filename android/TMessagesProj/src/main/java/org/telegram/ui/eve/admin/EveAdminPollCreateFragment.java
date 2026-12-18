@@ -28,6 +28,7 @@ import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.CheckBox2;
 import org.telegram.ui.Components.EditTextEmoji;
 import org.telegram.ui.Components.IconBackgroundColors;
+import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.SizeNotifierFrameLayout;
@@ -535,17 +536,17 @@ public class EveAdminPollCreateFragment extends BaseFragment {
     }
 
     private void pickTargetExam() {
-        List<EveAdminModels.AdminExamItem> cached = repo.getCachedExams();
-        if (!cached.isEmpty()) {
-            showExamSelectionDialog(cached);
+        EveAdminRepository.ExamsCatalogData cachedCatalog = repo.getCachedExamsCatalog();
+        if (cachedCatalog != null && !cachedCatalog.exams.isEmpty()) {
+            showExamSelectionDialog(cachedCatalog.exams);
             return;
         }
-        EveAdminRepository.ResultCallback<List<EveAdminModels.AdminExamItem>> cb =
-                new EveAdminRepository.ResultCallback<List<EveAdminModels.AdminExamItem>>() {
+        EveAdminRepository.ResultCallback<EveAdminRepository.ExamsCatalogData> cb =
+                new EveAdminRepository.ResultCallback<EveAdminRepository.ExamsCatalogData>() {
                     @Override
-                    public void onSuccess(List<EveAdminModels.AdminExamItem> data) {
+                    public void onSuccess(EveAdminRepository.ExamsCatalogData data) {
                         if (destroyed) return;
-                        showExamSelectionDialog(data != null ? data : java.util.Collections.emptyList());
+                        showExamSelectionDialog(data != null ? data.exams : java.util.Collections.emptyList());
                     }
 
                     @Override
@@ -555,7 +556,7 @@ public class EveAdminPollCreateFragment extends BaseFragment {
                                 .createErrorBulletin(message != null ? message : "Unable to load exams.").show();
                     }
                 };
-        repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.fetchExams(token)));
+        repo.loadExamsCatalogAsync(cb);
     }
 
     private void showExamSelectionDialog(List<EveAdminModels.AdminExamItem> exams) {

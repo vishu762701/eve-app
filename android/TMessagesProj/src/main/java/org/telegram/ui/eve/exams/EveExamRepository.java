@@ -1571,7 +1571,7 @@ public final class EveExamRepository {
     }
 
     private static String normalizeLeaderboardPeriod(@Nullable String period) {
-        String p = period != null ? period.trim().toLowerCase(Locale.US) : "";
+        String p = period != null ? period.trim().toLowerCase(java.util.Locale.US) : "";
         if ("weekly".equals(p) || "7d".equals(p)) return "weekly";
         if ("monthly".equals(p) || "30d".equals(p)) return "monthly";
         return "all_time";

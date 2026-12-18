@@ -796,8 +796,8 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                     animSpec.isAnimationEnabled() ? "Turn OFF Animated DP" : "Turn ON Animated DP",
                     () -> {
                         boolean nextEnabled = !animSpec.isAnimationEnabled();
-                        String nextPlayback = nextEnabled ? animSpec.playbackMode : "off";
-                        saveChannelAvatarPlayback(EveAnimatedEmojiHelper.withPlaybackMode(chAvatarEmoji, nextPlayback));
+                        String nextPlayback = nextEnabled ? EveAnimatedEmojiHelper.PLAYBACK_LOOP : EveAnimatedEmojiHelper.PLAYBACK_OFF;
+                        saveChannelAvatarPlayback(EveAnimatedEmojiHelper.withAvatarPlaybackMode(chAvatarEmoji, nextPlayback));
                     });
             if (animSpec.isAnimationEnabled()) {
                 opts.add(R.drawable.msg_recent,
@@ -1561,17 +1561,17 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
     }
 
     private void pickTargetExamForComposer(ExamPickCallback callback) {
-        List<EveAdminModels.AdminExamItem> cached = repo.getCachedExams();
-        if (!cached.isEmpty()) {
-            showComposerExamDialog(cached, callback);
+        EveAdminRepository.ExamsCatalogData cachedCatalog = repo.getCachedExamsCatalog();
+        if (cachedCatalog != null && !cachedCatalog.exams.isEmpty()) {
+            showComposerExamDialog(cachedCatalog.exams, callback);
             return;
         }
-        EveAdminRepository.ResultCallback<List<EveAdminModels.AdminExamItem>> cb =
-                new EveAdminRepository.ResultCallback<List<EveAdminModels.AdminExamItem>>() {
+        EveAdminRepository.ResultCallback<EveAdminRepository.ExamsCatalogData> cb =
+                new EveAdminRepository.ResultCallback<EveAdminRepository.ExamsCatalogData>() {
                     @Override
-                    public void onSuccess(List<EveAdminModels.AdminExamItem> data) {
+                    public void onSuccess(EveAdminRepository.ExamsCatalogData data) {
                         if (destroyed) return;
-                        showComposerExamDialog(data != null ? data : Collections.emptyList(), callback);
+                        showComposerExamDialog(data != null ? data.exams : Collections.emptyList(), callback);
                     }
 
                     @Override
@@ -1581,7 +1581,7 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                                 .createErrorBulletin(message != null ? message : "Unable to load exams.").show();
                     }
                 };
-        repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.fetchExams(token)));
+        repo.loadExamsCatalogAsync(cb);
     }
 
     private void showComposerExamDialog(List<EveAdminModels.AdminExamItem> exams, ExamPickCallback callback) {
