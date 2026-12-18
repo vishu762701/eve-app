@@ -240,12 +240,17 @@ public class EvePack5BTest {
         fillItems.invoke(detail, syllabusItems, null);
         assertTrue(syllabusItems.stream().anyMatch(u -> u.id == EveAdminExamDetailFragment.ID_SYLLABUS));
 
-        // Settings tab has Setup Checklist, no duplicate ID_CHANGE_AVATAR (95) or top-level ID_ANIMATE_DP (93)
+        // Tests tab shows Setup Checklist when incomplete
+        tabField.setInt(detail, EveAdminExamDetailFragment.TAB_TESTS);
+        ArrayList<UItem> testsItems = new ArrayList<>();
+        fillItems.invoke(detail, testsItems, null);
+        assertTrue(testsItems.stream().anyMatch(u -> u.id == EveAdminExamDetailFragment.ID_SETUP_READINESS));
+
+        // Settings tab has Health card and no duplicate ID_CHANGE_AVATAR (95) or top-level ID_ANIMATE_DP (93)
         tabField.setInt(detail, EveAdminExamDetailFragment.TAB_SETTINGS);
         ArrayList<UItem> settingsItems = new ArrayList<>();
         fillItems.invoke(detail, settingsItems, null);
         assertFalse(settingsItems.stream().anyMatch(u -> u.id == 95 || u.id == 93 || u.id == 94));
-        assertTrue(settingsItems.stream().anyMatch(u -> u.id == EveAdminExamDetailFragment.ID_SETUP_READINESS));
         assertTrue(settingsItems.stream().anyMatch(u -> u.id == EveAdminExamDetailFragment.ID_HEALTH_CARD));
         assertFalse(settingsItems.stream().anyMatch(u ->
                 (u.text != null && u.text.toString().contains("Apply DP to All Mock Tests"))
@@ -271,11 +276,11 @@ public class EvePack5BTest {
         loadingField.setAccessible(true);
         loadingField.setBoolean(analyticsFrag, false);
 
-        @SuppressWarnings("unchecked")
-        List<EveAdminModels.ExamAnalyticsItem> list = (List<EveAdminModels.ExamAnalyticsItem>)
-                getField(analyticsFrag, "analytics");
-        list.clear();
-        list.add(childItem);
+        Field analyticsField = EveAdminExamAnalyticsFragment.class.getDeclaredField("analytics");
+        analyticsField.setAccessible(true);
+        List<EveAdminModels.ExamAnalyticsItem> mutableList = new ArrayList<>();
+        mutableList.add(childItem);
+        analyticsField.set(analyticsFrag, mutableList);
 
         ArrayList<UItem> leafItems = new ArrayList<>();
         Method fillItems = EveAdminExamAnalyticsFragment.class.getDeclaredMethod("fillItems", ArrayList.class, org.telegram.ui.Components.UniversalAdapter.class);
@@ -287,7 +292,7 @@ public class EvePack5BTest {
                 u.text != null && u.text.toString().contains("Exam Breakdown")));
 
         // Multiple child items (parent container scope) shows Exam Breakdown
-        list.add(new EveAdminModels.ExamAnalyticsItem(
+        mutableList.add(new EveAdminModels.ExamAnalyticsItem(
                 "ras-p2", "Paper 2", "PSC", "ras", "RAS", 4, 2, 50.0, 70.0, 50.0, "medium"));
         ArrayList<UItem> parentItems = new ArrayList<>();
         fillItems.invoke(analyticsFrag, parentItems, null);
@@ -331,17 +336,18 @@ public class EvePack5BTest {
         CharSequence sub = reviewFrag.getSimpleActionBar() != null ? reviewFrag.getSimpleActionBar().getSubtitle() : "";
         assertFalse(sub != null && sub.toString().toLowerCase().contains("gen errors"));
 
-        Field allTestsField = EveAdminGeneratedTestsReviewFragment.class.getDeclaredField("allTests");
-        allTestsField.setAccessible(true);
-        allTestsField.set(reviewFrag, Arrays.asList(pendingClean, approvedLive, rejectedTest));
+        @SuppressWarnings("unchecked")
+        List<EveAdminModels.AdminGeneratedTestItem> pendingList =
+                (List<EveAdminModels.AdminGeneratedTestItem>) getField(reviewFrag, "pendingTests");
+        pendingList.add(pendingClean);
 
         Field loadingField = EveAdminGeneratedTestsReviewFragment.class.getDeclaredField("loading");
         loadingField.setAccessible(true);
         loadingField.setBoolean(reviewFrag, false);
 
-        Method rebuildPartitions = EveAdminGeneratedTestsReviewFragment.class.getDeclaredMethod("rebuildPartitions");
-        rebuildPartitions.setAccessible(true);
-        rebuildPartitions.invoke(reviewFrag);
+        Method applyFilter = EveAdminGeneratedTestsReviewFragment.class.getDeclaredMethod("applyFilter");
+        applyFilter.setAccessible(true);
+        applyFilter.invoke(reviewFrag);
 
         ArrayList<UItem> pendingItems = new ArrayList<>();
         Method fillItems = EveAdminGeneratedTestsReviewFragment.class.getDeclaredMethod("fillItems", ArrayList.class, org.telegram.ui.Components.UniversalAdapter.class);
