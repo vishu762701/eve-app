@@ -16,7 +16,7 @@ import {
   evaluateAttemptRational,
   resolveCanonicalMarkingRules,
 } from "../util/examScoring";
-import { isUserPremium } from "./premium";
+import { getPremiumAccess } from "../services/premiumAccess";
 
 export const attemptRoutes = new Hono<{ Bindings: Env; Variables: { user: AuthUser } }>();
 
@@ -117,7 +117,8 @@ async function evaluateStudentAttemptAllowance(
       remainingBeforeSubmit: Number.MAX_SAFE_INTEGER,
     };
   }
-  const isPremium = await isUserPremium(db, uid);
+  const premiumAccess = await getPremiumAccess(db, uid, sourceExamId, "attempt");
+  const isPremium = premiumAccess.hasAccess;
   if (isPremium) {
     return {
       isPremium: true,

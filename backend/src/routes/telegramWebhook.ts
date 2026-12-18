@@ -498,10 +498,6 @@ telegramWebhookRoutes.post("/", async (c) => {
         alertText = "Order already approved";
       } else {
         const now = Date.now();
-        await db
-          .prepare("UPDATE premium_orders SET status = 'SUCCESS', provider_payment_id = ?, paid_at = ? WHERE id = ?")
-          .bind(`TG_ADMIN_${now}`, now, orderId)
-          .run();
         await activateUserPremium(
           db,
           order.user_id,

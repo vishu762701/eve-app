@@ -57,9 +57,11 @@ export function getStudentMaintenanceRoutePolicy(
     return "ALLOW";
   }
 
-  // 3. Explicitly ALLOW: Payment webhooks, order status verification, and entitlement status
+  // 3. Explicitly ALLOW: Payment webhooks, Play RTDN/verify, order status verification, and entitlement status
   if (
     path === "/api/premium/webhook" ||
+    path === "/api/premium/play/rtdn" ||
+    path === "/api/premium/play/verify" ||
     path === "/api/premium/status" ||
     /^\/api\/premium\/orders\/[^/]+\/status$/.test(path)
   ) {
@@ -283,6 +285,7 @@ export async function authMiddleware(c: Context<{ Bindings: Env; Variables: { us
     path === "/api/floating-link" ||
     (path === "/api/premium/plan" && method === "GET") ||
     path === "/api/premium/webhook" ||
+    (path === "/api/premium/play/rtdn" && method === "POST") ||
     (path === "/api/telegram/webhook" && method === "POST") ||
     (path === "/admin-miniapp" && method === "GET") ||
     path.startsWith("/api/telegram/miniapp/") ||

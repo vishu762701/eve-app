@@ -10,8 +10,12 @@ export interface Env {
   EVE_MCP_SECRET?: string;           // Dedicated Cloudflare secret for /mcp remote MCP server
   FIREBASE_WEB_API_KEY?: string;     // Optional Firebase Web API key for /oauth/authorize sign-in UI
   MCP_OAUTH_CSRF_SECRET?: string;    // Optional dedicated HMAC secret for OAuth consent CSRF tokens
-  PREMIUM_WEBHOOK_SECRET?: string;   // Cloudflare Worker secret; required to accept payments
+  PREMIUM_WEBHOOK_SECRET?: string;   // Cloudflare Worker secret; required to accept legacy webhooks
   PREMIUM_SANDBOX_ENABLED?: string; // Explicit "true" only on isolated admin test environments
+  PREMIUM_CHECKOUT_MODE?: string;    // Optional override ("play_billing" default | "legacy_upi")
+  GOOGLE_PLAY_SERVICE_ACCOUNT_JSON?: string; // Google Play Developer API service account JSON
+  GOOGLE_PLAY_PACKAGE_NAME?: string; // Android package name (default: com.eve.app)
+  GOOGLE_PLAY_RTDN_TOKEN?: string;   // Shared Pub/Sub push verification token for Play RTDN
   TELEGRAM_BOT_TOKEN?: string;      // Cloudflare Worker secret for Telegram Media Vault & emoji import
   TELEGRAM_MEDIA_CHANNEL_ID?: string; // Cloudflare Worker secret: private Telegram storage channel ID
   TELEGRAM_OWNER_ID?: string;        // Comma-separated Telegram numeric user IDs allowed to control Bot/Mini App
@@ -473,6 +477,15 @@ export interface PremiumOrderRow {
   expires_at: number;
   paid_at: number;
   metadata_json: string;
+  amount_paise?: number;
+  original_amount_paise?: number;
+  discount_paise?: number;
+  coupon_code?: string;
+  plan_snapshot_json?: string;
+  google_play_product_id?: string;
+  purchase_token_hash?: string;
+  provider_event_id?: string;
+  is_test?: number;
 }
 
 export interface PremiumEntitlementRow {
@@ -488,6 +501,71 @@ export interface PremiumEntitlementRow {
   source: string;
   created_at: number;
   updated_at: number;
+}
+
+export interface PremiumPlanRow {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  price_paise: number;
+  compare_at_price_paise: number | null;
+  price_inr: number;
+  currency: string;
+  duration_days: number;
+  is_lifetime: number;
+  valid_until: number | null;
+  scope_type: "GLOBAL" | "EXAM";
+  scope_exam_id: string;
+  google_play_product_id: string;
+  google_play_base_plan_id: string;
+  badge_text: string;
+  benefits_json: string;
+  sort_order: number;
+  is_active: number;
+  is_archived: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface PremiumEntitlementGrantRow {
+  id: string;
+  user_id: string;
+  plan_id: string;
+  plan_name: string;
+  scope_type: "GLOBAL" | "EXAM";
+  scope_exam_id: string;
+  starts_at: number;
+  expires_at: number | null;
+  is_lifetime: number;
+  status: "ACTIVE" | "EXPIRED" | "REVOKED" | "REFUNDED";
+  source: string;
+  order_id: string;
+  purchase_token_hash: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface PremiumSettlementRow {
+  id: string;
+  order_id: string;
+  provider: "PLAY_BILLING" | "ADMIN_GRANT" | "LEGACY_WEBHOOK";
+  provider_payment_id: string;
+  purchase_token_hash: string;
+  settled_at: number;
+  settled_by: string;
+}
+
+export interface PremiumPaymentEventRow {
+  id: string;
+  order_id: string;
+  provider: string;
+  provider_event_id: string;
+  event_type: string;
+  status_from: string;
+  status_to: string;
+  payload_json: string;
+  created_at: number;
 }
 
 export interface QuestionReportRow {

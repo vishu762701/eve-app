@@ -1693,14 +1693,18 @@ telegramMiniAppApi.post("/users/:id/premium/revoke", async (c) => {
   const user = c.get("user");
   const id = c.req.param("id");
   const db = c.env.DB;
-  const upd = db.prepare("UPDATE premium_entitlements SET status = 'REVOKED', updated_at = ? WHERE user_id = ?").bind(Date.now(), id);
+  const now = Date.now();
+  const upd = db.prepare("UPDATE premium_entitlements SET status = 'REVOKED', updated_at = ? WHERE user_id = ?").bind(now, id);
+  const updGrants = db
+    .prepare("UPDATE premium_entitlement_grants SET status = 'REVOKED', updated_at = ? WHERE user_id = ? AND status = 'ACTIVE'")
+    .bind(now, id);
   const { stmt } = prepareAdminAuditLog(db, user, {
     actionType: "PREMIUM_REVOKED",
     description: `Revoked Premium from '${id}' via Mini App`,
     targetType: "user",
     targetId: id,
   });
-  await runBatch(db, [upd, stmt]);
+  await runBatch(db, [upd, updGrants, stmt]);
   return c.json({ success: true });
 });
 
@@ -1738,7 +1742,6 @@ telegramMiniAppApi.post("/orders/:id/approve", async (c) => {
   if (!order) return c.json({ success: false, error: "Order not found" }, 404);
   if (order.status !== "SUCCESS" && order.status !== "PAID") {
     const now = Date.now();
-    await db.prepare("UPDATE premium_orders SET status = 'SUCCESS', provider_payment_id = ?, paid_at = ? WHERE id = ?").bind(`MINIAPP_${now}`, now, orderId).run();
     await activateUserPremium(db, order.user_id, order.plan_id, order.plan_name, order.id, `MINIAPP_${now}`, order.duration_days, Boolean(order.is_lifetime), "TELEGRAM_MINIAPP_APPROVAL", {
       user,
       options: {

@@ -4,9 +4,12 @@
 
 import { Hono } from "hono";
 import { requirePermission } from "../../middleware/authMiddleware";
-import { PremiumEntitlementRow, PremiumOrderRow } from "../../types";
+import { prepareDerivedGlobalCacheStatement, toGrantSummary } from "../../services/premiumAccess";
+import { revokeOrderGrant } from "../../services/premiumSettlement";
+import { PremiumEntitlementGrantRow, PremiumEntitlementRow, PremiumOrderRow } from "../../types";
 import { prepareAdminAuditLog, runBatch } from "../../util/auditLog";
 import { dispatchUserNotificationPush } from "../../util/fcmPush";
+import { maskPhoneNumber, normalizePhoneDigits } from "../../util/studentProfile";
 import { activateUserPremium, getPremiumConfig } from "../premium";
 import { AdminAppEnv, adminError } from "./common";
 
@@ -288,16 +291,50 @@ adminPremiumRoutes.post("/premium/orders/clear-test", requirePermission("manage_
   const db = c.env.DB;
   const user = c.get("user");
 
-  const rawBody = await c.req.json().catch(() => ({} as Record<string, unknown>));
+  const rawText = await c.req.text().catch(() => "");
+  let rawBody: Record<string, unknown> = {};
+  if (rawText.trim().length > 0) {
+    try {
+      const parsed = JSON.parse(rawText);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return adminError(c, 400, "INVALID_REQUEST", "Provide a valid JSON object");
+      }
+      rawBody = parsed as Record<string, unknown>;
+    } catch {
+      return adminError(c, 400, "INVALID_JSON", "Provide a valid JSON object");
+    }
+  }
+
   const dryRunQuery = String(c.req.query("dryRun") || "").trim().toLowerCase();
   const dryRun =
     dryRunQuery === "true" ||
     dryRunQuery === "1" ||
-    (rawBody !== null && typeof rawBody === "object" && (rawBody as any).dryRun === true);
+    rawBody.dryRun === true;
 
-  // Never match by status alone: real customer UPI/QR orders in CREATED/PENDING/EXPIRED/FAILED must be preserved.
+  if (!dryRun) {
+    const confirmQuery = String(c.req.query("confirm") || "").trim().toLowerCase();
+    if (confirmQuery === "false" || confirmQuery === "0") {
+      return adminError(
+        c,
+        400,
+        "CONFIRMATION_REQUIRED",
+        "Explicit confirmation (confirm: true) is required to delete test orders"
+      );
+    }
+    if (rawText.trim().length > 0 && rawBody.confirm !== true) {
+      return adminError(
+        c,
+        400,
+        "CONFIRMATION_REQUIRED",
+        "Explicit confirmation (confirm: true) is required to delete test orders"
+      );
+    }
+  }
+
+  // Never match by status alone: real customer UPI/QR/Play orders must be preserved.
   const whereClause =
-    "LOWER(COALESCE(payment_method, '')) = 'sandbox' " +
+    "COALESCE(is_test, 0) = 1 " +
+    "OR LOWER(COALESCE(payment_method, '')) = 'sandbox' " +
     "OR UPPER(id) LIKE 'SANDBOX\\_%' ESCAPE '\\' " +
     "OR UPPER(id) LIKE 'TEST\\_%' ESCAPE '\\' " +
     "OR LOWER(COALESCE(provider_order_id, '')) LIKE 'sandbox%' " +
@@ -435,28 +472,157 @@ adminPremiumRoutes.get("/premium/transactions", requirePermission("manage_premiu
   });
 });
 
-// GET /api/admin/premium/users - List premium users
+// Helper: resolve student user by UID, email, public_id, eve_id, username, or phone
+async function resolveTargetStudentId(
+  db: D1Database,
+  rawIdentifier: string
+): Promise<{ uid: string; email: string } | null> {
+  const clean = rawIdentifier.trim();
+  if (!clean) return null;
+
+  if (clean.startsWith("pub_")) {
+    try {
+      const pubRow = await db
+        .prepare("SELECT user_id FROM leaderboard_public_ids WHERE public_id = ? LIMIT 1")
+        .bind(clean)
+        .first<{ user_id?: string }>();
+      if (pubRow?.user_id) {
+        const u = await db
+          .prepare("SELECT id, email FROM users WHERE id = ? LIMIT 1")
+          .bind(pubRow.user_id)
+          .first<{ id: string; email?: string }>();
+        if (u) return { uid: u.id, email: u.email || "" };
+      }
+    } catch {}
+  }
+
+  if (clean.includes("@") && !clean.startsWith("@")) {
+    const u = await db
+      .prepare("SELECT id, email FROM users WHERE LOWER(email) = LOWER(?) LIMIT 1")
+      .bind(clean)
+      .first<{ id: string; email?: string }>();
+    if (u) return { uid: u.id, email: u.email || "" };
+    return null;
+  }
+
+  const byId = await db
+    .prepare("SELECT id, email FROM users WHERE id = ? LIMIT 1")
+    .bind(clean)
+    .first<{ id: string; email?: string }>();
+  if (byId) return { uid: byId.id, email: byId.email || "" };
+
+  try {
+    const handle = clean.startsWith("@") ? clean.slice(1).trim() : clean;
+    const byProfile = await db
+      .prepare(
+        `SELECT id, email FROM users
+         WHERE LOWER(COALESCE(eve_id, '')) = LOWER(?)
+            OR LOWER(COALESCE(username, '')) = LOWER(?)
+            OR LOWER(COALESCE(telegram_username, '')) = LOWER(?)
+         LIMIT 1`
+      )
+      .bind(clean, handle, handle)
+      .first<{ id: string; email?: string }>();
+    if (byProfile) return { uid: byProfile.id, email: byProfile.email || "" };
+  } catch {}
+
+  const digits = normalizePhoneDigits(clean);
+  if (digits.length >= 6) {
+    try {
+      const byPhone = await db
+        .prepare("SELECT id, email FROM users WHERE phone_digits = ? LIMIT 1")
+        .bind(digits)
+        .first<{ id: string; email?: string }>();
+      if (byPhone) return { uid: byPhone.id, email: byPhone.email || "" };
+    } catch {}
+  }
+
+  return null;
+}
+
+// GET /api/admin/premium/users - List premium users (enriched with Pack 4 profile fields & multi-grant summaries)
 adminPremiumRoutes.get("/premium/users", requirePermission("manage_premium"), async (c) => {
   const db = c.env.DB;
   const now = Date.now();
 
-  const { results } = await db
-    .prepare(
-      `SELECT pe.*, u.email as user_email, u.display_name
-       FROM premium_entitlements pe
-       LEFT JOIN users u ON pe.user_id = u.id
-       ORDER BY pe.updated_at DESC LIMIT 200`
-    )
-    .all<any>();
+  const [colsRes, tablesRes] = await Promise.all([
+    db.prepare("PRAGMA table_info(users)").all<{ name: string }>().catch(() => ({ results: [] as { name: string }[] })),
+    db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all<{ name: string }>().catch(() => ({ results: [] as { name: string }[] })),
+  ]);
+  const uCols = new Set((colsRes.results || []).map((r) => String(r?.name || "").toLowerCase()));
+  const tables = new Set((tablesRes.results || []).map((r) => String(r?.name || "").toLowerCase()));
 
-  const list = (results || []).map((r) => {
+  const hasPubIds = tables.has("leaderboard_public_ids");
+  const hasGrantsTable = tables.has("premium_entitlement_grants");
+
+  const userSelectFields = [
+    "u.email AS user_email",
+    "u.display_name",
+    uCols.has("phone") ? "u.phone AS user_phone" : "'' AS user_phone",
+    uCols.has("eve_id") ? "u.eve_id AS user_eve_id" : "'' AS user_eve_id",
+    uCols.has("username") ? "u.username AS user_username" : "'' AS user_username",
+    uCols.has("telegram_username") ? "u.telegram_username AS user_tg_username" : "'' AS user_tg_username",
+    uCols.has("photo_url") ? "u.photo_url AS user_photo_url" : "'' AS user_photo_url",
+    hasPubIds ? "lpi.public_id AS user_public_id" : "'' AS user_public_id",
+  ].join(", ");
+  const pubJoin = hasPubIds ? "LEFT JOIN leaderboard_public_ids lpi ON lpi.user_id = pe.user_id" : "";
+
+  const [{ results: legacyRows }, grantsRes] = await Promise.all([
+    db
+      .prepare(
+        `SELECT pe.*, ${userSelectFields}
+         FROM premium_entitlements pe
+         LEFT JOIN users u ON pe.user_id = u.id
+         ${pubJoin}
+         ORDER BY pe.updated_at DESC LIMIT 200`
+      )
+      .all<any>(),
+    hasGrantsTable
+      ? db
+          .prepare(
+            `SELECT peg.*, ${userSelectFields.replace(/pe\.user_id/g, "peg.user_id")}
+             FROM premium_entitlement_grants peg
+             LEFT JOIN users u ON peg.user_id = u.id
+             ${hasPubIds ? "LEFT JOIN leaderboard_public_ids lpi ON lpi.user_id = peg.user_id" : ""}
+             ORDER BY peg.updated_at DESC LIMIT 400`
+          )
+          .all<any>()
+          .catch(() => ({ results: [] as any[] }))
+      : Promise.resolve({ results: [] as any[] }),
+  ]);
+
+  const grantsByUser = new Map<string, any[]>();
+  const userMetaByUser = new Map<string, any>();
+  for (const g of grantsRes.results || []) {
+    const uid = String(g.user_id || "");
+    if (!uid) continue;
+    if (!grantsByUser.has(uid)) grantsByUser.set(uid, []);
+    grantsByUser.get(uid)!.push(toGrantSummary(g as PremiumEntitlementGrantRow, now));
+    if (!userMetaByUser.has(uid)) userMetaByUser.set(uid, g);
+  }
+
+  const seenUsers = new Set<string>();
+  const list: any[] = [];
+
+  for (const r of legacyRows || []) {
+    const uid = String(r.user_id || "");
+    seenUsers.add(uid);
     const isExpired = r.is_lifetime === 0 && r.expires_at !== null && r.expires_at <= now;
-    return {
-      userId: r.user_id,
+    const masked = maskPhoneNumber(r.user_phone);
+    list.push({
+      userId: uid,
       email: r.user_email || "",
       displayName: r.display_name || "Student",
+      maskedPhone: masked.maskedPhone,
+      hasPhone: masked.hasPhone,
+      eveId: r.user_eve_id || "",
+      publicId: r.user_public_id || "",
+      username: r.user_tg_username || r.user_username || "",
+      photoUrl: r.user_photo_url || "",
       planId: r.plan_id,
       planName: r.plan_name,
+      scopeType: "GLOBAL",
+      scopeExamId: "",
       paymentOrderId: r.payment_order_id,
       providerPaymentId: r.payment_provider_id,
       activatedAt: r.activated_at,
@@ -466,22 +632,75 @@ adminPremiumRoutes.get("/premium/users", requirePermission("manage_premium"), as
       source: r.source,
       createdAt: r.created_at,
       updatedAt: r.updated_at,
-    };
-  });
+      grants: grantsByUser.get(uid) || [],
+    });
+  }
 
-  return c.json({ success: true, data: list });
+  // Also include exam-only grant holders who have no row in premium_entitlements
+  for (const [uid, userGrants] of grantsByUser.entries()) {
+    if (seenUsers.has(uid) || userGrants.length === 0) continue;
+    const meta = userMetaByUser.get(uid) || {};
+    const rep = userGrants[0];
+    const masked = maskPhoneNumber(meta.user_phone);
+    list.push({
+      userId: uid,
+      email: meta.user_email || "",
+      displayName: meta.display_name || "Student",
+      maskedPhone: masked.maskedPhone,
+      hasPhone: masked.hasPhone,
+      eveId: meta.user_eve_id || "",
+      publicId: meta.user_public_id || "",
+      username: meta.user_tg_username || meta.user_username || "",
+      photoUrl: meta.user_photo_url || "",
+      planId: rep.planId,
+      planName: rep.planName,
+      scopeType: rep.scopeType,
+      scopeExamId: rep.scopeExamId,
+      paymentOrderId: rep.orderId,
+      providerPaymentId: rep.source,
+      activatedAt: rep.startsAt,
+      expiresAt: rep.expiresAt,
+      isLifetime: rep.isLifetime,
+      status: rep.status,
+      source: rep.source,
+      createdAt: rep.createdAt,
+      updatedAt: rep.updatedAt,
+      grants: userGrants,
+    });
+  }
+
+  return c.json({ success: true, data: list.slice(0, 200) });
 });
 
-// POST /api/admin/premium/users/grant - Manually grant Premium (marked ADMIN_GRANTED)
+// POST /api/admin/premium/users/grant - Manually grant Premium (marked ADMIN_GRANTED, supports GLOBAL or EXAM scope)
 adminPremiumRoutes.post("/premium/users/grant", requirePermission("manage_premium"), async (c) => {
   const db = c.env.DB;
   const user = c.get("user");
   const body = await c.req.json().catch(() => ({}));
-  const userIdOrEmail = String(body.userIdOrEmail || body.userId || "").trim();
+  const userIdOrEmail = String(body.userIdOrEmail || body.userId || body.identifier || "").trim();
   const isLifetime = Boolean(body.isLifetime);
+  const rawScopeType = String(body.scopeType || "GLOBAL").trim().toUpperCase();
+  const scopeType: "GLOBAL" | "EXAM" = rawScopeType === "EXAM" ? "EXAM" : "GLOBAL";
+  const scopeExamId = scopeType === "EXAM" ? String(body.scopeExamId || "").trim() : "";
 
   if (!userIdOrEmail) {
     return adminError(c, 400, "USER_REQUIRED", "userId or email is required");
+  }
+  if (rawScopeType !== "GLOBAL" && rawScopeType !== "EXAM") {
+    return adminError(c, 400, "INVALID_SCOPE_TYPE", "scopeType must be GLOBAL or EXAM");
+  }
+  if (scopeType === "EXAM") {
+    if (!scopeExamId) {
+      return adminError(c, 400, "EXAM_ID_REQUIRED", "scopeExamId is required when scopeType is EXAM");
+    }
+    const examExists = await db
+      .prepare("SELECT id FROM exams WHERE id = ? LIMIT 1")
+      .bind(scopeExamId)
+      .first<{ id: string }>()
+      .catch(() => null);
+    if (!examExists) {
+      return adminError(c, 404, "EXAM_NOT_FOUND", `Exam '${scopeExamId}' not found`);
+    }
   }
 
   let planName = typeof body.planName === "string" ? body.planName.trim() : "Admin Premium Access";
@@ -513,26 +732,19 @@ adminPremiumRoutes.post("/premium/users/grant", requirePermission("manage_premiu
     durationDays = parsedDays;
   }
 
-  let targetUid = userIdOrEmail;
-  if (userIdOrEmail.includes("@")) {
-    const userRow = await db.prepare("SELECT id FROM users WHERE LOWER(email) = LOWER(?)").bind(userIdOrEmail).first<{ id: string }>();
-    if (!userRow) {
-      return adminError(c, 404, "USER_NOT_FOUND", `User with email ${userIdOrEmail} not found`);
-    }
-    targetUid = userRow.id;
-  } else {
-    const userRow = await db.prepare("SELECT id FROM users WHERE id = ?").bind(targetUid).first<{ id: string }>();
-    if (!userRow) {
-      return adminError(c, 404, "USER_NOT_FOUND", `User '${targetUid}' not found`);
-    }
+  const resolvedUser = await resolveTargetStudentId(db, userIdOrEmail);
+  if (!resolvedUser) {
+    return adminError(c, 404, "USER_NOT_FOUND", `User '${userIdOrEmail}' not found`);
   }
+  const targetUid = resolvedUser.uid;
+  const orderId = `ADMIN_${Date.now()}_${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
 
   const entitlement = await activateUserPremium(
     db,
     targetUid,
-    "admin_grant",
+    typeof body.planId === "string" && body.planId.trim() ? body.planId.trim() : "admin_grant",
     planName,
-    `ADMIN_${Date.now()}`,
+    orderId,
     user.email || "admin",
     durationDays,
     isLifetime,
@@ -541,12 +753,13 @@ adminPremiumRoutes.post("/premium/users/grant", requirePermission("manage_premiu
       user,
       options: {
         actionType: "PREMIUM_GRANTED",
-        description: `Granted ${isLifetime ? "Lifetime" : `${durationDays}d`} premium to user '${targetUid}'`,
+        description: `Granted ${isLifetime ? "Lifetime" : `${durationDays}d`} ${scopeType}${scopeExamId ? `:${scopeExamId}` : ""} premium to user '${targetUid}'`,
         targetType: "user",
         targetId: targetUid,
-        metadata: { planName, durationDays, isLifetime },
+        metadata: { planName, durationDays, isLifetime, scopeType, ...(scopeExamId ? { scopeExamId } : {}) },
       },
-    }
+    },
+    { scopeType, scopeExamId }
   );
 
   await maybeSendStudentPremiumNotification(
@@ -561,7 +774,7 @@ adminPremiumRoutes.post("/premium/users/grant", requirePermission("manage_premiu
     body
   );
 
-  return c.json({ success: true, data: entitlement });
+  return c.json({ success: true, data: { ...entitlement, scopeType, scopeExamId, orderId } });
 });
 
 // POST /api/admin/premium/users/extend - Extend existing Premium expiry (idempotent via requestId)
@@ -634,6 +847,24 @@ adminPremiumRoutes.post("/premium/users/extend", requirePermission("manage_premi
 
   const batch: D1PreparedStatement[] = [updateStmt, auditStmt];
   try {
+    const latestGlobalGrant = await db
+      .prepare(
+        `SELECT id FROM premium_entitlement_grants
+         WHERE user_id = ? AND scope_type = 'GLOBAL'
+         ORDER BY COALESCE(expires_at, 0) DESC, updated_at DESC LIMIT 1`
+      )
+      .bind(userId)
+      .first<{ id: string }>()
+      .catch(() => null);
+    if (latestGlobalGrant?.id) {
+      batch.push(
+        db
+          .prepare("UPDATE premium_entitlement_grants SET expires_at = ?, status = 'ACTIVE', updated_at = ? WHERE id = ?")
+          .bind(newExpiresAt, now, latestGlobalGrant.id)
+      );
+    }
+  } catch {}
+  try {
     const hasEventTable = await db
       .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'premium_entitlement_events'")
       .bind()
@@ -694,31 +925,76 @@ adminPremiumRoutes.post("/premium/users/extend", requirePermission("manage_premi
   return c.json({ success: true, data: { userId, expiresAt: newExpiresAt, deduplicated: false } });
 });
 
-// POST /api/admin/premium/users/revoke - Revoke Premium
+// POST /api/admin/premium/users/revoke - Revoke Premium (supports targeted grantId/orderId or full user revoke)
 adminPremiumRoutes.post("/premium/users/revoke", requirePermission("manage_premium"), async (c) => {
   const db = c.env.DB;
   const user = c.get("user");
   const body = await c.req.json().catch(() => ({}));
   const userId = String(body.userId || "").trim();
+  const grantId = String(body.grantId || "").trim();
+  const orderId = String(body.orderId || "").trim();
   const reason = typeof body.reason === "string" ? body.reason.trim().slice(0, 240) : "";
 
-  if (!userId) {
+  if (!userId && !grantId && !orderId) {
     return adminError(c, 400, "USER_ID_REQUIRED", "userId is required");
+  }
+
+  const now = Date.now();
+
+  // Isolated single-grant / single-order revocation path
+  if (grantId || orderId) {
+    const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
+      actionType: "PREMIUM_REVOKED",
+      description: `Revoked grant '${grantId || orderId}'` + (reason ? ` (${reason})` : ""),
+      targetType: "user",
+      targetId: userId || grantId || orderId,
+      metadata: { ...(grantId ? { grantId } : {}), ...(orderId ? { orderId } : {}), ...(reason ? { reason } : {}) },
+    });
+    const res = await revokeOrderGrant(
+      db,
+      { grantId: grantId || undefined, orderId: orderId || undefined },
+      reason || "Revoked by admin",
+      user.email || "admin",
+      {
+        grantStatus: "REVOKED",
+        markOrderRefunded: false,
+        provider: "ADMIN_GRANT",
+        eventType: "ADMIN_GRANT_REVOKED",
+        extraStatements: [auditStmt],
+        now,
+      }
+    );
+    if (res.notFound) {
+      return adminError(c, 404, "ENTITLEMENT_NOT_FOUND", "Target grant or order not found");
+    }
+    if (res.userId) {
+      await maybeSendStudentPremiumNotification(
+        c.env,
+        db,
+        res.userId,
+        "premium_revoked",
+        "Premium Access Updated",
+        reason ? `Your Premium access was revoked: ${reason}` : "Your Premium subscription was revoked by an administrator.",
+        body
+      );
+    }
+    return c.json({ success: true, data: { userId: res.userId || userId, grantId: res.grantId, status: "REVOKED" } });
   }
 
   const existing = await db
     .prepare("SELECT * FROM premium_entitlements WHERE user_id = ?")
     .bind(userId)
     .first<PremiumEntitlementRow>();
+  const existingGrants = await db
+    .prepare("SELECT * FROM premium_entitlement_grants WHERE user_id = ?")
+    .bind(userId)
+    .all<PremiumEntitlementGrantRow>()
+    .then((r) => r.results || [])
+    .catch(() => []);
 
-  if (!existing) {
+  if (!existing && existingGrants.length === 0) {
     return adminError(c, 404, "ENTITLEMENT_NOT_FOUND", "User has no existing premium entitlement");
   }
-
-  const now = Date.now();
-  const revokeStmt = db
-    .prepare("UPDATE premium_entitlements SET status = 'REVOKED', updated_at = ? WHERE user_id = ?")
-    .bind(now, userId);
 
   const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
     actionType: "PREMIUM_REVOKED",
@@ -728,13 +1004,36 @@ adminPremiumRoutes.post("/premium/users/revoke", requirePermission("manage_premi
     metadata: reason ? { reason } : {},
   });
 
-  const batch: D1PreparedStatement[] = [revokeStmt, auditStmt];
+  const batch: D1PreparedStatement[] = [auditStmt];
+  if (existing) {
+    batch.unshift(
+      db.prepare("UPDATE premium_entitlements SET status = 'REVOKED', updated_at = ? WHERE user_id = ?").bind(now, userId)
+    );
+  }
+  if (existingGrants.length > 0) {
+    batch.unshift(
+      db
+        .prepare("UPDATE premium_entitlement_grants SET status = 'REVOKED', updated_at = ? WHERE user_id = ? AND status = 'ACTIVE'")
+        .bind(now, userId)
+    );
+  } else {
+    // Keep derived cache statement happy if only grants existed
+    const updatedGrants = existingGrants.map((g) => ({ ...g, status: "REVOKED" as const, updated_at: now }));
+    const derived = prepareDerivedGlobalCacheStatement(db, userId, updatedGrants, now);
+    if (derived) batch.push(derived);
+  }
+
   try {
     const hasEventTable = await db
       .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'premium_entitlement_events'")
       .bind()
       .first();
     if (hasEventTable) {
+      const refName = existing?.plan_name || existingGrants[0]?.plan_name || "Premium Pro";
+      const refExp = Number(existing?.expires_at || existingGrants[0]?.expires_at || 0);
+      const refLife = existing?.is_lifetime ?? existingGrants[0]?.is_lifetime ? 1 : 0;
+      const wasActive =
+        existing?.status === "ACTIVE" || existingGrants.some((g) => g.status === "ACTIVE") ? 1 : 0;
       batch.push(
         db
           .prepare(
@@ -748,14 +1047,14 @@ adminPremiumRoutes.post("/premium/users/revoke", requirePermission("manage_premi
           .bind(
             crypto.randomUUID(),
             userId,
-            existing.plan_name || "Premium Pro",
-            existing.status === "ACTIVE" ? 1 : 0,
-            existing.plan_name || "",
-            Number(existing.expires_at || 0),
-            existing.is_lifetime ? 1 : 0,
-            existing.plan_name || "",
-            Number(existing.expires_at || 0),
-            existing.is_lifetime ? 1 : 0,
+            refName,
+            wasActive,
+            refName,
+            refExp,
+            refLife,
+            refName,
+            refExp,
+            refLife,
             user.uid || "",
             user.email || "admin",
             reason || "Revoked by admin",

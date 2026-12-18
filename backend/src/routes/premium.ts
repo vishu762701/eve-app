@@ -1,14 +1,40 @@
 // ============================================================================
-// Automated Premium Purchase & Payment Verification Routes
+// Automated Premium Purchase, Google Play Billing & Verification Routes
 // ============================================================================
 
 import { Hono } from "hono";
-import { getAdminPermissions, isOwnerEmail } from "../auth";
+import {
+  defaultPlayBillingProvider,
+  getConfiguredPlayPackageName,
+  PaymentProvider,
+  sha256Hex,
+  timingSafeEqualStrings,
+} from "../services/playBillingProvider";
+import {
+  getAdminOrOwnerPremiumAccess,
+  getPremiumAccess,
+  getStudentPremiumStatusPayload,
+  isUserPremium,
+} from "../services/premiumAccess";
+import {
+  GrantSource,
+  revokeOrderGrant,
+  settlePremiumOrder,
+  SettlementProvider,
+} from "../services/premiumSettlement";
 import { alertNewUpiOrder } from "../services/telegramAdminAlerts";
-import { AuthUser, Env, PremiumConfigRow, PremiumEntitlementRow, PremiumOrderRow } from "../types";
+import {
+  AuthUser,
+  Env,
+  PremiumConfigRow,
+  PremiumEntitlementGrantRow,
+  PremiumEntitlementRow,
+  PremiumOrderRow,
+  PremiumPlanRow,
+} from "../types";
 import { AuditActionOptions, prepareAdminAuditLog } from "../util/auditLog";
 
-export const premiumRoutes = new Hono<{ Bindings: Env; Variables: { user: AuthUser } }>();
+export { getAdminOrOwnerPremiumAccess, getPremiumAccess, isUserPremium };
 
 const DEFAULT_CONFIG: PremiumConfigRow = {
   id: "default",
@@ -22,7 +48,7 @@ const DEFAULT_CONFIG: PremiumConfigRow = {
   benefits_json: JSON.stringify([
     "Access to all eligible tests",
     "Unlimited eligible reattempts",
-    "No normal 3-attempt restriction while Premium is active"
+    "No normal 3-attempt restriction while Premium is active",
   ]),
   qr_enabled: 1,
   upi_enabled: 1,
@@ -31,7 +57,7 @@ const DEFAULT_CONFIG: PremiumConfigRow = {
   merchant_name: "Eve Mock Test",
   webhook_secret: "", // retired: never trust a database or client default for payment authorization
   updated_at: 0,
-  updated_by: "admin"
+  updated_by: "admin",
 };
 
 /**
@@ -44,46 +70,17 @@ export function premiumWebhookSecret(env: Env): string | null {
   return secret;
 }
 
+export function resolveCheckoutMode(env: Pick<Env, "PREMIUM_CHECKOUT_MODE">): "play_billing" | "legacy_upi" {
+  const raw = String(env.PREMIUM_CHECKOUT_MODE || "").trim().toLowerCase();
+  return raw === "legacy_upi" ? "legacy_upi" : "play_billing";
+}
+
 export async function getPremiumConfig(db: D1Database): Promise<PremiumConfigRow> {
   try {
     const row = await db.prepare("SELECT * FROM premium_config WHERE id = 'default'").first<PremiumConfigRow>();
     if (row) return row;
   } catch (_e) {}
   return DEFAULT_CONFIG;
-}
-
-export async function isUserPremium(db: D1Database, uid: string): Promise<boolean> {
-  if (!uid) return false;
-  try {
-    const row = await db
-      .prepare("SELECT is_lifetime, expires_at, status FROM premium_entitlements WHERE user_id = ?")
-      .bind(uid)
-      .first<{ is_lifetime: number; expires_at: number | null; status: string }>();
-
-    if (!row || row.status !== "ACTIVE") return false;
-    if (row.is_lifetime === 1) return true;
-    if (row.expires_at !== null && row.expires_at > Date.now()) return true;
-  } catch (_e) {}
-  return false;
-}
-
-export async function getAdminOrOwnerPremiumAccess(
-  db: D1Database,
-  user?: Pick<AuthUser, "email" | "isAdmin"> | null,
-  env?: Pick<Env, "OWNER_EMAILS"> | null
-): Promise<{ isPrivileged: boolean; isOwner: boolean }> {
-  const email = user?.email ? user.email.trim().toLowerCase() : "";
-  if (!email) {
-    return { isPrivileged: false, isOwner: false };
-  }
-  const perms = await getAdminPermissions(db, email, env).catch(() => null);
-  if (perms) {
-    return { isPrivileged: true, isOwner: perms.isOwner };
-  }
-  if (user?.isAdmin) {
-    return { isPrivileged: true, isOwner: isOwnerEmail(email, env) };
-  }
-  return { isPrivileged: false, isOwner: false };
 }
 
 export async function activateUserPremium(
@@ -96,115 +93,67 @@ export async function activateUserPremium(
   durationDays: number,
   isLifetime: boolean,
   source: string = "PAYMENT",
-  adminAudit?: { user: AuthUser; options: AuditActionOptions }
+  adminAudit?: { user: AuthUser; options: AuditActionOptions },
+  scopeOptions?: { scopeType?: "GLOBAL" | "EXAM"; scopeExamId?: string }
 ): Promise<PremiumEntitlementRow> {
   const now = Date.now();
+  const normalizedSource = String(source || "PAYMENT").toUpperCase();
+  const grantSource: GrantSource =
+    normalizedSource === "PLAY_BILLING"
+      ? "PLAY_BILLING"
+      : normalizedSource === "PAYMENT"
+      ? "PAYMENT"
+      : normalizedSource === "TRIAL"
+      ? "TRIAL"
+      : "ADMIN_GRANTED";
+  const provider: SettlementProvider =
+    grantSource === "PLAY_BILLING"
+      ? "PLAY_BILLING"
+      : grantSource === "PAYMENT"
+      ? "LEGACY_WEBHOOK"
+      : "ADMIN_GRANT";
 
-  const existing = await db
-    .prepare("SELECT * FROM premium_entitlements WHERE user_id = ?")
-    .bind(userId)
-    .first<PremiumEntitlementRow>();
-
-  let newIsLifetime = isLifetime ? 1 : 0;
-  let newExpiresAt: number | null = null;
-
-  if (newIsLifetime) {
-    newExpiresAt = null;
-  } else if (existing && existing.status === "ACTIVE" && existing.is_lifetime === 1) {
-    newIsLifetime = 1;
-    newExpiresAt = null;
-  } else if (existing && existing.status === "ACTIVE" && existing.expires_at && existing.expires_at > now) {
-    // Current active entitlement: add new duration to existing expiry
-    newExpiresAt = existing.expires_at + durationDays * 86400000;
-  } else {
-    // Expired or new: start from now
-    newExpiresAt = now + durationDays * 86400000;
-  }
-
-  const entitlementStmt = db
-    .prepare(
-      `INSERT INTO premium_entitlements (
-         user_id, plan_id, plan_name, payment_order_id, payment_provider_id,
-         activated_at, expires_at, is_lifetime, status, source, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?)
-       ON CONFLICT(user_id) DO UPDATE SET
-         plan_id = excluded.plan_id,
-         plan_name = excluded.plan_name,
-         payment_order_id = excluded.payment_order_id,
-         payment_provider_id = excluded.payment_provider_id,
-         activated_at = excluded.activated_at,
-         expires_at = excluded.expires_at,
-         is_lifetime = excluded.is_lifetime,
-         status = 'ACTIVE',
-         source = excluded.source,
-         updated_at = excluded.updated_at`
-    )
-    .bind(
-      userId,
-      planId,
-      planName,
-      paymentOrderId,
-      providerPaymentId,
-      now,
-      newExpiresAt,
-      newIsLifetime,
-      source,
-      now,
-      now
-    );
-
-  let eventStmt: D1PreparedStatement | null = null;
-  try {
-    const hasEventTable = await db
-      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'premium_entitlement_events'")
-      .bind()
-      .first();
-    if (hasEventTable) {
-      const actionKind = source === "PAYMENT" ? "purchase" : existing && existing.status === "ACTIVE" ? "extend" : "grant";
-      eventStmt = db
-        .prepare(
-          `INSERT INTO premium_entitlement_events (
-             id, user_id, action, plan_name, duration_days, is_lifetime,
-             previous_is_premium, previous_plan_name, previous_expires_at, previous_lifetime,
-             new_is_premium, new_plan_name, new_expires_at, new_lifetime,
-             batch_id, actor_uid, actor_email, reason, created_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, NULL, ?, ?, ?, ?)`
-        )
-        .bind(
-          crypto.randomUUID(),
-          userId,
-          actionKind,
-          planName,
-          durationDays,
-          newIsLifetime,
-          existing && existing.status === "ACTIVE" ? 1 : 0,
-          existing?.plan_name || "",
-          Number(existing?.expires_at || 0),
-          existing?.is_lifetime ? 1 : 0,
-          planName,
-          Number(newExpiresAt || 0),
-          newIsLifetime,
-          adminAudit?.user?.uid || "",
-          adminAudit?.user?.email || (source === "PAYMENT" ? "razorpay" : ""),
-          adminAudit?.options?.description || source,
-          now
-        );
-    }
-  } catch {
-    eventStmt = null;
-  }
-
-  // Payment webhooks keep their existing activation path. Admin-granted
-  // entitlements commit only if the server-owned action log also commits.
+  const extraStatements: D1PreparedStatement[] = [];
   if (adminAudit) {
     const { stmt: auditStmt } = prepareAdminAuditLog(db, adminAudit.user, adminAudit.options);
-    const stmts = eventStmt ? [entitlementStmt, eventStmt, auditStmt] : [entitlementStmt, auditStmt];
-    await db.batch(stmts);
-  } else if (eventStmt) {
-    await db.batch([entitlementStmt, eventStmt]);
-  } else {
-    await entitlementStmt.run();
+    extraStatements.push(auditStmt);
   }
+
+  const settlement = await settlePremiumOrder(db, {
+    orderId: paymentOrderId,
+    userId,
+    planId: planId || "default",
+    planName: planName || "Premium Pro",
+    scopeType: scopeOptions?.scopeType === "EXAM" ? "EXAM" : "GLOBAL",
+    scopeExamId: scopeOptions?.scopeType === "EXAM" ? String(scopeOptions.scopeExamId || "").trim() : "",
+    durationDays,
+    isLifetime,
+    amount: 0,
+    amountPaise: 0,
+    currency: "INR",
+    paymentMethod: provider === "ADMIN_GRANT" ? "admin_grant" : "legacy",
+    provider,
+    providerOrderId: paymentOrderId,
+    providerPaymentId,
+    settlementPaymentId: provider === "LEGACY_WEBHOOK" ? providerPaymentId : "",
+    grantSource,
+    settledBy: adminAudit?.user?.email || (provider === "LEGACY_WEBHOOK" ? "legacy_webhook" : "system"),
+    legacySourceOverride: source,
+    legacyProviderIdOverride: providerPaymentId,
+    extraStatements,
+    now,
+  });
+
+  if (settlement.legacyEntitlement) {
+    return settlement.legacyEntitlement;
+  }
+
+  const fallbackRow = await db
+    .prepare("SELECT * FROM premium_entitlements WHERE user_id = ?")
+    .bind(userId)
+    .first<PremiumEntitlementRow>()
+    .catch(() => null);
+  if (fallbackRow) return fallbackRow;
 
   return {
     user_id: userId,
@@ -213,268 +162,14 @@ export async function activateUserPremium(
     payment_order_id: paymentOrderId,
     payment_provider_id: providerPaymentId,
     activated_at: now,
-    expires_at: newExpiresAt,
-    is_lifetime: newIsLifetime,
+    expires_at: isLifetime ? null : now + durationDays * 86400000,
+    is_lifetime: isLifetime ? 1 : 0,
     status: "ACTIVE",
     source,
-    created_at: existing ? existing.created_at : now,
-    updated_at: now
+    created_at: now,
+    updated_at: now,
   };
 }
-
-// GET /api/premium/plan - Public/Student plan details and payment methods
-premiumRoutes.get("/plan", async (c) => {
-  const db = c.env.DB;
-  const config = await getPremiumConfig(db);
-
-  let benefits: string[] = [];
-  try {
-    benefits = JSON.parse(config.benefits_json);
-  } catch (_e) {
-    benefits = [
-      "Access to all eligible tests",
-      "Unlimited eligible reattempts",
-      "No normal 3-attempt restriction while Premium is active"
-    ];
-  }
-
-  const paymentReady = Boolean(premiumWebhookSecret(c.env));
-  const paymentMethods: string[] = [];
-  if (paymentReady && config.is_enabled && config.qr_enabled) paymentMethods.push("qr");
-  if (paymentReady && config.is_enabled && config.upi_enabled) paymentMethods.push("upi");
-
-  return c.json({
-    success: true,
-    data: {
-      isEnabled: Boolean(config.is_enabled) && paymentReady,
-      planId: config.id,
-      planName: config.plan_name,
-      priceInr: config.price_inr,
-      currency: config.currency,
-      durationDays: config.duration_days,
-      isLifetime: Boolean(config.is_lifetime),
-      description: config.description,
-      benefits,
-      paymentMethods,
-      qrEnabled: Boolean(config.qr_enabled),
-      upiEnabled: Boolean(config.upi_enabled),
-      sessionExpiryMinutes: config.session_expiry_minutes
-    }
-  });
-});
-
-// GET /api/premium/status - Authenticated student's current Premium entitlement status
-premiumRoutes.get("/status", async (c) => {
-  const user = c.get("user");
-  if (!user || !user.uid) {
-    return c.json({ success: false, error: "Unauthorized" }, 401);
-  }
-
-  const db = c.env.DB;
-  const now = Date.now();
-
-  try {
-    const adminAccess = await getAdminOrOwnerPremiumAccess(db, user, c.env);
-    if (adminAccess.isPrivileged) {
-      return c.json({
-        success: true,
-        data: {
-          isPremium: true,
-          status: "ACTIVE",
-          planName: adminAccess.isOwner ? "EVE Owner Access" : "EVE Admin Access",
-          activatedAt: 0,
-          expiresAt: null,
-          isLifetime: true,
-          source: adminAccess.isOwner ? "OWNER" : "ADMIN"
-        }
-      });
-    }
-
-    const row = await db
-      .prepare("SELECT * FROM premium_entitlements WHERE user_id = ?")
-      .bind(user.uid)
-      .first<PremiumEntitlementRow>();
-
-    if (!row) {
-      return c.json({
-        success: true,
-        data: {
-          isPremium: false,
-          status: "NONE",
-          planName: "",
-          activatedAt: 0,
-          expiresAt: null,
-          isLifetime: false,
-          source: ""
-        }
-      });
-    }
-
-    const isExpired = row.is_lifetime === 0 && row.expires_at !== null && row.expires_at <= now;
-    const isPremium = row.status === "ACTIVE" && !isExpired;
-
-    return c.json({
-      success: true,
-      data: {
-        isPremium,
-        status: isExpired ? "EXPIRED" : row.status,
-        planName: row.plan_name,
-        activatedAt: row.activated_at,
-        expiresAt: row.expires_at,
-        isLifetime: Boolean(row.is_lifetime),
-        source: row.source
-      }
-    });
-  } catch (err: any) {
-    return c.json({ success: false, error: err.message }, 500);
-  }
-});
-
-// POST /api/premium/orders/create - Create payment order with backend-controlled session expiry
-premiumRoutes.post("/orders/create", async (c) => {
-  const user = c.get("user");
-  if (!user || !user.uid) {
-    return c.json({ success: false, error: "Unauthorized" }, 401);
-  }
-
-  const db = c.env.DB;
-  const body = await c.req.json().catch(() => ({}));
-  const paymentMethod = String(body.paymentMethod || "qr").toLowerCase().trim();
-
-  const config = await getPremiumConfig(db);
-  if (!config.is_enabled) {
-    return c.json({ success: false, error: "Premium purchases are currently disabled." }, 403);
-  }
-  if (!premiumWebhookSecret(c.env)) {
-    return c.json({ success: false, error: "Premium payments are temporarily unavailable." }, 503);
-  }
-
-  if (paymentMethod === "qr" && !config.qr_enabled) {
-    return c.json({ success: false, error: "QR payment method is disabled." }, 400);
-  }
-  if (paymentMethod === "upi" && !config.upi_enabled) {
-    return c.json({ success: false, error: "UPI payment method is disabled." }, 400);
-  }
-  if (paymentMethod !== "qr" && paymentMethod !== "upi") {
-    return c.json({ success: false, error: "Unsupported payment method." }, 400);
-  }
-
-  const now = Date.now();
-  const sessionDurationMs = (config.session_expiry_minutes || 10) * 60 * 1000;
-  const expiresAt = now + sessionDurationMs;
-
-  const randomSuffix = Math.random().toString(36).substring(2, 8).toUpperCase();
-  const orderId = `ORD_${now}_${randomSuffix}`;
-
-  // Generate UPI URI with merchant details and exact order reference
-  const vpa = config.merchant_vpa || "evemocktest@upi";
-  const merchantName = encodeURIComponent(config.merchant_name || "Eve Mock Test");
-  const note = encodeURIComponent(`Eve Premium ${orderId}`);
-  const upiUri = `upi://pay?pa=${vpa}&pn=${merchantName}&am=${config.price_inr}&tr=${orderId}&tn=${note}&cu=INR`;
-
-  await db
-    .prepare(
-      `INSERT INTO premium_orders (
-         id, user_id, user_email, plan_id, plan_name, amount, currency,
-         duration_days, is_lifetime, payment_method, provider_order_id,
-         status, created_at, expires_at, paid_at, metadata_json
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CREATED', ?, ?, 0, ?)`
-    )
-    .bind(
-      orderId,
-      user.uid,
-      user.email || "",
-      config.id,
-      config.plan_name,
-      config.price_inr,
-      config.currency,
-      config.duration_days,
-      config.is_lifetime,
-      paymentMethod,
-      orderId,
-      now,
-      expiresAt,
-      JSON.stringify({ vpa, merchantName: config.merchant_name })
-    )
-    .run();
-
-  alertNewUpiOrder(c, {
-    orderId,
-    userEmail: user.email || "",
-    userId: user.uid,
-    amount: config.price_inr,
-    planName: config.plan_name,
-    paymentMethod,
-  });
-
-  return c.json({
-    success: true,
-    data: {
-      orderId,
-      planName: config.plan_name,
-      amount: config.price_inr,
-      currency: config.currency,
-      durationDays: config.duration_days,
-      isLifetime: Boolean(config.is_lifetime),
-      paymentMethod,
-      createdAt: now,
-      expiresAt,
-      sessionExpiryMinutes: config.session_expiry_minutes,
-      upiUri,
-      qrData: upiUri
-    }
-  });
-});
-
-// GET /api/premium/orders/:orderId/status - Poll/check payment session status
-premiumRoutes.get("/orders/:orderId/status", async (c) => {
-  const user = c.get("user");
-  if (!user || !user.uid) {
-    return c.json({ success: false, error: "Unauthorized" }, 401);
-  }
-
-  const orderId = c.req.param("orderId");
-  const db = c.env.DB;
-  const now = Date.now();
-
-  const order = await db
-    .prepare("SELECT * FROM premium_orders WHERE id = ?")
-    .bind(orderId)
-    .first<PremiumOrderRow>();
-
-  if (!order) {
-    return c.json({ success: false, error: "Order not found" }, 404);
-  }
-
-  // Ensure isolation: user can only check their own order unless admin
-  if (order.user_id !== user.uid && !user.isAdmin) {
-    return c.json({ success: false, error: "Forbidden" }, 403);
-  }
-
-  let status = order.status;
-  if ((status === "CREATED" || status === "PENDING") && order.expires_at <= now) {
-    status = "EXPIRED";
-    await db.prepare("UPDATE premium_orders SET status = 'EXPIRED' WHERE id = ?").bind(orderId).run();
-  }
-
-  const adminAccess = await getAdminOrOwnerPremiumAccess(db, user, c.env);
-  const isPremium = adminAccess.isPrivileged || (await isUserPremium(db, user.uid));
-
-  return c.json({
-    success: true,
-    data: {
-      orderId: order.id,
-      status,
-      amount: order.amount,
-      currency: order.currency,
-      paymentMethod: order.payment_method,
-      createdAt: order.created_at,
-      expiresAt: order.expires_at,
-      paidAt: order.paid_at,
-      isPremium
-    }
-  });
-});
 
 // Helper for HMAC-SHA256 signature verification in Web Crypto
 async function verifyHmacSha256(secret: string, bodyText: string, expectedSignatureHex: string): Promise<boolean> {
@@ -495,73 +190,1006 @@ async function verifyHmacSha256(secret: string, bodyText: string, expectedSignat
   }
 }
 
-// POST /api/premium/webhook - Merchant/Payment Provider Server Webhook Handler
-premiumRoutes.post("/webhook", async (c) => {
-  const secret = premiumWebhookSecret(c.env);
-  if (!secret) {
-    return c.json({ success: false, error: "Payment verification is unavailable." }, 503);
+function decodeBase64Utf8(b64: string): string {
+  const normalized = b64.replace(/-/g, "+").replace(/_/g, "/");
+  const binary = atob(normalized);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
   }
-  const db = c.env.DB;
-  const rawBody = await c.req.text();
-  const signatureHeader = c.req.header("X-Eve-Signature") || c.req.header("X-Webhook-Signature") || "";
+  return new TextDecoder().decode(bytes);
+}
 
-  const isValid = await verifyHmacSha256(secret, rawBody, signatureHeader);
-  if (!isValid) {
-    return c.json({ success: false, error: "Invalid webhook signature" }, 401);
-  }
-
-  let payload: any = {};
+function parseJsonSafe<T = any>(raw: string | undefined | null, fallback: T): T {
+  if (!raw) return fallback;
   try {
-    payload = JSON.parse(rawBody);
-  } catch (_e) {
-    return c.json({ success: false, error: "Invalid JSON payload" }, 400);
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
   }
+}
 
-  const orderId = String(payload.orderId || payload.order_id || "").trim();
-  const providerPaymentId = String(payload.providerPaymentId || payload.payment_id || "").trim();
-  const status = String(payload.status || "").toUpperCase().trim();
-  const amount = Number(payload.amount);
-  const currency = String(payload.currency || "INR").toUpperCase();
+export function createPremiumRoutes(deps?: {
+  playProvider?: PaymentProvider;
+  fetchImpl?: typeof fetch;
+}) {
+  const playProvider = deps?.playProvider ?? defaultPlayBillingProvider;
+  const fetchImpl = deps?.fetchImpl ?? fetch;
 
-  if (!orderId) {
-    return c.json({ success: false, error: "orderId is required" }, 400);
-  }
+  const router = new Hono<{ Bindings: Env; Variables: { user: AuthUser } }>();
 
-  const order = await db
-    .prepare("SELECT * FROM premium_orders WHERE id = ?")
-    .bind(orderId)
-    .first<PremiumOrderRow>();
+  // GET /api/premium/plan - Public/Student plan details, multi-plan catalog, and checkout mode
+  router.get("/plan", async (c) => {
+    const db = c.env.DB;
+    const config = await getPremiumConfig(db);
 
-  if (!order) {
-    return c.json({ success: false, error: "Order not found" }, 404);
-  }
-
-  // Idempotency: If already in target status, return 200 without duplicate action
-  if (order.status === status && status === "SUCCESS") {
-    return c.json({ success: true, message: "Order already verified and processed" });
-  }
-
-  const now = Date.now();
-
-  if (status === "SUCCESS") {
-    // Validate amount & currency strictly: reject if missing, NaN, underpaid, or currency mismatch
-    if (isNaN(amount) || amount < order.amount || currency !== order.currency) {
-      return c.json({ success: false, error: "Payment amount/currency mismatch or missing" }, 400);
+    let benefits: string[] = [];
+    try {
+      benefits = JSON.parse(config.benefits_json);
+    } catch (_e) {
+      benefits = [
+        "Access to all eligible tests",
+        "Unlimited eligible reattempts",
+        "No normal 3-attempt restriction while Premium is active",
+      ];
     }
 
-    const effectiveProviderPaymentId = providerPaymentId || `PAY_${now}_${orderId}`;
-    if (providerPaymentId) {
-      const duplicateSettlement = await db
+    const checkoutMode = resolveCheckoutMode(c.env);
+    const playReady = playProvider.isConfigured(c.env);
+    const legacyReady = Boolean(premiumWebhookSecret(c.env));
+    const paymentReady = checkoutMode === "play_billing" ? playReady : legacyReady;
+
+    const paymentMethods: string[] = [];
+    if (paymentReady && config.is_enabled) {
+      if (checkoutMode === "play_billing") {
+        paymentMethods.push("play_billing");
+      } else {
+        if (config.qr_enabled) paymentMethods.push("qr");
+        if (config.upi_enabled) paymentMethods.push("upi");
+      }
+    }
+
+    let plans: Array<Record<string, unknown>> = [];
+    try {
+      const { results } = await db
         .prepare(
-          `SELECT id FROM premium_orders
-           WHERE id != ?
-             AND provider_payment_id = ?
-             AND UPPER(COALESCE(status, '')) IN ('SUCCESS', 'PAID', 'CAPTURED', 'REFUNDED')
-           LIMIT 1`
+          `SELECT * FROM premium_plans
+           WHERE is_active = 1 AND COALESCE(is_archived, 0) = 0
+           ORDER BY sort_order ASC, created_at ASC`
         )
-        .bind(orderId, providerPaymentId)
-        .first<{ id: string }>();
-      if (duplicateSettlement) {
+        .all<PremiumPlanRow>();
+      plans = (results || []).map((p) => ({
+        id: p.id,
+        slug: p.slug,
+        name: p.name,
+        description: p.description,
+        pricePaise: Number(p.price_paise || p.price_inr * 100),
+        compareAtPricePaise: p.compare_at_price_paise ?? null,
+        priceInr: Number(p.price_inr || Math.round((p.price_paise || 0) / 100)),
+        currency: p.currency || "INR",
+        durationDays: Number(p.duration_days || 30),
+        isLifetime: Boolean(p.is_lifetime),
+        validUntil: p.valid_until ?? null,
+        scopeType: p.scope_type || "GLOBAL",
+        scopeExamId: p.scope_exam_id || "",
+        googlePlayProductId: p.google_play_product_id || "",
+        googlePlayBasePlanId: p.google_play_base_plan_id || "",
+        badgeText: p.badge_text || "",
+        benefits: parseJsonSafe<string[]>(p.benefits_json, []),
+        sortOrder: Number(p.sort_order || 0),
+      }));
+    } catch {
+      plans = [];
+    }
+
+    return c.json({
+      success: true,
+      data: {
+        isEnabled: Boolean(config.is_enabled) && paymentReady,
+        checkoutMode,
+        planId: config.id,
+        planName: config.plan_name,
+        priceInr: config.price_inr,
+        currency: config.currency,
+        durationDays: config.duration_days,
+        isLifetime: Boolean(config.is_lifetime),
+        description: config.description,
+        benefits,
+        paymentMethods,
+        qrEnabled: checkoutMode === "legacy_upi" && Boolean(config.qr_enabled),
+        upiEnabled: checkoutMode === "legacy_upi" && Boolean(config.upi_enabled),
+        sessionExpiryMinutes: config.session_expiry_minutes,
+        plans,
+      },
+    });
+  });
+
+  // GET /api/premium/status - Authenticated student's current Premium entitlement status + multi-grant breakdown
+  router.get("/status", async (c) => {
+    const user = c.get("user");
+    if (!user || !user.uid) {
+      return c.json({ success: false, error: "Unauthorized" }, 401);
+    }
+
+    const db = c.env.DB;
+    const now = Date.now();
+    const examId = (c.req.query("examId") || "").trim() || undefined;
+
+    try {
+      const adminAccess = await getAdminOrOwnerPremiumAccess(db, user, c.env);
+      if (adminAccess.isPrivileged) {
+        return c.json({
+          success: true,
+          data: {
+            isPremium: true,
+            status: "ACTIVE",
+            planName: adminAccess.isOwner ? "EVE Owner Access" : "EVE Admin Access",
+            activatedAt: 0,
+            expiresAt: null,
+            isLifetime: true,
+            source: adminAccess.isOwner ? "OWNER" : "ADMIN",
+            globalActive: true,
+            examActive: Boolean(examId),
+            hasAccess: true,
+            grants: [],
+          },
+        });
+      }
+
+      const [{ legacy, grants }, access] = await Promise.all([
+        getStudentPremiumStatusPayload(db, user.uid, now),
+        getPremiumAccess(db, user.uid, examId, undefined, { now }),
+      ]);
+
+      return c.json({
+        success: true,
+        data: {
+          isPremium: legacy.isPremium,
+          status: legacy.status,
+          planName: legacy.planName,
+          activatedAt: legacy.activatedAt,
+          expiresAt: legacy.expiresAt,
+          isLifetime: legacy.isLifetime,
+          source: legacy.source,
+          globalActive: access.globalActive,
+          ...(examId ? { examActive: access.examActive, hasAccess: access.hasAccess } : {}),
+          grants,
+        },
+      });
+    } catch (err: any) {
+      return c.json({ success: false, error: err.message }, 500);
+    }
+  });
+
+  // POST /api/premium/play/verify - Server-side Google Play Billing purchase verification + atomic settlement
+  router.post("/play/verify", async (c) => {
+    const user = c.get("user");
+    if (!user || !user.uid) {
+      return c.json({ success: false, error: "Unauthorized" }, 401);
+    }
+
+    if (!playProvider.isConfigured(c.env)) {
+      return c.json(
+        { success: false, code: "PLAY_BILLING_UNAVAILABLE", error: "Google Play verification is not configured." },
+        503
+      );
+    }
+
+    const db = c.env.DB;
+    const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return c.json({ success: false, code: "INVALID_REQUEST", error: "JSON object body is required" }, 400);
+    }
+
+    const productId = typeof body.productId === "string" ? body.productId.trim() : "";
+    const purchaseToken = typeof body.purchaseToken === "string" ? body.purchaseToken.trim() : "";
+    const packageName = typeof body.packageName === "string" ? body.packageName.trim() : "";
+    const basePlanId = typeof body.basePlanId === "string" ? body.basePlanId.trim() : "";
+    const requestedPlanId = typeof body.planId === "string" ? body.planId.trim() : "";
+    const requestedKind = typeof body.kind === "string" ? body.kind.trim().toLowerCase() : "";
+
+    if (!productId || !purchaseToken) {
+      return c.json(
+        { success: false, code: "MISSING_PLAY_FIELDS", error: "productId and purchaseToken are required" },
+        400
+      );
+    }
+
+    const configuredPackage = getConfiguredPlayPackageName(c.env);
+    if (packageName && packageName !== configuredPackage) {
+      return c.json(
+        { success: false, code: "PACKAGE_NAME_MISMATCH", error: "Android packageName does not match configuration" },
+        400
+      );
+    }
+
+    // Match against an active, non-archived catalog plan (never trust client price/scope/duration)
+    let plan: PremiumPlanRow | null = null;
+    try {
+      const { results } = await db
+        .prepare(
+          `SELECT * FROM premium_plans
+           WHERE google_play_product_id = ?
+             AND is_active = 1
+             AND COALESCE(is_archived, 0) = 0
+           ORDER BY sort_order ASC, created_at ASC`
+        )
+        .bind(productId)
+        .all<PremiumPlanRow>();
+      const candidates = results || [];
+      if (requestedPlanId) {
+        plan = candidates.find((p) => p.id === requestedPlanId) || null;
+      } else if (basePlanId) {
+        plan = candidates.find((p) => (p.google_play_base_plan_id || "") === basePlanId) || candidates[0] || null;
+      } else {
+        plan = candidates[0] || null;
+      }
+    } catch {
+      plan = null;
+    }
+
+    if (!plan) {
+      return c.json(
+        { success: false, code: "PLAN_NOT_FOUND", error: "No active premium plan matches this Google Play product" },
+        404
+      );
+    }
+
+    const purchaseTokenHash = await sha256Hex(purchaseToken);
+
+    // Pre-check token ownership to reject cross-user replay cleanly before external API call
+    const existingTokenGrant = await db
+      .prepare("SELECT user_id, order_id FROM premium_entitlement_grants WHERE purchase_token_hash = ? LIMIT 1")
+      .bind(purchaseTokenHash)
+      .first<{ user_id: string; order_id: string }>()
+      .catch(() => null);
+    if (existingTokenGrant) {
+      if (existingTokenGrant.user_id !== user.uid) {
+        return c.json(
+          {
+            success: false,
+            code: "DUPLICATE_PROVIDER_PAYMENT",
+            error: "This purchase token has already been claimed by another account",
+          },
+          409
+        );
+      }
+      const statusPayload = await getStudentPremiumStatusPayload(db, user.uid);
+      return c.json({
+        success: true,
+        data: {
+          orderId: existingTokenGrant.order_id,
+          deduplicated: true,
+          entitlementActivated: false,
+          status: statusPayload.legacy,
+          grants: statusPayload.grants,
+        },
+      });
+    }
+
+    const kind: "product" | "subscription" =
+      requestedKind === "subscription" || Boolean(plan.google_play_base_plan_id) ? "subscription" : "product";
+
+    const verification = await playProvider.verifyPurchase(
+      c.env,
+      {
+        productId,
+        purchaseToken,
+        kind,
+        basePlanId: plan.google_play_base_plan_id || basePlanId || undefined,
+      },
+      fetchImpl
+    );
+
+    if (!verification.valid || verification.purchaseState !== "PURCHASED") {
+      const status = verification.httpStatus && verification.httpStatus >= 500 ? 502 : 400;
+      return c.json(
+        {
+          success: false,
+          code: "PLAY_PURCHASE_NOT_COMPLETED",
+          error: verification.error || `Purchase is not active (${verification.purchaseState})`,
+        },
+        status
+      );
+    }
+
+    // Verify obfuscated account binding to authenticated student UID
+    const uidHash = await sha256Hex(user.uid);
+    const boundAccountId = String(verification.obfuscatedExternalAccountId || "").trim();
+    if (!boundAccountId || (boundAccountId !== user.uid && boundAccountId.toLowerCase() !== uidHash.toLowerCase())) {
+      return c.json(
+        {
+          success: false,
+          code: "ACCOUNT_BINDING_MISMATCH",
+          error: "Purchase account binding does not match authenticated user",
+        },
+        403
+      );
+    }
+
+    if (verification.acknowledgementState !== "ACKNOWLEDGED") {
+      const ack = await playProvider.acknowledgePurchase(
+        c.env,
+        { productId, purchaseToken, kind },
+        fetchImpl
+      );
+      if (!ack.acknowledged) {
+        return c.json(
+          {
+            success: false,
+            code: "PLAY_ACKNOWLEDGE_FAILED",
+            error: ack.error || "Could not acknowledge Google Play purchase",
+          },
+          502
+        );
+      }
+    }
+
+    const playOrderId = verification.orderId || `PLAY_${purchaseTokenHash.slice(0, 20)}`;
+    const now = Date.now();
+    const settlement = await settlePremiumOrder(db, {
+      orderId: playOrderId,
+      userId: user.uid,
+      userEmail: user.email || "",
+      planId: plan.id,
+      planName: plan.name,
+      scopeType: plan.scope_type === "EXAM" ? "EXAM" : "GLOBAL",
+      scopeExamId: plan.scope_type === "EXAM" ? plan.scope_exam_id : "",
+      durationDays: Number(plan.duration_days || 30),
+      isLifetime: Boolean(plan.is_lifetime),
+      amount: Number(plan.price_inr || Math.round((plan.price_paise || 0) / 100)),
+      amountPaise: Number(plan.price_paise || plan.price_inr * 100),
+      originalAmountPaise: Number(plan.compare_at_price_paise || plan.price_paise || plan.price_inr * 100),
+      currency: plan.currency || "INR",
+      paymentMethod: "play_billing",
+      provider: "PLAY_BILLING",
+      providerOrderId: playOrderId,
+      providerPaymentId: playOrderId,
+      purchaseTokenHash,
+      googlePlayProductId: productId,
+      grantSource: "PLAY_BILLING",
+      settledBy: "play_verify",
+      eventType: kind === "subscription" ? "PLAY_SUBSCRIPTION_VERIFIED" : "PLAY_PRODUCT_VERIFIED",
+      planSnapshotJson: JSON.stringify({
+        id: plan.id,
+        slug: plan.slug,
+        name: plan.name,
+        pricePaise: plan.price_paise,
+        durationDays: plan.duration_days,
+        isLifetime: Boolean(plan.is_lifetime),
+        scopeType: plan.scope_type,
+        scopeExamId: plan.scope_exam_id,
+        googlePlayProductId: plan.google_play_product_id,
+      }),
+      payloadJson: JSON.stringify({
+        productId,
+        kind,
+        orderId: playOrderId,
+        purchaseState: verification.purchaseState,
+        isTestPurchase: Boolean(verification.isTestPurchase),
+      }),
+      isTest: Boolean(verification.isTestPurchase),
+      createOrderIfMissing: true,
+      overrideExpiresAt: kind === "subscription" ? verification.expiryTimeMillis ?? null : undefined,
+      now,
+    });
+
+    if (settlement.conflict) {
+      return c.json(
+        {
+          success: false,
+          code: "DUPLICATE_PROVIDER_PAYMENT",
+          error: settlement.error || "Purchase token or payment ID has already been settled",
+        },
+        409
+      );
+    }
+
+    const statusPayload = await getStudentPremiumStatusPayload(db, user.uid, now);
+    return c.json({
+      success: true,
+      data: {
+        orderId: settlement.orderId,
+        deduplicated: settlement.deduplicated,
+        entitlementActivated: settlement.settled,
+        grant: settlement.grant || null,
+        status: statusPayload.legacy,
+        grants: statusPayload.grants,
+      },
+    });
+  });
+
+  // POST /api/premium/play/rtdn - Google Cloud Pub/Sub Real-Time Developer Notifications
+  router.post("/play/rtdn", async (c) => {
+    const expectedToken = String(c.env.GOOGLE_PLAY_RTDN_TOKEN || "").trim();
+    if (!expectedToken) {
+      return c.json(
+        { success: false, code: "RTDN_UNAVAILABLE", error: "Google Play RTDN verification is not configured." },
+        503
+      );
+    }
+
+    const authHeader = c.req.header("Authorization") || "";
+    const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+    const providedToken =
+      (c.req.query("token") || "").trim() ||
+      (c.req.header("X-Eve-Rtdn-Token") || "").trim() ||
+      bearerToken;
+
+    if (!providedToken || !timingSafeEqualStrings(providedToken, expectedToken)) {
+      return c.json({ success: false, code: "INVALID_RTDN_TOKEN", error: "Invalid RTDN verification token" }, 401);
+    }
+
+    const rawBody = await c.req.text();
+    let envelope: Record<string, any> | null = null;
+    try {
+      envelope = JSON.parse(rawBody);
+    } catch {
+      return c.json({ success: false, error: "Invalid Pub/Sub JSON payload" }, 400);
+    }
+
+    const message = envelope?.message;
+    if (!message || typeof message.data !== "string" || !message.data.trim()) {
+      return c.json({ success: false, error: "Missing Pub/Sub message.data" }, 400);
+    }
+
+    let rtdn: Record<string, any> | null = null;
+    try {
+      rtdn = JSON.parse(decodeBase64Utf8(message.data.trim()));
+    } catch {
+      return c.json({ success: false, error: "Invalid base64 RTDN data" }, 400);
+    }
+    if (!rtdn || typeof rtdn !== "object") {
+      return c.json({ success: false, error: "Invalid RTDN notification payload" }, 400);
+    }
+
+    const configuredPackage = getConfiguredPlayPackageName(c.env);
+    if (rtdn.packageName && String(rtdn.packageName).trim() !== configuredPackage) {
+      return c.json({ success: false, error: "Package name mismatch" }, 400);
+    }
+
+    const db = c.env.DB;
+    const now = Date.now();
+    const providerEventId = String(message.messageId || "").trim() || `rtdn_${await sha256Hex(rawBody)}`;
+
+    const existingEvent = await db
+      .prepare("SELECT id FROM premium_payment_events WHERE provider_event_id = ? LIMIT 1")
+      .bind(providerEventId)
+      .first<{ id: string }>()
+      .catch(() => null);
+    if (existingEvent) {
+      return c.json({ success: true, deduplicated: true });
+    }
+
+    if (rtdn.testNotification) {
+      await db
+        .prepare(
+          `INSERT INTO premium_payment_events (
+             id, order_id, provider, provider_event_id, event_type,
+             status_from, status_to, payload_json, created_at
+           ) VALUES (?, '', 'PLAY_BILLING', ?, 'RTDN_TEST', '', 'OK', ?, ?)`
+        )
+        .bind(`PEV_${crypto.randomUUID()}`, providerEventId, JSON.stringify({ version: rtdn.testNotification.version }), now)
+        .run();
+      return c.json({ success: true, data: { eventType: "RTDN_TEST" } });
+    }
+
+    // Handle voided purchases (refunds / chargebacks)
+    if (rtdn.voidedPurchaseNotification) {
+      const vp = rtdn.voidedPurchaseNotification;
+      const tokenHash = vp.purchaseToken ? await sha256Hex(String(vp.purchaseToken)) : "";
+      const targetOrderId = String(vp.orderId || "").trim();
+      const revoked = await revokeOrderGrant(
+        db,
+        { orderId: targetOrderId || undefined, purchaseTokenHash: tokenHash || undefined },
+        `Google Play voided purchase (type=${vp.refundType ?? "unknown"})`,
+        "play_rtdn",
+        {
+          grantStatus: "REFUNDED",
+          markOrderRefunded: true,
+          provider: "PLAY_BILLING",
+          providerEventId,
+          eventType: "RTDN_VOIDED_PURCHASE",
+          payloadJson: JSON.stringify({ orderId: targetOrderId, productType: vp.productType, refundType: vp.refundType }),
+          now,
+        }
+      );
+      return c.json({ success: true, data: { eventType: "RTDN_VOIDED_PURCHASE", revoked: revoked.revoked } });
+    }
+
+    // Handle subscription lifecycle events
+    if (rtdn.subscriptionNotification) {
+      const sub = rtdn.subscriptionNotification;
+      const notificationType = Number(sub.notificationType);
+      const subProductId = String(sub.subscriptionId || "").trim();
+      const purchaseToken = String(sub.purchaseToken || "").trim();
+      if (!purchaseToken) {
+        return c.json({ success: false, error: "Missing subscription purchaseToken" }, 400);
+      }
+
+      const tokenHash = await sha256Hex(purchaseToken);
+      const priorGrant = await db
+        .prepare(
+          `SELECT * FROM premium_entitlement_grants
+           WHERE purchase_token_hash = ?
+           ORDER BY created_at DESC LIMIT 1`
+        )
+        .bind(tokenHash)
+        .first<PremiumEntitlementGrantRow>()
+        .catch(() => null);
+      const priorOrder = await db
+        .prepare(
+          `SELECT * FROM premium_orders
+           WHERE purchase_token_hash = ?
+           ORDER BY created_at DESC LIMIT 1`
+        )
+        .bind(tokenHash)
+        .first<PremiumOrderRow>()
+        .catch(() => null);
+
+      // 12 = REVOKED, 5 = ON_HOLD
+      if (notificationType === 12 || notificationType === 5) {
+        const grantStatus = notificationType === 12 ? "REFUNDED" : "REVOKED";
+        const revoked = await revokeOrderGrant(
+          db,
+          { purchaseTokenHash: tokenHash, orderId: priorGrant?.order_id || priorOrder?.id },
+          notificationType === 12 ? "Google Play subscription revoked" : "Google Play subscription on hold",
+          "play_rtdn",
+          {
+            grantStatus,
+            markOrderRefunded: notificationType === 12,
+            provider: "PLAY_BILLING",
+            providerEventId,
+            eventType: `RTDN_SUB_${notificationType}`,
+            payloadJson: JSON.stringify({ notificationType, subscriptionId: subProductId }),
+            now,
+          }
+        );
+        return c.json({ success: true, data: { notificationType, revoked: revoked.revoked } });
+      }
+
+      // 13 = EXPIRED
+      if (notificationType === 13) {
+        const expired = await revokeOrderGrant(
+          db,
+          { purchaseTokenHash: tokenHash, orderId: priorGrant?.order_id || priorOrder?.id },
+          "Google Play subscription expired",
+          "play_rtdn",
+          {
+            grantStatus: "EXPIRED",
+            markOrderRefunded: false,
+            provider: "PLAY_BILLING",
+            providerEventId,
+            eventType: "RTDN_SUB_13",
+            payloadJson: JSON.stringify({ notificationType, subscriptionId: subProductId }),
+            now,
+          }
+        );
+        return c.json({ success: true, data: { notificationType, expired: expired.revoked } });
+      }
+
+      // 1 = RECOVERED, 2 = RENEWED, 4 = PURCHASED, 7 = RESTARTED
+      if ([1, 2, 4, 7].includes(notificationType)) {
+        const userId = priorGrant?.user_id || priorOrder?.user_id || "";
+        if (!userId) {
+          await db
+            .prepare(
+              `INSERT INTO premium_payment_events (
+                 id, order_id, provider, provider_event_id, event_type,
+                 status_from, status_to, payload_json, created_at
+               ) VALUES (?, '', 'PLAY_BILLING', ?, ?, '', 'UNLINKED', ?, ?)`
+            )
+            .bind(
+              `PEV_${crypto.randomUUID()}`,
+              providerEventId,
+              `RTDN_SUB_${notificationType}`,
+              JSON.stringify({ notificationType, subscriptionId: subProductId, unlinked: true }),
+              now
+            )
+            .run();
+          return c.json({ success: true, data: { notificationType, unlinked: true } });
+        }
+
+        let verifiedExpiry: number | null = null;
+        let renewalOrderId = "";
+        let isTestPurchase = Boolean(priorOrder?.is_test);
+
+        if (playProvider.isConfigured(c.env)) {
+          const verified = await playProvider.verifyPurchase(
+            c.env,
+            { productId: subProductId || priorOrder?.google_play_product_id || "", purchaseToken, kind: "subscription" },
+            fetchImpl
+          );
+          if (!verified.valid || verified.purchaseState !== "PURCHASED") {
+            return c.json(
+              { success: false, error: verified.error || "Subscription verification failed during RTDN" },
+              400
+            );
+          }
+          verifiedExpiry = verified.expiryTimeMillis ?? null;
+          renewalOrderId = verified.orderId || "";
+          isTestPurchase = isTestPurchase || Boolean(verified.isTestPurchase);
+        }
+
+        const planId = priorGrant?.plan_id || priorOrder?.plan_id || "default";
+        const plan = await db
+          .prepare("SELECT * FROM premium_plans WHERE id = ?")
+          .bind(planId)
+          .first<PremiumPlanRow>()
+          .catch(() => null);
+
+        const durationDays = Number(plan?.duration_days || priorOrder?.duration_days || 30);
+        const effectiveOrderId =
+          renewalOrderId && renewalOrderId !== priorOrder?.id
+            ? renewalOrderId
+            : `RTDN_${providerEventId}`;
+        const isRenewal = Boolean(priorOrder || priorGrant);
+
+        const settled = await settlePremiumOrder(db, {
+          orderId: effectiveOrderId,
+          userId,
+          userEmail: priorOrder?.user_email || "",
+          planId,
+          planName: plan?.name || priorGrant?.plan_name || priorOrder?.plan_name || "Premium Pro",
+          scopeType: (plan?.scope_type || priorGrant?.scope_type || "GLOBAL") === "EXAM" ? "EXAM" : "GLOBAL",
+          scopeExamId: plan?.scope_exam_id || priorGrant?.scope_exam_id || "",
+          durationDays,
+          isLifetime: false,
+          amount: Number(plan?.price_inr || priorOrder?.amount || 0),
+          amountPaise: Number(plan?.price_paise || priorOrder?.amount_paise || 0),
+          currency: plan?.currency || priorOrder?.currency || "INR",
+          paymentMethod: "play_billing",
+          provider: "PLAY_BILLING",
+          providerOrderId: effectiveOrderId,
+          providerPaymentId: effectiveOrderId,
+          purchaseTokenHash: tokenHash,
+          settlementPurchaseTokenHash: isRenewal ? "" : tokenHash,
+          googlePlayProductId: subProductId || priorOrder?.google_play_product_id || "",
+          providerEventId,
+          grantSource: "PLAY_BILLING",
+          settledBy: "play_rtdn",
+          eventType: `RTDN_SUB_${notificationType}`,
+          payloadJson: JSON.stringify({ notificationType, subscriptionId: subProductId, orderId: effectiveOrderId }),
+          isTest: isTestPurchase,
+          createOrderIfMissing: true,
+          overrideExpiresAt: verifiedExpiry ?? now + durationDays * 86_400_000,
+          now,
+        });
+
+        return c.json({
+          success: true,
+          data: {
+            notificationType,
+            orderId: settled.orderId,
+            deduplicated: settled.deduplicated,
+            settled: settled.settled,
+          },
+        });
+      }
+
+      // 3 = CANCELED (remains active until expiry), 6 = IN_GRACE_PERIOD, or other informational events
+      await db
+        .prepare(
+          `INSERT INTO premium_payment_events (
+             id, order_id, provider, provider_event_id, event_type,
+             status_from, status_to, payload_json, created_at
+           ) VALUES (?, ?, 'PLAY_BILLING', ?, ?, ?, ?, ?, ?)`
+        )
+        .bind(
+          `PEV_${crypto.randomUUID()}`,
+          priorGrant?.order_id || priorOrder?.id || "",
+          providerEventId,
+          `RTDN_SUB_${notificationType}`,
+          priorGrant?.status || "",
+          notificationType === 3 ? "CANCELED_AUTO_RENEW" : `SUB_${notificationType}`,
+          JSON.stringify({ notificationType, subscriptionId: subProductId }),
+          now
+        )
+        .run();
+
+      return c.json({ success: true, data: { notificationType, recorded: true } });
+    }
+
+    // One-time product notification (1 = PURCHASED, 2 = CANCELED)
+    if (rtdn.oneTimeProductNotification) {
+      const otp = rtdn.oneTimeProductNotification;
+      const notificationType = Number(otp.notificationType);
+      const tokenHash = otp.purchaseToken ? await sha256Hex(String(otp.purchaseToken)) : "";
+
+      if (notificationType === 2 && tokenHash) {
+        const revoked = await revokeOrderGrant(
+          db,
+          { purchaseTokenHash: tokenHash },
+          "Google Play one-time purchase canceled",
+          "play_rtdn",
+          {
+            grantStatus: "REFUNDED",
+            markOrderRefunded: true,
+            provider: "PLAY_BILLING",
+            providerEventId,
+            eventType: "RTDN_OTP_CANCELED",
+            payloadJson: JSON.stringify({ notificationType, sku: otp.sku }),
+            now,
+          }
+        );
+        return c.json({ success: true, data: { notificationType, revoked: revoked.revoked } });
+      }
+
+      await db
+        .prepare(
+          `INSERT INTO premium_payment_events (
+             id, order_id, provider, provider_event_id, event_type,
+             status_from, status_to, payload_json, created_at
+           ) VALUES (?, '', 'PLAY_BILLING', ?, ?, '', 'RECORDED', ?, ?)`
+        )
+        .bind(
+          `PEV_${crypto.randomUUID()}`,
+          providerEventId,
+          `RTDN_OTP_${notificationType}`,
+          JSON.stringify({ notificationType, sku: otp.sku }),
+          now
+        )
+        .run();
+      return c.json({ success: true, data: { notificationType, recorded: true } });
+    }
+
+    return c.json({ success: true, data: { ignored: true } });
+  });
+
+  // POST /api/premium/orders/create - Create payment order (legacy UPI/QR only when legacy_upi mode is active)
+  router.post("/orders/create", async (c) => {
+    const user = c.get("user");
+    if (!user || !user.uid) {
+      return c.json({ success: false, error: "Unauthorized" }, 401);
+    }
+
+    const db = c.env.DB;
+    const body = await c.req.json().catch(() => ({}));
+    const paymentMethod = String(body.paymentMethod || "qr").toLowerCase().trim();
+
+    const config = await getPremiumConfig(db);
+    if (!config.is_enabled) {
+      return c.json({ success: false, error: "Premium purchases are currently disabled." }, 403);
+    }
+    if (!premiumWebhookSecret(c.env)) {
+      return c.json({ success: false, error: "Premium payments are temporarily unavailable." }, 503);
+    }
+
+    const checkoutMode = resolveCheckoutMode(c.env);
+    if (checkoutMode === "play_billing") {
+      return c.json(
+        {
+          success: false,
+          code: "PLAY_BILLING_REQUIRED",
+          error: "Direct UPI checkout is disabled; complete purchase via Google Play Billing.",
+        },
+        403
+      );
+    }
+
+    if (paymentMethod === "qr" && !config.qr_enabled) {
+      return c.json({ success: false, error: "QR payment method is disabled." }, 400);
+    }
+    if (paymentMethod === "upi" && !config.upi_enabled) {
+      return c.json({ success: false, error: "UPI payment method is disabled." }, 400);
+    }
+    if (paymentMethod !== "qr" && paymentMethod !== "upi") {
+      return c.json({ success: false, error: "Unsupported payment method." }, 400);
+    }
+
+    const now = Date.now();
+    const sessionDurationMs = (config.session_expiry_minutes || 10) * 60 * 1000;
+    const expiresAt = now + sessionDurationMs;
+
+    const randomSuffix = Math.random().toString(36).substring(2, 8).toUpperCase();
+    const orderId = `ORD_${now}_${randomSuffix}`;
+
+    const vpa = config.merchant_vpa || "evemocktest@upi";
+    const merchantName = encodeURIComponent(config.merchant_name || "Eve Mock Test");
+    const note = encodeURIComponent(`Eve Premium ${orderId}`);
+    const upiUri = `upi://pay?pa=${vpa}&pn=${merchantName}&am=${config.price_inr}&tr=${orderId}&tn=${note}&cu=INR`;
+
+    await db
+      .prepare(
+        `INSERT INTO premium_orders (
+           id, user_id, user_email, plan_id, plan_name, amount, currency,
+           duration_days, is_lifetime, payment_method, provider_order_id,
+           status, created_at, expires_at, paid_at, metadata_json, amount_paise, original_amount_paise
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CREATED', ?, ?, 0, ?, ?, ?)`
+      )
+      .bind(
+        orderId,
+        user.uid,
+        user.email || "",
+        config.id,
+        config.plan_name,
+        config.price_inr,
+        config.currency,
+        config.duration_days,
+        config.is_lifetime,
+        paymentMethod,
+        orderId,
+        now,
+        expiresAt,
+        JSON.stringify({ vpa, merchantName: config.merchant_name }),
+        config.price_inr * 100,
+        config.price_inr * 100
+      )
+      .run();
+
+    alertNewUpiOrder(c, {
+      orderId,
+      userEmail: user.email || "",
+      userId: user.uid,
+      amount: config.price_inr,
+      planName: config.plan_name,
+      paymentMethod,
+    });
+
+    return c.json({
+      success: true,
+      data: {
+        orderId,
+        planName: config.plan_name,
+        amount: config.price_inr,
+        currency: config.currency,
+        durationDays: config.duration_days,
+        isLifetime: Boolean(config.is_lifetime),
+        paymentMethod,
+        createdAt: now,
+        expiresAt,
+        sessionExpiryMinutes: config.session_expiry_minutes,
+        upiUri,
+        qrData: upiUri,
+      },
+    });
+  });
+
+  // GET /api/premium/orders/:orderId/status - Poll/check payment session status
+  router.get("/orders/:orderId/status", async (c) => {
+    const user = c.get("user");
+    if (!user || !user.uid) {
+      return c.json({ success: false, error: "Unauthorized" }, 401);
+    }
+
+    const orderId = c.req.param("orderId");
+    const db = c.env.DB;
+    const now = Date.now();
+
+    const order = await db
+      .prepare("SELECT * FROM premium_orders WHERE id = ?")
+      .bind(orderId)
+      .first<PremiumOrderRow>();
+
+    if (!order) {
+      return c.json({ success: false, error: "Order not found" }, 404);
+    }
+
+    if (order.user_id !== user.uid && !user.isAdmin) {
+      return c.json({ success: false, error: "Forbidden" }, 403);
+    }
+
+    let status = order.status;
+    if ((status === "CREATED" || status === "PENDING") && order.expires_at <= now) {
+      status = "EXPIRED";
+      await db.prepare("UPDATE premium_orders SET status = 'EXPIRED' WHERE id = ?").bind(orderId).run();
+    }
+
+    const adminAccess = await getAdminOrOwnerPremiumAccess(db, user, c.env);
+    const isPremium = adminAccess.isPrivileged || (await isUserPremium(db, user.uid));
+
+    return c.json({
+      success: true,
+      data: {
+        orderId: order.id,
+        status,
+        amount: order.amount,
+        currency: order.currency,
+        paymentMethod: order.payment_method,
+        createdAt: order.created_at,
+        expiresAt: order.expires_at,
+        paidAt: order.paid_at,
+        isPremium,
+      },
+    });
+  });
+
+  // POST /api/premium/webhook - Legacy Merchant/Payment Provider Server Webhook Handler (Atomic Settlement)
+  router.post("/webhook", async (c) => {
+    const secret = premiumWebhookSecret(c.env);
+    if (!secret) {
+      return c.json({ success: false, error: "Payment verification is unavailable." }, 503);
+    }
+    const db = c.env.DB;
+    const rawBody = await c.req.text();
+    const signatureHeader = c.req.header("X-Eve-Signature") || c.req.header("X-Webhook-Signature") || "";
+
+    const isValid = await verifyHmacSha256(secret, rawBody, signatureHeader);
+    if (!isValid) {
+      return c.json({ success: false, error: "Invalid webhook signature" }, 401);
+    }
+
+    let payload: any = {};
+    try {
+      payload = JSON.parse(rawBody);
+    } catch (_e) {
+      return c.json({ success: false, error: "Invalid JSON payload" }, 400);
+    }
+
+    const orderId = String(payload.orderId || payload.order_id || "").trim();
+    const providerPaymentId = String(payload.providerPaymentId || payload.payment_id || "").trim();
+    const status = String(payload.status || "").toUpperCase().trim();
+    const amount = Number(payload.amount);
+    const currency = String(payload.currency || "INR").toUpperCase();
+
+    if (!orderId) {
+      return c.json({ success: false, error: "orderId is required" }, 400);
+    }
+
+    const order = await db
+      .prepare("SELECT * FROM premium_orders WHERE id = ?")
+      .bind(orderId)
+      .first<PremiumOrderRow>();
+
+    if (!order) {
+      return c.json({ success: false, error: "Order not found" }, 404);
+    }
+
+    if (order.status === status && status === "SUCCESS") {
+      return c.json({
+        success: true,
+        message: "Order already verified and processed",
+        data: { orderId, status: order.status, entitlementActivated: false, deduplicated: true },
+      });
+    }
+
+    const now = Date.now();
+
+    if (status === "SUCCESS") {
+      if (isNaN(amount) || amount < order.amount || currency !== order.currency) {
+        return c.json({ success: false, error: "Payment amount/currency mismatch or missing" }, 400);
+      }
+
+      if (String(order.status || "").toUpperCase() === "REFUNDED") {
+        return c.json({
+          success: true,
+          message: "Order was refunded and cannot be re-activated",
+          data: { orderId, status: order.status, entitlementActivated: false, deduplicated: true },
+        });
+      }
+
+      const effectiveProviderPaymentId = providerPaymentId || `PAY_${now}_${orderId}`;
+      const plan = await db
+        .prepare("SELECT scope_type, scope_exam_id FROM premium_plans WHERE id = ?")
+        .bind(order.plan_id || "default")
+        .first<{ scope_type?: string; scope_exam_id?: string }>()
+        .catch(() => null);
+
+      const settlement = await settlePremiumOrder(db, {
+        orderId: order.id,
+        userId: order.user_id,
+        userEmail: order.user_email,
+        planId: order.plan_id || "default",
+        planName: order.plan_name,
+        scopeType: plan?.scope_type === "EXAM" ? "EXAM" : "GLOBAL",
+        scopeExamId: plan?.scope_type === "EXAM" ? String(plan.scope_exam_id || "") : "",
+        durationDays: order.duration_days,
+        isLifetime: Boolean(order.is_lifetime),
+        amount: order.amount,
+        amountPaise: Number(order.amount_paise || order.amount * 100),
+        currency: order.currency,
+        paymentMethod: order.payment_method,
+        provider: "LEGACY_WEBHOOK",
+        providerOrderId: order.provider_order_id || order.id,
+        providerPaymentId: effectiveProviderPaymentId,
+        grantSource: "PAYMENT",
+        settledBy: "legacy_webhook",
+        eventType: "LEGACY_WEBHOOK_SUCCESS",
+        payloadJson: JSON.stringify({ orderId, providerPaymentId: effectiveProviderPaymentId, status, amount, currency }),
+        now,
+      });
+
+      if (settlement.conflict) {
         return c.json(
           {
             success: false,
@@ -571,187 +1199,126 @@ premiumRoutes.post("/webhook", async (c) => {
           409
         );
       }
-    }
 
-    // Atomically claim the transition to SUCCESS so concurrent deliveries cannot double-activate
-    const updateResult = await db
-      .prepare(
-        `UPDATE premium_orders
-         SET status = 'SUCCESS', provider_payment_id = ?, paid_at = ?
-         WHERE id = ?
-           AND UPPER(COALESCE(status, '')) NOT IN ('SUCCESS', 'REFUNDED')
-           AND NOT EXISTS (
-             SELECT 1 FROM premium_orders other
-             WHERE other.id != ?
-               AND other.provider_payment_id = ?
-               AND other.provider_payment_id != ''
-               AND UPPER(COALESCE(other.status, '')) IN ('SUCCESS', 'PAID', 'CAPTURED', 'REFUNDED')
-           )`
-      )
-      .bind(effectiveProviderPaymentId, now, orderId, orderId, effectiveProviderPaymentId)
-      .run();
-
-    if (Number(updateResult?.meta?.changes || 0) !== 1) {
-      if (providerPaymentId) {
-        const duplicateRace = await db
-          .prepare(
-            `SELECT id FROM premium_orders
-             WHERE id != ?
-               AND provider_payment_id = ?
-               AND UPPER(COALESCE(status, '')) IN ('SUCCESS', 'PAID', 'CAPTURED', 'REFUNDED')
-             LIMIT 1`
-          )
-          .bind(orderId, providerPaymentId)
-          .first<{ id: string }>();
-        if (duplicateRace) {
-          return c.json(
-            {
-              success: false,
-              code: "DUPLICATE_PROVIDER_PAYMENT",
-              error: "Provider payment ID has already been settled on another order",
-            },
-            409
-          );
-        }
+      if (settlement.deduplicated) {
+        return c.json({
+          success: true,
+          message: "Order already verified and processed",
+          data: { orderId, status: order.status, entitlementActivated: false, deduplicated: true },
+        });
       }
+
       return c.json({
         success: true,
-        message: "Order already verified and processed",
-        data: { orderId, status: order.status, entitlementActivated: false, deduplicated: true },
+        data: {
+          orderId,
+          status: "SUCCESS",
+          entitlementActivated: true,
+        },
       });
+    } else if (status === "REFUNDED") {
+      await revokeOrderGrant(db, { orderId }, "Refunded via legacy payment webhook", "legacy_webhook", {
+        grantStatus: "REFUNDED",
+        markOrderRefunded: true,
+        provider: "LEGACY_WEBHOOK",
+        eventType: "LEGACY_WEBHOOK_REFUNDED",
+        payloadJson: JSON.stringify({ orderId, status }),
+        now,
+      });
+
+      return c.json({ success: true, data: { orderId, status: "REFUNDED" } });
+    } else {
+      const targetStatus = status === "CANCELLED" ? "CANCELLED" : "FAILED";
+      await db
+        .prepare("UPDATE premium_orders SET status = ? WHERE id = ? AND UPPER(COALESCE(status, '')) NOT IN ('SUCCESS', 'REFUNDED')")
+        .bind(targetStatus, orderId)
+        .run();
+
+      const refreshed = await db
+        .prepare("SELECT status FROM premium_orders WHERE id = ?")
+        .bind(orderId)
+        .first<{ status: string }>();
+
+      return c.json({ success: true, data: { orderId, status: refreshed?.status || targetStatus } });
+    }
+  });
+
+  // POST /api/premium/orders/:orderId/simulate-sandbox-payment
+  router.post("/orders/:orderId/simulate-sandbox-payment", async (c) => {
+    const user = c.get("user");
+    if (!user || !user.isAdmin || c.env.PREMIUM_SANDBOX_ENABLED !== "true") {
+      return c.json({ success: false, error: "Sandbox payment simulation is unavailable." }, 403);
     }
 
-    // Automatically activate Premium entitlement for this user only when this request claimed the transition
-    await activateUserPremium(
-      db,
-      order.user_id,
-      order.plan_id,
-      order.plan_name,
-      order.id,
-      effectiveProviderPaymentId,
-      order.duration_days,
-      Boolean(order.is_lifetime),
-      "PAYMENT"
-    );
+    const orderId = c.req.param("orderId");
+    const db = c.env.DB;
+
+    const order = await db
+      .prepare("SELECT * FROM premium_orders WHERE id = ?")
+      .bind(orderId)
+      .first<PremiumOrderRow>();
+
+    if (!order) {
+      return c.json({ success: false, error: "Order not found" }, 404);
+    }
+
+    if (order.user_id !== user.uid) {
+      return c.json({ success: false, error: "Sandbox testing is limited to the administrator's own orders." }, 403);
+    }
+
+    const now = Date.now();
+    if (order.expires_at <= now && order.status !== "SUCCESS") {
+      await db
+        .prepare("UPDATE premium_orders SET status = 'EXPIRED' WHERE id = ? AND UPPER(COALESCE(status, '')) NOT IN ('SUCCESS', 'REFUNDED')")
+        .bind(orderId)
+        .run();
+      return c.json({ success: false, error: "Payment session expired. Cannot simulate payment on expired order." }, 400);
+    }
+
+    if (order.status === "SUCCESS") {
+      return c.json({ success: true, message: "Order already verified and processed" });
+    }
+
+    const providerPaymentId = `SANDBOX_PAY_${now}_${Math.random().toString(36).substring(2, 7).toUpperCase()}`;
+    const settlement = await settlePremiumOrder(db, {
+      orderId: order.id,
+      userId: order.user_id,
+      userEmail: order.user_email,
+      planId: order.plan_id || "default",
+      planName: order.plan_name,
+      scopeType: "GLOBAL",
+      durationDays: order.duration_days,
+      isLifetime: Boolean(order.is_lifetime),
+      amount: order.amount,
+      amountPaise: Number(order.amount_paise || order.amount * 100),
+      currency: order.currency,
+      paymentMethod: order.payment_method,
+      provider: "LEGACY_WEBHOOK",
+      providerOrderId: order.provider_order_id || order.id,
+      providerPaymentId,
+      grantSource: "PAYMENT",
+      settledBy: user.email || "sandbox_admin",
+      eventType: "SANDBOX_PAYMENT_SIMULATED",
+      isTest: true,
+      now,
+    });
+
+    if (settlement.deduplicated) {
+      return c.json({ success: true, message: "Order already verified and processed", data: { orderId, deduplicated: true } });
+    }
 
     return c.json({
       success: true,
       data: {
         orderId,
         status: "SUCCESS",
-        entitlementActivated: true
-      }
+        providerPaymentId,
+        entitlement: settlement.legacyEntitlement,
+      },
     });
-  } else if (status === "REFUNDED") {
-    const refundResult = await db
-      .prepare("UPDATE premium_orders SET status = 'REFUNDED' WHERE id = ? AND UPPER(COALESCE(status, '')) != 'REFUNDED'")
-      .bind(orderId)
-      .run();
-
-    if (Number(refundResult?.meta?.changes || 0) === 1) {
-      // If active entitlement belongs to this refunded order, revoke it
-      const ent = await db
-        .prepare("SELECT payment_order_id FROM premium_entitlements WHERE user_id = ?")
-        .bind(order.user_id)
-        .first<{ payment_order_id: string }>();
-
-      if (ent && ent.payment_order_id === orderId) {
-        await db
-          .prepare("UPDATE premium_entitlements SET status = 'REVOKED', updated_at = ? WHERE user_id = ?")
-          .bind(now, order.user_id)
-          .run();
-      }
-    }
-
-    return c.json({ success: true, data: { orderId, status: "REFUNDED" } });
-  } else {
-    // FAILED / CANCELLED - never overwrite an already settled order
-    const targetStatus = status === "CANCELLED" ? "CANCELLED" : "FAILED";
-    await db
-      .prepare("UPDATE premium_orders SET status = ? WHERE id = ? AND UPPER(COALESCE(status, '')) NOT IN ('SUCCESS', 'REFUNDED')")
-      .bind(targetStatus, orderId)
-      .run();
-
-    const refreshed = await db
-      .prepare("SELECT status FROM premium_orders WHERE id = ?")
-      .bind(orderId)
-      .first<{ status: string }>();
-
-    return c.json({ success: true, data: { orderId, status: refreshed?.status || targetStatus } });
-  }
-});
-
-// POST /api/premium/orders/:orderId/simulate-sandbox-payment
-// Explicitly disabled by default; never grant student-owned premium entitlements.
-premiumRoutes.post("/orders/:orderId/simulate-sandbox-payment", async (c) => {
-  const user = c.get("user");
-  if (!user || !user.isAdmin || c.env.PREMIUM_SANDBOX_ENABLED !== "true") {
-    return c.json({ success: false, error: "Sandbox payment simulation is unavailable." }, 403);
-  }
-
-  const orderId = c.req.param("orderId");
-  const db = c.env.DB;
-
-  const order = await db
-    .prepare("SELECT * FROM premium_orders WHERE id = ?")
-    .bind(orderId)
-    .first<PremiumOrderRow>();
-
-  if (!order) {
-    return c.json({ success: false, error: "Order not found" }, 404);
-  }
-
-  if (order.user_id !== user.uid) {
-    return c.json({ success: false, error: "Sandbox testing is limited to the administrator's own orders." }, 403);
-  }
-
-  const now = Date.now();
-  if (order.expires_at <= now && order.status !== "SUCCESS") {
-    await db
-      .prepare("UPDATE premium_orders SET status = 'EXPIRED' WHERE id = ? AND UPPER(COALESCE(status, '')) NOT IN ('SUCCESS', 'REFUNDED')")
-      .bind(orderId)
-      .run();
-    return c.json({ success: false, error: "Payment session expired. Cannot simulate payment on expired order." }, 400);
-  }
-
-  if (order.status === "SUCCESS") {
-    return c.json({ success: true, message: "Order already verified and processed" });
-  }
-
-  const providerPaymentId = `SANDBOX_PAY_${now}_${Math.random().toString(36).substring(2, 7).toUpperCase()}`;
-
-  const sandboxClaim = await db
-    .prepare(
-      `UPDATE premium_orders
-       SET status = 'SUCCESS', provider_payment_id = ?, paid_at = ?
-       WHERE id = ? AND UPPER(COALESCE(status, '')) NOT IN ('SUCCESS', 'REFUNDED', 'EXPIRED')`
-    )
-    .bind(providerPaymentId, now, orderId)
-    .run();
-
-  if (Number(sandboxClaim?.meta?.changes || 0) !== 1) {
-    return c.json({ success: true, message: "Order already verified and processed", data: { orderId, deduplicated: true } });
-  }
-
-  const entitlement = await activateUserPremium(
-    db,
-    order.user_id,
-    order.plan_id,
-    order.plan_name,
-    order.id,
-    providerPaymentId,
-    order.duration_days,
-    Boolean(order.is_lifetime),
-    "PAYMENT"
-  );
-
-  return c.json({
-    success: true,
-    data: {
-      orderId,
-      status: "SUCCESS",
-      providerPaymentId,
-      entitlement
-    }
   });
-});
+
+  return router;
+}
+
+export const premiumRoutes = createPremiumRoutes();
