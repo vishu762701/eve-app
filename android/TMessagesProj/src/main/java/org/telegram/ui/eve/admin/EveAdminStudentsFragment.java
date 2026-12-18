@@ -36,6 +36,7 @@ import org.telegram.ui.Cells.TextCheckCell;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.CheckBox2;
 import org.telegram.ui.Components.FlickerLoadingView;
+import org.telegram.ui.Components.IconBackgroundColors;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.StickerEmptyView;
@@ -204,9 +205,7 @@ public class EveAdminStudentsFragment extends BaseFragment {
     @Override
     public void onTransitionAnimationEnd(boolean isOpen, boolean backward) {
         super.onTransitionAnimationEnd(isOpen, backward);
-        if (isOpen && !backward) {
-            initialRefreshGate.onTransitionEnd();
-        }
+        initialRefreshGate.onTransitionAnimationEnd(isOpen, backward);
     }
 
     @Override
@@ -737,7 +736,7 @@ public class EveAdminStudentsFragment extends BaseFragment {
             if (actionModeActive) {
                 toggleStudentSelection(st.id);
             } else {
-                EveAdminUiChrome.safePresentFragment(this, new EveAdminStudentDetailFragment(st, this));
+                EveAdminUiChrome.safePresentFragment(this, EveAdminStudentDetailFragment.forDirectory(st, this));
             }
         }
     }

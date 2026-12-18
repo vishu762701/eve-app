@@ -30,6 +30,7 @@ import org.telegram.ui.Cells.TextCheckCell;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.CheckBox2;
 import org.telegram.ui.Components.FlickerLoadingView;
+import org.telegram.ui.Components.IconBackgroundColors;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.UItem;
@@ -77,6 +78,9 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
     private static final int BASE_ENTITLEMENT_HIST_ID = 1200;
 
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
+    @Nullable
+    private final Runnable onChangedCallback;
+    @Nullable
     private final EveAdminStudentsFragment parentStudentsFragment;
     private EveAdminModels.AdminStudentItem student;
 
@@ -90,8 +94,22 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
     private final EveAdminUiChrome.TransitionRefreshGate initialRefreshGate =
             new EveAdminUiChrome.TransitionRefreshGate(this::loadDetails);
 
-    public EveAdminStudentDetailFragment(EveAdminModels.AdminStudentItem student, EveAdminStudentsFragment parent) {
+    public EveAdminStudentDetailFragment(EveAdminModels.AdminStudentItem student, @Nullable Runnable onChangedCallback) {
+        this(student, onChangedCallback, null);
+    }
+
+    public static EveAdminStudentDetailFragment forDirectory(
+            EveAdminModels.AdminStudentItem student,
+            @Nullable EveAdminStudentsFragment parent) {
+        return new EveAdminStudentDetailFragment(student, null, parent);
+    }
+
+    private EveAdminStudentDetailFragment(
+            EveAdminModels.AdminStudentItem student,
+            @Nullable Runnable onChangedCallback,
+            @Nullable EveAdminStudentsFragment parent) {
         this.student = student;
+        this.onChangedCallback = onChangedCallback;
         this.parentStudentsFragment = parent;
     }
 
@@ -136,9 +154,7 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
     @Override
     public void onTransitionAnimationEnd(boolean isOpen, boolean backward) {
         super.onTransitionAnimationEnd(isOpen, backward);
-        if (isOpen && !backward) {
-            initialRefreshGate.onTransitionEnd();
-        }
+        initialRefreshGate.onTransitionAnimationEnd(isOpen, backward);
     }
 
     @Override
@@ -584,6 +600,7 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
                                     if (destroyed) return;
                                     student = student.withAdminMeta(draftCat[0], draftPwd[0], student.adminNote);
                                     if (parentStudentsFragment != null) parentStudentsFragment.onStudentMutated(student);
+                                    if (onChangedCallback != null) onChangedCallback.run();
                                     updateList();
                                     BulletinFactory.of(EveAdminStudentDetailFragment.this)
                                             .createSimpleBulletin(R.raw.contact_check, "Category & PwD updated").show();
@@ -902,6 +919,9 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
                             if (parentStudentsFragment != null) {
                                 parentStudentsFragment.onStudentMutated(student);
                             }
+                            if (onChangedCallback != null) {
+                                onChangedCallback.run();
+                            }
                             updateHeader();
                             updateList();
                             BulletinFactory.of(EveAdminStudentDetailFragment.this)
@@ -930,6 +950,8 @@ public class EveAdminStudentDetailFragment extends BaseFragment {
             public void onSuccess(String msg) {
                 if (destroyed || isFragmentFinishing() || getParentActivity() == null) return;
                 repo.invalidateCache();
+                if (parentStudentsFragment != null) parentStudentsFragment.onStudentMutated(student);
+                if (onChangedCallback != null) onChangedCallback.run();
                 BulletinFactory.of(EveAdminStudentDetailFragment.this)
                         .createSimpleBulletin(R.raw.contact_check, msg).show();
                 loadDetails();

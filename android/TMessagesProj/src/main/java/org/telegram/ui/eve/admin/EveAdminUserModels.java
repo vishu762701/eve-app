@@ -177,7 +177,7 @@ public final class EveAdminUserModels {
             JSONArray idsArr = data.optJSONArray("onlineIds");
             if (idsArr != null) {
                 for (int i = 0; i < idsArr.length(); i++) {
-                    String id = EveAdminSystemModels.clean(idsArr.optString(i, ""));
+                    String id = idsArr.optString(i, "").trim();
                     if (!id.isEmpty()) onlineIds.add(id);
                 }
             }
@@ -237,7 +237,7 @@ public final class EveAdminUserModels {
         JSONArray arr = data.optJSONArray("pushPendingIds");
         if (arr != null) {
             for (int i = 0; i < arr.length(); i++) {
-                String id = EveAdminSystemModels.clean(arr.optString(i, ""));
+                String id = arr.optString(i, "").trim();
                 if (!id.isEmpty()) pushIds.add(id);
             }
         }
