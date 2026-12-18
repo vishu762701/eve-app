@@ -481,6 +481,26 @@ async function handleUpdateAppConfig(c: Context<AdminAppEnv>) {
     showLeaderboardRankDelta = rawShowRankDeltaProvided;
   }
 
+  const rawBannersDisabledProvided =
+    body.banners_disabled !== undefined ? body.banners_disabled : body.bannersDisabled;
+  let bannersDisabled = Boolean(prevConfig.banners_disabled === true || prevConfig.bannersDisabled === true);
+  if (rawBannersDisabledProvided !== undefined && rawBannersDisabledProvided !== null) {
+    if (typeof rawBannersDisabledProvided !== "boolean") {
+      return adminError(c, 400, "INVALID_BANNERS_DISABLED", "bannersDisabled must be a boolean");
+    }
+    bannersDisabled = rawBannersDisabledProvided;
+  }
+
+  const rawPopupsDisabledProvided =
+    body.popups_disabled !== undefined ? body.popups_disabled : body.popupsDisabled;
+  let popupsDisabled = Boolean(prevConfig.popups_disabled === true || prevConfig.popupsDisabled === true);
+  if (rawPopupsDisabledProvided !== undefined && rawPopupsDisabledProvided !== null) {
+    if (typeof rawPopupsDisabledProvided !== "boolean") {
+      return adminError(c, 400, "INVALID_POPUPS_DISABLED", "popupsDisabled must be a boolean");
+    }
+    popupsDisabled = rawPopupsDisabledProvided;
+  }
+
   const {
     ai_enabled_providers: _legacyEn1,
     aiEnabledProviders: _legacyEn2,
@@ -588,6 +608,14 @@ async function handleUpdateAppConfig(c: Context<AdminAppEnv>) {
   if (rawShowRankDeltaProvided !== undefined || prevConfig.show_leaderboard_rank_delta !== undefined || prevConfig.showLeaderboardRankDelta !== undefined) {
     configObj.show_leaderboard_rank_delta = showLeaderboardRankDelta;
     configObj.showLeaderboardRankDelta = showLeaderboardRankDelta;
+  }
+  if (rawBannersDisabledProvided !== undefined || prevConfig.banners_disabled !== undefined || prevConfig.bannersDisabled !== undefined) {
+    configObj.banners_disabled = bannersDisabled;
+    configObj.bannersDisabled = bannersDisabled;
+  }
+  if (rawPopupsDisabledProvided !== undefined || prevConfig.popups_disabled !== undefined || prevConfig.popupsDisabled !== undefined) {
+    configObj.popups_disabled = popupsDisabled;
+    configObj.popupsDisabled = popupsDisabled;
   }
 
   const patch: Record<string, any> = {};
@@ -732,6 +760,14 @@ async function handleUpdateAppConfig(c: Context<AdminAppEnv>) {
     patch.show_leaderboard_rank_delta = showLeaderboardRankDelta;
     patch.showLeaderboardRankDelta = showLeaderboardRankDelta;
   }
+  if (rawBannersDisabledProvided !== undefined && rawBannersDisabledProvided !== null) {
+    patch.banners_disabled = bannersDisabled;
+    patch.bannersDisabled = bannersDisabled;
+  }
+  if (rawPopupsDisabledProvided !== undefined && rawPopupsDisabledProvided !== null) {
+    patch.popups_disabled = popupsDisabled;
+    patch.popupsDisabled = popupsDisabled;
+  }
 
   const prevNorm = normalizeAppConfigObject(prevConfig);
   const diffEntries: string[] = [];
@@ -756,6 +792,8 @@ async function handleUpdateAppConfig(c: Context<AdminAppEnv>) {
   pushDiff("aiTimeoutMs", prevNorm.aiTimeoutMs, aiTimeoutMs);
   pushDiff("telegramChannel", prevNorm.officialTelegramChannelUsername, officialTelegramChannelUsername);
   pushDiff("telegramSupport", prevNorm.officialTelegramSupportUsername, officialTelegramSupportUsername);
+  pushDiff("bannersDisabled", prevNorm.bannersDisabled, bannersDisabled);
+  pushDiff("popupsDisabled", prevNorm.popupsDisabled, popupsDisabled);
 
   try {
     const user = c.get("user");

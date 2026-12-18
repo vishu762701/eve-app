@@ -69,7 +69,7 @@ export function getStudentMaintenanceRoutePolicy(
       path === "/api/announcement-channel/avatar" ||
       path === "/api/maintenance/avatar" ||
       path.startsWith("/api/emoji/assets/") ||
-      (path.startsWith("/api/banners/") && path.endsWith("/media")) ||
+      (path.startsWith("/api/banners/") && (path.endsWith("/media") || path.endsWith("/poster"))) ||
       (path.startsWith("/api/broadcasts/") && path.endsWith("/media")) ||
       (path.startsWith("/api/exams/") && (path.endsWith("/avatar") || path.endsWith("/syllabus"))) ||
       (path.startsWith("/api/generated-tests/") && path.endsWith("/avatar")) ||
@@ -281,7 +281,7 @@ export async function authMiddleware(c: Context<{ Bindings: Env; Variables: { us
     path.startsWith("/api/telegram/miniapp/") ||
     (path.startsWith("/api/app-content/") && method === "GET") ||
     (path === "/api/banners" && method === "GET") ||
-    (path.startsWith("/api/banners/") && path.endsWith("/media") && method === "GET") ||
+    (path.startsWith("/api/banners/") && (path.endsWith("/media") || path.endsWith("/poster")) && method === "GET") ||
     (path === "/api/typography/published" && method === "GET") ||
     (path.startsWith("/api/exams/") && (path.endsWith("/avatar") || path.endsWith("/syllabus")) && method === "GET") ||
     (path.startsWith("/api/generated-tests/") && path.endsWith("/avatar") && method === "GET") ||

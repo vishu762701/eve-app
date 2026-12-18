@@ -212,9 +212,16 @@ async function computeSyncVersion(
     db
       .prepare(
         `SELECT id, image_url, COALESCE(storage_path, '') AS sp, COALESCE(media_type, 'image') AS mt,
-                order_index, active, COALESCE(link_url, '') AS lu, COALESCE(link_label, '') AS ll
+                order_index, active, COALESCE(link_url, '') AS lu, COALESCE(link_label, '') AS ll,
+                COALESCE(placement, 'home') AS pl, COALESCE(content_kind, 'media') AS ck,
+                COALESCE(status, 'active') AS st, COALESCE(cap_version, 1) AS cv,
+                COALESCE(starts_at, 0) AS sa, COALESCE(ends_at, 0) AS ea,
+                COALESCE(updated_at, 0) AS ua, COALESCE(size_preset, '') AS sz,
+                COALESCE(custom_height_dp, 0) AS ch, COALESCE(link_display_mode, 'hidden') AS dm,
+                COALESCE(action_type, 'none') AS at, COALESCE(action_target, '') AS atg,
+                COALESCE(target_exam_id, '') AS tei, COALESCE(target_tier, 'all') AS tt
          FROM home_banners
-         WHERE active = 1
+         WHERE active = 1 AND deleted_at IS NULL
          ORDER BY order_index ASC, id ASC`
       )
       .all<Record<string, unknown>>()
@@ -327,6 +334,7 @@ syncRoutes.get("/", async (c) => {
     sessionsResult,
     polls,
     banners,
+    allBanners,
     bookmarks,
   ] = await Promise.all([
     db.prepare("SELECT * FROM exams ORDER BY display_order ASC, exam_name ASC").all<ExamRow>(),
@@ -388,7 +396,20 @@ syncRoutes.get("/", async (c) => {
       .bind(user.uid)
       .all<AttemptSessionRow>(),
     fetchPollsPayload(db, user).catch(() => []),
-    fetchActiveBannersPayload(db).catch(() => []),
+    fetchActiveBannersPayload(db, { legacyHomeMediaOnly: true }).catch(() => []),
+    (async () => {
+      const ent = await db
+        .prepare(
+          `SELECT 1 AS ok FROM premium_entitlements
+           WHERE user_id = ? AND status = 'ACTIVE' AND (is_lifetime = 1 OR expires_at IS NULL OR expires_at > ?)
+           LIMIT 1`
+        )
+        .bind(user.uid, Date.now())
+        .first<{ ok: number }>()
+        .catch(() => null);
+      const tier: "free" | "premium" = ent?.ok === 1 ? "premium" : "free";
+      return fetchActiveBannersPayload(db, { placement: "all", tier });
+    })().catch(() => []),
     fetchBookmarksPayload(db, user.uid).catch(() => []),
   ]);
 
@@ -537,6 +558,7 @@ syncRoutes.get("/", async (c) => {
     broadcasts,
     polls,
     banners,
+    allBanners,
     bookmarks,
     appConfig: toPublicAppConfig(appConfig),
   });

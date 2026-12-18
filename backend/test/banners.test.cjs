@@ -130,6 +130,8 @@ test("students cannot upload or edit banner links", async () => {
   assert.equal(edit.status, 403);
 });
 
+const VALID_JPEG_BYTES = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
+
 test("admin upload stores a banner and its optional link metadata", async (t) => {
   const db = new MockD1();
   const { app, env } = makeApp(db, true);
@@ -139,7 +141,7 @@ test("admin upload stores a banner and its optional link metadata", async (t) =>
     Response.json({ ok: true, result: { message_id: 101, document: { file_id: "BQAC_banner_1" } } });
 
   const form = new FormData();
-  form.append("file", new Blob(["image-bytes"], { type: "image/jpeg" }), "banner.jpg");
+  form.append("file", new Blob([VALID_JPEG_BYTES], { type: "image/jpeg" }), "banner.jpg");
   form.append("linkUrl", "https://example.com/practice");
   form.append("linkLabel", "Start Practicing");
   const response = await app.request("/api/banners", { method: "POST", body: form }, env);
@@ -168,7 +170,7 @@ test("banner links reject invalid URLs when provided and allow empty optional li
   ];
   for (const [linkUrl, linkLabel] of invalidLinks) {
     const form = new FormData();
-    form.append("file", new Blob(["image-bytes"], { type: "image/jpeg" }), "banner.jpg");
+    form.append("file", new Blob([VALID_JPEG_BYTES], { type: "image/jpeg" }), "banner.jpg");
     form.append("linkUrl", linkUrl);
     form.append("linkLabel", linkLabel);
     const response = await app.request("/api/banners", { method: "POST", body: form }, env);
@@ -183,7 +185,7 @@ test("banner links reject invalid URLs when provided and allow empty optional li
   ];
   for (const [linkUrl, linkLabel] of optionalCases) {
     const form = new FormData();
-    form.append("file", new Blob(["image-bytes"], { type: "image/jpeg" }), "banner.jpg");
+    form.append("file", new Blob([VALID_JPEG_BYTES], { type: "image/jpeg" }), "banner.jpg");
     form.append("linkUrl", linkUrl);
     form.append("linkLabel", linkLabel);
     const response = await app.request("/api/banners", { method: "POST", body: form }, env);

@@ -101,8 +101,13 @@ test("Banners support optional empty links, image & MP4 video upload to R2, mana
   const mgrList = await (await ownerApp.request("http://localhost/api/banners/manage")).json();
   assert.equal(mgrList.data.length, 2);
 
-  // 5. Delete video banner cleans R2 object
-  const delRes = await ownerApp.request(`http://localhost/api/banners/${vidBody.data.id}`, { method: "DELETE" });
+  // 5. Soft delete preserves R2 object for Undo, permanent delete (?permanent=1) cleans unreferenced R2 object
+  const softDelRes = await ownerApp.request(`http://localhost/api/banners/${vidBody.data.id}`, { method: "DELETE" });
+  assert.equal(softDelRes.status, 200);
+  assert.equal(r2.objects.size, 2);
+  const restoreRes = await ownerApp.request(`http://localhost/api/banners/${vidBody.data.id}/restore`, { method: "POST" });
+  assert.equal(restoreRes.status, 200);
+  const delRes = await ownerApp.request(`http://localhost/api/banners/${vidBody.data.id}?permanent=1`, { method: "DELETE" });
   assert.equal(delRes.status, 200);
   assert.equal(r2.objects.size, 1);
 

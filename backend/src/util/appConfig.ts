@@ -279,6 +279,8 @@ export interface NormalizedAppConfig {
   ai_timeout_ms: number;
   leaderboard_theme: LeaderboardTheme;
   show_leaderboard_rank_delta: boolean;
+  banners_disabled: boolean;
+  popups_disabled: boolean;
   minSupportedVersionCode: number;
   latestVersionCode: number;
   updateUrl: string;
@@ -307,6 +309,8 @@ export interface NormalizedAppConfig {
   aiTimeoutMs: number;
   leaderboardTheme: LeaderboardTheme;
   showLeaderboardRankDelta: boolean;
+  bannersDisabled: boolean;
+  popupsDisabled: boolean;
   updated_by?: string;
   updated_at?: number;
   updatedBy?: string;
@@ -466,6 +470,14 @@ export function normalizeAppConfigObject(
       : src.showLeaderboardRankDelta;
   const showLeaderboardRankDelta = rankDeltaRaw === undefined ? true : Boolean(rankDeltaRaw !== false);
 
+  const bannersDisabledRaw =
+    src.banners_disabled !== undefined ? src.banners_disabled : src.bannersDisabled;
+  const bannersDisabled = bannersDisabledRaw === true;
+
+  const popupsDisabledRaw =
+    src.popups_disabled !== undefined ? src.popups_disabled : src.popupsDisabled;
+  const popupsDisabled = popupsDisabledRaw === true;
+
   const updatedAtRaw = Number(rowMeta?.updated_at ?? src.updated_at ?? src.updatedAt ?? 0);
   const updatedAt = Number.isFinite(updatedAtRaw) && updatedAtRaw > 0 ? Math.floor(updatedAtRaw) : 0;
   const updatedBy = String(rowMeta?.updated_by ?? src.updated_by ?? src.updatedBy ?? "").trim();
@@ -508,6 +520,8 @@ export function normalizeAppConfigObject(
     ai_timeout_ms: aiTimeoutMs,
     leaderboard_theme: leaderboardTheme,
     show_leaderboard_rank_delta: showLeaderboardRankDelta,
+    banners_disabled: bannersDisabled,
+    popups_disabled: popupsDisabled,
     minSupportedVersionCode: minVer,
     latestVersionCode: latestVer,
     updateUrl,
@@ -536,6 +550,8 @@ export function normalizeAppConfigObject(
     aiTimeoutMs,
     leaderboardTheme,
     showLeaderboardRankDelta,
+    bannersDisabled,
+    popupsDisabled,
     updated_at: updatedAt,
     updated_by: updatedBy,
     updatedAt,
@@ -599,6 +615,10 @@ export function toPublicAppConfig(cfg: NormalizedAppConfig) {
     leaderboardTheme: cfg.leaderboardTheme,
     show_leaderboard_rank_delta: cfg.showLeaderboardRankDelta,
     showLeaderboardRankDelta: cfg.showLeaderboardRankDelta,
+    banners_disabled: cfg.bannersDisabled,
+    bannersDisabled: cfg.bannersDisabled,
+    popups_disabled: cfg.popupsDisabled,
+    popupsDisabled: cfg.popupsDisabled,
   };
 }
 

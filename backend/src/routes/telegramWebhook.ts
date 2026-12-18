@@ -462,25 +462,21 @@ telegramWebhookRoutes.post("/", async (c) => {
     } else if (data.startsWith("cb:delete_banner:")) {
       const bannerId = data.slice("cb:delete_banner:".length).trim();
       const row = await db
-        .prepare("SELECT storage_path FROM home_banners WHERE id = ?")
+        .prepare("SELECT id, deleted_at FROM home_banners WHERE id = ?")
         .bind(bannerId)
-        .first<{ storage_path?: string }>();
-      if (!row) {
+        .first<{ id: string; deleted_at?: number | null }>();
+      if (!row || row.deleted_at) {
         alertText = "Banner not found";
       } else {
-        const delStmt = db.prepare("DELETE FROM home_banners WHERE id = ?").bind(bannerId);
+        const now = Date.now();
+        const delStmt = db.prepare("UPDATE home_banners SET deleted_at = ?, active = 0, updated_at = ? WHERE id = ?").bind(now, now, bannerId);
         const { stmt: auditStmt } = prepareAdminAuditLog(db, actor, {
-          actionType: "BANNER_DELETED",
-          description: `Telegram Bot deleted banner '${bannerId}'`,
+          actionType: "BANNER_SOFT_DELETED",
+          description: `Telegram Bot soft-deleted banner '${bannerId}'`,
           targetType: "banner",
           targetId: bannerId,
         });
         await db.batch([delStmt, auditStmt]);
-        if (row.storage_path) {
-          try {
-            await new AssetStorage(c.env).deleteFiles([row.storage_path]);
-          } catch {}
-        }
         await purgeEdgeCache(c, ["/api/banners"]);
         await editOrReplyMessage(
           c.env,
@@ -634,7 +630,7 @@ telegramWebhookRoutes.post("/", async (c) => {
       const imageUrl = `/api/banners/${encodeURIComponent(bannerId)}/media?v=${Date.now()}`;
 
       const maxOrderRow = await db
-        .prepare("SELECT MAX(order_index) as max_order FROM home_banners")
+        .prepare("SELECT MAX(order_index) as max_order FROM home_banners WHERE deleted_at IS NULL")
         .first<{ max_order: number | null }>()
         .catch(() => ({ max_order: -1 }));
       const nextOrder = (maxOrderRow?.max_order ?? -1) + 1;
@@ -643,10 +639,10 @@ telegramWebhookRoutes.post("/", async (c) => {
       const insertStmt = db
         .prepare(
           `INSERT INTO home_banners (
-            id, image_url, storage_path, order_index, uploaded_at, uploaded_by, active, link_url, link_label, media_type
-          ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, '', ?)`
+            id, image_url, storage_path, order_index, uploaded_at, uploaded_by, active, link_url, link_label, media_type, status, action_type, action_target, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, '', ?, 'active', ?, ?, ?)`
         )
-        .bind(bannerId, imageUrl, persistedStoragePath, nextOrder, now, actor.email, linkUrl, mediaType);
+        .bind(bannerId, imageUrl, persistedStoragePath, nextOrder, now, actor.email, linkUrl, mediaType, linkUrl ? "url" : "none", linkUrl, now);
       const { stmt: auditStmt } = prepareAdminAuditLog(db, actor, {
         actionType: "BANNER_ADDED",
         description: `Uploaded ${mediaType} banner '${bannerId}' from Telegram Bot chat`,

@@ -458,7 +458,7 @@ test('media deletion never removes storage before a failed database write', asyn
    db.sqlite.exec("UPDATE exams SET syllabus_url = '/api/exams/exam/syllabus?k=tg%3A101%3ABQAC_syl' WHERE id = 'exam'");
    db.sqlite.exec("INSERT INTO home_banners (id,image_url,storage_path,uploaded_at) VALUES ('banner','/api/banners/banner/media','tg:102:BQAC_ban',1)");
    db.failPattern = kind === 'syllabus' ? 'UPDATE exams' : 'DELETE FROM home_banners';
-   const path = kind === 'syllabus' ? '/api/exams/exam/syllabus' : '/api/banners/banner';
+   const path = kind === 'syllabus' ? '/api/exams/exam/syllabus' : '/api/banners/banner?permanent=1';
    assert.equal((await admin(path, undefined, 'DELETE')).status, 500);
    assert.equal(storageDeletes, 0, kind + ' storage was deleted before D1 confirmation');
    assert.equal(db.count('exams'), 1); assert.equal(db.count('home_banners'), 1);
@@ -471,7 +471,7 @@ test('incomplete media cleanup is reported and recorded without sensitive paths'
  db.sqlite.exec("INSERT INTO home_banners (id,image_url,storage_path,uploaded_at) VALUES ('banner','/api/banners/banner/media','tg:102:BQAC_ban',1)");
  const original = globalThis.fetch; globalThis.fetch = async () => new Response('{}', { status: 503 });
  try {
-  const response = await harness(db, true, { TELEGRAM_BOT_TOKEN: 'test-bot-token', TELEGRAM_MEDIA_CHANNEL_ID: '-1001234567890' })('/api/banners/banner', undefined, 'DELETE');
+  const response = await harness(db, true, { TELEGRAM_BOT_TOKEN: 'test-bot-token', TELEGRAM_MEDIA_CHANNEL_ID: '-1001234567890' })('/api/banners/banner?permanent=1', undefined, 'DELETE');
   assert.equal(response.status, 200); const result = await response.json() as any;
   assert.equal(result.success, true); assert.match(result.message, /cleanup was not completed/);
   assert.equal(db.count('home_banners'), 0);

@@ -12,6 +12,9 @@ export const MAX_MEMORY_CACHE_ENTRIES = 100;
 
 export interface EdgeCacheOptions {
   allowPublicAdminRead?: boolean;
+  cacheKeyUrl?: string;
+  cacheControl?: string;
+  memoryTtlMs?: number;
 }
 
 interface MemoryCacheEntry {
@@ -168,7 +171,7 @@ export async function matchStudentEdgeCache(
   if (!isEligibleStudentGet(c, options)) {
     return null;
   }
-  const keyUrl = buildStudentEdgeCacheUrl(c.req.url);
+  const keyUrl = buildStudentEdgeCacheUrl(options?.cacheKeyUrl || c.req.url);
   const memHit = getFromMemoryCache(c, keyUrl);
   if (memHit) {
     const headers = new Headers(memHit.headers);
@@ -191,11 +194,14 @@ export async function matchStudentEdgeCache(
     }
     const bodyBytes = new Uint8Array(await cached.arrayBuffer());
     const headerEntries = Array.from(cached.headers.entries());
+    const memTtl = typeof options?.memoryTtlMs === "number" && options.memoryTtlMs > 0
+      ? options.memoryTtlMs
+      : MEMORY_CACHE_TTL_MS;
     setInMemoryCache(c, keyUrl, {
       body: bodyBytes,
       status: cached.status,
       headers: headerEntries,
-      expiresAt: Date.now() + MEMORY_CACHE_TTL_MS,
+      expiresAt: Date.now() + memTtl,
     });
     const headers = new Headers(headerEntries);
     headers.set("X-Eve-Edge-Cache", "HIT");
@@ -223,17 +229,20 @@ export async function storeStudentEdgeCache(
   }
 
   const headers = new Headers(response.headers);
-  headers.set("Cache-Control", STUDENT_EDGE_CACHE_CONTROL);
+  headers.set("Cache-Control", options?.cacheControl || STUDENT_EDGE_CACHE_CONTROL);
   headers.set("X-Eve-Edge-Cache", "MISS");
   const bodyBytes = new Uint8Array(await response.arrayBuffer());
   const headerEntries = Array.from(headers.entries());
-  const keyUrl = buildStudentEdgeCacheUrl(c.req.url);
+  const keyUrl = buildStudentEdgeCacheUrl(options?.cacheKeyUrl || c.req.url);
+  const memTtl = typeof options?.memoryTtlMs === "number" && options.memoryTtlMs > 0
+    ? options.memoryTtlMs
+    : MEMORY_CACHE_TTL_MS;
 
   setInMemoryCache(c, keyUrl, {
     body: bodyBytes,
     status: response.status,
     headers: headerEntries,
-    expiresAt: Date.now() + MEMORY_CACHE_TTL_MS,
+    expiresAt: Date.now() + memTtl,
   });
 
   const cache = cacheOverride !== undefined ? cacheOverride : resolveDefaultCache();

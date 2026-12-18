@@ -198,7 +198,7 @@ telegramMiniAppApi.get("/overview", async (c) => {
       "SELECT COUNT(*) AS c, COALESCE(SUM(CASE WHEN status IN ('CREATED','PENDING') THEN 1 ELSE 0 END), 0) AS pending, COALESCE(SUM(CASE WHEN status IN ('PAID','SUCCESS') THEN amount ELSE 0 END), 0) AS revenue FROM premium_orders"
     ),
     readDb.prepare("SELECT COUNT(*) AS c FROM question_reports WHERE status = 'pending'"),
-    readDb.prepare("SELECT COUNT(*) AS c FROM home_banners"),
+    readDb.prepare("SELECT COUNT(*) AS c FROM home_banners WHERE deleted_at IS NULL"),
     readDb.prepare("SELECT COUNT(*) AS c FROM polls"),
     readDb.prepare("SELECT COUNT(*) AS c, COALESCE(ROUND(AVG(score), 1), 0) AS avg_score FROM attempts WHERE counted = 1"),
     readDb.prepare("SELECT COUNT(*) AS c FROM crash_signatures WHERE status = 'open'"),
@@ -880,7 +880,7 @@ telegramMiniAppApi.delete("/questions/:id", async (c) => {
 telegramMiniAppApi.get("/content", async (c) => {
   const readDb = getReadDb(c.env.DB);
   const [bannersRaw, broadcastsRaw, pollsRaw, votesRaw, flagsRaw, feedbackRaw, cfgRaw] = await batchReadRows<any>(readDb, [
-    readDb.prepare("SELECT * FROM home_banners ORDER BY order_index ASC"),
+    readDb.prepare("SELECT * FROM home_banners WHERE deleted_at IS NULL ORDER BY order_index ASC"),
     readDb.prepare("SELECT * FROM notifications ORDER BY sent_at DESC LIMIT 50"),
     readDb.prepare("SELECT * FROM polls ORDER BY created_at DESC LIMIT 40"),
     readDb.prepare("SELECT poll_id, option_index, COUNT(*) AS vote_count FROM poll_votes GROUP BY poll_id, option_index"),
@@ -985,14 +985,15 @@ telegramMiniAppApi.post("/banners", async (c) => {
   const linkUrl = typeof body.linkUrl === "string" ? body.linkUrl.trim() : "";
   const linkLabel = typeof body.linkLabel === "string" ? body.linkLabel.trim().slice(0, 64) : "";
 
-  const maxRow = await db.prepare("SELECT MAX(order_index) AS m FROM home_banners").first<{ m: number | null }>();
+  const maxRow = await db.prepare("SELECT MAX(order_index) AS m FROM home_banners WHERE deleted_at IS NULL").first<{ m: number | null }>();
   const nextOrder = (maxRow?.m ?? -1) + 1;
+  const now = Date.now();
   const ins = db
     .prepare(
-      `INSERT INTO home_banners (id, image_url, storage_path, order_index, uploaded_at, uploaded_by, active, link_url, link_label, media_type)
-       VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`
+      `INSERT INTO home_banners (id, image_url, storage_path, order_index, uploaded_at, uploaded_by, active, link_url, link_label, media_type, status, action_type, action_target, link_display_mode, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, 'active', ?, ?, ?, ?)`
     )
-    .bind(id, imageUrl, persistedPath, nextOrder, Date.now(), user.email, linkUrl, linkLabel, isVideo ? "video" : "image");
+    .bind(id, imageUrl, persistedPath, nextOrder, now, user.email, linkUrl, linkLabel, isVideo ? "video" : "image", linkUrl ? "url" : "none", linkUrl, linkLabel ? "custom_name" : "hidden", now);
   const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
     actionType: "BANNER_ADDED",
     description: `Uploaded ${isVideo ? "video" : "image"} banner '${id}' via Mini App`,
@@ -1010,7 +1011,7 @@ telegramMiniAppApi.put("/banners/:id/status", async (c) => {
   const body = await c.req.json().catch(() => ({}));
   const active = body.active ? 1 : 0;
   const db = c.env.DB;
-  const upd = db.prepare("UPDATE home_banners SET active = ? WHERE id = ?").bind(active, id);
+  const upd = db.prepare("UPDATE home_banners SET active = ?, status = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL").bind(active, active ? "active" : "paused", Date.now(), id);
   const { stmt } = prepareAdminAuditLog(db, user, {
     actionType: "BANNER_STATUS_UPDATED",
     description: `${active ? "Activated" : "Hidden"} banner '${id}' via Mini App`,
@@ -1030,7 +1031,7 @@ telegramMiniAppApi.put("/banners/:id/link", async (c) => {
   const linkLabel = String(body.linkLabel || "").trim().slice(0, 64);
   if (linkUrl && !/^https?:\/\//i.test(linkUrl)) return c.json({ success: false, error: "Link must start with http:// or https://" }, 400);
   const db = c.env.DB;
-  const upd = db.prepare("UPDATE home_banners SET link_url = ?, link_label = ? WHERE id = ?").bind(linkUrl, linkLabel, id);
+  const upd = db.prepare("UPDATE home_banners SET link_url = ?, link_label = ?, action_type = ?, action_target = ?, link_display_mode = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL").bind(linkUrl, linkLabel, linkUrl ? "url" : "none", linkUrl, linkLabel ? "custom_name" : "hidden", Date.now(), id);
   const { stmt } = prepareAdminAuditLog(db, user, {
     actionType: "BANNER_LINK_UPDATED",
     description: `Updated banner link for '${id}' via Mini App`,
@@ -1048,7 +1049,7 @@ telegramMiniAppApi.put("/banners/:id/reorder", async (c) => {
   const body = await c.req.json().catch(() => ({}));
   const moveUp = Boolean(body.moveUp);
   const db = c.env.DB;
-  const { results: banners } = await db.prepare("SELECT id, order_index FROM home_banners ORDER BY order_index ASC").all<{ id: string; order_index: number }>();
+  const { results: banners } = await db.prepare("SELECT id, order_index FROM home_banners WHERE deleted_at IS NULL AND COALESCE(placement, 'home') = 'home' ORDER BY order_index ASC").all<{ id: string; order_index: number }>();
   const idx = (banners || []).findIndex((b) => b.id === id);
   const targetIdx = moveUp ? idx - 1 : idx + 1;
   if (idx < 0 || targetIdx < 0 || targetIdx >= (banners || []).length) return c.json({ success: true });
@@ -1073,18 +1074,18 @@ telegramMiniAppApi.delete("/banners/:id", async (c) => {
   const user = c.get("user");
   const id = c.req.param("id");
   const db = c.env.DB;
-  const row = await db.prepare("SELECT storage_path FROM home_banners WHERE id = ?").bind(id).first<HomeBannerRow>();
-  if (!row) return c.json({ success: false, error: "Banner not found" }, 404);
-  const del = db.prepare("DELETE FROM home_banners WHERE id = ?").bind(id);
+  const row = await db.prepare("SELECT id, deleted_at FROM home_banners WHERE id = ?").bind(id).first<HomeBannerRow>();
+  if (!row || row.deleted_at) return c.json({ success: false, error: "Banner not found" }, 404);
+  const now = Date.now();
+  const del = db.prepare("UPDATE home_banners SET deleted_at = ?, active = 0, updated_at = ? WHERE id = ?").bind(now, now, id);
   const { stmt } = prepareAdminAuditLog(db, user, {
-    actionType: "BANNER_DELETED",
-    description: `Deleted banner '${id}' via Mini App`,
+    actionType: "BANNER_SOFT_DELETED",
+    description: `Soft-deleted banner '${id}' via Mini App`,
     targetType: "banner",
     targetId: id,
   });
   await db.batch([del, stmt]);
   await purgeEdgeCache(c, ["/api/banners"]);
-  if (row.storage_path) await cleanupMedia(c.env, row.storage_path, c.res.headers.get("X-Request-ID")).catch(() => {});
   return c.json({ success: true });
 });
 

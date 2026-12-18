@@ -268,6 +268,37 @@ export interface HomeBannerRow {
   link_url?: string | null;
   link_label?: string | null;
   media_type?: string | null;
+  placement?: string | null;
+  target_exam_id?: string | null;
+  content_kind?: string | null;
+  size_preset?: string | null;
+  custom_height_dp?: number | null;
+  link_display_mode?: string | null;
+  action_type?: string | null;
+  action_target?: string | null;
+  sticker_descriptor?: string | null;
+  wish_title?: string | null;
+  wish_subtitle?: string | null;
+  wish_bg_colors?: string | null;
+  hide_close_button?: number | null;
+  auto_dismiss_seconds?: number | null;
+  target_at?: number | null;
+  timezone?: string | null;
+  countdown_expired_mode?: string | null;
+  countdown_expired_text?: string | null;
+  max_impressions_per_device?: number | null;
+  frequency_window?: string | null;
+  cap_version?: number | null;
+  starts_at?: number | null;
+  ends_at?: number | null;
+  status?: string | null;
+  poster_url?: string | null;
+  poster_storage_path?: string | null;
+  fallback_media_url?: string | null;
+  content_description?: string | null;
+  deleted_at?: number | null;
+  updated_at?: number | null;
+  target_tier?: string | null;
 }
 
 export interface PollRow {
