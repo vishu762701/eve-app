@@ -317,6 +317,7 @@ public class EveAdminRbacHardeningTest {
             EveAdminBroadcastsFragment bcFrag = new EveAdminBroadcastsFragment();
             setField(bcFrag, "simpleActionBar", bcFrag.createSimpleActionBar(context));
             bcFrag.createView(context);
+            setField(bcFrag, "loading", false);
             Method fillBc = EveAdminBroadcastsFragment.class.getDeclaredMethod("fillItems", ArrayList.class, UniversalAdapter.class);
             fillBc.setAccessible(true);
             ArrayList<UItem> bcItems = new ArrayList<>();
@@ -340,6 +341,7 @@ public class EveAdminRbacHardeningTest {
             EveAdminBroadcastsFragment ownerBcFrag = new EveAdminBroadcastsFragment();
             setField(ownerBcFrag, "simpleActionBar", ownerBcFrag.createSimpleActionBar(context));
             ownerBcFrag.createView(context);
+            setField(ownerBcFrag, "loading", false);
             Method fillBc = EveAdminBroadcastsFragment.class.getDeclaredMethod("fillItems", ArrayList.class, UniversalAdapter.class);
             fillBc.setAccessible(true);
             ArrayList<UItem> ownerItems = new ArrayList<>();

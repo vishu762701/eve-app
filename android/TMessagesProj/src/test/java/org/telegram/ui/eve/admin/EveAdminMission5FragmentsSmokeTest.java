@@ -71,7 +71,7 @@ public class EveAdminMission5FragmentsSmokeTest {
     }
 
     @org.robolectric.annotation.Implements(org.telegram.ui.Components.RLottieDrawable.class)
-    public static class ShadowRLottieDrawable {
+    public static class ShadowRLottieDrawable extends org.robolectric.shadows.ShadowBitmapDrawable {
         @org.robolectric.annotation.Implementation
         public void setAllowDecodeSingleFrame(boolean value) {
             // Skip background native RLottie decoding in Robolectric unit tests.
