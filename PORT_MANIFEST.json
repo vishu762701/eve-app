@@ -24682,7 +24682,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "a126ecff1870edc29e0ba529000bbd48a5ce7391449c40311c4fc7b323a8a81b"
+      "eve_sha256": "ead1d518eb7d7327b50e968fcc2fd2e6e147ff635021a7171ac489ea24ec229f"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminAvatarChrome.java",

@@ -70,10 +70,10 @@ function fixture(t,rights=["manage_questions"]) {
   app.onError((_,c)=>c.json({success:false,error:"Transaction failed"},500));
   app.route("/api/questions",questionRoutes);
   const send=(method,id,body)=>app.request(`/api/questions/${id}`,{method,headers:{"Content-Type":"application/json"},...(body!==undefined?{body:JSON.stringify(body)}:{})});
-  let baselineAuditCount = 0;
+  let baselineAuditIds = new Set();
   return {sqlite,send,app,
-    markBaseline:()=>{ baselineAuditCount = sqlite.prepare("SELECT COUNT(*) AS c FROM admin_audit_log").get().c; },
-    audits:()=>sqlite.prepare("SELECT action_type FROM admin_audit_log ORDER BY timestamp,id").all().slice(baselineAuditCount).map(x=>x.action_type),
+    markBaseline:()=>{ baselineAuditIds = new Set(sqlite.prepare("SELECT id FROM admin_audit_log").all().map(x=>x.id)); },
+    audits:()=>sqlite.prepare("SELECT id, action_type FROM admin_audit_log ORDER BY timestamp,id").all().filter(x=>!baselineAuditIds.has(x.id)).map(x=>x.action_type),
     row:id=>sqlite.prepare("SELECT question_text FROM questions WHERE id=?").get(id),
   };
 }

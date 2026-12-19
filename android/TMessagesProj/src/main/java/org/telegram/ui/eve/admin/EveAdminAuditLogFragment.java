@@ -185,7 +185,7 @@ public class EveAdminAuditLogFragment extends BaseFragment {
         }
 
         String title = configChangesOnly
-                ? "Config History"
+                ? "History"
                 : (targetUserLabel != null ? ("Actions: " + targetUserLabel) : "Recent Actions");
 
         chrome = EveAdminUiChrome.setup(
