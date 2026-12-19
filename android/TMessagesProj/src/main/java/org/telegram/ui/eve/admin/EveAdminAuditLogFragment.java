@@ -502,14 +502,13 @@ public class EveAdminAuditLogFragment extends BaseFragment {
         if (activity == null) return;
         String[] labels = new String[]{"All Time", "Today (IST)", "Last 7 Days"};
         String[] values = new String[]{"all", "today", "7d"};
-        int checked = 0;
+        CharSequence[] display = new CharSequence[labels.length];
         for (int i = 0; i < values.length; i++) {
-            if (values[i].equals(selectedRange)) checked = i;
+            display[i] = (values[i].equals(selectedRange) ? "✓ " : "") + labels[i];
         }
         showDialog(new AlertDialog.Builder(activity, getResourceProvider())
                 .setTitle("Time Range")
-                .setSingleChoiceItems(labels, checked, (d, which) -> {
-                    d.dismiss();
+                .setItems(display, (d, which) -> {
                     if (which >= 0 && which < values.length && !values[which].equals(selectedRange)) {
                         selectedRange = values[which];
                         updateSubtitle();
@@ -535,16 +534,13 @@ public class EveAdminAuditLogFragment extends BaseFragment {
         List<String> list = new ArrayList<>(actors);
         Collections.sort(list);
         CharSequence[] labels = new CharSequence[list.size() + 1];
-        labels[0] = "All Admins";
-        int checked = 0;
+        labels[0] = (TextUtils.isEmpty(selectedAdminEmail) ? "✓ " : "") + "All Admins";
         for (int i = 0; i < list.size(); i++) {
-            labels[i + 1] = list.get(i);
-            if (list.get(i).equalsIgnoreCase(selectedAdminEmail)) checked = i + 1;
+            labels[i + 1] = (list.get(i).equalsIgnoreCase(selectedAdminEmail) ? "✓ " : "") + list.get(i);
         }
         showDialog(new AlertDialog.Builder(activity, getResourceProvider())
                 .setTitle("Filter by Admin")
-                .setSingleChoiceItems(labels, checked, (d, which) -> {
-                    d.dismiss();
+                .setItems(labels, (d, which) -> {
                     String next = which <= 0 ? null : list.get(which - 1);
                     if (!TextUtils.equals(next, selectedAdminEmail)) {
                         selectedAdminEmail = next;
@@ -559,14 +555,13 @@ public class EveAdminAuditLogFragment extends BaseFragment {
     private void showCategoryPicker() {
         Activity activity = getParentActivity();
         if (activity == null) return;
-        int checked = 0;
+        CharSequence[] display = new CharSequence[CATEGORY_LABELS.length];
         for (int i = 0; i < CATEGORY_KEYS.length; i++) {
-            if (CATEGORY_KEYS[i].equals(selectedCategory)) checked = i;
+            display[i] = (CATEGORY_KEYS[i].equals(selectedCategory) ? "✓ " : "") + CATEGORY_LABELS[i];
         }
         showDialog(new AlertDialog.Builder(activity, getResourceProvider())
                 .setTitle("Filter by Category")
-                .setSingleChoiceItems(CATEGORY_LABELS, checked, (d, which) -> {
-                    d.dismiss();
+                .setItems(display, (d, which) -> {
                     if (which >= 0 && which < CATEGORY_KEYS.length && !CATEGORY_KEYS[which].equals(selectedCategory)) {
                         selectedCategory = CATEGORY_KEYS[which];
                         updateSubtitle();
