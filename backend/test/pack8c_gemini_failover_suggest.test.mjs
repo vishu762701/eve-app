@@ -99,15 +99,15 @@ test("resolveGeminiKeys orders GEMINI_API_KEY_1..4 then legacy fallback, trims b
 
   assert.deepEqual(
     resolveGeminiModelLadder({ DB: {}, FIREBASE_PROJECT_ID: "test" }),
-    ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite"]
+    ["gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.5-flash-lite"]
   );
   assert.deepEqual(
-    resolveGeminiModelLadder({ DB: {}, FIREBASE_PROJECT_ID: "test", GEMINI_MODEL: "gemini-3.8-flash" }),
-    ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite"]
+    resolveGeminiModelLadder({ DB: {}, FIREBASE_PROJECT_ID: "test", GEMINI_MODEL: "gemini-3.6-flash" }),
+    ["gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.5-flash-lite"]
   );
   assert.deepEqual(
     resolveGeminiModelLadder({ DB: {}, FIREBASE_PROJECT_ID: "test", GEMINI_MODEL: "gemini-3.9-flash" }),
-    ["gemini-3.9-flash", "gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite"]
+    ["gemini-3.9-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.5-flash-lite"]
   );
 });
 
@@ -118,7 +118,7 @@ test("Failover rotates keys on the SAME highest model on 429/401/403, breaks inn
   seedAdmins(sqlite, now);
   const actor = { user: { uid: "u1", email: OWNER_EMAIL, isAdmin: true } };
 
-  // 1. key_1 hits 429 on gemini-3.8-flash -> key_2 succeeds on SAME gemini-3.8-flash!
+  // 1. key_1 hits 429 on gemini-3.6-flash -> key_2 succeeds on SAME gemini-3.6-flash!
   const calls1 = [];
   const h1 = createHarness(
     d1,
@@ -129,7 +129,7 @@ test("Failover rotates keys on the SAME highest model on 429/401/403, breaks inn
       fetchImpl: async (url) => {
         const info = parseGeminiCall(url);
         calls1.push(info);
-        if (info.key === KEY_1 && info.model === "gemini-3.8-flash") {
+        if (info.key === KEY_1 && info.model === "gemini-3.6-flash") {
           return new Response("RESOURCE_EXHAUSTED", { status: 429 });
         }
         return geminiJsonResponse({
@@ -152,19 +152,19 @@ test("Failover rotates keys on the SAME highest model on 429/401/403, breaks inn
   });
   assert.equal(r1.status, 200);
   const j1 = await r1.json();
-  assert.equal(j1.data.modelUsed, "gemini-3.8-flash");
+  assert.equal(j1.data.modelUsed, "gemini-3.6-flash");
   assert.equal(j1.data.keySlot, "key_2");
   assert.equal(calls1.length, 2);
-  assert.equal(calls1[0].model, "gemini-3.8-flash");
-  assert.equal(calls1[1].model, "gemini-3.8-flash");
-  assert.equal(isKeyModelCoolingDown("key_1", "gemini-3.8-flash", now + COOLDOWN_429_MS - 1), true);
-  assert.equal(isKeyModelCoolingDown("key_1", "gemini-3.8-flash", now + COOLDOWN_429_MS + 1), false);
+  assert.equal(calls1[0].model, "gemini-3.6-flash");
+  assert.equal(calls1[1].model, "gemini-3.6-flash");
+  assert.equal(isKeyModelCoolingDown("key_1", "gemini-3.6-flash", now + COOLDOWN_429_MS - 1), true);
+  assert.equal(isKeyModelCoolingDown("key_1", "gemini-3.6-flash", now + COOLDOWN_429_MS + 1), false);
   const body1Str = JSON.stringify(j1);
   for (const k of [KEY_1, KEY_2, KEY_3, KEY_4]) {
     assert.equal(body1Str.includes(k), false, "Response must never leak raw API keys");
   }
 
-  // 2. 404 on gemini-3.8-flash MUST break inner key loop immediately (only 1 call on 3.8-flash!) and step down to gemini-2.5-flash
+  // 2. 404 on gemini-3.6-flash MUST break inner key loop immediately (only 1 call on 3.6-flash!) and step down to gemini-3.5-flash-lite
   resetGeminiFailoverStateForTests();
   const calls2 = [];
   const h2 = createHarness(
@@ -176,8 +176,8 @@ test("Failover rotates keys on the SAME highest model on 429/401/403, breaks inn
       fetchImpl: async (url) => {
         const info = parseGeminiCall(url);
         calls2.push(info);
-        if (info.model === "gemini-3.8-flash") {
-          return new Response("models/gemini-3.8-flash is not found", { status: 404 });
+        if (info.model === "gemini-3.6-flash") {
+          return new Response("models/gemini-3.6-flash is not found", { status: 404 });
         }
         return geminiJsonResponse({
           suggestions: [
@@ -194,9 +194,9 @@ test("Failover rotates keys on the SAME highest model on 429/401/403, breaks inn
   });
   assert.equal(r2.status, 200);
   const j2 = await r2.json();
-  assert.equal(j2.data.modelUsed, "gemini-2.5-flash");
+  assert.equal(j2.data.modelUsed, "gemini-3.5-flash-lite");
   assert.equal(j2.data.keySlot, "key_1");
-  assert.equal(calls2.filter((c) => c.model === "gemini-3.8-flash").length, 1, "404 must not retry all 4 keys on dead model");
+  assert.equal(calls2.filter((c) => c.model === "gemini-3.6-flash").length, 1, "404 must not retry all 4 keys on dead model");
   assert.equal(calls2.length, 2);
 
   // 3. 401/403 puts key on 15-min cooldown and rotates to next key on same model
@@ -225,8 +225,8 @@ test("Failover rotates keys on the SAME highest model on 429/401/403, breaks inn
   assert.equal(r3.status, 200);
   const j3 = await r3.json();
   assert.equal(j3.data.keySlot, "key_3");
-  assert.equal(isKeyModelCoolingDown("key_1", "gemini-3.8-flash", now + COOLDOWN_AUTH_MS - 1), true);
-  assert.equal(isKeyModelCoolingDown("key_2", "gemini-3.8-flash", now + COOLDOWN_AUTH_MS - 1), true);
+  assert.equal(isKeyModelCoolingDown("key_1", "gemini-3.6-flash", now + COOLDOWN_AUTH_MS - 1), true);
+  assert.equal(isKeyModelCoolingDown("key_2", "gemini-3.6-flash", now + COOLDOWN_AUTH_MS - 1), true);
 
   // 4. All 4 keys return 429 -> crisp diagnostic message without leaking any key
   resetGeminiFailoverStateForTests();
@@ -368,7 +368,7 @@ test("exam-suggest enforces RBAC, validation, grounding fallback, dedupe, cachin
   assert.equal(audits.length, 2);
   const meta0 = JSON.parse(audits[0].metadata);
   assert.equal(meta0.keySlot, "key_1");
-  assert.equal(meta0.modelUsed, "gemini-3.8-flash");
+  assert.equal(meta0.modelUsed, "gemini-3.6-flash");
   for (const k of [KEY_1, KEY_2, KEY_3, KEY_4]) {
     assert.equal(audits[0].metadata.includes(k), false);
   }
@@ -378,7 +378,7 @@ test("exam-suggest enforces RBAC, validation, grounding fallback, dedupe, cachin
     "INSERT INTO ai_copilot_usage (id, admin_email, endpoint, mode, status, model_used, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
   );
   for (let i = 0; i < PER_ADMIN_HOURLY_LIMIT + 5; i++) {
-    insertUsage.run(`sug-${i}`, OWNER_EMAIL, SUGGEST_ENDPOINT, "search", "ok", "gemini-3.8-flash", now - 1000);
+    insertUsage.run(`sug-${i}`, OWNER_EMAIL, SUGGEST_ENDPOINT, "search", "ok", "gemini-3.6-flash", now - 1000);
   }
   // Heavy exam-lookup should still succeed (separate bucket!)
   const rHeavy = await h.req("/api/admin/ai/exam-lookup", {
@@ -393,7 +393,7 @@ test("exam-suggest enforces RBAC, validation, grounding fallback, dedupe, cachin
     .prepare("SELECT COUNT(*) AS cnt FROM ai_copilot_usage WHERE endpoint = ? AND status NOT IN ('cache_hit', 'rate_limited')")
     .get(SUGGEST_ENDPOINT).cnt;
   for (let i = currentSugCount; i < PER_ADMIN_SUGGEST_HOURLY_LIMIT; i++) {
-    insertUsage.run(`sug-fill-${i}`, OWNER_EMAIL, SUGGEST_ENDPOINT, "search", "ok", "gemini-3.8-flash", now - 1000);
+    insertUsage.run(`sug-fill-${i}`, OWNER_EMAIL, SUGGEST_ENDPOINT, "search", "ok", "gemini-3.6-flash", now - 1000);
   }
   const rSug429 = await h.req(SUGGEST_ENDPOINT, {
     method: "POST",
@@ -432,7 +432,7 @@ test("syllabus-fetch and syllabus-topics rotate across GEMINI_API_KEY_1..4 clean
         if (info.key === KEY_1) {
           return new Response("RESOURCE_EXHAUSTED", { status: 429 });
         }
-        if (info.model === "gemini-3.8-flash" && u.includes(":generateContent")) {
+        if (info.model === "gemini-3.6-flash" && u.includes(":generateContent")) {
           return geminiJsonResponse({
             syllabusOutline: "Unit 1: Rajasthan History\nUnit 2: Polity",
             units: [
@@ -456,5 +456,108 @@ test("syllabus-fetch and syllabus-topics rotate across GEMINI_API_KEY_1..4 clean
   assert.equal(rFetch.status, 200);
   const jFetch = await rFetch.json();
   assert.equal(jFetch.data.keySlot, "key_2");
-  assert.equal(jFetch.data.modelUsed, "gemini-3.8-flash");
+  assert.equal(jFetch.data.modelUsed, "gemini-3.6-flash");
+});
+
+test("Pack 9A: free-tier 429 grounding quota exhaustion never poisons key cooldown and falls back cleanly", async () => {
+  resetGeminiFailoverStateForTests();
+  const { d1, sqlite } = isolatedD1();
+  const now = 1_770_400_000_000;
+  seedAdmins(sqlite, now);
+  const actor = { user: { uid: "o1", email: OWNER_EMAIL, isAdmin: true } };
+
+  // 1. exam-suggest: 429 with limit: 0 / search_grounding -> immediate non-grounded fallback on key_1, zero cooldown!
+  let suggestCalls = 0;
+  const hLimitZero = createHarness(
+    d1,
+    actor,
+    {},
+    {
+      now: () => now,
+      fetchImpl: async (_url, init) => {
+        suggestCalls++;
+        const body = JSON.parse(String(init?.body || "{}"));
+        if (Array.isArray(body.tools) && body.tools.length > 0) {
+          return new Response(
+            JSON.stringify({
+              error: {
+                code: 429,
+                status: "RESOURCE_EXHAUSTED",
+                message: "Quota exceeded for metric: search_grounding_requests, limit: 0",
+              },
+            }),
+            { status: 429 }
+          );
+        }
+        return geminiJsonResponse({
+          suggestions: [{ officialName: "SSC CGL", conductingBoard: "SSC", category: "SSC", questionCount: 100, totalMarks: 200, timeLimitMinutes: 60 }],
+        });
+      },
+    }
+  );
+  const rSug = await hLimitZero.req(SUGGEST_ENDPOINT, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ query: "SSC CGL" }),
+  });
+  assert.equal(rSug.status, 200);
+  const jSug = await rSug.json();
+  assert.equal(jSug.data.grounded, false);
+  assert.equal(jSug.data.keySlot, "key_1");
+  assert.equal(jSug.data.modelUsed, "gemini-3.6-flash");
+  assert.equal(suggestCalls, 2);
+  assert.equal(isKeyModelCoolingDown("key_1", "gemini-3.6-flash", now + 1000), false, "Grounding 429 must never cool down key_1");
+
+  // 2. exam-suggest: even generic 429 RESOURCE_EXHAUSTED on grounded attempt must NOT poison cooldown and must succeed non-grounded
+  resetGeminiFailoverStateForTests();
+  const hGeneric429 = createHarness(
+    d1,
+    actor,
+    {},
+    {
+      now: () => now,
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(String(init?.body || "{}"));
+        if (Array.isArray(body.tools) && body.tools.length > 0) {
+          return new Response("RESOURCE_EXHAUSTED", { status: 429 });
+        }
+        return geminiJsonResponse({
+          suggestions: [{ officialName: "NEET UG", conductingBoard: "NTA", category: "Medical & Engineering", questionCount: 180, totalMarks: 720, timeLimitMinutes: 200 }],
+        });
+      },
+    }
+  );
+  const rGen = await hGeneric429.req(SUGGEST_ENDPOINT, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ query: "NEET UG" }),
+  });
+  assert.equal(rGen.status, 200);
+  const jGen = await rGen.json();
+  assert.equal(jGen.data.grounded, false);
+  assert.equal(jGen.data.keySlot, "key_1");
+  assert.equal(isKeyModelCoolingDown("key_1", "gemini-3.6-flash", now + 1000), false);
+
+  // 3. exam-lookup mode=search: 429 grounding quota exhaustion returns clean groundingUnavailable without poisoning cooldown
+  resetGeminiFailoverStateForTests();
+  const hLookup = createHarness(
+    d1,
+    actor,
+    {},
+    {
+      now: () => now,
+      fetchImpl: async () =>
+        new Response("RESOURCE_EXHAUSTED: google_search grounding quota limit: 0", { status: 429 }),
+    }
+  );
+  const rLookup = await hLookup.req("/api/admin/ai/exam-lookup", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode: "search", query: "RRB NTPC" }),
+  });
+  assert.equal(rLookup.status, 200);
+  const jLookup = await rLookup.json();
+  assert.equal(jLookup.data.groundingUnavailable, true);
+  assert.equal(jLookup.data.keySlot, "key_1");
+  assert.equal(isKeyModelCoolingDown("key_1", "gemini-3.6-flash", now + 1000), false);
 });

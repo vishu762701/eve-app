@@ -18,6 +18,7 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -1669,15 +1670,30 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         String nameHint = mode == MODE_CREATE_SUB_EXAM
                 ? "e.g. REET Level 1"
                 : (mode == MODE_CREATE_EXAM
-                        ? "Search any exam online (e.g. JEE Advanced, RAS, UP Police)..."
+                        ? "Search exam (e.g. JEE, RAS, SSC)"
                         : "e.g. RPSC RAS Pre");
         nameOutline = new OutlineTextContainerView(context, rp);
         nameOutline.setText(nameLabel);
         nameInput = EveAnimatedEmojiHelper.createEditTextEmoji(
                 context, emojiParent, this, nameHint, initialName, false, EditTextEmoji.STYLE_FRAGMENT, rp);
+        // Strip standalone tinted box so Exam Name matches Category's clean surface inside OutlineTextContainerView.
+        nameInput.setBackground(null);
+        nameInput.setPadding(0, 0, 0, 0);
+        // Center Telegram emoji button vertically without STYLE_FRAGMENT's underline offset (bottomMargin=5dp).
+        View emojiButtonChild = findEditTextEmojiButton(nameInput);
+        if (emojiButtonChild != null) {
+            emojiButtonChild.setLayoutParams(LayoutHelper.createFrame(
+                    34, 34, Gravity.END | Gravity.CENTER_VERTICAL, 0, 0, 2, 0));
+        }
         EditTextBoldCursor innerName = nameInput.getEditText();
         if (innerName != null) {
-            innerName.setPadding(dp(4), dp(8), mode == MODE_CREATE_EXAM ? dp(36) : dp(4), dp(8));
+            innerName.setSingleLine(true);
+            innerName.setEllipsize(TextUtils.TruncateAt.END);
+            innerName.setCursorColor(Theme.getColor(Theme.key_windowBackgroundWhiteInputFieldActivated, rp));
+            innerName.setPadding(dp(16), dp(14), dp(4), dp(12));
+            innerName.setLayoutParams(LayoutHelper.createFrame(
+                    LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT,
+                    Gravity.START | Gravity.CENTER_VERTICAL, 0, 0, 38, 0));
             innerName.setOnFocusChangeListener((v, hasFocus) -> nameOutline.animateSelection(hasFocus ? 1f : 0f));
             innerName.addTextChangedListener(new TextWatcher() {
                 @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
@@ -1692,6 +1708,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                         if (suggestClearBtn != null) {
                             suggestClearBtn.setVisibility(hasText ? View.VISIBLE : View.GONE);
                         }
+                        syncNameFieldTrailingSpace();
                         if (!suppressSuggestSearch) {
                             scheduleExamSuggest(s != null ? s.toString() : "");
                         }
@@ -1701,21 +1718,22 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             nameOutline.attachEditText(innerName);
         }
         nameOutline.addView(nameInput, LayoutHelper.createFrame(
-                LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL, 12, 4, 8, 4));
+                LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL, 0, 0, 4, 0));
         if (mode == MODE_CREATE_EXAM) {
             suggestProgressView = new RadialProgressView(context, rp);
-            suggestProgressView.setSize(dp(18));
+            suggestProgressView.setSize(dp(16));
             suggestProgressView.setProgressColor(Theme.getColor(Theme.key_featuredStickers_addButton, rp));
             suggestProgressView.setVisibility(View.GONE);
             nameOutline.addView(suggestProgressView, LayoutHelper.createFrame(
-                    24, 24, Gravity.END | Gravity.CENTER_VERTICAL, 0, 0, 34, 0));
+                    20, 20, Gravity.END | Gravity.CENTER_VERTICAL, 0, 0, 42, 0));
 
             suggestClearBtn = new ImageView(context);
             suggestClearBtn.setImageResource(R.drawable.msg_close);
             suggestClearBtn.setColorFilter(Theme.getColor(Theme.key_windowBackgroundWhiteGrayIcon, rp));
             suggestClearBtn.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
             suggestClearBtn.setContentDescription("Clear exam search");
-            suggestClearBtn.setVisibility(View.GONE);
+            boolean initHasText = !TextUtils.isEmpty(initialName != null ? initialName.trim() : "");
+            suggestClearBtn.setVisibility(initHasText ? View.VISIBLE : View.GONE);
             suggestClearBtn.setOnClickListener(v -> {
                 cancelPendingSuggest();
                 hideSuggestionsUi();
@@ -1731,9 +1749,11 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 if (suggestClearBtn != null) {
                     suggestClearBtn.setVisibility(View.GONE);
                 }
+                syncNameFieldTrailingSpace();
             });
             nameOutline.addView(suggestClearBtn, LayoutHelper.createFrame(
-                    28, 28, Gravity.END | Gravity.CENTER_VERTICAL, 0, 0, 6, 0));
+                    30, 30, Gravity.END | Gravity.CENTER_VERTICAL, 0, 0, 6, 0));
+            syncNameFieldTrailingSpace();
         }
         nameOutline.animateSelection(false, true, false);
         topRow.addView(nameOutline, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
@@ -1849,10 +1869,52 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         suggestStatusView.setVisibility(View.VISIBLE);
     }
 
+    @Nullable
+    private static View findEditTextEmojiButton(@Nullable EditTextEmoji editTextEmoji) {
+        if (editTextEmoji == null) return null;
+        for (int i = 0; i < editTextEmoji.getChildCount(); i++) {
+            View child = editTextEmoji.getChildAt(i);
+            if (child instanceof ImageView) {
+                return child;
+            }
+        }
+        return null;
+    }
+
+    private void syncNameFieldTrailingSpace() {
+        if (mode != MODE_CREATE_EXAM || nameInput == null) return;
+        boolean clearVisible = suggestClearBtn != null && suggestClearBtn.getVisibility() == View.VISIBLE;
+        boolean loadingVisible = suggestProgressView != null && suggestProgressView.getVisibility() == View.VISIBLE;
+        int nameRightMargin = dp(clearVisible ? 38 : 4);
+        if (nameInput.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) nameInput.getLayoutParams();
+            if (lp.rightMargin != nameRightMargin) {
+                lp.rightMargin = nameRightMargin;
+                nameInput.setLayoutParams(lp);
+            }
+        }
+        if (suggestProgressView != null && suggestProgressView.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+            FrameLayout.LayoutParams plp = (FrameLayout.LayoutParams) suggestProgressView.getLayoutParams();
+            int spinnerRight = dp(clearVisible ? 74 : 42);
+            if (plp.rightMargin != spinnerRight) {
+                plp.rightMargin = spinnerRight;
+                suggestProgressView.setLayoutParams(plp);
+            }
+        }
+        EditTextBoldCursor innerName = nameInput.getEditText();
+        if (innerName != null) {
+            int endPad = loadingVisible ? dp(28) : dp(4);
+            if (innerName.getPaddingRight() != endPad) {
+                innerName.setPadding(dp(16), dp(14), endPad, dp(12));
+            }
+        }
+    }
+
     private void setSuggestLoading(boolean loading) {
         if (suggestProgressView != null) {
             suggestProgressView.setVisibility(loading ? View.VISIBLE : View.GONE);
         }
+        syncNameFieldTrailingSpace();
     }
 
     private void hideAiFillBanner() {
@@ -2843,6 +2905,15 @@ public class EveAdminExamEditorFragment extends BaseFragment {
 
         int blueHeader = Theme.getColor(Theme.key_windowBackgroundWhiteBlueHeader, rp);
         if (presetsHeaderView != null) presetsHeaderView.setTextColor(blueHeader);
+        if (nameInput != null) {
+            nameInput.setBackground(null);
+            EditTextBoldCursor innerName = nameInput.getEditText();
+            if (innerName != null) {
+                innerName.setCursorColor(Theme.getColor(Theme.key_windowBackgroundWhiteInputFieldActivated, rp));
+                innerName.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
+                innerName.setHintTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteHintText, rp));
+            }
+        }
         if (suggestClearBtn != null) {
             suggestClearBtn.setColorFilter(Theme.getColor(Theme.key_windowBackgroundWhiteGrayIcon, rp));
         }

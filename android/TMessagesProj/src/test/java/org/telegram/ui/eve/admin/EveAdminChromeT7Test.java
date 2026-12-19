@@ -59,8 +59,6 @@ public class EveAdminChromeT7Test {
                 "org.telegram.ui.eve.admin.EveAdminContentModels",
                 "org.telegram.ui.eve.admin.EveAdminSystemModels",
                 "org.telegram.ui.eve.admin.EveAdminGeneratedTestsReviewFragment",
-                "org.telegram.ui.eve.admin.EveAdminModerationInboxFragment",
-                "org.telegram.ui.eve.admin.EveAdminIncidentsBoardFragment",
                 "org.telegram.ui.Components.VectorAvatarThumbDrawable"
         };
         for (String name : requiredClasses) {

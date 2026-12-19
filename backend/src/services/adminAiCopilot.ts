@@ -12,9 +12,10 @@ import { formatRationalLabel, parseRationalInput, reduceRational } from "../util
 
 export const PROMPT_VERSION = "pack8a-v1";
 export const SUGGEST_PROMPT_VERSION = "pack8c-suggest-v1";
-export const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
+export const DEFAULT_GEMINI_MODEL = "gemini-3.6-flash";
 export const GEMINI_MODEL_LADDER = [
-  "gemini-3.8-flash",
+  "gemini-3.6-flash",
+  "gemini-3.5-flash-lite",
   "gemini-2.5-flash",
   "gemini-2.5-flash-lite",
 ] as const;
@@ -1053,13 +1054,25 @@ export function extractGroundingUrls(data: any): string[] {
 
 export function isGroundingUnavailableResponse(status: number, bodyText: string): boolean {
   const lower = bodyText.toLowerCase();
+  if (status === 429) {
+    return (
+      lower.includes("google_search") ||
+      lower.includes("search_grounding") ||
+      lower.includes("search grounding") ||
+      lower.includes("grounding") ||
+      lower.includes("web_search") ||
+      /limit\s*:\s*0\b/.test(lower) ||
+      /"quotavalue"\s*:\s*"?0"?\b/.test(lower)
+    );
+  }
   if (status === 400 || status === 403 || status === 404) {
     return (
       lower.includes("google_search") ||
+      lower.includes("search_grounding") ||
       lower.includes("search grounding") ||
       lower.includes("grounding is not supported") ||
-      lower.includes("tool") && lower.includes("not supported") ||
-      lower.includes("grounding") && lower.includes("quota")
+      (lower.includes("tool") && lower.includes("not supported")) ||
+      (lower.includes("grounding") && lower.includes("quota"))
     );
   }
   return false;
@@ -1159,6 +1172,7 @@ export async function executeGeminiWithFailover(params: {
   maxAttempts?: number;
   errorLabel?: string;
   shouldInterceptError?: (status: number, bodyText: string) => boolean;
+  skipCooldown429?: boolean;
 }): Promise<GeminiFailoverSuccess | GeminiFailoverSpecial> {
   const keys = resolveGeminiKeys(params.env);
   if (keys.length === 0) {
@@ -1234,7 +1248,9 @@ export async function executeGeminiWithFailover(params: {
 
       if (status === 429) {
         saw429++;
-        markKeyModelCooldown(keyEntry.slot, model, COOLDOWN_429_MS, params.nowMs);
+        if (!params.skipCooldown429) {
+          markKeyModelCooldown(keyEntry.slot, model, COOLDOWN_429_MS, params.nowMs);
+        }
         continue;
       }
 
@@ -2030,27 +2046,38 @@ export async function runAdminExamSuggest(
     let grounded = false;
 
     // 4. Try Google Search grounding first via shared 4-key/highest-free-model failover;
-    //    gracefully fall back to structured model output on pure free-tier keys without crashing.
-    const groundedTry = await executeGeminiWithFailover({
-      env,
-      fetchImpl,
-      nowMs,
-      timeoutMs: SUGGEST_FETCH_TIMEOUT_MS,
-      errorLabel: "Exam suggestions",
-      payload: {
-        contents: [{ role: "user", parts: [{ text: promptText }] }],
-        tools: [{ google_search: {} }],
-        generationConfig: {
-          temperature: 0.1,
-          responseMimeType: "application/json",
+    //    never poison key+model cooldowns on grounded 429s, and fall back gracefully to
+    //    non-grounded structured JSON on free-tier keys.
+    let groundedTry: GeminiFailoverSuccess | GeminiFailoverSpecial | null = null;
+    try {
+      groundedTry = await executeGeminiWithFailover({
+        env,
+        fetchImpl,
+        nowMs,
+        timeoutMs: SUGGEST_FETCH_TIMEOUT_MS,
+        errorLabel: "Exam suggestions",
+        skipCooldown429: true,
+        payload: {
+          contents: [{ role: "user", parts: [{ text: promptText }] }],
+          tools: [{ google_search: {} }],
+          generationConfig: {
+            temperature: 0.1,
+            responseMimeType: "application/json",
+          },
         },
-      },
-      shouldInterceptError: (status, bodyText) =>
-        isSchemaPlusGroundingUnsupported(status, bodyText) ||
-        isGroundingUnavailableResponse(status, bodyText),
-    });
+        shouldInterceptError: (status, bodyText) =>
+          isSchemaPlusGroundingUnsupported(status, bodyText) ||
+          isGroundingUnavailableResponse(status, bodyText),
+      });
+    } catch (err: any) {
+      if (err instanceof CopilotError && err.status === 429) {
+        groundedTry = null;
+      } else {
+        throw err;
+      }
+    }
 
-    if (groundedTry.ok) {
+    if (groundedTry && groundedTry.ok) {
       rawText = extractGeminiText(groundedTry.data);
       groundingUrls = extractGroundingUrls(groundedTry.data);
       grounded = groundingUrls.length > 0;
