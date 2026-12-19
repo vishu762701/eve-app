@@ -479,7 +479,7 @@ test("Flagged question lookup and atomic fix/delete work for both bank questions
 
   const updatedQ = sqlite.prepare("SELECT * FROM questions WHERE id = 'q-bank-1'").get();
   assert.equal(updatedQ.correct_answer, "B");
-  assert.equal(sqlite.prepare("SELECT status FROM question_reports WHERE id = 'rep-bank-2'").get().status, "dismissed");
+  assert.equal(sqlite.prepare("SELECT status FROM question_reports WHERE id = 'rep-bank-2'").get().status, "fixed");
 
   // Fix generated test question gt-1_0 atomically inside questions_json
   const fixGenRes = await ownerApp.request("http://localhost/api/admin/reports/rep-gen-1/fix-question", {
@@ -499,7 +499,7 @@ test("Flagged question lookup and atomic fix/delete work for both bank questions
   const updatedTest = JSON.parse(sqlite.prepare("SELECT questions_json FROM generated_tests WHERE id = 'gt-1'").get().questions_json);
   assert.equal(updatedTest[0].questionText, "Corrected generated question?");
   assert.equal(updatedTest[0].correctAnswer, "B");
-  assert.equal(sqlite.prepare("SELECT status FROM question_reports WHERE id = 'rep-gen-1'").get().status, "dismissed");
+  assert.equal(sqlite.prepare("SELECT status FROM question_reports WHERE id = 'rep-gen-1'").get().status, "fixed");
 
   // Delete bad bank question via report route
   const delBankRes = await ownerApp.request("http://localhost/api/admin/reports/rep-bank-1/question", { method: "DELETE" });

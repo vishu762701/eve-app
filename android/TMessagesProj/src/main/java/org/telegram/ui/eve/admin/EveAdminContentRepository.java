@@ -696,8 +696,42 @@ public final class EveAdminContentRepository {
         core.invalidateExamAndTestCaches(null);
     }
 
+    public EveAdminModels.ReportGroupPage fetchReportedGroups(
+            String token, String status, String type, int limit, @androidx.annotation.Nullable String cursor)
+            throws EveBackendClient.BackendException {
+        String st = status != null && !status.trim().isEmpty() ? status.trim().toLowerCase(Locale.US) : "pending";
+        String tp = type != null && !type.trim().isEmpty() ? type.trim().toLowerCase(Locale.US) : "all";
+        StringBuilder path = new StringBuilder("/api/admin/reports?status=")
+                .append(EveAdminRepoCore.encode(st))
+                .append("&type=").append(EveAdminRepoCore.encode(tp))
+                .append("&limit=").append(Math.max(1, Math.min(limit, 100)));
+        if (cursor != null && !cursor.trim().isEmpty()) {
+            path.append("&cursor=").append(EveAdminRepoCore.encode(cursor.trim()));
+        }
+        JSONObject root = core.client.getJsonRoot(path.toString(), token);
+        String nextCursor = root != null && !root.isNull("nextCursor") ? root.optString("nextCursor", "") : "";
+        boolean hasMore = root != null && root.optBoolean("hasMore", false);
+        return new EveAdminModels.ReportGroupPage(
+                EveAdminModels.QuestionReportItem.parseList(root != null ? root.optJSONArray("data") : null),
+                nextCursor.isEmpty() ? null : nextCursor,
+                hasMore);
+    }
+
     public void dismissReport(String token, String id) throws EveBackendClient.BackendException {
-        core.client.putJsonRoot("/api/admin/reports/" + EveAdminRepoCore.encode(id) + "/dismiss", token, new JSONObject());
+        dismissReportWithReason(token, id, "verified_correct", "");
+    }
+
+    public void dismissReportWithReason(String token, String id, String dismissReason, String resolutionNote)
+            throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("dismissReason", dismissReason != null && !dismissReason.trim().isEmpty() ? dismissReason.trim() : "verified_correct");
+            if (resolutionNote != null && !resolutionNote.trim().isEmpty()) {
+                payload.put("resolutionNote", resolutionNote.trim());
+            }
+        } catch (JSONException ignored) {
+        }
+        core.client.putJsonRoot("/api/admin/reports/" + EveAdminRepoCore.encode(id) + "/dismiss", token, payload);
         core.invalidateContentCaches();
     }
 

@@ -1479,11 +1479,11 @@ test("MCP single-question edit & student report triage/auto-fix across Question 
     resolutionNote: "Fixed answer key to C.",
   });
   assert.equal(fixBank.isError, false);
-  assert.equal(fixBank.data.status, "resolved");
+  assert.equal(fixBank.data.status, "fixed");
   assert.equal(fixBank.data.sourceType, "bank");
   assert.equal(fixBank.data.resolvedReportsCount, 1);
   assert.equal(sqlite.prepare("SELECT correct_answer FROM questions WHERE id = 'q-bank-fix'").get().correct_answer, "C");
-  assert.equal(sqlite.prepare("SELECT status, admin_reply FROM question_reports WHERE id = 'rep-bank-1'").get().status, "resolved");
+  assert.equal(sqlite.prepare("SELECT status, admin_reply FROM question_reports WHERE id = 'rep-bank-1'").get().status, "fixed");
   assert.equal(sqlite.prepare("SELECT status, admin_reply FROM question_reports WHERE id = 'rep-bank-1'").get().admin_reply, "Fixed answer key to C.");
 
   // Fix generated test question via eve_resolve_report
@@ -1494,11 +1494,11 @@ test("MCP single-question edit & student report triage/auto-fix across Question 
     resolutionNote: "Updated Hindi explanation.",
   });
   assert.equal(fixGen.isError, false);
-  assert.equal(fixGen.data.status, "resolved");
+  assert.equal(fixGen.data.status, "fixed");
   assert.equal(fixGen.data.sourceType, "generated_test");
   const updatedGenQ = JSON.parse(sqlite.prepare("SELECT questions_json FROM generated_tests WHERE id = ?").get(testId).questions_json);
   assert.match(updatedGenQ[0].explanationHi, /61वें/);
-  assert.equal(sqlite.prepare("SELECT status FROM question_reports WHERE id = 'rep-gen-1'").get().status, "resolved");
+  assert.equal(sqlite.prepare("SELECT status FROM question_reports WHERE id = 'rep-gen-1'").get().status, "fixed");
 
   // Dismiss technical report
   const dismissTech = await callMcpTool(env, "eve_resolve_report", {
@@ -1861,9 +1861,9 @@ test("eve_resolve_report dispatches deduplicated individual FCM pushes and stays
       `INSERT INTO question_reports (
         id, question_id, exam_id, exam_name, question_text, reason, comment,
         student_id, student_email, timestamp, status, report_type
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'content')`
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'dismissed', 'content')`
     )
-    .run("rep-n-1b", "q-notify-1", exam.id, exam.exam_name, "2 + 2 = ?", "Wrong Answer", "Duplicate report", "stu-1", "s1@eve.app", now + 1);
+    .run("rep-n-1b", "q-notify-1", exam.id, exam.exam_name, "2 + 2 = ?", "Wrong Answer", "Historical dismissed report", "stu-1", "s1@eve.app", now - 10);
   sqlite
     .prepare(
       `INSERT INTO question_reports (
@@ -1888,7 +1888,7 @@ test("eve_resolve_report dispatches deduplicated individual FCM pushes and stays
         student_id, student_email, timestamp, status, report_type
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'technical')`
     )
-    .run("rep-n-3", "q-notify-2", exam.id, exam.exam_name, "Capital of France?", "Other", "Opt-out test", "stu-3", "s3@eve.app", now + 4);
+    .run("rep-n-3", "q-notify-3", exam.id, exam.exam_name, "Capital of Italy?", "Other", "Opt-out test", "stu-4", "s4@eve.app", now + 4);
 
   // 1. Without FCM_SERVICE_ACCOUNT_JSON: dismiss still succeeds cleanly with 0 notifications
   const unconfiguredEnv = makeEnv(d1, { FCM_SERVICE_ACCOUNT_JSON: "" });
@@ -1940,7 +1940,7 @@ test("eve_resolve_report dispatches deduplicated individual FCM pushes and stays
       resolutionNote: "Answer key corrected to B.",
     });
     assert.equal(fixRes.isError, false);
-    assert.equal(fixRes.data.resolvedReportsCount, 3);
+    assert.equal(fixRes.data.resolvedReportsCount, 2);
     assert.equal(fixRes.data.notificationsSent, 2);
     assert.equal(fixRes.data.notifiedCount, 2);
     assert.deepEqual(sentPayloads.map((p) => p.message.token).sort(), ["fcm-tok-s1", "fcm-tok-s2"]);
@@ -1976,7 +1976,7 @@ test("eve_resolve_report dispatches deduplicated individual FCM pushes and stays
       resolutionNote: "Removed outdated question.",
     });
     assert.equal(delRes.isError, false);
-    assert.equal(delRes.data.status, "resolved");
+    assert.equal(delRes.data.status, "fixed");
     assert.equal(delRes.data.notificationsSent, 0);
     assert.equal(delRes.data.notifiedCount, 0);
   } finally {

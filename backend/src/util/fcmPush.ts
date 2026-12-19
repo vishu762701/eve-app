@@ -229,6 +229,50 @@ interface FcmTokenDeliveryOutcome {
   ok: boolean;
   error: string;
   permanentInvalid: boolean;
+  unregistered: boolean;
+}
+
+export async function sendSingleFcmPush(
+  env: Env,
+  token: string,
+  payload: { title: string; body: string; data?: Record<string, string>; channelId?: string },
+  fetchImpl: typeof fetch = fetch
+): Promise<{ ok: boolean; error: string; unregistered: boolean; skipped?: boolean }> {
+  const sa = parseServiceAccount(env.FCM_SERVICE_ACCOUNT_JSON);
+  if (!sa) {
+    return { ok: false, error: "FCM not configured", unregistered: false, skipped: true };
+  }
+  const cleanToken = String(token || "").trim();
+  if (!cleanToken) {
+    return { ok: false, error: "missing_token", unregistered: false, skipped: true };
+  }
+  const accessToken = await getFcmAccessToken(sa, fetchImpl).catch(() => null);
+  if (!accessToken) {
+    return { ok: false, error: "oauth_token_failed", unregistered: false };
+  }
+  const dataPayload: Record<string, string> = {};
+  if (payload.data) {
+    for (const [k, v] of Object.entries(payload.data)) {
+      if (k && v !== undefined && v !== null) {
+        dataPayload[k] = String(v);
+      }
+    }
+  }
+  const channelId = String(payload.channelId || "").trim() || "eve_exam_notifications";
+  const outcomes = await sendFcmMessagesBatchDetailed(
+    sa,
+    accessToken,
+    [cleanToken],
+    {
+      title: String(payload.title || "EVE Update").trim().slice(0, 120) || "EVE Update",
+      body: String(payload.body || "").trim().slice(0, 240),
+    },
+    dataPayload,
+    channelId,
+    fetchImpl
+  );
+  const out = outcomes[0] || { ok: false, error: "unknown", permanentInvalid: false, unregistered: false };
+  return { ok: out.ok, error: out.error, unregistered: out.unregistered };
 }
 
 async function sendFcmMessagesBatchDetailed(
@@ -245,6 +289,7 @@ async function sendFcmMessagesBatchDetailed(
     ok: false,
     error: "unknown",
     permanentInvalid: false,
+    unregistered: false,
   }));
   const BATCH_SIZE = 20;
   for (let i = 0; i < tokens.length; i += BATCH_SIZE) {
@@ -273,23 +318,31 @@ async function sendFcmMessagesBatchDetailed(
             }),
           });
           if (res.ok) {
-            return { ok: true, error: "", permanentInvalid: false };
+            return { ok: true, error: "", permanentInvalid: false, unregistered: false };
           }
           const rawErr = await res.text().catch(() => "");
           let errCode = `FCM HTTP ${res.status}`;
+          let unregistered = false;
           let permanentInvalid = res.status === 404;
           if (rawErr) {
+            const lowerRaw = rawErr.toLowerCase();
             if (
               rawErr.includes("UNREGISTERED") ||
               rawErr.includes("NotRegistered") ||
-              (rawErr.includes("INVALID_ARGUMENT") && rawErr.toLowerCase().includes("registration token"))
+              (rawErr.includes("INVALID_ARGUMENT") &&
+                (lowerRaw.includes("registration token") || lowerRaw.includes("not a valid fcm")))
             ) {
+              unregistered = true;
               permanentInvalid = true;
             }
             try {
               const parsed = JSON.parse(rawErr);
               const detailCode = parsed?.error?.details?.[0]?.errorCode;
               const msg = parsed?.error?.message || parsed?.error?.status || "";
+              if (detailCode === "UNREGISTERED") {
+                unregistered = true;
+                permanentInvalid = true;
+              }
               errCode = [detailCode, msg].filter(Boolean).join(": ") || errCode;
             } catch {
               errCode = `${errCode}: ${rawErr.slice(0, 120)}`;
@@ -299,12 +352,14 @@ async function sendFcmMessagesBatchDetailed(
             ok: false,
             error: errCode.slice(0, 200),
             permanentInvalid,
+            unregistered,
           };
         } catch (err: any) {
           return {
             ok: false,
             error: String(err?.message || "network_error").slice(0, 200),
             permanentInvalid: false,
+            unregistered: false,
           };
         }
       })
@@ -596,11 +651,19 @@ export async function dispatchUserNotificationPush(
         failedUserIdSet.add(uid);
         if (outcome.permanentInvalid) invalidUserIdSet.add(uid);
         if (shouldUpdateDiag) {
-          diagStatements.push(
-            db
-              .prepare("UPDATE users SET fcm_last_error = ?, fcm_token_invalid = ? WHERE id = ?")
-              .bind(outcome.error || "FCM delivery failed", outcome.permanentInvalid ? 1 : 0, uid)
-          );
+          if (outcome.unregistered) {
+            diagStatements.push(
+              db
+                .prepare("UPDATE users SET fcm_token = '', fcm_last_error = ?, fcm_token_invalid = 1 WHERE id = ? AND fcm_token = ?")
+                .bind(outcome.error || "UNREGISTERED", uid, tokens[i])
+            );
+          } else {
+            diagStatements.push(
+              db
+                .prepare("UPDATE users SET fcm_last_error = ?, fcm_token_invalid = ? WHERE id = ?")
+                .bind(outcome.error || "FCM delivery failed", outcome.permanentInvalid ? 1 : 0, uid)
+            );
+          }
         }
       }
     }

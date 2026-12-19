@@ -363,28 +363,6 @@ public class EveAdminInsightsAndSystemFragment extends BaseFragment {
             }
         }
 
-        if (EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_PREMIUM) && revenue != null) {
-            items.add(UItem.asHeader("Premium Revenue Analytics"));
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_REV_GROSS,
-                    IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
-                    R.drawable.msg_payment_card,
-                    String.format(Locale.US, "Gross: \u20B9%d • 14d: \u20B9%d", revenue.grossRevenueInr, revenue.last14dRevenueInr),
-                    String.format(Locale.US, "%d paid • %d pending • %d failed • %d refunded",
-                            revenue.paidOrdersCount, revenue.pendingOrdersCount,
-                            revenue.failedOrdersCount, revenue.refundedOrdersCount),
-                    "14d view"));
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_REV_SUBS,
-                    IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                    R.drawable.settings_premium,
-                    "Active Premium Subscribers",
-                    String.format(Locale.US, "%d lifetime • %d expiring in 7d • %.1f%% success",
-                            revenue.lifetimeSubscribers, revenue.expiringSoon7d, revenue.orderSuccessRatePct),
-                    String.valueOf(revenue.activeSubscribers)));
-            items.add(UItem.asShadow("Tap Gross Revenue row above for the 14-day daily revenue breakdown."));
-        }
-
         if (canViewAnalytics) {
             items.add(UItem.asHeader("System Health"));
             items.add(SettingsActivity.SettingCell.Factory.of(

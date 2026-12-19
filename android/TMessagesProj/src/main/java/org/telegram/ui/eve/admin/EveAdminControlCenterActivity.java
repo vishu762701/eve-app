@@ -672,7 +672,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                 EveAdminUiChrome.safePresentFragment(this, new EveAdminGeneratedTestsReviewFragment());
                 break;
             case ID_ACTION_OPEN_REPORTS:
-                EveAdminUiChrome.safePresentFragment(this, new EveAdminModerationInboxFragment());
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminFlaggedReportsFragment());
                 break;
             case ID_MOD_EXAMS:
                 EveAdminUiChrome.safePresentFragment(this, new EveAdminExamsFragment());
@@ -699,7 +699,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                 EveAdminUiChrome.safePresentFragment(this, new EveAdminPremiumHubFragment());
                 break;
             case ID_MOD_MODERATION_INBOX:
-                EveAdminUiChrome.safePresentFragment(this, new EveAdminModerationInboxFragment());
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminFlaggedReportsFragment());
                 break;
             case ID_MOD_INSIGHTS_SYSTEM:
                 EveAdminUiChrome.safePresentFragment(this, new EveAdminInsightsAndSystemFragment(profile));

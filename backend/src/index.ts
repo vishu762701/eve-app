@@ -27,7 +27,8 @@ import { leaderboardRoutes } from "./routes/leaderboard";
 import { pinRoutes } from "./routes/pins";
 import { pollRoutes } from "./routes/polls";
 import { premiumRoutes } from "./routes/premium";
-import { reportRoutes, adminReportRoutes, adminModerationRoutes, adminAuditLogRoutes } from "./routes/reports";
+import { reportRoutes, adminReportRoutes, adminModerationRoutes, adminAuditLogRoutes, studentNotificationRoutes } from "./routes/reports";
+import { drainNotificationOutbox } from "./services/reportNotifications";
 import { roomRoutes } from "./routes/rooms";
 import { syncRoutes } from "./routes/sync";
 import { typographyRoutes } from "./routes/typographyPublished";
@@ -345,6 +346,7 @@ app.route("/api/admin", adminRoutes);
 app.route("/api/generated-tests", generatedTestRoutes);
 app.route("/api/premium", premiumRoutes);
 app.route("/api/reports", reportRoutes);
+app.route("/api/student/notifications", studentNotificationRoutes);
 app.route("/api/admin/reports", adminReportRoutes);
 app.route("/api/admin/moderation", adminModerationRoutes);
 app.route("/api/admin/audit-log", adminAuditLogRoutes);
@@ -375,6 +377,8 @@ app.onError((err, c) => {
 export default {
   fetch: app.fetch,
   scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext) {
-    ctx.waitUntil(runPremiumExpiryReminders(env, event?.scheduledTime || Date.now()));
+    const now = event?.scheduledTime || Date.now();
+    ctx.waitUntil(runPremiumExpiryReminders(env, now));
+    ctx.waitUntil(drainNotificationOutbox(env, { now }));
   },
 };

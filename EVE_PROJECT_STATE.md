@@ -1,10 +1,10 @@
 # EVE Project State
 
 ## Current Work Position
-**PACK 7A COMPLETE: 7-CHECK HEALTH, ANALYTICS HUB CLEANUP, APPEND-ONLY RECENT ACTIONS & CSV HARDENING.**
-Migration `0064` adds `(timestamp DESC, id DESC)` index + `BEFORE UPDATE`/`BEFORE DELETE` append-only triggers on `admin_audit_log`.
-`monitoring.ts` replaces retired checks with 7 parallel checks (`5s` timeout, `45s` TTL cache); `reports.ts` removes `DELETE`, locks `POST` (`403`), adds composite cursor + phone masking.
-`adminDashboard.ts` locks `type=students` CSV to Owner-only w/ masked phone; Android rebuilds Health, Hub (`Export Data` overflow, permanent Review Queue) & Recent Actions feed.
+**PACK 7B COMPLETE: REPORTED QUESTIONS ISSUE-CYCLE GROUPING, PUSH OUTBOX & HUB CLEANUP.**
+Migration `0065` adds `report_cycle_id`/resolution fields, partial unique pending index on `(student_id, question_id)`, covering index, and `notification_push_outbox` (reuses `student_notifications`).
+REST & MCP align on canonical `fixed`/`dismissed` status, 3 required dismiss reasons, atomic inbox+outbox batch, and `40`-recipient/`5`-concurrency drain w/ conditional `UNREGISTERED` token clear.
+Android rebuilds `EveAdminFlaggedReportsFragment` (`Pending|Fixed|Dismissed`), adds 3-reason dismiss picker, removes duplicate Hub revenue & mixed inbox links.
 
 ## A. Project Identity
 - Repo: https://github.com/vishu762701/eve-app (`main`). Pinned Telegram upstream: `21f7d109da6ab3506c9e9577f98c6a38771ab335`.
@@ -14,7 +14,12 @@ Migration `0064` adds `(timestamp DESC, id DESC)` index + `BEFORE UPDATE`/`BEFOR
 - Live Worker: https://eve-backend.anyqueairdrop.workers.dev.
 
 ## B. Recent Phases
-- **Pack 7A: Health, Hub Cleanup, Append-Only Recent Actions & CSV Hardening** (current `main` batch):
+- **Pack 7B: Reported Questions Grouping, Push Outbox & Hub Cleanup** (current `main` batch):
+  - Migration `0065`: `report_cycle_id`/dismiss fields, partial unique pending index, covering index, `notification_push_outbox` (reuses `student_notifications` from `0057`).
+  - `reportNotifications.ts` + `fcmPush.ts` + `index.ts`: atomic inbox+outbox, `40`-cap/`5`-concurrency drain, exponential backoff, conditional `UNREGISTERED` token clear.
+  - `reports.ts` + `eveMcpService.ts`: grouped `GET /api/admin/reports`, canonical `fixed`/`dismissed`, 3 dismiss reasons, `/api/student/notifications`.
+  - Android: rebuilt `EveAdminFlaggedReportsFragment` (`Pending|Fixed|Dismissed`), 3-reason dismiss picker, direct `Student Feedback` link, removed duplicate Hub revenue block.
+- **Pack 7A: Health, Hub Cleanup, Append-Only Recent Actions & CSV Hardening** (`efb417ca`..`9980391f`, CI `50445257584`):
   - Migration `0064`: composite `(timestamp DESC, id DESC)` index + append-only `BEFORE UPDATE`/`DELETE` triggers on `admin_audit_log`.
   - `monitoring.ts` + `fcmPush.ts`: 7 parallel checks (`worker`, `database`, `firebase_auth`, `media_vault`, `mcp`, `fcm`, `billing_cron`), `5s` timeout, `45s` cache.
   - `reports.ts` + `telegramMiniApp.ts` + `miniapp/script.ts`: removed `DELETE` audit routes, locked `POST` (`403`), composite cursor, category filter, inline phone masking.

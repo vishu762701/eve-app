@@ -8,6 +8,13 @@ import { getAdminPermissions } from "../auth";
 import { requireAdmin, requireAnyPermission, requirePermission } from "../middleware/authMiddleware";
 import { checkRateLimit } from "../middleware/rateLimiter";
 import { alertFlaggedQuestion } from "../services/telegramAdminAlerts";
+import {
+  DISMISS_REASONS,
+  buildReportGroupKey,
+  drainNotificationOutbox,
+  isValidDismissReason,
+  prepareReportNotificationStatements,
+} from "../services/reportNotifications";
 import { AuthUser, Env, GeneratedTestRow, QuestionReportRow, AdminAuditLogRow, QuestionRow } from "../types";
 import {
   AUDIT_CATEGORY_PREDICATES,
@@ -22,6 +29,133 @@ export const reportRoutes = new Hono<{ Bindings: Env; Variables: { user: AuthUse
 export const adminReportRoutes = new Hono<{ Bindings: Env; Variables: { user: AuthUser } }>();
 export const adminModerationRoutes = new Hono<{ Bindings: Env; Variables: { user: AuthUser } }>();
 export const adminAuditLogRoutes = new Hono<{ Bindings: Env; Variables: { user: AuthUser } }>();
+export const studentNotificationRoutes = new Hono<{ Bindings: Env; Variables: { user: AuthUser } }>();
+
+function safeWaitUntil(c: any, promise: Promise<unknown>) {
+  try {
+    if (c?.executionCtx && typeof c.executionCtx.waitUntil === "function") {
+      c.executionCtx.waitUntil(promise.catch(() => {}));
+      return;
+    }
+  } catch {
+    // Non-Worker synthetic test contexts may throw when accessing executionCtx.
+  }
+  void promise.catch(() => {});
+}
+
+// GET /api/student/notifications - Paginated student inbox + unreadCount
+studentNotificationRoutes.get("/", async (c) => {
+  const user = c.get("user");
+  if (!user || !user.uid) {
+    return c.json({ success: false, error: "Unauthorized" }, 401);
+  }
+  const db = c.env.DB;
+  const limitRaw = parseInt(c.req.query("limit") || "30", 10);
+  const limit = Math.max(1, Math.min(Number.isFinite(limitRaw) ? limitRaw : 30, 100));
+  const cursorRaw = String(c.req.query("cursor") || "").trim();
+  const cursorTs = cursorRaw ? parseInt(cursorRaw, 10) : 0;
+
+  const conds = ["user_id = ?"];
+  const binds: any[] = [user.uid];
+  if (cursorTs > 0 && Number.isFinite(cursorTs)) {
+    conds.push("created_at < ?");
+    binds.push(cursorTs);
+  }
+
+  try {
+    const [{ results }, unreadRow] = await Promise.all([
+      db
+        .prepare(
+          `SELECT id, user_id, title, message, type, batch_id, metadata_json, is_read, read_at, created_at
+           FROM student_notifications
+           WHERE ${conds.join(" AND ")}
+           ORDER BY created_at DESC, id DESC
+           LIMIT ?`
+        )
+        .bind(...binds, limit + 1)
+        .all<any>(),
+      db
+        .prepare("SELECT COUNT(*) AS cnt FROM student_notifications WHERE user_id = ? AND is_read = 0")
+        .bind(user.uid)
+        .first<{ cnt: number }>(),
+    ]);
+    const rows = results || [];
+    const hasMore = rows.length > limit;
+    const pageRows = hasMore ? rows.slice(0, limit) : rows;
+    const data = pageRows.map((r) => {
+      let meta: Record<string, any> = {};
+      try {
+        if (r.metadata_json) meta = JSON.parse(String(r.metadata_json));
+      } catch {}
+      return {
+        id: r.id,
+        userId: r.user_id,
+        kind: r.type || "system",
+        title: r.title || "",
+        body: r.message || "",
+        message: r.message || "",
+        examId: meta.examId || null,
+        questionId: meta.questionId || null,
+        reportGroupKey: meta.reportGroupKey || r.batch_id || null,
+        isRead: Boolean(r.is_read),
+        readAt: r.read_at || null,
+        createdAt: Number(r.created_at || 0),
+      };
+    });
+    const nextCursor = hasMore && data.length > 0 ? String(data[data.length - 1].createdAt) : null;
+    return c.json({
+      success: true,
+      data,
+      unreadCount: Number(unreadRow?.cnt || 0),
+      nextCursor,
+      hasMore,
+    });
+  } catch {
+    return c.json({ success: true, data: [], unreadCount: 0, nextCursor: null, hasMore: false });
+  }
+});
+
+// POST /api/student/notifications/read - Mark single id, ids[], or markAll
+studentNotificationRoutes.post("/read", async (c) => {
+  const user = c.get("user");
+  if (!user || !user.uid) {
+    return c.json({ success: false, error: "Unauthorized" }, 401);
+  }
+  const body = await c.req.json().catch(() => ({} as Record<string, any>));
+  const db = c.env.DB;
+  const now = Date.now();
+  if (body?.markAll) {
+    await db
+      .prepare("UPDATE student_notifications SET is_read = 1, read_at = ? WHERE user_id = ? AND is_read = 0")
+      .bind(now, user.uid)
+      .run();
+    return c.json({ success: true, unreadCount: 0 });
+  }
+  const singleId = typeof body?.id === "string" ? body.id.trim() : "";
+  const idSet = new Set<string>();
+  if (singleId) idSet.add(singleId);
+  if (Array.isArray(body?.ids)) {
+    for (const raw of body.ids) {
+      const cleaned = String(raw || "").trim();
+      if (cleaned) idSet.add(cleaned);
+    }
+  }
+  const ids = Array.from(idSet).slice(0, 50);
+  if (ids.length === 0) {
+    return c.json({ success: false, error: "Provide notification id, ids[], or markAll=true" }, 400);
+  }
+  const placeholders = ids.map(() => "?").join(", ");
+  await db
+    .prepare(`UPDATE student_notifications SET is_read = 1, read_at = ? WHERE user_id = ? AND id IN (${placeholders})`)
+    .bind(now, user.uid, ...ids)
+    .run();
+  const unreadRow = await db
+    .prepare("SELECT COUNT(*) AS cnt FROM student_notifications WHERE user_id = ? AND is_read = 0")
+    .bind(user.uid)
+    .first<{ cnt: number }>()
+    .catch(() => ({ cnt: 0 }));
+  return c.json({ success: true, unreadCount: Number(unreadRow?.cnt || 0) });
+});
 
 export const CONTENT_ISSUES = [
   "Wrong Question",
@@ -94,40 +228,89 @@ reportRoutes.post("/", async (c) => {
   const studentEmail = user.email || "Student";
   const db = c.env.DB;
 
-  // De-duplicate: same user + same question + same reason still pending -> return success without duplicate
+  // De-duplicate: same user + same question still pending -> return idempotent success
   const existing = await db
-    .prepare("SELECT id FROM question_reports WHERE student_id = ? AND question_id = ? AND reason = ? AND status = 'pending'")
-    .bind(studentId, questionId, reason)
-    .first<{ id: string }>();
+    .prepare("SELECT id, report_cycle_id FROM question_reports WHERE student_id = ? AND question_id = ? AND status = 'pending' LIMIT 1")
+    .bind(studentId, questionId)
+    .first<{ id: string; report_cycle_id?: number }>();
 
   if (existing) {
-    return c.json({ success: true, message: "Report already submitted", data: { id: existing.id } });
+    return c.json({
+      success: true,
+      message: "Report already submitted",
+      data: { id: existing.id, reportCycleId: Number(existing.report_cycle_id || 1), deduplicated: true },
+    });
+  }
+
+  // Issue-cycle assignment: join active pending cycle for (question_id, report_type), else MAX(cycle)+1
+  let reportCycleId = 1;
+  try {
+    const activeCycle = await db
+      .prepare(
+        `SELECT MAX(report_cycle_id) AS cycle_id
+         FROM question_reports
+         WHERE question_id = ? AND report_type = ? AND status = 'pending'`
+      )
+      .bind(questionId, reportType)
+      .first<{ cycle_id: number | null }>();
+    if (activeCycle?.cycle_id && Number(activeCycle.cycle_id) >= 1) {
+      reportCycleId = Number(activeCycle.cycle_id);
+    } else {
+      const prevCycle = await db
+        .prepare(
+          `SELECT MAX(report_cycle_id) AS cycle_id
+           FROM question_reports
+           WHERE question_id = ? AND report_type = ?`
+        )
+        .bind(questionId, reportType)
+        .first<{ cycle_id: number | null }>();
+      reportCycleId = prevCycle?.cycle_id ? Number(prevCycle.cycle_id) + 1 : 1;
+    }
+  } catch {
+    reportCycleId = 1;
   }
 
   const id = crypto.randomUUID();
   const now = Date.now();
 
-  await db
-    .prepare(
-      `INSERT INTO question_reports (
-        id, question_id, exam_id, exam_name, question_text, reason, comment,
-        student_id, student_email, timestamp, status, report_type
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`
-    )
-    .bind(
-      id,
-      questionId,
-      examId,
-      examName,
-      questionText,
-      reason,
-      comment,
-      studentId,
-      studentEmail,
-      now,
-      reportType
-    )
-    .run();
+  try {
+    await db
+      .prepare(
+        `INSERT INTO question_reports (
+          id, question_id, exam_id, exam_name, question_text, reason, comment,
+          student_id, student_email, timestamp, status, report_type, report_cycle_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`
+      )
+      .bind(
+        id,
+        questionId,
+        examId,
+        examName,
+        questionText,
+        reason,
+        comment,
+        studentId,
+        studentEmail,
+        now,
+        reportType,
+        reportCycleId
+      )
+      .run();
+  } catch (err: any) {
+    const msg = String(err?.message || "");
+    if (msg.toLowerCase().includes("unique")) {
+      const dup = await db
+        .prepare("SELECT id, report_cycle_id FROM question_reports WHERE student_id = ? AND question_id = ? AND status = 'pending' LIMIT 1")
+        .bind(studentId, questionId)
+        .first<{ id: string; report_cycle_id?: number }>();
+      return c.json({
+        success: true,
+        message: "Report already submitted",
+        data: { id: dup?.id || id, reportCycleId: Number(dup?.report_cycle_id || reportCycleId), deduplicated: true },
+      });
+    }
+    throw err;
+  }
 
   alertFlaggedQuestion(c, {
     reportId: id,
@@ -138,53 +321,192 @@ reportRoutes.post("/", async (c) => {
     comment,
   });
 
-  return c.json({ success: true, data: { id } }, 201);
+  return c.json({ success: true, data: { id, reportCycleId, isReopened: reportCycleId > 1 } }, 201);
 });
 
-async function fetchPendingReports(db: any, typeParam?: string) {
-  let query = "SELECT * FROM question_reports WHERE status = 'pending'";
+async function fetchGroupedReports(
+  db: any,
+  opts: { status?: string; type?: string; limit?: number; cursor?: string }
+) {
+  const statusNorm = String(opts.status || "pending").trim().toLowerCase();
+  const typeNorm = String(opts.type || "all").trim().toLowerCase();
+  const limit = Math.max(1, Math.min(Number(opts.limit) || 30, 100));
+
+  const conds: string[] = [];
   const params: any[] = [];
-
-  if (typeParam === "content" || typeParam === "technical") {
-    query += " AND report_type = ?";
-    params.push(typeParam);
+  if (statusNorm === "fixed" || statusNorm === "resolved") {
+    conds.push("status IN ('fixed', 'resolved')");
+  } else if (statusNorm === "dismissed") {
+    conds.push("status = 'dismissed'");
+  } else if (statusNorm !== "all") {
+    conds.push("status = 'pending'");
   }
-  query += " ORDER BY timestamp DESC";
+  if (typeNorm === "content" || typeNorm === "technical") {
+    conds.push("report_type = ?");
+    params.push(typeNorm);
+  }
+  const whereSql = conds.length > 0 ? `WHERE ${conds.join(" AND ")}` : "";
+  const { results } = await db
+    .prepare(`SELECT * FROM question_reports ${whereSql} ORDER BY timestamp ASC`)
+    .bind(...params)
+    .all();
 
-  const stmt = params.length > 0 ? db.prepare(query).bind(...params) : db.prepare(query);
-  const { results } = await stmt.all();
+  type GroupAcc = {
+    groupKey: string;
+    id: string;
+    questionId: string;
+    examId: string;
+    examName: string;
+    questionText: string;
+    reportType: string;
+    reportCycleId: number;
+    status: string;
+    reporters: Set<string>;
+    totalReports: number;
+    reasonCounts: Record<string, number>;
+    comments: string[];
+    oldestPendingAt: number;
+    latestReportAt: number;
+    dismissReason: string;
+    resolutionNote: string;
+    resolvedBy: string;
+    resolvedAt: number | null;
+    studentEmail: string;
+    reason: string;
+    comment: string;
+  };
 
-  return (results || []).map((r: any) => ({
-    id: r.id,
-    questionId: r.question_id,
-    examId: r.exam_id,
-    examName: r.exam_name,
-    questionText: r.question_text,
-    reason: r.reason,
-    comment: r.comment || "",
-    studentId: r.student_id,
-    studentEmail: r.student_email,
-    timestamp: r.timestamp,
-    status: r.status,
-    reportType: r.report_type,
+  const groups = new Map<string, GroupAcc>();
+  for (const r of results || []) {
+    const qId = String(r.question_id || "").trim();
+    const rType = String(r.report_type || "content").trim().toLowerCase() === "technical" ? "technical" : "content";
+    const cycleId = Math.max(1, Number(r.report_cycle_id || 1));
+    const groupKey = buildReportGroupKey(qId, rType, cycleId);
+    const canonicalStatus = r.status === "resolved" ? "fixed" : String(r.status || "pending");
+    const ts = Number(r.timestamp || 0);
+    const resolvedAt = r.resolved_at ? Number(r.resolved_at) : null;
+
+    let acc = groups.get(groupKey);
+    if (!acc) {
+      acc = {
+        groupKey,
+        id: String(r.id),
+        questionId: qId,
+        examId: String(r.exam_id || ""),
+        examName: String(r.exam_name || ""),
+        questionText: String(r.question_text || ""),
+        reportType: rType,
+        reportCycleId: cycleId,
+        status: canonicalStatus,
+        reporters: new Set<string>(),
+        totalReports: 0,
+        reasonCounts: {},
+        comments: [],
+        oldestPendingAt: ts,
+        latestReportAt: ts,
+        dismissReason: String(r.dismiss_reason || ""),
+        resolutionNote: String(r.resolution_note || r.admin_reply || ""),
+        resolvedBy: String(r.resolved_by || ""),
+        resolvedAt,
+        studentEmail: String(r.student_email || ""),
+        reason: String(r.reason || ""),
+        comment: String(r.comment || ""),
+      };
+      groups.set(groupKey, acc);
+    }
+
+    acc.totalReports++;
+    if (r.student_id) acc.reporters.add(String(r.student_id));
+    else if (r.student_email) acc.reporters.add(String(r.student_email));
+    const reasonKey = String(r.reason || "Other").trim() || "Other";
+    acc.reasonCounts[reasonKey] = (acc.reasonCounts[reasonKey] || 0) + 1;
+    if (r.comment && acc.comments.length < 5) {
+      const cleanComment = String(r.comment).trim();
+      if (cleanComment && !acc.comments.includes(cleanComment)) {
+        acc.comments.push(cleanComment);
+      }
+    }
+    if (ts > 0 && (acc.oldestPendingAt === 0 || ts < acc.oldestPendingAt)) acc.oldestPendingAt = ts;
+    if (ts >= acc.latestReportAt) {
+      acc.latestReportAt = ts;
+      acc.id = String(r.id);
+      if (r.question_text) acc.questionText = String(r.question_text);
+      if (r.exam_name) acc.examName = String(r.exam_name);
+      if (r.comment) acc.comment = String(r.comment);
+    }
+    if (resolvedAt && (!acc.resolvedAt || resolvedAt > acc.resolvedAt)) {
+      acc.resolvedAt = resolvedAt;
+      if (r.dismiss_reason) acc.dismissReason = String(r.dismiss_reason);
+      if (r.resolution_note || r.admin_reply) acc.resolutionNote = String(r.resolution_note || r.admin_reply);
+      if (r.resolved_by) acc.resolvedBy = String(r.resolved_by);
+    }
+  }
+
+  const all = Array.from(groups.values()).map((g) => ({
+    groupKey: g.groupKey,
+    id: g.id,
+    questionId: g.questionId,
+    examId: g.examId,
+    examName: g.examName,
+    questionText: g.questionText,
+    reportType: g.reportType,
+    reportCycleId: g.reportCycleId,
+    isReopened: g.reportCycleId > 1,
+    status: g.status,
+    distinctReporters: g.reporters.size,
+    totalReports: g.totalReports,
+    reasonCounts: g.reasonCounts,
+    comments: g.comments,
+    oldestPendingAt: g.oldestPendingAt,
+    latestReportAt: g.latestReportAt,
+    timestamp: g.latestReportAt,
+    dismissReason: g.dismissReason,
+    resolutionNote: g.resolutionNote,
+    resolvedBy: g.resolvedBy,
+    resolvedAt: g.resolvedAt,
+    reason: Object.entries(g.reasonCounts).sort((a, b) => b[1] - a[1])[0]?.[0] || g.reason,
+    comment: g.comments[0] || g.comment || "",
+    studentEmail: g.reporters.size > 1 ? `${g.reporters.size} reporters` : g.studentEmail,
   }));
+
+  if (statusNorm === "fixed" || statusNorm === "resolved" || statusNorm === "dismissed") {
+    all.sort((a, b) => Number(b.resolvedAt || b.latestReportAt) - Number(a.resolvedAt || a.latestReportAt));
+  } else {
+    // Priority sort for pending: distinctReporters DESC, oldestPendingAt ASC
+    all.sort((a, b) => {
+      if (b.distinctReporters !== a.distinctReporters) return b.distinctReporters - a.distinctReporters;
+      return a.oldestPendingAt - b.oldestPendingAt;
+    });
+  }
+
+  const offset = opts.cursor ? Math.max(0, parseInt(opts.cursor, 10) || 0) : 0;
+  const page = all.slice(offset, offset + limit);
+  const hasMore = offset + limit < all.length;
+  const nextCursor = hasMore ? String(offset + limit) : null;
+  return { items: page, totalGroups: all.length, nextCursor, hasMore };
 }
 
 // Also allow GET /api/reports for convenience (admin only)
 reportRoutes.get("/", requirePermission("moderate_feedback"), async (c) => {
-  const typeParam = c.req.query("type")?.trim().toLowerCase();
-  const list = await fetchPendingReports(c.env.DB, typeParam);
-  return c.json({ success: true, data: list });
+  const status = c.req.query("status")?.trim().toLowerCase() || "pending";
+  const typeParam = c.req.query("type")?.trim().toLowerCase() || "all";
+  const limit = parseInt(c.req.query("limit") || "30", 10);
+  const cursor = c.req.query("cursor")?.trim() || "";
+  const grouped = await fetchGroupedReports(c.env.DB, { status, type: typeParam, limit, cursor });
+  return c.json({ success: true, data: grouped.items, totalGroups: grouped.totalGroups, nextCursor: grouped.nextCursor, hasMore: grouped.hasMore });
 });
 
 // ----------------------------------------------------------------------------
-// 2. Admin Question Reports
+// 2. Admin Question Reports (Issue-Cycle Grouped)
 adminReportRoutes.use("*", requirePermission("moderate_feedback"));
 
 adminReportRoutes.get("/", async (c) => {
-  const typeParam = c.req.query("type")?.trim().toLowerCase();
-  const list = await fetchPendingReports(c.env.DB, typeParam);
-  return c.json({ success: true, data: list });
+  const status = c.req.query("status")?.trim().toLowerCase() || "pending";
+  const typeParam = c.req.query("type")?.trim().toLowerCase() || "all";
+  const limit = parseInt(c.req.query("limit") || "30", 10);
+  const cursor = c.req.query("cursor")?.trim() || "";
+  const grouped = await fetchGroupedReports(c.env.DB, { status, type: typeParam, limit, cursor });
+  return c.json({ success: true, data: grouped.items, totalGroups: grouped.totalGroups, nextCursor: grouped.nextCursor, hasMore: grouped.hasMore });
 });
 
 function validReportId(value: unknown): value is string {
@@ -195,29 +517,94 @@ function validReportId(value: unknown): value is string {
 adminReportRoutes.put("/:id/dismiss", async (c) => {
   const id = c.req.param("id");
   if (!validReportId(id)) return c.json({ success: false, error: "Invalid report ID" }, 400);
+  const body = (await c.req.json().catch(() => ({}))) as Record<string, any>;
+  const rawDismissReason = typeof body?.dismissReason === "string" ? body.dismissReason.trim() : "";
+  if (!isValidDismissReason(rawDismissReason)) {
+    return c.json(
+      {
+        success: false,
+        code: "INVALID_DISMISS_REASON",
+        error: `dismissReason is required and must be one of: ${DISMISS_REASONS.join(", ")}`,
+      },
+      400
+    );
+  }
+  const resolutionNote = typeof body?.resolutionNote === "string" ? body.resolutionNote.trim().slice(0, 500) : "";
+
   const db = c.env.DB;
-  const pending = await db.prepare("SELECT id FROM question_reports WHERE id = ? AND status = 'pending'")
-    .bind(id).first<{ id: string }>();
+  const user = c.get("user");
+  const pending = await db
+    .prepare("SELECT * FROM question_reports WHERE id = ? AND status = 'pending'")
+    .bind(id)
+    .first<QuestionReportRow>();
   if (!pending) return c.json({ success: false, error: "Pending report not found" }, 404);
 
-  const update = db.prepare("UPDATE question_reports SET status = 'dismissed' WHERE id = ? AND status = 'pending'").bind(id);
-  // D1 executes the ordered batch on one SQLite connection. changes() reflects
-  // the immediately preceding UPDATE, so a racing dismissal cannot forge an audit.
-  const { stmt: audit } = prepareAdminAuditLog(db, c.get("user"), {
+  const qId = String(pending.question_id || "").trim();
+  const rType = String(pending.report_type || "content").trim().toLowerCase() === "technical" ? "technical" : "content";
+  const cycleId = Math.max(1, Number(pending.report_cycle_id || 1));
+  const groupKey = buildReportGroupKey(qId, rType, cycleId);
+  const now = Date.now();
+
+  const reportersRes = await db
+    .prepare(
+      `SELECT DISTINCT student_id FROM question_reports
+       WHERE question_id = ? AND report_type = ? AND COALESCE(report_cycle_id, 1) = ? AND status = 'pending'`
+    )
+    .bind(qId, pending.report_type, cycleId)
+    .all<{ student_id: string }>();
+  const reporterUserIds = (reportersRes.results || []).map((r) => r.student_id).filter(Boolean);
+
+  const update = db
+    .prepare(
+      `UPDATE question_reports
+       SET status = 'dismissed', dismiss_reason = ?, resolution_note = ?, resolved_by = ?, resolved_at = ?
+       WHERE question_id = ? AND report_type = ? AND COALESCE(report_cycle_id, 1) = ? AND status = 'pending'`
+    )
+    .bind(rawDismissReason, resolutionNote, String(user?.email || "admin"), now, qId, pending.report_type, cycleId);
+
+  const { stmt: audit } = prepareAdminAuditLog(db, user, {
     actionType: "REPORT_DISMISSED",
-    description: `Dismissed question report '${id}'`,
+    description: `Dismissed report group '${groupKey}' (${rawDismissReason})${resolutionNote ? `: ${resolutionNote}` : ""}`,
     targetType: "question_report",
-    targetId: id,
-    condition: { sql: "changes() = 1", bindings: [] },
+    targetId: groupKey,
+    metadata: { reportId: id, questionId: qId, reportType: rType, reportCycleId: cycleId, dismissReason: rawDismissReason, reporters: reporterUserIds.length },
+    condition: { sql: "changes() >= 1", bindings: [] },
   });
-  const results = await runBatch(db, [update, audit]);
-  if (results[0]?.meta?.changes !== 1 || results[1]?.meta?.changes !== 1) {
+
+  const notifyStmts = prepareReportNotificationStatements(db, {
+    userIds: reporterUserIds,
+    groupKey,
+    questionId: qId,
+    examId: pending.exam_id,
+    examName: pending.exam_name,
+    reportCycleId: cycleId,
+    outcome: "dismissed",
+    dismissReason: rawDismissReason,
+    resolutionNote,
+    now,
+  });
+
+  const results = await runBatch(db, [update, audit, ...notifyStmts]);
+  const dismissedCount = Number(results[0]?.meta?.changes || 0);
+  if (dismissedCount < 1 || results[1]?.meta?.changes !== 1) {
     return c.json({ success: false, error: "Report dismissal not confirmed; reload before retrying" }, 409);
   }
-  return c.json({ success: true });
+
+  safeWaitUntil(c, drainNotificationOutbox(c.env, { now }));
+
+  return c.json({
+    success: true,
+    data: {
+      groupKey,
+      status: "dismissed",
+      dismissReason: rawDismissReason,
+      dismissedCount,
+      notifiedReporters: reporterUserIds.length,
+    },
+  });
 });
 
-// PUT /api/admin/reports/:id/fix-question - Atomically update reported question + dismiss pending reports + audit
+// PUT /api/admin/reports/:id/fix-question - Atomically update reported question + set group 'fixed' + audit + inbox/outbox
 adminReportRoutes.put("/:id/fix-question", async (c) => {
   const id = c.req.param("id");
   if (!validReportId(id)) {
@@ -246,6 +633,21 @@ adminReportRoutes.put("/:id/fix-question", async (c) => {
   }
 
   const qId = String(report.question_id || "").trim();
+  const rType = String(report.report_type || "content").trim().toLowerCase() === "technical" ? "technical" : "content";
+  const cycleId = Math.max(1, Number(report.report_cycle_id || 1));
+  const groupKey = buildReportGroupKey(qId, rType, cycleId);
+  const resolutionNote = typeof body.resolutionNote === "string" ? body.resolutionNote.trim().slice(0, 500) : "";
+  const now = Date.now();
+
+  const reportersRes = await db
+    .prepare(
+      `SELECT DISTINCT student_id FROM question_reports
+       WHERE question_id = ? AND report_type = ? AND COALESCE(report_cycle_id, 1) = ? AND status = 'pending'`
+    )
+    .bind(qId, report.report_type, cycleId)
+    .all<{ student_id: string }>();
+  const reporterUserIds = (reportersRes.results || []).map((r) => r.student_id).filter(Boolean);
+
   const topic = typeof body.topic === "string" ? body.topic.trim() : undefined;
   const qTextHi = typeof body.questionTextHi === "string" ? body.questionTextHi.trim() : undefined;
   const optAHi = typeof body.optionAHi === "string" ? body.optionAHi.trim() : undefined;
@@ -253,6 +655,18 @@ adminReportRoutes.put("/:id/fix-question", async (c) => {
   const optCHi = typeof body.optionCHi === "string" ? body.optionCHi.trim() : undefined;
   const optDHi = typeof body.optionDHi === "string" ? body.optionDHi.trim() : undefined;
   const expHi = typeof body.explanationHi === "string" ? body.explanationHi.trim() : undefined;
+
+  const notifyStmts = prepareReportNotificationStatements(db, {
+    userIds: reporterUserIds,
+    groupKey,
+    questionId: qId,
+    examId: report.exam_id,
+    examName: report.exam_name,
+    reportCycleId: cycleId,
+    outcome: "fixed",
+    resolutionNote,
+    now,
+  });
 
   const bankRow = await db.prepare("SELECT * FROM questions WHERE id = ?").bind(qId).first<QuestionRow>();
   if (bankRow) {
@@ -282,25 +696,33 @@ adminReportRoutes.put("/:id/fix-question", async (c) => {
         qId
       );
     const resolveReports = db
-      .prepare("UPDATE question_reports SET status = 'dismissed' WHERE question_id = ? AND status = 'pending'")
-      .bind(qId);
+      .prepare(
+        `UPDATE question_reports
+         SET status = 'fixed', resolution_note = ?, resolved_by = ?, resolved_at = ?
+         WHERE question_id = ? AND report_type = ? AND COALESCE(report_cycle_id, 1) = ? AND status = 'pending'`
+      )
+      .bind(resolutionNote, String(user?.email || "admin"), now, qId, report.report_type, cycleId);
     const { stmt: audit } = prepareAdminAuditLog(db, user, {
       actionType: "FLAGGED_QUESTION_FIXED",
-      description: `Fixed flagged question '${qId}' via report '${id}'`,
+      description: `Fixed flagged question '${qId}' via group '${groupKey}'`,
       targetType: "question",
       targetId: qId,
-      metadata: { reportId: id, sourceType: "bank" },
+      metadata: { reportId: id, groupKey, sourceType: "bank", reportType: rType, reportCycleId: cycleId },
     });
-    const results = await runBatch(db, [updateQuestion, resolveReports, audit]);
+    const results = await runBatch(db, [updateQuestion, resolveReports, audit, ...notifyStmts]);
     if (results[0]?.meta?.changes !== 1 || results[2]?.meta?.changes !== 1) {
       return c.json({ success: false, error: "Question fix was not confirmed; retry" }, 409);
     }
+    safeWaitUntil(c, drainNotificationOutbox(c.env, { now }));
     return c.json({
       success: true,
       data: {
         reportId: id,
+        groupKey,
+        status: "fixed",
         questionId: qId,
         resolvedReportsCount: Number(results[1]?.meta?.changes || 0),
+        notifiedReporters: reporterUserIds.length,
         sourceType: "bank",
       },
     });
@@ -349,25 +771,33 @@ adminReportRoutes.put("/:id/fix-question", async (c) => {
           .prepare("UPDATE generated_tests SET questions_json = ? WHERE id = ?")
           .bind(updatedJson, test.id);
         const resolveReports = db
-          .prepare("UPDATE question_reports SET status = 'dismissed' WHERE question_id = ? AND status = 'pending'")
-          .bind(qId);
+          .prepare(
+            `UPDATE question_reports
+             SET status = 'fixed', resolution_note = ?, resolved_by = ?, resolved_at = ?
+             WHERE question_id = ? AND report_type = ? AND COALESCE(report_cycle_id, 1) = ? AND status = 'pending'`
+          )
+          .bind(resolutionNote, String(user?.email || "admin"), now, qId, report.report_type, cycleId);
         const { stmt: audit } = prepareAdminAuditLog(db, user, {
           actionType: "FLAGGED_QUESTION_FIXED",
-          description: `Fixed flagged test question '${qId}' via report '${id}'`,
+          description: `Fixed flagged test question '${qId}' via group '${groupKey}'`,
           targetType: "generated_test",
           targetId: test.id,
-          metadata: { reportId: id, questionId: qId, sourceType: "generated_test" },
+          metadata: { reportId: id, groupKey, questionId: qId, sourceType: "generated_test", reportType: rType, reportCycleId: cycleId },
         });
-        const results = await runBatch(db, [updateTest, resolveReports, audit]);
+        const results = await runBatch(db, [updateTest, resolveReports, audit, ...notifyStmts]);
         if (results[0]?.meta?.changes !== 1 || results[2]?.meta?.changes !== 1) {
           return c.json({ success: false, error: "Generated test question fix was not confirmed; retry" }, 409);
         }
+        safeWaitUntil(c, drainNotificationOutbox(c.env, { now }));
         return c.json({
           success: true,
           data: {
             reportId: id,
+            groupKey,
+            status: "fixed",
             questionId: qId,
             resolvedReportsCount: Number(results[1]?.meta?.changes || 0),
+            notifiedReporters: reporterUserIds.length,
             sourceType: "generated_test",
           },
         });

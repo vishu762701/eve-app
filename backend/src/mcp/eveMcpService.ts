@@ -3279,6 +3279,7 @@ export async function listReportsForMcp(
 export interface McpResolveReportInput extends McpQuestionPatchInput {
   reportId: string;
   action: "fix_and_resolve" | "dismiss" | "delete_question";
+  dismissReason?: string;
   resolutionNote?: string;
   reason?: string;
   adminReply?: string;
@@ -3396,14 +3397,20 @@ export async function resolveReportForMcp(
   const resolvedActor = resolveMcpActor(actor);
   const rawNote = input.resolutionNote ?? input.reason ?? input.adminReply;
   const note = rawNote !== undefined ? String(rawNote || "").trim().slice(0, 500) : undefined;
+  const rawDismissReason = typeof input.dismissReason === "string" ? input.dismissReason.trim() : "";
+  const dismissReason = ["verified_correct", "already_fixed", "unclear_report"].includes(rawDismissReason)
+    ? rawDismissReason
+    : "verified_correct";
   const shouldNotifyStudent = input.notifyStudent !== false;
   const normalizedExamId = stripExamCompositePrefix(report.exam_id);
+  const reportType = String(report.report_type || "content").trim();
+  const reportCycleId = Math.max(1, Number((report as any).report_cycle_id || 1));
   const now = Date.now();
 
   const buildReportStatusUpdate = (
-    targetStatus: "resolved" | "dismissed",
+    targetStatus: "fixed" | "dismissed",
     whereSql: string,
-    whereBind: string
+    whereBinds: Array<string | number>
   ) => {
     const sets = ["status = ?"];
     const binds: Array<string | number> = [targetStatus];
@@ -3411,15 +3418,37 @@ export async function resolveReportForMcp(
       sets.push("admin_reply = ?");
       binds.push(note);
     }
+    if (note !== undefined && reportCols.has("resolution_note")) {
+      sets.push("resolution_note = ?");
+      binds.push(note);
+    }
+    if (targetStatus === "dismissed" && reportCols.has("dismiss_reason")) {
+      sets.push("dismiss_reason = ?");
+      binds.push(dismissReason);
+    }
+    if (reportCols.has("resolved_by")) {
+      sets.push("resolved_by = ?");
+      binds.push(resolvedActor.email || "eve-mcp");
+    }
+    if (reportCols.has("resolved_at")) {
+      sets.push("resolved_at = ?");
+      binds.push(now);
+    }
     if (reportCols.has("updated_at")) {
       sets.push("updated_at = ?");
       binds.push(now);
     }
-    binds.push(whereBind);
+    binds.push(...whereBinds);
     return db
       .prepare(`UPDATE question_reports SET ${sets.join(", ")} WHERE ${whereSql}`)
       .bind(...binds);
   };
+
+  const groupWhereSql = reportCols.has("report_cycle_id")
+    ? "question_id = ? AND report_type = ? AND COALESCE(report_cycle_id, 1) = ? AND status = 'pending'"
+    : "question_id = ? AND status = 'pending'";
+  const groupWhereBinds = (questionId: string): Array<string | number> =>
+    reportCols.has("report_cycle_id") ? [questionId, reportType, reportCycleId] : [questionId];
 
   if (action === "dismiss") {
     if (report.status !== "pending") {
@@ -3430,29 +3459,33 @@ export async function resolveReportForMcp(
     }
     const updateReportStmt = buildReportStatusUpdate(
       "dismissed",
-      "id = ? AND status = 'pending'",
-      reportId
+      groupWhereSql,
+      groupWhereBinds(report.question_id)
     );
     const { stmt: auditStmt } = prepareAdminAuditLog(db, resolvedActor, {
       actionType: "REPORT_MCP_DISMISSED",
-      description: `Dismissed question report '${reportId}' via MCP${note ? `: ${note}` : ""}`,
+      description: `Dismissed question report '${reportId}' via MCP (${dismissReason})${note ? `: ${note}` : ""}`,
       targetType: "question_report",
       targetId: reportId,
       metadata: {
         questionId: report.question_id,
         examId: stripExamCompositePrefix(report.exam_id),
         reportReason: report.reason,
+        dismissReason,
+        reportType,
+        reportCycleId,
         ...(note ? { resolutionNote: note } : {}),
       },
       source: "server",
-      condition: { sql: "changes() = 1", bindings: [] },
+      condition: { sql: "changes() >= 1", bindings: [] },
     });
 
     const results = await runBatch(db, [updateReportStmt, auditStmt]);
-    if (results[0]?.meta?.changes !== 1 || results[1]?.meta?.changes !== 1) {
+    if (Number(results[0]?.meta?.changes || 0) < 1 || results[1]?.meta?.changes !== 1) {
       throw new McpDomainError("DATABASE_ERROR", "Failed to dismiss report");
     }
 
+    const dismissedCount = Number(results[0]?.meta?.changes || 0);
     const notifyStats = shouldNotifyStudent
       ? await notifyResolvedReportStudents(
           env,
@@ -3474,9 +3507,10 @@ export async function resolveReportForMcp(
       reportId,
       action,
       status: "dismissed" as const,
+      dismissReason,
       questionId: report.question_id,
       resolutionNote: note || "",
-      resolvedReportsCount: 1,
+      resolvedReportsCount: dismissedCount,
       ...notifyStats,
       mutatedStudentData: false,
     };
@@ -3493,8 +3527,8 @@ export async function resolveReportForMcp(
 
   const pendingReportsRes = shouldNotifyStudent
     ? await db
-        .prepare("SELECT student_email FROM question_reports WHERE question_id = ? AND status = 'pending'")
-        .bind(qId)
+        .prepare(`SELECT student_email FROM question_reports WHERE ${groupWhereSql}`)
+        .bind(...groupWhereBinds(qId))
         .all<{ student_email?: string }>()
     : { results: [] as Array<{ student_email?: string }> };
   const pendingStudentEmails = (pendingReportsRes.results || [])
@@ -3554,9 +3588,9 @@ export async function resolveReportForMcp(
           qId
         );
       const resolveReports = buildReportStatusUpdate(
-        "resolved",
-        "question_id = ? AND status = 'pending'",
-        qId
+        "fixed",
+        groupWhereSql,
+        groupWhereBinds(qId)
       );
       const { stmt: auditStmt } = prepareAdminAuditLog(db, resolvedActor, {
         actionType: "FLAGGED_QUESTION_MCP_FIXED",
@@ -3580,7 +3614,7 @@ export async function resolveReportForMcp(
       return {
         reportId,
         action,
-        status: "resolved" as const,
+        status: "fixed" as const,
         questionId: qId,
         sourceType: "bank" as const,
         examId: loc.examId,
@@ -3619,9 +3653,9 @@ export async function resolveReportForMcp(
       .prepare("UPDATE generated_tests SET questions_json = ? WHERE id = ?")
       .bind(updatedJson, loc.testRow.id);
     const resolveReports = buildReportStatusUpdate(
-      "resolved",
-      "question_id = ? AND status = 'pending'",
-      qId
+      "fixed",
+      groupWhereSql,
+      groupWhereBinds(qId)
     );
     const { stmt: auditStmt } = prepareAdminAuditLog(db, resolvedActor, {
       actionType: "FLAGGED_QUESTION_MCP_FIXED",
@@ -3648,7 +3682,7 @@ export async function resolveReportForMcp(
     return {
       reportId,
       action,
-      status: "resolved" as const,
+      status: "fixed" as const,
       questionId: qId,
       testId: loc.testRow.id,
       questionIndex: loc.questionIndex,
@@ -3666,9 +3700,9 @@ export async function resolveReportForMcp(
   if (loc.sourceType === "bank") {
     const deleteQ = db.prepare("DELETE FROM questions WHERE id = ?").bind(qId);
     const resolveReports = buildReportStatusUpdate(
-      "resolved",
-      "question_id = ? AND status = 'pending'",
-      qId
+      "fixed",
+      groupWhereSql,
+      groupWhereBinds(qId)
     );
     const { stmt: auditStmt } = prepareAdminAuditLog(db, resolvedActor, {
       actionType: "FLAGGED_QUESTION_MCP_DELETED",
@@ -3692,7 +3726,7 @@ export async function resolveReportForMcp(
     return {
       reportId,
       action,
-      status: "resolved" as const,
+      status: "fixed" as const,
       questionId: qId,
       sourceType: "bank" as const,
       examId: loc.examId,
@@ -3718,9 +3752,9 @@ export async function resolveReportForMcp(
     .prepare("UPDATE generated_tests SET questions_json = ?, question_count = ? WHERE id = ?")
     .bind(updatedJson, nextList.length, loc.testRow.id);
   const resolveReports = buildReportStatusUpdate(
-    "resolved",
-    "question_id = ? AND status = 'pending'",
-    qId
+    "fixed",
+    groupWhereSql,
+    groupWhereBinds(qId)
   );
   const { stmt: auditStmt } = prepareAdminAuditLog(db, resolvedActor, {
     actionType: "FLAGGED_QUESTION_MCP_DELETED",
@@ -3747,7 +3781,7 @@ export async function resolveReportForMcp(
   return {
     reportId,
     action,
-    status: "resolved" as const,
+    status: "fixed" as const,
     questionId: qId,
     testId: loc.testRow.id,
     sourceType: "generated_test" as const,

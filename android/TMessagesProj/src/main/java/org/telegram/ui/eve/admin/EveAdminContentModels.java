@@ -246,6 +246,24 @@ public final class EveAdminContentModels {
         for (int i = 0; i < arr.length(); i++) {
             JSONObject o = arr.optJSONObject(i);
             if (o == null) continue;
+            String reasonSummary = "";
+            JSONObject rc = o.optJSONObject("reasonCounts");
+            if (rc != null) {
+                List<java.util.Map.Entry<String, Integer>> pairs = new ArrayList<>();
+                java.util.Iterator<String> keys = rc.keys();
+                while (keys.hasNext()) {
+                    String k = keys.next();
+                    int v = rc.optInt(k, 0);
+                    if (v > 0) pairs.add(new java.util.AbstractMap.SimpleEntry<>(k, v));
+                }
+                pairs.sort((a, b) -> Integer.compare(b.getValue(), a.getValue()));
+                StringBuilder sb = new StringBuilder();
+                for (int j = 0; j < Math.min(3, pairs.size()); j++) {
+                    if (sb.length() > 0) sb.append(" • ");
+                    sb.append(pairs.get(j).getValue()).append(' ').append(pairs.get(j).getKey());
+                }
+                reasonSummary = sb.toString();
+            }
             out.add(new EveAdminModels.QuestionReportItem(
                     EveAdminSystemModels.clean(o, "id", ""),
                     EveAdminSystemModels.clean(o, "questionId", EveAdminSystemModels.clean(o, "question_id", "")),
@@ -255,7 +273,18 @@ public final class EveAdminContentModels {
                     EveAdminSystemModels.clean(o, "comment", ""),
                     EveAdminSystemModels.clean(o, "studentEmail", ""),
                     EveAdminSystemModels.clean(o, "status", "pending"),
-                    o.optLong("timestamp", 0L)
+                    o.optLong("latestReportAt", o.optLong("timestamp", 0L)),
+                    EveAdminSystemModels.clean(o, "groupKey", ""),
+                    EveAdminSystemModels.clean(o, "reportType", "content"),
+                    o.optInt("reportCycleId", 1),
+                    o.optBoolean("isReopened", false),
+                    o.optInt("distinctReporters", 1),
+                    o.optInt("totalReports", 1),
+                    reasonSummary,
+                    o.optLong("oldestPendingAt", o.optLong("timestamp", 0L)),
+                    EveAdminSystemModels.clean(o, "dismissReason", ""),
+                    EveAdminSystemModels.clean(o, "resolutionNote", ""),
+                    o.optLong("resolvedAt", 0L)
             ));
         }
         return out;

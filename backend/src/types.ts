@@ -636,6 +636,11 @@ export interface QuestionReportRow {
   timestamp: number;
   status: string;
   report_type: string;
+  report_cycle_id?: number;
+  dismiss_reason?: string;
+  resolution_note?: string;
+  resolved_by?: string;
+  resolved_at?: number | null;
   admin_reply?: string;
   updated_at?: number;
 }

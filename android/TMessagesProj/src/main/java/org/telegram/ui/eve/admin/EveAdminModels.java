@@ -4133,6 +4133,18 @@ public final class EveAdminModels {
         }
     }
 
+    public static final class ReportGroupPage {
+        public final List<QuestionReportItem> items;
+        @Nullable public final String nextCursor;
+        public final boolean hasMore;
+
+        public ReportGroupPage(List<QuestionReportItem> items, @Nullable String nextCursor, boolean hasMore) {
+            this.items = items != null ? items : Collections.emptyList();
+            this.nextCursor = nextCursor != null && !nextCursor.trim().isEmpty() ? nextCursor.trim() : null;
+            this.hasMore = hasMore;
+        }
+    }
+
     public static final class QuestionReportItem {
         public final String id;
         public final String questionId;
@@ -4143,12 +4155,33 @@ public final class EveAdminModels {
         public final String studentEmail;
         public final String status;
         public final long timestamp;
+        public final String groupKey;
+        public final String reportType;
+        public final int reportCycleId;
+        public final boolean isReopened;
+        public final int distinctReporters;
+        public final int totalReports;
+        public final String reasonCountsSummary;
+        public final long oldestPendingAt;
+        public final String dismissReason;
+        public final String resolutionNote;
+        public final long resolvedAt;
 
         public QuestionReportItem(String id, String examName, String questionText, String reason, String comment, String studentEmail, String status, long timestamp) {
             this(id, "", examName, questionText, reason, comment, studentEmail, status, timestamp);
         }
 
         public QuestionReportItem(String id, String questionId, String examName, String questionText, String reason, String comment, String studentEmail, String status, long timestamp) {
+            this(id, questionId, examName, questionText, reason, comment, studentEmail, status, timestamp,
+                    "", "content", 1, false, 1, 1, "", timestamp, "", "", 0L);
+        }
+
+        public QuestionReportItem(
+                String id, String questionId, String examName, String questionText,
+                String reason, String comment, String studentEmail, String status, long timestamp,
+                String groupKey, String reportType, int reportCycleId, boolean isReopened,
+                int distinctReporters, int totalReports, String reasonCountsSummary,
+                long oldestPendingAt, String dismissReason, String resolutionNote, long resolvedAt) {
             this.id = id != null ? id : "";
             this.questionId = questionId != null ? questionId : "";
             this.examName = examName != null ? examName : "";
@@ -4158,6 +4191,17 @@ public final class EveAdminModels {
             this.studentEmail = studentEmail != null ? studentEmail : "";
             this.status = status != null ? status : "pending";
             this.timestamp = timestamp;
+            this.groupKey = groupKey != null ? groupKey : "";
+            this.reportType = reportType != null && !reportType.trim().isEmpty() ? reportType.trim().toLowerCase(Locale.US) : "content";
+            this.reportCycleId = Math.max(1, reportCycleId);
+            this.isReopened = isReopened || this.reportCycleId > 1;
+            this.distinctReporters = Math.max(1, distinctReporters);
+            this.totalReports = Math.max(1, totalReports);
+            this.reasonCountsSummary = reasonCountsSummary != null ? reasonCountsSummary : "";
+            this.oldestPendingAt = oldestPendingAt > 0L ? oldestPendingAt : timestamp;
+            this.dismissReason = dismissReason != null ? dismissReason : "";
+            this.resolutionNote = resolutionNote != null ? resolutionNote : "";
+            this.resolvedAt = Math.max(0L, resolvedAt);
         }
 
         public static List<QuestionReportItem> parseList(JSONArray arr) {

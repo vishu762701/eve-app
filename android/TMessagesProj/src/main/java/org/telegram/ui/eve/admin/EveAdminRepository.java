@@ -955,8 +955,19 @@ public final class EveAdminRepository {
         content.deleteFlaggedQuestion(token, reportId);
     }
 
+    public EveAdminModels.ReportGroupPage fetchReportedGroups(
+            String token, String status, String type, int limit, @Nullable String cursor)
+            throws EveBackendClient.BackendException {
+        return content.fetchReportedGroups(token, status, type, limit, cursor);
+    }
+
     public void dismissReport(String token, String id) throws EveBackendClient.BackendException {
         content.dismissReport(token, id);
+    }
+
+    public void dismissReportWithReason(String token, String id, String dismissReason, String resolutionNote)
+            throws EveBackendClient.BackendException {
+        content.dismissReportWithReason(token, id, dismissReason, resolutionNote);
     }
 
     public void deleteReport(String token, String id) throws EveBackendClient.BackendException {

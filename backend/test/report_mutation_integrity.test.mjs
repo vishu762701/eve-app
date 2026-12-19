@@ -57,12 +57,12 @@ test("single report dismissal confirms exactly one pending row and one audited w
   const f = fixture();
   try {
     const send = f.app();
-    assert.equal((await send("/report-a/dismiss", "PUT")).status, 200);
+    assert.equal((await send("/report-a/dismiss", "PUT", { dismissReason: "verified_correct" })).status, 200);
     assert.equal(f.status("report-a"), "dismissed");
     assert.equal(f.audit("REPORT_DISMISSED").length, 1);
-    assert.equal(f.audit("REPORT_DISMISSED")[0].target_id, "report-a");
+    assert.equal(f.audit("REPORT_DISMISSED")[0].target_id, "q-report-a::content::1");
     for (const id of ["report-a", "report-old", "missing"]) {
-      const response = await send("/" + id + "/dismiss", "PUT");
+      const response = await send("/" + id + "/dismiss", "PUT", { dismissReason: "verified_correct" });
       assert.equal(response.status, 404);
       assert.equal((await response.json()).success, false);
     }
@@ -162,7 +162,7 @@ test("large moderator batches stay within Cloudflare D1's 100-parameter limit", 
 
 test("a competing update/delete between preflight and batch cannot forge success or audit", async () => {
   for (const [path, method, body, racingChange, expected] of [
-    ["/report-a/dismiss", "PUT", undefined,
+    ["/report-a/dismiss", "PUT", { dismissReason: "verified_correct" },
       (sql) => sql.prepare("UPDATE question_reports SET status = 'dismissed' WHERE id = 'report-a'").run(),
       "REPORT_DISMISSED"],
     ["/dismiss-batch", "POST", { ids: ["report-a", "report-b"] },
@@ -192,7 +192,7 @@ test("a competing update/delete between preflight and batch cannot forge success
 
 test("an audit insertion failure rolls the report mutation back atomically", async () => {
   for (const [path, method, body] of [
-    ["/report-a/dismiss", "PUT", undefined],
+    ["/report-a/dismiss", "PUT", { dismissReason: "verified_correct" }],
     ["/dismiss-batch", "POST", { ids: ["report-a", "report-b"] }],
     ["/report-a", "DELETE", undefined],
   ]) {

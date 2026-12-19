@@ -387,6 +387,25 @@ public class EveAdminFlaggedQuestionFixFragment extends BaseFragment {
     }
 
     private void dismissFalseReport() {
+        Activity activity = getParentActivity();
+        if (activity == null) return;
+        String[] labels = new String[]{
+                "Verified correct",
+                "Already fixed",
+                "Unclear report (ask student for details)"
+        };
+        String[] codes = new String[]{"verified_correct", "already_fixed", "unclear_report"};
+        showDialog(new AlertDialog.Builder(activity, getResourceProvider())
+                .setTitle("Dismiss Report Group")
+                .setItems(labels, (d, which) -> {
+                    if (which < 0 || which >= codes.length) return;
+                    executeDismissWithReason(codes[which], labels[which]);
+                })
+                .setNegativeButton("Cancel", null)
+                .create());
+    }
+
+    private void executeDismissWithReason(String dismissReason, String displayLabel) {
         saving = true;
         updateList();
         EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
@@ -396,7 +415,7 @@ public class EveAdminFlaggedQuestionFixFragment extends BaseFragment {
                 saving = false;
                 repo.invalidateCache();
                 BulletinFactory.of(EveAdminFlaggedQuestionFixFragment.this)
-                        .createSimpleBulletin(R.raw.contact_check, "Report dismissed").show();
+                        .createSimpleBulletin(R.raw.contact_check, "Dismissed: " + displayLabel).show();
                 if (onMutated != null) onMutated.run();
                 finishFragment();
             }
@@ -411,7 +430,7 @@ public class EveAdminFlaggedQuestionFixFragment extends BaseFragment {
             }
         };
         repo.runWithAdminToken(cb, token -> {
-            repo.dismissReport(token, report.id);
+            repo.dismissReportWithReason(token, report.id, dismissReason, "");
             repo.postSuccess(cb, null);
         });
     }
