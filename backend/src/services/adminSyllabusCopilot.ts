@@ -448,6 +448,7 @@ async function resolveSyllabusUrlWithGrounding(
     fetchImpl,
     nowMs,
     errorLabel: "Gemini syllabus search",
+    isGroundedRequest: true,
     payload: {
       contents: [{ role: "user", parts: [{ text: prompt }] }],
       tools: [{ google_search: {} }],
@@ -1041,6 +1042,7 @@ export async function runSyllabusTopicsPreview(
       fetchImpl,
       nowMs,
       errorLabel: "Gemini topic clustering",
+      isGroundedRequest: true,
       payload: {
         contents: [{ role: "user", parts }],
         tools: [{ google_search: {} }],

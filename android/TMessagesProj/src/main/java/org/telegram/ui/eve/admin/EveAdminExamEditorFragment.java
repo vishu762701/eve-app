@@ -1895,7 +1895,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         }
         if (suggestProgressView != null && suggestProgressView.getLayoutParams() instanceof FrameLayout.LayoutParams) {
             FrameLayout.LayoutParams plp = (FrameLayout.LayoutParams) suggestProgressView.getLayoutParams();
-            int spinnerRight = dp(clearVisible ? 74 : 42);
+            int spinnerRight = dp(clearVisible ? 78 : 42);
             if (plp.rightMargin != spinnerRight) {
                 plp.rightMargin = spinnerRight;
                 suggestProgressView.setLayoutParams(plp);

@@ -9,6 +9,7 @@ import {
   PROMPT_VERSION,
   PER_ADMIN_HOURLY_LIMIT,
   MAX_PDF_BYTES,
+  resetGeminiFailoverStateForTests,
 } from "../src/services/adminAiCopilot.ts";
 import { isolatedD1 } from "./support/sqliteD1.mjs";
 
@@ -450,20 +451,36 @@ test("PDF validation enforces %PDF- magic bytes and 5 MB 413 cap; URL mode enfor
 });
 
 test("Grounding unavailable on free Gemini key returns clean non-crash response; 2-step fallback works when schema+tool rejected", async () => {
+  resetGeminiFailoverStateForTests();
   const { d1, sqlite } = isolatedD1();
   const now = 1_770_000_000_000;
   seedAdmins(sqlite, now);
   const actor = { user: { uid: "u1", email: OWNER_EMAIL, isAdmin: true } };
 
-  // 1. Grounding unavailable
+  // 1. Grounding unavailable on free Gemini key seamlessly falls back to non-grounded on SAME key (unverified)
   const noGround = createHarness(
     d1,
     actor,
     {},
     {
       now: () => now,
-      fetchImpl: async () =>
-        new Response("Search grounding is not supported on this key", { status: 403 }),
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(String(init?.body || "{}"));
+        if (Array.isArray(body.tools) && body.tools.length > 0) {
+          return new Response("Search grounding is not supported on this key", { status: 403 });
+        }
+        return geminiJsonResponse({
+          officialName: "DSSSB PRT",
+          conductingBoard: "DSSSB",
+          category: "Teaching",
+          questionCount: 200,
+          totalMarks: 200,
+          timeLimitMinutes: 120,
+          marksPerQuestion: "1",
+          negativeMarkFraction: "1/4",
+          officialYear: 2026,
+        });
+      },
     }
   );
   const rNoGround = await noGround.req("/api/admin/ai/exam-lookup", {
@@ -473,10 +490,12 @@ test("Grounding unavailable on free Gemini key returns clean non-crash response;
   });
   assert.equal(rNoGround.status, 200);
   const jNoGround = await rNoGround.json();
-  assert.equal(jNoGround.data.groundingUnavailable, true);
+  assert.equal(jNoGround.data.officialName, "DSSSB PRT");
   assert.equal(jNoGround.data.verificationStatus, "unverified");
+  assert.equal(jNoGround.data.negativeMarkFraction, "1/4");
 
   // 2. 2-step fallback (schema+tool rejected with 400 -> step1 grounded text -> step2 JSON)
+  resetGeminiFailoverStateForTests();
   let step = 0;
   const twoStep = createHarness(
     d1,

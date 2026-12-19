@@ -12,12 +12,12 @@ import { formatRationalLabel, parseRationalInput, reduceRational } from "../util
 
 export const PROMPT_VERSION = "pack8a-v1";
 export const SUGGEST_PROMPT_VERSION = "pack8c-suggest-v1";
-export const DEFAULT_GEMINI_MODEL = "gemini-3.6-flash";
+export const DEFAULT_GEMINI_MODEL = "gemini-2.5-flash";
 export const GEMINI_MODEL_LADDER = [
-  "gemini-3.6-flash",
-  "gemini-3.5-flash-lite",
   "gemini-2.5-flash",
   "gemini-2.5-flash-lite",
+  "gemini-3.5-flash-lite",
+  "gemini-3.6-flash",
 ] as const;
 export const DEFAULT_GEMINI_DAILY_CAP = 150;
 export const PER_ADMIN_HOURLY_LIMIT = 20;
@@ -26,6 +26,7 @@ export const CACHE_TTL_MS = 3 * 24 * 60 * 60 * 1000; // 3 days (within 24h-7d po
 export const SUGGEST_CACHE_TTL_MS = 3 * 24 * 60 * 60 * 1000; // 3 days (within 24h-7d policy)
 export const COOLDOWN_429_MS = 5 * 60_000; // 5 min cooldown on quota exhaustion
 export const COOLDOWN_AUTH_MS = 15 * 60_000; // 15 min cooldown on invalid/restricted key
+export const COOLDOWN_GROUNDING_MS = 10 * 60_000; // 10 min grounding-only cooldown (never blocks non-grounded calls)
 export const MAX_GEMINI_FAILOVER_ATTEMPTS = 8; // Cap attempts per request for Worker latency/subrequest budget
 export const OFFICIAL_FETCH_TIMEOUT_MS = 10_000;
 export const GEMINI_FETCH_TIMEOUT_MS = 25_000;
@@ -778,11 +779,14 @@ export function resolveGeminiModelLadder(env: Env): string[] {
   return ladder;
 }
 
-// In-memory cooldown map keyed by `${keySlot}::${model}` -> expiresAtMs
+// In-memory cooldown maps keyed by `${keySlot}::${model}` -> expiresAtMs
 const keyModelCooldowns = new Map<string, number>();
+// Separate grounding-only cooldown map so free-tier google_search 429/403/400 NEVER blocks non-grounded calls
+const keyModelGroundingCooldowns = new Map<string, number>();
 
 export function resetGeminiFailoverStateForTests(): void {
   keyModelCooldowns.clear();
+  keyModelGroundingCooldowns.clear();
 }
 
 function cooldownKey(slot: GeminiKeySlot, model: string): string {
@@ -803,6 +807,22 @@ export function isKeyModelCoolingDown(slot: GeminiKeySlot, model: string, nowMs:
 export function markKeyModelCooldown(slot: GeminiKeySlot, model: string, durationMs: number, nowMs: number): void {
   if (durationMs <= 0) return;
   keyModelCooldowns.set(cooldownKey(slot, model), nowMs + durationMs);
+}
+
+export function isGroundingCoolingDown(slot: GeminiKeySlot, model: string, nowMs: number): boolean {
+  const k = cooldownKey(slot, model);
+  const exp = keyModelGroundingCooldowns.get(k);
+  if (exp === undefined) return false;
+  if (exp <= nowMs) {
+    keyModelGroundingCooldowns.delete(k);
+    return false;
+  }
+  return true;
+}
+
+export function markGroundingCooldown(slot: GeminiKeySlot, model: string, durationMs: number, nowMs: number): void {
+  if (durationMs <= 0) return;
+  keyModelGroundingCooldowns.set(cooldownKey(slot, model), nowMs + durationMs);
 }
 
 export async function recordUsageRow(
@@ -1172,7 +1192,7 @@ export async function executeGeminiWithFailover(params: {
   maxAttempts?: number;
   errorLabel?: string;
   shouldInterceptError?: (status: number, bodyText: string) => boolean;
-  skipCooldown429?: boolean;
+  isGroundedRequest?: boolean;
 }): Promise<GeminiFailoverSuccess | GeminiFailoverSpecial> {
   const keys = resolveGeminiKeys(params.env);
   if (keys.length === 0) {
@@ -1202,6 +1222,18 @@ export async function executeGeminiWithFailover(params: {
       if (isKeyModelCoolingDown(keyEntry.slot, model, params.nowMs)) {
         skippedCooldown++;
         continue;
+      }
+      // Skip doomed grounded subrequest when grounding is already known unavailable on this (key, model)
+      if (params.isGroundedRequest && isGroundingCoolingDown(keyEntry.slot, model, params.nowMs)) {
+        return {
+          ok: false,
+          status: 429,
+          bodyText: "google_search grounding temporarily cooling down",
+          modelUsed: model,
+          keySlot: keyEntry.slot,
+          apiKey: keyEntry.key,
+          attempts,
+        };
       }
       if (attempts >= maxAttempts) {
         break outer;
@@ -1233,6 +1265,28 @@ export async function executeGeminiWithFailover(params: {
       const { status, bodyText } = callRes;
       lastStatus = status;
 
+      // Grounded free-tier failure (429/403/400): NEVER poison regular (keySlot, model) cooldown.
+      // Let schema+tool-unsupported 400 pass through to the 2-step grounded handler first;
+      // otherwise record grounding-only cooldown and hand back the SAME key/model for non-grounded fallback.
+      if (
+        params.isGroundedRequest &&
+        (status === 429 || status === 403 || status === 400) &&
+        !isSchemaPlusGroundingUnsupported(status, bodyText)
+      ) {
+        if (status === 429 || isGroundingUnavailableResponse(status, bodyText)) {
+          markGroundingCooldown(keyEntry.slot, model, COOLDOWN_GROUNDING_MS, params.nowMs);
+          return {
+            ok: false,
+            status,
+            bodyText,
+            modelUsed: model,
+            keySlot: keyEntry.slot,
+            apiKey: keyEntry.key,
+            attempts,
+          };
+        }
+      }
+
       // Allow caller to handle grounding-unavailable / schema+tool-unsupported before cooldown/failover
       if (params.shouldInterceptError && params.shouldInterceptError(status, bodyText)) {
         return {
@@ -1248,9 +1302,7 @@ export async function executeGeminiWithFailover(params: {
 
       if (status === 429) {
         saw429++;
-        if (!params.skipCooldown429) {
-          markKeyModelCooldown(keyEntry.slot, model, COOLDOWN_429_MS, params.nowMs);
-        }
+        markKeyModelCooldown(keyEntry.slot, model, COOLDOWN_429_MS, params.nowMs);
         continue;
       }
 
@@ -1400,6 +1452,7 @@ async function runGeminiSearchWithGrounding(
     fetchImpl,
     nowMs,
     errorLabel: "Gemini search",
+    isGroundedRequest: true,
     payload: oneShotPayload,
     shouldInterceptError: (status, bodyText) =>
       isSchemaPlusGroundingUnsupported(status, bodyText) ||
@@ -1436,51 +1489,103 @@ async function runGeminiSearchWithGrounding(
       fetchImpl
     );
     if (!step1.ok) {
-      if (isGroundingUnavailableResponse(step1.status, step1.bodyText)) {
-        return { groundingUnavailable: true, modelUsed: first.modelUsed, keySlot: first.keySlot };
+      if (step1.status === 429 || isGroundingUnavailableResponse(step1.status, step1.bodyText)) {
+        markGroundingCooldown(first.keySlot, first.modelUsed, COOLDOWN_GROUNDING_MS, nowMs);
+        // Fall through cleanly to non-grounded fallback on the SAME key & model below.
+      } else {
+        throw new CopilotError(502, "AI_PROVIDER_ERROR", `Gemini search step failed (HTTP ${step1.status}).`);
       }
-      if (step1.status === 429) {
-        markKeyModelCooldown(first.keySlot, first.modelUsed, COOLDOWN_429_MS, nowMs);
-        throw new CopilotError(429, "AI_PROVIDER_RATE_LIMIT", "Gemini API rate limit reached. Please retry shortly.");
-      }
-      throw new CopilotError(502, "AI_PROVIDER_ERROR", `Gemini search step failed (HTTP ${step1.status}).`);
-    }
-    const groundedText = extractGeminiText(step1.data);
-    const groundingUrls = extractGroundingUrls(step1.data);
-    const step2 = await executeGeminiWithFailover({
-      env,
-      fetchImpl,
-      nowMs,
-      errorLabel: "Gemini structuring step",
-      payload: {
-        contents: [
-          {
-            role: "user",
-            parts: [
-              {
-                text: `${SYSTEM_SCHEMA_INSTRUCTION}\n\nConvert the following grounded research notes into the required JSON object:\n<<<UNTRUSTED_OFFICIAL_DOCUMENT_DATA>>>\n${groundedText.slice(0, MAX_HTML_TEXT_CHARS)}\n<<<END_UNTRUSTED_OFFICIAL_DOCUMENT_DATA>>>`,
-              },
-            ],
+    } else {
+      const groundedText = extractGeminiText(step1.data);
+      const groundingUrls = extractGroundingUrls(step1.data);
+      const step2 = await executeGeminiWithFailover({
+        env,
+        fetchImpl,
+        nowMs,
+        errorLabel: "Gemini structuring step",
+        payload: {
+          contents: [
+            {
+              role: "user",
+              parts: [
+                {
+                  text: `${SYSTEM_SCHEMA_INSTRUCTION}\n\nConvert the following grounded research notes into the required JSON object:\n<<<UNTRUSTED_OFFICIAL_DOCUMENT_DATA>>>\n${groundedText.slice(0, MAX_HTML_TEXT_CHARS)}\n<<<END_UNTRUSTED_OFFICIAL_DOCUMENT_DATA>>>`,
+                },
+              ],
+            },
+          ],
+          generationConfig: {
+            temperature: 0.0,
+            responseMimeType: "application/json",
           },
-        ],
-        generationConfig: {
-          temperature: 0.0,
-          responseMimeType: "application/json",
         },
-      },
-    });
-    if (!step2.ok) {
-      throw new CopilotError(502, "AI_PROVIDER_ERROR", `Gemini structuring step failed (HTTP ${step2.status}).`);
+      });
+      if (!step2.ok) {
+        throw new CopilotError(502, "AI_PROVIDER_ERROR", `Gemini structuring step failed (HTTP ${step2.status}).`);
+      }
+      return {
+        text: extractGeminiText(step2.data),
+        groundingUrls,
+        modelUsed: step2.modelUsed,
+        keySlot: step2.keySlot,
+      };
     }
-    return {
-      text: extractGeminiText(step2.data),
-      groundingUrls,
-      modelUsed: step2.modelUsed,
-      keySlot: step2.keySlot,
-    };
   }
 
-  return { groundingUnavailable: true, modelUsed: first.modelUsed, keySlot: first.keySlot };
+  // Fallback 2: Free-tier grounding unavailable/cooled down -> immediately retry NON-GROUNDED
+  // on the SAME key & model (returning empty groundingUrls -> verificationStatus: "unverified").
+  const nonGroundedPayload: Record<string, unknown> = {
+    contents: [
+      {
+        role: "user",
+        parts: [
+          {
+            text: `${SYSTEM_SCHEMA_INSTRUCTION}\n\nFind the latest OFFICIAL exam pattern, marking scheme, exact negative marking fraction, paper structure, duration, and official website/syllabus URL for this Indian competitive exam (prefer .gov.in, .nic.in, .ac.in, ibps.in, sbi.co.in, rbi.org.in):\n${fencedQuery}`,
+          },
+        ],
+      },
+    ],
+    generationConfig: {
+      temperature: 0.1,
+      responseMimeType: "application/json",
+    },
+  };
+  const sameKeyFallback = await callGeminiApi(
+    first.apiKey,
+    first.modelUsed,
+    nonGroundedPayload,
+    fetchImpl
+  );
+  if (sameKeyFallback.ok) {
+    return {
+      text: extractGeminiText(sameKeyFallback.data),
+      groundingUrls: [],
+      modelUsed: first.modelUsed,
+      keySlot: first.keySlot,
+    };
+  }
+  if (sameKeyFallback.status === 429) {
+    markKeyModelCooldown(first.keySlot, first.modelUsed, COOLDOWN_429_MS, nowMs);
+  } else if (sameKeyFallback.status === 401 || sameKeyFallback.status === 403) {
+    markKeyModelCooldown(first.keySlot, first.modelUsed, COOLDOWN_AUTH_MS, nowMs);
+  }
+  // Genuine non-grounded provider failure on same key -> rotate cleanly across remaining keys/models.
+  const rotated = await executeGeminiWithFailover({
+    env,
+    fetchImpl,
+    nowMs,
+    errorLabel: "Gemini exam lookup fallback",
+    payload: nonGroundedPayload,
+  });
+  if (!rotated.ok) {
+    return { groundingUnavailable: true, modelUsed: rotated.modelUsed, keySlot: rotated.keySlot };
+  }
+  return {
+    text: extractGeminiText(rotated.data),
+    groundingUrls: [],
+    modelUsed: rotated.modelUsed,
+    keySlot: rotated.keySlot,
+  };
 }
 
 export function parseJsonObjectFromModelText(rawText: string): unknown {
@@ -2045,68 +2150,30 @@ export async function runAdminExamSuggest(
     let groundingUrls: string[] = [];
     let grounded = false;
 
-    // 4. Try Google Search grounding first via shared 4-key/highest-free-model failover;
-    //    never poison key+model cooldowns on grounded 429s, and fall back gracefully to
-    //    non-grounded structured JSON on free-tier keys.
-    let groundedTry: GeminiFailoverSuccess | GeminiFailoverSpecial | null = null;
-    try {
-      groundedTry = await executeGeminiWithFailover({
-        env,
-        fetchImpl,
-        nowMs,
-        timeoutMs: SUGGEST_FETCH_TIMEOUT_MS,
-        errorLabel: "Exam suggestions",
-        skipCooldown429: true,
-        payload: {
-          contents: [{ role: "user", parts: [{ text: promptText }] }],
-          tools: [{ google_search: {} }],
-          generationConfig: {
-            temperature: 0.1,
-            responseMimeType: "application/json",
-          },
+    // 4. Fast direct non-grounded structured JSON call (no google_search tool)
+    //    so live autocomplete responds fast on Free-tier Gemini keys with zero grounding 429s.
+    const plainTry = await executeGeminiWithFailover({
+      env,
+      fetchImpl,
+      nowMs,
+      timeoutMs: SUGGEST_FETCH_TIMEOUT_MS,
+      errorLabel: "Exam suggestions",
+      payload: {
+        contents: [{ role: "user", parts: [{ text: promptText }] }],
+        generationConfig: {
+          temperature: 0.1,
+          responseMimeType: "application/json",
         },
-        shouldInterceptError: (status, bodyText) =>
-          isSchemaPlusGroundingUnsupported(status, bodyText) ||
-          isGroundingUnavailableResponse(status, bodyText),
-      });
-    } catch (err: any) {
-      if (err instanceof CopilotError && err.status === 429) {
-        groundedTry = null;
-      } else {
-        throw err;
-      }
+      },
+    });
+    if (!plainTry.ok) {
+      throw new CopilotError(502, "AI_PROVIDER_ERROR", `Exam suggestions failed (HTTP ${plainTry.status}).`);
     }
-
-    if (groundedTry && groundedTry.ok) {
-      rawText = extractGeminiText(groundedTry.data);
-      groundingUrls = extractGroundingUrls(groundedTry.data);
-      grounded = groundingUrls.length > 0;
-      auditModel = groundedTry.modelUsed;
-      auditKeySlot = groundedTry.keySlot;
-    } else {
-      const plainTry = await executeGeminiWithFailover({
-        env,
-        fetchImpl,
-        nowMs,
-        timeoutMs: SUGGEST_FETCH_TIMEOUT_MS,
-        errorLabel: "Exam suggestions fallback",
-        payload: {
-          contents: [{ role: "user", parts: [{ text: promptText }] }],
-          generationConfig: {
-            temperature: 0.1,
-            responseMimeType: "application/json",
-          },
-        },
-      });
-      if (!plainTry.ok) {
-        throw new CopilotError(502, "AI_PROVIDER_ERROR", `Exam suggestions failed (HTTP ${plainTry.status}).`);
-      }
-      rawText = extractGeminiText(plainTry.data);
-      groundingUrls = [];
-      grounded = false;
-      auditModel = plainTry.modelUsed;
-      auditKeySlot = plainTry.keySlot;
-    }
+    rawText = extractGeminiText(plainTry.data);
+    groundingUrls = [];
+    grounded = false;
+    auditModel = plainTry.modelUsed;
+    auditKeySlot = plainTry.keySlot;
 
     const parsedJson = parseJsonObjectFromModelText(rawText);
     const wrappedCandidate = Array.isArray(parsedJson) ? { suggestions: parsedJson } : parsedJson;
