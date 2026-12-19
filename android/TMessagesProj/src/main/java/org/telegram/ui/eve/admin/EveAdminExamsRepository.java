@@ -272,6 +272,63 @@ public final class EveAdminExamsRepository {
         return EveAdminModels.AiExamLookupResult.fromJson(data);
     }
 
+    /** Pack 8B: Preview official syllabus fetch (search | url | pdf). Never mutates `exams`. */
+    public EveAdminModels.AiSyllabusFetchResult fetchOfficialSyllabusWithAi(
+            String token,
+            JSONObject payload) throws EveBackendClient.BackendException {
+        JSONObject root = core.client.postJsonRootWithTimeout(
+                "/api/admin/ai/syllabus-fetch",
+                token,
+                payload != null ? payload : new JSONObject(),
+                45_000);
+        JSONObject data = root != null ? root.optJSONObject("data") : null;
+        return EveAdminModels.AiSyllabusFetchResult.fromJson(data);
+    }
+
+    /** Pack 8B: Commit admin-confirmed syllabus PDF/outline into Telegram Media Vault + D1. */
+    public EveAdminModels.AiSyllabusAttachResult attachOfficialSyllabusWithAi(
+            String token,
+            String examId,
+            JSONObject payload) throws EveBackendClient.BackendException {
+        JSONObject root = core.client.postJsonRootWithTimeout(
+                "/api/admin/ai/syllabus-attach",
+                token,
+                payload != null ? payload : new JSONObject(),
+                45_000);
+        core.invalidateExamAndTestCaches(examId);
+        JSONObject data = root != null ? root.optJSONObject("data") : null;
+        return EveAdminModels.AiSyllabusAttachResult.fromJson(data);
+    }
+
+    /** Pack 8B: Preview 8–18 weighted topic clusters (server-normalized to 100). Never mutates D1. */
+    public EveAdminModels.AiSyllabusTopicsPreview previewSyllabusTopicsWithAi(
+            String token,
+            JSONObject payload) throws EveBackendClient.BackendException {
+        JSONObject root = core.client.postJsonRootWithTimeout(
+                "/api/admin/ai/syllabus-topics",
+                token,
+                payload != null ? payload : new JSONObject(),
+                45_000);
+        JSONObject data = root != null ? root.optJSONObject("data") : null;
+        return EveAdminModels.AiSyllabusTopicsPreview.fromJson(data);
+    }
+
+    /** Pack 8B: Atomic safe upsert of admin-reviewed topic clusters preserving existing topic.id. */
+    public EveAdminModels.AiSyllabusTopicsApplyResult applySyllabusTopicsWithAi(
+            String token,
+            String examId,
+            JSONObject payload) throws EveBackendClient.BackendException {
+        JSONObject root = core.client.postJsonRootWithTimeout(
+                "/api/admin/ai/syllabus-topics/apply",
+                token,
+                payload != null ? payload : new JSONObject(),
+                45_000);
+        core.invalidateSwrKey("topics_" + (examId != null ? examId.trim() : ""));
+        core.invalidateExamAndTestCaches(examId);
+        JSONObject data = root != null ? root.optJSONObject("data") : null;
+        return EveAdminModels.AiSyllabusTopicsApplyResult.fromJson(data);
+    }
+
     public JSONObject archiveExam(String token, String examId) throws EveBackendClient.BackendException {
         JSONObject root = core.client.postJsonRoot("/api/exams/" + EveAdminRepoCore.encode(examId) + "/archive", token, new JSONObject());
         core.invalidateExamAndTestCaches(examId);

@@ -53,13 +53,13 @@ const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 export type CopilotLookupMode = "search" | "url" | "pdf";
 
 export class CopilotError extends Error {
-  readonly status: 400 | 401 | 403 | 413 | 429 | 502 | 503 | 504;
+  readonly status: 400 | 401 | 403 | 404 | 413 | 429 | 502 | 503 | 504;
   readonly code: string;
   readonly extra?: Record<string, unknown>;
   readonly headers?: Record<string, string>;
 
   constructor(
-    status: 400 | 401 | 403 | 413 | 429 | 502 | 503 | 504,
+    status: 400 | 401 | 403 | 404 | 413 | 429 | 502 | 503 | 504,
     code: string,
     message: string,
     opts?: { extra?: Record<string, unknown>; headers?: Record<string, string> }
@@ -676,7 +676,7 @@ async function findExistingDuplicateExam(
 
 // ---------- Quota Guard & Usage Logging ----------
 
-function resolveDailyCap(env: Env): number {
+export function resolveDailyCap(env: Env): number {
   const raw = env.GEMINI_DAILY_CAP;
   if (raw === undefined || raw === null || String(raw).trim() === "") {
     return DEFAULT_GEMINI_DAILY_CAP;
@@ -686,12 +686,12 @@ function resolveDailyCap(env: Env): number {
   return parsed;
 }
 
-function resolveModelName(env: Env): string {
+export function resolveModelName(env: Env): string {
   const raw = String(env.GEMINI_MODEL || "").trim();
   return raw || DEFAULT_GEMINI_MODEL;
 }
 
-async function recordUsageRow(
+export async function recordUsageRow(
   db: D1Database,
   adminEmail: string,
   endpoint: string,
@@ -713,7 +713,7 @@ async function recordUsageRow(
   }
 }
 
-async function enforceQuotaOrThrow(
+export async function enforceQuotaOrThrow(
   db: D1Database,
   env: Env,
   adminEmail: string,
@@ -858,7 +858,49 @@ interface GeminiCallResult {
   modelUsed: string;
 }
 
-function extractGeminiText(data: any): string {
+export async function readGenericCacheEntry<T = any>(
+  db: D1Database,
+  cacheKey: string,
+  nowMs: number
+): Promise<{ result: T; modelUsed: string } | null> {
+  const row = await db
+    .prepare(
+      `SELECT response_json, model_used, prompt_version, expires_at
+       FROM ai_copilot_cache
+       WHERE cache_key = ? LIMIT 1`
+    )
+    .bind(cacheKey)
+    .first<{ response_json: string; model_used: string; prompt_version: string; expires_at: number }>();
+  if (!row) return null;
+  if (row.prompt_version !== PROMPT_VERSION || Number(row.expires_at) <= nowMs) return null;
+  try {
+    const parsed = JSON.parse(row.response_json) as T;
+    if (!parsed || typeof parsed !== "object") return null;
+    return { result: parsed, modelUsed: String(row.model_used || "") };
+  } catch {
+    return null;
+  }
+}
+
+export async function writeGenericCacheEntry(
+  db: D1Database,
+  cacheKey: string,
+  kind: string,
+  payload: unknown,
+  modelUsed: string,
+  nowMs: number
+): Promise<void> {
+  await db
+    .prepare(
+      `INSERT OR REPLACE INTO ai_copilot_cache
+         (cache_key, kind, response_json, model_used, prompt_version, created_at, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    )
+    .bind(cacheKey, kind, JSON.stringify(payload), modelUsed, PROMPT_VERSION, nowMs, nowMs + CACHE_TTL_MS)
+    .run();
+}
+
+export function extractGeminiText(data: any): string {
   const parts = data?.candidates?.[0]?.content?.parts;
   if (!Array.isArray(parts)) return "";
   return parts
@@ -867,7 +909,7 @@ function extractGeminiText(data: any): string {
     .trim();
 }
 
-function extractGroundingUrls(data: any): string[] {
+export function extractGroundingUrls(data: any): string[] {
   const chunks = data?.candidates?.[0]?.groundingMetadata?.groundingChunks;
   if (!Array.isArray(chunks)) return [];
   const seen = new Set<string>();
@@ -882,7 +924,7 @@ function extractGroundingUrls(data: any): string[] {
   return out;
 }
 
-function isGroundingUnavailableResponse(status: number, bodyText: string): boolean {
+export function isGroundingUnavailableResponse(status: number, bodyText: string): boolean {
   const lower = bodyText.toLowerCase();
   if (status === 400 || status === 403 || status === 404) {
     return (
@@ -896,7 +938,7 @@ function isGroundingUnavailableResponse(status: number, bodyText: string): boole
   return false;
 }
 
-function isSchemaPlusGroundingUnsupported(status: number, bodyText: string): boolean {
+export function isSchemaPlusGroundingUnsupported(status: number, bodyText: string): boolean {
   if (status !== 400) return false;
   const lower = bodyText.toLowerCase();
   return (
@@ -908,7 +950,7 @@ function isSchemaPlusGroundingUnsupported(status: number, bodyText: string): boo
   );
 }
 
-async function callGeminiApi(
+export async function callGeminiApi(
   apiKey: string,
   model: string,
   payload: Record<string, unknown>,
@@ -1101,7 +1143,7 @@ async function runGeminiSearchWithGrounding(
   throw new CopilotError(502, "AI_PROVIDER_ERROR", `Gemini search failed (HTTP ${first.status}).`);
 }
 
-function parseJsonObjectFromModelText(rawText: string): unknown {
+export function parseJsonObjectFromModelText(rawText: string): unknown {
   const trimmed = String(rawText || "").trim();
   if (!trimmed) {
     throw new CopilotError(502, "AI_INVALID_OUTPUT", "AI returned an empty response.");

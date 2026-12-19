@@ -127,6 +127,10 @@ export interface ExamTopicRow {
   is_active?: number;
   difficulty_override?: string;
   last_generated_at?: number;
+  subtopics_json?: string;
+  weight_source?: string;
+  pyq_years_used?: string;
+  recommended_questions?: number;
   created_at?: string;
   updated_at?: string;
 }

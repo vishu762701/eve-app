@@ -13,10 +13,12 @@ import android.text.InputFilter;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.text.TextWatcher;
+import android.util.Base64;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
@@ -26,6 +28,8 @@ import org.json.JSONObject;
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
+import org.telegram.messenger.Utilities;
+import org.telegram.messenger.browser.Browser;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.ActionBarMenuSubItem;
 import org.telegram.ui.ActionBar.AlertDialog;
@@ -69,6 +73,8 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     public static final int TAB_SETTINGS = 2;
 
     private static final int REQ_PICK_SYLLABUS_PDF = 6402;
+    private static final int REQ_PICK_AI_SYLLABUS_PDF = 6404;
+    private static final int MAX_AI_SYLLABUS_PDF_BYTES = 5 * 1024 * 1024;
     private static final int MAX_SYLLABUS_BYTES = 18 * 1024 * 1024;
     private static final int MENU_MORE = 10;
     private static final int SUB_PREVIEW = 11;
@@ -96,6 +102,9 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     static final int ID_PYQ_TESTS_ROW = 115;
     static final int ID_PENDING_REVIEW_ROW = 109;
     static final int ID_SETUP_READINESS = 120;
+    static final int ID_AI_FETCH_SYLLABUS = 121;
+    @Nullable private AlertDialog aiSyllabusProgressDialog;
+    private boolean aiSyllabusBusy = false;
 
     static final int ID_EDIT_SETTINGS = 201;
     static final int ID_LEADERBOARD_APPEARANCE = 213;
@@ -709,6 +718,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     @Override
     public void onFragmentDestroy() {
         destroyed = true;
+        dismissAiSyllabusProgress();
         initialRefreshGate.cancel();
         autoSync.destroy();
         if (chrome != null && chrome.rootView instanceof EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout) {
@@ -725,6 +735,10 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     public void onActivityResultFragment(int requestCode, int resultCode, Intent data) {
         if (requestCode == REQ_PICK_SYLLABUS_PDF && resultCode == Activity.RESULT_OK && data != null && data.getData() != null) {
             uploadPickedSyllabusPdf(data.getData());
+            return;
+        }
+        if (requestCode == REQ_PICK_AI_SYLLABUS_PDF && resultCode == Activity.RESULT_OK && data != null && data.getData() != null) {
+            handlePickedAiSyllabusPdf(data.getData());
             return;
         }
         if (avatarPicker != null) {
@@ -1319,6 +1333,11 @@ public class EveAdminExamDetailFragment extends BaseFragment {
             case ID_EDIT_SYLLABUS_OUTLINE:
                 if (hasManageExamsRight()) {
                     showEditSyllabusOutlineDialog();
+                }
+                break;
+            case ID_AI_FETCH_SYLLABUS:
+                if (hasManageExamsRight()) {
+                    showAiSyllabusFetchSheet();
                 }
                 break;
             case ID_OFFICIAL_SYLLABUS_URL:
@@ -2511,6 +2530,367 @@ public class EveAdminExamDetailFragment extends BaseFragment {
         };
         repo.runWithAdminToken(cb, token -> {
             JSONObject res = repo.deleteExamAvatar(token, exam.id);
+            repo.postSuccess(cb, res);
+        });
+    }
+
+    // ---------- Pack 8B: Official Syllabus Auto-Downloader (AI) ----------
+
+    private void dismissAiSyllabusProgress() {
+        if (aiSyllabusProgressDialog != null) {
+            try {
+                aiSyllabusProgressDialog.dismiss();
+            } catch (Throwable ignored) {
+            }
+            aiSyllabusProgressDialog = null;
+        }
+    }
+
+    private void showAiSyllabusFetchSheet() {
+        Activity act = getParentActivity();
+        if (act == null || aiSyllabusBusy) return;
+        Theme.ResourcesProvider rp = getResourceProvider();
+        BottomSheet.Builder builder = new BottomSheet.Builder(act, false, rp);
+        builder.setTitle("Fetch Official Syllabus (AI)", true);
+        CharSequence[] items = new CharSequence[] {
+                "Find Official Syllabus (Search)",
+                "Paste Official URL (.gov.in / board)",
+                "Pick Local Notification PDF (max 5 MB)"
+        };
+        int[] icons = new int[] {
+                R.drawable.msg_search,
+                R.drawable.msg_link,
+                R.drawable.msg_folders
+        };
+        builder.setItems(items, icons, (dialog, which) -> {
+            if (which == 0) {
+                JSONObject payload = new JSONObject();
+                try {
+                    payload.put("examId", exam.id);
+                    payload.put("mode", "search");
+                } catch (Exception ignored) {
+                }
+                runAiSyllabusFetch(payload, null, "Searching official syllabus for " + exam.examName + "...");
+            } else if (which == 1) {
+                showAiSyllabusUrlInputDialog();
+            } else if (which == 2) {
+                Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("application/pdf");
+                startActivityForResult(Intent.createChooser(intent, "Select Official Syllabus PDF (max 5 MB)"), REQ_PICK_AI_SYLLABUS_PDF);
+            }
+        });
+        showDialog(builder.create());
+    }
+
+    private void showAiSyllabusUrlInputDialog() {
+        Activity act = getParentActivity();
+        if (act == null) return;
+        Theme.ResourcesProvider rp = getResourceProvider();
+        LinearLayout box = new LinearLayout(act);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(8), dp(20), dp(4));
+
+        EditTextBoldCursor et = new EditTextBoldCursor(act);
+        et.setHint("https://rpsc.rajasthan.gov.in/...pdf");
+        if (!TextUtils.isEmpty(exam.officialSyllabusUrl)) {
+            et.setText(exam.officialSyllabusUrl);
+        }
+        et.setSingleLine(true);
+        et.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14.5f);
+        et.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
+        et.setHintTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteHintText, rp));
+        et.setCursorColor(Theme.getColor(Theme.key_featuredStickers_addButton, rp));
+        et.setBackground(Theme.createRoundRectDrawable(dp(8), Theme.getColor(Theme.key_windowBackgroundGray, rp)));
+        et.setPadding(dp(12), dp(10), dp(12), dp(10));
+        box.addView(et, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        new AlertDialog.Builder(act, rp)
+                .setTitle("Paste Official Syllabus URL")
+                .setView(box)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Fetch Preview", (d, w) -> {
+                    String u = et.getText() != null ? et.getText().toString().trim() : "";
+                    if (!u.toLowerCase(Locale.US).startsWith("https://")) {
+                        BulletinFactory.of(this).createErrorBulletin("Enter an official https:// URL.").show();
+                        return;
+                    }
+                    JSONObject payload = new JSONObject();
+                    try {
+                        payload.put("examId", exam.id);
+                        payload.put("mode", "url");
+                        payload.put("officialUrl", u);
+                    } catch (Exception ignored) {
+                    }
+                    runAiSyllabusFetch(payload, null, "Fetching official syllabus...");
+                })
+                .show();
+    }
+
+    private void handlePickedAiSyllabusPdf(@NonNull android.net.Uri uri) {
+        Activity act = getParentActivity();
+        if (act == null) return;
+        Utilities.globalQueue.postRunnable(() -> {
+            try {
+                byte[] bytes = EveAdminExamPromptFragment.readUriBytes(act, uri, MAX_AI_SYLLABUS_PDF_BYTES);
+                String name = EveAdminExamPromptFragment.resolveFileName(act, uri);
+                if (bytes == null || bytes.length == 0) {
+                    AndroidUtilities.runOnUIThread(() -> {
+                        if (!destroyed && BulletinFactory.canShowBulletin(this)) {
+                            BulletinFactory.of(this).createErrorBulletin("PDF could not be read or exceeds 5 MB.").show();
+                        }
+                    });
+                    return;
+                }
+                if (bytes.length < 5
+                        || bytes[0] != '%' || bytes[1] != 'P' || bytes[2] != 'D' || bytes[3] != 'F' || bytes[4] != '-') {
+                    AndroidUtilities.runOnUIThread(() -> {
+                        if (!destroyed && BulletinFactory.canShowBulletin(this)) {
+                            BulletinFactory.of(this).createErrorBulletin("Selected file is not a valid PDF (%PDF- header missing).").show();
+                        }
+                    });
+                    return;
+                }
+                String base64 = Base64.encodeToString(bytes, Base64.NO_WRAP);
+                String safeName = TextUtils.isEmpty(name) ? "official-syllabus.pdf" : name;
+                JSONObject payload = new JSONObject();
+                payload.put("examId", exam.id);
+                payload.put("mode", "pdf");
+                payload.put("pdfBase64", base64);
+                payload.put("fileName", safeName);
+                AndroidUtilities.runOnUIThread(() -> {
+                    if (!destroyed) {
+                        runAiSyllabusFetch(payload, base64, "Analyzing " + safeName + "...");
+                    }
+                });
+            } catch (Throwable t) {
+                AndroidUtilities.runOnUIThread(() -> {
+                    if (!destroyed && BulletinFactory.canShowBulletin(this)) {
+                        BulletinFactory.of(this).createErrorBulletin("Failed to read PDF: " + t.getMessage()).show();
+                    }
+                });
+            }
+        });
+    }
+
+    private void runAiSyllabusFetch(@NonNull JSONObject payload, @Nullable String localPdfBase64, @NonNull String message) {
+        Activity act = getParentActivity();
+        if (act == null || aiSyllabusBusy) return;
+        aiSyllabusBusy = true;
+        dismissAiSyllabusProgress();
+        aiSyllabusProgressDialog = new AlertDialog(act, AlertDialog.ALERT_TYPE_SPINNER);
+        aiSyllabusProgressDialog.setMessage(message);
+        aiSyllabusProgressDialog.setCanCancel(false);
+        aiSyllabusProgressDialog.show();
+
+        EveAdminRepository.ResultCallback<EveAdminModels.AiSyllabusFetchResult> cb =
+                new EveAdminRepository.ResultCallback<EveAdminModels.AiSyllabusFetchResult>() {
+                    @Override
+                    public void onSuccess(EveAdminModels.AiSyllabusFetchResult result) {
+                        aiSyllabusBusy = false;
+                        dismissAiSyllabusProgress();
+                        if (destroyed || result == null) return;
+                        showAiSyllabusReviewDialog(result, localPdfBase64);
+                    }
+
+                    @Override
+                    public void onError(String err, int httpStatus) {
+                        aiSyllabusBusy = false;
+                        dismissAiSyllabusProgress();
+                        if (destroyed) return;
+                        BulletinFactory.of(EveAdminExamDetailFragment.this)
+                                .createErrorBulletin(!TextUtils.isEmpty(err) ? err : "Syllabus fetch failed.").show();
+                    }
+                };
+        repo.runWithAdminToken(cb, token -> {
+            EveAdminModels.AiSyllabusFetchResult res = repo.exams.fetchOfficialSyllabusWithAi(token, payload);
+            repo.postSuccess(cb, res);
+        });
+    }
+
+    private void showAiSyllabusReviewDialog(
+            @NonNull EveAdminModels.AiSyllabusFetchResult result,
+            @Nullable String localPdfBase64) {
+        Activity act = getParentActivity();
+        if (act == null || destroyed) return;
+        Theme.ResourcesProvider rp = getResourceProvider();
+        int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
+        int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText2, rp);
+        int grayBg = Theme.getColor(Theme.key_windowBackgroundGray, rp);
+        int green = Theme.getColor(Theme.key_windowBackgroundWhiteGreenText, rp);
+        int orange = Theme.getColor(Theme.key_color_orange, rp);
+        int accent = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
+
+        ScrollView scroll = new ScrollView(act);
+        LinearLayout body = new LinearLayout(act);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(dp(18), dp(8), dp(18), dp(8));
+        scroll.addView(body);
+
+        // Verification badge
+        TextView badge = new TextView(act);
+        badge.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
+        badge.setTypeface(AndroidUtilities.bold());
+        badge.setPadding(dp(10), dp(6), dp(10), dp(6));
+        if (result.isVerified) {
+            badge.setText("\u2713 Verified Official");
+            badge.setTextColor(green);
+            badge.setBackground(Theme.createRoundRectDrawable(dp(8), Theme.multAlpha(green, 0.14f)));
+        } else {
+            badge.setText("\u26a0 Unverified — Review Carefully");
+            badge.setTextColor(orange);
+            badge.setBackground(Theme.createRoundRectDrawable(dp(8), Theme.multAlpha(orange, 0.14f)));
+        }
+        body.addView(badge, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
+
+        if (result.alreadyAttached) {
+            TextView dup = new TextView(act);
+            dup.setText("\u2713 Already attached (identical SHA-256 hash — no duplicate upload)");
+            dup.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+            dup.setTypeface(AndroidUtilities.bold());
+            dup.setTextColor(green);
+            dup.setPadding(dp(10), dp(7), dp(10), dp(7));
+            dup.setBackground(Theme.createRoundRectDrawable(dp(8), Theme.multAlpha(green, 0.12f)));
+            body.addView(dup, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
+        }
+        if (result.scannedOrGarbled) {
+            TextView scanWarn = new TextView(act);
+            scanWarn.setText("\u26a0 Scanned or legacy-font PDF detected — review extracted text carefully.");
+            scanWarn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
+            scanWarn.setTextColor(orange);
+            scanWarn.setPadding(dp(10), dp(7), dp(10), dp(7));
+            scanWarn.setBackground(Theme.createRoundRectDrawable(dp(8), Theme.multAlpha(orange, 0.12f)));
+            body.addView(scanWarn, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
+        }
+        if (!result.verificationWarning.isEmpty()) {
+            TextView warn = new TextView(act);
+            warn.setText(result.verificationWarning);
+            warn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
+            warn.setTextColor(orange);
+            body.addView(warn, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
+        }
+
+        if (!result.groundingUnavailable && !result.syllabusOutline.isEmpty()) {
+            LinearLayout card = new LinearLayout(act);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setPadding(dp(12), dp(10), dp(12), dp(10));
+            card.setBackground(Theme.createRoundRectDrawable(dp(10), grayBg));
+
+            String sizeKb = result.fileSizeBytes > 0 ? ((result.fileSizeBytes / 1024) + " KB") : "—";
+            String meta = (result.fileName.isEmpty() ? "official-syllabus.pdf" : result.fileName)
+                    + " \u00b7 " + sizeKb
+                    + " \u00b7 " + result.units.size() + " units"
+                    + (result.officialYear > 0 ? (" \u00b7 " + result.officialYear) : "");
+            TextView metaTv = new TextView(act);
+            metaTv.setText(meta);
+            metaTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+            metaTv.setTypeface(AndroidUtilities.bold());
+            metaTv.setTextColor(black);
+            card.addView(metaTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 6));
+
+            String preview = result.syllabusOutline.length() > 900
+                    ? result.syllabusOutline.substring(0, 900) + "..."
+                    : result.syllabusOutline;
+            TextView outlineTv = new TextView(act);
+            outlineTv.setText(preview);
+            outlineTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
+            outlineTv.setTextColor(black);
+            card.addView(outlineTv);
+            body.addView(card, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
+        }
+
+        for (String u : result.sourceUrls) {
+            if (!u.startsWith("https://") && !u.startsWith("http://")) continue;
+            TextView link = new TextView(act);
+            link.setText(u);
+            link.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
+            link.setTextColor(accent);
+            link.setPadding(0, dp(3), 0, dp(3));
+            link.setOnClickListener(v -> Browser.openUrl(act, u));
+            body.addView(link);
+        }
+
+        AlertDialog.Builder builder = new AlertDialog.Builder(act, rp)
+                .setTitle("Official Syllabus Review")
+                .setView(scroll)
+                .setNegativeButton("Close", null);
+        if (!result.groundingUnavailable && !result.syllabusOutline.isEmpty()) {
+            builder.setPositiveButton(
+                    result.alreadyAttached ? "Generate Topics (AI)" : "1-Tap Attach Syllabus",
+                    (d, w) -> {
+                        if (result.alreadyAttached) {
+                            EveAdminExamTopicsFragment frag = new EveAdminExamTopicsFragment(exam, allTests, this::notifyParentAndReload);
+                            frag.requestAutoAiTopicsOnOpen();
+                            EveAdminUiChrome.safePresentFragment(this, frag);
+                        } else {
+                            commitAiSyllabusAttach(result, localPdfBase64);
+                        }
+                    });
+        }
+        builder.show();
+    }
+
+    private void commitAiSyllabusAttach(
+            @NonNull EveAdminModels.AiSyllabusFetchResult preview,
+            @Nullable String localPdfBase64) {
+        Activity act = getParentActivity();
+        if (act == null || aiSyllabusBusy) return;
+        aiSyllabusBusy = true;
+        dismissAiSyllabusProgress();
+        aiSyllabusProgressDialog = new AlertDialog(act, AlertDialog.ALERT_TYPE_SPINNER);
+        aiSyllabusProgressDialog.setMessage("Attaching syllabus to Media Vault...");
+        aiSyllabusProgressDialog.setCanCancel(false);
+        aiSyllabusProgressDialog.show();
+
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("examId", exam.id);
+            if (!preview.officialSyllabusUrl.isEmpty()) payload.put("officialSyllabusUrl", preview.officialSyllabusUrl);
+            payload.put("syllabusOutline", preview.syllabusOutline);
+            if (!preview.syllabusHash.isEmpty()) payload.put("syllabusHash", preview.syllabusHash);
+            if (!preview.fileName.isEmpty()) payload.put("fileName", preview.fileName);
+            if (!TextUtils.isEmpty(localPdfBase64)) payload.put("pdfBase64", localPdfBase64);
+        } catch (Exception ignored) {
+        }
+
+        EveAdminRepository.ResultCallback<EveAdminModels.AiSyllabusAttachResult> cb =
+                new EveAdminRepository.ResultCallback<EveAdminModels.AiSyllabusAttachResult>() {
+                    @Override
+                    public void onSuccess(EveAdminModels.AiSyllabusAttachResult attached) {
+                        aiSyllabusBusy = false;
+                        dismissAiSyllabusProgress();
+                        if (destroyed) return;
+                        BulletinFactory.of(EveAdminExamDetailFragment.this)
+                                .createSimpleBulletin(R.raw.contact_check,
+                                        attached != null && attached.uploadedNewPdf
+                                                ? "Syllabus PDF uploaded to Vault!"
+                                                : "Syllabus outline updated!").show();
+                        notifyParentAndReload();
+                        if (hasTopicsRight()) {
+                            new AlertDialog.Builder(act, getResourceProvider())
+                                    .setTitle("Generate Weighted Topics?")
+                                    .setMessage("Official syllabus is attached. Generate 8–18 weighted topic clusters with AI now?")
+                                    .setNegativeButton("Later", null)
+                                    .setPositiveButton("Generate Topics (AI)", (d, w) -> {
+                                        EveAdminExamTopicsFragment frag = new EveAdminExamTopicsFragment(exam, allTests, EveAdminExamDetailFragment.this::notifyParentAndReload);
+                                        frag.requestAutoAiTopicsOnOpen();
+                                        EveAdminUiChrome.safePresentFragment(EveAdminExamDetailFragment.this, frag);
+                                    })
+                                    .show();
+                        }
+                    }
+
+                    @Override
+                    public void onError(String err, int httpStatus) {
+                        aiSyllabusBusy = false;
+                        dismissAiSyllabusProgress();
+                        if (destroyed) return;
+                        BulletinFactory.of(EveAdminExamDetailFragment.this)
+                                .createErrorBulletin(!TextUtils.isEmpty(err) ? err : "Failed to attach syllabus.").show();
+                    }
+                };
+        repo.runWithAdminToken(cb, token -> {
+            EveAdminModels.AiSyllabusAttachResult res = repo.exams.attachOfficialSyllabusWithAi(token, exam.id, payload);
             repo.postSuccess(cb, res);
         });
     }

@@ -1,19 +1,67 @@
 // ============================================================================
-// Pack 8A: Admin AI Copilot Routes (/api/admin/ai)
-// Human-in-the-loop only — NEVER mutates `exams` directly.
+// Pack 8A & 8B: Admin AI Copilot Routes (/api/admin/ai)
+// Human-in-the-loop only — preview routes NEVER mutate D1 directly.
 // ============================================================================
 
-import { Hono } from "hono";
+import { Context, Hono } from "hono";
 import { requirePermission } from "../../middleware/authMiddleware";
+import { purgeEdgeCache } from "../../util/edgeCache";
 import {
   CopilotDeps,
   CopilotError,
   MAX_PDF_BYTES,
   runAdminExamLookup,
 } from "../../services/adminAiCopilot";
+import {
+  applySyllabusTopicsUpsert,
+  commitSyllabusAttach,
+  runSyllabusFetchPreview,
+  runSyllabusTopicsPreview,
+} from "../../services/adminSyllabusCopilot";
 import { AdminAppEnv, adminError } from "./common";
 
 const MAX_REQUEST_BODY_BYTES = Math.ceil((MAX_PDF_BYTES * 4) / 3) + 64 * 1024;
+
+async function readBoundedJsonBody(c: Context<AdminAppEnv>): Promise<{ ok: true; body: unknown } | { ok: false; response: Response }> {
+  const contentLengthHeader = c.req.header("content-length");
+  if (contentLengthHeader) {
+    const len = Number(contentLengthHeader);
+    if (Number.isFinite(len) && len > MAX_REQUEST_BODY_BYTES) {
+      return {
+        ok: false,
+        response: adminError(c, 413, "PAYLOAD_TOO_LARGE", "Request body exceeds the 5 MB PDF limit."),
+      };
+    }
+  }
+  try {
+    const rawText = await c.req.text();
+    if (rawText.length > MAX_REQUEST_BODY_BYTES) {
+      return {
+        ok: false,
+        response: adminError(c, 413, "PAYLOAD_TOO_LARGE", "Request body exceeds the 5 MB PDF limit."),
+      };
+    }
+    return { ok: true, body: rawText ? JSON.parse(rawText) : {} };
+  } catch {
+    return {
+      ok: false,
+      response: adminError(c, 400, "INVALID_JSON", "Request body must be valid JSON."),
+    };
+  }
+}
+
+function handleCopilotRouteError(c: Context<AdminAppEnv>, err: any, fallbackLabel: string) {
+  if (err instanceof CopilotError) {
+    if (err.headers) {
+      for (const [k, v] of Object.entries(err.headers)) {
+        c.header(k, v);
+      }
+    }
+    return adminError(c, err.status, err.code, err.message, err.extra);
+  }
+  console.error(`Admin AI Copilot error (${fallbackLabel})`, { name: err?.name });
+  return adminError(c, 500, "AI_COPILOT_ERROR", `${fallbackLabel} failed unexpectedly. Please retry.`);
+}
 
 export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
   const router = new Hono<AdminAppEnv>();
@@ -27,43 +75,72 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
     await next();
   });
 
-  // POST /api/admin/ai/exam-lookup
+  // Pack 8A: POST /api/admin/ai/exam-lookup (Preview Only)
   router.post("/exam-lookup", requirePermission("manage_exams"), async (c) => {
-    const contentLengthHeader = c.req.header("content-length");
-    if (contentLengthHeader) {
-      const len = Number(contentLengthHeader);
-      if (Number.isFinite(len) && len > MAX_REQUEST_BODY_BYTES) {
-        return adminError(c, 413, "PAYLOAD_TOO_LARGE", "Request body exceeds the 5 MB PDF limit.");
-      }
-    }
-
-    let body: unknown;
+    const parsed = await readBoundedJsonBody(c);
+    if (!parsed.ok) return parsed.response;
     try {
-      const rawText = await c.req.text();
-      if (rawText.length > MAX_REQUEST_BODY_BYTES) {
-        return adminError(c, 413, "PAYLOAD_TOO_LARGE", "Request body exceeds the 5 MB PDF limit.");
-      }
-      body = rawText ? JSON.parse(rawText) : {};
-    } catch {
-      return adminError(c, 400, "INVALID_JSON", "Request body must be valid JSON.");
-    }
-
-    const user = c.get("user");
-    try {
-      const result = await runAdminExamLookup(c.env.DB, c.env, user, body, deps);
+      const result = await runAdminExamLookup(c.env.DB, c.env, c.get("user"), parsed.body, deps);
       c.header("Cache-Control", "no-store");
       return c.json({ success: true, data: result });
     } catch (err: any) {
-      if (err instanceof CopilotError) {
-        if (err.headers) {
-          for (const [k, v] of Object.entries(err.headers)) {
-            c.header(k, v);
-          }
-        }
-        return adminError(c, err.status, err.code, err.message, err.extra);
+      return handleCopilotRouteError(c, err, "Exam lookup");
+    }
+  });
+
+  // Pack 8B: POST /api/admin/ai/syllabus-fetch (Preview Only — never mutates exams)
+  router.post("/syllabus-fetch", requirePermission("manage_exams"), async (c) => {
+    const parsed = await readBoundedJsonBody(c);
+    if (!parsed.ok) return parsed.response;
+    try {
+      const result = await runSyllabusFetchPreview(c.env.DB, c.env, c.get("user"), parsed.body, deps);
+      c.header("Cache-Control", "no-store");
+      return c.json({ success: true, data: result });
+    } catch (err: any) {
+      return handleCopilotRouteError(c, err, "Syllabus fetch");
+    }
+  });
+
+  // Pack 8B: POST /api/admin/ai/syllabus-attach (Explicit Commit to Media Vault + D1)
+  router.post("/syllabus-attach", requirePermission("manage_exams"), async (c) => {
+    const parsed = await readBoundedJsonBody(c);
+    if (!parsed.ok) return parsed.response;
+    try {
+      const result = await commitSyllabusAttach(c.env.DB, c.env, c.get("user"), parsed.body, deps);
+      await purgeEdgeCache(c, ["/api/exams"]).catch(() => {});
+      c.header("Cache-Control", "no-store");
+      return c.json({ success: true, data: result });
+    } catch (err: any) {
+      return handleCopilotRouteError(c, err, "Syllabus attach");
+    }
+  });
+
+  // Pack 8B: POST /api/admin/ai/syllabus-topics (Preview Only — never mutates exam_topics)
+  router.post("/syllabus-topics", requirePermission("manage_exams"), async (c) => {
+    const parsed = await readBoundedJsonBody(c);
+    if (!parsed.ok) return parsed.response;
+    try {
+      const result = await runSyllabusTopicsPreview(c.env.DB, c.env, c.get("user"), parsed.body, deps);
+      c.header("Cache-Control", "no-store");
+      return c.json({ success: true, data: result });
+    } catch (err: any) {
+      return handleCopilotRouteError(c, err, "Syllabus topics preview");
+    }
+  });
+
+  // Pack 8B: POST /api/admin/ai/syllabus-topics/apply (Atomic Safe Upsert preserving topic.id)
+  router.post("/syllabus-topics/apply", requirePermission("manage_exams"), async (c) => {
+    const parsed = await readBoundedJsonBody(c);
+    if (!parsed.ok) return parsed.response;
+    try {
+      const result = await applySyllabusTopicsUpsert(c.env.DB, c.env, c.get("user"), parsed.body, deps);
+      if (result.attachedSyllabus) {
+        await purgeEdgeCache(c, ["/api/exams"]).catch(() => {});
       }
-      console.error("Admin AI Copilot unexpected error", { name: err?.name });
-      return adminError(c, 500, "AI_COPILOT_ERROR", "Exam lookup failed unexpectedly. Please retry.");
+      c.header("Cache-Control", "no-store");
+      return c.json({ success: true, data: result });
+    } catch (err: any) {
+      return handleCopilotRouteError(c, err, "Syllabus topics apply");
     }
   });
 

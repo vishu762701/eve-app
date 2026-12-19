@@ -320,6 +320,14 @@ public final class EveAdminExamModels {
         for (int i = 0; i < arr.length(); i++) {
             JSONObject o = arr.optJSONObject(i);
             if (o == null) continue;
+            List<String> subtopics = new ArrayList<>();
+            JSONArray subArr = o.optJSONArray("subtopics");
+            if (subArr != null) {
+                for (int j = 0; j < subArr.length(); j++) {
+                    String s = subArr.optString(j, "").trim();
+                    if (!s.isEmpty()) subtopics.add(s);
+                }
+            }
             out.add(new EveAdminModels.ExamTopicItem(
                     EveAdminSystemModels.clean(o, "id", ""),
                     EveAdminSystemModels.clean(o, "examId", EveAdminSystemModels.clean(o, "exam_id", "")),
@@ -331,7 +339,11 @@ public final class EveAdminExamModels {
                     o.optInt("testCount", 0),
                     o.optInt("questionCount", 0),
                     EveAdminSystemModels.clean(o, "difficultyOverride", EveAdminSystemModels.clean(o, "difficulty_override", "")),
-                    o.optLong("lastGeneratedAt", o.optLong("last_generated_at", 0L))
+                    o.optLong("lastGeneratedAt", o.optLong("last_generated_at", 0L)),
+                    subtopics,
+                    EveAdminSystemModels.clean(o, "weightSource", EveAdminSystemModels.clean(o, "weight_source", "")),
+                    EveAdminSystemModels.clean(o, "pyqYearsUsed", EveAdminSystemModels.clean(o, "pyq_years_used", "")),
+                    o.optInt("recommendedQuestions", o.optInt("recommended_questions", 25))
             ));
         }
         return out;

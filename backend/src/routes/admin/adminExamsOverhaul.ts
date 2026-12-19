@@ -21,6 +21,21 @@ import { retiredAiEndpointResponse } from "../../util/retiredAi";
 import { AdminAppEnv, adminError } from "./common";
 
 const VALID_TOPIC_DIFFICULTY_OVERRIDES = new Set(["", "easy", "medium", "hard", "extra_hard", "mixed", "random", "adaptive"]);
+const VALID_WEIGHT_SOURCES = new Set(["", "official_blueprint", "pyq_trend", "manual"]);
+
+function parseSubtopicsJson(raw: unknown): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map((item) => String(item || "").trim())
+      .filter((s) => s.length > 0)
+      .slice(0, 120);
+  } catch {
+    return [];
+  }
+}
 
 function computeNextRunTimestampMs(autoGenTime: string, alreadyRanToday: boolean, nextRetryAfter: number): number {
   const now = Date.now();
@@ -394,6 +409,10 @@ adminExamsOverhaulRoutes.get(
 
   const topics = (topicRows || []).map((row) => {
     const titleKey = String(row.title || "").trim().toLowerCase();
+    const rawWeightSource = String(row.weight_source || "").trim().toLowerCase();
+    const weightSource = VALID_WEIGHT_SOURCES.has(rawWeightSource) ? rawWeightSource : "";
+    const recQRaw = Number(row.recommended_questions ?? 25);
+    const recommendedQuestions = Number.isFinite(recQRaw) && recQRaw > 0 ? Math.round(recQRaw) : 25;
     return {
       id: row.id,
       examId: row.exam_id,
@@ -404,6 +423,10 @@ adminExamsOverhaulRoutes.get(
       isActive: Boolean(row.is_active ?? 1),
       difficultyOverride: String(row.difficulty_override || "").trim().toLowerCase(),
       lastGeneratedAt: Number(row.last_generated_at || 0),
+      subtopics: parseSubtopicsJson(row.subtopics_json),
+      weightSource,
+      pyqYearsUsed: String(row.pyq_years_used || "").trim(),
+      recommendedQuestions,
       testCount: testCountByTopic.get(row.id) || 0,
       questionCount: (qCountByTopicId.get(row.id) || 0) + (qCountByTopicTitle.get(titleKey) || 0),
       createdAt: String(row.created_at || ""),
@@ -446,19 +469,50 @@ adminExamsOverhaulRoutes.post("/exams/:id/topics", requireAnyPermission("manage_
   const sortOrder = (maxOrder?.m ?? -1) + 1;
   const id = crypto.randomUUID();
   const nowIso = new Date().toISOString();
+  const subtopics = parseSubtopicsJson(body?.subtopics ?? body?.subtopicsJson ?? body?.subtopics_json);
+  const rawWeightSource = String(body?.weightSource ?? body?.weight_source ?? "manual").trim().toLowerCase();
+  const weightSource = VALID_WEIGHT_SOURCES.has(rawWeightSource) ? rawWeightSource : "manual";
+  const pyqYearsUsed = String(body?.pyqYearsUsed ?? body?.pyq_years_used ?? "").trim().slice(0, 64);
+  const recQInput = Number(body?.recommendedQuestions ?? body?.recommended_questions ?? 25);
+  const recommendedQuestions = Number.isFinite(recQInput) && recQInput > 0 ? Math.min(100, Math.max(5, Math.round(recQInput))) : 25;
 
-  await db
-    .prepare(
-      `INSERT INTO exam_topics (id, exam_id, title, unit_name, syllabus_weight, sort_order, is_active, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)`
-    )
-    .bind(id, examId, title, unitName, syllabusWeight, sortOrder, nowIso, nowIso)
-    .run();
+  const topicCols = await getTableColumns(db, "exam_topics");
+  if (topicCols.has("subtopics_json") && topicCols.has("weight_source") && topicCols.has("pyq_years_used") && topicCols.has("recommended_questions")) {
+    await db
+      .prepare(
+        `INSERT INTO exam_topics (id, exam_id, title, unit_name, syllabus_weight, sort_order, is_active, subtopics_json, weight_source, pyq_years_used, recommended_questions, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(id, examId, title, unitName, syllabusWeight, sortOrder, JSON.stringify(subtopics), weightSource, pyqYearsUsed, recommendedQuestions, nowIso, nowIso)
+      .run();
+  } else {
+    await db
+      .prepare(
+        `INSERT INTO exam_topics (id, exam_id, title, unit_name, syllabus_weight, sort_order, is_active, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)`
+      )
+      .bind(id, examId, title, unitName, syllabusWeight, sortOrder, nowIso, nowIso)
+      .run();
+  }
 
   return c.json(
     {
       success: true,
-      data: { id, examId, title, unitName, syllabusWeight, sortOrder, isActive: true, testCount: 0, questionCount: 0 },
+      data: {
+        id,
+        examId,
+        title,
+        unitName,
+        syllabusWeight,
+        sortOrder,
+        isActive: true,
+        subtopics,
+        weightSource,
+        pyqYearsUsed,
+        recommendedQuestions,
+        testCount: 0,
+        questionCount: 0,
+      },
     },
     201
   );
@@ -502,23 +556,57 @@ adminExamsOverhaulRoutes.put("/exams/:id/topics/:topicId", requireAnyPermission(
     difficultyOverride = normDiff;
   }
   const nowIso = new Date().toISOString();
+  const subtopics =
+    body?.subtopics !== undefined || body?.subtopicsJson !== undefined || body?.subtopics_json !== undefined
+      ? parseSubtopicsJson(body.subtopics ?? body.subtopicsJson ?? body.subtopics_json)
+      : parseSubtopicsJson(existing.subtopics_json);
+  const rawWeightSource =
+    body?.weightSource !== undefined || body?.weight_source !== undefined
+      ? String(body.weightSource ?? body.weight_source ?? "").trim().toLowerCase()
+      : String(existing.weight_source || "").trim().toLowerCase();
+  const weightSource = VALID_WEIGHT_SOURCES.has(rawWeightSource) ? rawWeightSource : "";
+  const pyqYearsUsed =
+    body?.pyqYearsUsed !== undefined || body?.pyq_years_used !== undefined
+      ? String(body.pyqYearsUsed ?? body.pyq_years_used ?? "").trim().slice(0, 64)
+      : String(existing.pyq_years_used || "").trim();
+  const recQInput =
+    body?.recommendedQuestions !== undefined || body?.recommended_questions !== undefined
+      ? Number(body.recommendedQuestions ?? body.recommended_questions ?? 25)
+      : Number(existing.recommended_questions ?? 25);
+  const recommendedQuestions = Number.isFinite(recQInput) && recQInput > 0 ? Math.min(100, Math.max(5, Math.round(recQInput))) : 25;
 
   const topicCols = await getTableColumns(db, "exam_topics");
+  const updateSets = ["title = ?", "unit_name = ?", "syllabus_weight = ?", "is_active = ?", "updated_at = ?"];
+  const updateBinds: (string | number)[] = [title, unitName, syllabusWeight, isActive, nowIso];
   if (hasDiffOverride && topicCols.has("difficulty_override")) {
-    await db
-      .prepare(
-        "UPDATE exam_topics SET title = ?, unit_name = ?, syllabus_weight = ?, is_active = ?, difficulty_override = ?, updated_at = ? WHERE id = ? AND exam_id = ?"
-      )
-      .bind(title, unitName, syllabusWeight, isActive, difficultyOverride, nowIso, topicId, examId)
-      .run();
-  } else {
-    await db
-      .prepare("UPDATE exam_topics SET title = ?, unit_name = ?, syllabus_weight = ?, is_active = ?, updated_at = ? WHERE id = ? AND exam_id = ?")
-      .bind(title, unitName, syllabusWeight, isActive, nowIso, topicId, examId)
-      .run();
+    updateSets.push("difficulty_override = ?");
+    updateBinds.push(difficultyOverride);
   }
+  if (topicCols.has("subtopics_json")) {
+    updateSets.push("subtopics_json = ?");
+    updateBinds.push(JSON.stringify(subtopics));
+  }
+  if (topicCols.has("weight_source")) {
+    updateSets.push("weight_source = ?");
+    updateBinds.push(weightSource);
+  }
+  if (topicCols.has("pyq_years_used")) {
+    updateSets.push("pyq_years_used = ?");
+    updateBinds.push(pyqYearsUsed);
+  }
+  if (topicCols.has("recommended_questions")) {
+    updateSets.push("recommended_questions = ?");
+    updateBinds.push(recommendedQuestions);
+  }
+  await db
+    .prepare(`UPDATE exam_topics SET ${updateSets.join(", ")} WHERE id = ? AND exam_id = ?`)
+    .bind(...updateBinds, topicId, examId)
+    .run();
 
-  return c.json({ success: true, data: { id: topicId, difficultyOverride } });
+  return c.json({
+    success: true,
+    data: { id: topicId, difficultyOverride, subtopics, weightSource, pyqYearsUsed, recommendedQuestions },
+  });
 });
 
 // POST /api/admin/exams/:id/syllabus/ingest - Extract syllabus PDF text locally into editable syllabus_outline

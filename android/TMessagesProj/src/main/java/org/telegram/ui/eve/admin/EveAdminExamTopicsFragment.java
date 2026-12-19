@@ -4,12 +4,15 @@ import static org.telegram.messenger.AndroidUtilities.dp;
 
 import android.app.Activity;
 import android.content.Context;
+import android.text.Editable;
 import android.text.InputType;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.text.style.ForegroundColorSpan;
 import android.util.TypedValue;
+import android.view.Gravity;
 import android.view.View;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -19,6 +22,7 @@ import android.widget.TextView;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.LocaleController;
@@ -31,10 +35,12 @@ import org.telegram.ui.ActionBar.SimpleActionBarMenu;
 import org.telegram.ui.ActionBar.SimpleActionBarMenuItem;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.BulletinFactory;
+import org.telegram.ui.Components.EditTextBoldCursor;
 import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.IconBackgroundColors;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
+import org.telegram.ui.Components.Switch;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalRecyclerView;
@@ -57,7 +63,10 @@ public class EveAdminExamTopicsFragment extends BaseFragment {
     private static final int ID_RETRY = 100;
     private static final int ID_ADD_TOPIC = 101;
     private static final int ID_REORDER_TOGGLE = 103;
+    private static final int ID_AI_GENERATE_TOPICS = 104;
     private static final int BASE_TOPIC_ID = 1000;
+    private boolean autoAiTopicsOnOpen = false;
+    @Nullable private AlertDialog aiTopicsProgressDialog;
 
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
     private final EveAdminModels.AdminExamItem exam;
@@ -90,6 +99,10 @@ public class EveAdminExamTopicsFragment extends BaseFragment {
         this.onChanged = onChanged;
     }
 
+    public void requestAutoAiTopicsOnOpen() {
+        this.autoAiTopicsOnOpen = true;
+    }
+
     @NonNull
     public static String formatTopicSubtitle(@NonNull EveAdminModels.ExamTopicItem topic) {
         StringBuilder sb = new StringBuilder();
@@ -101,6 +114,14 @@ public class EveAdminExamTopicsFragment extends BaseFragment {
         }
         if (topic.syllabusWeight > 0) {
             sb.append(topic.syllabusWeight).append("% weight \u2022 ");
+        }
+        String srcLabel = topic.getWeightSourceLabel();
+        if (!srcLabel.isEmpty()) {
+            sb.append(srcLabel).append(" \u2022 ");
+        }
+        if (topic.recommendedQuestions > 0 && !topic.subtopics.isEmpty()) {
+            sb.append(topic.recommendedQuestions).append(" Qs/test \u2022 ")
+                    .append(topic.subtopics.size()).append(" subtopics \u2022 ");
         }
         sb.append(topic.testCount).append(topic.testCount == 1 ? " test" : " tests");
         if (topic.questionCount > 0) {
@@ -205,6 +226,7 @@ public class EveAdminExamTopicsFragment extends BaseFragment {
     @Override
     public void onFragmentDestroy() {
         destroyed = true;
+        dismissAiTopicsProgress();
         initialRefreshGate.cancel();
         EveAdminUiChrome.destroyEmojiFields(fragmentView);
         super.onFragmentDestroy();
@@ -228,6 +250,10 @@ public class EveAdminExamTopicsFragment extends BaseFragment {
                         loading = false;
                         topics = data != null ? data : Collections.emptyList();
                         updateList();
+                        if (autoAiTopicsOnOpen) {
+                            autoAiTopicsOnOpen = false;
+                            startAiWeightedTopicsPreview();
+                        }
                     }
 
                     @Override
@@ -260,6 +286,13 @@ public class EveAdminExamTopicsFragment extends BaseFragment {
     private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
         EveAdminUiChrome.addTopSpace(items);
         items.add(UItem.asHeader("Topic Actions"));
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_AI_GENERATE_TOPICS,
+                IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
+                R.drawable.msg_search,
+                "Generate Weighted Topics (AI)",
+                "Auto-cluster syllabus into 8–18 weighted topics (safe upsert)",
+                "AI"));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_ADD_TOPIC,
                 IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
@@ -328,6 +361,8 @@ public class EveAdminExamTopicsFragment extends BaseFragment {
         if (item == null || busy) return;
         if (item.id == ID_RETRY) {
             loadTopics();
+        } else if (item.id == ID_AI_GENERATE_TOPICS) {
+            startAiWeightedTopicsPreview();
         } else if (item.id == ID_ADD_TOPIC) {
             showAddTopicDialog();
         } else if (item.id == ID_REORDER_TOGGLE) {
@@ -740,6 +775,313 @@ public class EveAdminExamTopicsFragment extends BaseFragment {
         repo.runWithAdminToken(cb, token -> {
             repo.reorderExamTopics(token, exam.id, orderedIds);
             repo.postSuccess(cb, null);
+        });
+    }
+
+    // ---------- Pack 8B: Smart 8–18 Weighted Topic Clusters (AI) ----------
+
+    private void dismissAiTopicsProgress() {
+        if (aiTopicsProgressDialog != null) {
+            try {
+                aiTopicsProgressDialog.dismiss();
+            } catch (Throwable ignored) {
+            }
+            aiTopicsProgressDialog = null;
+        }
+    }
+
+    private void startAiWeightedTopicsPreview() {
+        Activity act = getParentActivity();
+        if (act == null || busy) return;
+        busy = true;
+        dismissAiTopicsProgress();
+        aiTopicsProgressDialog = new AlertDialog(act, AlertDialog.ALERT_TYPE_SPINNER);
+        aiTopicsProgressDialog.setMessage("Generating 8–18 weighted topic clusters...");
+        aiTopicsProgressDialog.setCanCancel(false);
+        aiTopicsProgressDialog.show();
+
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("examId", exam.id);
+            if (!TextUtils.isEmpty(exam.syllabusOutline)) {
+                payload.put("syllabusOutline", exam.syllabusOutline);
+            }
+            if (!TextUtils.isEmpty(exam.officialSyllabusUrl)) {
+                payload.put("officialUrl", exam.officialSyllabusUrl);
+            }
+        } catch (Exception ignored) {
+        }
+
+        EveAdminRepository.ResultCallback<EveAdminModels.AiSyllabusTopicsPreview> cb =
+                new EveAdminRepository.ResultCallback<EveAdminModels.AiSyllabusTopicsPreview>() {
+                    @Override
+                    public void onSuccess(EveAdminModels.AiSyllabusTopicsPreview preview) {
+                        busy = false;
+                        dismissAiTopicsProgress();
+                        if (destroyed || preview == null) return;
+                        showAiTopicsPreviewDialog(preview);
+                    }
+
+                    @Override
+                    public void onError(String message, int httpStatus) {
+                        busy = false;
+                        dismissAiTopicsProgress();
+                        if (destroyed) return;
+                        BulletinFactory.of(EveAdminExamTopicsFragment.this)
+                                .createErrorBulletin(!TextUtils.isEmpty(message) ? message : "Failed to generate topic clusters.").show();
+                    }
+                };
+        repo.runWithAdminToken(cb, token -> {
+            EveAdminModels.AiSyllabusTopicsPreview res = repo.exams.previewSyllabusTopicsWithAi(token, payload);
+            repo.postSuccess(cb, res);
+        });
+    }
+
+    private static final class EditableClusterRow {
+        final EveAdminModels.AiTopicCluster source;
+        boolean included = true;
+        EditTextBoldCursor titleEt;
+        EditTextBoldCursor weightEt;
+
+        EditableClusterRow(EveAdminModels.AiTopicCluster source) {
+            this.source = source;
+        }
+    }
+
+    private void showAiTopicsPreviewDialog(@NonNull EveAdminModels.AiSyllabusTopicsPreview preview) {
+        Activity act = getParentActivity();
+        if (act == null || destroyed) return;
+        Theme.ResourcesProvider rp = getResourceProvider();
+        int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
+        int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText2, rp);
+        int grayBg = Theme.getColor(Theme.key_windowBackgroundGray, rp);
+        int green = Theme.getColor(Theme.key_windowBackgroundWhiteGreenText, rp);
+        int orange = Theme.getColor(Theme.key_color_orange, rp);
+        int accent = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
+
+        ScrollView scroll = new ScrollView(act);
+        LinearLayout body = new LinearLayout(act);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(dp(16), dp(8), dp(16), dp(8));
+        scroll.addView(body);
+
+        TextView totalBanner = new TextView(act);
+        totalBanner.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+        totalBanner.setTypeface(AndroidUtilities.bold());
+        totalBanner.setPadding(dp(10), dp(7), dp(10), dp(7));
+        body.addView(totalBanner, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
+
+        if (!preview.unmappedUnits.isEmpty()) {
+            StringBuilder um = new StringBuilder("\u26a0 Unmapped official units (not assigned): ");
+            for (int i = 0; i < preview.unmappedUnits.size(); i++) {
+                if (i > 0) um.append(", ");
+                um.append(preview.unmappedUnits.get(i).id);
+            }
+            TextView warn = new TextView(act);
+            warn.setText(um.toString());
+            warn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
+            warn.setTextColor(orange);
+            warn.setPadding(dp(10), dp(7), dp(10), dp(7));
+            warn.setBackground(Theme.createRoundRectDrawable(dp(8), Theme.multAlpha(orange, 0.14f)));
+            body.addView(warn, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
+        }
+
+        if (preview.scannedOrGarbled) {
+            TextView scanWarn = new TextView(act);
+            scanWarn.setText("\u26a0 Source PDF flagged as scanned/garbled — check subtopics & weights carefully.");
+            scanWarn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
+            scanWarn.setTextColor(orange);
+            body.addView(scanWarn, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
+        }
+
+        List<EditableClusterRow> rows = new ArrayList<>();
+        Runnable refreshTotal = () -> {
+            int sum = 0;
+            int selected = 0;
+            for (EditableClusterRow r : rows) {
+                if (!r.included) continue;
+                selected++;
+                try {
+                    String s = r.weightEt != null && r.weightEt.getText() != null ? r.weightEt.getText().toString().trim() : "0";
+                    sum += Math.max(0, Math.min(100, Integer.parseInt(s.isEmpty() ? "0" : s)));
+                } catch (NumberFormatException ignored) {
+                }
+            }
+            boolean ok = sum == 100;
+            totalBanner.setText((ok ? "\u2713 " : "\u26a0 ") + selected + " clusters selected \u00b7 Total weight: " + sum + "%"
+                    + (ok ? " (normalized)" : " — adjust to 100%"));
+            totalBanner.setTextColor(ok ? green : orange);
+            totalBanner.setBackground(Theme.createRoundRectDrawable(dp(8), Theme.multAlpha(ok ? green : orange, 0.14f)));
+        };
+
+        for (EveAdminModels.AiTopicCluster c : preview.clusters) {
+            EditableClusterRow rowState = new EditableClusterRow(c);
+            rows.add(rowState);
+
+            LinearLayout card = new LinearLayout(act);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setPadding(dp(10), dp(8), dp(10), dp(8));
+            card.setBackground(Theme.createRoundRectDrawable(dp(10), grayBg));
+
+            LinearLayout top = new LinearLayout(act);
+            top.setOrientation(LinearLayout.HORIZONTAL);
+            top.setGravity(Gravity.CENTER_VERTICAL);
+
+            Switch sw = new Switch(act, rp);
+            sw.setChecked(true, false);
+            sw.setOnCheckedChangeListener((view, isChecked) -> {
+                rowState.included = isChecked;
+                card.setAlpha(isChecked ? 1f : 0.5f);
+                refreshTotal.run();
+            });
+            top.addView(sw, LayoutHelper.createLinear(37, 20, 0, 0, 8, 0));
+
+            EditTextBoldCursor titleEt = new EditTextBoldCursor(act);
+            titleEt.setText(c.title);
+            titleEt.setSingleLine(true);
+            titleEt.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
+            titleEt.setTextColor(black);
+            titleEt.setCursorColor(accent);
+            rowState.titleEt = titleEt;
+            top.addView(titleEt, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, 0, 0, 6, 0));
+
+            EditTextBoldCursor weightEt = new EditTextBoldCursor(act);
+            weightEt.setText(String.valueOf(c.weight));
+            weightEt.setInputType(InputType.TYPE_CLASS_NUMBER);
+            weightEt.setGravity(Gravity.CENTER);
+            weightEt.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13f);
+            weightEt.setTextColor(black);
+            weightEt.setBackground(Theme.createRoundRectDrawable(dp(6), Theme.getColor(Theme.key_windowBackgroundWhite, rp)));
+            weightEt.setPadding(dp(6), dp(4), dp(6), dp(4));
+            weightEt.addTextChangedListener(new TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+                @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+                @Override public void afterTextChanged(Editable s) { refreshTotal.run(); }
+            });
+            rowState.weightEt = weightEt;
+            top.addView(weightEt, LayoutHelper.createLinear(44, LayoutHelper.WRAP_CONTENT));
+            TextView pctTv = new TextView(act);
+            pctTv.setText("%");
+            pctTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+            pctTv.setTextColor(gray);
+            top.addView(pctTv, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 3, 0, 0, 0));
+            card.addView(top);
+
+            String meta = c.getSourceBadgeLabel()
+                    + " \u00b7 " + c.recommendedQuestions + " Qs"
+                    + (c.wasAutoSplit ? " \u00b7 Split" : "")
+                    + " \u00b7 " + c.subtopics.size() + " subtopics (tap)";
+            TextView metaTv = new TextView(act);
+            metaTv.setText(meta);
+            metaTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
+            metaTv.setTextColor("pyq_trend".equalsIgnoreCase(c.weightSource) ? orange : accent);
+            metaTv.setPadding(0, dp(4), 0, 0);
+            metaTv.setOnClickListener(v -> {
+                if (c.subtopics.isEmpty()) return;
+                StringBuilder sb = new StringBuilder();
+                for (int i = 0; i < c.subtopics.size(); i++) {
+                    if (i > 0) sb.append("\n");
+                    sb.append("\u2022 ").append(c.subtopics.get(i));
+                }
+                new AlertDialog.Builder(act, rp)
+                        .setTitle(c.title)
+                        .setMessage(sb.toString())
+                        .setPositiveButton("OK", null)
+                        .show();
+            });
+            card.addView(metaTv);
+
+            body.addView(card, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
+        }
+
+        refreshTotal.run();
+
+        new AlertDialog.Builder(act, rp)
+                .setTitle("AI Topic Clusters Preview")
+                .setView(scroll)
+                .setNegativeButton("Close", null)
+                .setPositiveButton("1-Tap Save Topics (Upsert)", (d, w) -> commitAiTopicsUpsert(rows))
+                .show();
+    }
+
+    private void commitAiTopicsUpsert(@NonNull List<EditableClusterRow> rows) {
+        JSONArray clustersArr = new JSONArray();
+        for (EditableClusterRow r : rows) {
+            if (!r.included) continue;
+            String title = r.titleEt != null && r.titleEt.getText() != null
+                    ? r.titleEt.getText().toString().trim()
+                    : r.source.title;
+            if (title.isEmpty()) continue;
+            int weight = r.source.weight;
+            try {
+                String wRaw = r.weightEt != null && r.weightEt.getText() != null ? r.weightEt.getText().toString().trim() : "";
+                if (!wRaw.isEmpty()) weight = Math.max(0, Math.min(100, Integer.parseInt(wRaw)));
+            } catch (NumberFormatException ignored) {
+            }
+            JSONObject obj = new JSONObject();
+            try {
+                obj.put("title", title);
+                obj.put("unitName", r.source.unitName);
+                obj.put("weight", weight);
+                obj.put("weightSource", r.source.weightSource);
+                obj.put("pyqYearsUsed", r.source.pyqYearsUsed);
+                obj.put("recommendedQuestions", r.source.recommendedQuestions);
+                JSONArray subs = new JSONArray();
+                for (String s : r.source.subtopics) subs.put(s);
+                obj.put("subtopics", subs);
+                obj.put("isActive", true);
+                clustersArr.put(obj);
+            } catch (Exception ignored) {
+            }
+        }
+        if (clustersArr.length() == 0) {
+            BulletinFactory.of(this).createErrorBulletin("Select at least one cluster to save.").show();
+            return;
+        }
+        Activity act = getParentActivity();
+        if (act == null || busy) return;
+        busy = true;
+        dismissAiTopicsProgress();
+        aiTopicsProgressDialog = new AlertDialog(act, AlertDialog.ALERT_TYPE_SPINNER);
+        aiTopicsProgressDialog.setMessage("Saving topic clusters safely...");
+        aiTopicsProgressDialog.setCanCancel(false);
+        aiTopicsProgressDialog.show();
+
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("examId", exam.id);
+            payload.put("clusters", clustersArr);
+        } catch (Exception ignored) {
+        }
+
+        EveAdminRepository.ResultCallback<EveAdminModels.AiSyllabusTopicsApplyResult> cb =
+                new EveAdminRepository.ResultCallback<EveAdminModels.AiSyllabusTopicsApplyResult>() {
+                    @Override
+                    public void onSuccess(EveAdminModels.AiSyllabusTopicsApplyResult res) {
+                        busy = false;
+                        dismissAiTopicsProgress();
+                        if (destroyed) return;
+                        String msg = res != null
+                                ? ("Saved " + res.createdCount + " new, " + res.updatedCount + " updated (" + res.totalWeight + "%)")
+                                : "Topics saved!";
+                        BulletinFactory.of(EveAdminExamTopicsFragment.this)
+                                .createSimpleBulletin(R.raw.contact_check, msg).show();
+                        if (onChanged != null) onChanged.run();
+                        loadTopics();
+                    }
+
+                    @Override
+                    public void onError(String message, int httpStatus) {
+                        busy = false;
+                        dismissAiTopicsProgress();
+                        if (destroyed) return;
+                        BulletinFactory.of(EveAdminExamTopicsFragment.this)
+                                .createErrorBulletin(!TextUtils.isEmpty(message) ? message : "Failed to save topics.").show();
+                    }
+                };
+        repo.runWithAdminToken(cb, token -> {
+            EveAdminModels.AiSyllabusTopicsApplyResult res = repo.exams.applySyllabusTopicsWithAi(token, exam.id, payload);
+            repo.postSuccess(cb, res);
         });
     }
 }

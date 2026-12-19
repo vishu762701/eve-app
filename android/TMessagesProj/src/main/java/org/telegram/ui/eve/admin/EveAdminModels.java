@@ -2489,6 +2489,10 @@ public final class EveAdminModels {
         public final int questionCount;
         public final String difficultyOverride;
         public final long lastGeneratedAtMs;
+        public final List<String> subtopics;
+        public final String weightSource;
+        public final String pyqYearsUsed;
+        public final int recommendedQuestions;
 
         public ExamTopicItem(
                 String id,
@@ -2500,7 +2504,8 @@ public final class EveAdminModels {
                 boolean isActive,
                 int testCount,
                 int questionCount) {
-            this(id, examId, title, unitName, syllabusWeight, sortOrder, isActive, testCount, questionCount, "", 0L);
+            this(id, examId, title, unitName, syllabusWeight, sortOrder, isActive, testCount, questionCount, "", 0L,
+                    null, "", "", 25);
         }
 
         public ExamTopicItem(
@@ -2515,6 +2520,26 @@ public final class EveAdminModels {
                 int questionCount,
                 String difficultyOverride,
                 long lastGeneratedAtMs) {
+            this(id, examId, title, unitName, syllabusWeight, sortOrder, isActive, testCount, questionCount,
+                    difficultyOverride, lastGeneratedAtMs, null, "", "", 25);
+        }
+
+        public ExamTopicItem(
+                String id,
+                String examId,
+                String title,
+                String unitName,
+                int syllabusWeight,
+                int sortOrder,
+                boolean isActive,
+                int testCount,
+                int questionCount,
+                String difficultyOverride,
+                long lastGeneratedAtMs,
+                @Nullable List<String> subtopics,
+                @Nullable String weightSource,
+                @Nullable String pyqYearsUsed,
+                int recommendedQuestions) {
             this.id = id != null ? id : "";
             this.examId = examId != null ? examId : "";
             this.title = title != null ? title.trim() : "";
@@ -2528,11 +2553,347 @@ public final class EveAdminModels {
             this.difficultyOverride = ("easy".equals(d) || "medium".equals(d) || "hard".equals(d)
                     || "extra_hard".equals(d) || "mixed".equals(d) || "random".equals(d) || "adaptive".equals(d)) ? d : "";
             this.lastGeneratedAtMs = Math.max(0L, lastGeneratedAtMs);
+            this.subtopics = subtopics != null && !subtopics.isEmpty()
+                    ? Collections.unmodifiableList(new ArrayList<>(subtopics))
+                    : Collections.emptyList();
+            String ws = weightSource != null ? weightSource.trim().toLowerCase(Locale.US) : "";
+            this.weightSource = ("official_blueprint".equals(ws) || "pyq_trend".equals(ws) || "manual".equals(ws)) ? ws : "";
+            this.pyqYearsUsed = pyqYearsUsed != null ? pyqYearsUsed.trim() : "";
+            this.recommendedQuestions = recommendedQuestions > 0 ? recommendedQuestions : 25;
         }
 
         public String getDifficultyDisplayLabel() {
             String formatted = formatDifficultyLabel(difficultyOverride);
             return !formatted.isEmpty() ? formatted : "Inherit";
+        }
+
+        public String getWeightSourceLabel() {
+            if ("official_blueprint".equals(weightSource)) return "Official Blueprint";
+            if ("pyq_trend".equals(weightSource)) {
+                return pyqYearsUsed.isEmpty() ? "PYQ Trend" : ("PYQ Trend (" + pyqYearsUsed + ")");
+            }
+            if ("manual".equals(weightSource)) return "Manual";
+            return "";
+        }
+    }
+
+    public static final class AiSyllabusUnit {
+        public final String id;
+        public final String text;
+
+        public AiSyllabusUnit(String id, String text) {
+            this.id = id != null ? id.trim() : "";
+            this.text = text != null ? text.trim() : "";
+        }
+
+        public static List<AiSyllabusUnit> parseList(@Nullable JSONArray arr) {
+            List<AiSyllabusUnit> out = new ArrayList<>();
+            if (arr == null) return out;
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                String id = EveAdminSystemModels.clean(o, "id", "U" + (i + 1));
+                String text = EveAdminSystemModels.clean(o, "text", "");
+                if (!text.isEmpty()) out.add(new AiSyllabusUnit(id, text));
+            }
+            return out;
+        }
+    }
+
+    public static final class AiSyllabusFetchResult {
+        public final String examId;
+        public final String officialSyllabusUrl;
+        public final String fileName;
+        public final long fileSizeBytes;
+        public final String contentKind;
+        public final String syllabusHash;
+        public final boolean alreadyAttached;
+        public final String statusMessage;
+        public final String syllabusOutline;
+        public final List<AiSyllabusUnit> units;
+        public final int officialYear;
+        public final boolean scannedOrGarbled;
+        public final boolean isVerified;
+        public final String verificationWarning;
+        public final List<String> sourceUrls;
+        public final boolean groundingUnavailable;
+        public final String message;
+        public final String modelUsed;
+        public final boolean cached;
+
+        public AiSyllabusFetchResult(
+                String examId,
+                String officialSyllabusUrl,
+                String fileName,
+                long fileSizeBytes,
+                String contentKind,
+                String syllabusHash,
+                boolean alreadyAttached,
+                String statusMessage,
+                String syllabusOutline,
+                List<AiSyllabusUnit> units,
+                int officialYear,
+                boolean scannedOrGarbled,
+                boolean isVerified,
+                String verificationWarning,
+                List<String> sourceUrls,
+                boolean groundingUnavailable,
+                String message,
+                String modelUsed,
+                boolean cached) {
+            this.examId = examId != null ? examId : "";
+            this.officialSyllabusUrl = officialSyllabusUrl != null ? officialSyllabusUrl.trim() : "";
+            this.fileName = fileName != null ? fileName.trim() : "";
+            this.fileSizeBytes = Math.max(0L, fileSizeBytes);
+            this.contentKind = contentKind != null ? contentKind : "pdf";
+            this.syllabusHash = syllabusHash != null ? syllabusHash.trim() : "";
+            this.alreadyAttached = alreadyAttached;
+            this.statusMessage = statusMessage != null ? statusMessage : "";
+            this.syllabusOutline = syllabusOutline != null ? syllabusOutline : "";
+            this.units = units != null ? Collections.unmodifiableList(new ArrayList<>(units)) : Collections.emptyList();
+            this.officialYear = Math.max(0, officialYear);
+            this.scannedOrGarbled = scannedOrGarbled;
+            this.isVerified = isVerified;
+            this.verificationWarning = verificationWarning != null ? verificationWarning : "";
+            this.sourceUrls = sourceUrls != null ? Collections.unmodifiableList(new ArrayList<>(sourceUrls)) : Collections.emptyList();
+            this.groundingUnavailable = groundingUnavailable;
+            this.message = message != null ? message : "";
+            this.modelUsed = modelUsed != null ? modelUsed : "";
+            this.cached = cached;
+        }
+
+        public static AiSyllabusFetchResult fromJson(@Nullable JSONObject o) {
+            if (o == null) {
+                return new AiSyllabusFetchResult("", "", "", 0L, "pdf", "", false, "", "",
+                        null, 0, false, false, "", null, false, "", "", false);
+            }
+            List<String> urls = new ArrayList<>();
+            JSONArray urlArr = o.optJSONArray("sourceUrls");
+            if (urlArr != null) {
+                for (int i = 0; i < urlArr.length(); i++) {
+                    String u = urlArr.optString(i, "").trim();
+                    if (!u.isEmpty()) urls.add(u);
+                }
+            }
+            String ver = EveAdminSystemModels.clean(o, "verificationStatus", "unverified");
+            return new AiSyllabusFetchResult(
+                    EveAdminSystemModels.clean(o, "examId", ""),
+                    EveAdminSystemModels.clean(o, "officialSyllabusUrl", ""),
+                    EveAdminSystemModels.clean(o, "fileName", ""),
+                    o.optLong("fileSizeBytes", 0L),
+                    EveAdminSystemModels.clean(o, "contentKind", "pdf"),
+                    EveAdminSystemModels.clean(o, "syllabusHash", ""),
+                    o.optBoolean("alreadyAttached", false),
+                    EveAdminSystemModels.clean(o, "statusMessage", ""),
+                    EveAdminSystemModels.clean(o, "syllabusOutline", ""),
+                    AiSyllabusUnit.parseList(o.optJSONArray("units")),
+                    o.isNull("officialYear") ? 0 : Math.max(0, o.optInt("officialYear", 0)),
+                    o.optBoolean("scannedOrGarbled", false),
+                    "verified".equalsIgnoreCase(ver),
+                    EveAdminSystemModels.clean(o, "verificationWarning", ""),
+                    urls,
+                    o.optBoolean("groundingUnavailable", false),
+                    EveAdminSystemModels.clean(o, "message", ""),
+                    EveAdminSystemModels.clean(o, "modelUsed", ""),
+                    o.optBoolean("cached", false));
+        }
+    }
+
+    public static final class AiSyllabusAttachResult {
+        public final String examId;
+        public final String officialSyllabusUrl;
+        public final String syllabusUrl;
+        public final String syllabusFileName;
+        public final String syllabusHash;
+        public final long syllabusSizeBytes;
+        public final boolean uploadedNewPdf;
+        public final boolean alreadyAttached;
+
+        public AiSyllabusAttachResult(
+                String examId,
+                String officialSyllabusUrl,
+                String syllabusUrl,
+                String syllabusFileName,
+                String syllabusHash,
+                long syllabusSizeBytes,
+                boolean uploadedNewPdf,
+                boolean alreadyAttached) {
+            this.examId = examId != null ? examId : "";
+            this.officialSyllabusUrl = officialSyllabusUrl != null ? officialSyllabusUrl : "";
+            this.syllabusUrl = syllabusUrl != null ? syllabusUrl : "";
+            this.syllabusFileName = syllabusFileName != null ? syllabusFileName : "";
+            this.syllabusHash = syllabusHash != null ? syllabusHash : "";
+            this.syllabusSizeBytes = Math.max(0L, syllabusSizeBytes);
+            this.uploadedNewPdf = uploadedNewPdf;
+            this.alreadyAttached = alreadyAttached;
+        }
+
+        public static AiSyllabusAttachResult fromJson(@Nullable JSONObject o) {
+            if (o == null) return new AiSyllabusAttachResult("", "", "", "", "", 0L, false, false);
+            return new AiSyllabusAttachResult(
+                    EveAdminSystemModels.clean(o, "examId", ""),
+                    EveAdminSystemModels.clean(o, "officialSyllabusUrl", ""),
+                    EveAdminSystemModels.clean(o, "syllabusUrl", ""),
+                    EveAdminSystemModels.clean(o, "syllabusFileName", ""),
+                    EveAdminSystemModels.clean(o, "syllabusHash", ""),
+                    o.optLong("syllabusSizeBytes", 0L),
+                    o.optBoolean("uploadedNewPdf", false),
+                    o.optBoolean("alreadyAttached", false));
+        }
+    }
+
+    public static final class AiTopicCluster {
+        public final String title;
+        public final String unitName;
+        public final List<String> unitIds;
+        public final List<String> subtopics;
+        public final int weight;
+        public final String weightSource;
+        public final String pyqYearsUsed;
+        public final int recommendedQuestions;
+        public final boolean wasAutoSplit;
+
+        public AiTopicCluster(
+                String title,
+                String unitName,
+                List<String> unitIds,
+                List<String> subtopics,
+                int weight,
+                String weightSource,
+                String pyqYearsUsed,
+                int recommendedQuestions,
+                boolean wasAutoSplit) {
+            this.title = title != null ? title.trim() : "";
+            this.unitName = unitName != null ? unitName.trim() : "";
+            this.unitIds = unitIds != null ? Collections.unmodifiableList(new ArrayList<>(unitIds)) : Collections.emptyList();
+            this.subtopics = subtopics != null ? Collections.unmodifiableList(new ArrayList<>(subtopics)) : Collections.emptyList();
+            this.weight = Math.max(0, Math.min(100, weight));
+            this.weightSource = weightSource != null ? weightSource.trim() : "official_blueprint";
+            this.pyqYearsUsed = pyqYearsUsed != null ? pyqYearsUsed.trim() : "";
+            this.recommendedQuestions = recommendedQuestions > 0 ? recommendedQuestions : 25;
+            this.wasAutoSplit = wasAutoSplit;
+        }
+
+        public String getSourceBadgeLabel() {
+            if ("pyq_trend".equalsIgnoreCase(weightSource)) {
+                return pyqYearsUsed.isEmpty() ? "PYQ Trend" : ("PYQ Trend (" + pyqYearsUsed + ")");
+            }
+            return "Official Blueprint";
+        }
+
+        public static List<AiTopicCluster> parseList(@Nullable JSONArray arr) {
+            List<AiTopicCluster> out = new ArrayList<>();
+            if (arr == null) return out;
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                String title = EveAdminSystemModels.clean(o, "title", "");
+                if (title.isEmpty()) continue;
+                List<String> uids = new ArrayList<>();
+                JSONArray uArr = o.optJSONArray("unitIds");
+                if (uArr != null) {
+                    for (int j = 0; j < uArr.length(); j++) {
+                        String u = uArr.optString(j, "").trim();
+                        if (!u.isEmpty()) uids.add(u);
+                    }
+                }
+                List<String> subs = new ArrayList<>();
+                JSONArray sArr = o.optJSONArray("subtopics");
+                if (sArr != null) {
+                    for (int j = 0; j < sArr.length(); j++) {
+                        String s = sArr.optString(j, "").trim();
+                        if (!s.isEmpty()) subs.add(s);
+                    }
+                }
+                out.add(new AiTopicCluster(
+                        title,
+                        EveAdminSystemModels.clean(o, "unitName", ""),
+                        uids,
+                        subs,
+                        o.optInt("weight", 0),
+                        EveAdminSystemModels.clean(o, "weightSource", "official_blueprint"),
+                        EveAdminSystemModels.clean(o, "pyqYearsUsed", ""),
+                        o.optInt("recommendedQuestions", 25),
+                        o.optBoolean("wasAutoSplit", false)));
+            }
+            return out;
+        }
+    }
+
+    public static final class AiSyllabusTopicsPreview {
+        public final String examId;
+        public final List<AiTopicCluster> clusters;
+        public final int totalWeight;
+        public final List<AiSyllabusUnit> units;
+        public final List<AiSyllabusUnit> unmappedUnits;
+        public final boolean isVerified;
+        public final String verificationWarning;
+        public final boolean scannedOrGarbled;
+        public final String modelUsed;
+        public final boolean cached;
+
+        public AiSyllabusTopicsPreview(
+                String examId,
+                List<AiTopicCluster> clusters,
+                int totalWeight,
+                List<AiSyllabusUnit> units,
+                List<AiSyllabusUnit> unmappedUnits,
+                boolean isVerified,
+                String verificationWarning,
+                boolean scannedOrGarbled,
+                String modelUsed,
+                boolean cached) {
+            this.examId = examId != null ? examId : "";
+            this.clusters = clusters != null ? Collections.unmodifiableList(new ArrayList<>(clusters)) : Collections.emptyList();
+            this.totalWeight = totalWeight;
+            this.units = units != null ? Collections.unmodifiableList(new ArrayList<>(units)) : Collections.emptyList();
+            this.unmappedUnits = unmappedUnits != null ? Collections.unmodifiableList(new ArrayList<>(unmappedUnits)) : Collections.emptyList();
+            this.isVerified = isVerified;
+            this.verificationWarning = verificationWarning != null ? verificationWarning : "";
+            this.scannedOrGarbled = scannedOrGarbled;
+            this.modelUsed = modelUsed != null ? modelUsed : "";
+            this.cached = cached;
+        }
+
+        public static AiSyllabusTopicsPreview fromJson(@Nullable JSONObject o) {
+            if (o == null) {
+                return new AiSyllabusTopicsPreview("", null, 0, null, null, false, "", false, "", false);
+            }
+            String ver = EveAdminSystemModels.clean(o, "verificationStatus", "unverified");
+            return new AiSyllabusTopicsPreview(
+                    EveAdminSystemModels.clean(o, "examId", ""),
+                    AiTopicCluster.parseList(o.optJSONArray("clusters")),
+                    o.optInt("totalWeight", 0),
+                    AiSyllabusUnit.parseList(o.optJSONArray("units")),
+                    AiSyllabusUnit.parseList(o.optJSONArray("unmappedUnits")),
+                    "verified".equalsIgnoreCase(ver),
+                    EveAdminSystemModels.clean(o, "verificationWarning", ""),
+                    o.optBoolean("scannedOrGarbled", false),
+                    EveAdminSystemModels.clean(o, "modelUsed", ""),
+                    o.optBoolean("cached", false));
+        }
+    }
+
+    public static final class AiSyllabusTopicsApplyResult {
+        public final int totalWeight;
+        public final int createdCount;
+        public final int updatedCount;
+        public final boolean attachedSyllabus;
+
+        public AiSyllabusTopicsApplyResult(int totalWeight, int createdCount, int updatedCount, boolean attachedSyllabus) {
+            this.totalWeight = totalWeight;
+            this.createdCount = createdCount;
+            this.updatedCount = updatedCount;
+            this.attachedSyllabus = attachedSyllabus;
+        }
+
+        public static AiSyllabusTopicsApplyResult fromJson(@Nullable JSONObject o) {
+            if (o == null) return new AiSyllabusTopicsApplyResult(0, 0, 0, false);
+            return new AiSyllabusTopicsApplyResult(
+                    o.optInt("totalWeight", 0),
+                    o.optInt("createdCount", 0),
+                    o.optInt("updatedCount", 0),
+                    o.optBoolean("attachedSyllabus", false));
         }
     }
 
