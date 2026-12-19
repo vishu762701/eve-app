@@ -1,10 +1,10 @@
 # EVE Project State
 
 ## Current Work Position
-**PACK 6C COMPLETE: ADMIN PREMIUM UI, PLAY BILLING 8.0.0, MY PREMIUM & 3-STAGE EXPIRY CRON.**
-Rebuilt Admin Premium Hub (single `/summary`, inline IST chart, 6 rows, overflow cleanup) + Plans, Gates, Coupons, cursor-paginated Users & Orders + OrderDetail timeline/refund.
-Added `EvePlayBillingClient.java` (Billing `8.0.0`, server-verified via `/api/premium/play/verify`, zero raw token logs) & `EveMyPremiumFragment.java` (hides UPI/QR in `play_billing`).
-Backend adds `premiumExpiryCron.ts` (`7D`/`1D`/`EXPIRED`, atomic `INSERT OR IGNORE` dedup, push + in-app), `scheduled()` in `index.ts`, daily cron `"30 3 * * *"` in `wrangler.toml`.
+**PACK 7A COMPLETE: 7-CHECK HEALTH, ANALYTICS HUB CLEANUP, APPEND-ONLY RECENT ACTIONS & CSV HARDENING.**
+Migration `0064` adds `(timestamp DESC, id DESC)` index + `BEFORE UPDATE`/`BEFORE DELETE` append-only triggers on `admin_audit_log`.
+`monitoring.ts` replaces retired checks with 7 parallel checks (`5s` timeout, `45s` TTL cache); `reports.ts` removes `DELETE`, locks `POST` (`403`), adds composite cursor + phone masking.
+`adminDashboard.ts` locks `type=students` CSV to Owner-only w/ masked phone; Android rebuilds Health, Hub (`Export Data` overflow, permanent Review Queue) & Recent Actions feed.
 
 ## A. Project Identity
 - Repo: https://github.com/vishu762701/eve-app (`main`). Pinned Telegram upstream: `21f7d109da6ab3506c9e9577f98c6a38771ab335`.
@@ -14,7 +14,13 @@ Backend adds `premiumExpiryCron.ts` (`7D`/`1D`/`EXPIRED`, atomic `INSERT OR IGNO
 - Live Worker: https://eve-backend.anyqueairdrop.workers.dev.
 
 ## B. Recent Phases
-- **Pack 6C: Admin Premium UI, Play Billing 8.0.0, My Premium & Expiry Cron** (current `main` batch):
+- **Pack 7A: Health, Hub Cleanup, Append-Only Recent Actions & CSV Hardening** (current `main` batch):
+  - Migration `0064`: composite `(timestamp DESC, id DESC)` index + append-only `BEFORE UPDATE`/`DELETE` triggers on `admin_audit_log`.
+  - `monitoring.ts` + `fcmPush.ts`: 7 parallel checks (`worker`, `database`, `firebase_auth`, `media_vault`, `mcp`, `fcm`, `billing_cron`), `5s` timeout, `45s` cache.
+  - `reports.ts` + `telegramMiniApp.ts` + `miniapp/script.ts`: removed `DELETE` audit routes, locked `POST` (`403`), composite cursor, category filter, inline phone masking.
+  - `adminDashboard.ts`: Owner-only `type=students` CSV, `Masked Phone`, leading-whitespace formula neutralization.
+  - Android: `EveAdminSystemHealthFragment`, `EveAdminInsightsAndSystemFragment` (permanent Review Queue/Diagnostics/Crashes, Export menu), `EveAdminAuditLogFragment` (Recent Actions).
+- **Pack 6C: Admin Premium UI, Play Billing 8.0.0, My Premium & Expiry Cron** (`881d4234`..`b534fd9d`, CI `50439749379`):
   - Backend cron: `premiumExpiryCron.ts` (`7D`/`1D`/`EXPIRED`, `INSERT OR IGNORE` dedup, push+in-app), `index.ts` `scheduled()`, `wrangler.toml` `"30 3 * * *"`, `pack6c_expiry_cron.test.mjs`.
   - Admin UI: Hub (single `/summary`, inline IST chart reusing `EveAdminAttemptsBarChartView`, overflow menu), Plans, Gates, Coupons, Config (Owner-only VPA UX + `checkoutMode`).
   - Admin Lists: cursor-paginated Users & Payments (masked CSV, `OrderDetailFragment` events/refund/Student 360).

@@ -5001,15 +5001,35 @@ public final class EveAdminModels {
         }
     }
 
+    public static final class AuditLogPage {
+        public final List<AuditLogEntry> entries;
+        @Nullable public final String nextCursor;
+        public final boolean hasMore;
+
+        public AuditLogPage(List<AuditLogEntry> entries, @Nullable String nextCursor, boolean hasMore) {
+            this.entries = entries != null ? entries : Collections.emptyList();
+            this.nextCursor = nextCursor != null && !nextCursor.trim().isEmpty() ? nextCursor.trim() : null;
+            this.hasMore = hasMore;
+        }
+    }
+
     public static final class SystemServiceStatus {
         public final String name;
         public final String status;
         public final String detail;
+        public final long latencyMs;
+        public final long checkedAt;
 
         public SystemServiceStatus(String name, String status, String detail) {
+            this(name, status, detail, -1L, 0L);
+        }
+
+        public SystemServiceStatus(String name, String status, String detail, long latencyMs, long checkedAt) {
             this.name = name;
             this.status = status != null ? status : "unknown";
             this.detail = detail != null ? detail : "";
+            this.latencyMs = latencyMs;
+            this.checkedAt = Math.max(0L, checkedAt);
         }
     }
 

@@ -1146,7 +1146,6 @@ export const MINIAPP_SCRIPT = `
       pillBtn('content', 'Content &amp; Polls', cat, 'audit-cat') +
       pillBtn('system', 'Admin &amp; System', cat, 'audit-cat') +
       '</div>';
-    html += '<div style="margin-bottom:10px"><button class="tg-btn danger sm" data-act="clear-audit-log" data-cat="' + esc(cat) + '">Clear ' + esc(cat === 'all' ? 'All Audit Logs' : (cat + ' Logs')) + '</button></div>';
 
     if (!list.length) {
       html += '<div class="tg-card pad empty-card">No audit entries in this category.</div>';
@@ -1825,15 +1824,6 @@ export const MINIAPP_SCRIPT = `
       confirmDialog('Remove ' + targetEmail + ' from Admin team?', function () {
         api('/roles/' + encodeURIComponent(targetEmail), { method: 'DELETE' }).then(function () {
           haptic('success'); swrInvalidate(['roles', 'overview']); toast('Admin removed'); goBack();
-        }).catch(function (e) { haptic('error'); toast(e.message); });
-      });
-      return;
-    }
-    if (act === 'clear-audit-log') {
-      var cCat = node.dataset.cat || 'all';
-      confirmDialog('Clear ' + cCat + ' audit log entries permanently?', function () {
-        api('/audit-log?category=' + encodeURIComponent(cCat), { method: 'DELETE' }).then(function () {
-          haptic('success'); swrInvalidate('audit:'); toast('Audit logs cleared'); reloadCurrentView();
         }).catch(function (e) { haptic('error'); toast(e.message); });
       });
       return;

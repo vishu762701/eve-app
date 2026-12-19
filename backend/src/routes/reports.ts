@@ -10,7 +10,8 @@ import { checkRateLimit } from "../middleware/rateLimiter";
 import { alertFlaggedQuestion } from "../services/telegramAdminAlerts";
 import { AuthUser, Env, GeneratedTestRow, QuestionReportRow, AdminAuditLogRow, QuestionRow } from "../types";
 import {
-  clearAuditLogWithSentinel,
+  AUDIT_CATEGORY_PREDICATES,
+  maskInlinePhones,
   prepareAdminAuditLog,
   recordAdminAction,
   runBatch,
@@ -750,10 +751,11 @@ adminModerationRoutes.put("/:kind/:id", async (c) => {
 });
 
 // ----------------------------------------------------------------------------
-// 3. Admin Audit Log Routes
-// POST /api/admin/audit-log
-// GET /api/admin/audit-log?range=today|7d|all&before=123456&admin=email&type=TYPE&q=search&limit=50
+// 3. Admin Audit Log Routes (Append-Only Recent Actions Feed)
+// GET /api/admin/audit-log?range=today|7d|all&cursor=<ts>:<id>&before=<ts>&beforeTs=<ts>&beforeId=<id>&admin=email&category=cat&type=TYPE&q=search&limit=50
 // GET /api/admin/audit-log/types
+// DELETE /api/admin/audit-log -> permanently removed (append-only DB triggers active)
+// POST /api/admin/audit-log -> locked down (403 CLIENT_AUDIT_DISABLED)
 // ----------------------------------------------------------------------------
 
 const FORBIDDEN_METADATA_KEY_REGEX = /(token|secret|password|auth|answer|credential|phone|username|api_?key|secret_?key)/i;
@@ -773,16 +775,61 @@ function safeFormatMetadata(raw: any): Record<string, any> | null {
   for (const [k, v] of Object.entries(obj)) {
     if (FORBIDDEN_METADATA_KEY_REGEX.test(k)) continue;
     if (typeof v === "string") {
-      safe[k] = v.length > 200 ? v.substring(0, 200) + "..." : v;
+      const masked = maskInlinePhones(v);
+      safe[k] = masked.length > 200 ? masked.substring(0, 200) + "..." : masked;
     } else if (typeof v === "number" || typeof v === "boolean" || v === null) {
       safe[k] = v;
     } else if (Array.isArray(v)) {
-      safe[k] = v.slice(0, 20).filter((item) => typeof item === "string" || typeof item === "number" || typeof item === "boolean");
+      safe[k] = v
+        .slice(0, 20)
+        .filter((item) => typeof item === "string" || typeof item === "number" || typeof item === "boolean")
+        .map((item) => (typeof item === "string" ? maskInlinePhones(item) : item));
     } else if (typeof v === "object") {
       safe[k] = safeFormatMetadata(v);
     }
   }
   return safe;
+}
+
+function parseCompositeCursor(
+  cursorParam?: string | null,
+  beforeParam?: string | null,
+  beforeTsParam?: string | null,
+  beforeIdParam?: string | null
+): { ts: number; id: string | null } | null {
+  const tryParsePair = (raw: string): { ts: number; id: string | null } | null => {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const colonIdx = trimmed.indexOf(":");
+    if (colonIdx > 0) {
+      const ts = parseInt(trimmed.slice(0, colonIdx), 10);
+      const id = trimmed.slice(colonIdx + 1).trim();
+      if (!isNaN(ts) && ts > 0 && id) {
+        return { ts, id };
+      }
+      return null;
+    }
+    const tsOnly = parseInt(trimmed, 10);
+    if (!isNaN(tsOnly) && tsOnly > 0) {
+      return { ts: tsOnly, id: null };
+    }
+    return null;
+  };
+
+  if (beforeTsParam && beforeTsParam.trim()) {
+    const ts = parseInt(beforeTsParam.trim(), 10);
+    const id = beforeIdParam?.trim() || null;
+    if (!isNaN(ts) && ts > 0) return { ts, id };
+  }
+  if (cursorParam && cursorParam.trim()) {
+    const parsed = tryParsePair(cursorParam);
+    if (parsed) return parsed;
+  }
+  if (beforeParam && beforeParam.trim()) {
+    const parsed = tryParsePair(beforeParam);
+    if (parsed) return parsed;
+  }
+  return null;
 }
 
 adminAuditLogRoutes.get("/types", requireAnyPermission("view_analytics_logs", "manage_config_maintenance"), async (c) => {
@@ -795,44 +842,33 @@ adminAuditLogRoutes.get("/types", requireAnyPermission("view_analytics_logs", "m
 });
 
 adminAuditLogRoutes.post("/", requirePermission("view_analytics_logs"), async (c) => {
-  const user = c.get("user");
-  const body = await c.req.json().catch(() => ({}));
-  const actionType = String(body.actionType || "").trim();
-  const description = String(body.description || "").trim().substring(0, 500);
-
-  if (!actionType || !/^[A-Z0-9_]{3,64}$/.test(actionType)) {
-    return c.json({ success: false, error: "Valid actionType is required" }, 400);
-  }
-
-  const db = c.env.DB;
-  const { id, stmt } = prepareAdminAuditLog(db, user, {
-    actionType,
-    description,
-    source: "client",
-  });
-  await stmt.run();
-
-  return c.json({ success: true, data: { id } }, 201);
+  return c.json(
+    {
+      success: false,
+      code: "CLIENT_AUDIT_DISABLED",
+      error: "Client-submitted audit entries are disabled; all admin mutations are audited server-side.",
+    },
+    403
+  );
 });
 
-adminAuditLogRoutes.get("/", requireAnyPermission("view_analytics_logs", "manage_config_maintenance"), async (c) => {
-  const range = c.req.query("range")?.trim().toLowerCase() || "all";
-  const beforeRaw = c.req.query("before")?.trim();
-  const adminFilter = c.req.query("admin")?.trim().toLowerCase();
-  const typeFilter = c.req.query("type")?.trim().toUpperCase();
-  const targetUserIdFilter = (c.req.query("targetId") || c.req.query("targetUserId") || "").trim();
-  const searchQuery = c.req.query("q")?.trim();
-  const limitParam = parseInt(c.req.query("limit") || "50", 10);
-  const limit = Math.max(1, Math.min(isNaN(limitParam) ? 50 : limitParam, 100));
-
+function buildAuditFilterClause(params: {
+  range: string;
+  category: string;
+  admin: string;
+  type: string;
+  targetUserId: string;
+  q: string;
+  cursorObj?: { ts: number; id: string | null } | null;
+}): { whereClause: string; bindings: any[] } {
   const now = Date.now();
   let cutoff = 0;
-  if (range === "today") {
+  if (params.range === "today") {
     const istOffset = 5.5 * 3600 * 1000;
     const istNow = new Date(now + istOffset);
     istNow.setUTCHours(0, 0, 0, 0);
     cutoff = istNow.getTime() - istOffset;
-  } else if (range === "7d") {
+  } else if (params.range === "7d") {
     cutoff = now - 7 * 86400 * 1000;
   }
 
@@ -843,37 +879,155 @@ adminAuditLogRoutes.get("/", requireAnyPermission("view_analytics_logs", "manage
     conditions.push("timestamp >= ?");
     bindings.push(cutoff);
   }
-
-  if (beforeRaw) {
-    const beforeTs = parseInt(beforeRaw, 10);
-    if (!isNaN(beforeTs) && beforeTs > 0) {
+  if (params.cursorObj) {
+    if (params.cursorObj.id) {
+      conditions.push("(timestamp < ? OR (timestamp = ? AND id < ?))");
+      bindings.push(params.cursorObj.ts, params.cursorObj.ts, params.cursorObj.id);
+    } else {
       conditions.push("timestamp < ?");
-      bindings.push(beforeTs);
+      bindings.push(params.cursorObj.ts);
     }
   }
-
-  if (adminFilter && adminFilter !== "all") {
+  if (params.category && params.category !== "all") {
+    if (params.category === "system") {
+      const nonSys = Object.values(AUDIT_CATEGORY_PREDICATES).join(" OR ");
+      conditions.push(`NOT (${nonSys})`);
+    } else if (params.category === "exams") {
+      conditions.push(`(${AUDIT_CATEGORY_PREDICATES.exams} OR ${AUDIT_CATEGORY_PREDICATES.tests})`);
+    } else if (params.category === "students") {
+      conditions.push(`(${AUDIT_CATEGORY_PREDICATES.students} OR ${AUDIT_CATEGORY_PREDICATES.premium})`);
+    } else if (params.category === "content") {
+      conditions.push(`(${AUDIT_CATEGORY_PREDICATES.content} OR ${AUDIT_CATEGORY_PREDICATES.reports})`);
+    } else if (AUDIT_CATEGORY_PREDICATES[params.category]) {
+      conditions.push(AUDIT_CATEGORY_PREDICATES[params.category]);
+    }
+  }
+  if (params.admin && params.admin !== "all") {
     conditions.push("LOWER(admin_email) = ?");
-    bindings.push(adminFilter);
+    bindings.push(params.admin);
   }
-
-  if (typeFilter && typeFilter !== "ALL") {
+  if (params.type && params.type !== "ALL") {
     conditions.push("action_type = ?");
-    bindings.push(typeFilter);
+    bindings.push(params.type);
   }
-
-  if (targetUserIdFilter) {
+  if (params.targetUserId) {
     conditions.push("target_id = ?");
-    bindings.push(targetUserIdFilter);
+    bindings.push(params.targetUserId);
+  }
+  if (params.q) {
+    const escaped = `%${params.q.replace(/[%_\\]/g, "\\$&")}%`;
+    conditions.push("(description LIKE ? ESCAPE '\\' OR target_id LIKE ? ESCAPE '\\' OR admin_email LIKE ? ESCAPE '\\' OR action_type LIKE ? ESCAPE '\\')");
+    bindings.push(escaped, escaped, escaped, escaped);
   }
 
-  if (searchQuery) {
-    const escaped = `%${searchQuery.replace(/[%_\\]/g, "\\$&")}%`;
-    conditions.push("(description LIKE ? ESCAPE '\\' OR target_id LIKE ? ESCAPE '\\' OR admin_email LIKE ? ESCAPE '\\')");
-    bindings.push(escaped, escaped, escaped);
-  }
+  return {
+    whereClause: conditions.length > 0 ? "WHERE " + conditions.join(" AND ") : "",
+    bindings,
+  };
+}
 
-  const whereClause = conditions.length > 0 ? "WHERE " + conditions.join(" AND ") : "";
+function escapeAuditCsvCell(value: unknown): string {
+  let str = value === null || value === undefined ? "" : String(value);
+  if (/^\s*[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
+  if (/[",\r\n]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+const AUDIT_EXPORT_MAX_ROWS = 5000;
+
+adminAuditLogRoutes.get("/export", requirePermission("view_analytics_logs"), async (c) => {
+  const user = c.get("user");
+  const db = c.env.DB;
+  const range = c.req.query("range")?.trim().toLowerCase() || "all";
+  const category = c.req.query("category")?.trim().toLowerCase() || "all";
+  const admin = c.req.query("admin")?.trim().toLowerCase() || "";
+  const type = c.req.query("type")?.trim().toUpperCase() || "";
+  const targetUserId = (c.req.query("targetId") || c.req.query("targetUserId") || "").trim();
+  const q = c.req.query("q")?.trim() || "";
+
+  const { whereClause, bindings } = buildAuditFilterClause({ range, category, admin, type, targetUserId, q });
+  const { results } = await db
+    .prepare(`SELECT id, timestamp, action_type, admin_email, actor_uid, target_type, target_id, description, metadata, source FROM admin_audit_log ${whereClause} ORDER BY timestamp DESC, id DESC LIMIT ?`)
+    .bind(...bindings, AUDIT_EXPORT_MAX_ROWS)
+    .all<AdminAuditLogRow>();
+
+  const rows = results || [];
+  const header = ["ID", "Timestamp EpochMs", "Timestamp IST", "Action Type", "Actor", "Actor UID", "Target Type", "Target ID", "Source", "Summary", "Metadata JSON"];
+  const istFormatter = new Intl.DateTimeFormat("en-IN", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "short",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: true,
+  });
+  const lines = [header.map(escapeAuditCsvCell).join(",")];
+  for (const r of rows) {
+    const safeMeta = safeFormatMetadata(r.metadata);
+    const istText = r.timestamp ? istFormatter.format(new Date(Number(r.timestamp))) : "";
+    lines.push([
+      r.id,
+      r.timestamp,
+      istText,
+      r.action_type,
+      r.admin_email,
+      r.actor_uid || "",
+      r.target_type || "",
+      r.target_id || "",
+      r.source || "server",
+      maskInlinePhones(r.description || ""),
+      safeMeta ? JSON.stringify(safeMeta) : "",
+    ].map(escapeAuditCsvCell).join(","));
+  }
+  const csv = lines.join("\r\n");
+  const filename = `eve_audit_log_${new Date().toISOString().slice(0, 10)}.csv`;
+
+  await recordAdminAction(db, user, {
+    actionType: "AUDIT_LOG_EXPORTED",
+    description: `Exported ${rows.length} audit log row(s) (${category}, ${range})`,
+    targetType: "export",
+    targetId: "audit_log",
+    metadata: { rowCount: rows.length, range, category, hasAdminFilter: Boolean(admin && admin !== "all"), hasTypeFilter: Boolean(type && type !== "ALL"), hasQuery: Boolean(q) },
+  });
+
+  return c.json({
+    success: true,
+    data: { filename, rowCount: rows.length, capped: rows.length >= AUDIT_EXPORT_MAX_ROWS, csv },
+  });
+});
+
+adminAuditLogRoutes.get("/", requireAnyPermission("view_analytics_logs", "manage_config_maintenance"), async (c) => {
+  const range = c.req.query("range")?.trim().toLowerCase() || "all";
+  const categoryFilter = c.req.query("category")?.trim().toLowerCase() || "all";
+  const adminFilter = c.req.query("admin")?.trim().toLowerCase() || "";
+  const typeFilter = c.req.query("type")?.trim().toUpperCase() || "";
+  const targetUserIdFilter = (c.req.query("targetId") || c.req.query("targetUserId") || "").trim();
+  const searchQuery = c.req.query("q")?.trim() || "";
+  const limitParam = parseInt(c.req.query("limit") || "50", 10);
+  const limit = Math.max(1, Math.min(isNaN(limitParam) ? 50 : limitParam, 100));
+
+  const cursorObj = parseCompositeCursor(
+    c.req.query("cursor"),
+    c.req.query("before"),
+    c.req.query("beforeTs"),
+    c.req.query("beforeId")
+  );
+
+  const { whereClause, bindings } = buildAuditFilterClause({
+    range,
+    category: categoryFilter,
+    admin: adminFilter,
+    type: typeFilter,
+    targetUserId: targetUserIdFilter,
+    q: searchQuery,
+    cursorObj,
+  });
+
   const query = `SELECT * FROM admin_audit_log ${whereClause} ORDER BY timestamp DESC, id DESC LIMIT ?`;
   bindings.push(limit + 1);
 
@@ -887,7 +1041,7 @@ adminAuditLogRoutes.get("/", requireAnyPermission("view_analytics_logs", "manage
     return {
       id: r.id,
       actionType: r.action_type,
-      description: r.description,
+      description: maskInlinePhones(r.description || ""),
       adminEmail: r.admin_email,
       timestamp: r.timestamp,
       actorUid: r.actor_uid || null,
@@ -898,58 +1052,15 @@ adminAuditLogRoutes.get("/", requireAnyPermission("view_analytics_logs", "manage
     };
   });
 
-  const nextCursor = hasMore && list.length > 0 ? list[list.length - 1].timestamp : null;
+  const last = hasMore && list.length > 0 ? list[list.length - 1] : null;
+  const nextCursor = last ? `${last.timestamp}:${last.id}` : null;
 
   return c.json({
     success: true,
     data: list,
     nextCursor,
+    nextBeforeTs: last ? last.timestamp : null,
+    nextBeforeId: last ? last.id : null,
     hasMore,
-  });
-});
-
-// DELETE /api/admin/audit-log - Owner-only audit log clear (all, by category, by types, or olderThanDays)
-adminAuditLogRoutes.delete("/", requirePermission("view_analytics_logs"), async (c) => {
-  const user = c.get("user");
-  const db = c.env.DB;
-  const perms = await getAdminPermissions(db, user?.email, c.env);
-  if (!perms?.isOwner) {
-    return c.json({ success: false, error: "Only the Owner can clear audit logs" }, 403);
-  }
-
-  const body = await c.req.json().catch(() => ({} as Record<string, unknown>));
-  const olderThanDaysRaw =
-    c.req.query("olderThanDays") ??
-    (body && typeof body === "object" ? (body as any).olderThanDays : undefined);
-  const reason =
-    c.req.query("reason") ??
-    (body && typeof body === "object" && typeof (body as any).reason === "string"
-      ? (body as any).reason
-      : "");
-
-  const result = await clearAuditLogWithSentinel(db, user, {
-    category: c.req.query("category") || "",
-    typesRaw: c.req.query("types") || "",
-    olderThanDaysRaw,
-    reason,
-  });
-  if (!result.ok) {
-    return c.json(
-      { success: false, ...(result.code ? { code: result.code } : {}), error: result.error || "Invalid request" },
-      result.status || 400
-    );
-  }
-
-  return c.json({
-    success: true,
-    deletedCount: result.deletedCount || 0,
-    data: {
-      deletedCount: result.deletedCount || 0,
-      sentinelId: result.sentinelId,
-      sentinelActionType: "AUDIT_LOG_CLEARED",
-      ...(result.olderThanDays !== null && result.olderThanDays !== undefined
-        ? { olderThanDays: result.olderThanDays, cutoffTs: result.cutoffTs }
-        : {}),
-    },
   });
 });

@@ -70,15 +70,17 @@ function fixture(t,rights=["manage_questions"]) {
   app.onError((_,c)=>c.json({success:false,error:"Transaction failed"},500));
   app.route("/api/questions",questionRoutes);
   const send=(method,id,body)=>app.request(`/api/questions/${id}`,{method,headers:{"Content-Type":"application/json"},...(body!==undefined?{body:JSON.stringify(body)}:{})});
+  let baselineAuditCount = 0;
   return {sqlite,send,app,
-    audits:()=>sqlite.prepare("SELECT action_type FROM admin_audit_log ORDER BY timestamp,id").all().map(x=>x.action_type),
+    markBaseline:()=>{ baselineAuditCount = sqlite.prepare("SELECT COUNT(*) AS c FROM admin_audit_log").get().c; },
+    audits:()=>sqlite.prepare("SELECT action_type FROM admin_audit_log ORDER BY timestamp,id").all().slice(baselineAuditCount).map(x=>x.action_type),
     row:id=>sqlite.prepare("SELECT question_text FROM questions WHERE id=?").get(id),
   };
 }
 async function create(f) {
   const response=await f.app.request("/api/questions",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(original)});
   assert.equal(response.status,201); const id=(await response.json()).data.id;
-  f.sqlite.exec("DELETE FROM admin_audit_log"); return id;
+  f.markBaseline(); return id;
 }
 test("question edit confirms target write and one atomic audit",async t=>{
   const f=fixture(t); const id=await create(f);

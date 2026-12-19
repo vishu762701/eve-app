@@ -41,6 +41,7 @@ public class EveAdminSystemHealthFragment extends BaseFragment {
     public static final int TIMELINE_ADMIN_ACTION = 3;
 
     private static final int MENU_SEARCH = 1;
+    private static final int MENU_REFRESH = 2;
     private static final int ID_RETRY = 101;
     private static final int ID_DEPLOYMENT_VERSION = 301;
     private static final int ID_DEPLOYMENT_MIGRATION = 302;
@@ -131,6 +132,8 @@ public class EveAdminSystemHealthFragment extends BaseFragment {
                     public void onItemClick(int id) {
                         if (id == -1) {
                             finishFragment();
+                        } else if (id == MENU_REFRESH) {
+                            reload(true);
                         }
                     }
                 },
@@ -139,6 +142,7 @@ public class EveAdminSystemHealthFragment extends BaseFragment {
         listView = chrome.listView;
         if (simpleActionBar != null) {
             SimpleActionBarMenu menu = simpleActionBar.createMenu();
+            menu.addItem(MENU_REFRESH, R.drawable.msg_retry, getResourceProvider());
             EveAdminUiChrome.attachSearchItem(menu, MENU_SEARCH, "Search service or status", getResourceProvider(), q -> {
                 searchQuery = q;
                 updateList();
@@ -232,8 +236,12 @@ public class EveAdminSystemHealthFragment extends BaseFragment {
     }
 
     private void reload() {
+        reload(false);
+    }
+
+    private void reload(boolean forceRefresh) {
         if (destroyed) return;
-        loading = serviceStatuses.isEmpty();
+        loading = serviceStatuses.isEmpty() || forceRefresh;
         forbidden = false;
         errorText = "";
         if (loading) {
@@ -280,7 +288,7 @@ public class EveAdminSystemHealthFragment extends BaseFragment {
                     }
                 };
         repo.runWithAdminToken(cb, token -> {
-            EveAdminModels.SystemHealthBundle bundle = repo.fetchSystemHealthBundle(token);
+            EveAdminModels.SystemHealthBundle bundle = repo.fetchSystemHealthBundle(token, forceRefresh);
             List<EveAdminModels.OperationTimelineEntry> timeline = Collections.emptyList();
             try {
                 timeline = repo.fetchOperationsTimeline(token, 50, "all");
@@ -384,15 +392,21 @@ public class EveAdminSystemHealthFragment extends BaseFragment {
                     badge = formatStatusBadge(s.status);
                 }
 
+                String detailText = s.detail != null && !s.detail.isEmpty() ? s.detail : "No detail reported";
+                if (s.checkedAt > 0) {
+                    detailText = detailText + "\nChecked " + EveAdminUiChrome.formatDateTime(s.checkedAt);
+                }
+                String valueBadge = s.latencyMs >= 0 ? (badge + " • " + s.latencyMs + "ms") : badge;
+
                 items.add(SettingsActivity.SettingCell.Factory.of(
                         BASE_SERVICE_ID + i,
                         bg.top, bg.bottom,
                         iconRes,
                         friendlyServiceName(s.name),
-                        s.detail != null && !s.detail.isEmpty() ? s.detail : "No detail reported",
-                        badge));
+                        detailText,
+                        valueBadge));
             }
-            items.add(UItem.asShadow("Statuses reflect real-time Worker checks for D1, Firebase Auth, storage bindings, and AI configuration."));
+            items.add(UItem.asShadow("7 parallel read-only checks (Worker, D1, Firebase Auth, Media Vault, MCP, FCM OAuth/config, Play Billing & Cron DB timestamps)."));
         }
 
         if (!forbidden && (!timelineEntries.isEmpty() || !loading)) {
@@ -508,13 +522,16 @@ public class EveAdminSystemHealthFragment extends BaseFragment {
     private static String friendlyServiceName(String raw) {
         if (raw == null) return "Service";
         switch (raw.toLowerCase(Locale.US)) {
-            case "backend": return "Backend Worker API";
-            case "database": return "Cloudflare D1 Database";
-            case "firebase": return "Firebase Authentication";
-            case "firestore": return "Cloud Firestore";
-            case "messaging": return "FCM Push Messaging";
-            case "media": return "Media Storage";
-            case "r2": return "Cloudflare R2 Bucket";
+            case "worker":
+            case "backend": return "Worker API";
+            case "database": return "D1 Database & Migrations";
+            case "firebase_auth":
+            case "firebase": return "Firebase Auth (JWKS)";
+            case "media_vault":
+            case "media": return "Telegram Media Vault";
+            case "mcp": return "EVE Remote MCP";
+            case "fcm": return "FCM Auth & Config";
+            case "billing_cron": return "Play Billing & Expiry Cron";
             default: return EveAdminUiChrome.formatActionTitle(raw);
         }
     }

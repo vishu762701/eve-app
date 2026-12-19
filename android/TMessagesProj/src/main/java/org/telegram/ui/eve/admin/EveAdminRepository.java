@@ -638,6 +638,30 @@ public final class EveAdminRepository {
         return system.fetchAuditLogs(token, limit, targetUserId);
     }
 
+    public EveAdminModels.AuditLogPage fetchAuditLogsPage(
+            String token,
+            int limit,
+            @Nullable String cursor,
+            @Nullable String category,
+            @Nullable String adminEmail,
+            @Nullable String type,
+            @Nullable String range,
+            @Nullable String q,
+            @Nullable String targetUserId) throws EveBackendClient.BackendException {
+        return system.fetchAuditLogsPage(token, limit, cursor, category, adminEmail, type, range, q, targetUserId);
+    }
+
+    public EveAdminModels.CsvExportBundle exportAuditLogsCsv(
+            String token,
+            @Nullable String category,
+            @Nullable String adminEmail,
+            @Nullable String type,
+            @Nullable String range,
+            @Nullable String q,
+            @Nullable String targetUserId) throws EveBackendClient.BackendException {
+        return system.exportAuditLogsCsv(token, category, adminEmail, type, range, q, targetUserId);
+    }
+
     public int deleteAuditLogs(String token, String category) throws EveBackendClient.BackendException {
         return system.deleteAuditLogs(token, category);
     }
@@ -1149,7 +1173,11 @@ public final class EveAdminRepository {
     }
 
     public EveAdminModels.SystemHealthBundle fetchSystemHealthBundle(String token) throws EveBackendClient.BackendException {
-        return system.fetchSystemHealthBundle(token);
+        return system.fetchSystemHealthBundle(token, false);
+    }
+
+    public EveAdminModels.SystemHealthBundle fetchSystemHealthBundle(String token, boolean forceRefresh) throws EveBackendClient.BackendException {
+        return system.fetchSystemHealthBundle(token, forceRefresh);
     }
 
     public List<EveAdminModels.OperationTimelineEntry> fetchOperationsTimeline(String token, int limit, String category) throws EveBackendClient.BackendException {

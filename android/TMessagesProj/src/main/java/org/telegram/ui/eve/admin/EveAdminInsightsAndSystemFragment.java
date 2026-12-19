@@ -13,6 +13,8 @@ import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
+import org.telegram.ui.ActionBar.SimpleActionBarMenu;
+import org.telegram.ui.ActionBar.SimpleActionBarMenuItem;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.IconBackgroundColors;
@@ -22,19 +24,24 @@ import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalRecyclerView;
 import org.telegram.ui.SettingsActivity;
-import org.telegram.ui.eve.exams.EveLeaderboardFragment;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
 /**
- * Telegram-native Java Results, Analytics, App Configuration & System Health hub.
+ * Telegram-native Java Analytics, Review Queue & System Health hub.
  */
 public class EveAdminInsightsAndSystemFragment extends BaseFragment {
 
+    private static final int MENU_EXPORT_MORE = 10;
+    private static final int MENU_EXPORT_CSV_STUDENTS = 11;
+    private static final int MENU_EXPORT_CSV_ATTEMPTS = 12;
+    private static final int MENU_EXPORT_CSV_QUESTIONS = 13;
+    private static final int MENU_EXPORT_EXAMS_JSON = 14;
+
     private static final int ID_EXAM_ANALYTICS = 101;
-    private static final int ID_LEADERBOARD = 102;
+    private static final int ID_REVIEW_QUEUE = 102;
     private static final int ID_FUNNEL_SUMMARY = 110;
     private static final int ID_FUNNEL_RETENTION = 111;
     private static final int ID_FUNNEL_PER_EXAM = 112;
@@ -43,13 +50,9 @@ public class EveAdminInsightsAndSystemFragment extends BaseFragment {
     private static final int BASE_GAP_EXAM_ID = 400;
     private static final int ID_REV_GROSS = 130;
     private static final int ID_REV_SUBS = 131;
-    private static final int ID_EXPORT_EXAMS = 105;
-    private static final int ID_EXPORT_CSV_STUDENTS = 106;
-    private static final int ID_EXPORT_CSV_ATTEMPTS = 107;
-    private static final int ID_EXPORT_CSV_QUESTIONS = 108;
 
     private static final int ID_SERVICE_HEALTH = 301;
-    private static final int ID_INCIDENTS_BOARD = 304;
+    private static final int ID_CRASH_REPORTS = 304;
 
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
     private final EveAdminModels.AdminProfile profile;
@@ -126,12 +129,37 @@ public class EveAdminInsightsAndSystemFragment extends BaseFragment {
                     public void onItemClick(int id) {
                         if (id == -1) {
                             finishFragment();
+                        } else if (id == MENU_EXPORT_CSV_STUDENTS) {
+                            if (profile == null || !profile.isOwner) {
+                                BulletinFactory.of(EveAdminInsightsAndSystemFragment.this)
+                                        .createErrorBulletin("Only the Owner can export student PII CSV.").show();
+                                return;
+                            }
+                            exportCsvDataset("students");
+                        } else if (id == MENU_EXPORT_CSV_ATTEMPTS) {
+                            exportCsvDataset("attempts");
+                        } else if (id == MENU_EXPORT_CSV_QUESTIONS) {
+                            exportCsvDataset("questions");
+                        } else if (id == MENU_EXPORT_EXAMS_JSON) {
+                            exportExams();
                         }
                     }
                 },
                 null
         );
         listView = chrome.listView;
+
+        if (simpleActionBar != null && EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_EXPORT_DATA)) {
+            SimpleActionBarMenu menu = simpleActionBar.createMenu();
+            SimpleActionBarMenuItem exportItem = menu.addItem(MENU_EXPORT_MORE, R.drawable.msg_download, getResourceProvider());
+            exportItem.setContentDescription("Export Data");
+            if (profile != null && profile.isOwner) {
+                exportItem.addSubItem(MENU_EXPORT_CSV_STUDENTS, R.drawable.msg_groups, "Students CSV (Owner-only)");
+            }
+            exportItem.addSubItem(MENU_EXPORT_CSV_ATTEMPTS, R.drawable.msg_stats, "Attempts CSV");
+            exportItem.addSubItem(MENU_EXPORT_CSV_QUESTIONS, R.drawable.msg_list, "Questions CSV");
+            exportItem.addSubItem(MENU_EXPORT_EXAMS_JSON, R.drawable.msg_share, "Exams JSON");
+        }
 
         fragmentView = chrome.rootView;
         initialRefreshGate.scheduleAfterCreate(this);
@@ -230,8 +258,11 @@ public class EveAdminInsightsAndSystemFragment extends BaseFragment {
             return;
         }
 
-        items.add(UItem.asHeader("Analytics & Exports"));
-        if (EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_VIEW_ANALYTICS_LOGS)) {
+        boolean canViewAnalytics = EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_VIEW_ANALYTICS_LOGS);
+        boolean canReviewTests = canViewAnalytics || EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_GENERATED_TESTS);
+
+        items.add(UItem.asHeader("Analytics & Review"));
+        if (canViewAnalytics) {
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_EXAM_ANALYTICS,
                     IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
@@ -240,44 +271,23 @@ public class EveAdminInsightsAndSystemFragment extends BaseFragment {
                     "Attempts, average and highest scores per exam",
                     null));
         }
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_LEADERBOARD,
-                IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
-                R.drawable.msg_groups,
-                "Student Leaderboard",
-                "Overall student rankings across EVE exams",
-                null));
-        if (EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_EXPORT_DATA)) {
+        if (canReviewTests) {
+            int pendingCount = contentGaps != null ? contentGaps.pendingReviewTestsCount : 0;
             items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_EXPORT_CSV_STUDENTS,
-                    IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
-                    R.drawable.msg_download,
-                    "Export Students CSV",
-                    "Share CSV sheet of registered students",
-                    "CSV"));
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_EXPORT_CSV_ATTEMPTS,
-                    IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
-                    R.drawable.msg_download,
-                    "Export Attempts CSV",
-                    "Share CSV sheet of test scores & attempts",
-                    "CSV"));
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_EXPORT_CSV_QUESTIONS,
+                    ID_REVIEW_QUEUE,
                     IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                    R.drawable.msg_download,
-                    "Export Questions CSV",
-                    "Share CSV sheet of exam question bank",
-                    "CSV"));
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_EXPORT_EXAMS,
-                    IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
-                    R.drawable.msg_download,
-                    "Export All Exam Data",
-                    "Copy full exam export JSON to clipboard",
-                    null));
+                    R.drawable.msg_view_file,
+                    "Review Queue",
+                    pendingCount > 0
+                            ? (pendingCount + " pending test(s) awaiting review")
+                            : "Inspect pending, paused & published generated tests",
+                    pendingCount > 0 ? String.valueOf(pendingCount) : "Open"));
         }
-        items.add(UItem.asShadow(null));
+        if (canViewAnalytics || canReviewTests) {
+            items.add(UItem.asShadow(EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_EXPORT_DATA)
+                    ? "Use the top-right Export menu for CSV & JSON downloads."
+                    : null));
+        }
 
         if (EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_VIEW_ANALYTICS_LOGS)) {
             if (funnel != null) {
@@ -375,24 +385,22 @@ public class EveAdminInsightsAndSystemFragment extends BaseFragment {
             items.add(UItem.asShadow("Tap Gross Revenue row above for the 14-day daily revenue breakdown."));
         }
 
-        boolean canViewAnalytics = EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_VIEW_ANALYTICS_LOGS);
-
         if (canViewAnalytics) {
             items.add(UItem.asHeader("System Health"));
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_INCIDENTS_BOARD,
-                    IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
-                    R.drawable.msg_warning,
-                    "Health & Incidents Board",
-                    "Crashes & system diagnostics",
-                    "Open"));
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_SERVICE_HEALTH,
                     IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
                     R.drawable.msg_select,
-                    "Service & Infrastructure Health",
+                    "System Diagnostics",
                     EveAdminSystemHealthFragment.buildSummarySubtitle(serviceStatuses),
                     serviceStatuses.isEmpty() ? null : String.valueOf(serviceStatuses.size())));
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_CRASH_REPORTS,
+                    IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
+                    R.drawable.msg_warning,
+                    "Crash & Security Reports",
+                    "App crash signatures & security monitor",
+                    "Open"));
             items.add(UItem.asShadow(null));
         }
     }
@@ -405,20 +413,9 @@ public class EveAdminInsightsAndSystemFragment extends BaseFragment {
             case ID_EXAM_ANALYTICS:
                 EveAdminUiChrome.safePresentFragment(this, new EveAdminExamAnalyticsFragment());
                 break;
-            case ID_LEADERBOARD:
-                EveAdminUiChrome.safePresentFragment(this, new EveLeaderboardFragment("", "Overall Leaderboard", true));
-                break;
-            case ID_EXPORT_CSV_STUDENTS:
-                exportCsvDataset("students");
-                break;
-            case ID_EXPORT_CSV_ATTEMPTS:
-                exportCsvDataset("attempts");
-                break;
-            case ID_EXPORT_CSV_QUESTIONS:
-                exportCsvDataset("questions");
-                break;
-            case ID_EXPORT_EXAMS:
-                exportExams();
+            case ID_REVIEW_QUEUE:
+            case ID_GAPS_REVIEW:
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminGeneratedTestsReviewFragment());
                 break;
             case ID_FUNNEL_PER_EXAM:
                 showPerExamFunnelDialog();
@@ -426,14 +423,11 @@ public class EveAdminInsightsAndSystemFragment extends BaseFragment {
             case ID_GAPS_SUMMARY:
                 showContentGapsBreakdown();
                 break;
-            case ID_GAPS_REVIEW:
-                EveAdminUiChrome.safePresentFragment(this, new EveAdminGeneratedTestsReviewFragment());
-                break;
             case ID_REV_GROSS:
                 showRevenue14dDialog();
                 break;
-            case ID_INCIDENTS_BOARD:
-                EveAdminUiChrome.safePresentFragment(this, new EveAdminIncidentsBoardFragment(profile));
+            case ID_CRASH_REPORTS:
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminCrashReportsFragment(profile));
                 break;
             case ID_SERVICE_HEALTH:
                 EveAdminUiChrome.safePresentFragment(this, new EveAdminSystemHealthFragment(serviceStatuses));

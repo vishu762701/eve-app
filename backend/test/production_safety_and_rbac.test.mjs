@@ -305,7 +305,7 @@ test("Concurrent duplicate webhook deliveries activate/extend Premium strictly O
   assert.equal(sqlite.prepare("SELECT status FROM premium_entitlements WHERE user_id = ?").get(student.uid).status, "REVOKED");
 });
 
-test("Audit log clear enforces olderThanDays retention, preserves AUDIT_LOG_CLEARED sentinels, and records atomic accountability", async (t) => {
+test("Audit log DELETE is permanently removed and DB triggers enforce append-only immutability", async (t) => {
   const { sqlite, d1 } = isolatedD1();
   t.after(() => sqlite.close());
 
@@ -314,52 +314,24 @@ test("Audit log clear enforces olderThanDays retention, preserves AUDIT_LOG_CLEA
   const app = buildApp(d1, activeUserRef);
 
   const now = Date.now();
-  const insertLog = sqlite.prepare(
-    `INSERT INTO admin_audit_log (id, action_type, description, admin_email, actor_uid, timestamp, source)
-     VALUES (?, ?, ?, ?, ?, ?, 'server')`
-  );
-  insertLog.run("old_1", "EXAM_CREATED", "Old exam", OWNER_EMAIL, owner.uid, now - 45 * 86400000);
-  insertLog.run("recent_1", "CONFIG_UPDATED", "Recent config", OWNER_EMAIL, owner.uid, now - 2 * 86400000);
-  insertLog.run("sentinel_0", "AUDIT_LOG_CLEARED", "Prior sentinel", OWNER_EMAIL, owner.uid, now - 60 * 86400000);
+  sqlite
+    .prepare(
+      `INSERT INTO admin_audit_log (id, action_type, description, admin_email, actor_uid, timestamp, source)
+       VALUES ('imm_1', 'CONFIG_UPDATED', 'Immutable record', ?, ?, ?, 'server')`
+    )
+    .run(OWNER_EMAIL, owner.uid, now);
 
-  // Invalid olderThanDays=0 rejected
-  const badDays = await app.request("http://localhost/api/admin/audit-log?olderThanDays=0", { method: "DELETE" });
-  assert.equal(badDays.status, 400);
-
-  // Trying to delete AUDIT_LOG_CLEARED explicitly via types is rejected
-  const badTypes = await app.request("http://localhost/api/admin/audit-log?types=AUDIT_LOG_CLEARED", {
-    method: "DELETE",
+  const delRes = await app.request("http://localhost/api/admin/audit-log", { method: "DELETE" });
+  assert.equal(delRes.status, 404);
+  const postRes = await app.request("http://localhost/api/admin/audit-log", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ actionType: "FAKE_EVENT", description: "Blocked" }),
   });
-  assert.equal(badTypes.status, 400);
-
-  // Prune olderThanDays=30 -> deletes old_1, preserves recent_1 AND sentinel_0, records new AUDIT_LOG_CLEARED
-  const pruneRes = await app.request("http://localhost/api/admin/audit-log?olderThanDays=30&reason=routine_prune", {
-    method: "DELETE",
-  });
-  assert.equal(pruneRes.status, 200);
-  const pruneJson = await pruneRes.json();
-  assert.equal(pruneJson.deletedCount, 1);
-  assert.equal(pruneJson.data.sentinelActionType, "AUDIT_LOG_CLEARED");
-
-  const afterPruneIds = sqlite.prepare("SELECT id FROM admin_audit_log").all().map((r) => r.id);
-  assert.ok(!afterPruneIds.includes("old_1"));
-  assert.ok(afterPruneIds.includes("recent_1"));
-  assert.ok(afterPruneIds.includes("sentinel_0"));
-  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM admin_audit_log WHERE action_type = 'AUDIT_LOG_CLEARED'").get().c, 2);
-
-  // Clear all (including category=system) still preserves sentinels and records another sentinel
-  const sysRes = await app.request("http://localhost/api/admin/audit-log?category=system", { method: "DELETE" });
-  assert.equal(sysRes.status, 200);
-  assert.equal((await sysRes.json()).deletedCount, 1); // deleted recent_1 only
-  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM admin_audit_log WHERE action_type != 'AUDIT_LOG_CLEARED'").get().c, 0);
-  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM admin_audit_log WHERE action_type = 'AUDIT_LOG_CLEARED'").get().c, 3);
-
-  const latestSentinel = sqlite
-    .prepare("SELECT * FROM admin_audit_log WHERE action_type = 'AUDIT_LOG_CLEARED' ORDER BY timestamp DESC LIMIT 1")
-    .get();
-  assert.equal(latestSentinel.admin_email, OWNER_EMAIL);
-  assert.equal(latestSentinel.actor_uid, owner.uid);
-  assert.equal(JSON.parse(latestSentinel.metadata).deletedCount, 1);
+  assert.equal(postRes.status, 403);
+  assert.throws(() => sqlite.prepare("DELETE FROM admin_audit_log WHERE id = 'imm_1'").run(), /append-only/i);
+  assert.throws(() => sqlite.prepare("UPDATE admin_audit_log SET description = 'tampered' WHERE id = 'imm_1'").run(), /append-only/i);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM admin_audit_log").get().c, 1);
 });
 
 test("Dashboard computes accurate full-catalog exam status counts and gates exam catalog/metrics behind canViewExamCatalog", async (t) => {
@@ -592,9 +564,8 @@ test("Telegram Mini App DELETE /audit-log preserves AUDIT_LOG_CLEARED sentinels 
     method: "DELETE",
     headers: { "X-Telegram-Init-Data": initData },
   });
-  assert.equal(miniDelRes.status, 200);
-  assert.equal((await miniDelRes.json()).deletedCount, 1);
-  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM admin_audit_log WHERE action_type = 'AUDIT_LOG_CLEARED'").get().c, 2);
+  assert.equal(miniDelRes.status, 404);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM admin_audit_log").get().c, 2);
 
   // Concurrent simulate-sandbox-payment activates entitlement strictly once
   const now = Date.now();
@@ -639,22 +610,25 @@ test("System health includes deployment metadata and timeline merges crashes, ge
     .prepare("INSERT OR REPLACE INTO app_content (id, title, body, updated_at, updated_by) VALUES ('app_config', 'App Configuration', ?, ?, ?)")
     .run(JSON.stringify({ ai_model: "gemini-3.8-flash", ai_thinking_level: "medium" }), Date.now(), OWNER_EMAIL);
 
-  const healthRes = await app.request("http://localhost/api/admin/system/health");
+  const healthRes = await app.request("http://localhost/api/admin/system/health?refresh=1");
   assert.equal(healthRes.status, 200);
   const healthJson = await healthRes.json();
   assert.equal(healthJson.success, true);
-  assert.equal(healthJson.data.backend.status, "verified");
+  assert.equal(healthJson.data.worker.status, "verified");
+  assert.equal(healthJson.data.firestore, undefined);
+  assert.equal(healthJson.data.r2, undefined);
+  assert.equal(healthJson.data.ai, undefined);
   assert.equal(healthJson.data.deployment, undefined);
   assert.equal(healthJson.deployment.workerVersion, "v-2026-12-14");
   assert.equal(healthJson.deployment.latestMigration, "0025_audit_trail.sql");
   assert.equal(healthJson.deployment.appliedMigrationsCount, 2);
-  assert.equal(healthJson.deployment.activeAiModel, "gemini-3.8-flash");
-  assert.equal(healthJson.deployment.activeAiThinkingLevel, "medium");
+  assert.equal(healthJson.deployment.activeAiModel, undefined);
+  assert.equal(healthJson.deployment.activeAiThinkingLevel, undefined);
   assert.ok(healthJson.deployment.checkedAt > 0);
 
   // Also works when d1_migrations is absent
   sqlite.exec("DROP TABLE d1_migrations");
-  const noMigHealth = await app.request("http://localhost/api/admin/system/health");
+  const noMigHealth = await app.request("http://localhost/api/admin/system/health?refresh=1");
   assert.equal(noMigHealth.status, 200);
   const noMigJson = await noMigHealth.json();
   assert.equal(noMigJson.deployment.latestMigration, null);

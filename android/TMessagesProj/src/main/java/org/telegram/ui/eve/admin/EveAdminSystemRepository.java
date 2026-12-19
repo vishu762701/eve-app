@@ -591,16 +591,94 @@ public final class EveAdminSystemRepository {
     }
 
     public List<EveAdminModels.AuditLogEntry> fetchAuditLogs(String token, int limit, String targetUserId) throws EveBackendClient.BackendException {
-        String path = "/api/admin/audit-log?limit=" + Math.max(1, Math.min(limit, 100));
-        if (targetUserId != null && !targetUserId.trim().isEmpty()) {
-            path += "&targetId=" + EveAdminRepoCore.encode(targetUserId.trim());
+        return fetchAuditLogsPage(token, limit, null, "all", null, null, "all", null, targetUserId).entries;
+    }
+
+    public EveAdminModels.AuditLogPage fetchAuditLogsPage(
+            String token,
+            int limit,
+            @Nullable String cursor,
+            @Nullable String category,
+            @Nullable String adminEmail,
+            @Nullable String type,
+            @Nullable String range,
+            @Nullable String q,
+            @Nullable String targetUserId) throws EveBackendClient.BackendException {
+        StringBuilder path = new StringBuilder("/api/admin/audit-log?limit=").append(Math.max(1, Math.min(limit, 100)));
+        if (cursor != null && !cursor.trim().isEmpty()) {
+            path.append("&cursor=").append(EveAdminRepoCore.encode(cursor.trim()));
         }
-        JSONObject root = core.client.getJsonRoot(path, token);
-        JSONArray arr = root.optJSONArray("data");
-        if ((targetUserId == null || targetUserId.trim().isEmpty()) && arr != null) {
+        if (category != null && !category.trim().isEmpty() && !"all".equalsIgnoreCase(category.trim())) {
+            path.append("&category=").append(EveAdminRepoCore.encode(category.trim().toLowerCase(Locale.US)));
+        }
+        if (adminEmail != null && !adminEmail.trim().isEmpty() && !"all".equalsIgnoreCase(adminEmail.trim())) {
+            path.append("&admin=").append(EveAdminRepoCore.encode(adminEmail.trim().toLowerCase(Locale.US)));
+        }
+        if (type != null && !type.trim().isEmpty() && !"all".equalsIgnoreCase(type.trim())) {
+            path.append("&type=").append(EveAdminRepoCore.encode(type.trim().toUpperCase(Locale.US)));
+        }
+        if (range != null && !range.trim().isEmpty() && !"all".equalsIgnoreCase(range.trim())) {
+            path.append("&range=").append(EveAdminRepoCore.encode(range.trim().toLowerCase(Locale.US)));
+        }
+        if (q != null && !q.trim().isEmpty()) {
+            path.append("&q=").append(EveAdminRepoCore.encode(q.trim()));
+        }
+        if (targetUserId != null && !targetUserId.trim().isEmpty()) {
+            path.append("&targetId=").append(EveAdminRepoCore.encode(targetUserId.trim()));
+        }
+        JSONObject root = core.client.getJsonRoot(path.toString(), token);
+        JSONArray arr = root != null ? root.optJSONArray("data") : null;
+        boolean isDefaultFirstPage = (cursor == null || cursor.trim().isEmpty())
+                && (targetUserId == null || targetUserId.trim().isEmpty())
+                && (category == null || category.trim().isEmpty() || "all".equalsIgnoreCase(category.trim()))
+                && (q == null || q.trim().isEmpty())
+                && (adminEmail == null || adminEmail.trim().isEmpty());
+        if (isDefaultFirstPage && arr != null) {
             core.putSwrJson("audit_log", arr.toString());
         }
-        return EveAdminModels.AuditLogEntry.parseList(arr);
+        String nextCursor = root != null && !root.isNull("nextCursor") ? root.optString("nextCursor", "") : "";
+        boolean hasMore = root != null && root.optBoolean("hasMore", false);
+        return new EveAdminModels.AuditLogPage(
+                EveAdminModels.AuditLogEntry.parseList(arr),
+                nextCursor.isEmpty() ? null : nextCursor,
+                hasMore);
+    }
+
+    public EveAdminModels.CsvExportBundle exportAuditLogsCsv(
+            String token,
+            @Nullable String category,
+            @Nullable String adminEmail,
+            @Nullable String type,
+            @Nullable String range,
+            @Nullable String q,
+            @Nullable String targetUserId) throws EveBackendClient.BackendException {
+        StringBuilder path = new StringBuilder("/api/admin/audit-log/export");
+        String sep = "?";
+        if (category != null && !category.trim().isEmpty() && !"all".equalsIgnoreCase(category.trim())) {
+            path.append(sep).append("category=").append(EveAdminRepoCore.encode(category.trim().toLowerCase(Locale.US)));
+            sep = "&";
+        }
+        if (adminEmail != null && !adminEmail.trim().isEmpty() && !"all".equalsIgnoreCase(adminEmail.trim())) {
+            path.append(sep).append("admin=").append(EveAdminRepoCore.encode(adminEmail.trim().toLowerCase(Locale.US)));
+            sep = "&";
+        }
+        if (type != null && !type.trim().isEmpty() && !"all".equalsIgnoreCase(type.trim())) {
+            path.append(sep).append("type=").append(EveAdminRepoCore.encode(type.trim().toUpperCase(Locale.US)));
+            sep = "&";
+        }
+        if (range != null && !range.trim().isEmpty() && !"all".equalsIgnoreCase(range.trim())) {
+            path.append(sep).append("range=").append(EveAdminRepoCore.encode(range.trim().toLowerCase(Locale.US)));
+            sep = "&";
+        }
+        if (q != null && !q.trim().isEmpty()) {
+            path.append(sep).append("q=").append(EveAdminRepoCore.encode(q.trim()));
+            sep = "&";
+        }
+        if (targetUserId != null && !targetUserId.trim().isEmpty()) {
+            path.append(sep).append("targetId=").append(EveAdminRepoCore.encode(targetUserId.trim()));
+        }
+        JSONObject root = core.client.getJsonRoot(path.toString(), token);
+        return EveAdminModels.CsvExportBundle.fromJson(root != null ? root.optJSONObject("data") : null);
     }
 
     public int deleteAuditLogs(String token, String category) throws EveBackendClient.BackendException {
@@ -795,17 +873,41 @@ public final class EveAdminSystemRepository {
     }
 
     public EveAdminModels.SystemHealthBundle fetchSystemHealthBundle(String token) throws EveBackendClient.BackendException {
-        JSONObject root = core.client.getJsonRoot("/api/admin/system/health", token);
+        return fetchSystemHealthBundle(token, false);
+    }
+
+    public EveAdminModels.SystemHealthBundle fetchSystemHealthBundle(String token, boolean forceRefresh) throws EveBackendClient.BackendException {
+        String path = forceRefresh ? "/api/admin/system/health?refresh=1" : "/api/admin/system/health";
+        JSONObject root = core.client.getJsonRoot(path, token);
         JSONObject data = root != null ? root.optJSONObject("data") : null;
         List<EveAdminModels.SystemServiceStatus> list = new ArrayList<>();
         if (data != null) {
+            String[] orderedKeys = new String[]{"worker", "database", "firebase_auth", "media_vault", "mcp", "fcm", "billing_cron"};
+            java.util.Set<String> seen = new java.util.HashSet<>();
+            for (String k : orderedKeys) {
+                JSONObject item = data.optJSONObject(k);
+                if (item != null) {
+                    list.add(new EveAdminModels.SystemServiceStatus(
+                            k,
+                            item.optString("status", "unknown"),
+                            item.optString("detail", ""),
+                            item.has("latencyMs") ? item.optLong("latencyMs", -1L) : -1L,
+                            item.optLong("checkedAt", 0L)));
+                    seen.add(k);
+                }
+            }
             Iterator<String> keys = data.keys();
             while (keys.hasNext()) {
                 String k = keys.next();
-                if ("deployment".equals(k)) continue;
+                if ("deployment".equals(k) || seen.contains(k)) continue;
                 JSONObject item = data.optJSONObject(k);
                 if (item != null) {
-                    list.add(new EveAdminModels.SystemServiceStatus(k, item.optString("status", "unknown"), item.optString("detail", "")));
+                    list.add(new EveAdminModels.SystemServiceStatus(
+                            k,
+                            item.optString("status", "unknown"),
+                            item.optString("detail", ""),
+                            item.has("latencyMs") ? item.optLong("latencyMs", -1L) : -1L,
+                            item.optLong("checkedAt", 0L)));
                 }
             }
         }

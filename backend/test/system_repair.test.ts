@@ -157,9 +157,9 @@ test('dashboard returns real aggregates, submission activity, safe failures and 
   assert.ok(!JSON.stringify(result).includes('private-token')); assert.ok(!JSON.stringify(result).includes('selected'));
   assert.equal((await admin('/api/admin/system/operations?offset=-1')).status, 400);
 });
-test('health distinguishes schema failure, unavailable Firebase and retired AI', async () => {
+test('health distinguishes schema failure, unavailable Firebase and unconfigured MCP', async () => {
   const db = new LocalD1(); const admin = harness(db, true); db.sqlite.exec('DROP TABLE generation_jobs'); const original = globalThis.fetch; globalThis.fetch = async () => { throw new Error('offline'); };
-  try { const data = (await (await admin('/api/admin/system/health')).json()).data; assert.equal(data.database.status, 'degraded'); assert.equal(data.firebase.status, 'unavailable'); assert.equal(data.ai.status, 'retired'); assert.equal(data.r2.status, 'unconfigured'); } finally { globalThis.fetch = original; }
+  try { const data = (await (await admin('/api/admin/system/health?refresh=1')).json()).data; assert.equal(data.database.status, 'degraded'); assert.equal(data.firebase_auth.status, 'unavailable'); assert.equal(data.mcp.status, 'unconfigured'); assert.equal(data.r2, undefined); assert.equal(data.ai, undefined); } finally { globalThis.fetch = original; }
 });
 
 test('queued submission cannot be reassigned by an account switch', async () => {

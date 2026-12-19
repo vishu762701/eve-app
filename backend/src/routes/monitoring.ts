@@ -2,12 +2,66 @@ import { Hono } from 'hono';
 import { getAdminPermissions } from '../auth';
 import { requireAnyPermission, requirePermission } from '../middleware/authMiddleware';
 import { AuthUser, Env } from '../types';
-import { isMinimalThinkingUnsupportedModel, readAppConfig } from '../util/appConfig';
 import { prepareAdminAuditLog, runBatch } from '../util/auditLog';
+import { checkFcmAuthHealth } from '../util/fcmPush';
 import { retiredAiEndpointResponse } from '../util/retiredAi';
 import { getMonthlyApiUsage } from '../util/usageTracker';
 
 export const monitoringRoutes = new Hono<{ Bindings: Env; Variables: { user: AuthUser } }>();
+
+export interface HealthCheckEntry {
+  status: 'verified' | 'configured' | 'unconfigured' | 'degraded' | 'unavailable';
+  latencyMs: number;
+  checkedAt: number;
+  detail: string;
+}
+
+const HEALTH_CACHE_TTL_MS = 45_000;
+const HEALTH_EXTERNAL_TIMEOUT_MS = 5_000;
+const BILLING_CRON_STALE_MS = 36 * 3_600_000;
+
+let cachedHealthResponse: {
+  expiresAt: number;
+  payload: {
+    data: Record<string, HealthCheckEntry>;
+    deployment: {
+      workerVersion: string;
+      latestMigration: string | null;
+      appliedMigrationsCount: number;
+      checkedAt: number;
+      cached?: boolean;
+    };
+  };
+} | null = null;
+
+export function resetHealthCacheForTests() {
+  cachedHealthResponse = null;
+}
+
+async function runTimedCheck(
+  fn: () => Promise<{ status: HealthCheckEntry['status']; detail: string }>
+): Promise<HealthCheckEntry> {
+  const start = Date.now();
+  try {
+    const res = await fn();
+    const done = Date.now();
+    return {
+      status: res.status,
+      latencyMs: Math.max(0, done - start),
+      checkedAt: done,
+      detail: res.detail,
+    };
+  } catch (err) {
+    const done = Date.now();
+    const msg = err instanceof Error ? err.message : 'Check failed';
+    return {
+      status: 'unavailable',
+      latencyMs: Math.max(0, done - start),
+      checkedAt: done,
+      detail: msg.slice(0, 180),
+    };
+  }
+}
 
 monitoringRoutes.get('/overview', requirePermission("view_analytics_logs"), async (c) => {
   const totals = await c.env.DB.prepare(`SELECT
@@ -21,93 +75,209 @@ monitoringRoutes.get('/overview', requirePermission("view_analytics_logs"), asyn
 });
 
 monitoringRoutes.get('/health', requirePermission("view_analytics_logs"), async (c) => {
-  const hasR2 = Boolean(c.env.EMOJI_BUCKET);
-  const hasTelegramVault = Boolean(
-    c.env.TELEGRAM_BOT_TOKEN?.trim() && c.env.TELEGRAM_MEDIA_CHANNEL_ID?.trim()
-  );
-  const checks: Record<string, { status: string; detail: string }> = {
-    backend: { status: 'verified', detail: 'Authenticated API request reached the Worker' },
-    database: { status: 'unconfigured', detail: 'D1 binding is missing' },
-    firebase: { status: 'unconfigured', detail: 'Firebase project is missing' },
-    firestore: { status: 'unavailable', detail: 'No authorized Firestore probe is configured in the Worker' },
-    messaging: { status: 'unavailable', detail: 'FCM delivery is not tested by this read-only check' },
-    media: {
-      status: hasTelegramVault || hasR2 ? 'configured' : 'unavailable',
-      detail: hasTelegramVault
-        ? 'Telegram Media Vault (TELEGRAM_BOT_TOKEN and TELEGRAM_MEDIA_CHANNEL_ID) is configured; storage access is not tested'
-        : hasR2
-        ? 'Cloudflare R2 EMOJI_BUCKET is configured; Telegram Media Vault is unconfigured'
-        : 'Telegram Media Vault is unavailable: set TELEGRAM_BOT_TOKEN and TELEGRAM_MEDIA_CHANNEL_ID on the Worker',
-    },
-    r2: {
-      status: hasR2 ? 'configured' : 'unconfigured',
-      detail: hasR2
-        ? 'Cloudflare R2 EMOJI_BUCKET binding configured for emoji/sticker assets'
-        : 'R2 EMOJI_BUCKET not bound in wrangler.toml; Telegram Media Vault active',
-    },
-    ai: {
-      status: c.env.EVE_MCP_SECRET?.trim() ? 'configured' : 'retired',
-      detail: 'Server-side AI generation is retired; mock tests are generated via EVE Remote MCP (/mcp)',
-    },
-  };
-  if (c.env.DB) {
-    try {
-      const checksToRun = [
+  const refreshRaw = String(c.req.query('refresh') || '').trim().toLowerCase();
+  const forceRefresh = refreshRaw === '1' || refreshRaw === 'true';
+  const now = Date.now();
+
+  if (!forceRefresh && cachedHealthResponse && cachedHealthResponse.expiresAt > now) {
+    return c.json({
+      success: true,
+      data: cachedHealthResponse.payload.data,
+      deployment: { ...cachedHealthResponse.payload.deployment, cached: true },
+    });
+  }
+
+  let latestMigration: string | null = null;
+  let appliedMigrationsCount = 0;
+
+  const checkEntries = await Promise.allSettled([
+    // 1. Worker API
+    runTimedCheck(async () => ({
+      status: 'verified',
+      detail: 'Authenticated admin request reached Cloudflare Worker API',
+    })),
+
+    // 2. D1 Database + latest migration (preserves generation_jobs compatibility)
+    runTimedCheck(async () => {
+      if (!c.env.DB) {
+        return { status: 'unconfigured', detail: 'D1 binding is missing' };
+      }
+      const coreStmts = [
         c.env.DB.prepare('SELECT 1 AS ok'),
         c.env.DB.prepare('SELECT id FROM generation_jobs LIMIT 1'),
         c.env.DB.prepare('SELECT id FROM operation_events LIMIT 1'),
-        c.env.DB.prepare('SELECT questions_json, negative_marking_value, session_instance_id FROM attempt_sessions LIMIT 1'),
+        c.env.DB.prepare('SELECT id FROM admin_audit_log LIMIT 1'),
       ];
-      if (typeof c.env.DB.batch === 'function') {
-        await c.env.DB.batch(checksToRun);
-      } else {
-        await Promise.all(checksToRun.map((s) => s.first()));
+      try {
+        if (typeof c.env.DB.batch === 'function') {
+          await c.env.DB.batch(coreStmts);
+        } else {
+          await Promise.all(coreStmts.map((s) => s.first()));
+        }
+      } catch {
+        return { status: 'degraded', detail: 'D1 query or required schema check failed (generation_jobs / operation_events / admin_audit_log)' };
       }
-      checks.database = { status: 'verified', detail: 'D1 query and monitoring schema are available' };
-    } catch { checks.database = { status: 'degraded', detail: 'D1 query or required migration failed' }; }
-  }
-  if (c.env.FIREBASE_PROJECT_ID) {
-    try {
-      const response = await fetch('https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com', { signal: AbortSignal.timeout(5000) });
-      const body = await response.json() as { keys?: unknown[] };
-      checks.firebase = response.ok && Array.isArray(body.keys) && body.keys.length > 0
-        ? { status: 'verified', detail: 'Firebase Auth public signing keys are reachable; Firestore and FCM are not tested by this check' }
-        : { status: 'degraded', detail: 'Firebase Auth signing key check failed' };
-    } catch { checks.firebase = { status: 'unavailable', detail: 'Firebase Auth signing key check timed out or failed' }; }
-  }
-  let latestMigration: string | null = null;
-  let appliedMigrationsCount = 0;
-  let activeAiModel = 'mcp';
-  let activeAiThinkingLevel = 'medium';
-  if (c.env.DB) {
-    try {
-      const [latestRow, countRow] = await Promise.all([
-        c.env.DB.prepare('SELECT name, applied_at FROM d1_migrations ORDER BY id DESC LIMIT 1').first<{ name?: string; applied_at?: string }>(),
-        c.env.DB.prepare('SELECT COUNT(*) AS cnt FROM d1_migrations').first<{ cnt?: number }>(),
-      ]);
-      latestMigration = latestRow?.name ? String(latestRow.name) : null;
-      appliedMigrationsCount = Number(countRow?.cnt || 0);
-    } catch {
-      // d1_migrations may be absent in isolated synthetic test DBs
+      try {
+        const [latestRow, countRow] = await Promise.all([
+          c.env.DB.prepare('SELECT name FROM d1_migrations ORDER BY id DESC LIMIT 1').first<{ name?: string }>(),
+          c.env.DB.prepare('SELECT COUNT(*) AS cnt FROM d1_migrations').first<{ cnt?: number }>(),
+        ]);
+        latestMigration = latestRow?.name ? String(latestRow.name) : null;
+        appliedMigrationsCount = Number(countRow?.cnt || 0);
+      } catch {
+        // d1_migrations may be absent in isolated synthetic test DBs
+      }
+      const migSuffix = latestMigration
+        ? ` • latest migration: ${latestMigration} (${appliedMigrationsCount} applied)`
+        : '';
+      return {
+        status: 'verified',
+        detail: `D1 query, audit log, and generation_jobs schema verified${migSuffix}`,
+      };
+    }),
+
+    // 3. Firebase Auth JWKS reachability (5s timeout)
+    runTimedCheck(async () => {
+      if (!c.env.FIREBASE_PROJECT_ID) {
+        return { status: 'unconfigured', detail: 'FIREBASE_PROJECT_ID is not configured on Worker' };
+      }
+      const response = await fetch(
+        'https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com',
+        { signal: AbortSignal.timeout(HEALTH_EXTERNAL_TIMEOUT_MS) }
+      );
+      const body = (await response.json().catch(() => null)) as { keys?: unknown[] } | null;
+      if (response.ok && Array.isArray(body?.keys) && body.keys.length > 0) {
+        return {
+          status: 'verified',
+          detail: 'Firebase Auth public JWKS signing keys are reachable',
+        };
+      }
+      return {
+        status: 'degraded',
+        detail: `Firebase Auth JWKS returned HTTP ${response.status} or empty keys`,
+      };
+    }),
+
+    // 4. Telegram Media Vault configuration check
+    runTimedCheck(async () => {
+      const hasToken = Boolean(c.env.TELEGRAM_BOT_TOKEN?.trim());
+      const hasChannel = Boolean(c.env.TELEGRAM_MEDIA_CHANNEL_ID?.trim());
+      if (hasToken && hasChannel) {
+        return {
+          status: 'configured',
+          detail: 'Telegram Media Vault credentials are configured (storage upload/download is not probed on read-only check)',
+        };
+      }
+      return {
+        status: 'unconfigured',
+        detail: 'Set TELEGRAM_BOT_TOKEN and TELEGRAM_MEDIA_CHANNEL_ID on Worker to enable Media Vault',
+      };
+    }),
+
+    // 5. EVE Remote MCP availability/configuration
+    runTimedCheck(async () => {
+      const hasMcpSecret = Boolean(c.env.EVE_MCP_SECRET?.trim());
+      if (hasMcpSecret) {
+        return {
+          status: 'configured',
+          detail: 'EVE Remote MCP (/mcp) is enabled with secret configured (test generation runs via MCP)',
+        };
+      }
+      return {
+        status: 'unconfigured',
+        detail: 'EVE_MCP_SECRET is not configured on Worker',
+      };
+    }),
+
+    // 6. FCM service account OAuth token / config validation (not live device delivery)
+    runTimedCheck(async () => checkFcmAuthHealth(c.env, HEALTH_EXTERNAL_TIMEOUT_MS)),
+
+    // 7. Play Billing & Expiry Cron status from real D1 timestamps (no fake live Play ping)
+    runTimedCheck(async () => {
+      if (!c.env.DB) {
+        return { status: 'unconfigured', detail: 'D1 binding is missing' };
+      }
+      const hasPlaySa = Boolean(c.env.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON?.trim());
+      let lastVerifiedPlayAt: number | null = null;
+      let lastRtdnAt: number | null = null;
+      let lastCronAt: number | null = null;
+
+      try {
+        const playRow = await c.env.DB.prepare(
+          `SELECT MAX(created_at) AS ts FROM premium_entitlement_grants WHERE UPPER(source) LIKE 'PLAY%'`
+        ).first<{ ts?: number | null }>();
+        if (playRow?.ts) lastVerifiedPlayAt = Number(playRow.ts);
+      } catch { /* table may not exist in older synthetic DBs */ }
+
+      try {
+        const rtdnRow = await c.env.DB.prepare(
+          `SELECT MAX(created_at) AS ts FROM premium_payment_events WHERE UPPER(provider) LIKE '%PLAY%' OR UPPER(event_type) LIKE '%RTDN%'`
+        ).first<{ ts?: number | null }>();
+        if (rtdnRow?.ts) lastRtdnAt = Number(rtdnRow.ts);
+      } catch { /* optional table */ }
+
+      try {
+        const cronRow = await c.env.DB.prepare(
+          `SELECT MAX(sent_at) AS ts FROM premium_expiry_notifications`
+        ).first<{ ts?: number | null }>();
+        if (cronRow?.ts) lastCronAt = Number(cronRow.ts);
+      } catch { /* optional table */ }
+
+      const fmt = (ts: number | null) =>
+        ts && ts > 0 ? new Date(ts).toISOString().replace('T', ' ').slice(0, 16) + 'Z' : 'none yet';
+      const cronStale = lastCronAt !== null && Date.now() - lastCronAt > BILLING_CRON_STALE_MS;
+      const parts = [
+        `Play config: ${hasPlaySa ? 'configured' : 'missing'}`,
+        `last Play verify: ${fmt(lastVerifiedPlayAt)}`,
+        `last RTDN: ${fmt(lastRtdnAt)}`,
+        `last expiry cron note: ${fmt(lastCronAt)}${cronStale ? ' (stale >36h)' : ''}`,
+      ];
+      return {
+        status: !hasPlaySa ? 'unconfigured' : cronStale ? 'degraded' : 'configured',
+        detail: parts.join(' • ') + ' (DB timestamps only; no live Play API ping)',
+      };
+    }),
+  ]);
+
+  const keys = ['worker', 'database', 'firebase_auth', 'media_vault', 'mcp', 'fcm', 'billing_cron'] as const;
+  const checks: Record<string, HealthCheckEntry> = {};
+  const fallbackNow = Date.now();
+  keys.forEach((key, idx) => {
+    const settled = checkEntries[idx];
+    if (settled.status === 'fulfilled') {
+      checks[key] = settled.value;
+    } else {
+      checks[key] = {
+        status: 'unavailable',
+        latencyMs: 0,
+        checkedAt: fallbackNow,
+        detail: String(settled.reason || 'Health check failed').slice(0, 180),
+      };
     }
-    try {
-      const cfg = await readAppConfig(c.env.DB);
-      activeAiModel = (cfg.aiModel || '').trim() || 'mcp';
-      const rawThinking = String(cfg.aiThinkingLevel || 'medium').trim().toLowerCase();
-      activeAiThinkingLevel = isMinimalThinkingUnsupportedModel(activeAiModel) && rawThinking === 'minimal' ? 'low' : rawThinking;
-    } catch {
-      // Fall back to defaults when app_config row is absent
-    }
-  }
+  });
+
   const workerVersion = String(c.env.CF_VERSION_METADATA?.id || c.env.APP_VERSION || 'live').trim() || 'live';
   const deployment = {
     workerVersion,
     latestMigration,
     appliedMigrationsCount,
-    activeAiModel,
-    activeAiThinkingLevel,
-    checkedAt: Date.now(),
+    checkedAt: fallbackNow,
+    cached: false,
   };
+
+  // Never poison cache with degraded/unavailable checks on explicit refresh failure
+  const hasCoreFailure =
+    checks.database.status === 'unavailable' || checks.database.status === 'degraded';
+  if (!forceRefresh || !hasCoreFailure) {
+    cachedHealthResponse = {
+      expiresAt: fallbackNow + HEALTH_CACHE_TTL_MS,
+      payload: {
+        data: checks,
+        deployment: { workerVersion, latestMigration, appliedMigrationsCount, checkedAt: fallbackNow },
+      },
+    };
+  }
+
   return c.json({ success: true, data: checks, deployment });
 });
 

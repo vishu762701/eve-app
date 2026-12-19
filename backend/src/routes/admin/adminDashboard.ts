@@ -9,6 +9,7 @@ import { ExamRow, QuestionRow } from "../../types";
 import { recordAdminAction } from "../../util/auditLog";
 import { normalizeLeaderboardTheme, readAppConfig } from "../../util/appConfig";
 import { getReadDb } from "../../util/d1Session";
+import { maskPhoneNumber } from "../../util/studentProfile";
 import { AdminAppEnv, adminError } from "./common";
 import { loadExamGroupedCounts } from "../exams";
 import { resolveCanonicalMarkingRules, safeStoredCutoffs } from "../../util/examScoring";
@@ -874,7 +875,7 @@ adminDashboardRoutes.get("/export/exams", requirePermission("export_data"), asyn
 
 function escapeCsvCell(value: unknown): string {
   let str = value === null || value === undefined ? "" : String(value);
-  if (/^[=+\-@\t\r]/.test(str)) {
+  if (/^\s*[=+\-@\t\r]/.test(str)) {
     str = `'${str}`;
   }
   if (/[",\r\n]/.test(str)) {
@@ -1058,7 +1059,7 @@ adminDashboardRoutes.get("/export/csv", requirePermission("export_data"), async 
   const type = String(c.req.query("type") || "").trim().toLowerCase();
   const db = c.env.DB;
   const user = c.get("user");
-  const EXPORT_LIMIT = 2000;
+  const EXPORT_LIMIT = 5000;
 
   if (!["students", "attempts", "questions"].includes(type)) {
     return adminError(c, 400, "INVALID_EXPORT_TYPE", "Export type must be 'students', 'attempts', or 'questions'");
@@ -1070,9 +1071,13 @@ adminDashboardRoutes.get("/export/csv", requirePermission("export_data"), async 
   const filename = `eve_${type}_${stamp}.csv`;
 
   if (type === "students") {
+    const perms = await getAdminPermissions(db, user?.email, c.env);
+    if (!perms?.isOwner) {
+      return adminError(c, 403, "OWNER_ONLY", "Only the Owner can export student PII CSV");
+    }
     const { results } = await db
       .prepare(
-        `SELECT id, display_name, email, username, category, disabled, last_active, created_at
+        `SELECT id, display_name, email, username, phone, category, disabled, last_active, created_at
          FROM users ORDER BY created_at DESC LIMIT ?`
       )
       .bind(EXPORT_LIMIT)
@@ -1080,12 +1085,13 @@ adminDashboardRoutes.get("/export/csv", requirePermission("export_data"), async 
     const rows = results || [];
     rowCount = rows.length;
     csv = formatCsvTable(
-      ["User ID", "Display Name", "Email", "Username", "Category", "Disabled", "Last Active EpochMs", "Created EpochMs"],
+      ["User ID", "Display Name", "Email", "Username", "Masked Phone", "Category", "Disabled", "Last Active EpochMs", "Created EpochMs"],
       rows.map((u) => [
         u.id || "",
         u.display_name || "",
         u.email || "",
         u.username || "",
+        maskPhoneNumber(u.phone).maskedPhone,
         u.category || "General",
         Boolean(u.disabled) ? "true" : "false",
         u.last_active || 0,

@@ -89,10 +89,10 @@ test("Recent Actions: cursor pagination with limit and before cursor", async () 
   assert.equal(json1.hasMore, true);
   assert.equal(json1.data[0].id, "log_5");
   assert.equal(json1.data[1].id, "log_4");
-  assert.equal(json1.nextCursor, baseTs + 4000);
+  assert.equal(json1.nextCursor, `${baseTs + 4000}:log_4`);
 
-  // 2. Fetch second page using before=nextCursor
-  const res2 = await app.request(`http://localhost/api/admin/audit-log?limit=2&before=${json1.nextCursor}`);
+  // 2. Fetch second page using composite cursor
+  const res2 = await app.request(`http://localhost/api/admin/audit-log?limit=2&cursor=${encodeURIComponent(json1.nextCursor)}`);
   assert.equal(res2.status, 200);
   const json2 = await res2.json();
   assert.equal(json2.success, true);
@@ -100,10 +100,10 @@ test("Recent Actions: cursor pagination with limit and before cursor", async () 
   assert.equal(json2.hasMore, true);
   assert.equal(json2.data[0].id, "log_3");
   assert.equal(json2.data[1].id, "log_2");
-  assert.equal(json2.nextCursor, baseTs + 2000);
+  assert.equal(json2.nextCursor, `${baseTs + 2000}:log_2`);
 
   // 3. Fetch final page
-  const res3 = await app.request(`http://localhost/api/admin/audit-log?limit=2&before=${json2.nextCursor}`);
+  const res3 = await app.request(`http://localhost/api/admin/audit-log?limit=2&cursor=${encodeURIComponent(json2.nextCursor)}`);
   assert.equal(res3.status, 200);
   const json3 = await res3.json();
   assert.equal(json3.success, true);

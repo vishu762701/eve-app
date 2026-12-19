@@ -160,6 +160,46 @@ async function getFcmAccessToken(
   return tokenJson.access_token;
 }
 
+export async function checkFcmAuthHealth(
+  env: Env,
+  timeoutMs: number = 5000
+): Promise<{ status: "verified" | "configured" | "unconfigured" | "degraded"; detail: string }> {
+  const raw = env.FCM_SERVICE_ACCOUNT_JSON;
+  if (!raw || typeof raw !== "string" || !raw.trim()) {
+    return {
+      status: "unconfigured",
+      detail: "FCM_SERVICE_ACCOUNT_JSON is not set; auth/config check only (not live device delivery).",
+    };
+  }
+  const sa = parseServiceAccount(raw);
+  if (!sa) {
+    return {
+      status: "degraded",
+      detail: "FCM_SERVICE_ACCOUNT_JSON is malformed or missing required fields (project_id, client_email, private_key).",
+    };
+  }
+  const timedFetch: typeof fetch = (input, init) =>
+    fetch(input, { ...(init || {}), signal: AbortSignal.timeout(timeoutMs) });
+  try {
+    const token = await getFcmAccessToken(sa, timedFetch);
+    if (token) {
+      return {
+        status: "verified",
+        detail: `FCM OAuth token verified for project ${sa.project_id} (auth/config only; live device delivery is not tested).`,
+      };
+    }
+    return {
+      status: "degraded",
+      detail: `FCM service account parsed for ${sa.project_id}, but OAuth token exchange failed (auth/config check only).`,
+    };
+  } catch {
+    return {
+      status: "degraded",
+      detail: `FCM service account parsed for ${sa.project_id}, but OAuth token check timed out or failed.`,
+    };
+  }
+}
+
 export function buildPushPreviewText(text: string, mediaType?: string): string {
   const trimmed = String(text || "").trim();
   if (trimmed) {

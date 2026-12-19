@@ -131,7 +131,7 @@ test("prepareAdminAuditLog and recordAdminAction insert valid audit records with
   assert.equal(JSON.parse(row.metadata).key, "value");
 });
 
-test("POST /api/admin/audit-log creates client audit record and ignores forged email/source", async () => {
+test("POST /api/admin/audit-log is locked down with 403 CLIENT_AUDIT_DISABLED", async () => {
   const { sqlite, d1 } = isolatedD1();
   const legitimateAdmin = {
     uid: "legit_admin_uid",
@@ -141,63 +141,35 @@ test("POST /api/admin/audit-log creates client audit record and ignores forged e
 
   const app = createTestApp(d1, legitimateAdmin);
 
-  // Attempt to forge adminEmail and set source to server in body
   const res = await app.request("http://localhost/api/admin/audit-log", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       actionType: "EXAM_DATA_EXPORTED",
-      description: "Exported backup of 5 exams",
-      adminEmail: "victim@eve.app", // FORGED
-      source: "server", // FORGED
+      description: "Attempted fake client entry",
     }),
   });
 
-  assert.equal(res.status, 201);
+  assert.equal(res.status, 403);
   const json = await res.json();
-  assert.equal(json.success, true);
-  assert.ok(json.data.id);
-
-  const row = sqlite.prepare("SELECT * FROM admin_audit_log WHERE id = ?").get(json.data.id);
-  assert.ok(row);
-  assert.equal(row.action_type, "EXAM_DATA_EXPORTED");
-  assert.equal(row.description, "Exported backup of 5 exams");
-  // Identity MUST come from verified token, not forged body
-  assert.equal(row.admin_email, "legit@eve.app");
-  assert.equal(row.actor_uid, "legit_admin_uid");
-  assert.equal(row.source, "client");
+  assert.equal(json.success, false);
+  assert.equal(json.code, "CLIENT_AUDIT_DISABLED");
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM admin_audit_log").get().c, 0);
 });
 
-test("POST /api/admin/audit-log validates actionType format", async () => {
-  const { d1 } = isolatedD1();
-  const legitimateAdmin = {
-    uid: "admin_uid",
-    email: "admin@eve.app",
-    isAdmin: true,
-  };
+test("DELETE /api/admin/audit-log is permanently removed (404)", async () => {
+  const { sqlite, d1 } = isolatedD1();
+  const ownerEmail = "pronlike9@gmail.com";
+  sqlite.prepare("INSERT OR IGNORE INTO admins (email, created_at) VALUES (?, ?)").run(ownerEmail, 1000);
+  sqlite.prepare(
+    `INSERT INTO admin_audit_log (id, action_type, description, admin_email, timestamp, source)
+     VALUES ('keep_1', 'EXAM_CREATED', 'Immutable entry', ?, 1001, 'server')`
+  ).run(ownerEmail);
 
-  const app = createTestApp(d1, legitimateAdmin);
-
-  // Lowercase actionType
-  const resBad = await app.request("http://localhost/api/admin/audit-log", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      actionType: "invalid_action_name",
-      description: "Should fail validation",
-    }),
-  });
-  assert.equal(resBad.status, 400);
-
-  // Missing actionType
-  const resMissing = await app.request("http://localhost/api/admin/audit-log", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      description: "Missing action type",
-    }),
-  });
-  assert.equal(resMissing.status, 400);
+  const ownerApp = createTestApp(d1, { uid: "u_owner", email: ownerEmail, isAdmin: true });
+  const delRes = await ownerApp.request("http://localhost/api/admin/audit-log", { method: "DELETE" });
+  assert.equal(delRes.status, 404);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM admin_audit_log").get().c, 1);
 });
 
 test("GET /api/admin/audit-log returns records with actorUid and metadata", async () => {
@@ -286,48 +258,5 @@ test("oversized sanitized audit metadata is valid bounded JSON", () => {
   assert.ok(result.length <= 2048);
   const parsed = JSON.parse(result);
   assert.ok(Object.keys(parsed).length > 0);
-  assert.ok(Object.keys(parsed).length < 40);
-});
-
-test("DELETE /api/admin/audit-log enforces Owner-only access and supports category clear", async () => {
-  const { sqlite, d1 } = isolatedD1();
-  const ownerEmail = "pronlike9@gmail.com";
-  sqlite.prepare("INSERT OR IGNORE INTO admins (email, created_at) VALUES (?, ?)").run(ownerEmail, 1000);
-
-  const seedRow = (id, actionType, ts) => {
-    sqlite.prepare(
-      `INSERT INTO admin_audit_log (id, action_type, description, admin_email, timestamp, source)
-       VALUES (?, ?, ?, ?, ?, 'server')`
-    ).run(id, actionType, `Desc ${id}`, ownerEmail, ts);
-  };
-  seedRow("a1", "EXAM_CREATED", 1001);
-  seedRow("a2", "POLL_CREATED", 1002);
-  seedRow("a3", "USER_STATUS_TOGGLED", 1003);
-  seedRow("a4", "CONFIG_UPDATED", 1004);
-
-  // Non-owner admin with view_analytics_logs is rejected with 403
-  const nonOwnerApp = createTestApp(d1, { uid: "u_non_owner", email: "admin@eve.app", isAdmin: true });
-  const deniedRes = await nonOwnerApp.request("http://localhost/api/admin/audit-log", { method: "DELETE" });
-  assert.equal(deniedRes.status, 403);
-  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM admin_audit_log").get().c, 4);
-
-  // Owner can clear a single category -> leaves immutable AUDIT_LOG_CLEARED sentinel
-  const ownerApp = createTestApp(d1, { uid: "u_owner", email: ownerEmail, isAdmin: true });
-  const catRes = await ownerApp.request("http://localhost/api/admin/audit-log?category=exams", { method: "DELETE" });
-  assert.equal(catRes.status, 200);
-  const catJson = await catRes.json();
-  assert.equal(catJson.success, true);
-  assert.equal(catJson.deletedCount, 1);
-  // 3 remaining non-sentinel rows + 1 AUDIT_LOG_CLEARED sentinel
-  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM admin_audit_log").get().c, 4);
-  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM admin_audit_log WHERE action_type = 'AUDIT_LOG_CLEARED'").get().c, 1);
-
-  // Owner can clear all remaining non-sentinel entries -> sentinel entries are preserved and a new sentinel is recorded
-  const allRes = await ownerApp.request("http://localhost/api/admin/audit-log", { method: "DELETE" });
-  assert.equal(allRes.status, 200);
-  const allJson = await allRes.json();
-  assert.equal(allJson.success, true);
-  assert.equal(allJson.deletedCount, 3);
-  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM admin_audit_log WHERE action_type != 'AUDIT_LOG_CLEARED'").get().c, 0);
-  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM admin_audit_log WHERE action_type = 'AUDIT_LOG_CLEARED'").get().c, 2);
+  assert.equal(Object.keys(parsed).length < 40, true);
 });

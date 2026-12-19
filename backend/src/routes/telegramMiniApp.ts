@@ -29,7 +29,6 @@ import {
 } from "../util/appConfig";
 import {
   AUDIT_CATEGORY_PREDICATES,
-  clearAuditLogWithSentinel,
   prepareAdminAuditLog,
   runBatch,
 } from "../util/auditLog";
@@ -2113,39 +2112,6 @@ telegramMiniAppApi.get("/audit-log", async (c) => {
       adminEmail: r.admin_email,
       timestamp: r.timestamp,
     })),
-  });
-});
-
-telegramMiniAppApi.delete("/audit-log", async (c) => {
-  const db = c.env.DB;
-  const user = c.get("user");
-  const body = await c.req.json().catch(() => ({} as Record<string, unknown>));
-  const result = await clearAuditLogWithSentinel(db, user, {
-    category: String(c.req.query("category") || "all"),
-    typesRaw: c.req.query("types") || "",
-    olderThanDaysRaw:
-      c.req.query("olderThanDays") ??
-      (body && typeof body === "object" ? (body as any).olderThanDays : undefined),
-    reason:
-      c.req.query("reason") ??
-      (body && typeof body === "object" && typeof (body as any).reason === "string"
-        ? (body as any).reason
-        : "miniapp_clear"),
-  });
-  if (!result.ok) {
-    return c.json(
-      { success: false, ...(result.code ? { code: result.code } : {}), error: result.error || "Invalid request" },
-      result.status || 400
-    );
-  }
-  return c.json({
-    success: true,
-    deletedCount: result.deletedCount || 0,
-    data: {
-      deletedCount: result.deletedCount || 0,
-      sentinelId: result.sentinelId,
-      sentinelActionType: "AUDIT_LOG_CLEARED",
-    },
   });
 });
 
