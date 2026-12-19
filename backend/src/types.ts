@@ -23,8 +23,12 @@ export interface Env {
   STUDENT_JWT_SECRET?: string;       // Optional dedicated secret for Worker-signed HS256 student JWTs
   OWNER_EMAILS?: string;             // Comma-separated Owner email addresses (Worker secret/var)
   FCM_SERVICE_ACCOUNT_JSON?: string; // Optional Firebase Service Account JSON for FCM HTTP v1 push
-  GEMINI_API_KEY?: string;           // Optional Worker secret for Admin AI Copilot (never exposed to Android)
-  GEMINI_MODEL?: string;             // Optional Gemini model override (default: gemini-2.5-flash)
+  GEMINI_API_KEY?: string;           // Legacy optional fallback Worker secret (never exposed to Android)
+  GEMINI_API_KEY_1?: string;         // Primary Admin AI Copilot Gemini key slot (priority 1)
+  GEMINI_API_KEY_2?: string;         // Admin AI Copilot Gemini key slot (priority 2)
+  GEMINI_API_KEY_3?: string;         // Admin AI Copilot Gemini key slot (priority 3)
+  GEMINI_API_KEY_4?: string;         // Admin AI Copilot Gemini key slot (priority 4)
+  GEMINI_MODEL?: string;             // Optional Gemini model override (prepended to highest-free-model ladder)
   GEMINI_DAILY_CAP?: string;         // Optional global daily Admin AI Copilot call cap (default: 150)
   CF_VERSION_METADATA?: { id?: string; tag?: string; timestamp?: string };
   APP_VERSION?: string;

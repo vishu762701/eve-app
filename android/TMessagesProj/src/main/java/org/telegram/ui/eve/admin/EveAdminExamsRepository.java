@@ -257,6 +257,27 @@ public final class EveAdminExamsRepository {
     }
 
     /**
+     * Pack 8C: Fast live online exam suggestions for the New Exam autocomplete field.
+     * Uses D1 cache + 60/hr suggest budget on the Worker and never mutates D1 exams.
+     */
+    public EveAdminModels.AiExamSuggestResult suggestExamsWithAi(
+            String token,
+            String query) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("query", query != null ? query.trim() : "");
+        } catch (JSONException ignored) {
+        }
+        JSONObject root = core.client.postJsonRootWithTimeout(
+                "/api/admin/ai/exam-suggest",
+                token,
+                payload,
+                20_000);
+        JSONObject data = root != null ? root.optJSONObject("data") : null;
+        return EveAdminModels.AiExamSuggestResult.fromJson(data);
+    }
+
+    /**
      * Pack 8A: Server-side Admin AI Copilot exam lookup (search | url | pdf).
      * Never mutates `exams` on the server; admin explicitly reviews & applies to the editor form.
      */

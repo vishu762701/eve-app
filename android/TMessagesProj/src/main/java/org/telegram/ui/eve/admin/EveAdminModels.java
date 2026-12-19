@@ -2039,6 +2039,216 @@ public final class EveAdminModels {
         }
     }
 
+    /** Pack 8C: Lightweight live online exam suggestion item returned by /api/admin/ai/exam-suggest. */
+    public static final class AiExamSuggestionItem {
+        public final String officialName;
+        public final String conductingBoard;
+        public final String category;
+        public final boolean isBundle;
+        public final String shortMeta;
+        public final String verificationStatus;
+        public final boolean isVerified;
+        public final int questionCount;
+        public final double totalMarks;
+        public final int timeLimitMinutes;
+        public final String marksPerQuestion;
+        public final String negativeMarkFraction;
+        public final String officialWebsiteUrl;
+        public final int officialYear;
+        public final boolean advisoryFifthOptionSuggested;
+        public final String advisoryFifthOptionReason;
+        public final List<String> sourceUrls;
+
+        public AiExamSuggestionItem(
+                String officialName,
+                String conductingBoard,
+                String category,
+                int questionCount,
+                double totalMarks,
+                int timeLimitMinutes,
+                String marksPerQuestion,
+                String negativeMarkFraction,
+                String officialWebsiteUrl,
+                int officialYear,
+                boolean isBundle,
+                boolean advisoryFifthOptionSuggested,
+                String advisoryFifthOptionReason,
+                @Nullable List<String> sourceUrls) {
+            this(officialName, conductingBoard, category, questionCount, totalMarks, timeLimitMinutes,
+                    marksPerQuestion, negativeMarkFraction, officialWebsiteUrl, officialYear,
+                    isBundle, "", "unverified", advisoryFifthOptionSuggested, advisoryFifthOptionReason, sourceUrls);
+        }
+
+        public AiExamSuggestionItem(
+                String officialName,
+                String conductingBoard,
+                String category,
+                int questionCount,
+                double totalMarks,
+                int timeLimitMinutes,
+                String marksPerQuestion,
+                String negativeMarkFraction,
+                String officialWebsiteUrl,
+                int officialYear,
+                boolean isBundle,
+                @Nullable String shortMeta,
+                @Nullable String verificationStatus,
+                boolean advisoryFifthOptionSuggested,
+                String advisoryFifthOptionReason,
+                @Nullable List<String> sourceUrls) {
+            this.officialName = officialName != null ? officialName.trim() : "";
+            this.conductingBoard = conductingBoard != null ? conductingBoard.trim() : "";
+            this.category = category != null && !category.trim().isEmpty() ? category.trim() : "General";
+            this.isBundle = isBundle;
+            this.shortMeta = shortMeta != null ? shortMeta.trim() : "";
+            String ver = verificationStatus != null ? verificationStatus.trim().toLowerCase(Locale.US) : "unverified";
+            this.verificationStatus = "verified".equals(ver) ? "verified" : "unverified";
+            this.isVerified = "verified".equals(this.verificationStatus);
+            this.questionCount = Math.max(0, questionCount);
+            this.totalMarks = totalMarks > 0.0 ? totalMarks : 0.0;
+            this.timeLimitMinutes = Math.max(0, timeLimitMinutes);
+            this.marksPerQuestion = marksPerQuestion != null ? marksPerQuestion.trim() : "";
+            this.negativeMarkFraction = negativeMarkFraction != null ? negativeMarkFraction.trim() : "";
+            this.officialWebsiteUrl = officialWebsiteUrl != null ? officialWebsiteUrl.trim() : "";
+            this.officialYear = Math.max(0, officialYear);
+            this.advisoryFifthOptionSuggested = advisoryFifthOptionSuggested;
+            this.advisoryFifthOptionReason = advisoryFifthOptionReason != null ? advisoryFifthOptionReason.trim() : "";
+            this.sourceUrls = sourceUrls != null
+                    ? Collections.unmodifiableList(new ArrayList<>(sourceUrls))
+                    : Collections.emptyList();
+        }
+
+        public boolean hasCorePattern() {
+            return questionCount > 0 && totalMarks > 0.0 && timeLimitMinutes > 0;
+        }
+
+        public String formatCompactSubtitle() {
+            StringBuilder sb = new StringBuilder();
+            if (!conductingBoard.isEmpty()) {
+                sb.append(conductingBoard);
+            }
+            if (!shortMeta.isEmpty()) {
+                if (sb.length() > 0) sb.append(" \u2022 ");
+                sb.append(shortMeta);
+                return sb.toString();
+            }
+            if (!category.isEmpty()) {
+                if (sb.length() > 0) sb.append(" \u2022 ");
+                sb.append(category);
+            }
+            if (questionCount > 0) {
+                if (sb.length() > 0) sb.append(" \u2022 ");
+                sb.append(questionCount).append(" Qs");
+            }
+            if (totalMarks > 0.0) {
+                if (sb.length() > 0) sb.append(" \u2022 ");
+                sb.append(MarkingRules.formatCompactNumber(totalMarks)).append("m");
+            }
+            if (timeLimitMinutes > 0) {
+                if (sb.length() > 0) sb.append(" \u2022 ");
+                sb.append(timeLimitMinutes).append(" min");
+            }
+            if (!negativeMarkFraction.isEmpty()) {
+                if (sb.length() > 0) sb.append(" \u2022 ");
+                sb.append("0".equals(negativeMarkFraction) ? "No neg" : ("-" + negativeMarkFraction));
+            }
+            return sb.toString();
+        }
+
+        public static AiExamSuggestionItem fromJson(@Nullable JSONObject o) {
+            if (o == null) {
+                return new AiExamSuggestionItem("", "", "General", 0, 0.0, 0, "", "", "", 0, false, "", "unverified", false, "", null);
+            }
+            int qs = o.isNull("questionCount") ? 0 : Math.max(0, o.optInt("questionCount", 0));
+            double marks = o.isNull("totalMarks") ? 0.0 : o.optDouble("totalMarks", 0.0);
+            if (Double.isNaN(marks) || Double.isInfinite(marks) || marks < 0.0) marks = 0.0;
+            int mins = o.isNull("timeLimitMinutes") ? 0 : Math.max(0, o.optInt("timeLimitMinutes", 0));
+            int year = o.isNull("officialYear") ? 0 : Math.max(0, o.optInt("officialYear", 0));
+            JSONObject adv = o.optJSONObject("advisoryFifthOption");
+            boolean advSuggested = adv != null && adv.optBoolean("suggested", false);
+            String advReason = adv != null ? EveAdminSystemModels.clean(adv, "reason", "") : "";
+            List<String> urls = new ArrayList<>();
+            JSONArray urlArr = o.optJSONArray("sourceUrls");
+            if (urlArr != null) {
+                for (int i = 0; i < urlArr.length(); i++) {
+                    String u = urlArr.optString(i, "").trim();
+                    if (!u.isEmpty()) urls.add(u);
+                }
+            }
+            return new AiExamSuggestionItem(
+                    EveAdminSystemModels.clean(o, "officialName", ""),
+                    EveAdminSystemModels.clean(o, "conductingBoard", ""),
+                    EveAdminSystemModels.clean(o, "category", "General"),
+                    qs, marks, mins,
+                    EveAdminSystemModels.clean(o, "marksPerQuestion", ""),
+                    EveAdminSystemModels.clean(o, "negativeMarkFraction", ""),
+                    EveAdminSystemModels.clean(o, "officialWebsiteUrl", ""),
+                    year,
+                    o.optBoolean("isBundle", false),
+                    EveAdminSystemModels.clean(o, "shortMeta", ""),
+                    EveAdminSystemModels.clean(o, "verificationStatus", "unverified"),
+                    advSuggested,
+                    advReason,
+                    urls);
+        }
+    }
+
+    /** Pack 8C: Response envelope for /api/admin/ai/exam-suggest. */
+    public static final class AiExamSuggestResult {
+        public final String query;
+        public final List<AiExamSuggestionItem> suggestions;
+        public final boolean grounded;
+        public final String modelUsed;
+        public final String keySlot;
+        public final boolean cached;
+        public final long fetchedAt;
+
+        public AiExamSuggestResult(
+                String query,
+                @Nullable List<AiExamSuggestionItem> suggestions,
+                boolean grounded,
+                String modelUsed,
+                String keySlot,
+                boolean cached,
+                long fetchedAt) {
+            this.query = query != null ? query.trim() : "";
+            this.suggestions = suggestions != null
+                    ? Collections.unmodifiableList(new ArrayList<>(suggestions))
+                    : Collections.emptyList();
+            this.grounded = grounded;
+            this.modelUsed = modelUsed != null ? modelUsed.trim() : "";
+            this.keySlot = keySlot != null ? keySlot.trim() : "";
+            this.cached = cached;
+            this.fetchedAt = fetchedAt;
+        }
+
+        public static AiExamSuggestResult fromJson(@Nullable JSONObject o) {
+            if (o == null) {
+                return new AiExamSuggestResult("", null, false, "", "", false, 0L);
+            }
+            List<AiExamSuggestionItem> list = new ArrayList<>();
+            JSONArray arr = o.optJSONArray("suggestions");
+            if (arr != null) {
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject itemObj = arr.optJSONObject(i);
+                    if (itemObj == null) continue;
+                    AiExamSuggestionItem item = AiExamSuggestionItem.fromJson(itemObj);
+                    if (!item.officialName.isEmpty()) {
+                        list.add(item);
+                    }
+                }
+            }
+            return new AiExamSuggestResult(
+                    EveAdminSystemModels.clean(o, "query", ""),
+                    list,
+                    o.optBoolean("grounded", false),
+                    EveAdminSystemModels.clean(o, "modelUsed", ""),
+                    EveAdminSystemModels.clean(o, "keySlot", ""),
+                    o.optBoolean("cached", false),
+                    o.optLong("fetchedAt", 0L));
+        }
+    }
+
     public static final class AdminGeneratedTestItem {
         public final String id;
         public final String examId;

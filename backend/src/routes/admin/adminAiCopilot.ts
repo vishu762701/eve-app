@@ -11,6 +11,7 @@ import {
   CopilotError,
   MAX_PDF_BYTES,
   runAdminExamLookup,
+  runAdminExamSuggest,
 } from "../../services/adminAiCopilot";
 import {
   applySyllabusTopicsUpsert,
@@ -73,6 +74,19 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
       return adminError(c, 401, "AUTH_REQUIRED", "Authentication required.");
     }
     await next();
+  });
+
+  // Pack 8C: POST /api/admin/ai/exam-suggest (Fast Live Online Autocomplete, Preview Only)
+  router.post("/exam-suggest", requirePermission("manage_exams"), async (c) => {
+    const parsed = await readBoundedJsonBody(c);
+    if (!parsed.ok) return parsed.response;
+    try {
+      const result = await runAdminExamSuggest(c.env.DB, c.env, c.get("user"), parsed.body, deps);
+      c.header("Cache-Control", "no-store");
+      return c.json({ success: true, data: result });
+    } catch (err: any) {
+      return handleCopilotRouteError(c, err, "Exam suggestions");
+    }
   });
 
   // Pack 8A: POST /api/admin/ai/exam-lookup (Preview Only)

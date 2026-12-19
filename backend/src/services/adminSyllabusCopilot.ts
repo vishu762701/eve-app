@@ -11,13 +11,14 @@ import { AuthUser, Env, ExamRow, ExamTopicRow } from "../types";
 import { prepareAdminAuditLog, recordAdminAction, runBatch } from "../util/auditLog";
 import { getTableColumns } from "../util/avatarMedia";
 import {
-  callGeminiApi,
   CopilotDeps,
   CopilotError,
   enforceQuotaOrThrow,
+  executeGeminiWithFailover,
   extractGeminiText,
   extractGroundingUrls,
   fetchOfficialUrlSafe,
+  GeminiKeySlot,
   isAllowlistedOfficialUrl,
   isGroundingUnavailableResponse,
   isSchemaPlusGroundingUnsupported,
@@ -28,6 +29,7 @@ import {
   PROMPT_VERSION,
   readGenericCacheEntry,
   recordUsageRow,
+  resolveGeminiKeys,
   resolveModelName,
   sanitizeDisplayUrl,
   sha256Hex,
@@ -68,6 +70,7 @@ export interface SyllabusFetchPreviewResult {
   groundingUnavailable?: boolean;
   message?: string;
   modelUsed: string;
+  keySlot?: GeminiKeySlot;
   promptVersion: string;
   cached: boolean;
   fetchedAt: number;
@@ -110,6 +113,7 @@ export interface SyllabusTopicsPreviewResult {
   sourceUrls: string[];
   scannedOrGarbled: boolean;
   modelUsed: string;
+  keySlot?: GeminiKeySlot;
   promptVersion: string;
   cached: boolean;
   fetchedAt: number;
@@ -429,31 +433,30 @@ function fileNameFromUrl(urlStr: string): string {
 }
 
 async function resolveSyllabusUrlWithGrounding(
-  apiKey: string,
-  model: string,
+  env: Env,
+  nowMs: number,
   examName: string,
   fetchImpl: typeof fetch
-): Promise<{ ok: true; url: string; groundingUrls: string[] } | { ok: false; groundingUnavailable: boolean }> {
+): Promise<
+  | { ok: true; url: string; groundingUrls: string[]; modelUsed: string; keySlot: GeminiKeySlot }
+  | { ok: false; groundingUnavailable: boolean; modelUsed: string; keySlot: GeminiKeySlot }
+> {
   const prompt = `Find the latest OFFICIAL board syllabus PDF URL or official syllabus webpage URL for the Indian competitive exam below (prefer .gov.in, .nic.in, .ac.in, .edu.in, ibps.in, sbi.co.in, rbi.org.in). Return one short line with the official URL.\n<<<UNTRUSTED_OFFICIAL_DOCUMENT_DATA>>>\n${examName}\n<<<END_UNTRUSTED_OFFICIAL_DOCUMENT_DATA>>>`;
 
-  const res = await callGeminiApi(
-    apiKey,
-    model,
-    {
+  const res = await executeGeminiWithFailover({
+    env,
+    fetchImpl,
+    nowMs,
+    errorLabel: "Gemini syllabus search",
+    payload: {
       contents: [{ role: "user", parts: [{ text: prompt }] }],
       tools: [{ google_search: {} }],
       generationConfig: { temperature: 0.1 },
     },
-    fetchImpl
-  );
+    shouldInterceptError: (status, bodyText) => isGroundingUnavailableResponse(status, bodyText),
+  });
   if (!res.ok) {
-    if (isGroundingUnavailableResponse(res.status, res.bodyText)) {
-      return { ok: false, groundingUnavailable: true };
-    }
-    if (res.status === 429) {
-      throw new CopilotError(429, "AI_PROVIDER_RATE_LIMIT", "Gemini API rate limit reached. Please retry shortly.");
-    }
-    throw new CopilotError(502, "AI_PROVIDER_ERROR", `Gemini syllabus search failed (HTTP ${res.status}).`);
+    return { ok: false, groundingUnavailable: true, modelUsed: res.modelUsed, keySlot: res.keySlot };
   }
 
   // Never trust raw model-invented URLs — strictly pick from groundingMetadata!
@@ -462,20 +465,26 @@ async function resolveSyllabusUrlWithGrounding(
     .filter((u) => u && isAllowlistedOfficialUrl(u));
 
   if (groundedUrls.length === 0) {
-    return { ok: false, groundingUnavailable: false };
+    return { ok: false, groundingUnavailable: false, modelUsed: res.modelUsed, keySlot: res.keySlot };
   }
   // Prefer direct PDF URL if present in grounding results
   const pdfFirst = groundedUrls.find((u) => u.toLowerCase().includes(".pdf"));
-  return { ok: true, url: pdfFirst || groundedUrls[0], groundingUrls: groundedUrls };
+  return {
+    ok: true,
+    url: pdfFirst || groundedUrls[0],
+    groundingUrls: groundedUrls,
+    modelUsed: res.modelUsed,
+    keySlot: res.keySlot,
+  };
 }
 
 async function extractSyllabusStructureWithGemini(
-  apiKey: string,
-  model: string,
+  env: Env,
+  nowMs: number,
   examName: string,
   doc: { kind: "pdf"; pdfBase64: string; label: string } | { kind: "html"; text: string; label: string },
   fetchImpl: typeof fetch
-): Promise<z.infer<typeof rawSyllabusExtractSchema>> {
+): Promise<{ data: z.infer<typeof rawSyllabusExtractSchema>; modelUsed: string; keySlot: GeminiKeySlot }> {
   const parts: any[] = [];
   if (doc.kind === "pdf") {
     parts.push({
@@ -488,19 +497,17 @@ async function extractSyllabusStructureWithGemini(
     });
   }
 
-  const res = await callGeminiApi(
-    apiKey,
-    model,
-    {
+  const res = await executeGeminiWithFailover({
+    env,
+    fetchImpl,
+    nowMs,
+    errorLabel: "Gemini syllabus extraction",
+    payload: {
       contents: [{ role: "user", parts }],
       generationConfig: { temperature: 0.1, responseMimeType: "application/json" },
     },
-    fetchImpl
-  );
+  });
   if (!res.ok) {
-    if (res.status === 429) {
-      throw new CopilotError(429, "AI_PROVIDER_RATE_LIMIT", "Gemini API rate limit reached. Please retry shortly.");
-    }
     throw new CopilotError(502, "AI_PROVIDER_ERROR", `Gemini syllabus extraction failed (HTTP ${res.status}).`);
   }
   const parsed = parseJsonObjectFromModelText(extractGeminiText(res.data));
@@ -508,7 +515,7 @@ async function extractSyllabusStructureWithGemini(
   if (!checked.success) {
     throw new CopilotError(502, "AI_INVALID_OUTPUT", "AI returned an invalid syllabus structure.");
   }
-  return checked.data;
+  return { data: checked.data, modelUsed: res.modelUsed, keySlot: res.keySlot };
 }
 
 // ---------- 1. POST /api/admin/ai/syllabus-fetch (Preview Only) ----------
@@ -538,6 +545,8 @@ export async function runSyllabusFetchPreview(
 
   let auditStatus = "error";
   let auditCached = false;
+  let auditModel = model;
+  let auditKeySlot: GeminiKeySlot | null = null;
   let auditErrorCode = "";
 
   try {
@@ -575,9 +584,8 @@ export async function runSyllabusFetchPreview(
 
     await enforceQuotaOrThrow(db, env, adminEmail, nowMs);
 
-    const apiKey = String(env.GEMINI_API_KEY || "").trim();
-    if (!apiKey) {
-      throw new CopilotError(503, "AI_NOT_CONFIGURED", "Admin AI Copilot is not configured (GEMINI_API_KEY missing on Worker).");
+    if (resolveGeminiKeys(env).length === 0) {
+      throw new CopilotError(503, "AI_NOT_CONFIGURED", "No Gemini API keys configured on Worker.");
     }
 
     let officialSyllabusUrl = "";
@@ -591,10 +599,12 @@ export async function runSyllabusFetchPreview(
     let extractDoc: { kind: "pdf"; pdfBase64: string; label: string } | { kind: "html"; text: string; label: string };
 
     if (req.mode === "search") {
-      const found = await resolveSyllabusUrlWithGrounding(apiKey, model, exam.exam_name, fetchImpl);
+      const found = await resolveSyllabusUrlWithGrounding(env, nowMs, exam.exam_name, fetchImpl);
+      auditModel = found.modelUsed;
+      auditKeySlot = found.keySlot;
       if (!found.ok) {
         auditStatus = found.groundingUnavailable ? "grounding_unavailable" : "no_official_source";
-        await recordUsageRow(db, adminEmail, endpoint, req.mode, auditStatus, model, nowMs);
+        await recordUsageRow(db, adminEmail, endpoint, req.mode, auditStatus, auditModel, nowMs);
         return {
           examId: exam.id,
           officialSyllabusUrl: "",
@@ -617,7 +627,8 @@ export async function runSyllabusFetchPreview(
           message: found.groundingUnavailable
             ? "Google Search grounding is unavailable on this key."
             : "No verified official syllabus URL found.",
-          modelUsed: model,
+          modelUsed: auditModel,
+          keySlot: auditKeySlot || undefined,
           promptVersion: SYLLABUS_PROMPT_VERSION,
           cached: false,
           fetchedAt: nowMs,
@@ -661,7 +672,10 @@ export async function runSyllabusFetchPreview(
     }
 
     const alreadyAttached = Boolean(exam.syllabus_hash) && exam.syllabus_hash === syllabusHash;
-    const extracted = await extractSyllabusStructureWithGemini(apiKey, model, exam.exam_name, extractDoc, fetchImpl);
+    const extractRes = await extractSyllabusStructureWithGemini(env, nowMs, exam.exam_name, extractDoc, fetchImpl);
+    const extracted = extractRes.data;
+    auditModel = extractRes.modelUsed;
+    auditKeySlot = extractRes.keySlot;
 
     const units: SyllabusUnit[] =
       extracted.units && extracted.units.length > 0
@@ -687,24 +701,25 @@ export async function runSyllabusFetchPreview(
       verificationStatus,
       verificationWarning,
       sourceUrls,
-      modelUsed: model,
+      modelUsed: auditModel,
+      keySlot: auditKeySlot || undefined,
       promptVersion: SYLLABUS_PROMPT_VERSION,
       cached: false,
       fetchedAt: nowMs,
     };
 
-    await writeGenericCacheEntry(db, cacheKey, `syllabus_${req.mode}`, result, model, nowMs);
-    await recordUsageRow(db, adminEmail, endpoint, req.mode, "ok", model, nowMs);
+    await writeGenericCacheEntry(db, cacheKey, `syllabus_${req.mode}`, result, auditModel, nowMs);
+    await recordUsageRow(db, adminEmail, endpoint, req.mode, "ok", auditModel, nowMs);
     auditStatus = "ok";
     return result;
   } catch (err: any) {
     auditErrorCode = err instanceof CopilotError ? err.code : "INTERNAL_ERROR";
     if (err instanceof CopilotError && err.status === 429 && (auditErrorCode === "RATE_LIMIT_EXCEEDED" || auditErrorCode === "DAILY_QUOTA_EXCEEDED")) {
       auditStatus = "rate_limited";
-      await recordUsageRow(db, adminEmail, endpoint, req.mode, "rate_limited", model, nowMs);
+      await recordUsageRow(db, adminEmail, endpoint, req.mode, "rate_limited", auditModel, nowMs);
     } else if (err instanceof CopilotError && err.status === 504) {
       auditStatus = "timeout";
-      await recordUsageRow(db, adminEmail, endpoint, req.mode, "timeout", model, nowMs);
+      await recordUsageRow(db, adminEmail, endpoint, req.mode, "timeout", auditModel, nowMs);
     } else {
       auditStatus = "error";
     }
@@ -719,7 +734,8 @@ export async function runSyllabusFetchPreview(
         metadata: {
           endpoint,
           mode: req.mode,
-          modelUsed: model,
+          modelUsed: auditModel,
+          keySlot: auditKeySlot,
           promptVersion: SYLLABUS_PROMPT_VERSION,
           cached: auditCached,
           status: auditStatus,
@@ -940,6 +956,8 @@ export async function runSyllabusTopicsPreview(
 
   let auditStatus = "error";
   let auditCached = false;
+  let auditModel = model;
+  let auditKeySlot: GeminiKeySlot | null = null;
   let auditErrorCode = "";
 
   try {
@@ -995,9 +1013,8 @@ export async function runSyllabusTopicsPreview(
 
     await enforceQuotaOrThrow(db, env, adminEmail, nowMs);
 
-    const apiKey = String(env.GEMINI_API_KEY || "").trim();
-    if (!apiKey) {
-      throw new CopilotError(503, "AI_NOT_CONFIGURED", "Admin AI Copilot is not configured (GEMINI_API_KEY missing on Worker).");
+    if (resolveGeminiKeys(env).length === 0) {
+      throw new CopilotError(503, "AI_NOT_CONFIGURED", "No Gemini API keys configured on Worker.");
     }
 
     const unitsBlock =
@@ -1014,48 +1031,48 @@ export async function runSyllabusTopicsPreview(
       parts.push({ inline_data: { mime_type: "application/pdf", data: pdfForGemini } });
     }
 
-    // Try grounded PYQ search + JSON first; fall back cleanly if unavailable or unsupported
+    // Try grounded PYQ search + JSON first via 4-key/highest-free-model failover;
+    // fall back cleanly if grounding is unavailable or unsupported.
     let rawResponseText = "";
     let groundingUrls: string[] = [];
 
-    const firstTry = await callGeminiApi(
-      apiKey,
-      model,
-      {
+    const firstTry = await executeGeminiWithFailover({
+      env,
+      fetchImpl,
+      nowMs,
+      errorLabel: "Gemini topic clustering",
+      payload: {
         contents: [{ role: "user", parts }],
         tools: [{ google_search: {} }],
         generationConfig: { temperature: 0.1, responseMimeType: "application/json" },
       },
-      fetchImpl
-    );
+      shouldInterceptError: (status, bodyText) =>
+        isSchemaPlusGroundingUnsupported(status, bodyText) ||
+        isGroundingUnavailableResponse(status, bodyText),
+    });
 
     if (firstTry.ok) {
       rawResponseText = extractGeminiText(firstTry.data);
       groundingUrls = extractGroundingUrls(firstTry.data);
-    } else if (
-      isSchemaPlusGroundingUnsupported(firstTry.status, firstTry.bodyText) ||
-      isGroundingUnavailableResponse(firstTry.status, firstTry.bodyText)
-    ) {
-      const noGroundTry = await callGeminiApi(
-        apiKey,
-        model,
-        {
+      auditModel = firstTry.modelUsed;
+      auditKeySlot = firstTry.keySlot;
+    } else {
+      const noGroundTry = await executeGeminiWithFailover({
+        env,
+        fetchImpl,
+        nowMs,
+        errorLabel: "Gemini topic clustering",
+        payload: {
           contents: [{ role: "user", parts }],
           generationConfig: { temperature: 0.1, responseMimeType: "application/json" },
         },
-        fetchImpl
-      );
+      });
       if (!noGroundTry.ok) {
-        if (noGroundTry.status === 429) {
-          throw new CopilotError(429, "AI_PROVIDER_RATE_LIMIT", "Gemini API rate limit reached. Please retry shortly.");
-        }
         throw new CopilotError(502, "AI_PROVIDER_ERROR", `Gemini topic clustering failed (HTTP ${noGroundTry.status}).`);
       }
       rawResponseText = extractGeminiText(noGroundTry.data);
-    } else if (firstTry.status === 429) {
-      throw new CopilotError(429, "AI_PROVIDER_RATE_LIMIT", "Gemini API rate limit reached. Please retry shortly.");
-    } else {
-      throw new CopilotError(502, "AI_PROVIDER_ERROR", `Gemini topic clustering failed (HTTP ${firstTry.status}).`);
+      auditModel = noGroundTry.modelUsed;
+      auditKeySlot = noGroundTry.keySlot;
     }
 
     const parsedJson = parseJsonObjectFromModelText(rawResponseText);
@@ -1110,29 +1127,30 @@ export async function runSyllabusTopicsPreview(
       verificationWarning,
       sourceUrls,
       scannedOrGarbled: Boolean(checked.data.scannedOrGarbled),
-      modelUsed: model,
+      modelUsed: auditModel,
+      keySlot: auditKeySlot || undefined,
       promptVersion: SYLLABUS_PROMPT_VERSION,
       cached: false,
       fetchedAt: nowMs,
     };
 
     if (!pdfForGemini) {
-      await writeGenericCacheEntry(db, cacheKey, "syllabus_topics", result, model, nowMs);
+      await writeGenericCacheEntry(db, cacheKey, "syllabus_topics", result, auditModel, nowMs);
     }
-    await recordUsageRow(db, adminEmail, endpoint, "search", "ok", model, nowMs);
+    await recordUsageRow(db, adminEmail, endpoint, "search", "ok", auditModel, nowMs);
     auditStatus = "ok";
     return result;
   } catch (err: any) {
     auditErrorCode = err instanceof CopilotError ? err.code : "INTERNAL_ERROR";
     if (err instanceof CopilotError && err.status === 429 && (auditErrorCode === "RATE_LIMIT_EXCEEDED" || auditErrorCode === "DAILY_QUOTA_EXCEEDED")) {
       auditStatus = "rate_limited";
-      await recordUsageRow(db, adminEmail, endpoint, "search", "rate_limited", model, nowMs);
+      await recordUsageRow(db, adminEmail, endpoint, "search", "rate_limited", auditModel, nowMs);
     } else if (err instanceof CopilotError && err.status === 504) {
       auditStatus = "timeout";
-      await recordUsageRow(db, adminEmail, endpoint, "search", "timeout", model, nowMs);
+      await recordUsageRow(db, adminEmail, endpoint, "search", "timeout", auditModel, nowMs);
     } else if (err instanceof CopilotError && (auditErrorCode === "AI_INVALID_OUTPUT" || auditErrorCode === "AI_INVALID_WEIGHT_SUM")) {
       auditStatus = "invalid_output";
-      await recordUsageRow(db, adminEmail, endpoint, "search", "invalid_output", model, nowMs);
+      await recordUsageRow(db, adminEmail, endpoint, "search", "invalid_output", auditModel, nowMs);
     } else {
       auditStatus = "error";
     }
@@ -1146,7 +1164,8 @@ export async function runSyllabusTopicsPreview(
         targetId: req.examId,
         metadata: {
           endpoint,
-          modelUsed: model,
+          modelUsed: auditModel,
+          keySlot: auditKeySlot,
           promptVersion: SYLLABUS_PROMPT_VERSION,
           cached: auditCached,
           status: auditStatus,

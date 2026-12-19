@@ -14,9 +14,9 @@ FIREBASE_WEB_API_KEY = "AIzaSyD2c5avus_egdF7maXVI9GOUvGuGh5mdP4"
 # Required secret (do not hardcode owner emails in source):
 # Configure comma-separated owner emails via `wrangler secret put OWNER_EMAILS`
 # or GitHub Actions secret `OWNER_EMAILS` before deploying the Worker.
-# Optional Admin AI Copilot (Pack 8A) configuration (never breaks deploy when unset):
-#   wrangler secret put GEMINI_API_KEY
-#   Optional vars: GEMINI_MODEL = "gemini-2.5-flash", GEMINI_DAILY_CAP = "150"
+# Optional Admin AI Copilot (Pack 8A/8C) configuration (never breaks deploy when unset):
+#   wrangler secret put GEMINI_API_KEY_1 (.. GEMINI_API_KEY_4, optional legacy GEMINI_API_KEY)
+#   Optional vars: GEMINI_MODEL = "gemini-3.8-flash", GEMINI_DAILY_CAP = "150"
 
 [[d1_databases]]
 binding = "DB"
